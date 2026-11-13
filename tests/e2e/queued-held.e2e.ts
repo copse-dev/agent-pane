@@ -1,4 +1,5 @@
-import { mkdirSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import {
@@ -8,7 +9,7 @@ import {
   writeSeedConfig,
   writeSettings,
 } from './helpers/seed-config.ts'
-import { saveElementScreenshot } from './helpers/screenshot.ts'
+import { saveElementScreenshot, waitForSettledLayout } from './helpers/screenshot.ts'
 import { AA_BODY_TEXT, fillContrast } from './helpers/fill-contrast.ts'
 import { switchTheme } from './helpers/theme.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
@@ -16,6 +17,212 @@ import { setComposerValue, submitComposer } from './helpers/composer.ts'
 
 const SCREENSHOT_DIR = join(process.cwd(), 'tests/e2e/screenshots')
 const ROW_SELECTOR = '.conversation-queued .msg-held .message-queued-actions'
+
+interface HeldCaptureRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface HeldCaptureGeometry {
+  fonts: FontFaceSetLoadStatus
+  dpr: number
+  viewport: { width: number; height: number }
+  reserve: number
+  inset: number
+  padding: number
+  queueScrollTop: number
+  queueScrollHeight: number
+  queueClientHeight: number
+  queueScrollWidth: number
+  queueClientWidth: number
+  cards: number
+  rects: {
+    app: HeldCaptureRect
+    pane: HeldCaptureRect
+    conversation: HeldCaptureRect
+    input: HeldCaptureRect
+    queue: HeldCaptureRect
+    card: HeldCaptureRect
+  }
+}
+
+async function heldCaptureGeometry(): Promise<HeldCaptureGeometry | null> {
+  return browser.execute(() => {
+    const app = document.getElementById('app')
+    const pane = document.getElementById('pane-chat')
+    const conversation = document.getElementById('conversation')
+    const input = document.getElementById('input-bar')
+    const queue = document.querySelector('.conversation-queued')
+    const card = queue?.querySelector('.msg-queued.msg-held')
+    if (
+      !app ||
+      !pane ||
+      !conversation ||
+      !input ||
+      !(queue instanceof HTMLElement) ||
+      !(card instanceof HTMLElement)
+    )
+      return null
+    const rect = (element: HTMLElement): HeldCaptureRect => {
+      const bounds = element.getBoundingClientRect()
+      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
+    }
+    return {
+      fonts: document.fonts.status,
+      dpr: devicePixelRatio,
+      viewport: { width: innerWidth, height: innerHeight },
+      reserve: Number.parseFloat(getComputedStyle(pane).getPropertyValue('--chat-composer-height')),
+      inset: Number.parseFloat(getComputedStyle(input).bottom),
+      padding: Number.parseFloat(getComputedStyle(conversation).paddingBottom),
+      queueScrollTop: queue.scrollTop,
+      queueScrollHeight: queue.scrollHeight,
+      queueClientHeight: queue.clientHeight,
+      queueScrollWidth: queue.scrollWidth,
+      queueClientWidth: queue.clientWidth,
+      cards: queue.querySelectorAll('.msg-queued').length,
+      rects: {
+        app: rect(app),
+        pane: rect(pane),
+        conversation: rect(conversation),
+        input: rect(input),
+        queue: rect(queue),
+        card: rect(card),
+      },
+    }
+  })
+}
+
+function heldCaptureIssue(value: HeldCaptureGeometry | null): string | null {
+  if (!value) return 'Held queue capture geometry is missing'
+  const numbers = [
+    value.dpr,
+    ...Object.values(value.viewport),
+    value.reserve,
+    value.inset,
+    value.padding,
+    value.queueScrollTop,
+    value.queueScrollHeight,
+    value.queueClientHeight,
+    value.queueScrollWidth,
+    value.queueClientWidth,
+    value.cards,
+    ...[
+      value.rects.app,
+      value.rects.pane,
+      value.rects.conversation,
+      value.rects.input,
+      value.rects.queue,
+      value.rects.card,
+    ].flatMap((rect) => [rect.x, rect.y, rect.width, rect.height]),
+  ]
+  if (!numbers.every(Number.isFinite)) return 'Held queue capture geometry is nonfinite'
+  const { app, pane, conversation, input, queue, card } = value.rects
+  if (
+    value.dpr !== 2 ||
+    app.x !== 0 ||
+    app.y !== 0 ||
+    app.width !== value.viewport.width ||
+    app.height !== value.viewport.height
+  )
+    return 'Natural viewport framing changed; do not crop or resize the held queue capture'
+  if (value.fonts !== 'loaded') return 'Held queue capture fonts are not loaded'
+  if (value.reserve !== Math.max(Math.ceil(input.height), 72))
+    return 'Composer reserve does not match its current border box'
+  if (
+    value.inset < 0 ||
+    pane.y + pane.height - (input.y + input.height) !== value.inset ||
+    value.padding !== value.reserve + value.inset ||
+    queue.y + queue.height !== conversation.y + conversation.height - value.padding
+  )
+    return 'Conversation padding does not match composer reserve and bottom inset'
+  const contains = (outer: typeof app, inner: typeof app): boolean =>
+    inner.width > 0 &&
+    inner.height > 0 &&
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  if (
+    !contains(app, pane) ||
+    !contains(pane, conversation) ||
+    !contains(pane, input) ||
+    !contains(conversation, queue) ||
+    !contains(queue, card) ||
+    queue.y + queue.height > input.y
+  )
+    return 'Held queue or composer is clipped or overlapping'
+  if (
+    value.cards !== 1 ||
+    value.queueScrollTop !== 0 ||
+    value.queueScrollHeight > value.queueClientHeight ||
+    value.queueScrollWidth > value.queueClientWidth
+  )
+    return 'Held queue capture is not the complete unscrolled single-card state'
+  return null
+}
+
+async function saveStableHeldCapture(): Promise<void> {
+  const samples: { phase: string; geometry: HeldCaptureGeometry | null; issue: string | null }[] =
+    []
+  let failure: string | null = null
+  try {
+    await browser.execute(async () => {
+      await document.fonts.ready
+    })
+    await waitForSettledLayout('#app')
+    let before: HeldCaptureGeometry | null = null
+    let stableSamples = 0
+    await browser.waitUntil(
+      async () => {
+        const geometry = await heldCaptureGeometry()
+        const issue = heldCaptureIssue(geometry)
+        samples.push({ phase: 'settling', geometry, issue })
+        if (issue?.startsWith('Natural viewport')) throw new Error(issue)
+        if (issue) {
+          before = null
+          stableSamples = 0
+          return false
+        }
+        stableSamples = JSON.stringify(before) === JSON.stringify(geometry) ? stableSamples + 1 : 1
+        before = geometry
+        return stableSamples >= 3
+      },
+      { timeout: 5_000, interval: 50, timeoutMsg: 'Held queue capture geometry did not settle' },
+    )
+    assert.ok(before)
+    samples.push({ phase: 'before-capture', geometry: before, issue: null })
+    mkdirSync(SCREENSHOT_DIR, { recursive: true })
+    // Keep the original natural viewport; a compensating resize could hide a stale reserve.
+    await browser.saveScreenshot(join(SCREENSHOT_DIR, 'queued-held.png'))
+    const after = await heldCaptureGeometry()
+    const issue = heldCaptureIssue(after)
+    samples.push({ phase: 'after-capture', geometry: after, issue })
+    assert.equal(issue, null)
+    assert.deepEqual(after, before, 'Held queue geometry changed during capture')
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error)
+    throw error
+  } finally {
+    // Keep success/failure geometry in the owning job log too: at most nine snapshots
+    // (first plus last eight) and 1024 failure characters, regardless of wait duration.
+    console.log(
+      `[queued-held-capture] ${JSON.stringify({
+        spec: 'tests/e2e/queued-held.e2e.ts',
+        capture: 'queued-held.png',
+        sampleCount: samples.length,
+        firstSnapshot: samples[0] ?? null,
+        lastSnapshots: samples.slice(-8),
+        failure: failure?.slice(0, 1024) ?? null,
+        failureTruncated: (failure?.length ?? 0) > 1024,
+      })}`,
+    )
+    const directory = join(process.cwd(), '.tmp/queued-held-capture')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'geometry.json'), JSON.stringify({ samples, failure }, null, 2))
+  }
+}
 
 // C2 held-state visual eval (decisions 5 & 16). A hook-originated queued message
 // that was held (`autoDispatch: false`) renders in the pinned queue panel with a
@@ -46,8 +253,7 @@ describe('held hook message in the queue', function () {
     // A held item is released, not "Send now"-ed like a plain queued message.
     await expect($('.msg-held .queued-send-now')).not.toBeExisting()
 
-    mkdirSync(SCREENSHOT_DIR, { recursive: true })
-    await browser.saveScreenshot(join(SCREENSHOT_DIR, 'queued-held.png'))
+    await saveStableHeldCapture()
 
     // The outlined chips carry almost no fill contrast, so the border is the only
     // thing marking where the button ends. Measure it against the surface behind
