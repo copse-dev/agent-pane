@@ -260,14 +260,15 @@ export function createSshWorkspaceSection(
     return box
   }
 
-  // Each render's number; one overtaken by a later render while it waits on
-  // the main process adds nothing, so quick toggles cannot list a host twice.
+  // A save, a refresh, a connection change and quick toggles can each start a
+  // render. Each has a number; one overtaken while it waits on the main
+  // process draws nothing, and the newest clears the list just before drawing,
+  // so rows are never listed twice and never blink out while data loads.
   let renderGeneration = 0
 
   async function renderHosts(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return
     const generation = ++renderGeneration
-    clear(hostList)
     const [rawHosts, credentialHostIds, states, agentsOnRemote, desktop, trusted] =
       await Promise.all([
         api.settings.get('sshWorkspaceHosts'),
@@ -290,6 +291,7 @@ export function createSshWorkspaceSection(
       ),
     )
     if (signal?.aborted || generation !== renderGeneration) return
+    clear(hostList)
     const credentialHosts = new Set(credentialHostIds)
     const context = {
       states,
@@ -458,6 +460,11 @@ export function createSshWorkspaceSection(
     status,
   )
 
+  // Each row shows its live connection: pairing a machine over SSH, for one,
+  // connects a host while Settings is open.
+  api.sshWorkspace.onConnectionChanged(() => {
+    void renderHosts()
+  })
   return {
     root,
     refresh,
