@@ -1,5 +1,5 @@
 {
-  "source": "median PASSED seconds over 160 CI e2e shard logs, 2026-11-20; workspace-preview-security measured at 5.8s from CI run 44655367196 shard 5 (job 136027574986), 2026-11-20",
+  "source": "median PASSED seconds over 160 CI e2e shard logs, 2026-11-20; workspace-preview-security measured at 5.8s from CI run 44655367196 shard 5 (job 136027574986), 2026-11-20; session-backup-recovery measured at 61.6s from CI run 43769510675 shard 7 (job 132985939893), 2026-11-15",
   "seconds": {
     "tests/e2e/accent-color.e2e.ts": 15,
     "tests/e2e/accessibility.e2e.ts": 21.8,
@@ -314,6 +314,7 @@
     "tests/e2e/selected-plugin-browser.e2e.ts": 14.8,
     "tests/e2e/selection-highlight.e2e.ts": 5.8,
     "tests/e2e/send-now-preserves-shell.e2e.ts": 128.7,
+    "tests/e2e/session-backup-recovery.e2e.ts": 61.6,
     "tests/e2e/settings-about.e2e.ts": 7.5,
     "tests/e2e/settings-acp-agents-list.e2e.ts": 8.2,
     "tests/e2e/settings-acp-permission-mode.e2e.ts": 6.5,
