@@ -430,6 +430,10 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // a crash of the app does not interrupt it (docs/plans/local-turn-worker.md,
   // "Every turn in a turn host"). Off by default while it is experimental.
   turnsRunInHost: z.boolean(),
+  // Experimental code mode: the agent's run_code tool runs TypeScript cells in
+  // a container kept per thread. Off by default; needs Docker or Apple
+  // container. See src/main/services/code-mode/.
+  codeModeEnabled: z.boolean(),
   // Experimental living-plan workflow: the composer's "Start planning" button
   // and dialog. Off by default — container, ACP, remote, and plugin-hosted
   // executors still fail closed while a plan is active, and completion is
