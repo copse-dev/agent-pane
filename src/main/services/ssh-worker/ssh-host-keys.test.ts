@@ -3,8 +3,15 @@ import { describe, it } from 'node:test'
 import type { ProviderDescription } from '../providers/provider-description.ts'
 import { sshHostKeyLease } from './ssh-host-keys.ts'
 
+const CLAUDE: ProviderDescription = {
+  kind: 'anthropic',
+  model: 'claude',
+  apiKeySlug: 'anthropic',
+  params: {},
+}
+
 const DESCRIPTIONS: Record<string, ProviderDescription> = {
-  claude: { kind: 'anthropic', model: 'claude', apiKeySlug: 'anthropic', params: {} },
+  claude: CLAUDE,
   gpt: {
     kind: 'openai',
     model: 'gpt',
@@ -33,7 +40,10 @@ describe('sshHostKeyLease', () => {
     const asked: string[] = []
     const keyFor = (hostId: string, provider: string): string | null => {
       asked.push(`${hostId} ${provider}`)
-      return provider === 'anthropic' ? 'sk-host' : null
+      if (provider === 'anthropic') return 'sk-host'
+      // Longer than a dispatch may carry: sending it would leave the turn unsent.
+      if (provider === 'openai') return 'x'.repeat(5_000)
+      return null
     }
     const lease = await sshHostKeyLease(
       'dev',
@@ -48,6 +58,18 @@ describe('sshHostKeyLease', () => {
     })
     // A local server is never asked for, and neither is a model the app cannot resolve.
     assert.deepEqual(asked, ['dev anthropic', 'dev openai'])
+  })
+
+  it('leases at most as many models as a dispatch carries', async () => {
+    const models = Array.from({ length: 20 }, (_, i) => `claude-${String(i)}`)
+    const lease = await sshHostKeyLease(
+      'dev',
+      models,
+      1000,
+      async (model) => ({ ...CLAUDE, model }),
+      () => 'sk-host',
+    )
+    assert.equal(lease?.routes.length, 16)
   })
 
   it('leases nothing when the host has no key for any of its models', async () => {

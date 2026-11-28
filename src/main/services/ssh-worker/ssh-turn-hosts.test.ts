@@ -256,6 +256,26 @@ describe("an SSH thread's turns on its host", () => {
     assert.ok(events.includes('settle t1'))
   })
 
+  it('runs nothing on the host for a turn stopped while its keys were read', async () => {
+    const { deps, events } = hosts(connection().connection, 'host')
+    const reading = Promise.withResolvers<undefined>()
+    const gate = Promise.withResolvers<HostKeyLease | undefined>()
+    const turnHosts = new SshTurnHosts({
+      ...deps,
+      keys: (): Promise<HostKeyLease | undefined> => {
+        reading.resolve(undefined)
+        return gate.promise
+      },
+    })
+    const run = turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS)
+    await reading.promise
+    assert.equal(turnHosts.stop('t1'), true)
+    gate.resolve(undefined)
+    assert.equal(await run, 'host')
+    assert.ok(!events.includes('run'))
+    assert.ok(events.includes('settle t1'))
+  })
+
   it('keeps a turn the host still holds running here, and stops it there', async () => {
     // From the turn on, the host holds the thread and cannot be read, until
     // the app stops looking (twenty failed reads in a row).

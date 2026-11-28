@@ -219,13 +219,15 @@ _State._ R3 is built in five steps:
    adding a provider key made for that host alone, never the laptop's own key (decided
    28 November 2026), so it can be revoked at the provider without touching anything else.
    The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and removing the host
-   forgets them. Each SSH turn resolves its model and the role models its settings name; each
+   forgets them. A key is bound to the address the host had when it was saved, so editing the
+   host to point elsewhere, or a new host reusing its id, does not hand the key on. Each SSH turn resolves its model and the role models its settings name; each
    one whose provider the host has a key for goes in the dispatch (`keys`, protocol 5) with
    the resolved provider and the key. The worker makes those models' calls itself
    (`host-inference-relay.ts`), in memory, until the turn ends or four hours pass; every other
    call is still relayed to the app. Local servers are never leased.
    - **Still open in step 4:** a turn the worker starts by itself (a wake) gets no keys, so
-     it still needs the app; a key revoked at the provider shows as that provider's own error.
+     it still needs the app; a key revoked at the provider shows as that provider's own error; leased calls are not
+     counted against the turn's token budget; the expiry is the app's clock read by the host's.
 5. **The exit gate** as an e2e.
 
 ### R4. External coding agents inside the worker

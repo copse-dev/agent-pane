@@ -129,21 +129,18 @@ export function createSshWorkspaceSection(
     save.addEventListener('click', () => {
       const key = keyInput.value.trim()
       if (key === '') return
-      void api.sshWorkspace.setHostKey(host.id, providerSelect.value, key).then((saved) => {
+      const provider = providerSelect.value
+      void api.sshWorkspace.setHostKey(host.id, provider, key).then((saved) => {
         keyInput.value = ''
         if (!saved) {
           setInlineStatus(
             status,
             'error',
-            'The key was not saved: this computer has no keychain to encrypt it.',
+            'The key was not saved: save the host first, and check this computer has a keychain to encrypt it.',
           )
           return
         }
-        setInlineStatus(
-          status,
-          'ok',
-          `Saved a ${providerLabel(providerSelect.value)} key for “${host.label}”.`,
-        )
+        setInlineStatus(status, 'ok', `Saved a ${providerLabel(provider)} key for “${host.label}”.`)
         return renderHosts()
       })
     })

@@ -21,6 +21,7 @@ import {
   setSshHostKey,
   sshHostKeyProviders,
 } from '../ssh-worker/ssh-host-keys.ts'
+import { LEASED_KEY_MAX } from '../turn-host/turn-host-protocol.ts'
 
 const sshBrowseSchema = z.tuple([zSshHostId, zPathString])
 
@@ -62,7 +63,7 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
   ipcMain.handle('ssh-workspace:set-host-key', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
     const [hostId, provider, key] = parseIpcArgs(
-      z.tuple([zSshHostId, keyProviderSchema, z.string().max(8192)]),
+      z.tuple([zSshHostId, keyProviderSchema, z.string().max(LEASED_KEY_MAX)]),
       rawArgs,
     )
     return setSshHostKey(hostId, provider, key)

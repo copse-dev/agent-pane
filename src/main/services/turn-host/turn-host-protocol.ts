@@ -152,6 +152,17 @@ export interface HostKeyLease {
   routes: LeasedRoute[]
 }
 
+/** The most models one turn's lease names, and the longest key it carries. */
+export const LEASED_ROUTES_MAX = 16
+export const LEASED_KEY_MAX = 4_096
+
+/** One leased model as a dispatch carries it; the app checks a route against it before sending. */
+export const leasedRouteSchema = z.object({
+  model: z.string().min(1).max(512),
+  description: providerDescriptionSchema,
+  apiKey: z.string().min(1).max(LEASED_KEY_MAX),
+})
+
 /** The provider settings a relayed model call is made with (`BuildProviderOptions`). */
 export interface RelayedProviderOptions {
   reasoning?: ReasoningLevel | undefined
@@ -305,15 +316,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
     keys: z
       .object({
         expiresAt: z.number().int().positive(),
-        routes: z
-          .array(
-            z.object({
-              model: z.string().min(1).max(512),
-              description: providerDescriptionSchema,
-              apiKey: z.string().min(1).max(4_096),
-            }),
-          )
-          .max(16),
+        routes: z.array(leasedRouteSchema).max(LEASED_ROUTES_MAX),
       })
       .optional(),
   }),

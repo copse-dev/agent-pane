@@ -312,6 +312,8 @@ export class SshTurnHosts {
       this.deps.log(`[ssh-worker] ${threadId} runs in the app: ${String(error)}`)
       return 'app'
     }
+    // Read before the stop check, so a Stop while they are read still holds.
+    const keys = await this.leasedKeys(hostId, thread)
     // Stopped while the host was given the thread: nothing more runs.
     if (thread.stopped) {
       await this.deps.settleRunning(project.id, threadId)
@@ -320,7 +322,6 @@ export class SshTurnHosts {
     host.link.profileChanged()
     thread.link = host.link
     const unfollow = this.deps.follow(host.link, threadId)
-    const keys = await this.leasedKeys(hostId, thread)
     try {
       const placement = await host.link.run(project.id, threadId, payload, needs, keys)
       // The worker took the thread by itself since it was given it (a wake):
