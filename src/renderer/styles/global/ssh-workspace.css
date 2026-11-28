@@ -186,8 +186,33 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--spacing-md);
   padding: var(--spacing-sm) 0;
+}
+/* A host's own keys sit on their own line under it. */
+.ssh-host-keys {
+  flex: 1 0 100%;
+  display: grid;
+  gap: var(--spacing-sm);
+}
+.ssh-host-keys .field-hint {
+  margin: 0;
+}
+.ssh-host-key,
+.ssh-host-key-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+.ssh-host-key {
+  font-size: var(--font-size-sm);
+}
+.ssh-host-key-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 480px;
 }
 .ssh-host-summary {
   flex: 1 1 auto;

@@ -17,6 +17,7 @@ import {
   type LeasedRoute,
   type TurnHostClient,
 } from './turn-host-protocol.ts'
+import { callTokens, TURN_TOKEN_BUDGET } from './turn-token-budget.ts'
 
 /**
  * A worker's model calls, made by the app that attached to it
@@ -92,7 +93,8 @@ export class HostInferenceRelay {
   private readonly createId: () => string
   private readonly quietLimitMs: number
   /** The keys each thread's turn was leased, by thread. */
-  private readonly leases = new Map<string, HostKeyLease>()
+  /** Each thread's leased keys, and what its calls with them have been charged. */
+  private readonly leases = new Map<string, { lease: HostKeyLease; spent: number }>()
   private readonly buildLeased: LeasedProviderBuilder | undefined
   private readonly now: () => number
 
@@ -128,19 +130,24 @@ export class HostInferenceRelay {
       return
     }
     this.placers.set(threadId, client)
-    if (keys !== undefined && keys.routes.length > 0) this.leases.set(threadId, keys)
+    if (keys !== undefined && keys.routes.length > 0)
+      this.leases.set(threadId, { lease: keys, spent: 0 })
   }
 
   /** The leased key a call of this thread's turn makes `model` with, while it has not expired. */
-  private leasedRoute(threadId: string | null, model: string): LeasedRoute | undefined {
+  private leasedRoute(
+    threadId: string | null,
+    model: string,
+  ): { route: LeasedRoute; held: { spent: number } } | undefined {
     if (threadId === null || this.buildLeased === undefined) return undefined
-    const lease = this.leases.get(threadId)
-    if (lease === undefined) return undefined
-    if (this.now() >= lease.expiresAt) {
+    const held = this.leases.get(threadId)
+    if (held === undefined) return undefined
+    if (this.now() >= held.lease.expiresAt) {
       this.leases.delete(threadId)
       return undefined
     }
-    return lease.routes.find((route) => route.model === model)
+    const route = held.lease.routes.find((candidate) => candidate.model === model)
+    return route === undefined ? undefined : { route, held }
   }
 
   /** An app's line closed: its calls fail, and later ones go to another app. */
@@ -184,14 +191,20 @@ export class HostInferenceRelay {
     return {
       stream: (messages, tools, signal, options): AsyncIterable<ProviderStreamChunk> => {
         const threadId = getActiveRunThread()
-        const route = this.leasedRoute(threadId, model)
-        if (route !== undefined && this.buildLeased !== undefined)
-          return this.buildLeased(route, promptCacheKey, opts).stream(
+        const leased = this.leasedRoute(threadId, model)
+        if (leased !== undefined && this.buildLeased !== undefined) {
+          // Charged as the app charges the calls it makes for a host, so a
+          // turn left running with the laptop closed stops at the same cap.
+          const tokens = callTokens(messages, tools, opts.maxOutputTokens)
+          if (leased.held.spent + tokens > TURN_TOKEN_BUDGET) return overBudget()
+          leased.held.spent += tokens
+          return this.buildLeased(leased.route, promptCacheKey, opts).stream(
             messages,
             tools,
             signal,
             options,
           )
+        }
         return this.stream(
           { threadId, model, promptCacheKey, opts, messages, tools, options },
           signal,
@@ -384,4 +397,11 @@ export class HostInferenceRelay {
       if (this.calls.delete(id)) client.send({ t: 'infer-cancel', id })
     }
   }
+}
+
+/** A call refused because its turn has spent its token budget. */
+async function* overBudget(): AsyncIterable<ProviderStreamChunk> {
+  await Promise.resolve()
+  yield* []
+  throw new Error('This turn has spent its token budget on the host.')
 }

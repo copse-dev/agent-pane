@@ -84,20 +84,29 @@ export function createSshWorkspaceSection(
       el(
         'p',
         { class: 'field-hint' },
-        'Keys for this host only. With “Run each turn in a background process” on (Experimental), a turn here takes its key with it, so it keeps running while this computer sleeps. Make a separate key at the provider for this host, so you can revoke it on its own.',
+        'With “Run each turn in a background process” on (Experimental), a key saved here is sent to this host with each turn there, so the turn keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read the key and keep it, and Copse’s limit on each turn cannot bind a host that ignores it. Make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. Removing it here does not reach a turn already running.',
       ),
     )
     for (const provider of providers) {
-      const remove = el('button', { type: 'button', class: 'ssh-host-key-remove' }, 'Remove')
+      const remove = el(
+        'button',
+        { type: 'button', class: 'ui-btn ui-btn-secondary ssh-host-key-remove' },
+        'Remove',
+      )
       remove.addEventListener('click', () => {
-        void api.sshWorkspace.setHostKey(host.id, provider, '').then(() => {
-          setInlineStatus(
-            status,
-            'ok',
-            `Removed the ${providerLabel(provider)} key for “${host.label}”.`,
-          )
-          return renderHosts()
-        })
+        void api.sshWorkspace
+          .setHostKey(host.id, provider, '')
+          .then(() => {
+            setInlineStatus(
+              status,
+              'ok',
+              `Removed the ${providerLabel(provider)} key for “${host.label}”.`,
+            )
+            return renderHosts()
+          })
+          .catch((error: unknown) => {
+            setInlineStatus(status, 'error', `The key was not removed: ${String(error)}`)
+          })
       })
       box.append(
         el(
@@ -130,19 +139,28 @@ export function createSshWorkspaceSection(
       const key = keyInput.value.trim()
       if (key === '') return
       const provider = providerSelect.value
-      void api.sshWorkspace.setHostKey(host.id, provider, key).then((saved) => {
-        keyInput.value = ''
-        if (!saved) {
+      void api.sshWorkspace
+        .setHostKey(host.id, provider, key)
+        .then((saved) => {
+          keyInput.value = ''
+          if (!saved) {
+            setInlineStatus(
+              status,
+              'error',
+              'The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile.',
+            )
+            return
+          }
           setInlineStatus(
             status,
-            'error',
-            'The key was not saved: save the host first, and check this computer has a keychain to encrypt it.',
+            'ok',
+            `Saved a ${providerLabel(provider)} key for “${host.label}”.`,
           )
-          return
-        }
-        setInlineStatus(status, 'ok', `Saved a ${providerLabel(provider)} key for “${host.label}”.`)
-        return renderHosts()
-      })
+          return renderHosts()
+        })
+        .catch((error: unknown) => {
+          setInlineStatus(status, 'error', `The key was not saved: ${String(error)}`)
+        })
     })
     box.append(el('div', { class: 'ssh-host-key-add' }, providerSelect, keyInput, save))
     return box

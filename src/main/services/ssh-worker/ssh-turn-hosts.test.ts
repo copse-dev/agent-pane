@@ -157,16 +157,33 @@ describe("an SSH thread's turns on its host", () => {
   it('leases the turn the keys the user gave its host, for its models and time limit', async () => {
     const { deps, events } = hosts(connection().connection, 'host')
     const asked: string[] = []
+    const logs: string[] = []
     const turnHosts = new SshTurnHosts({
       ...deps,
+      log: (line): void => {
+        logs.push(line)
+      },
       keys: (hostId, models, expiresAt): Promise<HostKeyLease> => {
         asked.push(`${hostId} ${models.join(',')} ${String(expiresAt - clock.now)}`)
-        return Promise.resolve({ expiresAt, routes: [] })
+        return Promise.resolve({
+          expiresAt,
+          routes: [
+            {
+              model: 'm',
+              description: { kind: 'anthropic', model: 'm', apiKeySlug: 'anthropic', params: {} },
+              apiKey: 'sk-host',
+            },
+          ],
+        })
       },
     })
     assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
     assert.deepEqual(asked, [`dev m,small ${String(4 * 60 * 60_000)}`])
-    assert.ok(events.some((event) => event.startsWith('keys ')))
+    // The turn takes the routes, and the app's log names the provider, never the key.
+    const sent = events.find((event) => event.startsWith('keys '))
+    assert.match(sent ?? '', /"model":"m".*"apiKey":"sk-host"/)
+    assert.ok(logs.some((line) => line.includes("t1 took its host's anthropic key to dev")))
+    assert.ok(!logs.some((line) => line.includes('sk-host')))
 
     // Keys that cannot be read leave the turn to relay its calls.
     const failing = new SshTurnHosts({

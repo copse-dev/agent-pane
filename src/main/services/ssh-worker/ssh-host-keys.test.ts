@@ -1,7 +1,62 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { after, describe, it } from 'node:test'
 import type { ProviderDescription } from '../providers/provider-description.ts'
-import { sshHostKeyLease } from './ssh-host-keys.ts'
+import { setPersistentStoreFactory } from '../storage/persistent-store.ts'
+import { setSecretCipher } from '../storage/secret-cipher.ts'
+import { setSetting } from '../storage/settings.ts'
+import {
+  forgetSshHostKeys,
+  setSshHostKey,
+  sshHostKeyLease,
+  sshHostKeyProviders,
+} from './ssh-host-keys.ts'
+
+// Every store in memory, so nothing here reaches a real profile.
+const stores = new Map<string, Map<string, unknown>>()
+setPersistentStoreFactory((options) => {
+  const name = options.name ?? 'default'
+  const values = stores.get(name) ?? new Map<string, unknown>()
+  stores.set(name, values)
+  return {
+    get: (key): unknown => values.get(key),
+    set: (key, value): void => {
+      values.set(key, value)
+    },
+    delete: (key): void => {
+      values.delete(key)
+    },
+    listKeys: (): string[] => [...values.keys()],
+    deleteKeys: (keys): void => {
+      for (const key of keys) values.delete(key)
+    },
+  }
+})
+after(() => {
+  setPersistentStoreFactory(null)
+  setSecretCipher(null)
+})
+
+/** A stand-in for the OS keyring, at the boundary the app installs it. */
+function useCipher(): void {
+  setSecretCipher({
+    isEncryptionAvailable: (): boolean => true,
+    encryptString: (text): Buffer => Buffer.from([...Buffer.from(text)].map((byte) => byte ^ 0x55)),
+    decryptString: (bytes): string =>
+      Buffer.from([...bytes].map((byte) => byte ^ 0x55)).toString('utf8'),
+  })
+}
+
+async function hostAt(host: string, user?: string): Promise<void> {
+  await setSetting('sshWorkspaceHosts', [
+    { id: 'dev', label: 'Dev', host, ...(user === undefined ? {} : { user }) },
+  ])
+}
+
+/** The key the store gives a turn on `dev` for Anthropic, or null. */
+async function leasedKey(): Promise<string | null> {
+  const lease = await sshHostKeyLease('dev', ['claude'], 1000, async () => CLAUDE)
+  return lease?.routes[0]?.apiKey ?? null
+}
 
 const CLAUDE: ProviderDescription = {
   kind: 'anthropic',
@@ -77,5 +132,53 @@ describe('sshHostKeyLease', () => {
       await sshHostKeyLease('dev', ['gpt', 'studio'], 1000, resolve, () => null),
       undefined,
     )
+  })
+})
+
+describe('SSH host key store', () => {
+  it('keeps a key encrypted, for the machine the host pointed at when it was saved', async () => {
+    useCipher()
+    await hostAt('dev.example', 'me')
+    assert.equal(setSshHostKey('dev', 'anthropic', ' sk-host '), true)
+    assert.deepEqual(sshHostKeyProviders('dev'), ['anthropic'])
+    assert.ok(!JSON.stringify([...(stores.get('ssh-host-keys') ?? new Map())]).includes('sk-host'))
+    assert.equal(await leasedKey(), 'sk-host')
+
+    // The host now points elsewhere: the key is not handed on.
+    await hostAt('other.example', 'me')
+    assert.deepEqual(sshHostKeyProviders('dev'), [])
+    assert.equal(await leasedKey(), null)
+    await hostAt('me@dev.example')
+    assert.equal(await leasedKey(), null)
+
+    // Back where it was saved: leased again.
+    await hostAt('dev.example', 'me')
+    assert.equal(await leasedKey(), 'sk-host')
+
+    // Removed, and forgotten with the host.
+    assert.equal(setSshHostKey('dev', 'anthropic', ''), true)
+    assert.equal(await leasedKey(), null)
+    setSshHostKey('dev', 'anthropic', 'sk-again')
+    forgetSshHostKeys('dev')
+    assert.deepEqual(sshHostKeyProviders('dev'), [])
+  })
+
+  it('saves nothing without a keyring, or for a host that is not configured', async () => {
+    setSecretCipher(null)
+    await hostAt('dev.example')
+    assert.equal(setSshHostKey('dev', 'anthropic', 'sk-host'), false)
+    // A keyring that refuses, as a locked one does.
+    setSecretCipher({
+      isEncryptionAvailable: (): boolean => true,
+      encryptString: (): Buffer => {
+        throw new Error("Couldn't access platform storage")
+      },
+      decryptString: (): string => '',
+    })
+    assert.equal(setSshHostKey('dev', 'anthropic', 'sk-host'), false)
+    useCipher()
+    assert.equal(setSshHostKey('gone', 'anthropic', 'sk-host'), false)
+    assert.deepEqual(sshHostKeyProviders('dev'), [])
+    assert.deepEqual(sshHostKeyProviders('gone'), [])
   })
 })

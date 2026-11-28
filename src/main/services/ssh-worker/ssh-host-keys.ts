@@ -112,7 +112,14 @@ export function setSshHostKey(hostId: string, provider: string, key: string): bo
     const to = destinationOf(hostId)
     const cipher = getSecretCipher()
     if (to === null || cipher === null || !isSecretEncryptionAvailable()) return false
-    keys.set(provider, { enc: cipher.encryptString(trimmed).toString('base64'), to })
+    let enc: string
+    try {
+      enc = cipher.encryptString(trimmed).toString('base64')
+    } catch {
+      // A keyring that is there but locked or refused: nothing is stored.
+      return false
+    }
+    keys.set(provider, { enc, to })
   }
   if (keys.size === 0) hosts.delete(hostId)
   else hosts.set(hostId, keys)

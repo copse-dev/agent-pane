@@ -389,5 +389,12 @@ describe("a worker's model calls, made by the app", () => {
     await collect(relay.provider('m'))
     assert.deepEqual(built, ['m:host-key'])
     assert.deepEqual(relayed, ['other', 'm', 'm', 'm'])
+
+    // Leased calls are charged against the turn's budget, as relayed ones are.
+    relay.placed('thread-1', app, { expiresAt: 9_000, routes: [route] })
+    const huge = relay.provider('m', undefined, { maxOutputTokens: 39_000_000 })
+    assert.deepEqual(await collect(huge), [{ type: 'text', text: 'here' }])
+    await assert.rejects(collect(huge), /token budget/)
+    assert.deepEqual(built, ['m:host-key', 'm:host-key'])
   })
 })
