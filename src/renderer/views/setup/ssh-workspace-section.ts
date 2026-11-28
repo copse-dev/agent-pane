@@ -77,10 +77,19 @@ export function createSshWorkspaceSection(
    * The keys made for this host alone, which its turns take with them so they
    * carry on with this computer closed. Never this computer's own keys.
    */
-  function hostKeys(host: SshWorkspaceHost, providers: readonly string[]): HTMLElement {
+  const openKeyBoxes = new Set<string>()
+
+  function hostKeys(host: SshWorkspaceHost, providers: readonly string[]): HTMLDetailsElement {
+    // Folded by default, so the host list stays one line a host; it stays
+    // open across a re-render once the user opened it.
+    const title =
+      providers.length === 0
+        ? 'Keys for this host'
+        : `Keys for this host: ${providers.map(providerLabel).join(', ')}`
     const box = el(
-      'div',
+      'details',
       { class: 'ssh-host-keys' },
+      el('summary', { class: 'ssh-host-keys-summary' }, title),
       el(
         'p',
         { class: 'field-hint' },
@@ -165,6 +174,11 @@ export function createSshWorkspaceSection(
         })
     })
     box.append(el('div', { class: 'ssh-host-key-add' }, providerSelect, keyInput, save))
+    box.open = openKeyBoxes.has(host.id)
+    box.addEventListener('toggle', () => {
+      if (box.open) openKeyBoxes.add(host.id)
+      else openKeyBoxes.delete(host.id)
+    })
     return box
   }
 

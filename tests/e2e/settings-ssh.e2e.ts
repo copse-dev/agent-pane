@@ -210,6 +210,10 @@ describe('SSH settings section', function () {
     await $('.settings-nav-btn[data-section="ssh"]').click()
     const sshSection = settingsSection('ssh')
     const row = sshSection.$('.ssh-host-row')
+    // Folded until opened, so the host list stays one line a host.
+    await expect(row.$('.ssh-host-keys-summary')).toHaveText('Keys for this host')
+    await expect(row.$('.ssh-host-keys .field-hint')).not.toBeDisplayed()
+    await row.$('.ssh-host-keys-summary').click()
     await expect(row.$('.ssh-host-keys')).toBeDisplayed()
     await expect(row.$('.ssh-host-keys .field-hint')).toHaveText(
       expect.stringContaining('can read the key and keep it'),
@@ -251,6 +255,9 @@ describe('SSH settings section', function () {
     if (saved === 'saved') {
       await expect(sshSection.$('.ssh-host-key')).toHaveText(
         expect.stringContaining('Anthropic key saved'),
+      )
+      await expect(sshSection.$('.ssh-host-keys-summary')).toHaveText(
+        'Keys for this host: Anthropic',
       )
       await assertKitButtonChrome('.ssh-host-key-remove', 'secondary')
       await saveElementScreenshot(

@@ -196,6 +196,12 @@
   display: grid;
   gap: var(--spacing-sm);
 }
+.ssh-host-keys-summary {
+  width: fit-content;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
 .ssh-host-keys .field-hint {
   margin: 0;
 }
