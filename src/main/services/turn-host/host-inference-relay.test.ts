@@ -351,4 +351,43 @@ describe("a worker's model calls, made by the app", () => {
     await collect(relay.provider('m'))
     assert.deepEqual(answered, ['first', 'second', 'second'])
   })
+  it("makes a turn's leased models' calls here, with the leased key, until the turn ends or it expires", async () => {
+    const clock = { now: 1_000 }
+    const built: string[] = []
+    const relay = new HostInferenceRelay({
+      now: (): number => clock.now,
+      buildLeased: (route): LLMProvider => ({
+        stream: async function* (): AsyncIterable<ProviderStreamChunk> {
+          built.push(`${route.model}:${route.apiKey}`)
+          await Promise.resolve()
+          yield { type: 'text', text: 'here' }
+        },
+      }),
+    })
+    const relayed: string[] = []
+    const { app } = await joined(relay, async function* (request) {
+      relayed.push(request.model)
+      await Promise.resolve()
+      yield { type: 'text', text: 'app' }
+    })
+    const route = {
+      model: 'm',
+      description: { kind: 'anthropic' as const, model: 'm', apiKeySlug: 'anthropic', params: {} },
+      apiKey: 'host-key',
+    }
+    relay.placed('thread-1', app, { expiresAt: 2_000, routes: [route] })
+    assert.deepEqual(await collect(relay.provider('m')), [{ type: 'text', text: 'here' }])
+    // Another model, and another thread's turn, still go to the app.
+    await collect(relay.provider('other'))
+    await runWithActiveRunIdentity('thread-2', () => collect(relay.provider('m')))
+    // Expired: no call is made with the key.
+    clock.now = 2_000
+    await collect(relay.provider('m'))
+    // A new turn's lease, dropped when it ends.
+    relay.placed('thread-1', app, { expiresAt: 9_000, routes: [route] })
+    relay.placed('thread-1', null)
+    await collect(relay.provider('m'))
+    assert.deepEqual(built, ['m:host-key'])
+    assert.deepEqual(relayed, ['other', 'm', 'm', 'm'])
+  })
 })
