@@ -15,6 +15,7 @@ import type {
   TurnHostLinkDependencies,
   TurnPlacement,
 } from '../turn-host/turn-host-link.ts'
+import { sshHostKeyLease, sshHostKeyProviders } from './ssh-host-keys.ts'
 import {
   connectTurnHost,
   type HostInferRequest,
@@ -545,6 +546,11 @@ export function createSshTurnHosts(
     wait: (ms) => delay(ms),
     now: Date.now,
     log: launch.log,
+    // Only the keys the user gave this host, never this computer's own.
+    keys: (hostId, models, expiresAt) =>
+      sshHostKeyProviders(hostId).length === 0
+        ? Promise.resolve(undefined)
+        : sshHostKeyLease(hostId, models, expiresAt),
   })
   return turnHosts
 }

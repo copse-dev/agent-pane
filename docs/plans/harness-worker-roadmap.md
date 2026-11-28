@@ -215,7 +215,17 @@ _State._ R3 is built in five steps:
      - commands on the host run unconfined once the user allows them, as an SSH thread's
        do today, and background commands do not run there;
      - there is no e2e of a whole turn yet (step 5).
-4. **The opt-in key lease.**
+4. **The opt-in key lease.** Built. The user opts a host in from its row in SSH settings by
+   adding a provider key made for that host alone, never the laptop's own key (decided
+   28 November 2026), so it can be revoked at the provider without touching anything else.
+   The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and removing the host
+   forgets them. Each SSH turn resolves its model and the role models its settings name; each
+   one whose provider the host has a key for goes in the dispatch (`keys`, protocol 5) with
+   the resolved provider and the key. The worker makes those models' calls itself
+   (`host-inference-relay.ts`), in memory, until the turn ends or four hours pass; every other
+   call is still relayed to the app. Local servers are never leased.
+   - **Still open in step 4:** a turn the worker starts by itself (a wake) gets no keys, so
+     it still needs the app; a key revoked at the provider shows as that provider's own error.
 5. **The exit gate** as an e2e.
 
 ### R4. External coding agents inside the worker
@@ -316,7 +326,8 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 1. **Thread files for a remote worker live on that machine,** with a read-only mirror on the
    laptop (R3).
 2. **Keys stay on the laptop unless the user opts a host in** to a short-lived key scoped
-   to the lease (R3, R8). Decided 27 November 2026.
+   to the lease (R3, R8). Decided 27 November 2026. The key is one the user made for that
+   host alone, never the laptop's own (decided 28 November 2026).
 3. **Order after R2.** Recommended: R3 (SSH), then R4, R5, R6, R7, then R8.
 
 ## Product areas

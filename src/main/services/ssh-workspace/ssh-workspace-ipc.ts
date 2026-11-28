@@ -4,6 +4,7 @@ import type { SshConnectionState } from '@shared/types/ssh-workspace.ts'
 import {
   assertMainFrameSender,
   IpcValidationError,
+  keyProviderSchema,
   parseIpcArgs,
   zPathString,
   zSshHostId,
@@ -15,6 +16,11 @@ import { listRemoteDirectory, registerRemoteWorkspaceRoot } from './remote-direc
 import { z } from 'zod'
 import { forgetSshCredentials } from './ssh-credential-cache.ts'
 import { listStoredSshCredentialHostIds } from './ssh-credential-store.ts'
+import {
+  forgetSshHostKeys,
+  setSshHostKey,
+  sshHostKeyProviders,
+} from '../ssh-worker/ssh-host-keys.ts'
 
 const sshBrowseSchema = z.tuple([zSshHostId, zPathString])
 
@@ -45,6 +51,26 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
   ipcMain.handle('ssh-workspace:list-credential-host-ids', (event) => {
     assertMainFrameSender(event, win)
     return listStoredSshCredentialHostIds()
+  })
+
+  ipcMain.handle('ssh-workspace:list-host-key-providers', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return sshHostKeyProviders(parseIpcArgs(zSshHostId, rawArgs))
+  })
+
+  // A key the user made for this host alone, which its turns take with them.
+  ipcMain.handle('ssh-workspace:set-host-key', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [hostId, provider, key] = parseIpcArgs(
+      z.tuple([zSshHostId, keyProviderSchema, z.string().max(8192)]),
+      rawArgs,
+    )
+    return setSshHostKey(hostId, provider, key)
+  })
+
+  ipcMain.handle('ssh-workspace:forget-host-keys', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    forgetSshHostKeys(parseIpcArgs(zSshHostId, rawArgs))
   })
 
   ipcMain.handle('ssh-workspace:forget-credentials', async (event, ...rawArgs) => {

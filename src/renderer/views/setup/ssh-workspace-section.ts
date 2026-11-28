@@ -13,6 +13,16 @@ import { createSshHostFields } from './ssh-host-fields.ts'
 
 export { slugifyHostId, upsertHost, removeHost } from './ssh-host-helpers.ts'
 
+/** Providers a host can be given a key of its own for. */
+const HOST_KEY_PROVIDERS = ['anthropic', 'openai', 'openrouter'] as const
+
+function providerLabel(provider: string): string {
+  if (provider === 'anthropic') return 'Anthropic'
+  if (provider === 'openai') return 'OpenAI'
+  if (provider === 'openrouter') return 'OpenRouter'
+  return provider
+}
+
 export interface SshWorkspaceSection {
   root: HTMLFieldSetElement
   refresh: (signal?: AbortSignal) => Promise<void>
@@ -63,6 +73,84 @@ export function createSshWorkspaceSection(
     hostFields.reset()
   }
 
+  /**
+   * The keys made for this host alone, which its turns take with them so they
+   * carry on with this computer closed. Never this computer's own keys.
+   */
+  function hostKeys(host: SshWorkspaceHost, providers: readonly string[]): HTMLElement {
+    const box = el(
+      'div',
+      { class: 'ssh-host-keys' },
+      el(
+        'p',
+        { class: 'field-hint' },
+        'Keys for this host only. With “Run each turn in a background process” on (Experimental), a turn here takes its key with it, so it keeps running while this computer sleeps. Make a separate key at the provider for this host, so you can revoke it on its own.',
+      ),
+    )
+    for (const provider of providers) {
+      const remove = el('button', { type: 'button', class: 'ssh-host-key-remove' }, 'Remove')
+      remove.addEventListener('click', () => {
+        void api.sshWorkspace.setHostKey(host.id, provider, '').then(() => {
+          setInlineStatus(
+            status,
+            'ok',
+            `Removed the ${providerLabel(provider)} key for “${host.label}”.`,
+          )
+          return renderHosts()
+        })
+      })
+      box.append(
+        el(
+          'div',
+          { class: 'ssh-host-key' },
+          el('span', {}, `${providerLabel(provider)} key saved`),
+          remove,
+        ),
+      )
+    }
+    const providerSelect = el('select', {
+      class: 'ssh-host-key-provider',
+      'aria-label': 'Provider',
+    })
+    for (const provider of HOST_KEY_PROVIDERS)
+      providerSelect.append(el('option', { value: provider }, providerLabel(provider)))
+    const keyInput = el('input', {
+      type: 'password',
+      class: 'ssh-host-key-input',
+      autocomplete: 'off',
+      'aria-label': `Key for ${host.label}`,
+      placeholder: 'Key for this host',
+    })
+    const save = el(
+      'button',
+      { type: 'button', class: 'ui-btn ui-btn-secondary ssh-host-key-save' },
+      'Save key',
+    )
+    save.addEventListener('click', () => {
+      const key = keyInput.value.trim()
+      if (key === '') return
+      void api.sshWorkspace.setHostKey(host.id, providerSelect.value, key).then((saved) => {
+        keyInput.value = ''
+        if (!saved) {
+          setInlineStatus(
+            status,
+            'error',
+            'The key was not saved: this computer has no keychain to encrypt it.',
+          )
+          return
+        }
+        setInlineStatus(
+          status,
+          'ok',
+          `Saved a ${providerLabel(providerSelect.value)} key for “${host.label}”.`,
+        )
+        return renderHosts()
+      })
+    })
+    box.append(el('div', { class: 'ssh-host-key-add' }, providerSelect, keyInput, save))
+    return box
+  }
+
   async function renderHosts(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return
     clear(hostList)
@@ -70,8 +158,16 @@ export function createSshWorkspaceSection(
       api.settings.get('sshWorkspaceHosts'),
       api.sshWorkspace.listCredentialHostIds(),
     ])
-    if (signal?.aborted) return
     const list = parseSshWorkspaceHosts(rawHosts)
+    const keyProviders = new Map(
+      await Promise.all(
+        list.map(async (host): Promise<[string, string[]]> => [
+          host.id,
+          await api.sshWorkspace.listHostKeyProviders(host.id),
+        ]),
+      ),
+    )
+    if (signal?.aborted) return
     const credentialHosts = new Set(credentialHostIds)
     if (list.length === 0) {
       hostList.append(el('p', { class: 'field-hint' }, 'No SSH hosts configured yet.'))
@@ -115,13 +211,14 @@ export function createSshWorkspaceSection(
         actions.append(forget)
       }
       actions.append(el('button', { type: 'button', class: 'ssh-host-delete' }, 'Remove'))
-      row.append(summary, actions)
+      row.append(summary, actions, hostKeys(host, keyProviders.get(host.id) ?? []))
       row.querySelector('.ssh-host-edit')?.addEventListener('click', () => {
         hostFields.edit(host)
       })
       row.querySelector('.ssh-host-delete')?.addEventListener('click', () => {
         void api.sshWorkspace
           .forgetCredentials(host.id)
+          .then(() => api.sshWorkspace.forgetHostKeys(host.id))
           .then(() => persistHosts(removeHost(list, host.id)))
       })
       hostList.append(row)
