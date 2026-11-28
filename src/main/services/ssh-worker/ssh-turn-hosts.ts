@@ -15,7 +15,11 @@ import type {
   TurnHostLinkDependencies,
   TurnPlacement,
 } from '../turn-host/turn-host-link.ts'
-import { connectTurnHost, type HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import {
+  connectTurnHost,
+  type HostInferRequest,
+  type HostKeyLease,
+} from '../turn-host/turn-host-protocol.ts'
 import {
   turnCannotRunOn,
   type TurnNeeds,
@@ -64,6 +68,12 @@ export interface SshTurnHostDependencies {
   wait: (ms: number) => Promise<void>
   now: () => number
   log: (line: string) => void
+  /**
+   * The keys the user leased this host for a turn on these models, which it
+   * then makes those calls with while the app is away; none when the user
+   * opted this host in to none (`harness-worker-roadmap.md` R3 step 4).
+   */
+  keys?: (hostId: string, models: string[], expiresAt: number) => Promise<HostKeyLease | undefined>
 }
 
 /** What a run needs of its host's link. */
@@ -257,6 +267,20 @@ export class SshTurnHosts {
     this.heldThere.delete(threadId)
   }
 
+  /** The keys this turn takes to its host, for at most its time limit; none on a failure to read them. */
+  private async leasedKeys(
+    hostId: string,
+    thread: RunningThread,
+  ): Promise<HostKeyLease | undefined> {
+    if (this.deps.keys === undefined) return undefined
+    try {
+      return await this.deps.keys(hostId, [...thread.models], thread.startedAt + TURN_WALL_CLOCK_MS)
+    } catch (error) {
+      this.deps.log(`[ssh-worker] no keys leased to ${hostId} for this turn: ${String(error)}`)
+      return undefined
+    }
+  }
+
   private async runOnHost(
     thread: RunningThread,
     project: SeededProject,
@@ -295,8 +319,9 @@ export class SshTurnHosts {
     host.link.profileChanged()
     thread.link = host.link
     const unfollow = this.deps.follow(host.link, threadId)
+    const keys = await this.leasedKeys(hostId, thread)
     try {
-      const placement = await host.link.run(project.id, threadId, payload, needs)
+      const placement = await host.link.run(project.id, threadId, payload, needs, keys)
       // The worker took the thread by itself since it was given it (a wake):
       // the app must not run it too.
       if (placement === 'app' && (await this.held(hostId, host.node, project.id, threadId)))

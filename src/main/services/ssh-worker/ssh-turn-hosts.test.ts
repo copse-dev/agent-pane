@@ -4,7 +4,7 @@ import type { SshExecResult } from '@shared/types/ssh-workspace.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import type { TurnPlacement } from '../turn-host/turn-host-link.ts'
-import type { HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import type { HostKeyLease, HostInferRequest } from '../turn-host/turn-host-protocol.ts'
 import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 
 const TURNS: WorkerCapabilities = { ...NO_CAPABILITIES, roles: ['turns'] }
@@ -84,7 +84,7 @@ function hosts(
     smallTasksModel: 'small',
   }),
   capabilities: WorkerCapabilities = TURNS,
-): { hosts: SshTurnHosts; events: string[] } {
+): { hosts: SshTurnHosts; events: string[]; deps: SshTurnHostDependencies } {
   const events: string[] = []
   const link: SshTurnHostLink = {
     stop: (threadId): void => {
@@ -98,8 +98,9 @@ function hosts(
     profileChanged: (): void => {
       events.push('profile-changed')
     },
-    run: async (): Promise<TurnPlacement> => {
+    run: async (_projectId, _threadId, _payload, _needs, keys): Promise<TurnPlacement> => {
       events.push('run')
+      if (keys !== undefined) events.push(`keys ${JSON.stringify(keys)}`)
       onRun?.()
       return placement
     },
@@ -139,7 +140,7 @@ function hosts(
     now: () => clock.now,
     log: () => undefined,
   }
-  return { hosts: new SshTurnHosts(deps), events }
+  return { hosts: new SshTurnHosts(deps), events, deps }
 }
 
 describe("an SSH thread's turns on its host", () => {
@@ -151,6 +152,28 @@ describe("an SSH thread's turns on its host", () => {
     // Stores, what the host has of the thread, whether the turn still holds
     // it there, then the copy back.
     assert.deepEqual(ran, ['stores', 'state', 'state', 'mirror'])
+  })
+
+  it('leases the turn the keys the user gave its host, for its models and time limit', async () => {
+    const { deps, events } = hosts(connection().connection, 'host')
+    const asked: string[] = []
+    const turnHosts = new SshTurnHosts({
+      ...deps,
+      keys: (hostId, models, expiresAt): Promise<HostKeyLease> => {
+        asked.push(`${hostId} ${models.join(',')} ${String(expiresAt - clock.now)}`)
+        return Promise.resolve({ expiresAt, routes: [] })
+      },
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.deepEqual(asked, [`dev m,small ${String(4 * 60 * 60_000)}`])
+    assert.ok(events.some((event) => event.startsWith('keys ')))
+
+    // Keys that cannot be read leave the turn to relay its calls.
+    const failing = new SshTurnHosts({
+      ...deps,
+      keys: (): Promise<HostKeyLease> => Promise.reject(new Error('locked')),
+    })
+    assert.equal(await failing.run('dev', PROJECT, 't2', '{}', NEEDS), 'host')
   })
 
   it('refuses a prompt for a thread still running there, and stops it there', async () => {
