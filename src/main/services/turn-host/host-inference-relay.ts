@@ -134,11 +134,11 @@ export class HostInferenceRelay {
       this.leases.set(threadId, { lease: keys, spent: 0 })
   }
 
-  /** The leased key a call of this thread's turn makes `model` with, while it has not expired. */
+  /** This thread's turn's lease while it has not expired, and the route it gives `model`. */
   private leasedRoute(
     threadId: string | null,
     model: string,
-  ): { route: LeasedRoute; held: { spent: number } } | undefined {
+  ): { route: LeasedRoute | undefined; held: { spent: number } } | undefined {
     if (threadId === null || this.buildLeased === undefined) return undefined
     const held = this.leases.get(threadId)
     if (held === undefined) return undefined
@@ -147,7 +147,7 @@ export class HostInferenceRelay {
       return undefined
     }
     const route = held.lease.routes.find((candidate) => candidate.model === model)
-    return route === undefined ? undefined : { route, held }
+    return { route, held }
   }
 
   /** An app's line closed: its calls fail, and later ones go to another app. */
@@ -192,12 +192,15 @@ export class HostInferenceRelay {
       stream: (messages, tools, signal, options): AsyncIterable<ProviderStreamChunk> => {
         const threadId = getActiveRunThread()
         const leased = this.leasedRoute(threadId, model)
-        if (leased !== undefined && this.buildLeased !== undefined) {
-          // Charged as the app charges the calls it makes for a host, so a
-          // turn left running with the laptop closed stops at the same cap.
+        if (leased !== undefined) {
+          // A turn holding keys is charged here for every call, made here or
+          // relayed, as the app charges the calls it makes for a host: one
+          // cap for the whole turn, even with the laptop closed.
           const tokens = callTokens(messages, tools, opts.maxOutputTokens)
           if (leased.held.spent + tokens > TURN_TOKEN_BUDGET) return overBudget()
           leased.held.spent += tokens
+        }
+        if (leased?.route !== undefined && this.buildLeased !== undefined) {
           return this.buildLeased(leased.route, promptCacheKey, opts).stream(
             messages,
             tools,

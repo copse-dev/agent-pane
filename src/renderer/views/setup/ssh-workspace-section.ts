@@ -127,6 +127,8 @@ export function createSshWorkspaceSection(
       type: 'password',
       class: 'ssh-host-key-input',
       autocomplete: 'off',
+      // The longest key a turn can carry to its host.
+      maxlength: '4096',
       'aria-label': `Key for ${host.label}`,
       placeholder: 'Key for this host',
     })

@@ -395,6 +395,12 @@ describe("a worker's model calls, made by the app", () => {
     const huge = relay.provider('m', undefined, { maxOutputTokens: 39_000_000 })
     assert.deepEqual(await collect(huge), [{ type: 'text', text: 'here' }])
     await assert.rejects(collect(huge), /token budget/)
+    // Relayed calls of the same turn count against the same cap.
+    await assert.rejects(
+      collect(relay.provider('other', undefined, { maxOutputTokens: 1_000_000 })),
+      /token budget/,
+    )
     assert.deepEqual(built, ['m:host-key', 'm:host-key'])
+    assert.deepEqual(relayed, ['other', 'm', 'm', 'm'])
   })
 })
