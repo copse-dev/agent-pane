@@ -1,6 +1,9 @@
 import { $, $$, browser, expect } from '@wdio/globals'
 import {
   parkPointer,
+  prepareE2eScreenshot,
+  savePreparedAppScreenshot,
+  withCaptureFrame,
   saveAppScreenshot,
   waitForImagesSettled,
   waitForSettledLayout,
@@ -330,6 +333,45 @@ describe('concise thread view states', () => {
         .map((node) => node.querySelector('.message-model')?.textContent.trim() ?? ''),
     )
     expect(labels).toEqual(['Claude Opus 5.5', '', 'Claude Haiku 4.5', '', 'Claude Opus 5.5', ''])
-    await saveAppScreenshot('concise-state-model-switch.png')
+    const windowSize = await browser.getWindowSize()
+    try {
+      await browser.setWindowSize(1280, 1000)
+      await withCaptureFrame(async () => {
+        await prepareE2eScreenshot({ width: 1280, height: 1000 })
+        await browser.execute(() => {
+          document.querySelector('.messages-list')?.scrollTo({ top: 0, behavior: 'instant' })
+        })
+        await waitForSettledLayout('#app')
+        const assertModelLabelsFit = async (): Promise<void> => {
+          const visible = await browser.execute(() => {
+            const viewport = document.querySelector('.messages-list')?.getBoundingClientRect()
+            if (!viewport) return []
+            return [...document.querySelectorAll('.messages-list .message-model')]
+              .filter((label) => label.textContent.trim())
+              .map((label) => {
+                const rect = label.getBoundingClientRect()
+                return (
+                  rect.top >= viewport.top &&
+                  rect.bottom <= viewport.bottom &&
+                  rect.left >= viewport.left &&
+                  rect.right <= viewport.right &&
+                  label.contains(
+                    document.elementFromPoint(
+                      rect.left + rect.width / 2,
+                      rect.top + rect.height / 2,
+                    ),
+                  )
+                )
+              })
+          })
+          expect(visible).toEqual([true, true, true])
+        }
+        await assertModelLabelsFit()
+        await savePreparedAppScreenshot('concise-state-model-switch.png')
+        await assertModelLabelsFit()
+      })
+    } finally {
+      await browser.setWindowSize(windowSize.width, windowSize.height)
+    }
   })
 })

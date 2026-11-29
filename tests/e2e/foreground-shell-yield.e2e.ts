@@ -255,6 +255,12 @@ describe('bounded foreground command yielding', function () {
       await expect(changes.$('.follow-up-stat-del')).toHaveText('-0')
       await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
       await expectPhase('running', /^Background task \S+$/)
+      // Framing can rebuild this live card. Reopen its logs only when needed,
+      // then verify the original process output in the final capture state.
+      const logs = $(`${card} .tool-task-logs-output pre`)
+      if (!(await logs.isDisplayed())) await $(`${card} .tool-task-logs-button`).click()
+      await expect(logs).toBeDisplayed()
+      await expect(logs).toHaveText('checkpoint saved; bounded check is running')
     })
     const wakeCount = (await $$('.msg-machine-origin').getElements()).length
     writeFileSync(join(root, 'release.txt'), '')

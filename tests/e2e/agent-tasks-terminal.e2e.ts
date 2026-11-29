@@ -5,6 +5,7 @@ import { approveUnsandboxedTerminalIfPrompted } from './helpers/terminal-approva
 import { installMockScenario } from './helpers/mock-scenario.ts'
 import { saveAppScreenshot, saveElementScreenshot } from './helpers/screenshot.ts'
 import { waitForAgentIdle } from './helpers.ts'
+import { expectCleanSidebarCheckout } from './helpers/sidebar-readiness.ts'
 
 // Drives a real run_shell tool call through the mock LLM and asserts it surfaces
 // as an "Agent tasks" entry in the Terminal tab's left rail; selecting it shows
@@ -259,7 +260,9 @@ describe('agent tasks in terminal tab', () => {
         ),
       { timeout: 5_000, timeoutMsg: 'completed output must stay at the deterministic start' },
     )
-    await saveAppScreenshot('agent-tasks-over-cap-output.png')
+    await saveAppScreenshot('agent-tasks-over-cap-output.png', undefined, async () => {
+      await expectCleanSidebarCheckout('e2e-agent-tasks-project')
+    })
     await scenario.assertComplete()
   })
 })
