@@ -46,8 +46,11 @@
     openStacks: new Set(),
     openFiles: new Set(),
   }
-  if (params.get('pr')) state.selected = { kind: 'pr', id: Number(params.get('pr')) }
-  if (params.get('ws')) state.selected = { kind: 'ws', id: params.get('ws') }
+  const requestedPr = Number(params.get('pr'))
+  const requestedWorkstream = params.get('ws')
+  if (prs.has(requestedPr)) state.selected = { kind: 'pr', id: requestedPr }
+  if (streamById.has(requestedWorkstream)) state.selected = { kind: 'ws', id: requestedWorkstream }
+  const hasRequestedSelection = state.selected !== null
   if (params.get('expand')) {
     for (const id of params.get('expand').split(',')) state.openStacks.add(id)
   }
@@ -380,10 +383,10 @@
           'Workstreams',
           'Linked by stacks, shared files, plan docs or titles',
           streams.length,
-          new Set(),
+          state.collapsed,
         ),
       )
-      for (const ws of streams) {
+      for (const ws of state.collapsed.has('streams') && !state.filter.trim() ? [] : streams) {
         section.append(
           h(
             'button',
@@ -1026,7 +1029,7 @@
       .sort((a, b) => b.number - a.number)[0]
     if (first) state.selected = { kind: 'pr', id: first.number }
   }
-  workbench.dataset.show = params.get('pr') || params.get('ws') ? 'detail' : 'list'
+  workbench.dataset.show = hasRequestedSelection ? 'detail' : 'list'
   renderLaneBar()
   render()
 })()

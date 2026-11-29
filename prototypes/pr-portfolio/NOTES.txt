@@ -154,3 +154,12 @@ pnpm exec oxfmt --check prototypes/pr-portfolio: passed.
 Screenshots are standalone browser mocks, not Electron screenshots. No app
 implementation or full-repository check is claimed.
 
+
+Navigation regression follow-up (2026-11-29)
+The Workstreams disclosure now keeps its collapsed state across filtering and
+rerenders. Unknown pr/ws deep links return to the list without interrupting
+navigation; valid links still open the requested detail.
+Focused Chrome 158 WDIO coverage: 4 passed. The original snapshot failed the
+collapse and both unknown-link cases; the valid-link case already passed.
+Reviewed local collapsed-workstreams and known-deep-link captures. CI reference
+acceptance and a full-repository check are separate from this focused evidence.
