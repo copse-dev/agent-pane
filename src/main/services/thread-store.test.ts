@@ -1616,6 +1616,46 @@ describe('thread-store', () => {
       )
     })
 
+    it('still sees a same-size spine replaced by another process during one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      // Between this process's check of the spine and its append, another
+      // process replaces the spine the way every whole-spine writer does (a
+      // temporary file renamed over it), with content of exactly the same length.
+      const stat = fsPromises.stat.bind(fsPromises)
+      let armed = true
+      mock.method(fsPromises, 'stat', async (...args: Parameters<typeof fsPromises.stat>) => {
+        const result = await stat(...args)
+        if (armed && args[0] === eventsPath) {
+          armed = false
+          const before = readFileSync(eventsPath, 'utf8')
+          assert.ok(before.includes('"id":"u1"'))
+          fs.writeFileSync(`${eventsPath}.other.tmp`, before.replace('"id":"u1"', '"id":"u2"'))
+          fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
+        }
+        return result
+      })
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+      mock.restoreAll()
+      assert.equal(armed, false, 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [['u2', 'hello, revised']],
+      )
+    })
+
     it('does not cache a message id when its asynchronous spine append fails', async () => {
       await createThread('proj-1', thread('t1'))
       const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')

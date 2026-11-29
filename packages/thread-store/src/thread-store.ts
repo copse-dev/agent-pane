@@ -491,6 +491,12 @@ interface KnownMessageIds {
 interface EventsStamp {
   size: number
   mtimeMs: number
+  /**
+   * Every writer that replaces the whole spine (this store, the SSH worker's
+   * copy back) writes a temporary file and renames it over, so a new inode
+   * means the file was replaced, whatever its size and mtime say.
+   */
+  ino: number
 }
 
 const knownMessageIdsByDir = new Map<string, KnownMessageIds>()
@@ -502,28 +508,37 @@ function invalidateKnownMessageIds(dir: string): void {
 async function eventsStamp(dir: string): Promise<EventsStamp | null> {
   try {
     const stat = await fsPromises.stat(join(dir, EVENTS_FILE))
-    return { size: stat.size, mtimeMs: stat.mtimeMs }
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino }
   } catch {
     return null
   }
 }
 
 /** A stamp no file has: the cache it is on is seeded again on next use. */
-const UNMATCHED_STAMP: EventsStamp = { size: -1, mtimeMs: -1 }
+const UNMATCHED_STAMP: EventsStamp = { size: -1, mtimeMs: -1, ino: -1 }
 
 const sameStamp = (a: EventsStamp | null, b: EventsStamp | null): boolean =>
-  a === null || b === null ? a === b : a.size === b.size && a.mtimeMs === b.mtimeMs
+  a === null || b === null
+    ? a === b
+    : a.size === b.size && a.mtimeMs === b.mtimeMs && a.ino === b.ino
 
 /**
  * This process just wrote the spine and expects it to be \`expectedSize\` bytes.
- * Keep the cache only when it is: any other size means another process (a turn
- * host, say) wrote it too, and the next append reseeds.
+ * Keep the cache only when it is, and, after an append, only when it is still
+ * the same file: any other size, or a file another process (a turn host, say)
+ * renamed over it in the meantime, and the next append reseeds. \`replaced\` is
+ * for this process's own whole-spine rewrite, which makes a new file itself.
  */
-async function noteOwnSpineWrite(dir: string, expectedSize: number): Promise<void> {
+async function noteOwnSpineWrite(
+  dir: string,
+  expectedSize: number,
+  { replaced = false }: { replaced?: boolean } = {},
+): Promise<void> {
   const cached = knownMessageIdsByDir.get(dir)
   if (!cached) return
   const stamp = await eventsStamp(dir)
-  if (stamp?.size === expectedSize) cached.stamp = stamp
+  const sameFile = replaced || cached.stamp === null || cached.stamp.ino === stamp?.ino
+  if (stamp?.size === expectedSize && sameFile) cached.stamp = stamp
   else knownMessageIdsByDir.delete(dir)
 }
 
@@ -535,7 +550,8 @@ async function noteOwnSpineWrite(dir: string, expectedSize: number): Promise<voi
  *
  * The cache moves on only when the file is still the one it was seeded from:
  * another process may have rewritten it since, even to the same length, and
- * then the next append must reseed.
+ * then the next append must reseed. A rewrite that lands between that check and
+ * the append replaces the file, which {@link noteOwnSpineWrite} sees.
  */
 async function appendOwnSpineLine(
   dir: string,
@@ -2481,7 +2497,7 @@ async function appendMessageUnqueued(
     else entries.push({ raw, line })
     const spine = serializeSpineEntries(entries)
     await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
-    await noteOwnSpineWrite(dir, Buffer.byteLength(spine))
+    await noteOwnSpineWrite(dir, Buffer.byteLength(spine), { replaced: true })
     if (previous?.type === 'message') await removeSupersededProse(dir, previous, entries)
   }
   // The sidebar's PR chip is derived from links in message text, which a
