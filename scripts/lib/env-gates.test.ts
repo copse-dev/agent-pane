@@ -60,6 +60,78 @@ describe('collectEnvGates', () => {
 })
 
 describe('workflow matching', () => {
+  it('does not treat quoted shell operators or printed multiline text as execution', () => {
+    for (const code of [
+      'echo "diagnostic; node b.mts"',
+      "echo 'diagnostic && npm run bench:agent'",
+      'printf "%s" "diagnostic || node b.mts"',
+      'echo "diagnostic\nnode b.mts"',
+      'echo diagnostic \\; node b.mts',
+      'echo diagnostic # ; node b.mts',
+      'echo diagnostic ' + String.fromCharCode(92) + '\nnode b.mts',
+      '"A_E2E=1" node b.mts',
+    ]) {
+      assert.equal(
+        workflowRunsScript(
+          `run: |\n${code
+            .split('\n')
+            .map((line) => `  ${line}`)
+            .join('\n')}\n`,
+          'bench:agent',
+          'node b.mts',
+        ),
+        false,
+        code,
+      )
+    }
+    assert.equal(workflowSetsVariable('run: echo "diagnostic; A_E2E=1 npm test"\n', 'A_E2E'), false)
+    assert.equal(workflowSetsVariable('run: \'"A_E2E=1" npm test\'\n', 'A_E2E'), false)
+    assert.equal(
+      workflowRunsScript('description: |\n  node b.mts\n', 'bench:agent', 'node b.mts'),
+      false,
+    )
+    assert.equal(
+      workflowRunsScript(
+        'run: echo "diagnostic; ignored" && node b.mts\n',
+        'bench:agent',
+        'node b.mts',
+      ),
+      true,
+    )
+  })
+
+  it('excludes heredoc bodies while retaining commands after their delimiters', () => {
+    const workflow = (code: string): string =>
+      `run: |\n${code
+        .split('\n')
+        .map((line) => `  ${line}`)
+        .join('\n')}\n`
+    for (const header of ["cat <<'EOF'", 'cat <<EOF', 'cat <<"EOF"', 'cat <<-EOF']) {
+      assert.equal(
+        workflowRunsScript(workflow(`${header}\nnode b.mts\nEOF`), 'bench:agent', 'node b.mts'),
+        false,
+        header,
+      )
+      assert.equal(
+        workflowRunsScript(
+          workflow(`${header}\nnode b.mts\nEOF\nnode b.mts`),
+          'bench:agent',
+          'node b.mts',
+        ),
+        true,
+        header,
+      )
+    }
+    assert.equal(
+      workflowSetsVariable(workflow("cat <<'EOF'\nA_E2E=1 npm test\nEOF"), 'A_E2E'),
+      false,
+    )
+    assert.equal(
+      workflowRunsScript(workflow("cat <<'EOF'\nnode b.mts"), 'bench:agent', 'node b.mts'),
+      false,
+    )
+  })
+
   it('sees an env key or an inline assignment, not a comment', () => {
     assert.ok(workflowSetsVariable(`env:\n  A_E2E: '1'\n`, 'A_E2E'))
     assert.ok(workflowSetsVariable(`run: A_E2E=1 npm test\n`, 'A_E2E'))
@@ -119,6 +191,16 @@ describe('validateEnvGateRegistry', () => {
       `gate A_E2E: ${workflow} no longer sets A_E2E, so its tests skip there`,
       `script bench:x: ${workflow} no longer runs it`,
     ])
+  })
+
+  it('rejects workflow coverage that only prints a command after a quoted separator', () => {
+    const errors = validateEnvGateRegistry(
+      registry(),
+      inputs({
+        workflows: new Map([[workflow, 'env:\n  A_E2E: 1\nrun: echo "diagnostic; node x.mts"\n']]),
+      }),
+    )
+    assert.deepEqual(errors, [`script bench:x: ${workflow} no longer runs it`])
   })
 
   it('fails on an unrecorded script, a stale entry, and an entry with no runs', () => {

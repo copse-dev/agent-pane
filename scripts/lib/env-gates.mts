@@ -1,5 +1,6 @@
 import ts from 'typescript'
 import { z } from 'zod'
+import { load } from 'js-yaml'
 
 /**
  * Inventory of opt-in test gates and manual-only scripts (#4387).
@@ -193,40 +194,131 @@ function propertyName(name: ts.PropertyName): string | undefined {
   return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined
 }
 
-/** Workflow text with YAML comment lines dropped, so a mention in prose is not a run. */
-function workflowCode(text: string): string {
-  return text
-    .split('\n')
-    .filter((line) => !/^\s*#/.test(line))
-    .join('\n')
+/** Inspect YAML run/env fields rather than workflow descriptions or comments. */
+function workflowExecution(workflow: string): { runs: string[]; variables: Set<string> } {
+  const runs: string[] = []
+  const variables = new Set<string>()
+  const record = z.record(z.string(), z.unknown())
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child)
+      return
+    }
+    const parsed = record.safeParse(value)
+    if (!parsed.success) return
+    const env = record.safeParse(parsed.data['env'])
+    if (env.success) for (const name of Object.keys(env.data)) variables.add(name)
+    const run = parsed.data['run']
+    if (typeof run === 'string') runs.push(run)
+    for (const child of Object.values(parsed.data)) visit(child)
+  }
+  try {
+    visit(load(workflow))
+  } catch {
+    // A malformed workflow cannot establish coverage for a registry entry.
+  }
+  return { runs, variables }
+}
+
+/** Offsets that are outside shell quotes, comments and backslash escapes. */
+function unquotedOffsets(code: string): Set<number> {
+  const offsets = new Set<number>()
+  let quote: "'" | '"' | null = null
+  let comment = false
+  let wordStarted = false
+  const continuedLineStarts = new Set<number>()
+  const heredocs: { delimiter: string; stripTabs: boolean }[] = []
+  for (let index = 0; index < code.length; index++) {
+    const char = code.charAt(index)
+    if (comment) {
+      if (char !== '\n') continue
+      comment = false
+    }
+    if (quote === null && char === '\n' && heredocs.length > 0) {
+      // A heredoc body is input data, even when it contains shell-looking lines.
+      // Recognize simple delimiters; refuse coverage for syntax we cannot prove.
+      for (const heredoc of heredocs) {
+        let start = index + 1
+        let closed = false
+        while (start < code.length) {
+          const end = code.indexOf('\n', start)
+          const stop = end === -1 ? code.length : end
+          const line = code.slice(start, stop)
+          if ((heredoc.stripTabs ? line.replace(/^\t+/, '') : line) === heredoc.delimiter) {
+            index = stop
+            closed = true
+            break
+          }
+          start = stop + 1
+        }
+        if (!closed) return new Set()
+      }
+      heredocs.length = 0
+      wordStarted = false
+      continue
+    }
+    if (quote === null && code.startsWith('<<', index)) {
+      const declaration = /^<<(-?)[\t ]*(?:'([^'\n]+)'|"([^"\n]+)"|([\w]+))(?=[\t ;&|\n]|$)/.exec(
+        code.slice(index),
+      )
+      if (declaration === null) return new Set()
+      heredocs.push({
+        delimiter: declaration[2] ?? declaration[3] ?? declaration[4] ?? '',
+        stripTabs: declaration[1] === '-',
+      })
+      index += declaration[0].length - 1
+      wordStarted = true
+      continue
+    }
+    if (char === '\\' && quote !== "'") {
+      if (code.charAt(index + 1) === '\n') continuedLineStarts.add(index + 2)
+      else wordStarted = true
+      index++
+      continue
+    }
+    if (quote !== null) {
+      if (char === quote) quote = null
+      continue
+    }
+    if (char === '#' && !wordStarted) {
+      comment = true
+      continue
+    }
+    if (!continuedLineStarts.has(index)) offsets.add(index)
+    if (char === "'" || char === '"') {
+      quote = char
+      wordStarted = true
+    } else {
+      wordStarted = !/[\s;&|()<>]/.test(char)
+    }
+  }
+  // Unterminated quoting cannot establish execution coverage.
+  return quote === null && heredocs.length === 0 ? offsets : new Set()
 }
 
 const escapeRegExp = (value: string): string => value.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const COMMAND_START = String.raw`(?:^[\t ]*|(?:&&|\|\||;)[\t ]*)(?:[A-Z_][A-Z0-9_]*=\S*[\t ]+)*`
 
-/**
- * The workflow sets `variable`: as an `env:` key, or as `VAR=value` where a
- * shell command starts. `echo "VAR=1"` only prints it.
- */
-export function workflowSetsVariable(workflow: string, variable: string): boolean {
-  const name = escapeRegExp(variable)
-  const envKey = `^[\\t ]*${name}:[\\t ]*\\S`
-  const assignment = `${COMMAND_START}(?:export[\\t ]+)?${name}=`
-  return new RegExp(`${envKey}|${assignment}`, 'm').test(workflowCode(workflow))
+function runsCommand(code: string, command: string): boolean {
+  const offsets = unquotedOffsets(code)
+  const expression = new RegExp(`${COMMAND_START}(?:${command})`, 'gm')
+  return [...code.matchAll(expression)].some((match) => offsets.has(match.index))
 }
 
-/**
- * Where a shell command starts: a line (after `- run:`), or after `&&`, `||`
- * or `;`, with optional `VAR=value` prefixes. Text inside `echo "..."` is not
- * a command start, so printing a command does not count as running it.
- */
-const COMMAND_START = String.raw`(?:^[\t ]*(?:-[\t ]*)?(?:run:[\t ]*\|?[\t ]*)?|(?:&&|\|\||;)[\t ]*)(?:[A-Z_][A-Z0-9_]*=\S*[\t ]+)*`
+/** The workflow sets an env key or starts a shell command with an assignment. */
+export function workflowSetsVariable(workflow: string, variable: string): boolean {
+  const { runs, variables } = workflowExecution(workflow)
+  return (
+    variables.has(variable) ||
+    runs.some((run) => runsCommand(run, `(?:export[\\t ]+)?${escapeRegExp(variable)}=`))
+  )
+}
 
-/** The workflow runs `script`, by name through npm or pnpm or by its command line. */
+/** Match simple command starts, excluding operators inside quotes and comments. */
 export function workflowRunsScript(workflow: string, script: string, command: string): boolean {
-  const code = workflowCode(workflow)
   const byName = `(?:npm run|pnpm run|pnpm) ${escapeRegExp(script)}(?![\\w:-])`
   const byCommand = `${escapeRegExp(command)}(?![\\w./-])`
-  return new RegExp(`${COMMAND_START}(?:${byName}|${byCommand})`, 'm').test(code)
+  return workflowExecution(workflow).runs.some((run) => runsCommand(run, `${byName}|${byCommand}`))
 }
 
 export interface EnvGateInputs {
