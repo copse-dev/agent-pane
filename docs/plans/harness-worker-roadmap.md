@@ -78,7 +78,7 @@ dialect.
 _Exit gate:_ the turn host and the container run host both pass one conformance suite for
 the schema, driven over a plain socket pair.
 
-_State (27 November 2026):_ first slice built. Both hosts open with `hello` and say what
+_State (27 November 2026):_ built. Both hosts open with `hello` and say what
 they can run (`worker-protocol/worker-capabilities.ts`): their roles, the kinds of model
 beyond Copse's own loop, plugin runtimes and the OS sandbox. The app checks a turn's needs
 against what the turn host said before it sends the turn, so a turn that would lose a
@@ -87,10 +87,14 @@ schemas into `dist/schemas/worker-protocol.schema.json`, with a committed manife
 (`schemas/worker-protocol.manifest.json`, `pnpm run gen:worker-protocol`) of each message's
 top-level fields that a test pins.
 `worker-conformance.test.ts` drives both hosts over a real local socket with raw lines.
-Still open: the container run host keeps its own messages for progress, rather than the
-turn host's chunk and snapshot stream, and payloads the ends pass on unread (stream
-chunks, snapshots, container records) have no shape in the schema yet, which a worker off
-this machine (R3) needs.
+The published schema gives the payloads the line passes on unread (stream chunks, snapshots,
+container records) the API protocol's types, and a host's thread prompt the window's command
+type less the fields the app adds. A task call is published only as the fields the app checks
+before it acts: its full input and result types are not in the API protocol yet. Describing
+them in full is open, for R3, before a worker on another machine writes task calls.
+The exit gate is met. One part moves to R5: the container run host still reports a run's
+progress as its own log and phase lines, and carries the turn stream only once it relays the
+guest's loop.
 
 ### R3. A worker on the SSH host
 
@@ -110,13 +114,126 @@ Two choices need deciding before building:
   worker that has to reach the laptop to write has not offloaded anything.
 - **Credentials (decided 27 November 2026).** Keys stay on the laptop by default: the
   remote worker's model calls go through the laptop, so a run pauses while it sleeps. The
-  user can opt a host in, per provider, to holding a short-lived key scoped to the worker's lease (the
-  offload plan's decision 8), and only then does a run carry on with the laptop closed.
+  user can opt a host in, per provider, to holding a key for its turns (the offload plan's
+  decision 8), and only then does a run carry on with the laptop closed. As built (step 4)
+  that key is long-lived: one the user made for that host alone, used only in the worker's
+  memory for each turn, and revoked at the provider.
   So R3 builds both paths: an inference relay over the forward, as container runs already
   proxy model calls through their host (`host-inference.ts`), and the opt-in key lease.
 
 _Exit gate:_ start a turn on an SSH thread, close the laptop for ten minutes, reopen it, and
 find the turn finished once with its transcript complete.
+
+_State._ R3 is built in five steps:
+
+1. **The worker on the host (done).**
+   - The turn host is bundled self-contained as `dist/main/ssh-worker.cjs`, with the
+     sandbox runtime packed beside it and the OS keychain stubbed out, so it runs on
+     the host's own Node (22.13 or later).
+   - `src/main/services/ssh-worker/` checks that Node, asks once per app run, uploads
+     the build when the host lacks it (to `~/.copse/worker/<build>/`, hash-checked and
+     renamed into place whole), starts it detached and forwards a local unix socket to
+     the one it serves over the ControlMaster.
+   - `tests/e2e/ssh-worker-start.e2e.ts` runs this against the fake SSH host and gets
+     the worker's hello over the forward.
+   - Nothing sends it turns yet.
+2. **The inference relay (done).** The worker starts with `--relay-inference`, so every
+   model call it makes (`buildProvider`) goes over the line as `infer` to the app that
+   attached last, which builds the provider with its own keys and streams the reply back
+   (`turn-host/host-inference-relay.ts`, `turn-host/app-inference.ts`; turn host
+   protocol 3). With no app attached a call waits for one, so a turn pauses while the
+   laptop sleeps; an app that goes away mid-reply, or goes quiet for 10 minutes (it says
+   `infer-alive` each minute while it works), fails that call. The worker keeps at most
+   8 calls open and holds the rest; a call too large for the line fails before it is
+   sent. The app answers only a host of its own version that said hello on that line,
+   and redacts known keys from any error it sends back.
+   Each call names the thread whose turn makes it (protocol 4); a call outside a turn is
+   not sent. A call goes to the app that sent the turn while that app is attached, else
+   to the latest app of the worker's own version: one that only asked the version, or
+   never said hello, gets no calls and no turns. The line reader scans each chunk once,
+   so a long call costs its length.
+   Still open: a relayed provider carries no compaction identity, an error's provider
+   status does not cross the line, and model calls that bypass `buildProvider` are not relayed.
+3. **SSH thread turns run on the host**, with the thread store there and a mirror kept on
+   the laptop (the user's choice, 2026-11-28). In parts:
+   - **A profile that outlives builds (done).** Every build serves
+     `~/.copse/worker/profile/`, which is the worker's `COPSE_DIR`. The app first only
+     asks which version serves it (a `probe` hello). A worker of a newer Copse is left
+     alone, and the user is told to update. One of an older Copse is told to retire, and
+     the start is retried until this build's answers; its turns wait for an app of its own
+     version, which an update leaves none of, so after five tries they are stopped. Builds
+     no running process was started from, and not uploaded in the last ten minutes, are
+     then removed. Two builds that share a version number (developer builds) count as
+     one.
+   - **The thread on the host, and turns go there (done, behind Experimental).** With
+     "Run each turn in a background process" (Experimental, Background turn host) on, an SSH project's prompt starts its host's
+     worker (`ssh-worker/ssh-turn-hosts.ts`), which gets the project as its own, rooted at
+     the remote path with no SSH host, so its tools run there directly, and the settings
+     the renderer may write, which hold no keys, less those naming other machines or
+     carrying an agent's environment (`ssh-worker-seed.ts`). Before each turn the host
+     is given the laptop's copy of the thread's history, after the laptop takes the
+     host's when the host has more (a turn the worker ran by itself); so a turn the app
+     ran while the host was unreachable is kept. The turn streams to the window over the
+     forward, and once it ends the laptop's copy is brought up to the host's through the
+     thread store. A copy back that still shows the turn running is settled interrupted.
+     A second prompt for a thread running there is refused rather than run in the app,
+     and so is one while a turn holds the thread's lease there, or when the two copies
+     went apart (the user forks it); so the copies never fork silently. A line that
+     drops mid-turn waits for the host's lease before the copy back. Stop reaches the
+     host, even while the thread is still being given to it. The copy back keeps what
+     is the laptop's in the thread's meta: a queued prompt, a draft, links, a rename,
+     and anything naming the laptop's worktrees or agents. Nothing the worker sends
+     changes the laptop's settings or projects, prompts another thread, records a process
+     on the laptop, or answers its SSH logins. A turn the worker cannot take runs in the
+     app as before.
+   - **What the app answers for the host (done).** The app answers a host's model call
+     only for a turn it sent that host, on that turn's model or one of the role models
+     its settings name, within 40M estimated tokens a turn (what each call sends and the
+     most it may get back) and four hours. Questions,
+     diff reviews and instruction notices are answered only for that turn's thread and
+     project; a question cannot offer workspace trust, and shell output the host sends is
+     dropped. A worker that says it cannot run the turn (`turnCannotRunOn`) is given
+     nothing of the thread. Commands there still ask the user each time (the worker is
+     started with `--commands-unsandboxed`, so it never runs one unasked), and background
+     commands are refused with a message saying to run them in the foreground. A thread
+     the host still holds after its line went stays running in the list; Stop reaches it
+     there, and quitting the app stops every SSH turn. A refused prompt shows why in a
+     toast and keeps a queued prompt queued, and a delegated prompt for a thread running
+     there is refused. The copy back keeps the laptop's model choices, and the host's
+     copy can only raise the thread's usage counts. The two copies are matched by a sync mark
+     (`ssh-host-sync.json`): the side that moved since the last copy wins, and both moving
+     is refused as a fork, except when all the laptop added is prompts the host refused while it ran a turn of
+     its own, and the one being sent: those go after the host's turn. A prompt that is
+     neither may have run here and been cut off, so it still counts as a fork.
+   - **Still open in step 3:**
+     - a turn the worker starts by itself (a wake) is seen at the thread's next turn, not
+       live, and a line that reconnects mid-turn does not stream the rest of it;
+     - a lost line cannot check the worker's pid, so such a turn is left to the user
+       (Continue) rather than guessed;
+     - a thread the host holds after its line went shows running until Stop reaches the
+       host, or the app restarts;
+     - each turn copies the whole thread history both ways, not only what changed;
+     - a thread deleted on the laptop stays in the host's store;
+     - commands on the host run unconfined once the user allows them, as an SSH thread's
+       do today, and background commands do not run there;
+     - there is no e2e of a whole turn yet (step 5).
+4. **The opt-in key lease.** Built. The user opts a host in from its row in SSH settings by
+   adding a provider key made for that host alone, never the laptop's own key (decided
+   28 November 2026), so it can be revoked at the provider without touching anything else.
+   The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and removing the host
+   forgets them. A key is bound to the address the host had when it was saved, so editing the
+   host to point elsewhere, or a new host reusing its id, does not hand the key on. Each SSH turn resolves its model and the role models its settings name; each
+   one whose provider the host has a key for goes in the dispatch (`keys`, protocol 5) with
+   the resolved provider and the key. The worker makes those models' calls itself
+   (`host-inference-relay.ts`), in memory, until the turn ends or four hours pass; every other
+   call is still relayed to the app. Local servers are never leased. Leased calls are
+   charged against the same 40M-token turn budget as relayed ones, by the worker, and the
+   app logs which providers' keys went to which host for which thread.
+   - **Still open in step 4:** a turn the worker starts by itself (a wake) gets no keys, so
+     it still needs the app; a key revoked at the provider shows as that provider's own error; the expiry is the
+     app's clock read by the host's; the host's login environment chooses the provider
+     endpoint, as it does for anything that account runs.
+5. **The exit gate** as an e2e.
 
 ### R4. External coding agents inside the worker
 
@@ -215,8 +332,10 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 
 1. **Thread files for a remote worker live on that machine,** with a read-only mirror on the
    laptop (R3).
-2. **Keys stay on the laptop unless the user opts a host in** to a short-lived key scoped
-   to the lease (R3, R8). Decided 27 November 2026.
+2. **Keys stay on the laptop unless the user opts a host in** to holding a key for its turns
+   (R3, R8). Decided 27 November 2026. The key is one the user made for that host alone,
+   never the laptop's own (decided 28 November 2026); it is long-lived, because no provider
+   offers a short-lived one to mint, so the user revokes it at the provider.
 3. **Order after R2.** Recommended: R3 (SSH), then R4, R5, R6, R7, then R8.
 
 ## Product areas
