@@ -2721,6 +2721,78 @@ summary.pr-check-group-heading::-webkit-details-marker {
 .pr-check-group[open] .pr-check-chevron {
   transform: rotate(90deg);
 }
+.pr-review-thread {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-top: var(--spacing-sm);
+  overflow: hidden;
+}
+.pr-review-thread-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-md);
+  background: var(--bg-muted);
+  font-size: var(--font-size-xs);
+}
+.pr-review-thread-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pr-review-thread-address {
+  margin-left: auto;
+}
+.pr-review-thread-address-all {
+  margin-left: var(--spacing-sm);
+  font-weight: 400;
+}
+.pr-review-thread .pr-comment {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  margin-top: 0;
+}
+.pr-review-thread-more {
+  padding: var(--spacing-xs) var(--spacing-md);
+  margin: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.pr-review-thread-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
+}
+.pr-review-reply-input {
+  width: 100%;
+  min-height: calc(48px * var(--ui-scale));
+  resize: vertical;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+.pr-review-thread-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-xs);
+}
+.pr-review-thread-status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+.pr-review-thread-status[data-ok=false] {
+  color: var(--error);
+}
+.pr-conversation-heading {
+  margin-top: var(--spacing-md);
+}
 .pr-check-count {
   margin-left: auto;
   color: var(--text-secondary);
@@ -5827,20 +5899,32 @@ label {
   opacity: 1;
 }
 .msg-actions {
-  position: absolute;
-  right: 0;
-  bottom: calc(-1 * var(--spacing-xs));
   display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--spacing-xs);
-  opacity: 0;
-  transition: opacity 0.1s;
+  margin-top: var(--spacing-xs);
 }
-.message-body:hover .msg-actions,
-.msg-actions:focus-within {
-  opacity: 1;
+.msg-actions-menu {
+  display: contents;
 }
-.msg-user:not(:has(~ .msg-user)):has(~ .msg-image-input-unsupported) .msg-actions {
-  opacity: 1;
+.msg-actions .msg-action {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  line-height: 1.25;
+}
+.msg-actions .msg-action:not(.msg-actions-trigger) {
+  display: none;
+}
+.msg-actions.is-open .msg-action:not(.msg-actions-trigger, [hidden]),
+.msg-user:not(:has(~ .msg-user)):has(~ .msg-image-input-unsupported) .msg-actions .msg-action:not(.msg-actions-trigger, [hidden]) {
+  display: inline-block;
+}
+.msg-actions-trigger {
+  order: 1;
+  min-width: 24px;
+  font-size: var(--font-size-sm);
 }
 .msg-action {
   font-size: var(--font-size-xs);
@@ -9346,6 +9430,29 @@ html.mark-external-links .browser-links-scope a[href^=http]:not([data-file-refer
 .diff-approval-bar[hidden] {
   display: none;
 }
+.git-stage-bar {
+  flex-wrap: wrap;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-md);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.git-stage-bar[hidden] {
+  display: none;
+}
+.git-stage-status {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+.git-stage-status:empty {
+  display: none;
+}
+.git-stage-status[data-ok=false] {
+  color: var(--error);
+}
 .monaco-editor .diff-line-comment-add {
   display: flex;
   align-items: center;
@@ -12838,6 +12945,20 @@ details[open] > .settings-disclosure-summary > .settings-disclosure-chevron {
 .approval-details-toggle:hover {
   color: var(--text-primary);
 }
+.approval-trust-offer {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+.approval-trust-offer-text {
+  flex: 1;
+}
+.approval-trust-offer-btn {
+  flex: none;
+}
 .approval-remember {
   display: flex;
   flex-direction: row;
@@ -13472,6 +13593,9 @@ details[open] > .settings-disclosure-summary > .settings-disclosure-chevron {
 }
 .container-run-banner[data-phase=failed] {
   --sev: var(--danger);
+}
+.container-run-banner[data-phase=failed][data-stopped] {
+  --sev: var(--text-muted);
 }
 .container-run-banner[data-phase=finished] {
   --sev: var(--success, var(--accent));
@@ -18214,8 +18338,38 @@ dialog.activity-panel-overlay {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--spacing-md);
   padding: var(--spacing-sm) 0;
+}
+.ssh-host-keys {
+  flex: 1 0 100%;
+  display: grid;
+  gap: var(--spacing-sm);
+}
+.ssh-host-keys-summary {
+  width: fit-content;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.ssh-host-keys .field-hint {
+  margin: 0;
+}
+.ssh-host-key,
+.ssh-host-key-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+.ssh-host-key {
+  font-size: var(--font-size-sm);
+}
+.ssh-host-key-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 480px;
 }
 .ssh-host-summary {
   flex: 1 1 auto;
