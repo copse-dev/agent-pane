@@ -329,6 +329,121 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(events.at(-1), 'stop-all')
   })
 
+  it('keeps a note of a turn given to a host until its copy back', async () => {
+    const { hosts: turnHosts, events, deps } = hosts(connection().connection, 'host')
+    deps.notes = {
+      write: (_projectId, threadId, note): Promise<void> => {
+        events.push(`note ${threadId} ${JSON.stringify(note)}`)
+        return Promise.resolve()
+      },
+      clear: (_projectId, threadId): Promise<void> => {
+        events.push(`clear ${threadId}`)
+        return Promise.resolve()
+      },
+    }
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.deepEqual(events, [
+      'profile-changed',
+      `note t1 ${JSON.stringify({ hostId: 'dev', startedAt: clock.now, models: ['m', 'small'] })}`,
+      'follow',
+      'run',
+      'settle t1',
+      'clear t1',
+      'unfollow',
+    ])
+
+    // A turn the worker turned down runs here: no note is left of it.
+    const app = hosts(connection().connection, 'app')
+    const cleared: string[] = []
+    app.deps.notes = {
+      write: (): Promise<void> => Promise.resolve(),
+      clear: (_projectId, threadId): Promise<void> => {
+        cleared.push(threadId)
+        return Promise.resolve()
+      },
+    }
+    assert.equal(await app.hosts.run('dev', PROJECT, 't2', '{}', NEEDS), 'app')
+    assert.deepEqual(cleared, ['t2'])
+  })
+
+  it('follows, after a relaunch, a turn its note says a host still runs', async () => {
+    const looks = { held: true }
+    const {
+      hosts: turnHosts,
+      events,
+      deps,
+    } = hosts(connection(false, () => looks.held).connection, 'host')
+    const cleared: string[] = []
+    deps.notes = {
+      write: (): Promise<void> => Promise.resolve(),
+      clear: (_projectId, threadId): Promise<void> => {
+        cleared.push(threadId)
+        return Promise.resolve()
+      },
+    }
+    deps.repaint = (_projectId, threadId): Promise<void> => {
+      events.push(`repaint ${threadId}`)
+      return Promise.resolve()
+    }
+    // Waiting for the host: running as far as the window knows, but nothing
+    // the host asks for this thread is answered yet.
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+    await assert.rejects(turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), /still running/)
+
+    // The host is reached: the turn is followed, and its calls answered for
+    // the models it was given, and no other.
+    const waits: Array<() => void> = []
+    deps.wait = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        waits.push(resolve)
+      })
+    turnHosts.resumeWaiting('dev')
+    while (waits.length === 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(events.includes('follow'))
+    assert.equal(turnHosts.admits('dev', 't1', PROJECT.id), true)
+    assert.equal(turnHosts.refuseCall('dev', call('t1', 'm')), null)
+    assert.match(turnHosts.refuseCall('dev', call('t1', 'other')) ?? '', /does not use other/)
+
+    // Once the host lets go, the thread comes back and the note goes.
+    looks.held = false
+    waits.shift()?.()
+    while (turnHosts.runningThreadIds().length > 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(events.slice(-3), ['settle t1', 'repaint t1', 'unfollow'])
+    assert.deepEqual(cleared, ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+  })
+
+  it('keeps a noted turn waiting while its host cannot be reached', async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host', false)
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('elsewhere')
+    turnHosts.resumeWaiting('dev')
+    // The failed start, then back to waiting for the next connection.
+    for (let i = 0; i < 20; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+    assert.ok(!events.includes('follow'))
+  })
+
   it('finds the SSH host of a project, and none for a local or missing one', () => {
     const projects = [
       { id: 'p1', name: 'Site', path: '/srv/site', sshHost: 'dev', worktreeMode: 'never' },

@@ -96,4 +96,14 @@ if [ -e "$state/home" ]; then
   HOME="$(cat "$state/home")"
   export HOME
 fi
-exec /bin/sh -c "$remote_command"
+# A real remote command shares no file descriptors with the app. Close what
+# the app left open beyond stdio (its DevTools sockets among them), so a
+# process left running here, such as the worker, cannot keep a killed app's
+# connections alive.
+exec bash -c '
+  for fd in /dev/fd/*; do
+    fd="${fd##*/}"
+    [ "$fd" -gt 2 ] && eval "exec $fd>&-"
+  done 2>/dev/null
+  exec /bin/sh -c "$1"
+' fake-ssh "$remote_command"

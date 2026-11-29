@@ -212,12 +212,11 @@ _State._ R3 is built in five steps:
      - a lost line cannot check the worker's pid, so such a turn is left to the user
        (Continue) rather than guessed;
      - a thread the host holds after its line went shows running until Stop reaches the
-       host, or the app restarts;
+       host; only a relaunch follows it there again (step 5);
      - each turn copies the whole thread history both ways, not only what changed;
      - a thread deleted on the laptop stays in the host's store;
      - commands on the host run unconfined once the user allows them, as an SSH thread's
-       do today, and background commands do not run there;
-     - there is no e2e of a whole turn yet (step 5).
+       do today, and background commands do not run there.
 4. **The opt-in key lease.** Built. Each host's row in SSH settings has a switch, "Keep
    running while this computer is closed", off by default (decided 29 November 2026,
    replacing the 28 November rule that only a key made for the host could go). Turned on,
@@ -237,7 +236,23 @@ _State._ R3 is built in five steps:
      it still needs the app; a key revoked at the provider shows as that provider's own error; the expiry is the
      app's clock read by the host's; the host's login environment chooses the provider
      endpoint, as it does for anything that account runs.
-5. **The exit gate** as an e2e.
+5. **The exit gate (done).** `tests/e2e/ssh-turn-laptop-closed.e2e.ts` starts a turn on
+   the fake SSH host, holds it at a command approval there, kills every process of the
+   app and its forwards, reopens the app, and finds the turn finished once: one prompt,
+   the command's output, one reply, no Retry card.
+   What it took: the app keeps a note beside its copy of the thread of each turn it
+   gives a host (`ssh-host-turn.json`: the host, when, and the models the turn may
+   call), cleared at the copy back. At launch an SSH thread that still shows running
+   with such a note is not called interrupted or continued here; it waits for its host
+   (running in the list, Stop reaching the host), and once the host is connected,
+   which opening its project does, the app follows the turn there: it answers the
+   prompts the host asks again and its model calls, within the noted models and the
+   four hours from the note, and copies the thread back when the host lets go.
+   - **Still open in step 5:** reaching the host again asks once more, in that app run,
+     to use its worker; a turn's token budget starts again at the relaunch.
+
+   The exit gate is met: a turn waits on the host while the laptop is gone (or goes on,
+   with the host's switch on) and is found finished once when it comes back.
 
 ### R4. External coding agents inside the worker
 
