@@ -36,8 +36,9 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-XHSPGHEO.js";
+} from "./chunks/chunk-EWWIG2VD.js";
 import "./chunks/chunk-X6JZSFJR.js";
+import "./chunks/chunk-EPQ747CR.js";
 import {
   init_icons,
   init_unknown_value,
@@ -46,8 +47,10 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-KYBBGUKM.js";
-import "./chunks/chunk-OB2CWITE.js";
+} from "./chunks/chunk-JSCSK6EX.js";
+import "./chunks/chunk-WL34AAUC.js";
+import "./chunks/chunk-QFUPXTRM.js";
+import "./chunks/chunk-EMIRHVRH.js";
 import {
   __commonJS,
   __esm
@@ -115,6 +118,7 @@ function parseAgentRunPayload(rawPrompt) {
         ...typeof parsed["workingBrief"] === "string" ? { workingBrief: parsed["workingBrief"] } : {},
         ...typeof parsed["model"] === "string" && parsed["model"] ? { model: parsed["model"] } : {},
         ...isReasoningLevel(parsed["reasoning"]) ? { reasoning: parsed["reasoning"] } : {},
+        ...typeof parsed["profileId"] === "string" && parsed["profileId"] ? { profileId: parsed["profileId"] } : {},
         ...typeof parsed["turnTreeId"] === "string" && parsed["turnTreeId"] ? { turnTreeId: parsed["turnTreeId"] } : {},
         ...typeof parsed["continuationBudgetUsed"] === "number" && Number.isFinite(parsed["continuationBudgetUsed"]) ? { continuationBudgetUsed: parsed["continuationBudgetUsed"] } : {},
         ...reviewContext !== void 0 ? { reviewContext } : {}
@@ -203,7 +207,7 @@ async function playTrace(trace, emit, options = {}) {
     if (chunk.type === "text" || chunk.type === "reasoning") {
       for (const slice of sliceForStreaming(chunk.text, sliceChars)) {
         if (aborted()) return;
-        emit({ type: chunk.type, text: slice });
+        emit({ ...chunk, text: slice });
         await pause(slice.length / charsPerSecond * 1e3);
       }
       continue;
@@ -1807,6 +1811,20 @@ var init_demo_bridged_tools = __esm({
 });
 
 // src/shared/approval-copy.ts
+function projectPortBindingApproval(workspaceRoot, command) {
+  return {
+    title: "Allow this project to bind a local port?",
+    body: command || "(no command given)",
+    bodyAdvice: `The agent wants to start a long-running background task that binds a loopback port and stays alive across turns:
+
+Project: ${workspaceRoot}`,
+    bodyFooter: "One-time approval covers this start. Remembered permission lets future tasks and chats in this project, including its worktrees, bind on localhost until revoked. Other shell permissions still apply. Revoke it in Context \u2192 Permissions \u2192 Project \u2192 Local port binding. Stop running tasks separately.",
+    allowRemember: true,
+    rememberLabel: `Always allow local port binding in this project: ${workspaceRoot}`,
+    approveLabel: "Allow for this project",
+    approveOnceLabel: "Allow once"
+  };
+}
 function threadAccessApproval(access) {
   if (access === "orchestrate")
     return {
@@ -5581,6 +5599,28 @@ var init_demo_scenarios = __esm({
           ...gitPushApproval("copse/friendly-action-names-213c32", sha)
         })
       ),
+      {
+        ...approvalRiskScenario("approval-project-preview", {
+          id: "preview-port",
+          type: "shell",
+          ...projectPortBindingApproval("/home/mira/harbor-board", "npm run dev")
+        }),
+        project: project(
+          "demo-approval-project-preview-project",
+          "Harbor Board",
+          "/home/mira/harbor-board"
+        )
+      },
+      approvalRiskScenario("approval-port-binding", {
+        id: "port-binding-pending",
+        threadId: "demo-approval-port-binding-thread",
+        title: "Allow this project to bind a local port?",
+        body: "npm run dev",
+        bodyAdvice: "The agent wants to start a long-running background task that binds a loopback port and stays alive across turns:\n\nProject: /workspace/copse",
+        type: "shell",
+        allowRemember: true,
+        rememberLabel: "Always allow local port binding in this project"
+      }),
       approvalRiskScenario("approval-automation-preparation", {
         id: "automation-preparation",
         title: "Prepare this worktree?",
@@ -5820,8 +5860,13 @@ function createDemoApi(scenario2, options = {}) {
     typeof scenarioModel === "string" ? scenarioModel : void 0
   );
   const api = {
-    remote: { publish: async () => {
-    } },
+    remote: {
+      publish: async () => {
+      },
+      watched: () => Promise.resolve([]),
+      onWatchedChanged: () => () => {
+      }
+    },
     clientActions: {
       claim: () => Promise.resolve(false),
       publish: async () => {
@@ -5890,6 +5935,9 @@ function createDemoApi(scenario2, options = {}) {
       registerName: () => resolvedVoid(),
       removeName: () => resolvedVoid(),
       recheckNameDns: () => resolvedVoid(),
+      setRelayEnabled: () => resolvedVoid(),
+      createShellPairing: () => resolvedVoid(),
+      clearShellPairing: () => resolvedVoid(),
       onChat: () => () => {
       },
       reply: async () => {
@@ -5916,6 +5964,8 @@ function createDemoApi(scenario2, options = {}) {
       },
       isTrusted: () => resolved(true),
       setTrusted: emptyArray,
+      trustFromApproval: () => resolved(true),
+      trustOfferDetails: () => resolved(null),
       unsandboxedProjectHooks: emptyArray,
       // The demo bundle is browser-targeted (no `node:path`), and demo paths are
       // display-only POSIX strings, so join by hand rather than importing path.
@@ -6187,6 +6237,9 @@ function createDemoApi(scenario2, options = {}) {
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -6294,6 +6347,14 @@ function createDemoApi(scenario2, options = {}) {
         thread.updatedAt = Date.now();
         return resolved(true);
       },
+      actionState: () => resolved({
+        entries: [],
+        assessed: 0,
+        total: 0,
+        pending: 0,
+        assessing: false,
+        budgetLimited: false
+      }),
       onAutoArchived: () => () => {
       },
       storageSize: () => resolved({ bytes: 24576, truncated: false }),
@@ -6406,7 +6467,9 @@ function createDemoApi(scenario2, options = {}) {
           prRefs: []
         }))
       ),
-      listOrphans: emptyArray
+      listOrphans: emptyArray,
+      listExternalSessions: () => resolved({ sessions: [], sourcesFound: [] }),
+      importExternalSessions: () => resolved({ imported: [], alreadyImported: [], failed: [] })
     },
     openRouter: { models: emptyArray },
     models: {
@@ -6629,37 +6692,7 @@ function createDemoApi(scenario2, options = {}) {
         });
       },
       getThreadClassifierUse: () => resolved({ calls: 0, rows: [] }),
-      getPlanUsage: () => resolved({ providers: [], checkedAt: DEMO_TIME }),
-      getPlanWorthIt: () => resolved({
-        worthIt: {
-          verdict: "insufficient_history",
-          reason: "Need a couple of completed weekly windows \u2014 keep Copse signed into Claude and reopen Usage after resets.",
-          apiEquivalentBurnPerWeek: null,
-          planFeePerWeek: null,
-          monthlyFeeUsd: null,
-          feeHint: null,
-          completedWeeklyCount: 0,
-          inferenceFrontierNote: null
-        },
-        windowExhaustion: [],
-        historySampleCount: 0,
-        completedWeeklyCount: 0
-      }),
-      setClaudePlanMonthlyFee: () => resolved({
-        worthIt: {
-          verdict: "insufficient_history",
-          reason: "Need a couple of completed weekly windows \u2014 keep Copse signed into Claude and reopen Usage after resets.",
-          apiEquivalentBurnPerWeek: null,
-          planFeePerWeek: null,
-          monthlyFeeUsd: null,
-          feeHint: null,
-          completedWeeklyCount: 0,
-          inferenceFrontierNote: null
-        },
-        windowExhaustion: [],
-        historySampleCount: 0,
-        completedWeeklyCount: 0
-      })
+      getPlanUsage: () => resolved({ providers: [], checkedAt: DEMO_TIME })
     },
     index: {
       query: (pattern) => resolved(
@@ -6922,6 +6955,8 @@ function createDemoApi(scenario2, options = {}) {
         currentBranch = branch;
         return resolvedVoid();
       },
+      setPathStaged: () => resolved({ ok: false, message: "The demo has no git checkout." }),
+      setLinesStaged: () => resolved({ ok: false, message: "The demo has no git checkout." }),
       listBranches: () => resolved([
         { name: currentBranch, lastCommitDate: DEMO_TIME },
         { name: "main", lastCommitDate: DEMO_TIME }
@@ -6956,6 +6991,8 @@ function createDemoApi(scenario2, options = {}) {
       createPrForThread: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       rerunFailedRuns: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       approvePr: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
+      replyToReviewThread: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
+      setReviewThreadResolved: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       markPrReady: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       enableAutoMerge: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" })
     },
@@ -7500,7 +7537,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-X5CEVJEO.js").then(async (main) => {
+    void import("./chunks/main-MGA4WVZU.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
