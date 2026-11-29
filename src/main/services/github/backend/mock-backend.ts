@@ -334,7 +334,9 @@ export const mockGitHubBackend: GitHubBackend = {
         backend: 'mock',
         message: 'Pull request is not ready or its head has changed.',
       }
-    ensureState(ref).merged = true
+    const state = ensureState(ref)
+    state.merged = true
+    state.autoMergeEnabled = false
     return {
       ok: true,
       backend: 'mock',
