@@ -1831,9 +1831,10 @@ export async function ensureShellCommandPermitted(
   }
 
   // A command that leaves the sandbox only to write named /tmp paths is asked
-  // the narrower question and stays contained with just those paths writable
-  // (shell-tool routes it the same way, from the same analysis).
-  if (!forceAsk && sandboxEnabled && outsideSandbox) {
+  // the narrower question and stays contained with just those paths writable.
+  // Only run_shell applies this per-spawn overlay; background commands must
+  // retain the ordinary external approval and execution route.
+  if (!forceAsk && sandboxEnabled && outsideSandbox && routingTool === 'run_shell') {
     const tempWrite = await resolveTempWrite(command, workspaceRoot, opts.signal)
     if (tempWrite !== null) return tempWrite
   }

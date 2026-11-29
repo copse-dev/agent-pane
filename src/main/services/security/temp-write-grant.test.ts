@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { clearTempWriteGrants, grantTempWrites, hasTempWriteGrant } from './temp-write-grant.ts'
 import { ensureShellCommandPermitted } from './permission-gate.ts'
+import type { ShellRoutingTool } from './command-routing-config.ts'
 import { setApprovalHandler, type ApprovalRequest } from '../approval.ts'
 import { setPermissionGateForTests } from '../tool-registry.ts'
 import { runWithWorkspaceRoot, setWorkspaceRootForTest } from '../workspace.ts'
@@ -25,7 +26,9 @@ describe('temp write grants', () => {
 
 describe('Let this command write to /tmp?', () => {
   async function withGate(
-    fn: (shell: (thread: string, command: string) => Promise<boolean>) => Promise<void>,
+    fn: (
+      shell: (thread: string, command: string, toolName?: ShellRoutingTool) => Promise<boolean>,
+    ) => Promise<void>,
   ): Promise<void> {
     setPermissionGateForTests(null)
     clearTempWriteGrants()
@@ -39,13 +42,14 @@ describe('Let this command write to /tmp?', () => {
     const restore = setWorkspaceRootForTest(root)
     await setSetting('safetyClassifierEnabled', false)
     try {
-      await fn((thread, command) =>
+      await fn((thread, command, toolName = 'run_shell') =>
         runWithWorkspaceRoot(root, () =>
           runWithActiveRunIdentity(thread, () =>
             ensureShellCommandPermitted(command, {
               sandboxEnabled: true,
               autoRun: true,
               executionRoot: root,
+              toolName,
             }),
           ),
         ),
@@ -92,6 +96,33 @@ describe('Let this command write to /tmp?', () => {
       await shell('other-chat', 'echo hi > /tmp/other.txt')
       assert.equal(requests[1]?.title, 'Run outside sandbox?')
       assert.equal(requests[2]?.title, 'Let this command write to /tmp?')
+    })
+  })
+
+  it('keeps background /tmp writes on the external approval route', async () => {
+    await withGate(async (shell) => {
+      const requests: ApprovalRequest[] = []
+      setApprovalHandler(async (request) => {
+        requests.push(request)
+        return { approved: true, remember: true }
+      })
+      // Background spawning cannot apply the foreground temp-write overlay.
+      await shell('background', 'echo hi > /tmp/background-output.txt', 'run_background')
+      assert.equal(requests.length, 1)
+      const first = requests[0]
+      assert.ok(first)
+      assert.equal(first.scope, 'external')
+      assert.equal(first.cause, 'shell-sandbox-escalation')
+      assert.equal(hasTempWriteGrant('background'), false)
+
+      grantTempWrites('background-with-grant')
+      await shell('background-with-grant', 'echo hi > /tmp/background-other.txt', 'run_background')
+      assert.equal(requests.length, 2)
+      assert.equal(
+        requests[1]?.scope,
+        'external',
+        'a foreground grant cannot cover a background spawn',
+      )
     })
   })
 
