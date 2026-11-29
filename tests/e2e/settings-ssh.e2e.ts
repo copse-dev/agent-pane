@@ -212,7 +212,7 @@ describe('SSH settings section', function () {
     const row = sshSection.$('.ssh-host-row')
     // Folded until opened, so the host list stays one line a host.
     await expect(row.$('.ssh-host-keys-summary')).toHaveText(
-      'Keep running while this computer is closed: off',
+      'Runs while this computer is closed: off',
     )
     await expect(row.$('.ssh-host-keys .field-hint')).not.toBeDisplayed()
     await row.$('.ssh-host-keys-summary').click()
@@ -259,7 +259,7 @@ describe('SSH settings section', function () {
         expect.stringContaining('Anthropic key saved'),
       )
       await expect(sshSection.$('.ssh-host-keys-summary')).toHaveText(
-        'Keep running while this computer is closed: on, with keys for this host (Anthropic)',
+        'Runs while this computer is closed: on, with keys just for this host (Anthropic)',
       )
       await assertKitButtonChrome('.ssh-host-key-remove', 'secondary')
       await saveElementScreenshot(

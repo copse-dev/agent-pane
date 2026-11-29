@@ -81,11 +81,13 @@ export function createSshWorkspaceSection(
   const openKeyBoxes = new Set<string>()
 
   function keysTitle(ownKeys: boolean, providers: readonly string[]): string {
-    const prefix = 'Keep running while this computer is closed'
+    // Says what turns here do, not what the switch says: a key saved for the
+    // host keeps them running with the switch off.
+    const prefix = 'Runs while this computer is closed'
     const hostKeys =
       providers.length === 0
         ? ''
-        : `keys for this host (${providers.map(providerLabel).join(', ')})`
+        : `keys just for this host (${providers.map(providerLabel).join(', ')})`
     if (ownKeys && hostKeys !== '') return `${prefix}: on, with ${hostKeys} and your keys`
     if (ownKeys) return `${prefix}: on, with your keys`
     if (hostKeys !== '') return `${prefix}: on, with ${hostKeys}`
@@ -103,12 +105,14 @@ export function createSshWorkspaceSection(
     ownToggle.checked = ownKeys
     ownToggle.addEventListener('change', () => {
       const on = ownToggle.checked
+      ownToggle.disabled = true
       void api.sshWorkspace
         .setHostUsesOwnKeys(host.id, on)
         .then((saved) => {
+          ownToggle.disabled = false
           if (!saved) {
             ownToggle.checked = !on
-            setInlineStatus(status, 'error', `“${host.label}” changed meanwhile; try again.`)
+            setInlineStatus(status, 'error', `“${host.label}” was removed.`)
             return
           }
           setInlineStatus(
@@ -121,6 +125,7 @@ export function createSshWorkspaceSection(
           return renderHosts()
         })
         .catch((error: unknown) => {
+          ownToggle.disabled = false
           ownToggle.checked = !on
           setInlineStatus(status, 'error', `The setting was not saved: ${String(error)}`)
         })
@@ -138,8 +143,17 @@ export function createSshWorkspaceSection(
       el(
         'p',
         { class: 'field-hint' },
-        'With “Run each turn in a background process” on (Experimental), each turn here takes your API keys with it, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read your keys while a turn runs. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running.',
+        'With “Run each turn in a background process” on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read your keys while a turn runs. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running.',
       ),
+      ...(providers.length > 0 && !ownKeys
+        ? [
+            el(
+              'p',
+              { class: 'field-hint ssh-host-keys-in-use' },
+              `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(', ')}. The switch adds your own keys for other providers.`,
+            ),
+          ]
+        : []),
       el('p', { class: 'ssh-host-keys-advanced' }, 'Advanced: a key just for this host'),
       el(
         'p',
@@ -233,8 +247,13 @@ export function createSshWorkspaceSection(
     return box
   }
 
+  // Each render's number; one overtaken by a later render while it waits on
+  // the main process adds nothing, so quick toggles cannot list a host twice.
+  let renderGeneration = 0
+
   async function renderHosts(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return
+    const generation = ++renderGeneration
     clear(hostList)
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get('sshWorkspaceHosts'),
@@ -252,7 +271,7 @@ export function createSshWorkspaceSection(
         ]),
       ),
     )
-    if (signal?.aborted) return
+    if (signal?.aborted || generation !== renderGeneration) return
     const credentialHosts = new Set(credentialHostIds)
     if (list.length === 0) {
       hostList.append(el('p', { class: 'field-hint' }, 'No SSH hosts configured yet.'))
