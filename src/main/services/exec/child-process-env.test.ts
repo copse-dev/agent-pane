@@ -262,6 +262,39 @@ describe('envForContainedChildProcess', () => {
     })
   })
 
+  it('scans long non-credential values without blocking a contained spawn', () => {
+    const values = {
+      BUILD_DESCRIPTION: 'a'.repeat(80_000),
+      BUILD_URL: `https://${'a'.repeat(80_000)}:not-a-password`,
+      BUILD_SCHEMES: 'abc://no-password/'.repeat(5_000),
+    }
+    const started = performance.now()
+    assert.deepEqual(envForContainedChildProcess(values), values)
+    assert.ok(performance.now() - started < 1_000, 'credential URL scan must stay bounded')
+  })
+
+  it('finds embedded password URLs without requiring a parsed standalone URL', () => {
+    for (const value of [
+      'prefix postgres://app:synthetic-password@db.invalid suffix',
+      'HTTPS://:synthetic-password@host.invalid',
+      '123git+ssh://app:synthetic:password@host.invalid',
+      'http://benign:port://app:synthetic-password@host.invalid',
+    ]) {
+      assert.deepEqual(envForContainedChildProcess({ BUILD_DESCRIPTION: value }), {})
+    }
+    for (const value of [
+      'https://app:@host.invalid',
+      'https://app:synthetic password@host.invalid',
+      'https://app:synthetic/password@host.invalid',
+      'https://app@host.invalid',
+      '123://app:synthetic-password@host.invalid',
+    ]) {
+      assert.deepEqual(envForContainedChildProcess({ BUILD_DESCRIPTION: value }), {
+        BUILD_DESCRIPTION: value,
+      })
+    }
+  })
+
   it('keeps PWD, public keys and URLs without a password', () => {
     const env = envForContainedChildProcess({
       PWD: '/repo',
