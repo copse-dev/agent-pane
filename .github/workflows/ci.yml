@@ -371,6 +371,7 @@ jobs:
       - run: npm run format:check
       - run: npm run check:dead-code
       - run: npm run check:e2e-exclusions
+      - run: npm run check:env-gates
       - run: npm run check:e2e-syntax
       - run: npm run demo:site:check
       # Type coverage builds a whole TypeScript program per project, like
@@ -1147,6 +1148,14 @@ jobs:
             exit 0
           fi
           npm run coverage:ci
+      # Bundles the turn host as `npm run build` does and runs two turns
+      # against the mock provider (about 5 s). Opt-in so the default unit run
+      # skips the bundle; recorded in tests/env-gates.json.
+      - name: Turn host integration test
+        if: needs.precheck.outputs.unit_mode != 'skip'
+        env:
+          COPSE_TURN_HOST_E2E: '1'
+        run: npm test -- src/main/services/turn-host/turn-host.integration.test.ts
       # The console gets the `dot` reporter (see scripts/run-tests.mts) so a
       # failure is reachable through the job-log API's ~5000-line tail. This is
       # the full TAP for the same run, for when you want the passing detail too.

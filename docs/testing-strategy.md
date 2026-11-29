@@ -281,6 +281,16 @@ shrink-only baseline plus keyboard-only journeys. See [accessibility acceptance]
 
 ## CI cost is a design input
 
+### Env-gate and manual-script inventory
+
+`pnpm run check:env-gates` finds every unit or e2e test that skips on an environment variable (a
+`skip:` option, an `if` around `t.skip()`, or `cond ? describe : describe.skip`) and every
+`validate:`, `eval:`, `bench:` and `probe:` script in `package.json`. Each must appear in
+[`tests/env-gates.json`](../tests/env-gates.json) with the workflows that run it, or as `manual` with
+a reason and an owner role. The check fails on an unrecorded gate or script, a stale entry, and a
+recorded workflow that no longer sets the variable or runs the script, so an opt-in suite cannot go
+dark unnoticed (#4387). A manual entry is a record, not coverage.
+
 ### Exclusion inventory
 
 `pnpm run check:e2e-exclusions` inventories WDIO `exclude` lists and conventional Mocha skip
