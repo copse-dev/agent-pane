@@ -5,7 +5,7 @@ import {
 } from '@shared/browser-session.ts'
 import { currentBrowserScope } from './browser-network-grants.ts'
 import { errorMessage } from '@shared/errors.ts'
-import type { BrowserWindow, BrowserWindowConstructorOptions, Session } from 'electron'
+import type { BrowserWindow, BrowserWindowConstructorOptions, NativeImage, Session } from 'electron'
 import { DOM_SNAPSHOT_SCRIPT, parsePageSnapshot, renderSnapshot } from './snapshot-format.ts'
 import { expectBoolean, expectRecord, expectString } from '@shared/unknown-value.ts'
 import type { CanvasArtefactIdentity } from '@shared/types/canvas.ts'
@@ -87,19 +87,56 @@ function queueTabOperation<T>(wc: PreviewContents, operation: () => Promise<T>):
 }
 
 /**
- * Capture `wc` as a preview laid out at the preview zoom, then put the tab's
- * zoom back so the agent's own screenshots and snapshots keep the desktop
- * viewport. Returns null instead of throwing, like `capturePreview`.
+ * Capture the normal canvas reading layout, independently of any responsive
+ * viewport the agent selected. Restore both bounds and zoom before releasing
+ * the tab, so later screenshots and snapshots keep that selected viewport.
+ * Returns null instead of throwing, like `capturePreview`.
  */
 export function capturePreviewDataUrl(
-  wc: PreviewContents,
+  window: ViewportWindow,
   decodeImage: (dataUrl: string) => PreviewImage,
   maxWidth = PREVIEW_WIDTH,
-  getViewportWidth: () => number = () => DEFAULT_WIDTH,
 ): Promise<string | null> {
-  return queueTabOperation(wc, () =>
-    captureAtPreviewZoom(wc, decodeImage, maxWidth, getViewportWidth()),
-  )
+  const wc = window.webContents
+  return queueTabOperation(wc, async () => {
+    const [width = DEFAULT_WIDTH, height = DEFAULT_HEIGHT] = window.getContentSize()
+    const zoom = wc.getZoomFactor()
+    const changedBounds = width !== DEFAULT_WIDTH || height !== DEFAULT_HEIGHT
+    try {
+      if (changedBounds) window.setContentSize(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+      return await captureAtPreviewZoom(
+        wc,
+        decodeImage,
+        maxWidth,
+        window.getContentSize()[0] ?? DEFAULT_WIDTH,
+      )
+    } catch {
+      return null
+    } finally {
+      try {
+        if (changedBounds) {
+          window.setContentSize(width, height)
+          // Bounds and zoom setters return before Chromium reflows. Do not let a
+          // following snapshot observe the canvas's temporary reading layout.
+          await waitForBrowserOperation(
+            wc.executeJavaScript(
+              `(async () => {
+              const deadline = performance.now() + 5000;
+              while (Math.abs(window.innerWidth - ${String(width / zoom)}) > 1 || Math.abs(window.innerHeight - ${String(height / zoom)}) > 1) {
+                if (performance.now() >= deadline) throw new Error('Preview viewport restoration did not reach the renderer');
+                await new Promise(resolve => setTimeout(resolve, 0));
+              }
+            })()`,
+              false,
+            ),
+            'Preview viewport restoration timed out',
+          )
+        }
+      } catch {
+        // A missing preview must not fail the canvas render; the tab may have closed.
+      }
+    }
+  })
 }
 
 interface ViewportWindow {
@@ -260,6 +297,11 @@ export interface BrowserSessionPlatform {
   showUrl(url: string, partition: string): void
   /** Promote an already-rendered canvas artefact tab to the front. */
   showArtefact(identity: CanvasArtefactIdentity): void
+  /**
+   * Decode a captured PNG `data:` URL (Electron's `nativeImage`). Injected rather than
+   * imported so the browser tools stay loadable on the plain-Node agent path.
+   */
+  decodeImage(dataUrl: string): NativeImage
 }
 
 let platform: BrowserSessionPlatform | null = null
@@ -462,8 +504,8 @@ export class BrowserSessionManager {
 
   async screenshot(viewId?: string): Promise<BrowserScreenshot> {
     const tab = this.resolveTab(viewId)
-    const { nativeImage } = await import('electron')
-    const image = nativeImage.createFromDataURL(await captureBrowserScreenshotDataUrl(tab.window))
+    const dataUrl = await captureBrowserScreenshotDataUrl(tab.window)
+    const image = requirePlatform().decodeImage(dataUrl)
     if (image.isEmpty()) throw new Error(`browser screenshot of ${tab.id} was empty`)
     const { width, height } = image.getSize()
     return {
@@ -489,12 +531,11 @@ export class BrowserSessionManager {
   async capturePreview(viewId: string, maxWidth = PREVIEW_WIDTH): Promise<string | null> {
     const tab = this.tabs.find((t) => t.id === viewId)
     if (!tab) return null
-    const { nativeImage } = await import('electron')
-    return capturePreviewDataUrl(
-      tab.window.webContents,
-      (dataUrl) => nativeImage.createFromDataURL(dataUrl),
+    return await capturePreviewDataUrl(
+      tab.window,
+      // Resolved inside the capture's try, so a missing platform degrades to null too.
+      (dataUrl) => requirePlatform().decodeImage(dataUrl),
       maxWidth,
-      () => tab.window.getContentSize()[0] ?? DEFAULT_WIDTH,
     )
   }
 

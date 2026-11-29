@@ -1,7 +1,11 @@
 import { projectAllowsPortBinding, rememberProjectPortBinding } from './project-port-grants.ts'
 import { planToolBlockReason } from '../thread-plan-context.ts'
 import { z } from 'zod'
-import { browserApprovalDetails, webApprovalDetails } from '@shared/approval-copy.ts'
+import {
+  browserApprovalDetails,
+  projectPortBindingApproval,
+  webApprovalDetails,
+} from '@shared/approval-copy.ts'
 import { assertPreparationPlan } from '../worktree-preparation.ts'
 import {
   containedPreparationPath,
@@ -71,7 +75,6 @@ import {
   fetchUrlFromArgs,
   shellCommandFromArgs,
   formatShellPromptParts,
-  formatPortBindingPromptParts,
   backgroundAllowsPortBinding,
   backgroundCommandFromArgs,
   formatExternalSandboxPromptParts,
@@ -96,7 +99,8 @@ import {
   routeShellCommand,
   type ShellRoutingTool,
 } from './command-routing-config.ts'
-import { resolveAutoApproval } from './auto-approval-config.ts'
+import { resolveAutoApproval, workspaceTrustWouldAutoApprove } from './auto-approval-config.ts'
+import { AUTO_APPROVAL_RANK, type AutoApprovalTier } from '@shared/auto-approval.ts'
 import {
   BROWSER_TOOLS,
   READ_ONLY_BROWSER_TOOLS,
@@ -296,12 +300,15 @@ function commandRunsSandboxed(
  *
  * @param scope where the grant applies, recorded so the log distinguishes a
  *   contained auto-approval from one that dropped containment.
+ * @param maxTier the highest tier this call may approve, below the configured
+ *   level: a command classified above it prompts even when that level allows it.
  */
 function autoApproveShell(
   command: string,
   scope: 'sandbox' | 'external',
   executionRoot?: string | null,
   sandboxEnabled = commandRunsSandboxed(executionRoot ?? getAgentExecutionRoot()),
+  maxTier?: AutoApprovalTier,
 ): boolean {
   const decision = resolveAutoApproval(
     command,
@@ -309,6 +316,9 @@ function autoApproveShell(
     sandboxEnabled,
   )
   if (decision.action !== 'auto-approve') return false
+  if (maxTier !== undefined && AUTO_APPROVAL_RANK[decision.tier] > AUTO_APPROVAL_RANK[maxTier]) {
+    return false
+  }
   recordDecision({
     kind: 'shell',
     actor: 'classifier',
@@ -319,6 +329,25 @@ function autoApproveShell(
     source: 'auto-approval',
   })
   return true
+}
+
+/**
+ * The trust offer a shell prompt carries when trusting the run's project is the
+ * only thing between `command` and the deterministic tiers. Same roots and
+ * sandbox state as {@link autoApproveShell}, so the prompt never claims trust
+ * would help where another gate would still ask.
+ */
+function shellWorkspaceTrustOffer(
+  command: string,
+  executionRoot?: string | null,
+  sandboxEnabled = commandRunsSandboxed(executionRoot ?? getAgentExecutionRoot()),
+): Pick<ApprovalRequest, 'workspaceTrustOffer'> {
+  const root = workspaceTrustWouldAutoApprove(
+    command,
+    { projectRoot: getAgentProjectRoot(), executionRoot: executionRoot ?? getAgentExecutionRoot() },
+    sandboxEnabled,
+  )
+  return root === null ? {} : { workspaceTrustOffer: { root } }
 }
 
 /** Observation only: no commands, credential values or grant contents are copied. */
@@ -346,7 +375,7 @@ async function requestEscalationApproval(
   cause: PromptCause,
   signal?: AbortSignal,
   leaseIdentity?: ShellReplayLeaseIdentity,
-  opts: { offerTrustedCommand?: boolean } = {},
+  opts: { offerTrustedCommand?: boolean } & Pick<ApprovalRequest, 'workspaceTrustOffer'> = {},
 ): Promise<boolean> {
   if (signal?.aborted) return false
   const trustable =
@@ -364,6 +393,7 @@ async function requestEscalationApproval(
       cause,
       reasons,
       shellContext: shellApprovalAuditContext(),
+      ...(opts.workspaceTrustOffer ? { workspaceTrustOffer: opts.workspaceTrustOffer } : {}),
       allowRemember: trustable !== null,
       ...(trustable ? { rememberLabel: `Always allow \`${trustable}\` in trusted projects` } : {}),
       ...(leaseIdentity
@@ -401,9 +431,10 @@ function readsOnlyUserTemp(paths: readonly string[]): boolean {
  *
  * Returns null when the command is not that shape, so the caller falls through
  * to its normal prompt. Otherwise the thread's standing grant answers it, or the
- * user is asked with the narrower read-access wording — where the primary button
- * grants the named paths (and descendants of any directories) for the rest
- * of the thread; the secondary button approves just this command.
+ * user is asked with the narrower read-access wording. The collapsed card offers
+ * the named-path grant (and eligible descendants of approved directories) for the
+ * rest of this thread as its sole approval action. Expanding the details makes
+ * approval of just this command primary and keeps the grant action secondary.
  *
  * Every outcome lands in the durable decision log, naming the paths that were at
  * stake. The grant itself is held in memory (`read-outside-grant.ts`) and dies
@@ -509,6 +540,7 @@ async function promptShell(
   containedCause: PromptCause,
   signal?: AbortSignal,
   leaseIdentity?: ShellReplayLeaseIdentity,
+  trustOffer: Pick<ApprovalRequest, 'workspaceTrustOffer'> = {},
 ): Promise<boolean> {
   if (signal?.aborted) return false
   // The trusted-command tick box only makes sense on an escalation to OUTSIDE the
@@ -522,6 +554,8 @@ async function promptShell(
       reasons,
       'shell-sandbox-escalation',
       signal,
+      undefined,
+      trustOffer,
     )
   }
   const sandboxed =
@@ -539,6 +573,7 @@ async function promptShell(
       cause: containedCause,
       reasons,
       shellContext: shellApprovalAuditContext(),
+      ...trustOffer,
       // A sandboxed approval includes a bounded replay lease by default. The
       // prompt names the 10-retry/15-minute bound; outside-sandbox grants remain
       // explicit because they weaken containment.
@@ -624,13 +659,24 @@ export async function promptUnsandboxedShell(
      * whose "always allow" would otherwise outlive the failure it answered.
      */
     oneShot?: boolean
+    /**
+     * The highest auto-approval tier that may answer this retry without a
+     * prompt. A network-only sandbox block may be answered for a read-tier
+     * shape (`git fetch origin`), but a local-write shape runs repository
+     * hooks that only the sandbox was containing.
+     */
+    autoApproveUpToTier?: AutoApprovalTier
   } = {},
 ): Promise<boolean> {
   if (signal?.aborted) return false
   const forceAsk =
     opts.requireInteractiveApproval === true || resolveToolPermission('run_shell')?.policy === 'ask'
   const oneShot = opts.oneShot === true
-  if (!forceAsk && autoApproveShell(command, 'external')) return true
+  if (
+    !forceAsk &&
+    autoApproveShell(command, 'external', undefined, undefined, opts.autoApproveUpToTier)
+  )
+    return true
   // An agent rerunning the same demo or harness after each fix is blocked the
   // same way every time. A runner-verified block of bounded opaque local
   // execution may use or offer the outside-sandbox lease `promptExpectedSandboxBlock`
@@ -653,7 +699,7 @@ export async function promptUnsandboxedShell(
     'shell-sandbox-retry',
     signal,
     leaseIdentity ?? undefined,
-    { offerTrustedCommand: !oneShot },
+    { offerTrustedCommand: !oneShot, ...(forceAsk ? {} : shellWorkspaceTrustOffer(command)) },
   )
 }
 
@@ -1866,6 +1912,7 @@ export async function ensureShellCommandPermitted(
     sandboxEnabled ? 'shell-in-sandbox' : 'shell-no-containment',
     opts.signal,
     (forceAsk ? undefined : leaseOfferIdentity) ?? undefined,
+    forceAsk ? {} : shellWorkspaceTrustOffer(command, workspaceRoot, sandboxEnabled),
   )
 }
 
@@ -2008,14 +2055,9 @@ async function checkBackgroundProcessPermission(
 
   const { approved, remember } = await requestApproval(
     {
-      title: 'Allow this project to bind a local port?',
       type: 'shell',
       cause: 'shell-port-binding',
-      ...shellPromptToApprovalFields(
-        formatPortBindingPromptParts(root, backgroundCommandFromArgs(args)),
-      ),
-      allowRemember: true,
-      rememberLabel: 'Always allow local port binding in this project',
+      ...projectPortBindingApproval(root, backgroundCommandFromArgs(args)),
     },
     signal,
   )

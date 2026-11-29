@@ -186,8 +186,39 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--spacing-md);
   padding: var(--spacing-sm) 0;
+}
+/* A host's own keys sit on their own line under it. */
+.ssh-host-keys {
+  flex: 1 0 100%;
+  display: grid;
+  gap: var(--spacing-sm);
+}
+.ssh-host-keys-summary {
+  width: fit-content;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.ssh-host-keys .field-hint {
+  margin: 0;
+}
+.ssh-host-key,
+.ssh-host-key-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+.ssh-host-key {
+  font-size: var(--font-size-sm);
+}
+.ssh-host-key-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 480px;
 }
 .ssh-host-summary {
   flex: 1 1 auto;
@@ -236,4 +267,41 @@
 }
 .ssh-import-config {
   margin: var(--spacing-sm) 0;
+}
+
+/* Asked where SSH workspaces are first used: the Open remote folder dialog and
+   the Desktop pane's add-machine form (`ssh-workspace-consent.ts`). */
+.ssh-consent {
+  display: grid;
+  /* A single column that may shrink below its content's widest line, so the
+     narrow Desktop pane rail wraps the text instead of overflowing the form. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-md);
+}
+.ssh-consent p {
+  margin: 0;
+}
+.ssh-consent-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ssh-consent-body {
+  color: var(--text-secondary);
+  line-height: var(--line-height-base);
+}
+.ssh-consent-status:empty {
+  display: none;
+}
+.ssh-consent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--spacing-md);
+  margin-top: var(--spacing-sm);
+}
+.ssh-consent-actions > button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

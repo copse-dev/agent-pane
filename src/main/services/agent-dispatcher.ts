@@ -16,12 +16,13 @@ import {
   type SpineMachineContinuationLine,
 } from '@shared/threads/spine-schema.ts'
 import { randomUUID } from 'node:crypto'
-import type { ReasoningLevel } from '@copse/llm/model-parameters.ts'
+import { isReasoningLevel, type ReasoningLevel } from '@copse/llm/model-parameters.ts'
 import type { TodoItem } from '@shared/types/todo.ts'
 import type { TurnOutcome } from '@shared/types/turn-outcome.ts'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import type { AgentInitiatedTurnClaim } from './acp/agent-initiated-turn.ts'
-import { runAgent, type RunAgentOptions } from './agent-service.ts'
+import { abortAgent, runAgent, type RunAgentOptions } from './agent-service.ts'
+import { claimThreadWriter, type ThreadWriterClaimResult } from './thread-writer-lease.ts'
 import type { TurnTranscript } from './turn-transcript-writer.ts'
 import { contextLossNotice, contextWasLost } from './context-loss-notice.ts'
 import { recoverAgentHistory } from './history-recovery.ts'
@@ -37,6 +38,7 @@ import {
   appendMachineContinuation,
   getLatestThreadPlan,
   getProjectThread,
+  getThreadMeta,
   loadAgentHistory,
   loadAgentTurnEpoch,
   saveAgentHistory,
@@ -61,6 +63,8 @@ export interface AgentDispatchPayload {
   model?: string
   /** Per-chat reasoning dial for this turn; absent means the model's own level. */
   reasoning?: ReasoningLevel
+  /** Named agent profile the thread uses; its instructions join the turn's prompt. */
+  profileId?: string
   turnTreeId?: string
   continuationBudgetUsed?: number
   /** Summary of reviews the user ran since the model's last reply (#2519). */
@@ -89,12 +93,44 @@ export interface MachineAgentDispatchRequest extends AgentDispatchRequest {
    * this wake would report, so it is recorded without a turn or budget charge.
    */
   alreadyObserved?: () => boolean
+  /**
+   * Set when the payload already carries the chat's live selection: the
+   * renderer's own machine run reads model, reasoning and execution mode from
+   * the chat, so a field it leaves out means the chat has none. Main sends such
+   * a payload as it is. A wake main starts on its own goes through
+   * {@link mainStartedTurnPayload} instead.
+   */
+  payloadCarriesSelection?: true
 }
 
 type MachineOperationRef = Pick<
   MachineAgentDispatchRequest,
   'projectId' | 'threadId' | 'operationId' | 'turnTreeId'
 >
+
+/**
+ * The model and reasoning dial a renderer dispatch reads from the chat and puts
+ * in its payload. A turn main starts on its own has no renderer to ask, so it
+ * reads them from the thread's saved metadata instead. The execution mode is
+ * deliberately not here: see {@link mainStartedTurnPayload}.
+ */
+export interface ThreadTurnSelection {
+  model?: string
+  reasoning?: ReasoningLevel
+}
+
+/** Set once another process takes a running turn's writer lease over. */
+interface WriterFence {
+  lost: boolean
+}
+
+/** A turn stopped because another process took its thread's writer lease over. */
+export class WriterLeaseLostError extends Error {
+  constructor(threadId: string) {
+    super(`Another Copse process took thread "${threadId}" over; this turn stopped writing to it`)
+    this.name = 'WriterLeaseLostError'
+  }
+}
 
 export interface AgentDispatcherDependencies {
   loadPlan: (projectId: string, threadId: string) => Promise<StoredThreadPlan | null>
@@ -126,6 +162,12 @@ export interface AgentDispatcherDependencies {
    * can see but the model cannot — see {@link contextWasLost}.
    */
   transcriptLength: (projectId: string, threadId: string) => Promise<number>
+  /**
+   * The thread's own model and reasoning dial, for a machine turn whose
+   * payload does not name them. Null when there is no saved thread to read,
+   * which leaves those two as the payload has them.
+   */
+  loadThreadSelection: (projectId: string, threadId: string) => Promise<ThreadTurnSelection | null>
   run: (
     threadId: string,
     userContent: UserContent,
@@ -135,6 +177,16 @@ export interface AgentDispatcherDependencies {
     options: RunAgentOptions,
   ) => ReturnType<typeof runAgent>
   isScheduledAutomationRun: (context: ThreadExecutionContext) => boolean
+  /**
+   * Take the thread's cross-process writer lease for one turn
+   * (`thread-writer-lease.ts`). Absent, only this process's own per-thread slot
+   * excludes other writers, which is enough for a host that owns its store.
+   */
+  claimWriter?: (
+    projectId: string,
+    threadId: string,
+    onLost: () => void,
+  ) => Promise<ThreadWriterClaimResult>
 }
 
 async function threadTranscriptLength(projectId: string, threadId: string): Promise<number> {
@@ -156,7 +208,57 @@ async function recoverHistoryFromTranscript(
   return recoverAgentHistory(thread.messages)
 }
 
-const defaultDependencies: AgentDispatcherDependencies = {
+export async function loadThreadSelection(
+  projectId: string,
+  threadId: string,
+): Promise<ThreadTurnSelection | null> {
+  const meta = await getThreadMeta(projectId, threadId)
+  if (!meta) return null
+  // `meta.json` passes these two through unchecked; read them as the values
+  // the renderer would have sent, or not at all.
+  const model: unknown = meta.model
+  const reasoning: unknown = meta.reasoning
+  return {
+    ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+    ...(isReasoningLevel(reasoning) ? { reasoning } : {}),
+  }
+}
+
+/**
+ * The payload a turn main dispatches on its own runs with: a wake, a restart
+ * continuation, a turn host's wake. This is the one rule for all of them. Queue
+ * drains the renderer sends itself (`agent:run`) are not machine dispatches and
+ * keep the chat's mode.
+ *
+ * The model and reasoning level a payload leaves out are filled from the
+ * thread's own selection, so the turn runs on the model the user picked for the
+ * chat rather than falling through to the global default. A payload that names
+ * either keeps it.
+ *
+ * The execution mode is never carried, whoever built the payload. The only
+ * record of a thread's mode is `meta.json`, which the renderer writes
+ * (`threads:update-meta`), and main holds no choice of its own that the user
+ * confirmed. Agent managed drops an external agent's process sandbox and
+ * Copse's approvals, so a turn nobody sent runs Copse managed instead. A turn
+ * the user sends still carries the mode the chat shows.
+ */
+function mainStartedTurnPayload(
+  { executionMode: _unconfirmed, ...payload }: AgentDispatchPayload,
+  selection: ThreadTurnSelection | null,
+): AgentDispatchPayload {
+  if (!selection) return payload
+  return {
+    ...payload,
+    ...(payload.model === undefined && selection.model !== undefined
+      ? { model: selection.model }
+      : {}),
+    ...(payload.reasoning === undefined && selection.reasoning !== undefined
+      ? { reasoning: selection.reasoning }
+      : {}),
+  }
+}
+
+export const defaultAgentDispatcherDependencies: AgentDispatcherDependencies = {
   loadPlan: getLatestThreadPlan,
   loadHistory: loadAgentHistory,
   saveHistory: saveAgentHistory,
@@ -171,11 +273,34 @@ const defaultDependencies: AgentDispatcherDependencies = {
     context.automation !== undefined &&
     getAutomationService().ownsRunThread(context.projectId, context.threadId, context.automation),
   transcriptLength: threadTranscriptLength,
+  loadThreadSelection,
   run: runAgent,
+  claimWriter: (projectId, threadId, onLost) => claimThreadWriter(projectId, threadId, { onLost }),
 }
 
 function dispatchKey(projectId: string, threadId: string): string {
   return `${projectId}\0${threadId}`
+}
+
+/**
+ * The turn tree a self-started ACP turn may bind, or undefined when the
+ * thread's epoch is only the thread-id fallback (hooks plan decision 5: a
+ * missing epoch cannot be synthesized from the thread id).
+ *
+ * The thread id is the marker, not a new field. A dispatch establishes a tree
+ * only from a renderer epoch, which is a fresh random id for every human or
+ * scheduled root, or a root inherited from another thread. The thread-id key is
+ * always the legacy fallback: `claimAgentInitiatedTurn` or the legacy wake in
+ * `executeClaimedMachine` synthesizes it, and the claim persists it so the
+ * budget it spends survives a restart. Reading the id fails closed whoever
+ * wrote the epoch, including a fallback that main already persisted. A dispatch
+ * that ever did carry the thread id would only stay unbound, as every self-start
+ * is on main. A "synthesized" flag would instead be missing from those older
+ * epochs and so read as a real dispatch. The legacy wake still accepts the
+ * thread-id epoch, as on main; only binding a self-start to it is refused.
+ */
+function dispatchedTurnTreeId(threadId: string, epoch: AgentTurnEpoch): string | undefined {
+  return epoch.turnTreeId === threadId ? undefined : epoch.turnTreeId
 }
 
 interface HistoryCheckpointWriter {
@@ -241,6 +366,8 @@ export class AgentDispatcher {
   private readonly editingHistory = new Set<string>()
   private readonly epochs = new Map<string, { turnTreeId: string; continuationUsed: number }>()
   private readonly epochWrites = new Map<string, Promise<void>>()
+  /** Per running turn: whether its writer lease was lost (see {@link WriterFence}). */
+  private readonly fences = new Map<string, WriterFence>()
   private readonly machineOperations = new Map<string, Promise<MachineDispatchResult>>()
   private readonly host: AgentHost<StreamChunk>
   private readonly registry: ToolRegistry
@@ -255,7 +382,7 @@ export class AgentDispatcher {
   constructor(
     host: AgentHost<StreamChunk>,
     registry: ToolRegistry,
-    dependencies: AgentDispatcherDependencies = defaultDependencies,
+    dependencies: AgentDispatcherDependencies = defaultAgentDispatcherDependencies,
     transcripts?: TurnTranscriptSink,
   ) {
     this.host = host
@@ -273,25 +400,41 @@ export class AgentDispatcher {
     // Claim the thread before the renderer epoch sidecar is written. That
     // write can await disk, but an accepted local dispatch already owns the
     // conversation and must block an imported cloud snapshot from committing.
-    await this.dispatchExclusively(
-      request,
-      key,
-      (deferringHost) => this.dispatchAccepted(request, key, deferringHost),
-      host,
-    )
+    //
+    // A self-start claim must wait for this turn's epoch from the moment the
+    // thread is taken, not only once the writer lease has been granted, so the
+    // pending write is registered in the same tick as the claim.
+    const epochWritten = Promise.withResolvers<undefined>()
+    const settleEpochWrite = (): void => {
+      epochWritten.resolve(undefined)
+      if (this.epochWrites.get(key) === epochWritten.promise) this.epochWrites.delete(key)
+    }
+    try {
+      await this.dispatchExclusively(
+        request,
+        key,
+        (deferringHost) => this.dispatchAccepted(request, key, deferringHost, settleEpochWrite),
+        host,
+        'at-dispatch',
+        () => {
+          this.epochWrites.set(key, epochWritten.promise)
+        },
+      )
+    } finally {
+      settleEpochWrite()
+    }
   }
 
   private async dispatchAccepted(
     request: AgentDispatchRequest,
     key: string,
     host: AgentHost<StreamChunk>,
+    settleEpochWrite: () => void,
   ): Promise<void> {
-    const epochWrite = this.observeRendererEpoch(key, request)
-    this.epochWrites.set(key, epochWrite)
     try {
-      await epochWrite
+      await this.observeRendererEpoch(key, request)
     } finally {
-      if (this.epochWrites.get(key) === epochWrite) this.epochWrites.delete(key)
+      settleEpochWrite()
     }
     await this.execute(request, key, host)
   }
@@ -325,7 +468,9 @@ export class AgentDispatcher {
    * {@link dispatchMachine} this does not take the thread's dispatch slot and
    * does not run anything: it only decides whether the turn may use bridged
    * tools. `override` is a human's explicit go-ahead and skips the cap, but the
-   * turn still counts, so later self-resumes are held again.
+   * turn still counts, so later self-resumes are held again. A grant names the
+   * turn tree to bind only when a dispatch established the thread's epoch; a
+   * thread without one is charged under the thread-id fallback and binds none.
    */
   async claimAgentInitiatedTurn(
     projectId: string,
@@ -352,14 +497,24 @@ export class AgentDispatcher {
     await this.dependencies.saveEpoch(projectId, threadId, next)
     this.epochs.set(key, next)
     await this.recordMachineStart(request, next.continuationUsed)
+    const turnTreeId = dispatchedTurnTreeId(threadId, epoch)
     return {
       status: 'granted',
+      ...(turnTreeId === undefined ? {} : { turnTreeId }),
       release: () => this.recordMachineFinish(request, 'completed', next.continuationUsed),
     }
   }
 
   isActive(projectId: string, threadId: string): boolean {
     return this.active.has(dispatchKey(projectId, threadId))
+  }
+
+  /** Every thread with a turn in this process's slots. */
+  activeTurns(): { projectId: string; threadId: string }[] {
+    return [...this.active.keys()].map((key) => {
+      const [projectId = '', threadId = ''] = key.split('\0')
+      return { projectId, threadId }
+    })
   }
 
   /** Retained dedupe records do not prove whether a completion wake has settled. */
@@ -547,6 +702,15 @@ export class AgentDispatcher {
     try {
       await this.dependencies.saveEpoch(request.projectId, request.threadId, nextEpoch)
       this.epochs.set(key, nextEpoch)
+      // Read at dispatch time, like a renderer send: a model the user picked
+      // while this wake waited applies to it. A renderer-built payload is the
+      // fresher source, so saved metadata never overrides what it left out.
+      const payload = request.payloadCarriesSelection
+        ? request.payload
+        : mainStartedTurnPayload(
+            request.payload,
+            await this.dependencies.loadThreadSelection(request.projectId, request.threadId),
+          )
       const hidden = request.display === 'hidden'
       const display = request.display === 'hidden' ? undefined : request.display
       host.emit(request.threadId, {
@@ -564,7 +728,7 @@ export class AgentDispatcher {
         {
           ...request,
           payload: {
-            ...request.payload,
+            ...payload,
             turnTreeId: request.turnTreeId,
             continuationBudgetUsed: nextEpoch.continuationUsed,
           },
@@ -627,6 +791,7 @@ export class AgentDispatcher {
     run: (host: AgentHost<StreamChunk>) => Promise<T>,
     targetHost: AgentHost<StreamChunk>,
     openTranscript: 'at-dispatch' | 'on-first-chunk' = 'at-dispatch',
+    onAdmitted?: () => void,
   ): Promise<T> {
     this.assertDispatchable(request.projectId, request.threadId)
     const existing = this.active.get(key)
@@ -640,12 +805,15 @@ export class AgentDispatcher {
     // messages, so it bypasses the window transcript.
     const transcripts = targetHost === this.host ? this.transcripts : undefined
     let transcript: TurnTranscript | undefined
+    const fence: WriterFence = { lost: false }
     const open = (): TurnTranscript | undefined => {
       transcript ??= transcripts?.begin(request.projectId, request.threadId)
       return transcript
     }
-    if (openTranscript === 'at-dispatch') open()
+    if (openTranscript === 'at-dispatch' && !this.dependencies.claimWriter) open()
     const deliver = (threadId: string, chunk: StreamChunk): void => {
+      // A fenced turn's own chunks reach nobody: the thread is another process's.
+      if (fence.lost && threadId === request.threadId) return
       const own = threadId === request.threadId ? open() : undefined
       if (own) own.emit(chunk)
       else targetHost.emit(threadId, chunk)
@@ -665,8 +833,39 @@ export class AgentDispatcher {
         deliver(threadId, chunk)
       },
     }
-    const running = run(terminalDeferringHost)
+    const claimWriter = this.dependencies.claimWriter
+    const running = claimWriter
+      ? (async (): Promise<T> => {
+          // Another Copse process may own this thread. Nothing below, including
+          // opening the transcript, may write to it before the lease is ours.
+          const claimed = await claimWriter(request.projectId, request.threadId, () => {
+            console.error(
+              `[dispatch] lost the writer lease for thread ${request.threadId}; stopping its turn`,
+            )
+            // The new holder owns the thread from here: this turn writes nothing
+            // more to it, neither history nor transcript nor its closing status.
+            fence.lost = true
+            transcript?.fence()
+            abortAgent(request.threadId)
+          })
+          if (claimed.status === 'held') {
+            throw new AgentTurnBusyError(
+              request.threadId,
+              `${claimed.holder.host}, pid ${String(claimed.holder.pid)}`,
+            )
+          }
+          this.fences.set(key, fence)
+          try {
+            if (openTranscript === 'at-dispatch') open()
+            return await run(terminalDeferringHost)
+          } finally {
+            if (this.fences.get(key) === fence) this.fences.delete(key)
+            await claimed.claim.release()
+          }
+        })()
+      : run(terminalDeferringHost)
     this.active.set(key, running)
+    onAdmitted?.()
     let committed = false
     try {
       const result = await running
@@ -756,7 +955,10 @@ export class AgentDispatcher {
     // that throws outright never reaches the commit below, and leaving the cache
     // on the pre-turn history while the sidecar has moved on would hand the next
     // turn a context that disagrees with disk.
+    const fence = this.fences.get(key)
+    const fenced = (): boolean => fence?.lost === true
     const checkpoints = createHistoryCheckpointWriter(async (messages) => {
+      if (fenced()) return
       await this.dependencies.saveHistory(projectId, threadId, messages)
       this.histories.set(key, messages)
     })
@@ -772,6 +974,7 @@ export class AgentDispatcher {
       ...(payload.workingBrief !== undefined ? { workingBrief: payload.workingBrief } : {}),
       ...(payload.model !== undefined ? { model: payload.model } : {}),
       ...(payload.reasoning !== undefined ? { reasoning: payload.reasoning } : {}),
+      ...(payload.profileId !== undefined ? { profileId: payload.profileId } : {}),
       ...(payload.turnTreeId !== undefined ? { turnTreeId: payload.turnTreeId } : {}),
       ...(payload.continuationBudgetUsed !== undefined
         ? { continuationBudgetUsed: payload.continuationBudgetUsed }
@@ -804,15 +1007,20 @@ export class AgentDispatcher {
                 run: (owner, execute) =>
                   this.withExclusiveHistory(owner.projectId, owner.threadId, execute),
               },
-              () =>
-                this.dependencies.run(
+              () => {
+                // A loss during the preflight found no run to abort. `runAgent`
+                // registers its abort controller synchronously, so from this
+                // check on a loss reaches it.
+                if (fenced()) throw new WriterLeaseLostError(threadId)
+                return this.dependencies.run(
                   threadId,
                   payload.userContent,
                   priorMessages,
                   host,
                   this.registry,
                   options,
-                ),
+                )
+              },
             ),
           ),
         ),
@@ -824,6 +1032,11 @@ export class AgentDispatcher {
       // Drain before the commit below so no checkpoint can land on top of the
       // turn's authoritative history.
       await checkpoints.close()
+    }
+    if (fenced()) {
+      // The new holder's history is the thread's now; this cache is not.
+      this.histories.delete(key)
+      throw new WriterLeaseLostError(threadId)
     }
     try {
       await this.dependencies.saveHistory(projectId, threadId, result.messages)

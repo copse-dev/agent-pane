@@ -11,9 +11,7 @@ import * as pty from 'node-pty'
 import type { IPty } from 'node-pty'
 import quote from 'shell-quote'
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime'
-import { envForRendererChildProcess } from '../services/exec/child-process-env.ts'
 import {
-  ensureWorkspaceTmpDir,
   portBindingSandboxOverlay,
   readAllowedSandboxOverlay,
   withoutCheckoutWrites,
@@ -21,13 +19,17 @@ import {
 } from './config.ts'
 import { recordNetworkDenial } from './network-scope.ts'
 import { isSpawnableWorkingDirectory } from './spawn-cwd.ts'
-import {
-  sandboxTmpDirFor,
-  withSandboxTmpEnv,
-  withSandboxWrapTmpDir,
-  withoutSandboxWrapTmpPin,
-} from './tmp-env.ts'
+import { withSandboxTmpEnv, withSandboxWrapTmpDir, withoutSandboxWrapTmpPin } from './tmp-env.ts'
 import { parsePortBindingMessage, PORT_BINDING_REQUEST_ENV } from './port-binding-protocol.ts'
+import {
+  createLocalExecutionRuntime,
+  strippedBaseEnv,
+  sandboxTmpDir,
+  afterSandboxedCommand,
+} from './local-runtime.ts'
+import { withExecutionAudit } from '../services/execution-runtime/audit.ts'
+import type { ExecutionRuntime } from '../services/execution-runtime/runtime.ts'
+import { createSshExecutionRuntime } from '../services/ssh-workspace/ssh-runtime.ts'
 import {
   detachForGroupKill,
   formatArgvForShell,
@@ -45,6 +47,7 @@ export {
   withSandboxShellPath,
 }
 export { isProjectSandboxEnabled, setProjectSandboxEnabled }
+export { afterSandboxedCommand }
 import { isProjectSandboxEnabled, setProjectSandboxEnabled } from './enabled.ts'
 import {
   isSshExecutionTarget,
@@ -53,10 +56,7 @@ import {
   threadProjectExecutionTarget,
   type ExecutionTarget,
 } from '../services/ssh-workspace/execution-target.ts'
-import {
-  spawnRemoteShellCommand,
-  buildRemotePtyLaunch,
-} from '../services/ssh-workspace/ssh-spawn.ts'
+import { buildRemotePtyLaunch } from '../services/ssh-workspace/ssh-spawn.ts'
 
 export type { ExecutionTarget }
 
@@ -68,56 +68,29 @@ function sshRemoteWorkingDirectory(
   return cwd || target.remoteRoot
 }
 
-function shellCommand(executable: string, args: string[]): string {
-  return formatArgvForShell(executable, args)
-}
-
-function mergeSpawnEnv(base: NodeJS.ProcessEnv, override?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (!override) return base
-  return { ...base, ...override }
-}
+const localRuntime = createLocalExecutionRuntime()
+const auditedLocalRuntime = withExecutionAudit(localRuntime)
 
 /**
- * The temp directory a command wrapped with `overlay` can write: the
- * workspace-owned scratch dir when the overlay grants it, so commands using
- * $TMPDIR (mktemp, build tools, test runners) stay off the system /tmp the
- * seatbelt denies (issue #481), and ASRT's own scratch dir otherwise (a
- * read-only overlay). Unsandboxed spawns keep the host's temp dir.
+ * The runtime that executes for a resolved target (R1 of
+ * `docs/plans/execution-runtime-security.md`).
+ *
+ * Agent commands (`run_shell`, `run_background`, hook commands) are audited:
+ * each records its runtime and principal on the thread spine. Copse's own
+ * fixed-argv subprocesses (`spawnInProjectSandbox`: git reads, the sandbox-fs
+ * worker, probes) are not. They are not the agent's actions, and a probe that
+ * runs in an async context inherited from a finished turn would otherwise
+ * append to that idle thread's spine.
  */
-function sandboxTmpDir(overlay: Partial<SandboxRuntimeConfig>): string {
-  return sandboxTmpDirFor(overlay, ensureWorkspaceTmpDir())
-}
-
-/**
- * Wrap `command` with ASRT, baking `tmpDir` in as the child's `TMPDIR` (#4149).
- * Pair it with {@link withSandboxTmpEnv} over the same `tmpDir`, applied after
- * any caller `env`: ASRT's `TMPDIR` beats the spawn env, so a caller's `TMP` or
- * `TEMP` could only disagree with it.
- */
-function wrapForSandbox(
-  command: string,
-  shell: string,
-  overlay: Partial<SandboxRuntimeConfig>,
-  tmpDir: string,
-  signal?: AbortSignal,
-  cwd?: string,
-  options?: Parameters<typeof SandboxManager.wrapWithSandboxArgv>[5],
-): ReturnType<typeof SandboxManager.wrapWithSandboxArgv> {
-  return withSandboxWrapTmpDir(tmpDir, () =>
-    SandboxManager.wrapWithSandboxArgv(command, shell, overlay, signal, cwd, options),
-  )
-}
-
-/**
- * The inherited base env for a renderer/agent-driven child, scrubbed of LLM/provider
- * secrets (#579). This must be the *base*, never an overlay: a stripped env merged on
- * top of full `process.env` does NOT remove a secret key — the base value survives. In
- * particular ASRT's `wrapWithSandboxArgv` returns `process.env` verbatim on POSIX, so
- * its env is re-scrubbed here before it reaches a child. A caller that genuinely needs a
- * secret still opts in explicitly via `opts.env`, which is overlaid last.
- */
-function strippedBaseEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return envForRendererChildProcess(base)
+function runtimeFor(
+  target: ExecutionTarget,
+  audit: 'agent-command' | 'internal',
+): ExecutionRuntime {
+  if (isSshExecutionTarget(target)) {
+    const runtime = createSshExecutionRuntime(target)
+    return audit === 'agent-command' ? withExecutionAudit(runtime) : runtime
+  }
+  return audit === 'agent-command' ? auditedLocalRuntime : localRuntime
 }
 
 /**
@@ -164,6 +137,9 @@ export function spawnRunsOnSshTarget(cwd: string | null): boolean {
   }
 }
 
+const SANDBOX_BECAME_UNAVAILABLE =
+  'The project sandbox became unavailable before execution. Request authorization again.'
+
 export async function spawnInProjectSandbox(
   executable: string,
   args: string[],
@@ -187,62 +163,19 @@ export async function spawnInProjectSandbox(
       'This command requires an active local project sandbox. Request authorization again.',
     )
   }
-  if (isSshExecutionTarget(target)) {
-    const command = shellCommand(executable, args)
-    return spawnRemoteShellCommand(command, {
-      hostId: target.hostId,
-      remoteRoot: sshRemoteWorkingDirectory(target, opts.cwd),
-      stdio: opts.stdio,
-      ...(opts.env ? { env: opts.env } : {}),
-      ...(opts.signal ? { signal: opts.signal } : {}),
-    })
-  }
-  await requireLocalWorkingDirectory(opts.cwd)
-
-  if (!isProjectSandboxEnabled() || opts.unsandboxed) {
-    if (opts.requireSandbox) {
-      throw new Error(
-        'The project sandbox became unavailable before execution. Request authorization again.',
-      )
-    }
-    return spawn(executable, args, {
-      cwd: opts.cwd,
-      env: mergeSpawnEnv(strippedBaseEnv(), opts.env),
-      stdio: opts.stdio,
-      signal: opts.signal,
-      detached: detachForGroupKill,
-    })
-  }
-
-  const command = shellCommand(executable, args)
-  const customConfig = opts.sandboxConfig ?? workspaceSandboxOverlay(opts.cwd)
-  const tmpDir = sandboxTmpDir(customConfig)
-
-  const { argv, env } = await wrapForSandbox(
-    command,
-    shellForSandboxWrap(),
-    customConfig,
-    tmpDir,
-    opts.signal,
-  )
-
-  if (opts.requireSandbox && !isProjectSandboxEnabled()) {
-    throw new Error(
-      'The project sandbox became unavailable before execution. Request authorization again.',
-    )
-  }
-
-  const file = argv[0]
-  if (!file) throw new Error('sandbox wrap produced empty argv')
-  return spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
+  const execution = await runtimeFor(target, 'internal').exec({
+    command: { kind: 'argv', executable, args },
     cwd: opts.cwd,
-    env: withSandboxShellPath(
-      withSandboxTmpEnv(mergeSpawnEnv(strippedBaseEnv(env), opts.env), tmpDir),
-    ),
     stdio: opts.stdio,
-    signal: opts.signal,
-    detached: detachForGroupKill,
+    ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    local: {
+      sandbox: opts.unsandboxed !== true,
+      ...(opts.requireSandbox ? { requireSandbox: SANDBOX_BECAME_UNAVAILABLE } : {}),
+      plan: () => ({ config: opts.sandboxConfig ?? workspaceSandboxOverlay(opts.cwd) }),
+    },
   })
+  return execution.child
 }
 
 export async function spawnShellInProjectSandbox(
@@ -267,6 +200,12 @@ export async function spawnShellInProjectSandbox(
      * contained way to honour that request, so it fails instead.
      */
     readonlyCheckout?: boolean
+    /**
+     * Unique host-owned attempt id for runner-side violation attribution. Without
+     * it violations are keyed by the command text, so an earlier run of the same
+     * command would count toward this one.
+     */
+    violationId?: string
     executionTarget?: ExecutionTarget
   } & Pick<SpawnOptions, 'stdio'>,
 ): Promise<ChildProcess> {
@@ -275,64 +214,46 @@ export async function spawnShellInProjectSandbox(
   if (opts.readonlyCheckout && (isSshExecutionTarget(target) || opts.unsandboxed)) {
     throw new Error('A read-only checkout cannot run commands outside the project sandbox')
   }
-  if (isSshExecutionTarget(target)) {
-    return spawnRemoteShellCommand(shellCommandLine, {
-      hostId: target.hostId,
-      remoteRoot: sshRemoteWorkingDirectory(target, opts.cwd),
-      stdio: opts.stdio,
-      ...(opts.env ? { env: opts.env } : {}),
-      ...(opts.signal ? { signal: opts.signal } : {}),
-    })
-  }
-  await requireLocalWorkingDirectory(opts.cwd)
-
-  opts.signal?.throwIfAborted()
-
-  if (opts.readonlyCheckout && !isProjectSandboxEnabled()) {
-    throw new Error('A read-only checkout needs the project sandbox, which is unavailable')
-  }
-  if (!isProjectSandboxEnabled() || opts.unsandboxed) {
-    const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
-    const shellArgs =
-      process.platform === 'win32' ? ['/c', shellCommandLine] : ['-c', shellCommandLine]
-    return spawn(shell, shellArgs, {
-      cwd: opts.cwd,
-      env: mergeSpawnEnv(strippedBaseEnv(), opts.env),
-      stdio: opts.stdio,
-      signal: opts.signal,
-      detached: detachForGroupKill,
-    })
-  }
-
   const readGrantTargets = opts.readGrantTargets ?? []
-  const baseConfig =
-    readGrantTargets.length > 0
-      ? readAllowedSandboxOverlay(opts.cwd, readGrantTargets)
-      : workspaceSandboxOverlay(opts.cwd)
-  const customConfig = opts.readonlyCheckout
-    ? withoutCheckoutWrites(baseConfig, opts.cwd)
-    : baseConfig
-  const tmpDir = sandboxTmpDir(customConfig)
-  const { argv, env } = await wrapForSandbox(
-    shellCommandLine,
-    shellForSandboxWrap(),
-    customConfig,
-    tmpDir,
-    opts.signal,
-  )
-
-  const file = argv[0]
-  if (!file) throw new Error('sandbox wrap produced empty argv')
-  opts.signal?.throwIfAborted()
-  return spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
+  const execution = await runtimeFor(target, 'agent-command').exec({
+    command: { kind: 'shell', commandLine: shellCommandLine },
     cwd: opts.cwd,
-    env: withSandboxShellPath(
-      withSandboxTmpEnv(mergeSpawnEnv(strippedBaseEnv(env), opts.env), tmpDir),
-    ),
     stdio: opts.stdio,
-    signal: opts.signal,
-    detached: detachForGroupKill,
+    abortCheckpoints: true,
+    ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    local: {
+      sandbox: opts.unsandboxed !== true,
+      ...(opts.readonlyCheckout
+        ? { requireSandbox: 'A read-only checkout needs the project sandbox, which is unavailable' }
+        : {}),
+      plan: () => {
+        const baseConfig =
+          readGrantTargets.length > 0
+            ? readAllowedSandboxOverlay(opts.cwd, readGrantTargets)
+            : workspaceSandboxOverlay(opts.cwd)
+        return {
+          config: opts.readonlyCheckout ? withoutCheckoutWrites(baseConfig, opts.cwd) : baseConfig,
+          // Attributes each denial to this attempt, for the verified-block retry.
+          ...(opts.violationId ? { violationId: opts.violationId } : {}),
+        }
+      },
+    },
   })
+  return execution.child
+}
+
+export interface SpawnBackgroundOptions {
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  allowPortBinding?: boolean
+  /** Explicit host-owned routing decision; never accepted from model/tool arguments. */
+  unsandboxed?: boolean
+  /** Named read targets derived from the command approved by the tool gate. */
+  readGrantTargets?: readonly string[]
+  /** Unique host-owned attempt id for runner-side violation attribution. */
+  violationId?: string
+  executionTarget?: ExecutionTarget
 }
 
 /**
@@ -350,127 +271,83 @@ export async function spawnShellInProjectSandbox(
  */
 export async function spawnBackgroundProcess(
   shellCommandLine: string,
-  opts: {
-    cwd: string
-    env?: NodeJS.ProcessEnv
-    allowPortBinding?: boolean
-    /** Explicit host-owned routing decision; never accepted from model/tool arguments. */
-    unsandboxed?: boolean
-    /** Named read targets derived from the command approved by the tool gate. */
-    readGrantTargets?: readonly string[]
-    /** Unique host-owned attempt id for runner-side violation attribution. */
-    violationId?: string
-    executionTarget?: ExecutionTarget
-  },
+  opts: SpawnBackgroundOptions,
 ): Promise<ChildProcess> {
   const target = resolveSpawnTarget(opts.executionTarget, opts.cwd)
-  if (isSshExecutionTarget(target)) {
-    return spawnRemoteShellCommand(shellCommandLine, {
-      hostId: target.hostId,
-      remoteRoot: sshRemoteWorkingDirectory(target, opts.cwd),
-      stdio: 'pipe',
-      ...(opts.env ? { env: opts.env } : {}),
-    })
-  }
-  await requireLocalWorkingDirectory(opts.cwd)
-
-  if (opts.unsandboxed === true || !isProjectSandboxEnabled()) {
-    const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
-    const shellArgs =
-      process.platform === 'win32' ? ['/c', shellCommandLine] : ['-c', shellCommandLine]
-    return spawn(shell, shellArgs, {
-      cwd: opts.cwd,
-      env: mergeSpawnEnv(strippedBaseEnv(), opts.env),
-      stdio: 'pipe',
-      detached: detachForGroupKill,
-    })
-  }
-
-  const readGrantTargets = opts.readGrantTargets ?? []
-  const base =
-    readGrantTargets.length > 0
-      ? readAllowedSandboxOverlay(opts.cwd, readGrantTargets)
-      : workspaceSandboxOverlay(opts.cwd)
-
-  if (opts.allowPortBinding) {
-    // Never fall back to the main process here: an already-running contained
-    // command would inherit this task's temporary loopback access.
-    const network = portBindingSandboxOverlay(opts.cwd).network
-    if (!network) throw new Error('Loopback task has no network policy')
-    const overlay = { ...base, network }
-    const child = spawn(process.execPath, [portBindingWorkerPath()], {
-      cwd: opts.cwd,
-      env: {
-        // The worker runs ASRT, which looks its helpers up through PATH from this cwd.
-        ...withSandboxShellPath(withoutSandboxWrapTmpPin(strippedBaseEnv())),
-        ELECTRON_RUN_AS_NODE: '1',
-        [PORT_BINDING_REQUEST_ENV]: JSON.stringify({
-          command: shellCommandLine,
-          cwd: opts.cwd,
-          ...(opts.env ? { env: opts.env } : {}),
-          overlay,
+  const execution = await runtimeFor(target, 'agent-command').exec({
+    command: { kind: 'shell', commandLine: shellCommandLine },
+    cwd: opts.cwd,
+    stdio: 'pipe',
+    ...(opts.env ? { env: opts.env } : {}),
+    local: {
+      sandbox: opts.unsandboxed !== true,
+      plan: () => {
+        const readGrantTargets = opts.readGrantTargets ?? []
+        const base =
+          readGrantTargets.length > 0
+            ? readAllowedSandboxOverlay(opts.cwd, readGrantTargets)
+            : workspaceSandboxOverlay(opts.cwd)
+        const lease = {
+          wrapCwd: opts.cwd,
+          ownsSandboxLease: true,
           ...(opts.violationId ? { violationId: opts.violationId } : {}),
-        }),
+        }
+        if (!opts.allowPortBinding) return { config: base, ...lease }
+        // Never fall back to the main process here: an already-running contained
+        // command would inherit this task's temporary loopback access.
+        const network = portBindingSandboxOverlay(opts.cwd).network
+        if (!network) throw new Error('Loopback task has no network policy')
+        const overlay = { ...base, network }
+        // The host process owns this task's wrap, lease and violation log, so
+        // the plan carries none of them: main must never release a lease it
+        // did not take.
+        return {
+          config: overlay,
+          hostedLaunch: (): ChildProcess => spawnPortBindingHost(shellCommandLine, opts, overlay),
+        }
       },
-      // Keep the hosted task's stdin open. A closed fd makes `--watch` and
-      // `--serve` tools stop immediately even though the task is long-lived.
-      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-      detached: detachForGroupKill,
-    })
-    child.on('message', (value: unknown) => {
-      const message = parsePortBindingMessage(value)
-      if (!message) return
-      if (message.type === 'network-denial') {
-        recordNetworkDenial(message.host, message.port)
-      } else {
-        portBindingViolationCounts.set(child, message.count)
-      }
-    })
-    return child
-  }
+    },
+  })
+  return execution.child
+}
 
-  const overlay = base
-  let hasSandboxLease = false
-  const releaseSandbox = (): void => {
-    if (!hasSandboxLease) return
-    hasSandboxLease = false
-    afterSandboxedCommand()
-  }
-  try {
-    const tmpDir = sandboxTmpDir(overlay)
-    const { argv, env } = await wrapForSandbox(
-      shellCommandLine,
-      shellForSandboxWrap(),
-      overlay,
-      tmpDir,
-      undefined,
-      opts.cwd,
-      opts.violationId ? { commandId: opts.violationId } : undefined,
-    )
-    hasSandboxLease = true
-    const file = argv[0]
-    if (!file) throw new Error('sandbox wrap produced empty argv')
-    const child = spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
-      cwd: opts.cwd,
-      env: withSandboxShellPath(
-        withSandboxTmpEnv(mergeSpawnEnv(strippedBaseEnv(env), opts.env), tmpDir),
-      ),
-      stdio: 'pipe',
-      detached: detachForGroupKill,
-    })
-    child.once('close', () => {
-      releaseSandbox()
-    })
-    child.once('error', () => {
-      // A failed kill can emit an error while the wrapped process is still
-      // alive. Keep its deny-path mounts until close; a failed spawn has no PID.
-      if (child.pid === undefined) releaseSandbox()
-    })
-    return child
-  } catch (err) {
-    releaseSandbox()
-    throw err
-  }
+function spawnPortBindingHost(
+  shellCommandLine: string,
+  opts: SpawnBackgroundOptions,
+  overlay: Partial<SandboxRuntimeConfig>,
+): ChildProcess {
+  // Resolve while main still owns the thread context; the isolated host has none.
+  const tmpDir = sandboxTmpDir(overlay)
+  const child = spawn(process.execPath, [portBindingWorkerPath()], {
+    cwd: opts.cwd,
+    env: {
+      // The worker runs ASRT, which looks its helpers up through PATH from this cwd.
+      ...withSandboxShellPath(withoutSandboxWrapTmpPin(strippedBaseEnv())),
+      ELECTRON_RUN_AS_NODE: '1',
+      [PORT_BINDING_REQUEST_ENV]: JSON.stringify({
+        command: shellCommandLine,
+        cwd: opts.cwd,
+        tmpDir,
+        ...(opts.env ? { env: opts.env } : {}),
+        overlay,
+        ...(opts.violationId ? { violationId: opts.violationId } : {}),
+      }),
+    },
+    // Keep the hosted task's stdin open. A closed fd makes `--watch` and
+    // `--serve` tools stop immediately even though the task is long-lived.
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    detached: detachForGroupKill,
+  })
+  child.on('message', (value: unknown) => {
+    const message = parsePortBindingMessage(value)
+    if (!message) return
+    if (message.type === 'network-denial') {
+      recordNetworkDenial(message.host, message.port)
+    } else {
+      portBindingViolationCounts.set(child, message.count)
+    }
+  })
+  return child
 }
 
 /** Bundled ASRT owner for approved loopback-binding background tasks. */
@@ -491,28 +368,173 @@ export function sandboxViolationCountForBackgroundProcess(
   )
 }
 
+/** Each `deny(<n>) <operation>` or `deny <operation>` a violation line holds. */
+const DENIAL_CLAUSE = /\bdeny(\(\d+\))? ([a-z][a-z-]*)/g
+
 /**
- * Number of sandbox policy violations the runner (ASRT) recorded for a command.
- * This is a runner/kernel-side signal — it is NOT derived from the command's own
- * stdout/stderr, so a command cannot forge it by echoing "operation not permitted"
- * to trick the user into an unsandboxed re-run (issue #104).
+ * The one denial a violation line reports: its operation, and whether it is a
+ * seatbelt line (`deny(1) …`) or the proxy's (`deny network-outbound …` at the
+ * start). Undefined when the line holds no denial clause or more than one: a
+ * denied path or a process name is chosen inside the sandbox and can spell a
+ * clause of its own, so a line it could have shaped is judged in neither
+ * direction and every caller fails closed.
+ */
+function denialOf(line: string | undefined): { operation: string; seatbelt: boolean } | undefined {
+  // A store entry can arrive without its line (a test double's does).
+  const clauses = [...(line ?? '').matchAll(DENIAL_CLAUSE)]
+  if (clauses.length !== 1) return undefined
+  const [clause] = clauses
+  if (!clause) return undefined
+  const operation = clause[2] ?? ''
+  const seatbelt = clause[1] !== undefined
+  if (!seatbelt && clause.index !== 0) return undefined
+  return { operation, seatbelt }
+}
+
+/**
+ * A seatbelt denial that cannot be what made a command fail. The runtime itself
+ * trips some on every command (`sysctl-read kern.iossupportversion` from each
+ * process that starts), and toolchains read optional files under home on every
+ * run (`~/.npmrc`, `$CARGO_HOME/config.toml`, Python's user site), which the
+ * contained profile refuses. Counting either would make any ordinary failure, a
+ * red test run or a `grep` with no match, look like a sandbox block and offer
+ * to run it outside. Only refused writes and network connections count; a line
+ * in another shape (the proxy's `deny network-outbound …`), or one that is
+ * ambiguous, counts too.
+ */
+function isIncidentalDenial(line: string): boolean {
+  const denial = denialOf(line)
+  return (
+    denial !== undefined &&
+    denial.seatbelt &&
+    !denial.operation.startsWith('file-write-') &&
+    !denial.operation.startsWith('network-')
+  )
+}
+
+function blockingViolations<T extends { line: string }>(violations: readonly T[]): T[] {
+  return violations.filter((violation) => !isIncidentalDenial(violation.line))
+}
+
+/** Violations that can be what made a sandboxed command fail. */
+export function countBlockingViolations(violations: readonly { line: string }[]): number {
+  return blockingViolations(violations).length
+}
+
+/** A seatbelt denial of neither a file nor a network operation (`sysctl-read`, `mach-lookup`). */
+function isNonFileSeatbeltDenial(line: string): boolean {
+  const denial = denialOf(line)
+  return (
+    denial !== undefined &&
+    denial.seatbelt &&
+    !denial.operation.startsWith('file-') &&
+    !denial.operation.startsWith('network-')
+  )
+}
+
+/**
+ * A refused network connection: a seatbelt `deny(1) network-outbound …` from
+ * the log monitor, or the network proxy's own `deny network-outbound host:port`.
+ */
+function isNetworkDenial(line: string): boolean {
+  return denialOf(line)?.operation.startsWith('network-') === true
+}
+
+/**
+ * Whether the denials of a blocked command were only refused network
+ * connections. False when there were none, or when any was a file denial of
+ * any kind, a line in another shape, or an ambiguous line. A refused read does
+ * not block a command on its own, but it spoils this: a read-tier shape that
+ * tried a protected credential and the network is not one whose reach its
+ * shape describes.
+ */
+export function blockingViolationsAreNetworkOnly(violations: readonly { line: string }[]): boolean {
+  const relevant = violations.filter((violation) => !isNonFileSeatbeltDenial(violation.line))
+  return relevant.length > 0 && relevant.every((violation) => isNetworkDenial(violation.line))
+}
+
+/**
+ * {@link blockingViolationsAreNetworkOnly} for the violations the runner
+ * recorded against `attribution` (see {@link sandboxViolationCountForCommand}).
+ * False when the sandbox is inactive or no violation log is available.
+ */
+export function sandboxViolationsAreNetworkOnlyForCommand(attribution: string): boolean {
+  if (!isProjectSandboxEnabled()) return false
+  try {
+    const store = SandboxManager.getSandboxViolationStore()
+    return blockingViolationsAreNetworkOnly(store.getViolationsForCommand(attribution))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Number of sandbox policy violations the runner (ASRT) recorded for a command
+ * that can have blocked it (see {@link countBlockingViolations}). `attribution`
+ * is the per-attempt `violationId` the spawn was given, or else the command
+ * text. This is a runner/kernel-side signal — it is NOT derived from the
+ * command's own stdout/stderr, so a command cannot forge it by echoing
+ * "operation not permitted" to trick the user into an unsandboxed re-run
+ * (issue #104).
  *
  * Returns 0 when the sandbox is inactive or no violation log is available.
  */
-export function sandboxViolationCountForCommand(command: string): number {
+export function sandboxViolationCountForCommand(attribution: string): number {
   if (!isProjectSandboxEnabled()) return 0
   try {
     const store = SandboxManager.getSandboxViolationStore()
-    return store.getViolationsForCommand(command).length
+    return countBlockingViolations(store.getViolationsForCommand(attribution))
   } catch {
     return 0
   }
 }
 
-export function afterSandboxedCommand(): void {
-  if (isProjectSandboxEnabled()) {
-    SandboxManager.cleanupAfterCommand()
+/**
+ * Whether ASRT's violation monitor runs with the project sandbox. Only the macOS
+ * log monitor is started; Linux's seccomp observer is a separate path not yet
+ * validated here.
+ */
+export const SANDBOX_VIOLATION_MONITOR = process.platform === 'darwin'
+
+/**
+ * The log monitor delivers a denial asynchronously: in 250 refused `git init`
+ * runs, 14 denials arrived after the process closed, all within 5 ms. A failed
+ * attempt with no blocking violation yet waits at most this long for one.
+ */
+const LATE_VIOLATION_WAIT_MS = 200
+
+/**
+ * {@link sandboxViolationCountForCommand} for an attempt that has just exited
+ * non-zero, once a late denial has had time to arrive. Resolves as soon as one
+ * does, and at once when one already has or no monitor runs.
+ */
+export async function settledSandboxViolationCount(attribution: string): Promise<number> {
+  const now = sandboxViolationCountForCommand(attribution)
+  if (now > 0 || !SANDBOX_VIOLATION_MONITOR || !isProjectSandboxEnabled()) return now
+  let store: ReturnType<typeof SandboxManager.getSandboxViolationStore>
+  try {
+    store = SandboxManager.getSandboxViolationStore()
+  } catch {
+    return now
   }
+  return new Promise((resolve) => {
+    let done = false
+    const timer = setTimeout(() => {
+      finish()
+    }, LATE_VIOLATION_WAIT_MS)
+    // `subscribe` calls the listener once before returning, with the same store
+    // the count above just read as 0, so `finish` never runs before this binds.
+    const unsubscribe = store.subscribe(() => {
+      if (sandboxViolationCountForCommand(attribution) > 0) finish()
+    })
+    function finish(): void {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      unsubscribe()
+      resolve(sandboxViolationCountForCommand(attribution))
+    }
+  })
 }
 
 export interface SpawnPtyOptions {
@@ -579,13 +601,10 @@ export async function spawnPtyInProjectSandbox(
 
   const customConfig = { ...workspaceSandboxOverlay(opts.cwd), allowPty: true }
   const innerCommand = `exec ${quote.quote([shell])} -il`
-  const tmpDir = sandboxTmpDir(customConfig)
   // cwd is handed to pty.spawn via ptyOpts; no main-process chdir during wrap (#74).
-  const { argv, env } = await wrapForSandbox(
-    innerCommand,
-    shellForSandboxWrap(shell),
-    customConfig,
-    tmpDir,
+  const tmpDir = sandboxTmpDir(customConfig)
+  const { argv, env } = await withSandboxWrapTmpDir(tmpDir, () =>
+    SandboxManager.wrapWithSandboxArgv(innerCommand, shellForSandboxWrap(shell), customConfig),
   )
 
   const file = argv[0]

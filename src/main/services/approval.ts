@@ -1,5 +1,6 @@
 import type { BrowserWindow, IpcMain } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { AcpTurnEnded } from './acp/turn-end.ts'
 import {
   abortAllAcpPermissions,
   cancelApprovalsForAcpToolCall,
@@ -16,7 +17,12 @@ import {
   parseIpcArgs,
 } from '../ipc/ipc-guards.ts'
 import { getActiveRunThread, getActiveRunTurnTreeId } from './thread-models.ts'
-import { getApprovalToolCallId, getBridgeExecutionId } from './approval-tool-call-context.ts'
+import {
+  getApprovalOperationKey,
+  getApprovalBridgeOwnerId,
+  getApprovalToolCallId,
+  getBridgeExecutionId,
+} from './approval-tool-call-context.ts'
 import { withRunDeadlinePaused } from './hooks/run-deadline.ts'
 import { recordDecision } from './security/decision-log-store.ts'
 import { SHELL_DECISION_SUBJECT } from '@shared/threads/decision-log.ts'
@@ -79,8 +85,16 @@ export function isAbandonedCallAbort(reason: unknown): boolean {
 export class ApprovalPendingError extends Error {
   override readonly name = 'ApprovalPendingError'
 
-  constructor(title: string) {
+  readonly retry:
+    | {
+        settled: Promise<ApprovalResponse>
+        available: () => boolean
+      }
+    | undefined
+
+  constructor(title: string, retry?: ApprovalPendingError['retry']) {
     super(approvalPendingMessage(title))
+    this.retry = retry
   }
 }
 
@@ -182,6 +196,14 @@ export interface ApprovalRequest {
    * it secret-free at the call site anyway.
    */
   reasons?: string[]
+  /**
+   * Set only when workspace trust is the one closed gate: the command would have
+   * run without this prompt in a trusted project. The renderer says so on the
+   * prompt and offers to trust; trusting goes through
+   * {@link pendingWorkspaceTrustOffer}, which reads this root from the main-held
+   * request, never from the renderer. Trusting does not answer the prompt.
+   */
+  workspaceTrustOffer?: { root: string }
   /** Audit-only permission facts captured when the shell prompt opens. */
   shellContext?: {
     sandboxAvailable: boolean
@@ -254,6 +276,7 @@ export function approvalDedupeKey(req: ApprovalRequest): string {
     turnTreeLeaseLabel: req.turnTreeLeaseLabel ?? '',
     turnTreeLeaseDefault: req.turnTreeLeaseDefault ?? false,
     turnTreeLeaseSubject: req.turnTreeLeaseSubject ?? '',
+    workspaceTrustOffer: req.workspaceTrustOffer?.root ?? '',
   })
 }
 
@@ -275,6 +298,31 @@ interface ScopedApprovalHandler {
 }
 
 const scopedHandler = new AsyncLocalStorage<ScopedApprovalHandler>()
+
+/** The turn a prompt asked on behalf of, when it runs in another process. */
+interface ApprovalOwner {
+  readonly projectId: string
+  readonly threadId: string
+}
+const approvalOwner = new AsyncLocalStorage<ApprovalOwner>()
+
+/**
+ * Ask on behalf of a turn that runs in another process (the turn host,
+ * `docs/plans/local-turn-worker.md`): the prompt is filed under that thread and
+ * project exactly as an in-process turn's would be, though no run of this
+ * process owns it.
+ */
+export function runWithApprovalOwner<T>(owner: ApprovalOwner, fn: () => T): T {
+  return approvalOwner.run(owner, fn)
+}
+
+function promptThreadId(): string | null {
+  return approvalOwner.getStore()?.threadId ?? getActiveRunThread()
+}
+
+function promptProjectId(): string | undefined {
+  return approvalOwner.getStore()?.projectId ?? getThreadExecutionContext()?.projectId
+}
 let nextScopedHandlerId = 0
 
 /** Scope non-interactive approvals to one headless run without replacing the desktop handler. */
@@ -296,12 +344,14 @@ interface InflightApproval {
 }
 
 interface InflightWaiter {
+  bridgeOwnerId: string | undefined
   /** Revocation ownership survives detaching turn-end audit attribution. */
   readonly ownerThreadId: string | null
   bridgeExecutionId?: string
   resolve: (response: ApprovalResponse) => void
   signal: AbortSignal | undefined
   onAbort: () => void
+  cancel: (source: string) => void
   /** Thread that opened this waiter; used to dismiss orphans when the turn ends. */
   threadId: string | null
   /**
@@ -339,6 +389,7 @@ const inflight = new Map<string, InflightApproval>()
  * rest of this module's state.
  */
 interface StoredVerdict {
+  bridgeOwnerId: string | undefined
   response: ApprovalResponse
   settledAt: number
   ownerThreadId: string | null
@@ -365,12 +416,13 @@ function storeAbandonedVerdict(
   ledgerKey: string,
   response: ApprovalResponse,
   ownerThreadId: string | null,
+  bridgeOwnerId: string | undefined,
 ): void {
   const now = approvalClock()
   for (const [key, entry] of abandonedVerdicts) {
     if (now - entry.settledAt > ABANDONED_VERDICT_TTL_MS) abandonedVerdicts.delete(key)
   }
-  abandonedVerdicts.set(ledgerKey, { response, settledAt: now, ownerThreadId })
+  abandonedVerdicts.set(ledgerKey, { response, settledAt: now, ownerThreadId, bridgeOwnerId })
 }
 
 function takeAbandonedVerdict(ledgerKey: string): ApprovalResponse | null {
@@ -392,7 +444,7 @@ export function parkedApprovalCount(): number {
 
 /** A stored verdict handed to an identical retry: the user's answer, replayed. */
 function recordReplayedDecision(req: ApprovalRequest, response: ApprovalResponse): void {
-  const projectId = response.device ? getThreadExecutionContext()?.projectId : undefined
+  const projectId = response.device ? promptProjectId() : undefined
   recordDecision({
     kind: req.type,
     ...(projectId ? { projectId } : {}),
@@ -432,7 +484,7 @@ function recordApprovalDecision(
         : undefined
   // Phone decisions belong to the run even when another project is selected.
   // Preserve other hosts' existing audit routing, including headless isolation.
-  const projectId = response.device ? getThreadExecutionContext()?.projectId : undefined
+  const projectId = response.device ? promptProjectId() : undefined
   recordDecision({
     kind: req.type,
     ...(projectId ? { projectId } : {}),
@@ -572,19 +624,33 @@ export function cancelApprovalsForThread(threadId: string): number {
  * Revoke pending and saved approvals for Stop or thread deletion. Ordinary
  * completion preserves abandoned-call answers for retries in the same task.
  */
-export function discardApprovalsForThread(threadId: string): number {
-  for (const [key, verdict] of abandonedVerdicts) {
-    if (verdict.ownerThreadId === threadId) abandonedVerdicts.delete(key)
-  }
+export function discardApprovalsForThread(threadId: string, source = 'thread-deleted'): number {
   let discarded = 0
   for (const entry of [...inflight.values()]) {
     for (const waiter of [...entry.waiters]) {
       if (waiter.ownerThreadId !== threadId) continue
-      waiter.onAbort()
+      waiter.cancel(source)
       discarded++
     }
   }
+  // Stop also revokes an answer already given to a detached caller. Otherwise
+  // an identical request on a later turn could consume pre-Stop authority.
+  for (const [key, verdict] of abandonedVerdicts) {
+    if (verdict.ownerThreadId === threadId) abandonedVerdicts.delete(key)
+  }
   return discarded
+}
+
+/** Retiring a pooled bridge must not cancel a later native turn's questions. */
+export function discardApprovalsForBridge(bridgeOwnerId: string, source: string): void {
+  for (const entry of [...inflight.values()]) {
+    for (const waiter of [...entry.waiters]) {
+      if (waiter.bridgeOwnerId === bridgeOwnerId) waiter.cancel(source)
+    }
+  }
+  for (const [key, verdict] of abandonedVerdicts) {
+    if (verdict.bridgeOwnerId === bridgeOwnerId) abandonedVerdicts.delete(key)
+  }
 }
 
 /** How many in-flight approval waiters are attributed to `threadId`. */
@@ -744,8 +810,8 @@ function requestApprovalUnobserved(
   // The turn's own project. Outside a turn there is none: the request is
   // audited only if a turn's thread later records it, and it can never defer
   // (deferral needs a run thread, and every run thread runs inside a turn).
-  const projectId = getThreadExecutionContext()?.projectId ?? null
-  const threadId = getActiveRunThread()
+  const projectId = promptProjectId() ?? null
+  const threadId = promptThreadId()
   approvalAuditIdentities.set(req, {
     ...(projectId ? { projectId } : {}),
     ...(threadId ? { threadId } : {}),
@@ -770,7 +836,7 @@ function requestApprovalUnobserved(
   // is the one choke point every gate already funnels through, so intercepting
   // here covers shell, MCP, web, browser, PII, ACP and the rest without any of
   // them growing a second code path — and without a gate being able to forget.
-  const deferringThread = getActiveRunThread()
+  const deferringThread = promptThreadId()
   if (deferringThread !== null && isDeferralModeActive(deferringThread)) {
     // The same project the audit identity above resolved: the turn's, else
     // the no-project bucket. Never the window's active project.
@@ -799,7 +865,7 @@ function requestApprovalInteractive(
     return Promise.resolve(unavailable)
   }
 
-  const threadId = getActiveRunThread() ?? undefined
+  const threadId = promptThreadId() ?? undefined
   return withRunDeadlinePaused(threadId, () =>
     requestApprovalUnpaused(
       req,
@@ -833,9 +899,11 @@ function requestApprovalUnpaused(
   const key = JSON.stringify([
     dedupePrefix,
     threadId,
-    getThreadExecutionContext()?.projectId ?? null,
+    promptProjectId() ?? null,
     getAgentExecutionRoot(),
     getActiveRunTurnTreeId(),
+    getApprovalOperationKey() ?? null,
+    getApprovalBridgeOwnerId() ?? null,
     req.standalone ? randomUUID() : approvalDedupeKey(req),
   ])
   // Only a thread-attributed request can be parked and replayed: the ledger is
@@ -887,41 +955,84 @@ function requestApprovalUnpaused(
       }
     }
 
+    const cancel = (source: string): void => {
+      if (!active.waiters.has(waiter)) return
+      active.waiters.delete(waiter)
+      signal?.removeEventListener('abort', waiter.onAbort)
+      recordApprovalDecision(req, DENIED, source)
+      resolve(DENIED)
+      teardownIfIdle()
+    }
     const waiter: InflightWaiter = {
-      ownerThreadId: threadId,
+      bridgeOwnerId: getApprovalBridgeOwnerId(),
       resolve,
       signal,
       threadId,
+      ownerThreadId: threadId,
+      cancel,
       ...(req.bridgeExecutionId ? { bridgeExecutionId: req.bridgeExecutionId } : {}),
       ...(toolCallId !== undefined ? { toolCallId } : {}),
       onAbort: () => {
         if (!active.waiters.has(waiter)) return
-        active.waiters.delete(waiter)
-        signal?.removeEventListener('abort', waiter.onAbort)
-        if (ledgerKey !== null && isAbandonedCallAbort(signal?.reason)) {
+        const reason: unknown = signal?.reason
+        const completed = reason instanceof AcpTurnEnded && reason.reason === 'completed'
+        if (ledgerKey !== null && (completed || isAbandonedCallAbort(reason))) {
+          active.waiters.delete(waiter)
+          signal?.removeEventListener('abort', waiter.onAbort)
           // The caller is gone but the question stands: keep the prompt open
           // with a stand-in waiter that files the answer for the caller's
           // retry, and tell the caller so — this is not a denial.
+          let retry: ApprovalPendingError['retry']
           if (![...active.waiters].some((other) => other.ledgerKey === ledgerKey)) {
+            let settleAnswer: (response: ApprovalResponse) => void
+            const settled = new Promise<ApprovalResponse>((resolve) => {
+              settleAnswer = resolve
+            })
+            let answer: ApprovalResponse | undefined
+            retry = {
+              settled,
+              available: (): boolean => {
+                const stored = abandonedVerdicts.get(ledgerKey)
+                return (
+                  stored !== undefined &&
+                  stored.response === answer &&
+                  approvalClock() - stored.settledAt <= ABANDONED_VERDICT_TTL_MS
+                )
+              },
+            }
             active.waiters.add(
               parkedWaiter(
                 ledgerKey,
                 threadId,
                 active,
                 teardownIfIdle,
+                req,
                 toolCallId,
                 req.bridgeExecutionId,
+                waiter.bridgeOwnerId,
+                (response) => {
+                  answer = response
+                  settleAnswer(response)
+                },
               ),
             )
           }
-          reject(new ApprovalPendingError(req.title))
+          recordDecision({
+            kind: req.type,
+            actor: 'system',
+            verdict: 'requested',
+            ...approvalAuditIdentities.get(req),
+            subject: req.subject ?? req.title,
+            ...(req.cause ? { cause: req.cause } : {}),
+            ...(req.bridgeExecutionId ? { bridgeExecutionId: req.bridgeExecutionId } : {}),
+            source: completed ? 'turn-completed' : 'client-abandoned',
+            detail: { abortReason: reason instanceof Error ? reason.message : String(reason) },
+          })
+          reject(new ApprovalPendingError(req.title, retry))
           return
         }
-        // Abort is a transport cancel, not a user denial — record per waiter so
-        // coalesced siblings that stay open are not blamed for this leave.
-        recordApprovalDecision(req, DENIED, 'aborted')
-        resolve(DENIED)
-        teardownIfIdle()
+        // Cancellation ends the question; completion only detaches its caller.
+        cancel(reason instanceof AcpTurnEnded ? reason.reason : 'aborted')
       },
     }
     active.waiters.add(waiter)
@@ -962,31 +1073,45 @@ function requestApprovalUnpaused(
 /**
  * The waiter that stands in for an abandoned caller. It has no signal of its
  * own: it leaves only when the prompt settles (the answer goes to the ledger)
- * or when the thread's turn ends / the transport is torn down, in which case
- * the answer was never given and nothing is stored.
+ * or when the user stops/deletes its owning thread or the transport closes.
+ * Normal turn completion leaves this stand-in alive for a later exact retry.
  */
 function parkedWaiter(
   ledgerKey: string,
   threadId: string | null,
   entry: InflightApproval,
   teardownIfIdle: () => void,
+  req: ApprovalRequest,
   toolCallId?: string,
   bridgeExecutionId?: string,
+  bridgeOwnerId?: string,
+  onSettled?: (response: ApprovalResponse) => void,
 ): InflightWaiter {
+  const cancel = (source: string): void => {
+    if (!entry.waiters.has(waiter)) return
+    entry.waiters.delete(waiter)
+    recordApprovalDecision(req, DENIED, source)
+    onSettled?.({ approved: false, remember: false, resolution: 'unavailable' })
+    teardownIfIdle()
+  }
   const waiter: InflightWaiter = {
-    ownerThreadId: threadId,
+    bridgeOwnerId,
     threadId,
+    ownerThreadId: threadId,
+    cancel,
     signal: undefined,
     ledgerKey,
     ...(bridgeExecutionId ? { bridgeExecutionId } : {}),
     ...(toolCallId !== undefined ? { toolCallId } : {}),
     resolve: (response) => {
-      storeAbandonedVerdict(ledgerKey, response, threadId)
+      // A closed window or failed transport supplied no human decision.
+      if (response.resolution === undefined || response.resolution === 'user') {
+        storeAbandonedVerdict(ledgerKey, response, threadId, bridgeOwnerId)
+      }
+      onSettled?.(response)
     },
     onAbort: () => {
-      if (!entry.waiters.has(waiter)) return
-      entry.waiters.delete(waiter)
-      teardownIfIdle()
+      cancel('aborted')
     },
   }
   return waiter
@@ -1024,6 +1149,18 @@ export function releaseParkedApprovalsForThread(threadId: string): void {
       waiter.threadId = null
     }
   }
+}
+
+/** Open desktop prompts that offer to trust their run's project, by prompt id. */
+const workspaceTrustOffers = new Map<string, string>()
+
+/**
+ * The project root a still-open prompt offered to trust, or null. The renderer
+ * names only the prompt; the root comes from the request main built, so a
+ * renderer cannot trust a folder no prompt offered.
+ */
+export function pendingWorkspaceTrustOffer(id: string): string | null {
+  return workspaceTrustOffers.get(id) ?? null
 }
 
 export function initApproval(
@@ -1075,7 +1212,7 @@ export function initApproval(
         // approval must not pop a modal over whichever project is focused, it
         // shows a sidebar attention indicator instead (issue: cross-project
         // prompt leakage). Null when no run owns it (e.g. headless paths).
-        const threadId = getActiveRunThread() ?? undefined
+        const threadId = promptThreadId() ?? undefined
         // Default is the window `initApproval` captured (the main window). A
         // pop-out that triggered this prompt scopes a different target so the
         // dialog appears where the user is looking, not behind it
@@ -1089,6 +1226,7 @@ export function initApproval(
           if (!dest.isDestroyed()) dest.send('agent:approval-request', { id, threadId, ...req })
         }
         replay.set(id, { target: dest, send })
+        if (req.workspaceTrustOffer) workspaceTrustOffers.set(id, req.workspaceTrustOffer.root)
         send()
         // Deliver the user's configured native alert channels. A repeating
         // Dock/taskbar animation stops on focus and also when this approval
@@ -1106,7 +1244,7 @@ export function initApproval(
         signal?.addEventListener('abort', onAbort, { once: true })
         // The asking turn's project; outside a turn the prompt stays on the
         // desktop, never filed under whichever project the window shows.
-        const projectId = getThreadExecutionContext()?.projectId
+        const projectId = promptProjectId()
         const removeDecision =
           projectId && threadId
             ? humanDecisions.register(
@@ -1139,6 +1277,7 @@ export function initApproval(
               )
             : (): void => {}
         pending.set(id, (response) => {
+          workspaceTrustOffers.delete(id)
           removeDecision()
           if (!dest.isDestroyed()) dest.send('agent:approval-cancelled', { id })
           signal?.removeEventListener('abort', onAbort)

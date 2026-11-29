@@ -4,7 +4,13 @@ import { sha256Hex } from '@copse/std/sha256.ts'
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { classifySshPrompt, requestSshPrompt } from './ssh-prompt.ts'
+import {
+  classifySshPrompt,
+  currentScopedSshPromptHandler,
+  requestSshPrompt,
+  runWithSshPromptHandler,
+  type SshPromptHandler,
+} from './ssh-prompt.ts'
 import {
   currentRendererPromptTarget,
   runWithRendererPromptTarget,
@@ -12,8 +18,10 @@ import {
 } from '../renderer-prompt-target.ts'
 import {
   clearSshCredentialCache,
+  invalidateSessionSshCredentialNonce,
   releaseSshCredentialNonce,
   resolveSshSecret,
+  type SshSecretMode,
 } from './ssh-credential-cache.ts'
 
 export const COPSE_SSH_ASKPASS_SOCKET = 'COPSE_SSH_ASKPASS_SOCKET'
@@ -23,11 +31,13 @@ const ASKPASS_SESSION_TIMEOUT_MS = 60_000
 
 export interface SshAskpassLease {
   env: NodeJS.ProcessEnv
-  release: () => void
+  /** Failed cache-only Git invocations retire only the current answers they used. */
+  release: (successful?: boolean) => void
 }
 
 interface AskpassSession {
   nonce: string
+  mode: SshSecretMode
   hostId?: string
   timer: NodeJS.Timeout
   release: () => void
@@ -42,6 +52,12 @@ interface AskpassSession {
    * agent run — which correctly falls back to the main window.
    */
   promptTarget?: RendererPromptTarget
+  /**
+   * The run's own prompt handler, captured with the lease for the same reason:
+   * a turn in the turn host asks its window over the host's line, and OpenSSH's
+   * connection arrives with no scope to find that handler in.
+   */
+  promptHandler?: SshPromptHandler
 }
 
 let server: Server | null = null
@@ -162,11 +178,20 @@ async function respondToAskpass(socket: Socket, line: string): Promise<void> {
 
   // Put the asking window back in scope for the whole answer, so both the
   // prompt itself and anything it raises land where the connection was started.
-  const onAskingRenderer = <T>(fn: () => Promise<T>): Promise<T> =>
-    session.promptTarget ? runWithRendererPromptTarget(session.promptTarget, fn) : fn()
+  const onAskingRenderer = <T>(fn: () => Promise<T>): Promise<T> => {
+    const { promptHandler, promptTarget } = session
+    const scoped = promptHandler ? (): Promise<T> => runWithSshPromptHandler(promptHandler, fn) : fn
+    return promptTarget ? runWithRendererPromptTarget(promptTarget, scoped) : scoped()
+  }
 
   const kind = classifySshPrompt(message.prompt)
   if (kind === 'confirm') {
+    if (session.mode === 'cache-only') {
+      // Host trust is not a cached credential. OpenSSH's host-key policy
+      // still applies; background work cannot approve a new confirmation.
+      socket.end(JSON.stringify({ response: null }) + '\n')
+      return
+    }
     // Host-key trust is recorded by OpenSSH in known_hosts; nothing to cache.
     const { value } = await onAskingRenderer(() =>
       requestSshPrompt({ prompt: message.prompt, kind }),
@@ -188,6 +213,7 @@ async function respondToAskpass(socket: Socket, line: string): Promise<void> {
         return { value: answer.value, remember: answer.remember ?? false }
       },
       session.hostId,
+      session.mode,
     ),
   )
   socket.end(JSON.stringify({ response: value || null }) + '\n')
@@ -221,7 +247,11 @@ export function initSshAskpassServer(userDataDirectory?: string): void {
  * `{}` — Node replaces the child env entirely, which strips PATH/HOME/
  * SSH_AUTH_SOCK and breaks ProxyCommand hosts.
  */
-export function leaseSshAskpassEnv(baseEnv: NodeJS.ProcessEnv, hostId?: string): SshAskpassLease {
+export function leaseSshAskpassEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  hostId?: string,
+  mode: SshSecretMode = 'interactive',
+): SshAskpassLease {
   if (!isAskpassAvailable() && !userDataDirOverride) {
     return { env: baseEnv, release: (): void => {} }
   }
@@ -229,25 +259,33 @@ export function leaseSshAskpassEnv(baseEnv: NodeJS.ProcessEnv, hostId?: string):
   const nonce = randomBytes(16).toString('hex')
   let released = false
 
-  const release = (): void => {
+  const release = (successful = true): void => {
     if (released) return
     released = true
     clearTimeout(timer)
     sessionsByNonce.delete(nonce)
+    if (mode === 'cache-only' && !successful) invalidateSessionSshCredentialNonce(nonce)
     releaseSshCredentialNonce(nonce)
   }
 
-  const timer = setTimeout(release, ASKPASS_SESSION_TIMEOUT_MS)
+  // Expiry cannot discard the served-generation receipt before a delayed
+  // command close accounts for an unsuccessful unattended authentication.
+  const timer = setTimeout(() => {
+    release(false)
+  }, ASKPASS_SESSION_TIMEOUT_MS)
   if (typeof timer.unref === 'function') timer.unref()
   // Captured here, while still inside the caller's scope; by the time OpenSSH
   // asks, that scope is gone (see AskpassSession.promptTarget).
   const promptTarget = currentRendererPromptTarget()
+  const promptHandler = currentScopedSshPromptHandler()
   sessionsByNonce.set(nonce, {
     nonce,
+    mode,
     ...(hostId === undefined ? {} : { hostId }),
     timer,
     release,
     ...(promptTarget === null ? {} : { promptTarget }),
+    ...(promptHandler === null ? {} : { promptHandler }),
   })
 
   const askpass = ensureAskpassWrapper()

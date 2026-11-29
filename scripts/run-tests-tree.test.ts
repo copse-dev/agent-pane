@@ -12,11 +12,13 @@ async function fixture(run: (root: string) => Promise<void>): Promise<void> {
     await mkdir(join(root, 'src'))
     for (const file of [
       'scripts/run-tests.mts',
+      'scripts/lib/root-container-userns.mts',
       'scripts/lib/test-filter.mts',
       'scripts/lib/module-relative-test-paths.mts',
       'scripts/lib/tracked-test-tree.mts',
       'scripts/lib/review-test-reporter.mts',
       'scripts/lib/test-event-names.mts',
+      'scripts/lib/test-concurrency.mts',
     ])
       await copyFile(join(process.cwd(), file), join(root, file))
     await symlink(join(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'dir')
