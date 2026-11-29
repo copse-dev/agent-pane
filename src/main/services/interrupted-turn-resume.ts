@@ -207,11 +207,11 @@ export async function resumeInterruptedTurns(
             // the thread's selection to every turn main starts.
           },
         }
-        const confirmed = savedStateMatchesHistory(
-          await deps.loadHistory(projectId, threadId),
-          priorTodos,
-          thread.workingBrief,
-        )
+        const history = await deps.loadHistory(projectId, threadId)
+        // With no provider history of main's own, the dispatcher would rebuild
+        // one from the window-writable transcript; only a person may vouch for that.
+        const confirmed =
+          history.length > 0 && savedStateMatchesHistory(history, priorTodos, thread.workingBrief)
         dispatches.push(
           (!confirmed
             ? deps
