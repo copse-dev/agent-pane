@@ -6,6 +6,7 @@ import { mountReviewPane } from '../../../src/renderer/views/review-pane.ts'
 import { mountRightPanelLayout } from '../../../src/renderer/views/right-panel-layout.ts'
 import { mountPanelModeControls } from '../../../src/renderer/views/panel-mode-controls.ts'
 import { loadMonaco } from '../../../src/renderer/monaco/setup.ts'
+import { mountConfirmDialog } from '../../../src/renderer/views/confirm-dialog.ts'
 
 const pr: GhPrDetails = {
   owner: 'acme',
@@ -13,7 +14,20 @@ const pr: GhPrDetails = {
   number: 42,
   url: 'https://github.com/acme/widgets/pull/42',
   title: 'Keep search results in order',
-  state: 'OPEN',
+  state: location.search.includes('closed') ? 'CLOSED' : 'OPEN',
+  authorLogin: location.search.includes('own-pr') ? 'ALEX' : 'sam',
+  isDraft: location.search.includes('draft'),
+  autoMergeEnabled: location.search.includes('auto-merge'),
+  headRefOid: 'a'.repeat(40),
+  mergeSupport: {
+    merge: !location.search.includes('read-only') && !location.search.includes('no-methods'),
+    autoMerge:
+      !location.search.includes('read-only') &&
+      !location.search.includes('no-methods') &&
+      !location.search.includes('no-auto'),
+  },
+  mergeable: location.search.includes('conflict') ? 'CONFLICTING' : 'MERGEABLE',
+  mergeStateStatus: location.search.includes('blocked') ? 'BLOCKED' : 'CLEAN',
   body: 'Preserve the newest query when an earlier search finishes late.',
   headRefName: 'fix/search-order',
   baseRefName: 'main',
@@ -38,6 +52,7 @@ const pr: GhPrDetails = {
     reviewThreadsTruncated: false,
   },
 }
+if (location.search.includes('unknown-support')) delete pr.mergeSupport
 const store = createStore({
   projects: [{ id: 'widgets', name: 'Widgets', path: '/widgets' }],
   workspaceRoot: '/widgets',
@@ -68,6 +83,7 @@ const store = createStore({
 })
 const api = createFakeApi()
 window.api = api
+mountConfirmDialog()
 window.addEventListener('unhandledrejection', (event) => {
   const error = document.createElement('pre')
   error.id = 'fixture-error'
@@ -100,6 +116,18 @@ api.gh.status = async (): ReturnType<typeof api.gh.status> => ({
 })
 api.gh.listWorkspaceOpenPrs = async (): ReturnType<typeof api.gh.listWorkspaceOpenPrs> => [pr]
 api.gh.prDetails = async (): ReturnType<typeof api.gh.prDetails> => pr
+api.gh.enableAutoMerge = async (owner, repo, number): ReturnType<typeof api.gh.enableAutoMerge> => {
+  if (owner !== pr.owner || repo !== pr.repo || number !== pr.number)
+    throw new Error('Unexpected pull request')
+  pr.autoMergeEnabled = true
+  return { ok: true, backend: 'cli', message: 'Auto-merge enabled.' }
+}
+api.gh.mergePr = async (owner, repo, number, headSha): ReturnType<typeof api.gh.mergePr> => {
+  if (owner !== pr.owner || repo !== pr.repo || number !== pr.number || headSha !== pr.headRefOid)
+    throw new Error('Unexpected pull request or head commit')
+  pr.state = 'MERGED'
+  return { ok: true, backend: 'mock', message: 'Merged PR #42 (squash).' }
+}
 api.gh.prFileDiff = async (): ReturnType<typeof api.gh.prFileDiff> => diff
 api.gh.prChecks = async (): ReturnType<typeof api.gh.prChecks> => 'success'
 const app = document.getElementById('app')

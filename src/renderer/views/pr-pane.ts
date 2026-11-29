@@ -1109,10 +1109,42 @@ export function mountPrPane(
     const actions = el('div', { class: 'pr-viewer-actions' }, newThreadBtn)
     if (prDetails.state === 'OPEN') {
       const ref = { owner: prDetails.owner, repo: prDetails.repo, number: prDetails.number }
-      const approve = actionButton('Approve', `Approve pull request #${String(ref.number)}?`, (r) =>
-        api.gh.approvePr(r.owner, r.repo, r.number),
-      )
-      actions.append(approve)
+      const isAuthor =
+        !!ghStatus?.username &&
+        prDetails.authorLogin?.toLowerCase() === ghStatus.username.toLowerCase()
+      if (!isAuthor) {
+        actions.append(
+          actionButton('Approve', `Approve pull request #${String(ref.number)}?`, (r) =>
+            api.gh.approvePr(r.owner, r.repo, r.number),
+          ),
+        )
+      }
+      const headSha = prDetails.headRefOid
+      if (
+        !prDetails.isDraft &&
+        prDetails.mergeSupport?.merge &&
+        headSha &&
+        prDetails.mergeable === 'MERGEABLE' &&
+        !['BLOCKED', 'BEHIND', 'UNKNOWN'].includes(
+          prDetails.mergeStateStatus?.toUpperCase() ?? '',
+        ) &&
+        !prHasMergeConflicts(prDetails)
+      ) {
+        actions.append(
+          actionButton('Merge', `Merge pull request #${String(ref.number)} now?`, (r) =>
+            api.gh.mergePr(r.owner, r.repo, r.number, headSha),
+          ),
+        )
+      }
+      if (!prDetails.isDraft && !prDetails.autoMergeEnabled && prDetails.mergeSupport?.autoMerge) {
+        actions.append(
+          actionButton(
+            'Merge when ready',
+            `Merge #${String(ref.number)} when its requirements pass? This may merge immediately if it is ready.`,
+            (r) => api.gh.enableAutoMerge(r.owner, r.repo, r.number),
+          ),
+        )
+      }
       menu.append(
         actionButton('Rerun CI', `Re-run the failed CI runs for #${String(ref.number)}?`, (r) =>
           api.gh.rerunFailedRuns(r.owner, r.repo, r.number).then((result) => {
@@ -1125,14 +1157,6 @@ export function mountPrPane(
         menu.append(
           actionButton('Mark ready', `Mark #${String(ref.number)} ready for review?`, (r) =>
             api.gh.markPrReady(r.owner, r.repo, r.number),
-          ),
-        )
-      if (!prDetails.autoMergeEnabled)
-        menu.append(
-          actionButton(
-            'Enable auto-merge',
-            `Enable merge-when-ready for #${String(ref.number)}?`,
-            (r) => api.gh.enableAutoMerge(r.owner, r.repo, r.number),
           ),
         )
     }

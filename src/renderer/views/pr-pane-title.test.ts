@@ -56,6 +56,7 @@ function mount(
   number: number,
 ): {
   listRoot: HTMLElement
+  viewerRoot: HTMLElement
   unmount: () => void
 } {
   const store = createStore({
@@ -84,7 +85,7 @@ function mount(
   const viewerRoot = document.createElement('div')
   document.body.append(listRoot, viewerRoot)
   const unmount = mountPrPane(listRoot, viewerRoot, store, api, MONACO_STUB)
-  return { listRoot, unmount }
+  return { listRoot, viewerRoot, unmount }
 }
 
 /** Drain microtasks and the deferred title-repaint timer. */
@@ -116,6 +117,28 @@ afterEach(() => {
 })
 
 describe('pr pane titles for unenriched chat-linked rows', () => {
+  for (const authorLogin of ['me', 'ME', 'bob', undefined]) {
+    it(`shows approval only for other or unknown authors (${String(authorLogin)})`, async () => {
+      const { viewerRoot, unmount } = mount(async () => {
+        const details: GhPrDetails = { ...linkedPr(42), body: '', files: [] }
+        if (authorLogin === undefined) delete details.authorLogin
+        else details.authorLogin = authorLogin
+        return details
+      }, 42)
+      try {
+        await settle()
+        const labels = [...viewerRoot.querySelectorAll('.pr-viewer-actions button')].map(
+          (button) => button.textContent,
+        )
+        assert.equal(labels.includes('Approve'), authorLogin?.toLowerCase() !== 'me')
+        assert.ok(!labels.includes('Merge when ready'))
+        assert.ok(!labels.includes('Merge'))
+      } finally {
+        unmount()
+      }
+    })
+  }
+
   it('fills the real title into a placeholder row via details lookup', async () => {
     const number = 42
     const { listRoot, unmount } = mount(

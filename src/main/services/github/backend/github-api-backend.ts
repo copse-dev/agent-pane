@@ -41,6 +41,7 @@ import {
 } from './pr-review-thread-actions.ts'
 import {
   chooseAutoMergeStrategy,
+  repositoryMergeSupport,
   type AutoMergeStrategy,
   type RepoMergeConfig,
 } from './merge-strategy.ts'
@@ -525,7 +526,7 @@ export const githubApiBackend: GitHubBackend = {
     // concurrently rather than serially. reviewDecision is GraphQL-only (the
     // REST pulls payload omits it) and best-effort: a failure just drops the
     // Approved badge, it never fails the details load.
-    const [result, files, reviewDecision, activity] = await Promise.all([
+    const [result, files, reviewDecision, activity, repository] = await Promise.all([
       getPull(ref),
       listPullFiles(ref),
       fetchReviewDecision(ref),
@@ -534,11 +535,13 @@ export const githubApiBackend: GitHubBackend = {
           result.errorMessage ? unavailablePrActivity() : parsePrActivity(result.data),
         )
         .catch(() => unavailablePrActivity()),
+      rest(`/repos/${ref.owner}/${ref.repo}`).catch(() => null),
     ])
     if (result.status === 404) return null
     if (!result.ok) throw new Error(result.errorMessage ?? 'Could not load pull request.')
     const pull = parseRestPull(result.json)
     if (!pull.html_url) return null
+    const support = repositoryMergeSupport(repository?.ok ? repository.json : null)
     const details: GhPrDetails = {
       owner: ref.owner,
       repo: ref.repo,
@@ -549,6 +552,7 @@ export const githubApiBackend: GitHubBackend = {
       body: pull.body?.trim() ?? '',
       files,
       activity,
+      mergeSupport: { merge: support.merge, autoMerge: support.autoMerge },
     }
     if (pull.head?.ref) details.headRefName = pull.head.ref
     if (pull.head?.sha) details.headRefOid = pull.head.sha
@@ -739,6 +743,36 @@ export const githubApiBackend: GitHubBackend = {
     )
     if (!result.ok) return restError(result)
     return { ok: true, backend: 'api', message: `Approved PR #${String(ref.number)}.` }
+  },
+
+  async mergePr(_root: string | null, ref: PrRef, headSha: string): Promise<PrActionResult> {
+    if (!/^[a-f0-9]{40}$/i.test(headSha))
+      return { ok: false, backend: 'api', message: 'Refresh the pull request before merging.' }
+    const repo = await rest(`/repos/${ref.owner}/${ref.repo}`)
+    if (!repo.ok) return restError(repo)
+    const support = repositoryMergeSupport(repo.json)
+    if (!support.merge || !support.strategy)
+      return {
+        ok: false,
+        backend: 'api',
+        message: 'Merging is not available for this repository and account.',
+      }
+    const result = await rest(`/repos/${ref.owner}/${ref.repo}/pulls/${String(ref.number)}/merge`, {
+      method: 'PUT',
+      body: { sha: headSha, merge_method: support.strategy },
+    })
+    if (!result.ok) return restError(result)
+    const reply = isRecord(result.json) ? result.json : {}
+    const message = typeof reply['message'] === 'string' ? reply['message'] : null
+    return {
+      ok: reply['merged'] === true,
+      backend: 'api',
+      strategy: support.strategy,
+      message:
+        reply['merged'] === true
+          ? `Merged PR #${String(ref.number)} (${support.strategy}).`
+          : nonEmptyStringOr(message, 'GitHub did not confirm the merge.'),
+    }
   },
 
   async markPrReady(_root: string | null, ref: PrRef): Promise<PrActionResult> {

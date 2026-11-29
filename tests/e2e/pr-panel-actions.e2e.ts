@@ -15,7 +15,7 @@ import { tokenColour } from './helpers/theme.ts'
 
 /**
  * Drives the PR-pane lifecycle action buttons (Rerun CI / Approve / Mark ready /
- * Enable auto-merge) against the mock GitHub backend and captures screenshots of
+ * Merge when ready) against the mock GitHub backend and captures screenshots of
  * each state transition. `COPSE_PANEL_MOCK_GH_ACTIONS=1` seeds the linked PR (#42)
  * as a draft so mark-ready has a real draft → ready transition to show.
  */
@@ -78,13 +78,11 @@ describe('PR panel lifecycle actions (mock gh)', () => {
     await waitForViewer('Add GitHub PR panel tab')
     await expect(await $('.pr-badge-draft').getElement()).toBeDisplayed()
 
-    // Approve stays visible; secondary actions use the native disclosure.
+    // Own PRs hide approval; secondary actions use the native disclosure.
     await expect(await $('button.pr-action-btn*=Rerun CI').getElement()).not.toBeDisplayed()
-    await expect(await $('button.pr-action-btn*=Approve').getElement()).toBeDisplayed()
+    await expect($('button.pr-action-btn*=Approve')).not.toBeExisting()
     await expect(await $('button.pr-action-btn*=Mark ready').getElement()).not.toBeDisplayed()
-    await expect(
-      await $('button.pr-action-btn*=Enable auto-merge').getElement(),
-    ).not.toBeDisplayed()
+    await expect($('button.pr-action-btn*=Merge when ready')).not.toBeExisting()
     await saveElementScreenshot('#pane-files', 'pr-actions-initial.png')
     await $('.pr-more-toggle').click()
     await expect(await $('button.pr-action-btn*=Mark ready').getElement()).toBeDisplayed()
@@ -92,31 +90,6 @@ describe('PR panel lifecycle actions (mock gh)', () => {
     await browser.keys('Escape')
     await expect(await $('.pr-more-toggle').getElement()).toBeFocused()
     await expect(await $('button.pr-action-btn*=Mark ready').getElement()).not.toBeDisplayed()
-
-    // Approve → outcome message + Approved badge.
-    await clickPrAction('Approve')
-    await browser.waitUntil(async () => (await $('.pr-badge-approved').getElement()).isExisting(), {
-      timeout: 15_000,
-      timeoutMsg: 'expected Approved badge after approving',
-    })
-    await expect(await $('.pr-action-status').getElement()).toHaveText(
-      expect.stringMatching(/approved pr #42/i),
-    )
-    await saveElementScreenshot('#pane-files', 'pr-actions-approved.png')
-
-    // Enable auto-merge → Auto-merge badge + strategy in the message.
-    await clickPrAction('Enable auto-merge')
-    await browser.waitUntil(
-      async () => (await $('.pr-badge-automerge').getElement()).isExisting(),
-      {
-        timeout: 15_000,
-        timeoutMsg: 'expected Auto-merge badge after enabling',
-      },
-    )
-    await expect(await $('.pr-action-status').getElement()).toHaveText(
-      expect.stringMatching(/auto-merge \(squash\)/i),
-    )
-    await saveElementScreenshot('#pane-files', 'pr-actions-automerge.png')
 
     // Mark ready → the Draft badge disappears.
     await clickPrAction('Mark ready')
@@ -141,6 +114,20 @@ describe('PR panel lifecycle actions (mock gh)', () => {
       assert.ok(button.classes.includes(expected), `"${button.label}" should be ${expected}`)
     }
     await saveElementScreenshot('#pane-files', 'pr-actions-ready.png')
+
+    // Merge when ready → Auto-merge badge + strategy in the message.
+    await clickPrAction('Merge when ready')
+    await browser.waitUntil(
+      async () => (await $('.pr-badge-automerge').getElement()).isExisting(),
+      {
+        timeout: 15_000,
+        timeoutMsg: 'expected Auto-merge badge after enabling',
+      },
+    )
+    await expect(await $('.pr-action-status').getElement()).toHaveText(
+      expect.stringMatching(/auto-merge \(squash\)/i),
+    )
+    await saveElementScreenshot('#pane-files', 'pr-actions-automerge.png')
 
     // Auto-merge is a setting, not a status: it keeps the neutral badge, while
     // the lifecycle glyph and failing CI marker use the status tokens.
@@ -191,5 +178,26 @@ describe('PR panel lifecycle actions (mock gh)', () => {
       { timeout: 15_000, timeoutMsg: 'expected rerun outcome message' },
     )
     await saveElementScreenshot('#pane-files', 'pr-actions-rerun.png')
+
+    // Approve → outcome message + Approved badge.
+    await clickPrAction('Approve')
+    await browser.waitUntil(async () => (await $('.pr-badge-approved').getElement()).isExisting(), {
+      timeout: 15_000,
+      timeoutMsg: 'expected Approved badge after approving',
+    })
+    await expect(await $('.pr-action-status').getElement()).toHaveText(
+      expect.stringMatching(/approved pr #88/i),
+    )
+    await saveElementScreenshot('#pane-files', 'pr-actions-approved.png')
+
+    // Direct merge uses the displayed head through the real renderer/main IPC.
+    await openReviewPicker()
+    await $('.pr-list-title*=Add GitHub PR panel tab').click()
+    await waitForViewer('Add GitHub PR panel tab')
+    await clickPrAction('Merge')
+    await expect($('.pr-lifecycle')).toHaveText('Merged')
+    await expect($('button.pr-action-btn=Merge')).not.toBeExisting()
+    await expect($('.pr-action-status')).toHaveText(expect.stringMatching(/merged pr #42/i))
+    await saveElementScreenshot('#pane-files', 'pr-actions-merged.png')
   })
 })

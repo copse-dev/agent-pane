@@ -28,5 +28,11 @@ export const ghReviewThreadResolveArgs = z.tuple([
   zReviewThreadId,
   z.boolean(),
 ])
+export const ghPrMergeArgs = z.tuple([
+  zGhName,
+  zGhName,
+  zPrNumber,
+  z.string().regex(/^[a-f0-9]{40}$/i),
+])
 export const ghPrFileDiffArgs = z.tuple([zGhName, zGhName, zPrNumber, zPathString])
 export const ghCreatePrForThreadArgs = z.tuple([zProjectId, zThreadId, zPrComposerCreateRequest])

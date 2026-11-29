@@ -64,6 +64,8 @@ describe('GitHub backend with two roots at once', { skip: !posix || !gitOk }, ()
         'dir=$(pwd -P)',
         `echo "$dir $*" >> '${log}'`,
         'if [ "$1" = auth ] && [ "$2" = token ]; then echo "token-for:$dir"; exit 0; fi',
+        `if [ "$1" = api ] && [ "$2" = --method ]; then echo '{ "merged": true }'; exit 0; fi`,
+        `if [ "$1" = api ]; then echo '{ "allow_squash_merge": true, "allow_auto_merge": false, "permissions": { "push": true } }'; exit 0; fi`,
         'sleep 0.05',
         'if [ "$1" = pr ] && [ "$2" = list ]; then',
         '  echo "[{\\"number\\":1,\\"title\\":\\"$dir\\",\\"url\\":\\"https://github.com/x/y/pull/1\\"}]"',
@@ -110,6 +112,19 @@ describe('GitHub backend with two roots at once', { skip: !posix || !gitOk }, ()
   })
 
   const REF: PrRef = { owner: 'acme', repo: 'shared', number: 7 }
+
+  it('merges the displayed head through REST without enabling auto-merge', async () => {
+    const result = await ghCliBackend.mergePr(dirs.alpha, REF, 'a'.repeat(40))
+    assert.equal(result.ok, true)
+    const seen = await calls()
+    assert.equal(seen.length, 2)
+    assert.ok(seen.every((line) => line.startsWith(dirs.alpha)))
+    assert.match(
+      seen[1] ?? '',
+      /api --method PUT repos\/acme\/shared\/pulls\/7\/merge -f sha=a{40} -f merge_method=squash/,
+    )
+    assert.ok(seen.every((line) => !line.includes('--auto')))
+  })
 
   it("runs each CLI call in its caller's checkout, never the window workspace", async () => {
     await Promise.all([

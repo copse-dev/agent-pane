@@ -212,6 +212,8 @@ export interface GhPrSummary {
 
 export interface GhPrDetails extends GhPrSummary {
   body: string
+  /** Repository merge methods, settings and the current account's write access are known. */
+  mergeSupport?: { merge: boolean; autoMerge: boolean }
   /** Exact source commit retained by GitHub even after a squash merge deletes the branch. */
   headRefOid?: string
   /** Actual merge time; updatedAt can change after completion. */

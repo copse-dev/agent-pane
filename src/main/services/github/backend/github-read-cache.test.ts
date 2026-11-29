@@ -62,6 +62,7 @@ function emptyBackend(calls: { status: number; details: number; approve: number 
       return ok
     },
     markPrReady: async () => ok,
+    mergePr: async () => ok,
     enableAutoMerge: async () => ok,
     replyToReviewThread: async () => ok,
     setReviewThreadResolved: async () => ok,
@@ -131,6 +132,7 @@ describe('cachingGitHubBackend', () => {
         ...emptyBackend(calls),
         createPr: async () => result,
         approvePr: async () => result,
+        mergePr: async () => result,
         markPrReady: async () => result,
         enableAutoMerge: async () => result,
         rerunFailedRuns: async () => result,
@@ -146,6 +148,7 @@ describe('cachingGitHubBackend', () => {
             base: 'main',
           }),
         (): Promise<PrActionResult> => backend.approvePr(ROOT, REF),
+        (): Promise<PrActionResult> => backend.mergePr(ROOT, REF, 'a'.repeat(40)),
         (): Promise<PrActionResult> => backend.markPrReady(ROOT, REF),
         (): Promise<PrActionResult> => backend.enableAutoMerge(ROOT, REF),
         (): Promise<PrActionResult> => backend.rerunFailedRuns(ROOT, REF),

@@ -27,6 +27,7 @@ import {
  * owner/repo/number (see stateKey).
  */
 interface MockPrState {
+  merged: boolean
   autoMergeEnabled: boolean
   reviewDecision?: string
   isDraft: boolean
@@ -103,6 +104,7 @@ function actionsFixtureEnabled(): boolean {
 
 function initialState(ref: PrRef): MockPrState {
   return {
+    merged: false,
     autoMergeEnabled: false,
     isDraft: actionsFixtureEnabled() && ref.number === MOCK_GH_PR_NUMBER,
     failedRuns: ref.number === MOCK_GH_WORKSPACE_PR_NUMBER ? 1 : 0,
@@ -212,6 +214,9 @@ export const mockGitHubBackend: GitHubBackend = {
     const state = ensureState(ref)
     const details: GhPrDetails = {
       ...base,
+      state: state.merged ? 'MERGED' : base.state,
+      headRefOid: base.headRefOid ?? base.activity?.headSha ?? 'a'.repeat(40),
+      mergeSupport: { merge: true, autoMerge: true },
       isDraft: state.isDraft,
       autoMergeEnabled: state.autoMergeEnabled,
     }
@@ -319,6 +324,23 @@ export const mockGitHubBackend: GitHubBackend = {
       backend: 'mock',
       message: `Approved PR #${String(ref.number)}.`,
     })
+  },
+
+  async mergePr(root: string | null, ref: PrRef, headSha: string): Promise<PrActionResult> {
+    const details = await mockGitHubBackend.getPrDetails(root, ref)
+    if (!details || details.state !== 'OPEN' || details.isDraft || details.headRefOid !== headSha)
+      return {
+        ok: false,
+        backend: 'mock',
+        message: 'Pull request is not ready or its head has changed.',
+      }
+    ensureState(ref).merged = true
+    return {
+      ok: true,
+      backend: 'mock',
+      strategy: 'squash',
+      message: `Merged PR #${String(ref.number)} (squash).`,
+    }
   },
 
   markPrReady(_root: string | null, ref: PrRef): Promise<PrActionResult> {

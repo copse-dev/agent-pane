@@ -1980,6 +1980,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('gh:create-pr-for-thread', projectId, threadId, request),
     approvePr: (owner: string, repo: string, number: number) =>
       ipcRenderer.invoke('gh:approve-pr', owner, repo, number),
+    mergePr: (owner: string, repo: string, number: number, headSha: string) =>
+      ipcRenderer.invoke('gh:merge-pr', owner, repo, number, headSha),
     markPrReady: (owner: string, repo: string, number: number) =>
       ipcRenderer.invoke('gh:mark-pr-ready', owner, repo, number),
     enableAutoMerge: (owner: string, repo: string, number: number) =>
