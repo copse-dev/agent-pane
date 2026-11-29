@@ -682,6 +682,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       },
       isTrusted: () => resolved(true),
       setTrusted: emptyArray,
+      trustFromApproval: () => resolved<true>(true),
+      trustOfferDetails: () => resolved(null),
       unsandboxedProjectHooks: emptyArray,
       // The demo bundle is browser-targeted (no `node:path`), and demo paths are
       // display-only POSIX strings, so join by hand rather than importing path.
@@ -973,6 +975,9 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -1765,6 +1770,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         currentBranch = branch
         return resolvedVoid()
       },
+      setPathStaged: () => resolved({ ok: false, message: 'The demo has no git checkout.' }),
+      setLinesStaged: () => resolved({ ok: false, message: 'The demo has no git checkout.' }),
       listBranches: () =>
         resolved([
           { name: currentBranch, lastCommitDate: DEMO_TIME },
@@ -1805,6 +1812,10 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       rerunFailedRuns: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       approvePr: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
+      replyToReviewThread: () =>
+        resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
+      setReviewThreadResolved: () =>
+        resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       markPrReady: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       enableAutoMerge: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),

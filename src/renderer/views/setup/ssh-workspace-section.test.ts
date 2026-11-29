@@ -51,6 +51,11 @@ function mockApi(initial: {
   return { api, sets, forgotten }
 }
 
+/** Let pending promise work run until `done`, without timers. */
+async function drained(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 100 && !done(); i++) await Promise.resolve()
+}
+
 describe('createSshWorkspaceSection', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
@@ -221,6 +226,66 @@ describe('createSshWorkspaceSection', () => {
 
     assert.deepEqual(forgotten, ['dev'])
     assert.deepEqual(sets.at(-1), { key: 'sshWorkspaceHosts', value: [] })
+  })
+
+  it("saves and removes a key made for one host, and forgets the host's keys with it", async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const { api: base } = mockApi({ hosts: [host] })
+    const keys = new Map<string, string>()
+    const saved: string[] = []
+    const forgotKeys: string[] = []
+    let listed = Promise.withResolvers<undefined>()
+    const api: ApiClient = {
+      ...base,
+      sshWorkspace: {
+        ...base.sshWorkspace,
+        listHostKeyProviders: async (hostId: string): Promise<string[]> => {
+          await Promise.resolve()
+          listed.resolve(undefined)
+          return hostId === 'dev' ? [...keys.keys()] : []
+        },
+        setHostKey: async (hostId: string, provider: string, key: string): Promise<boolean> => {
+          saved.push(`${hostId} ${provider} ${key === '' ? '(cleared)' : 'set'}`)
+          if (key === '') keys.delete(provider)
+          else keys.set(provider, key)
+          return true
+        },
+        forgetHostKeys: async (hostId: string): Promise<void> => {
+          forgotKeys.push(hostId)
+        },
+      },
+    }
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+
+    const input = section.root.querySelector<HTMLInputElement>('.ssh-host-key-input')
+    const provider = section.root.querySelector<HTMLSelectElement>('.ssh-host-key-provider')
+    assert.ok(input && provider)
+    assert.equal(input.type, 'password')
+    provider.value = 'openai'
+    input.value = ' sk-host '
+    listed = Promise.withResolvers<undefined>()
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-key-save')?.click()
+    await listed.promise
+    await drained(() => section.root.querySelector('.ssh-host-key') !== null)
+    assert.deepEqual(saved, ['dev openai set'])
+    assert.equal(keys.get('openai'), 'sk-host')
+    assert.match(section.root.querySelector('.ssh-host-key')?.textContent ?? '', /OpenAI key saved/)
+
+    listed = Promise.withResolvers<undefined>()
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-key-remove')?.click()
+    await listed.promise
+    await drained(
+      () =>
+        section.root.querySelector('.ssh-host-row') !== null &&
+        section.root.querySelector('.ssh-host-key') === null,
+    )
+    assert.deepEqual(saved, ['dev openai set', 'dev openai (cleared)'])
+
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-delete')?.click()
+    await drained(() => forgotKeys.length > 0)
+    assert.deepEqual(forgotKeys, ['dev'])
   })
 
   it('imports colliding SSH aliases as separate hosts', async () => {

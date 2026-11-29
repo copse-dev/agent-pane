@@ -100,6 +100,7 @@ import {
   threadStoreEnvironment,
 } from './environment.ts'
 import { runSerialized } from './write-queue.ts'
+import { isWriterLeasePath } from './writer-lease.ts'
 import { isNonNull } from '@copse/std/nullish.ts'
 import { SqliteThreadIndex, THREAD_INDEX_FILE } from './sqlite-thread-index.ts'
 import {
@@ -475,28 +476,77 @@ function listFilesRecursive(dir: string, base: string = dir): string[] {
  * every call — see #1222. Anything that rewrites or removes the file outside
  * `appendMessage` must invalidate its entry so the next append reseeds.
  */
-const knownMessageIdsByDir = new Map<string, Set<string>>()
+interface KnownMessageIds {
+  ids: Set<string>
+  /** The spine file as this process last saw it, or null when it was absent. */
+  stamp: EventsStamp | null
+}
+
+interface EventsStamp {
+  size: number
+  mtimeMs: number
+}
+
+const knownMessageIdsByDir = new Map<string, KnownMessageIds>()
 
 function invalidateKnownMessageIds(dir: string): void {
   knownMessageIdsByDir.delete(dir)
 }
 
-/** Get (seeding from disk on first use) the known message ids for a thread. */
+async function eventsStamp(dir: string): Promise<EventsStamp | null> {
+  try {
+    const stat = await fsPromises.stat(join(dir, EVENTS_FILE))
+    return { size: stat.size, mtimeMs: stat.mtimeMs }
+  } catch {
+    return null
+  }
+}
+
+/** A stamp no file has: the cache it is on is seeded again on next use. */
+const UNMATCHED_STAMP: EventsStamp = { size: -1, mtimeMs: -1 }
+
+const sameStamp = (a: EventsStamp | null, b: EventsStamp | null): boolean =>
+  a === null || b === null ? a === b : a.size === b.size && a.mtimeMs === b.mtimeMs
+
+/**
+ * This process just wrote the spine and expects it to be \`expectedSize\` bytes.
+ * Keep the cache only when it is: any other size means another process (a turn
+ * host, say) wrote it too, and the next append reseeds.
+ */
+async function noteOwnSpineWrite(dir: string, expectedSize: number): Promise<void> {
+  const cached = knownMessageIdsByDir.get(dir)
+  if (!cached) return
+  const stamp = await eventsStamp(dir)
+  if (stamp?.size === expectedSize) cached.stamp = stamp
+  else knownMessageIdsByDir.delete(dir)
+}
+
+/**
+ * Get (seeding from disk on first use) the known message ids for a thread.
+ * Another process can write the same thread (the app and its turn host), so
+ * a cache whose file changed since this process last saw it is seeded again.
+ */
 async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
   const cached = knownMessageIdsByDir.get(dir)
-  if (cached) return cached
+  if (cached && sameStamp(cached.stamp, await eventsStamp(dir))) return cached.ids
   const eventsPath = join(dir, EVENTS_FILE)
+  // Taken before the read: a write that lands between the two leaves sizes
+  // that differ, and the cache is then seeded again on the next append.
+  const before = await eventsStamp(dir)
   const raw = (await readOrNull(eventsPath)) ?? ''
+  let stamp: EventsStamp | null =
+    before === null || before.size === Buffer.byteLength(raw) ? before : UNMATCHED_STAMP
   if (raw !== '' && !raw.endsWith('\n')) {
     // Normalize a legacy file with no trailing newline before switching to
     // true appends below, which assume one is already there.
     await atomicWriteFileAsync(eventsPath, `${raw}\n`)
+    stamp = await eventsStamp(dir)
   }
   const ids = new Set<string>()
   for (const entry of parseSpineEntries(raw)) {
     if (entry.line?.type === 'message') ids.add(entry.line.id)
   }
-  knownMessageIdsByDir.set(dir, ids)
+  knownMessageIdsByDir.set(dir, { ids, stamp })
   return ids
 }
 
@@ -2374,12 +2424,15 @@ async function appendMessageUnqueued(
   if (!knownIds.has(message.id)) {
     assertStorePath(join(dir, EVENTS_FILE))
     markIndexSourceWrite(join(dir, EVENTS_FILE))
-    await fsPromises.appendFile(join(dir, EVENTS_FILE), `${raw}\n`, {
+    const sizeBefore = knownMessageIdsByDir.get(dir)?.stamp?.size ?? 0
+    const appended = `${raw}\n`
+    await fsPromises.appendFile(join(dir, EVENTS_FILE), appended, {
       flag: constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
     })
     // Do not teach the cache about an id until the append is durable enough
     // for Node to resolve it. A rejected append must take this path again.
     knownIds.add(message.id)
+    await noteOwnSpineWrite(dir, sizeBefore + Buffer.byteLength(appended))
   } else {
     const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE))) ?? '')
     // Replacing an existing spine line has one more await before its write.
@@ -2395,7 +2448,9 @@ async function appendMessageUnqueued(
     const previous = existingIndex >= 0 ? entries[existingIndex]?.line : undefined
     if (existingIndex >= 0) entries[existingIndex] = { raw, line }
     else entries.push({ raw, line })
-    await atomicWriteFileAsync(join(dir, EVENTS_FILE), serializeSpineEntries(entries))
+    const spine = serializeSpineEntries(entries)
+    await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
+    await noteOwnSpineWrite(dir, Buffer.byteLength(spine))
     if (previous?.type === 'message') await removeSupersededProse(dir, previous, entries)
   }
   // The sidebar's PR chip is derived from links in message text, which a
@@ -2407,15 +2462,18 @@ async function appendMessageUnqueued(
 
 /**
  * After a replacement line has committed, remove the prose and reasoning files
- * the replaced line referenced and the committed spine no longer does,
- * `messages/<id>.md` included. Without this every re-finalisation of a growing
- * message left one more full copy behind until a whole-thread save pruned it.
+ * and the nested subagent directories the replaced line referenced and the
+ * committed spine no longer does, `messages/<id>.md` and `subagents/<id>/`
+ * included. Without this every re-finalisation of a growing message left one
+ * more full copy behind until a whole-thread save pruned it.
  *
  * Only files directly in `messages/` are removed. Their OKF header carries the
  * message id, so no other message shares them; the check against every
- * committed line still keeps one a duplicate line refers to. Blob revisions
- * (rich blocks, images, attachment snapshots) can be shared between messages
- * and wait for the whole-thread prune.
+ * committed line still keeps one a duplicate line refers to. A subagent
+ * directory is removed whole, and only when it sits directly in `subagents/`;
+ * its name covers the subagent id, so the same check keeps one another line
+ * shares. Blob revisions (rich blocks, images, attachment snapshots) can be
+ * shared between messages and wait for the whole-thread prune.
  *
  * A failed removal only leaves an orphan for that prune, so it is logged and
  * never fails the write. A reader holding the replaced line cannot be broken:
@@ -2432,9 +2490,27 @@ async function removeSupersededProse(
   committed: SpineEntry[],
 ): Promise<void> {
   const live = new Set<string>()
+  const liveSubagents = new Set<string>()
   for (const entry of committed) {
     if (entry.line?.type !== 'message') continue
-    for (const ref of refsOfLine(entry.line).files) live.add(ref)
+    const refs = refsOfLine(entry.line)
+    for (const ref of refs.files) live.add(ref)
+    for (const ref of refs.subagentDirs) liveSubagents.add(ref)
+  }
+  for (const ref of refsOfLine(replaced).subagentDirs) {
+    if (liveSubagents.has(ref)) continue
+    const path = contentFilePath(dir, ref)
+    const parts = path === null ? [] : relative(resolvePath(dir), path).split(sep)
+    if (path === null || parts.length !== 2 || parts[0] !== 'subagents') continue
+    try {
+      assertStorePath(path)
+      await fsPromises.rm(path, { recursive: true, force: true })
+    } catch (error) {
+      console.warn(
+        `[thread-store] Could not remove superseded ${ref}; the next whole-thread save prunes it:`,
+        error,
+      )
+    }
   }
   for (const ref of [replaced.content.ref, replaced.reasoning?.ref]) {
     if (ref === undefined || live.has(ref)) continue
@@ -2753,6 +2829,28 @@ export function clearThreadWorktree(projectId: string, threadId: string): Promis
     atomicWriteFile(join(dir, META_FILE), `${JSON.stringify({ ...rest, id: threadId })}\n`)
     refreshCatalogLine(projectId, threadId)
     return true
+  })
+}
+
+/**
+ * Replace a thread's files with a copy kept on another machine (an SSH host's
+ * worker runs the thread's turns there), in the project's write order, so no
+ * write here interleaves with it and every cache and index sees the copy.
+ */
+export function adoptThreadFiles(
+  projectId: string,
+  threadId: string,
+  write: (threadDir: string) => Promise<void>,
+): Promise<void> {
+  return runStoreWrite(projectId, async () => {
+    const dir = threadDir(projectId, threadId)
+    markIndexSourceWrite(join(dir, META_FILE))
+    try {
+      await write(dir)
+    } finally {
+      invalidateKnownMessageIds(dir)
+      refreshCatalogLine(projectId, threadId)
+    }
   })
 }
 
@@ -3465,6 +3563,8 @@ export function readThreadDirectory(
     const paths = dirents
       .filter((dirent) => dirent.isFile())
       .map((dirent) => relative(dir, join(dirent.parentPath, dirent.name)).split(sep).join('/'))
+      // The writer lease names this machine's process; an export must not carry it.
+      .filter((path) => !isWriterLeasePath(path))
       .sort()
     const files: ThreadDirectoryFile[] = []
     let total = 0
