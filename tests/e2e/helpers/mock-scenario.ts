@@ -21,11 +21,14 @@ export interface ScenarioBridge {
   getErrorToasts(): string[]
   requestSshPrompt(prompt: string, kind: 'confirm' | 'secret'): Promise<unknown>
   requestCloseConfirm(): Promise<boolean>
+  setCloseConfirmContainerRuns(threadIds: string[]): Promise<void>
+  emitContainerRun(progress: unknown): Promise<void>
   createMainWindow(): Promise<void>
   markQuit(): Promise<void>
   openWorkspace(root: string): Promise<unknown>
   requestAcpPackageInstallApproval(scenario?: 'install' | 'upgrade' | 'mixed'): Promise<unknown>
   requestRemoteWatcherInstallApproval(): Promise<unknown>
+  startSshWorker(hostId: string): Promise<unknown>
   emitAgentChunks(threadId: string, chunks: unknown[]): Promise<void>
   emitApprovalRequests(requests: unknown): Promise<void>
   cancelApprovalRequest(id: string): Promise<void>

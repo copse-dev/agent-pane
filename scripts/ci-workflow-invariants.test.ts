@@ -17,6 +17,7 @@ import { load } from 'js-yaml'
 import { z } from 'zod'
 import { parseScreenshotManifest } from './lib/screenshot-manifest.mts'
 import { readShardWeights } from './test-oracle.mts'
+import { CHECK_LOCAL_GATES } from './check-local.mts'
 import {
   RELEASE_ARTIFACT_RETENTION_DAYS,
   publishedArtifactNames,
@@ -1103,6 +1104,26 @@ describe('ci.yml workflow invariants', () => {
       [],
       `every ci.yml job needs timeout-minutes; missing on: ${uncapped.join(', ')}`,
     )
+  })
+
+  it('runs every check:local gate in precheck', () => {
+    // docs/type-safety.md promises CI runs the check:local gates. type-coverage,
+    // demo:site:check and check:e2e-syntax were members that no PR job ran
+    // (#4387), so a member added later without a precheck step fails here.
+    const scripts = z
+      .object({ scripts: z.record(z.string(), z.string()) })
+      .parse(JSON.parse(readFileSync(resolve('package.json'), 'utf8'))).scripts
+    // scripts/check-local.mts runs these package scripts (in parallel parts).
+    const members = [...CHECK_LOCAL_GATES]
+    const precheck = jobBlock('precheck')
+    const missing = members.filter((name) => {
+      if (precheck.includes(`npm run ${name}\n`)) return false
+      // Some gates take CI-only arguments (`--base`), so precheck calls their
+      // script directly: accept the script's own `node scripts/<file>` command.
+      const direct = scripts[name]?.match(/^node scripts\/\S+\.mts$/)?.[0]
+      return direct === undefined || !precheck.includes(direct)
+    })
+    assert.deepEqual(missing, [], `check:local gates no precheck step runs: ${missing.join(', ')}`)
   })
 })
 

@@ -3,6 +3,7 @@ import {
   type ShellRunResult,
   type ShellYieldOptions,
 } from '../services/exec/foreground-shell-process.ts'
+import type { AutoApprovalTier } from '@shared/auto-approval.ts'
 import { homedir } from 'node:os'
 import { z } from 'zod'
 import { defineTool } from '@shared/types'
@@ -15,6 +16,7 @@ import { REQUEST_WRITE_ACCESS_TOOL } from '@shared/tools/readonly-tools.ts'
 import {
   isProjectSandboxEnabled,
   sandboxViolationCountForCommand,
+  sandboxViolationsAreNetworkOnlyForCommand,
 } from '../project-sandbox/index.ts'
 import {
   guardedYoloContainsFirst,
@@ -35,6 +37,7 @@ import {
   SANDBOX_DENIAL_RETRY_NOTE,
   sandboxDenialRetryClassification,
   sandboxForwardEscalationMaySkipApproval,
+  sandboxRetryEvidence,
   sandboxRetryMaySkipApproval,
 } from '../services/security/sandbox-denial-signatures.ts'
 import {
@@ -261,7 +264,21 @@ async function maybeRetryUnsandboxed(
     }
     return null
   }
-  const evidence = runnerDetection.likely ? 'runner' : 'signature'
+  const evidence = sandboxRetryEvidence({
+    likely: runnerDetection.likely,
+    spawnFailed: result.spawnFailed ?? false,
+  })
+  const READ_TIER: AutoApprovalTier = 'read'
+  // Command-shape auto-approval judges what the command looks like, not what
+  // the sandbox refused it. A network denial of a read-tier shape (`git fetch
+  // origin`) is the reach that shape is rated for, so only the read tier may
+  // answer it: a local-write shape (`git commit`) runs repository hooks the
+  // sandbox was containing. A refused write always asks, at any tier: outside
+  // the sandbox nothing would contain it.
+  const networkOnlyViolation =
+    evidence === 'violation' &&
+    (result.sandboxViolationsNetworkOnly ??
+      sandboxViolationsAreNetworkOnlyForCommand(executedCommand))
   const approved =
     sandboxRetryMaySkipApproval(
       evidence,
@@ -272,7 +289,13 @@ async function maybeRetryUnsandboxed(
       readGrantApplied: options.readGrantApplied,
       // Contain-first promises a person answers every escape, so the
       // auto-approval level, a replay lease and a standing read grant do not.
-      requireInteractiveApproval: evidence === 'signature' || options.containFirst,
+      requireInteractiveApproval:
+        options.containFirst ||
+        evidence === 'signature' ||
+        (evidence === 'violation' && !networkOnlyViolation),
+      ...(evidence === 'violation' && !options.containFirst
+        ? { autoApproveUpToTier: READ_TIER }
+        : {}),
     }))
   if (signatureMatch) {
     // The output signature is forgeable. It becomes useful cache evidence only
