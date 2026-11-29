@@ -204,6 +204,30 @@ async function settleReservation(
   })
 }
 
+/**
+ * A provider whose requests another process makes (an SSH worker's relay to the
+ * attached app) cannot reserve against this allowance, so a run that has one
+ * refuses it instead of spending past its limit.
+ */
+export function refuseRelayedAutomationProvider(provider: LLMProvider): LLMProvider {
+  const boundPath = scope.getStore()
+  const stream = provider.stream.bind(provider)
+  provider.stream = async function* (
+    messages,
+    tools,
+    signal,
+    options,
+  ): AsyncIterable<ProviderStreamChunk> {
+    if (scope.getStore() ?? boundPath) {
+      throw new Error(
+        'This automation has a model allowance, which runs on an SSH project cannot enforce yet.',
+      )
+    }
+    yield* stream(messages, tools, signal, options)
+  }
+  return provider
+}
+
 /** Wrap every constructed provider so cached helpers also check the active scope. */
 export function guardAutomationProvider(
   provider: LLMProvider,

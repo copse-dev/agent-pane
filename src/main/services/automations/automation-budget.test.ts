@@ -14,6 +14,7 @@ import {
   guardAutomationProvider,
   assertAutomationBudgetModel,
   rejectExternalAutomationBudget,
+  refuseRelayedAutomationProvider,
 } from './automation-budget.ts'
 
 const MODEL = 'claude-haiku-4-5'
@@ -111,6 +112,29 @@ describe('automation model allowance', () => {
       /allowance exhausted/,
     )
     assert.equal(f.calls(), 0)
+  })
+
+  it("refuses an SSH worker's relayed model calls in a run with an allowance", async () => {
+    const id = randomUUID()
+    await createAutomationBudget(PROJECT, id, 5)
+    const relayed: ReturnType<typeof fixture>[] = []
+    const relay = (): LLMProvider => {
+      const f = fixture()
+      relayed.push(f)
+      return refuseRelayedAutomationProvider(f.provider)
+    }
+    await assert.rejects(
+      withAutomationBudget(PROJECT, id, () => drain(relay())),
+      /SSH project cannot enforce/,
+    )
+    // Built inside the run, streamed after it: still the run's request.
+    const built = await withAutomationBudget(PROJECT, id, async () => relay())
+    await assert.rejects(drain(built), /SSH project cannot enforce/)
+    await drain(relay())
+    assert.deepEqual(
+      relayed.map((f) => f.calls()),
+      [0, 0, 1],
+    )
   })
 
   it('reserves a small text request and remembers it in a fresh scope', async () => {

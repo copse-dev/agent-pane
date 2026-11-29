@@ -12,6 +12,7 @@ import { buildProviderFromDescription, type ProviderDescription } from './provid
 import {
   assertAutomationBudgetModel,
   guardAutomationProvider,
+  refuseRelayedAutomationProvider,
 } from '../automations/automation-budget.ts'
 import { isOpenRouterModel, openRouterModelId } from '@copse/llm/openrouter.ts'
 import { isDynamicModel } from '@copse/llm/dynamic-model.ts'
@@ -317,9 +318,11 @@ export async function buildProvider(
       throw new Error('This isolated desktop can use only the approved parent model')
     return desktopGuestProvider()
   }
-  // An SSH worker's relay has the attached app build and guard the real
-  // provider there, so the allowance is checked where the run is scoped.
-  if (inferenceRelay !== null) return inferenceRelay(model, promptCacheKey, opts)
+  // An SSH worker's model calls are made by the attached app, outside this
+  // run's allowance scope, so a run with an allowance refuses them.
+  if (inferenceRelay !== null) {
+    return refuseRelayedAutomationProvider(inferenceRelay(model, promptCacheKey, opts))
+  }
   if (process.env['COPSE_PANEL_MOCK_LLM'] === '1') {
     return guardAutomationProvider(createProvider(model, {}, promptCacheKey), {
       kind: 'anthropic',
