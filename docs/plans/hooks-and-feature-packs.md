@@ -163,9 +163,15 @@ revisiting this document, not silently diverging in an implementation PR.
    global cap with a warning — human-in-the-loop is the floor. Continuations are granted
    first-come in completion order. Each granted turn is a fresh run with its own
    step/LLM-call caps and deadline, as today. A turn main starts runs on the thread's own
-   model, reasoning dial and execution mode, read from its metadata at dispatch the way a
-   renderer send reads them from the chat; it never falls through to the global default
-   while the chat names a model. **The budget is enforced at dispatch
+   model and reasoning dial, read from its metadata at dispatch the way a renderer send
+   reads them from the chat; it never falls through to the global default while the chat
+   names a model. A turn main dispatches on its own always runs Copse managed (amended
+   29 November 2026): the metadata that names a thread's execution mode is renderer-writable
+   and main keeps no record of a mode the user confirmed, so the dispatcher drops any mode
+   such a turn's payload names. Human sends, the renderer's own machine runs, and queue
+   drains the renderer sends through `agent:run` (hook follow-ups, send-now, cross-thread
+   prompts) still carry the chat's mode.
+   **The budget is enforced at dispatch
    time**: plain queued messages auto-drain once the thread idles (`drainMessageQueue`),
    so a hook-originated message consumes budget when it _drains_, not when it enqueues.
    A drain that the main process turns away because another turn still owns the thread
@@ -253,7 +259,8 @@ revisiting this document, not silently diverging in an implementation PR.
    and a resume costs one unit. It resumes once per interruption: a thread whose newest prompt is
    already a restart continuation (`restart-resume:` operation id on its machine origin) is left
    for the human, so a turn that crashes the app cannot relaunch itself in a loop. Each continuation
-   carries the thread's own model, reasoning level and execution mode. Archived
+   carries the thread's own model and reasoning level and runs Copse managed, like every turn
+   main dispatches on its own (above). Archived
    threads, side chats, scheduled automations (their own run recovery), threads with queued
    follow-ups (the window's drain continues them) and `/name` invocations are never resumed.
    No tool call is replayed; the prompt tells the agent to inspect state first.
