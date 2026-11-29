@@ -618,7 +618,7 @@ export class TurnHost {
     const stopped = new AbortController()
     this.running.set(turnKey, { projectId, threadId, stopped })
     // The turn's model calls go to the app that sent it while it is attached.
-    this.deps.inferenceRelay?.placed(threadId, client)
+    this.deps.inferenceRelay?.placed(threadId, client, message.keys)
     this.armIdle()
     this.deps.log(`thread ${threadId}: turn starting`)
     const turn = { accepted: false }

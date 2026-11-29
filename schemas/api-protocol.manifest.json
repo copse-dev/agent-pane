@@ -2306,6 +2306,13 @@
           1
         ]
       },
+      "ssh-workspace:forget-host-keys": {
+        "api": "sshWorkspace.forgetHostKeys",
+        "args": [
+          1,
+          1
+        ]
+      },
       "ssh-workspace:get-states": {
         "api": "sshWorkspace.getStates",
         "args": [
@@ -2334,6 +2341,13 @@
           2
         ]
       },
+      "ssh-workspace:list-host-key-providers": {
+        "api": "sshWorkspace.listHostKeyProviders",
+        "args": [
+          1,
+          1
+        ]
+      },
       "ssh-workspace:list-hosts": {
         "api": "sshWorkspace.listHosts",
         "args": [
@@ -2353,6 +2367,13 @@
         "args": [
           2,
           2
+        ]
+      },
+      "ssh-workspace:set-host-key": {
+        "api": "sshWorkspace.setHostKey",
+        "args": [
+          3,
+          3
         ]
       },
       "storage:cleanup": {

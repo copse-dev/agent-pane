@@ -4,7 +4,7 @@ import type { SshExecResult } from '@shared/types/ssh-workspace.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import type { TurnPlacement } from '../turn-host/turn-host-link.ts'
-import type { HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import type { HostKeyLease, HostInferRequest } from '../turn-host/turn-host-protocol.ts'
 import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 
 const TURNS: WorkerCapabilities = { ...NO_CAPABILITIES, roles: ['turns'] }
@@ -88,7 +88,7 @@ function hosts(
     smallTasksModel: 'small',
   }),
   capabilities: WorkerCapabilities = TURNS,
-): { hosts: SshTurnHosts; events: string[] } {
+): { hosts: SshTurnHosts; events: string[]; deps: SshTurnHostDependencies } {
   const events: string[] = []
   const link: SshTurnHostLink = {
     stop: (threadId): void => {
@@ -102,8 +102,16 @@ function hosts(
     profileChanged: (): void => {
       events.push('profile-changed')
     },
-    run: async (): Promise<TurnPlacement> => {
+    run: async (
+      _projectId,
+      _threadId,
+      _payload,
+      _reviewed,
+      _needs,
+      keys,
+    ): Promise<TurnPlacement> => {
       events.push('run')
+      if (keys !== undefined) events.push(`keys ${JSON.stringify(keys)}`)
       onRun?.()
       return placement
     },
@@ -143,7 +151,7 @@ function hosts(
     now: () => clock.now,
     log: () => undefined,
   }
-  return { hosts: new SshTurnHosts(deps), events }
+  return { hosts: new SshTurnHosts(deps), events, deps }
 }
 
 describe("an SSH thread's turns on its host", () => {
@@ -155,6 +163,45 @@ describe("an SSH thread's turns on its host", () => {
     // Stores, what the host has of the thread, whether the turn still holds
     // it there, then the copy back.
     assert.deepEqual(ran, ['stores', 'state', 'state', 'mirror'])
+  })
+
+  it('leases the turn the keys the user gave its host, for its models and time limit', async () => {
+    const { deps, events } = hosts(connection().connection, 'host')
+    const asked: string[] = []
+    const logs: string[] = []
+    const turnHosts = new SshTurnHosts({
+      ...deps,
+      log: (line): void => {
+        logs.push(line)
+      },
+      keys: (hostId, models, expiresAt): Promise<HostKeyLease> => {
+        asked.push(`${hostId} ${models.join(',')} ${String(expiresAt - clock.now)}`)
+        return Promise.resolve({
+          expiresAt,
+          routes: [
+            {
+              model: 'm',
+              description: { kind: 'anthropic', model: 'm', apiKeySlug: 'anthropic', params: {} },
+              apiKey: 'sk-host',
+            },
+          ],
+        })
+      },
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed('Hi'), NEEDS), 'host')
+    assert.deepEqual(asked, [`dev m,small ${String(4 * 60 * 60_000)}`])
+    // The turn takes the routes, and the app's log names the provider, never the key.
+    const sent = events.find((event) => event.startsWith('keys '))
+    assert.match(sent ?? '', /"model":"m".*"apiKey":"sk-host"/)
+    assert.ok(logs.some((line) => line.includes("t1 took its host's anthropic key to dev")))
+    assert.ok(!logs.some((line) => line.includes('sk-host')))
+
+    // Keys that cannot be read leave the turn to relay its calls.
+    const failing = new SshTurnHosts({
+      ...deps,
+      keys: (): Promise<HostKeyLease> => Promise.reject(new Error('locked')),
+    })
+    assert.equal(await failing.run('dev', PROJECT, 't2', '{}', reviewed('Hi'), NEEDS), 'host')
   })
 
   it('refuses a prompt for a thread still running there, and stops it there', async () => {
@@ -235,6 +282,26 @@ describe("an SSH thread's turns on its host", () => {
     const run = turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), NEEDS)
     assert.equal(turnHosts.stop('t1'), true)
     gate.resolve({})
+    assert.equal(await run, 'host')
+    assert.ok(!events.includes('run'))
+    assert.ok(events.includes('settle t1'))
+  })
+
+  it('runs nothing on the host for a turn stopped while its keys were read', async () => {
+    const { deps, events } = hosts(connection().connection, 'host')
+    const reading = Promise.withResolvers<undefined>()
+    const gate = Promise.withResolvers<HostKeyLease | undefined>()
+    const turnHosts = new SshTurnHosts({
+      ...deps,
+      keys: (): Promise<HostKeyLease | undefined> => {
+        reading.resolve(undefined)
+        return gate.promise
+      },
+    })
+    const run = turnHosts.run('dev', PROJECT, 't1', '{}', reviewed('Hi'), NEEDS)
+    await reading.promise
+    assert.equal(turnHosts.stop('t1'), true)
+    gate.resolve(undefined)
     assert.equal(await run, 'host')
     assert.ok(!events.includes('run'))
     assert.ok(events.includes('settle t1'))

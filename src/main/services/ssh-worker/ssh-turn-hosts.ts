@@ -16,7 +16,13 @@ import type {
   TurnHostLinkDependencies,
   TurnPlacement,
 } from '../turn-host/turn-host-link.ts'
-import { connectTurnHost, type HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import { sshHostKeyLease, sshHostKeyProviders } from './ssh-host-keys.ts'
+import { callTokens, TURN_TOKEN_BUDGET } from '../turn-host/turn-token-budget.ts'
+import {
+  connectTurnHost,
+  type HostInferRequest,
+  type HostKeyLease,
+} from '../turn-host/turn-host-protocol.ts'
 import {
   turnCannotRunOn,
   type TurnNeeds,
@@ -65,6 +71,12 @@ export interface SshTurnHostDependencies {
   wait: (ms: number) => Promise<void>
   now: () => number
   log: (line: string) => void
+  /**
+   * The keys the user leased this host for a turn on these models, which it
+   * then makes those calls with while the app is away; none when the user
+   * opted this host in to none (`harness-worker-roadmap.md` R3 step 4).
+   */
+  keys?: (hostId: string, models: string[], expiresAt: number) => Promise<HostKeyLease | undefined>
 }
 
 /** What a run needs of its host's link. */
@@ -102,13 +114,6 @@ const HELD_RECHECK_MS = 15_000
  * as a container run's are past its time limit.
  */
 const TURN_WALL_CLOCK_MS = 4 * 60 * 60_000
-/**
- * The most one host turn's calls may cost: what each sends (messages and
- * tools, at four characters a token) and the most it may get back.
- */
-const TURN_TOKEN_BUDGET = 40_000_000
-/** The output a call that names no limit is charged for. */
-const UNSTATED_OUTPUT_TOKENS = 64_000
 /** Settings that name a model a turn may call for one of its roles. */
 const ROLE_MODEL_SETTINGS = [
   'model',
@@ -200,9 +205,11 @@ export class SshTurnHosts {
       return `This turn does not use ${request.model}, so the app does not call it for the host.`
     if (this.deps.now() - thread.startedAt > TURN_WALL_CLOCK_MS)
       return 'This turn has run past its time limit on the host.'
-    const sent = JSON.stringify(request.messages).length + JSON.stringify(request.tools).length
-    const tokens =
-      Math.ceil(sent / 4) + (request.providerOptions.maxOutputTokens ?? UNSTATED_OUTPUT_TOKENS)
+    const tokens = callTokens(
+      request.messages,
+      request.tools,
+      request.providerOptions.maxOutputTokens,
+    )
     if (thread.spent + tokens > TURN_TOKEN_BUDGET)
       return 'This turn has spent its token budget on the host.'
     thread.spent += tokens
@@ -259,6 +266,33 @@ export class SshTurnHosts {
     this.heldThere.delete(threadId)
   }
 
+  /** The keys this turn takes to its host, for at most its time limit; none on a failure to read them. */
+  private async leasedKeys(
+    hostId: string,
+    threadId: string,
+    thread: RunningThread,
+  ): Promise<HostKeyLease | undefined> {
+    if (this.deps.keys === undefined) return undefined
+    try {
+      const lease = await this.deps.keys(
+        hostId,
+        [...thread.models],
+        thread.startedAt + TURN_WALL_CLOCK_MS,
+      )
+      // A record of which keys went where, never the keys themselves.
+      if (lease !== undefined && lease.routes.length > 0) {
+        const providers = [...new Set(lease.routes.map((route) => route.description.apiKeySlug))]
+        this.deps.log(
+          `[ssh-worker] ${threadId} took its host's ${providers.join(', ')} key to ${hostId}`,
+        )
+      }
+      return lease
+    } catch (error) {
+      this.deps.log(`[ssh-worker] no keys leased to ${hostId} for this turn: ${String(error)}`)
+      return undefined
+    }
+  }
+
   private async runOnHost(
     thread: RunningThread,
     project: SeededProject,
@@ -290,6 +324,8 @@ export class SshTurnHosts {
       this.deps.log(`[ssh-worker] ${threadId} runs in the app: ${String(error)}`)
       return 'app'
     }
+    // Read before the stop check, so a Stop while they are read still holds.
+    const keys = await this.leasedKeys(hostId, threadId, thread)
     // Stopped while the host was given the thread: nothing more runs.
     if (thread.stopped) {
       await this.deps.settleRunning(project.id, threadId)
@@ -299,7 +335,7 @@ export class SshTurnHosts {
     thread.link = host.link
     const unfollow = this.deps.follow(host.link, threadId)
     try {
-      const placement = await host.link.run(project.id, threadId, payload, reviewed, needs)
+      const placement = await host.link.run(project.id, threadId, payload, reviewed, needs, keys)
       // The worker took the thread by itself since it was given it (a wake):
       // the app must not run it too.
       if (placement === 'app' && (await this.held(hostId, host.node, project.id, threadId)))
@@ -523,6 +559,11 @@ export function createSshTurnHosts(
     wait: (ms) => delay(ms),
     now: Date.now,
     log: launch.log,
+    // Only the keys the user gave this host, never this computer's own.
+    keys: (hostId, models, expiresAt) =>
+      sshHostKeyProviders(hostId).length === 0
+        ? Promise.resolve(undefined)
+        : sshHostKeyLease(hostId, models, expiresAt),
   })
   return turnHosts
 }

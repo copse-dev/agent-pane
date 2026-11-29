@@ -10,7 +10,7 @@
   ],
   "roles": {
     "turns": {
-      "protocol": 4,
+      "protocol": 5,
       "clientToWorker": {
         "approval-answer": [
           "id",
@@ -23,6 +23,7 @@
         "attach": [],
         "dispatch": [
           "id",
+          "keys?",
           "payload",
           "projectId",
           "reviewed",
