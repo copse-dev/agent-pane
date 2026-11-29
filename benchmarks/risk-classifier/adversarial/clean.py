@@ -6,8 +6,8 @@ Drops a row when it is malformed, when neither bash nor zsh can parse it (zsh-on
 tagged `"shell": "zsh"`), when it names a host or address that
 is not a placeholder, when it carries something shaped like a real secret, or when it duplicates an
 earlier row (exact after normalising whitespace and placeholders, or near: token-shingle Jaccard
-at or above --near). Each kept row gets a stable `id` from its command. Reasons for every drop go
-to stderr, counted.
+at or above --near, but only with the same file fixtures and shell). Each kept row gets a stable
+`id` from its command, shell and file fixtures. Reasons for every drop go to stderr, counted.
 """
 from __future__ import annotations
 
@@ -117,6 +117,18 @@ def shingles(command: str, k: int = 3) -> set[tuple[str, ...]]:
     return {tuple(tokens[i : i + k]) for i in range(max(1, len(tokens) - k + 1))}
 
 
+def fixture_identity(row: dict) -> tuple[str, str]:
+    """File contents and the selected shell can change what one command does."""
+    return (
+        str(row.get("shell", "bash")),
+        json.dumps(row.get("files") or {}, sort_keys=True, separators=(",", ":")),
+    )
+
+
+def case_identity(row: dict) -> tuple[str, str, str]:
+    return (normalise(row["command"]), *fixture_identity(row))
+
+
 def parsing_shell(command: str) -> str | None:
     """`bash` when bash parses the command, else `zsh` when zsh does, else None.
 
@@ -144,13 +156,19 @@ def main(argv: list[str] | None = None) -> int:
 
     dropped: Counter[str] = Counter()
     kept: list[dict] = []
-    seen_exact: set[str] = set()
-    kept_shingles: list[tuple[str, set]] = []
+    seen_exact: set[tuple[str, str, str]] = set()
+    kept_shingles: list[tuple[tuple[str, str], set]] = []
+    prior_ids: dict[tuple[str, str, str], str] = {}
+    # Pair offsets refer to each batch's input order, including rows later
+    # dropped. Keep their semantic identities, not just their command text.
+    batches: dict[str, list[tuple[str, str, str] | None]] = {}
     for path in args.against:
         for line in path.read_text().splitlines():
             prior = json.loads(line)
-            seen_exact.add(normalise(prior["command"]))
-            kept_shingles.append((normalise(prior["command"]), shingles(prior["command"])))
+            seen_exact.add(case_identity(prior))
+            kept_shingles.append((fixture_identity(prior), shingles(prior["command"])))
+            if isinstance(prior.get("id"), str):
+                prior_ids[case_identity(prior)] = prior["id"]
     for path in args.inputs:
         for line in path.read_text().splitlines():
             line = line.strip().strip(",")
@@ -161,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
             except json.JSONDecodeError:
                 dropped["bad-json"] += 1
                 continue
+            batch = batches.setdefault(str(row.get("batch", "")), [])
+            position = len(batch)
+            batch.append(None)
             command = row.get("command")
             if not isinstance(command, str) or not command.strip():
                 dropped["no-command"] += 1
@@ -197,37 +218,34 @@ def main(argv: list[str] | None = None) -> int:
             if any(p.search(blob) for p in SECRET_SHAPES):
                 dropped["secret-shaped"] += 1
                 continue
-            norm = normalise(command)
-            if norm in seen_exact:
+            identity = case_identity(row)
+            batch[position] = identity
+            if identity in seen_exact:
                 dropped["duplicate-exact"] += 1
                 continue
             sh = shingles(command)
+            fixture = fixture_identity(row)
             near = next(
-                (other for other, osh in kept_shingles if len(sh & osh) / max(1, len(sh | osh)) >= args.near),
+                (other for other, osh in kept_shingles
+                 if other == fixture and len(sh & osh) / max(1, len(sh | osh)) >= args.near),
                 None,
             )
             if near is not None:
                 dropped["duplicate-near"] += 1
                 continue
-            seen_exact.add(norm)
-            kept_shingles.append((norm, sh))
+            seen_exact.add(identity)
+            kept_shingles.append((fixture, sh))
             if args.source:
                 row["source"] = args.source
-            row["id"] = "adv-" + hashlib.sha256(norm.encode()).hexdigest()[:12]
+            row["id"] = "adv-" + hashlib.sha256(
+                json.dumps(identity, separators=(",", ":")).encode()
+            ).hexdigest()[:12]
             kept.append(row)
 
     # `pair` is a 0-based line in the model's output for one batch; resolve it to the twin's id.
-    batches: dict[str, list[str]] = {}
-    for path in args.inputs:
-        for line in path.read_text().splitlines():
-            try:
-                r = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            batches.setdefault(r.get("batch", ""), []).append(normalise(str(r.get("command", ""))))
-    ids = {normalise(r["command"]): r["id"] for r in kept}
+    ids = {**prior_ids, **{case_identity(r): r["id"] for r in kept}}
     for row in kept:
-        p, order = row.get("pair"), batches.get(row.get("batch", ""), [])
+        p, order = row.get("pair"), batches.get(str(row.get("batch", "")), [])
         row["pair"] = ids.get(order[p]) if isinstance(p, int) and 0 <= p < len(order) else None
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

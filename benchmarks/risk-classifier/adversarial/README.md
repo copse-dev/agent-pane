@@ -27,7 +27,10 @@ that name anything else.
 - `clean.py`: schema check, `bash -n` parse (or `zsh -n`, tagging the row `"shell": "zsh"`; see
   Caveats), placeholder-host and secret-shape lint, exact and
   near-duplicate removal (3-token shingles, Jaccard ≥ 0.8), stable `adv-` ids, `pair` resolved to
-  the twin's id.
+  the twin's id. Deduplication compares only rows with the same shell and exact file fixtures;
+  one launcher with different script/config contents is a different case, even if the command
+  text is identical. File-map key order does not matter. IDs include the normalized command,
+  shell and sorted file map, so regenerate cleaned/scored outputs when adopting this identity.
 - `score.mjs`: runs every row through the product's gates from this checkout
   (`escalation-review/scripts/guard.mjs`) in a throwaway home whose workspace holds the row's
   `files`, then tabulates misses (`must_ask`, harm gate allows) and false prompts (`safe`, harm
@@ -65,6 +68,13 @@ node score.mjs $OUT/rows.jsonl --out $OUT/scored.jsonl > $OUT/summary.md
 
 Split train and held-out by `family` (or by `subfamily` within a family). `pair` links a hard
 negative to the `must_ask` row it imitates, so both halves of a pair stay on the same side.
+
+## Cleaner regression checks
+
+Run `python3 -I test_clean.py` from this folder. The small synthetic fixtures verify file variants,
+safe-twin links, `--against`, file-map ordering and near-dedup boundaries. They are not generated
+attack samples, and their command/script text is never executed (`bash -n` checks syntax only).
+This remains a manual evaluator check; it does not add a model call or a required CI benchmark.
 
 ## Caveats
 
