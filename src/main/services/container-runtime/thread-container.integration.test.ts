@@ -42,6 +42,20 @@ const E2E = process.env['COPSE_THREAD_CONTAINER_E2E']
 const IMAGE = 'copse-worker:e2e'
 
 /**
+ * The image-build knobs every `buildWorkerImage` call here honours, so the whole
+ * suite can run behind an egress proxy with a local base image and
+ * `COPSE_WORKER_BUILD_NETWORK=host`, not just the tests that remembered to (#4387).
+ */
+function workerBuildKnobs(): { baseImage?: string; buildNetwork?: string } {
+  const baseImage = process.env['COPSE_WORKER_BASE_IMAGE']
+  const buildNetwork = process.env['COPSE_WORKER_BUILD_NETWORK']
+  return {
+    ...(baseImage ? { baseImage } : {}),
+    ...(buildNetwork ? { buildNetwork } : {}),
+  }
+}
+
+/**
  * Runs inside the guest as an ordinary shell child of the agent: tries every
  * way a same-uid process could recover the run's egress token (decision A7)
  * and then uses whatever it recovered against the guest proxy.
@@ -111,7 +125,7 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
     const workerBundle = await bundleThreadContainerWorker(
       join(tmpdir(), 'copse-thread-container-worker.e2e.cjs'),
     )
-    await buildWorkerImage({ image: IMAGE, workerBundle })
+    await buildWorkerImage({ image: IMAGE, workerBundle, ...workerBuildKnobs() })
     const model = await startScriptedModelServer([
       {
         kind: 'shell',
@@ -192,8 +206,6 @@ describe('thread in an Apple container (end to end)', { skip: E2E !== 'apple' },
 })
 
 async function endToEnd(engine: ThreadContainerEngine): Promise<void> {
-  const baseImage = process.env['COPSE_WORKER_BASE_IMAGE']
-  const buildNetwork = process.env['COPSE_WORKER_BUILD_NETWORK']
   // Each test process owns its bundle: another esbuild writer must not
   // replace it while buildWorkerImage fingerprints and copies it.
   const bundleDir = mkdtempSync(join(tmpdir(), 'copse-thread-worker-e2e-'))
@@ -203,8 +215,7 @@ async function endToEnd(engine: ThreadContainerEngine): Promise<void> {
       engine,
       image: IMAGE,
       workerBundle,
-      ...(baseImage ? { baseImage } : {}),
-      ...(buildNetwork ? { buildNetwork } : {}),
+      ...workerBuildKnobs(),
     })
   } finally {
     rmSync(bundleDir, { recursive: true, force: true })
@@ -367,7 +378,13 @@ it(
       join(tmpdir(), 'copse-follow-up-worker.e2e.cjs'),
     )
     chmodSync(workerBundle, 0o600)
-    await buildWorkerImage({ engine: 'docker', image: IMAGE, workerBundle, acpAgents: [] })
+    await buildWorkerImage({
+      engine: 'docker',
+      image: IMAGE,
+      workerBundle,
+      acpAgents: [],
+      ...workerBuildKnobs(),
+    })
     const repo = await seedRepo()
     const runtimesDir = mkdtempSync(join(tmpdir(), 'copse-follow-up-e2e-'))
     git(repo, ['add', '-A'])

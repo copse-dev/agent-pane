@@ -21,7 +21,10 @@ import type {
   RuntimeExecRequest,
   RuntimeExecution,
 } from '../services/execution-runtime/runtime.ts'
-import { envForRendererChildProcess } from '../services/exec/child-process-env.ts'
+import {
+  envForContainedChildProcess,
+  envForRendererChildProcess,
+} from '../services/exec/child-process-env.ts'
 import { ensureWorkspaceTmpDir } from './config.ts'
 import { isProjectSandboxEnabled } from './enabled.ts'
 import {
@@ -44,7 +47,7 @@ export type LocalGitHubBroker = (request: {
 
 /** What the local adapter needs from an issued grant. */
 export interface BrokeredCredential {
-  readonly env: Readonly<Record<string, string>>
+  readonly env: { readonly GH_TOKEN: string; readonly GH_CONFIG_DIR: string }
   readonly socketPath: string
   /** The grant's private directory, holding the socket and the gh config the child reads. */
   readonly configDir: string
@@ -261,7 +264,7 @@ export function createLocalExecutionRuntime(
         // to the command's, so no raw GitHub token reaches the task.
         if (request.abortCheckpoints) request.signal?.throwIfAborted()
         return {
-          child: plan.hostedLaunch(withoutRawTokens),
+          child: plan.hostedLaunch(envForContainedChildProcess),
           profile,
           capabilities: deriveRuntimeCapabilities(profile),
         }
@@ -275,14 +278,29 @@ export function createLocalExecutionRuntime(
         profile,
         credential ? { brokeredCredentials: ['github'] } : {},
       )
-      // The broker's env goes last so neither the base env nor a caller
-      // overlay can put a raw GitHub token back.
+      // Sanitize the complete base/caller merge first. Only the broker-issued
+      // placeholder and private config directory are added afterwards; no
+      // inherited token or caller overlay can masquerade as that issued grant.
       const childEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
-        credential ? { ...withoutRawTokens(env), ...credential.env } : withoutRawTokens(env)
+        credential
+          ? {
+              ...envForContainedChildProcess(env),
+              GH_TOKEN: credential.env.GH_TOKEN,
+              GH_CONFIG_DIR: credential.configDir,
+            }
+          : envForContainedChildProcess(env)
       const releaseCredential = (): void => {
         void credential?.release()
       }
 
+      if (
+        credential &&
+        (credential.env.GH_CONFIG_DIR !== credential.configDir ||
+          credential.env.GH_TOKEN.length === 0)
+      ) {
+        releaseCredential()
+        throw new Error('Invalid issued GitHub credential environment')
+      }
       let config: LocalSandboxPlan['config']
       try {
         config = credential ? withBrokerSocket(plan.config, credential) : plan.config

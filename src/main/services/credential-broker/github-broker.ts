@@ -146,7 +146,7 @@ export interface GitHubGrantRequest {
 export interface IssuedGitHubGrant {
   readonly grant: ExecutionGrant
   /** Env overlay for the child: a private gh config and the capability. */
-  readonly env: Readonly<Record<string, string>>
+  readonly env: { readonly GH_TOKEN: string; readonly GH_CONFIG_DIR: string }
   /** The unix socket the child must be allowed to connect to. */
   readonly socketPath: string
   /** The grant's private directory (socket and gh config), which the child must be able to read. */

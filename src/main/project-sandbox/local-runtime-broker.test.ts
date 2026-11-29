@@ -21,7 +21,7 @@ import {
 const CANARY = 'ghp_CANARYcanaryCANARYcanary0123456789'
 const CONTAINED: RuntimeProfile = { kind: 'local', containment: 'contained' }
 /** Prints every GitHub-ish variable the child can see. */
-const PRINT_GITHUB_ENV = 'env | grep -E "^(GH_|GITHUB_)" || true'
+const PRINT_GITHUB_ENV = 'env | grep -E "^(GH_|GITHUB_|AWS_|NPM_|PUBLIC_)" || true'
 const CONTAINED_CONFIG: Partial<SandboxRuntimeConfig> = {
   network: { allowedDomains: [], deniedDomains: [] },
   filesystem: { denyRead: ['/home'], allowRead: ['/repo'], allowWrite: ['/repo'], denyWrite: [] },
@@ -46,7 +46,7 @@ function request(sandbox: boolean, brokered: boolean): RuntimeExecRequest {
     cwd: tmpdir(),
     stdio: 'pipe',
     // A caller overlay cannot put a token back either.
-    env: { GITHUB_TOKEN: CANARY },
+    env: { GITHUB_TOKEN: CANARY, NPM_TOKEN: 'caller-registry-canary', PUBLIC_SETTING: 'kept' },
     local: {
       sandbox,
       brokerGitHubCredentials: brokered,
@@ -65,7 +65,11 @@ describe('local runtime GitHub brokering', () => {
   const broker: LocalGitHubBroker = ({ profile }) => {
     issued.push(profile)
     return Promise.resolve({
-      env: { GH_CONFIG_DIR: '/grant/dir', GH_TOKEN: 'capability' },
+      env: {
+        GH_CONFIG_DIR: '/grant/dir',
+        GH_TOKEN: 'capability',
+        AWS_SECRET_ACCESS_KEY: 'issued-extra-should-not-pass',
+      },
       socketPath: '/grant/dir/broker.sock',
       configDir: '/grant/dir',
       release: () => {
@@ -82,7 +86,10 @@ describe('local runtime GitHub brokering', () => {
       spawn: (file, args, options) => spawn(file, [...args], options),
       wrapWithSandboxArgv: (command, _shell, config) => {
         wrappedConfigs.push(config ?? {})
-        return Promise.resolve({ argv: ['/bin/sh', '-c', command], env: process.env })
+        return Promise.resolve({
+          argv: ['/bin/sh', '-c', command],
+          env: { ...process.env, AWS_SECRET_ACCESS_KEY: 'wrap-cloud-canary' },
+        })
       },
       isSandboxEnabled: () => true,
       isSpawnableWorkingDirectory: () => Promise.resolve(true),
@@ -145,6 +152,11 @@ describe('local runtime GitHub brokering', () => {
     const execution = await runtime({ platform: 'darwin' }).exec(request(true, true))
     const env = await output(execution.child)
     assert.equal(env.includes(CANARY), false)
+    assert.match(env, /GH_TOKEN=capability/)
+    assert.match(env, /PUBLIC_SETTING=kept/)
+    assert.equal(env.includes('caller-registry-canary'), false)
+    assert.equal(env.includes('wrap-cloud-canary'), false)
+    assert.doesNotMatch(env, /AWS_SECRET_ACCESS_KEY=/)
     assert.deepEqual(issued, [CONTAINED])
     assert.deepEqual(wrappedConfigs[0]?.network?.allowUnixSockets, ['/grant/dir/broker.sock'])
     // The grant's gh config sits under the home read deny; only this command may read it.
@@ -183,6 +195,21 @@ describe('local runtime GitHub brokering', () => {
     assert.equal(released, 0)
     assert.deepEqual(wrappedConfigs, [])
     assert.equal(execution.capabilities.brokeredCredentials, undefined)
+  })
+
+  it('refuses an issued environment whose private config directory does not match the grant', async () => {
+    await assert.rejects(
+      runtime({
+        platform: 'darwin',
+        brokerGitHub: async ({ profile }) => {
+          const credential = await broker({ profile })
+          assert.ok(credential)
+          return { ...credential, env: { ...credential.env, GH_CONFIG_DIR: '/not-the-grant' } }
+        },
+      }).exec(request(true, true)),
+      /Invalid issued GitHub credential environment/,
+    )
+    assert.equal(released, 1)
   })
 
   it('releases the grant when the spawn fails', async () => {

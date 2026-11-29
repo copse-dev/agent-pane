@@ -5,11 +5,14 @@ name: Thread container (Docker path)
 # them (`COPSE_THREAD_CONTAINER_E2E` was set nowhere). This workflow runs them on a hosted
 # runner, where Docker is preinstalled and egress to the registry, apt and npm is open.
 #
-# ADVISORY, not a required check, on purpose: it has not yet been observed green on a hosted
-# runner, and it is deliberately not part of the `CI Passed` aggregate (which is pinned by
-# scripts/ci-workflow-invariants.test.ts). Promote it into that aggregate only after it has
-# stayed green across a representative run of PRs and nightlies — see
-# docs/plans/default-on-readiness.md, "Unattended container runs".
+# ADVISORY, not a required check, on purpose: it is deliberately not part of the `CI Passed`
+# aggregate (which is pinned by scripts/ci-workflow-invariants.test.ts). It has been green on
+# hosted runners for PRs and nightlies since 18 November 2026; promoting it into that aggregate
+# is a separate decision — see docs/plans/default-on-readiness.md, "Unattended container runs".
+#
+# It also builds the autonomy eval image (`benchmarks/autonomy/Dockerfile`, used by
+# `npm run eval:autonomy`). Nothing else builds that image, and it went unnoticed that its
+# `COPY package-lock.json` broke when the repository moved to pnpm (#4387).
 on:
   pull_request:
     paths:
@@ -17,6 +20,7 @@ on:
       - 'src/main/services/security/runtime-containment.ts'
       - 'src/shared/container-run-schema.ts'
       - 'src/shared/types/unattended-run.ts'
+      - 'benchmarks/autonomy/**'
       - '.github/workflows/thread-container.yml'
   schedule:
     - cron: '23 5 * * *'
@@ -53,3 +57,12 @@ jobs:
         env:
           COPSE_THREAD_CONTAINER_E2E: '1'
         run: npm test -- src/main/services/container-runtime/thread-container.integration.test.ts src/main/services/container-runtime/acp-container.integration.test.ts
+      - name: Build the autonomy eval image
+        # Build only: running the eval needs a model. This catches the image falling out of step
+        # with the repository's install (lockfile, workspace packages, patches).
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f benchmarks/autonomy/Dockerfile \
+            --build-arg "NODE_VERSION=$(cat .nvmrc)" \
+            -t copse-autonomy-eval:ci .
