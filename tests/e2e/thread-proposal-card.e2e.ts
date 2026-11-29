@@ -154,6 +154,21 @@ describe('a proposed thread without an isolated checkout', () => {
   })
 })
 
+/**
+ * Whether the proposed thread's sidebar row shows its changes glyph. Progress
+ * refreshes replace sidebar rows, so a chained WebDriver lookup (row, then
+ * glyph) can hold a row that is already gone; one in-page read cannot.
+ */
+async function proposedRowShowsChanges(): Promise<boolean> {
+  return browser.execute(() =>
+    [...document.querySelectorAll('.chat-row')].some(
+      (row) =>
+        row.textContent.includes('Retire the legacy settings parser') &&
+        row.querySelector('.chat-changes-status')?.checkVisibility() === true,
+    ),
+  )
+}
+
 describe('starting a proposed thread in an isolated checkout', () => {
   before(async () => {
     resetUserData()
@@ -216,9 +231,10 @@ describe('starting a proposed thread in an isolated checkout', () => {
     })
     if (!checkout) throw new Error('The proposed thread did not create an isolated checkout')
     writeFileSync(join(checkout, 'e2e-proposed-change.txt'), 'Proposed checkout preview fixture\n')
-    await $('.chat-row*=Retire the legacy settings parser')
-      .$('.chat-changes-status')
-      .waitForDisplayed({ timeout: 15_000 })
+    await browser.waitUntil(proposedRowShowsChanges, {
+      timeout: 15_000,
+      timeoutMsg: 'the proposed thread row did not show its pending change',
+    })
     // Progress refreshes can replace the source thread's sidebar row between
     // WebDriver's lookup and click. Retry only that stale-node race, always
     // resolving a fresh row; any other click failure remains a real failure.
@@ -253,9 +269,7 @@ describe('starting a proposed thread in an isolated checkout', () => {
       )
     })
     expect(summary).toEqual([{ dirty: true }])
-    await expect(
-      $('.chat-row*=Retire the legacy settings parser').$('.chat-changes-status'),
-    ).toBeDisplayed()
+    expect(await proposedRowShowsChanges()).toBe(true)
     await saveAppScreenshot('thread-proposal-started-isolated.png')
   })
 })
