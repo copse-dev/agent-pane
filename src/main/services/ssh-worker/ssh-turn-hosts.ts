@@ -565,7 +565,7 @@ export function createSshTurnHosts(
         !sshConnectionReachesSavedHost(hostId, connection.host) ||
         !sshHostHasKeys(hostId)
         ? Promise.resolve(undefined)
-        : sshHostKeyLease(hostId, models, expiresAt)
+        : sshHostKeyLease(hostId, models, expiresAt, undefined, undefined, connection.host)
     },
   })
   return turnHosts

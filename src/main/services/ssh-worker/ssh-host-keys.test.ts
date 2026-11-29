@@ -228,6 +228,24 @@ describe('SSH host key store', () => {
     assert.equal(sshConnectionReachesSavedHost('dev', { host: 'old.example', user: 'me' }), false)
     assert.equal(sshConnectionReachesSavedHost('gone', { host: 'dev.example', user: 'me' }), false)
 
+    // Edited while a model resolves: nothing is read for the old connection.
+    const leaseOver = sshHostKeyLease(
+      'dev',
+      ['claude'],
+      Date.now() + 60_000,
+      async () => {
+        // Moved, and opted in at the new address, before the key is read.
+        await hostAt('elsewhere.example', 'me')
+        setSshHostUsesOwnKeys('dev', true)
+        return CLAUDE
+      },
+      undefined,
+      { host: 'dev.example', user: 'me' },
+    )
+    assert.equal(await leaseOver, undefined)
+    await hostAt('dev.example', 'me')
+    setSshHostUsesOwnKeys('dev', true)
+
     // Moved elsewhere: the opt-in does not follow.
     await hostAt('other.example', 'me')
     assert.equal(sshHostUsesOwnKeys('dev'), false)

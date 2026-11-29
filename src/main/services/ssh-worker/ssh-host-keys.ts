@@ -229,6 +229,10 @@ function hostOrOwnKey(hostId: string, description: ProviderDescription): string 
  * The keys a turn on this host takes for these models, with each provider
  * resolved here. None when it has none, so the turn's calls all come back to
  * the app.
+ *
+ * Given `over`, the address of the connection the turn goes out on, a key is
+ * read only while the host is still saved at that address, checked at each
+ * read: resolving a model waits, and the host may be edited meanwhile.
  */
 export async function sshHostKeyLease(
   hostId: string,
@@ -236,6 +240,7 @@ export async function sshHostKeyLease(
   expiresAt: number,
   resolve: (model: string) => Promise<ProviderDescription> = describeProvider,
   keyFor: (hostId: string, description: ProviderDescription) => string | null = hostOrOwnKey,
+  over?: Pick<SshWorkspaceHost, 'host' | 'user' | 'port'>,
 ): Promise<HostKeyLease | undefined> {
   const routes: LeasedRoute[] = []
   for (const model of models) {
@@ -249,6 +254,7 @@ export async function sshHostKeyLease(
     }
     // A local server needs no key, and the host could not reach it anyway.
     if (!providerNeedsKey(description)) continue
+    if (over !== undefined && !sshConnectionReachesSavedHost(hostId, over)) return undefined
     const apiKey = keyFor(hostId, description)
     if (apiKey === null) continue
     // One the host's dispatch check would refuse would leave the turn unsent.
