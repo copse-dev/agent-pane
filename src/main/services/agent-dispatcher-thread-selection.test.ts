@@ -7,7 +7,7 @@ import { humanPrompt, threadWith } from '@shared/store/transcript-stream.test-su
 import {
   AgentDispatcher,
   loadThreadSelection,
-  mainStartedTurnPayload,
+  withReviewedSelection,
   type AgentDispatcherDependencies,
 } from './agent-dispatcher.ts'
 import type { RunAgentOptions } from './agent-service.ts'
@@ -132,28 +132,50 @@ describe('loadThreadSelection', () => {
       assert.equal(seen[0].executionMode, undefined)
     })
 
+    /** A restart continuation as the resume builds it, before review. */
+    const restartContinuation = {
+      projectId: PROJECT,
+      threadId: THREAD,
+      operationId: 'restart-1',
+      turnTreeId: 'tree-1',
+      payload: { userContent: 'Continue the interrupted turn.', invokedSkills: [], priorTodos: [] },
+    }
+
     it('runs a reviewed restart continuation on the model its review showed', async () => {
       await updateMeta(PROJECT, THREAD, agentManaged)
       // The restart review fills the selection before it shows the turn...
-      const reviewed = mainStartedTurnPayload(
-        { userContent: 'Continue the interrupted turn.', invokedSkills: [], priorTodos: [] },
+      const reviewed = withReviewedSelection(
+        restartContinuation,
         await loadThreadSelection(PROJECT, THREAD),
       )
+      assert.equal(reviewed.payload.model, 'lmstudio:qwen3-coder')
       // ...and the window changes the chat's selection while the review waits.
       await updateMeta(PROJECT, THREAD, { model: 'lmstudio:other-model', reasoning: 'low' })
       const seen: RunAgentOptions[] = []
-      const result = await recordingDispatcher(seen).dispatchMachine({
-        projectId: PROJECT,
-        threadId: THREAD,
-        operationId: 'restart-1',
-        turnTreeId: 'tree-1',
-        payload: reviewed,
-      })
+      const result = await recordingDispatcher(seen).dispatchMachine(reviewed)
       assert.equal(result, 'completed')
       assert.equal(seen.length, 1)
       assert.equal(seen[0]?.model, 'lmstudio:qwen3-coder')
       assert.equal(seen[0].reasoning, 'high')
       assert.equal(seen[0].executionMode, undefined)
+    })
+
+    it('keeps a reviewed continuation on the global default its review showed', async () => {
+      // The chat names no model, so the review shows the default...
+      const reviewed = withReviewedSelection(
+        restartContinuation,
+        await loadThreadSelection(PROJECT, THREAD),
+      )
+      assert.equal(reviewed.payload.model, undefined)
+      // ...and the window picks one while the review waits.
+      await updateMeta(PROJECT, THREAD, agentManaged)
+      const seen: RunAgentOptions[] = []
+      const result = await recordingDispatcher(seen).dispatchMachine(reviewed)
+      assert.equal(result, 'completed')
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0]?.model, undefined)
+      assert.equal(seen[0]?.reasoning, undefined)
+      assert.equal(seen[0]?.executionMode, undefined)
     })
 
     it('continues a turn the last exit cut off Copse managed', async () => {
