@@ -13,6 +13,19 @@ import { expectCleanSidebarCheckout } from './helpers/sidebar-readiness.ts'
 // agent loop → tagged agent:shell-output IPC → renderer agent-tasks view.
 // Approval is required through the supported auto-run setting, so a missing
 // dialog fails on every platform instead of silently skipping that assertion.
+/**
+ * Select a rail row. A test run on its own (burn-in isolation) starts without
+ * the Terminal tab the first test opens, so the row exists but is hidden.
+ */
+async function selectTaskTab(taskTab: WebdriverIO.Element): Promise<void> {
+  if (!(await taskTab.isDisplayed())) {
+    await $('.titlebar-btn[aria-label="Open terminal"]').click()
+    await approveUnsandboxedTerminalIfPrompted()
+    await taskTab.waitForDisplayed({ timeout: 10_000 })
+  }
+  await taskTab.click()
+}
+
 describe('agent tasks in terminal tab', () => {
   before(async () => {
     resetUserData()
@@ -155,7 +168,7 @@ describe('agent tasks in terminal tab', () => {
     const taskTab = await $('.agent-task-tab*=mcp.copse.git_diff').getElement()
     await taskTab.waitForExist({ timeout: 10_000 })
     await expect(taskTab).toHaveAttribute('data-status', 'done')
-    await taskTab.click()
+    await selectTaskTab(taskTab)
 
     const panel = await $('.agent-task-output-panel[data-task-id="acp-e2e-task"]').getElement()
     await panel.waitForDisplayed({ timeout: 10_000 })
@@ -230,7 +243,7 @@ describe('agent tasks in terminal tab', () => {
     const taskTab = await $('.agent-task-tab*=seq 1 15000').getElement()
     await taskTab.waitForExist({ timeout: 30_000 })
     await expect(taskTab).toHaveAttribute('data-status', 'done', { wait: 30_000 })
-    await taskTab.click()
+    await selectTaskTab(taskTab)
     // Earlier tasks keep their (hidden) panels; pick this command's.
     const panel = await $('.agent-task-output-panel*=seq 1 15000').getElement()
     await panel.waitForDisplayed({ timeout: 10_000 })
