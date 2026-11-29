@@ -22,6 +22,7 @@ import {
 } from '../thread-store.ts'
 import type { HostToApp, TurnHostClient } from './turn-host-protocol.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
+import { HostInferenceRelay } from './host-inference-relay.ts'
 import { TurnHost } from './turn-host.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 
@@ -132,6 +133,66 @@ function ended(sent: HostToApp[], id: string): boolean {
 }
 
 describe('TurnHost', { timeout: 30_000 }, () => {
+  it('gives its turns only to an app that said hello, and their calls only to one of its version', () => {
+    const attached: TurnHostClient[] = []
+    const relay = new HostInferenceRelay()
+    relay.attach = (client): void => {
+      attached.push(client)
+    }
+    const { host: turnHost } = host({ inferenceRelay: relay })
+    const silentApp = app()
+    turnHost.handle({ t: 'attach' }, silentApp.client)
+    const prober = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4, probe: true }, prober.client)
+    turnHost.handle({ t: 'attach' }, prober.client)
+    const older = app()
+    turnHost.handle({ t: 'hello', version: '0.0.1', protocol: 4 }, older.client)
+    turnHost.handle({ t: 'attach' }, older.client)
+    const current = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4 }, current.client)
+    turnHost.handle({ t: 'attach' }, current.client)
+    // An app that never said hello, or only asked the version, is not attached at all.
+    assert.equal(silentApp.joined(), false)
+    assert.equal(prober.joined(), false)
+    assert.deepEqual(attached, [current.client])
+  })
+
+  it("gives a turn's leased keys to the relay, and takes them back when it ends", async () => {
+    await saveProjectThread('p1', idleThread('k'))
+    const relay = new HostInferenceRelay()
+    const placed: string[] = []
+    relay.placed = (threadId, client, keys): void => {
+      placed.push(
+        `${threadId} ${client === null ? 'none' : 'app'} ${keys?.routes[0]?.apiKey ?? '-'}`,
+      )
+    }
+    const { host: turnHost, broadcast } = host({ inferenceRelay: relay })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 5 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const keys = {
+      expiresAt: Date.now() + 60_000,
+      routes: [
+        {
+          model: 'm',
+          description: {
+            kind: 'anthropic' as const,
+            model: 'm',
+            apiKeySlug: 'anthropic',
+            params: {},
+          },
+          apiKey: 'sk-host',
+        },
+      ],
+    }
+    turnHost.handle(
+      { t: 'dispatch', id: 'dk', projectId: 'p1', threadId: 'k', payload: 'Hello', keys },
+      peer.client,
+    )
+    await until(() => ended([...peer.sent, ...broadcast], 'dk'), 'the turn')
+    assert.deepEqual(placed, ['k app sk-host', 'k none -'])
+  })
+
   it('runs turns on two threads and lets each thread go', async () => {
     await saveProjectThread('p1', idleThread('a'))
     await saveProjectThread('p1', idleThread('b'))
@@ -347,6 +408,20 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     const refused = peer.sent.find((m) => m.t === 'test-scenario-result' && m.id === 'x4')
     assert.match(refused?.t === 'test-scenario-result' ? (refused.error ?? '') : '', /no test/)
     plain.dispose()
+  })
+
+  it('stays for an app of another version that only asks', () => {
+    let idle = 0
+    const { host: turnHost } = host({
+      onIdle: () => {
+        idle += 1
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: '9.9.9', protocol: 3, probe: true }, peer.client)
+    assert.ok(peer.sent.some((m) => m.t === 'hello'))
+    assert.equal(idle, 0)
+    turnHost.dispose()
   })
 
   it('runs nothing for an app of another version, and retires', async () => {
