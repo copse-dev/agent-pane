@@ -133,6 +133,73 @@ describe('redactSecrets — workspace credential files', () => {
     assert.equal(redactSecrets(`Bearer ${jwt}`), 'Bearer [REDACTED_JWT]')
   })
 
+  it('keeps JWT redaction linear on repeated boundary prefixes', () => {
+    for (const text of ['-eyJ'.repeat(25_000), `eyJ${'a'.repeat(12)}.${'-eyJ'.repeat(25_000)}`]) {
+      const started = performance.now()
+      assert.equal(redactSecrets(text), text)
+      assert.ok(performance.now() - started < 1_000, 'JWT redaction rescanned suffixes')
+    }
+  })
+
+  it('preserves JWT segment lengths, word boundaries and greedy non-overlapping matches', () => {
+    const header = `eyJ${'a'.repeat(10)}`
+    const body = `eyJ${'b'.repeat(10)}`
+    const signature = 's'.repeat(10)
+    const jwt = `${header}.${body}.${signature}`
+    const cases: Array<[string, string]> = [
+      [jwt, '[REDACTED_JWT]'],
+      [`-${jwt}`, '-[REDACTED_JWT]'],
+      [`prefix-eyJbad-${jwt}`, 'prefix-[REDACTED_JWT]'],
+      [`_${jwt}`, `_${jwt}`],
+      [`a${jwt}`, `a${jwt}`],
+      [`é${jwt}`, 'é[REDACTED_JWT]'],
+      [
+        `${header.slice(0, -1)}.${body}.${signature}`,
+        `${header.slice(0, -1)}.${body}.${signature}`,
+      ],
+      [
+        `${header}.${body.slice(0, -1)}.${signature}`,
+        `${header}.${body.slice(0, -1)}.${signature}`,
+      ],
+      [
+        `${header}.${body}.${signature.slice(0, -1)}`,
+        `${header}.${body}.${signature.slice(0, -1)}`,
+      ],
+      [`${jwt}-more`, '[REDACTED_JWT]'],
+      [`${jwt}.${jwt}`, '[REDACTED_JWT].[REDACTED_JWT]'],
+      [`bad.${jwt}`, 'bad.[REDACTED_JWT]'],
+      [`${header}.${body}.${header}.${body}.${signature}`, `[REDACTED_JWT].${body}.${signature}`],
+    ]
+    for (const [input, expected] of cases) {
+      assert.equal(redactSecrets(input), expected, input)
+    }
+  })
+
+  it('matches the established JWT shape across bounded malformed and overlapping runs', () => {
+    const previousShape = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g
+    const runs = [
+      '',
+      '-',
+      '_',
+      'a',
+      'eyJ',
+      `eyJ${'a'.repeat(9)}`,
+      `eyJ${'a'.repeat(10)}`,
+      `-eyJ${'b'.repeat(12)}`,
+      `x-eyJ${'c'.repeat(10)}`,
+      '-eyJ'.repeat(5),
+      's'.repeat(12),
+    ]
+    for (const header of runs) {
+      for (const payload of runs) {
+        for (const signature of runs) {
+          const text = `é${header}.${payload}.${signature}.${header}.${payload}.${signature}!`
+          assert.equal(redactSecrets(text), text.replace(previousShape, '[REDACTED_JWT]'), text)
+        }
+      }
+    }
+  })
+
   it('redacts .npmrc registry auth but keeps the registry', () => {
     const out = redactSecrets('//registry.npmjs.org/:_authToken=npm_abcdefghijklmnop1234')
     assert.equal(out, '//registry.npmjs.org/:_authToken=[REDACTED_NPM_TOKEN]')

@@ -13,7 +13,7 @@ import type { LLMMessage } from './wire-types.ts'
  *
  * Design constraints:
  *  - Pure: `redactSecrets(text) -> text`, no I/O, no globals. Trivially testable.
- *  - Deterministic regex matching only — never a model, never a network call.
+ *  - Deterministic character matching only — never a model, never a network call.
  *  - Focused, well-anchored patterns to avoid mangling ordinary prose. We would
  *    rather miss an exotic credential than corrupt normal text/code, so each
  *    pattern keys off a distinctive prefix/structure with enough entropy that a
@@ -35,6 +35,8 @@ interface SecretPattern {
   readonly replace?: (match: string, ...groups: string[]) => string
 }
 
+type SecretRedactor = SecretPattern | { readonly redact: (text: string) => string }
+
 const placeholder = (label: string): string => `[REDACTED_${label}]`
 
 function escapeRegExp(text: string): string {
@@ -52,9 +54,57 @@ function redactLiteralSecrets(text: string, literalSecrets: readonly string[]): 
   return out
 }
 
+/** The old JWT shape, scanned by whole base64url runs rather than retrying
+ * every `-eyJ` boundary against the same long suffix. A run is visited at most
+ * once as a header, once as a payload and once as a signature. */
+function redactJwtSecrets(text: string): string {
+  const base64url = /[A-Za-z0-9_-]/
+  const word = /[A-Za-z0-9_]/
+  const runEnd = (start: number): number => {
+    let end = start
+    while (end < text.length && base64url.test(text[end] ?? '')) end++
+    return end
+  }
+  const parts: string[] = []
+  let copied = 0
+  let index = 0
+  while (index < text.length) {
+    if (!base64url.test(text[index] ?? '')) {
+      index++
+      continue
+    }
+    let start = -1
+    let end = index
+    while (end < text.length && base64url.test(text[end] ?? '')) {
+      if (
+        start === -1 &&
+        text.startsWith('eyJ', end) &&
+        (end === 0 || !word.test(text[end - 1] ?? ''))
+      )
+        start = end
+      end++
+    }
+    index = end
+    if (start === -1 || end - start < 13 || text[end] !== '.') continue
+    const payload = end + 1
+    if (!text.startsWith('eyJ', payload)) continue
+    const payloadEnd = runEnd(payload)
+    if (payloadEnd - payload < 13 || text[payloadEnd] !== '.') continue
+    const signature = payloadEnd + 1
+    const signatureEnd = runEnd(signature)
+    if (signatureEnd - signature < 10) continue
+    parts.push(text.slice(copied, start), placeholder('JWT'))
+    copied = signatureEnd
+    index = signatureEnd
+  }
+  if (copied === 0) return text
+  parts.push(text.slice(copied))
+  return parts.join('')
+}
+
 // Order matters only for readability; the patterns are mutually distinctive so
 // they do not overlap on the same span in practice.
-const SECRET_PATTERNS: readonly SecretPattern[] = [
+const SECRET_PATTERNS: readonly SecretRedactor[] = [
   // GitHub fine-grained personal access tokens: `github_pat_` + 22 base62 + `_` +
   // 59 base62. Check this BEFORE the classic-token rule so the literal prefix is
   // not partially consumed.
@@ -108,10 +158,7 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
   // JSON Web Tokens (Kubernetes service-account and OIDC id tokens, most cloud
   // session tokens): three base64url segments, the first two always opening with
   // `eyJ` (`{"`). Distinctive enough that ordinary text never matches.
-  {
-    label: 'JWT',
-    regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  },
+  { redact: redactJwtSecrets },
   // kubeconfig credentials (`kubectl config view --raw`, a checked-out
   // `kubeconfig.staging`): a YAML key that only ever holds a secret, followed by
   // a long value that is the whole rest of the line and contains a digit, so
@@ -153,7 +200,12 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
 export function redactSecrets(text: string, literalSecrets: readonly string[] = []): string {
   if (!text) return text
   let out = text
-  for (const { label, regex, replace } of SECRET_PATTERNS) {
+  for (const pattern of SECRET_PATTERNS) {
+    if ('redact' in pattern) {
+      out = pattern.redact(out)
+      continue
+    }
+    const { label, regex, replace } = pattern
     out = out.replace(regex, (match, ...args) => {
       if (replace) {
         // `args` ends with offset + full string; pass through only the captured
