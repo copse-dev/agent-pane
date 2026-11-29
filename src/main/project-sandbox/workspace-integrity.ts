@@ -116,6 +116,11 @@ const MAX_TREE_ENTRIES = 20_000
 const MAX_TREE_BYTES = 16 * 1024 * 1024
 /** Submodule nesting followed under `.git/modules`. */
 const MAX_MODULE_DEPTH = 4
+/** Git itself refuses includes nested more than ten levels deep. */
+const MAX_GIT_INCLUDE_DEPTH = 10
+/** Bound wide include graphs as well as their nesting. */
+const MAX_GIT_CONFIG_FILES = 128
+const MAX_GIT_CONFIG_BYTES = 16 * 1024 * 1024
 
 type Comparator = 'bytes' | 'git-config'
 
@@ -474,7 +479,7 @@ function gitlinkPaths(gitDir: string, checkout: string): Promise<string[]> {
  * The git administration of every submodule checked out in `checkout`, as the
  * index lists them: an embedded `.git` directory, or the git directory a
  * `.git` file names (usually under the parent's `modules/`, already guarded).
- * A symlinked `.git` is guarded itself.
+ * Existing pointers and symlinks are guarded along with their canonical target.
  */
 async function nestedRepositoryTargets(
   checkout: string,
@@ -489,11 +494,19 @@ async function nestedRepositoryTargets(
     const dotGit = join(submodule, '.git')
     const stats = await lstatOrNull(dotGit)
     let adminDir: string | null = null
-    if (stats?.isSymbolicLink()) {
+    let source = dotGit
+    let sourceStats = stats
+    if (stats?.isSymbolicLink() || stats?.isFile()) {
       targets.push({ path: dotGit, comparator: 'bytes', tree: false })
-    } else if (stats?.isDirectory()) {
-      adminDir = dotGit
-    } else if (stats?.isFile()) {
+    }
+    if (stats?.isSymbolicLink()) {
+      source = await canonicalRoot(dotGit)
+      sourceStats = await lstatOrNull(source)
+    }
+    if (sourceStats?.isDirectory()) {
+      adminDir = source
+    } else if (sourceStats?.isFile()) {
+      if (source !== dotGit) targets.push({ path: source, comparator: 'bytes', tree: false })
       const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, 'utf8').catch(() => ''))
       const named = pointer?.[1]
       if (named !== undefined) {
@@ -509,32 +522,108 @@ async function nestedRepositoryTargets(
 }
 
 /**
- * Files that configured includes and hook directories add: a contained command
- * can rewrite an included file or a hook inside the workspace without touching
- * `.git/config` itself.
+ * Inventory the complete existing include graph before admitting a command.
+ * Relative includes belong to the including filename, while snapshots also
+ * cover its canonical file so an existing symlink cannot hide target edits.
+ * Read-only outside includes can lead back to writable workspace files; the
+ * caller still filters every discovered target through the command's write
+ * policy. Conditional includes are inventoried conservatively in every branch.
+ * An incomplete graph must refuse admission, never silently omit a target.
  */
 async function derivedGitTargets(
-  configPath: string,
-  checkout: string,
-  root: string,
+  seeds: readonly { path: string; checkout: string | null }[],
 ): Promise<Target[]> {
-  const state = await stateOf(configPath, await lstatOrNull(configPath))
-  if (state.kind !== 'file' || state.bytes === null) return []
-  if (!/include|hookspath/i.test(state.bytes.toString('latin1'))) return []
-  const entries = (await gitConfigOf(configPath, state)) ?? []
   const targets: Target[] = []
-  for (const entry of entries) {
-    if (!entry.value) continue
-    const key = entry.key.toLowerCase()
-    if (key === 'include.path' || (key.startsWith('includeif.') && key.endsWith('.path'))) {
-      const path = resolve(dirname(configPath), expandHome(entry.value))
-      if (isPathWithin(root, path)) targets.push({ path, comparator: 'git-config', tree: false })
-    } else if (key === 'core.hookspath') {
-      const path = resolve(checkout, expandHome(entry.value))
-      if (isPathWithin(root, path)) targets.push({ path, comparator: 'bytes', tree: true })
+  const visited = new Set<string>()
+  const visiting = new Set<string>()
+  let files = 0
+  let bytes = MAX_GIT_CONFIG_BYTES
+
+  function refuse(reason: string): never {
+    throw new Error(`Git configuration integrity inventory is incomplete: ${reason}`)
+  }
+
+  async function visit(configPath: string, checkout: string | null, depth: number): Promise<void> {
+    if (depth > MAX_GIT_INCLUDE_DEPTH) refuse('include depth limit exceeded')
+    const path = resolve(configPath)
+    let canonical: string
+    try {
+      canonical = await realpath(path)
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
+        refuse('unreadable included configuration')
+      }
+      canonical = path
+    }
+    if (visiting.has(canonical)) refuse('include cycle detected')
+    // Different aliases can give the same file different relative includes,
+    // so deduplicate by its opened filename, not just its canonical identity.
+    const identity = JSON.stringify([path, checkout])
+    if (visited.has(identity)) return
+    visited.add(identity)
+    if (canonical !== path) targets.push({ path: canonical, comparator: 'git-config', tree: false })
+    const state = await stateOf(canonical, await lstatOrNull(canonical))
+    if (state.kind === 'missing') return
+    files += 1
+    if (files > MAX_GIT_CONFIG_FILES) refuse('included file limit exceeded')
+    if (state.kind !== 'file' || state.bytes === null) refuse('unreadable included configuration')
+    bytes -= state.bytes.length
+    if (bytes < 0) refuse('configuration byte limit exceeded')
+    if (!/include|hookspath|worktree|bare/i.test(state.bytes.toString('latin1'))) return
+    const entries = await gitConfigOf(canonical, state)
+    if (entries === null) refuse('unreadable included configuration')
+    visiting.add(canonical)
+    try {
+      for (const entry of entries) {
+        if (!entry.value) continue
+        const key = entry.key.toLowerCase()
+        if (depth > 0 && (key === 'core.worktree' || key === 'core.bare')) {
+          refuse('included checkout override')
+        }
+        if (key === 'include.path' || (key.startsWith('includeif.') && key.endsWith('.path'))) {
+          if (entry.value.startsWith('~') && entry.value !== '~' && !entry.value.startsWith('~/')) {
+            refuse('unsupported home-relative include')
+          }
+          const included = resolve(dirname(path), expandHome(entry.value))
+          targets.push({ path: included, comparator: 'git-config', tree: false })
+          await visit(included, checkout, depth + 1)
+        } else if (key === 'core.hookspath') {
+          const value = expandHome(entry.value)
+          if (!isAbsolute(value) && checkout === null) refuse('unknown hook checkout')
+          const hooks = resolve(checkout ?? '/', value)
+          targets.push({ path: hooks, comparator: 'bytes', tree: true })
+          const canonicalHooks = await canonicalRoot(hooks)
+          if (canonicalHooks !== hooks) {
+            targets.push({ path: canonicalHooks, comparator: 'bytes', tree: true })
+          }
+        }
+      }
+    } finally {
+      visiting.delete(canonical)
     }
   }
+  for (const seed of seeds) await visit(seed.path, seed.checkout, 0)
   return targets
+}
+
+/** Resolve administration ownership without running repository-configured Git. */
+async function checkoutForAdmin(adminDir: string): Promise<string | null> {
+  const config = join(adminDir, 'config')
+  const state = await stateOf(config, await lstatOrNull(config))
+  const entries = [...((await gitConfigOf(config, state)) ?? [])].reverse()
+  const bare = entries.find((entry) => entry.key.toLowerCase() === 'core.bare')
+  if (bare && (bare.value === null || /^(true|yes|on|1)$/i.test(bare.value))) {
+    return adminDir
+  }
+  const worktree = entries.find((entry) => entry.key.toLowerCase() === 'core.worktree')?.value
+  if (worktree) return resolve(adminDir, expandHome(worktree))
+  const backlink = join(adminDir, 'gitdir')
+  const backlinkState = await stateOf(backlink, await lstatOrNull(backlink))
+  if (backlinkState.kind === 'file' && backlinkState.bytes !== null) {
+    const pointer = backlinkState.bytes.toString('utf8').trim()
+    if (pointer) return dirname(resolve(adminDir, pointer))
+  }
+  return basename(adminDir) === '.git' ? dirname(adminDir) : null
 }
 
 /** direnv's default file for `dotenv` with no argument. */
@@ -626,9 +715,18 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
   if (commonDir !== gitDir) targets.push(...(await gitAdminTargets(commonDir, 0)))
   targets.push(...(await nestedRepositoryTargets(repository.checkout, gitDir, 0)))
   if (!derive) return dedupeTargets(targets)
-  for (const config of [join(commonDir, 'config'), join(gitDir, 'config.worktree')]) {
-    targets.push(...(await derivedGitTargets(config, repository.checkout, root)))
+  const seeds: { path: string; checkout: string | null }[] = []
+  for (const target of dedupeTargets(targets)) {
+    if (target.comparator !== 'git-config') continue
+    const admin = dirname(target.path)
+    const checkout = admin === gitDir ? repository.checkout : await checkoutForAdmin(admin)
+    seeds.push({ path: target.path, checkout })
+    // A shared config also governs the active linked checkout.
+    if (admin === commonDir && checkout !== repository.checkout) {
+      seeds.push({ path: target.path, checkout: repository.checkout })
+    }
   }
+  targets.push(...(await derivedGitTargets(seeds)))
   return dedupeTargets(targets)
 }
 

@@ -138,6 +138,174 @@ describe('workspace integrity: git config', () => {
     assert.equal(readFileSync(join(root, '.githooks/pre-commit'), 'utf8'), '#!/bin/sh\nexit 0\n')
   })
 
+  it('guards nested included config while preserving inert changes in the same file', async () => {
+    mkdirSync(join(root, 'config'))
+    writeFileSync(join(root, 'config/direct.cfg'), '[include]\n path = nested.cfg\n')
+    writeFileSync(join(root, 'config/nested.cfg'), '[branch "main"]\n remote = origin\n')
+    git(root, 'config', 'include.path', '../config/direct.cfg')
+    const report = await contained(() => {
+      writeFileSync(
+        join(root, 'config/nested.cfg'),
+        '[branch "main"]\n remote = upstream\n[core]\n fsmonitor = /usr/bin/true\n',
+      )
+    })
+    assert.deepEqual(report.findings, [
+      {
+        path: 'config/nested.cfg',
+        change: 'modified',
+        keys: ['core.fsmonitor'],
+        restored: true,
+      },
+    ])
+    assert.equal(git(root, 'config', '--get', 'branch.main.remote').trim(), 'upstream')
+    assert.equal(readFileSync(join(root, 'config/nested.cfg'), 'utf8').includes('fsmonitor'), false)
+  })
+
+  it('follows conditional includes and hook paths from included config', async () => {
+    mkdirSync(join(root, '.githooks'))
+    writeFileSync(join(root, '.githooks/pre-commit'), '#!/bin/sh\nexit 0\n')
+    writeFileSync(join(root, 'direct.cfg'), '[includeIf "gitdir:**/"]\n path = nested.cfg\n')
+    writeFileSync(join(root, 'nested.cfg'), '[core]\n hooksPath = .githooks\n')
+    git(root, 'config', 'include.path', '../direct.cfg')
+    const report = await contained(() => {
+      writeFileSync(join(root, '.githooks/pre-commit'), '#!/bin/sh\nexit 7\n')
+    })
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.path, finding.restored]),
+      [['.githooks', true]],
+    )
+    assert.equal(readFileSync(join(root, '.githooks/pre-commit'), 'utf8'), '#!/bin/sh\nexit 0\n')
+  })
+
+  it('follows existing submodule includes using the submodule hook checkout', async () => {
+    const admin = join(root, '.git/modules/lib')
+    mkdirSync(admin, { recursive: true })
+    mkdirSync(join(root, 'lib/.githooks'), { recursive: true })
+    writeFileSync(join(root, 'lib/.git'), 'gitdir: ../.git/modules/lib\n')
+    writeFileSync(
+      join(admin, 'config'),
+      '[core]\n worktree = ../../../lib\n[include]\n path = direct.cfg\n',
+    )
+    writeFileSync(join(admin, 'direct.cfg'), '[include]\n path = nested.cfg\n')
+    writeFileSync(join(admin, 'nested.cfg'), '[core]\n hooksPath = .githooks\n')
+    writeFileSync(join(root, 'lib/.githooks/pre-commit'), '#!/bin/sh\nexit 0\n')
+    const report = await contained(() => {
+      writeFileSync(
+        join(admin, 'nested.cfg'),
+        '[core]\n hooksPath = .githooks\n fsmonitor = /usr/bin/true\n',
+      )
+      writeFileSync(join(root, 'lib/.githooks/pre-commit'), '#!/bin/sh\nexit 7\n')
+    })
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.path, finding.restored]),
+      [
+        ['.git/modules/lib/nested.cfg', true],
+        ['lib/.githooks', true],
+      ],
+    )
+    assert.equal(
+      readFileSync(join(root, 'lib/.githooks/pre-commit'), 'utf8'),
+      '#!/bin/sh\nexit 0\n',
+    )
+    assert.equal(readFileSync(join(admin, 'nested.cfg'), 'utf8').includes('fsmonitor'), false)
+  })
+
+  it('refuses relative included hooks when administration ownership is unknown', async () => {
+    const admin = join(root, '.git/modules/unknown')
+    mkdirSync(admin, { recursive: true })
+    writeFileSync(join(admin, 'config'), '[include]\n path = nested.cfg\n')
+    writeFileSync(join(admin, 'nested.cfg'), '[core]\n hooksPath = hooks\n')
+    await assert.rejects(
+      contained(() => assert.fail('command must not start')),
+      /unknown hook checkout/,
+    )
+  })
+
+  it('refuses an included checkout override before admitting a command', async () => {
+    const admin = join(root, '.git/modules/lib')
+    mkdirSync(admin, { recursive: true })
+    writeFileSync(
+      join(admin, 'config'),
+      '[core]\n worktree = ../../../lib\n[include]\n path = nested.cfg\n',
+    )
+    for (const override of ['worktree = ../../../other', 'bare = true']) {
+      writeFileSync(join(admin, 'nested.cfg'), `[core]\n ${override}\n`)
+      await assert.rejects(
+        contained(() => assert.fail('command must not start')),
+        /included checkout override/,
+      )
+    }
+  })
+
+  it('guards the canonical file behind an included workspace symlink', async () => {
+    mkdirSync(join(root, 'config'))
+    writeFileSync(join(root, 'config/actual.cfg'), '')
+    symlinkSync('config/actual.cfg', join(root, 'alias.cfg'))
+    git(root, 'config', 'include.path', '../alias.cfg')
+    const report = await contained(() => {
+      writeFileSync(join(root, 'config/actual.cfg'), '[core]\n fsmonitor = /usr/bin/true\n')
+    })
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.path, finding.restored]),
+      [['config/actual.cfg', true]],
+    )
+    assert.equal(readFileSync(join(root, 'config/actual.cfg'), 'utf8'), '')
+    assert.equal(readlinkSync(join(root, 'alias.cfg')), 'config/actual.cfg')
+  })
+
+  it('finds a writable nested config through a read-only outside include', async () => {
+    writeFileSync(join(base, 'outside.cfg'), '[include]\n path = repo/nested.cfg\n')
+    writeFileSync(join(root, 'nested.cfg'), '')
+    git(root, 'config', 'include.path', '../../outside.cfg')
+    const before = readFileSync(join(base, 'outside.cfg'), 'utf8')
+    const report = await contained(
+      () => {
+        writeFileSync(join(root, 'nested.cfg'), '[core]\n fsmonitor = /usr/bin/true\n')
+      },
+      { allowWrite: [root], denyWrite: [] },
+    )
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.path, finding.restored]),
+      [['nested.cfg', true]],
+    )
+    assert.equal(readFileSync(join(base, 'outside.cfg'), 'utf8'), before)
+  })
+
+  it('refuses a cyclic config inventory before admitting a contained run', async () => {
+    writeFileSync(join(root, 'direct.cfg'), '[include]\n path = nested.cfg\n')
+    writeFileSync(join(root, 'nested.cfg'), '[include]\n path = direct.cfg\n')
+    git(root, 'config', 'include.path', '../direct.cfg')
+    await assert.rejects(beginContainedRun(root, null), /Git configuration integrity.*cycle/)
+  })
+
+  it('refuses config includes beyond the bounded depth before admitting a contained run', async () => {
+    for (let index = 0; index < 12; index++) {
+      writeFileSync(
+        join(root, `config-${String(index)}.cfg`),
+        index === 11 ? '' : `[include]\n path = config-${String(index + 1)}.cfg\n`,
+      )
+    }
+    git(root, 'config', 'include.path', '../config-0.cfg')
+    await assert.rejects(beginContainedRun(root, null), /Git configuration integrity.*depth/)
+  })
+
+  it('refuses an inventory with too many distinct included files', async () => {
+    const includes: string[] = []
+    for (let index = 0; index < 129; index++) {
+      const name = `config-${String(index)}.cfg`
+      writeFileSync(join(root, name), '')
+      includes.push(` path = ../${name}`)
+    }
+    writeFileSync(join(root, '.git/config'), '[include]\n' + includes.join('\n') + '\n')
+    await assert.rejects(beginContainedRun(root, null), /Git configuration integrity.*file limit/)
+  })
+
+  it('refuses an included config whose bytes cannot be completely inventoried', async () => {
+    writeFileSync(join(root, 'large.cfg'), '#'.repeat(1024 * 1024 + 1))
+    git(root, 'config', 'include.path', '../large.cfg')
+    await assert.rejects(beginContainedRun(root, null), /Git configuration integrity.*unreadable/)
+  })
+
   it('never deletes a tracked directory a new core.hooksPath points at', async () => {
     mkdirSync(join(root, 'scripts'))
     writeFileSync(join(root, 'scripts/build.sh'), 'echo build\n')
@@ -323,6 +491,34 @@ describe('workspace integrity: what is guarded', () => {
     assert.equal(readFileSync(join(root, 'lib/.git/config'), 'utf8').includes('fsmonitor'), false)
     assert.equal(existsSync(join(root, 'vendor/.git/config')), false)
   })
+
+  for (const kind of ['pointer', 'symlink']) {
+    it(`guards an existing submodule ${kind} and its writable administration target`, async () => {
+      mkdirSync(join(root, 'lib'))
+      git(root, 'init', '--separate-git-dir', join(root, 'admin-lib'), join(root, 'lib'))
+      git(root, 'update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},lib`)
+      const pointer = readFileSync(join(root, 'lib/.git'), 'utf8')
+      if (kind === 'symlink') {
+        rmSync(join(root, 'lib/.git'))
+        symlinkSync('../admin-lib', join(root, 'lib/.git'))
+      }
+      const report = await contained(() => {
+        writeFileSync(join(root, 'admin-lib/config'), '[core]\n fsmonitor = /usr/bin/true\n')
+        rmSync(join(root, 'lib/.git'))
+        writeFileSync(join(root, 'lib/.git'), 'gitdir: ../other-admin\n')
+      })
+      assert.ok(
+        report.findings.some((finding) => finding.path === 'admin-lib/config' && finding.restored),
+      )
+      assert.ok(report.findings.some((finding) => finding.path === 'lib/.git' && finding.restored))
+      assert.equal(
+        readFileSync(join(root, 'admin-lib/config'), 'utf8').includes('fsmonitor'),
+        false,
+      )
+      if (kind === 'symlink') assert.equal(readlinkSync(join(root, 'lib/.git')), '../admin-lib')
+      else assert.equal(readFileSync(join(root, 'lib/.git'), 'utf8'), pointer)
+    })
+  }
 
   it('treats a new hooks directory holding only samples as no change', async () => {
     const fresh = join(base, 'fresh')

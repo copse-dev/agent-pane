@@ -1704,9 +1704,17 @@ path that already exists. So every agent command that runs contained (`run_shell
   directory `core.hooksPath` names when it is inside the workspace. So is the git administration of every
   submodule the index lists that is checked out with its own `.git` (an embedded `.git` directory,
   or the directory a `.git` file names), because a plain `git status` in the parent runs a status in
-  each one with that submodule's own config. `worktrees/` and `modules/` entries and a submodule's
-  `.git` are never followed through a symlink: the symlink itself is guarded, so a new one is
-  removed. Every directory between the workspace and a guarded path is
+  each one with that submodule's own config. `worktrees/` and `modules/` symlink entries are
+  guarded themselves. An existing submodule `.git` pointer or symlink is guarded along with its
+  canonical administration target; a new pointer or symlink is reverted. Includes are followed recursively,
+  including conditional includes and canonical targets behind existing links. A read-only outside
+  include is inspected too when it can lead back to writable workspace config; only paths the
+  command's write policy allows are guarded or restored. Before admission, an unreadable include,
+  a cycle, more than ten include levels, more than 128 config files or more than 16 MiB of config
+  bytes refuses the contained command rather than silently leaving part of the graph unguarded.
+  Included `core.worktree` or `core.bare` overrides, and relative hook paths whose checkout cannot
+  be resolved from administration metadata, also refuse admission. Every directory between the
+  workspace and a guarded path is
   recorded too, so a planted symlink counts as a change. Every name in a guarded directory is
   listed; past 20,000 entries the directory counts as changed and is rebuilt from the baseline.
 - **When it is checked.** The snapshot is taken before the command starts and compared when it
