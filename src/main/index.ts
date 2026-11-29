@@ -259,7 +259,7 @@ import { recordUserReview } from './services/review/review-history.ts'
 import {
   AgentDispatcher,
   loadThreadSelection,
-  mainStartedTurnPayload,
+  withReviewedSelection,
   type AgentDispatchPayload,
   type AgentDispatchRequest,
 } from './services/agent-dispatcher.ts'
@@ -2534,10 +2534,11 @@ app
               // from the thread's selection now and send them with the approved
               // request, so the turn runs on the model this review shows even if
               // the window changes the selection while the review waits.
-              const payload = mainStartedTurnPayload(
-                request.payload,
+              const bound = withReviewedSelection(
+                request,
                 await loadThreadSelection(request.projectId, request.threadId),
               )
+              const { payload } = bound
               const submission = await protectedPromptReview.review(win, {
                 projectId: request.projectId,
                 threadId: request.threadId,
@@ -2552,7 +2553,7 @@ app
                 submission,
               )
               return {
-                ...request,
+                ...bound,
                 payload: {
                   ...payload,
                   userContent: withProtectedPromptText(payload.userContent, submission.text),
