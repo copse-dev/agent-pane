@@ -74,7 +74,7 @@ describe('loadThreadSelection', () => {
     function recordingDispatcher(seen: RunAgentOptions[]): AgentDispatcher {
       const dependencies: AgentDispatcherDependencies = {
         loadPlan: async () => null,
-        loadHistory: async () => [],
+        loadHistory: async () => [{ role: 'user', content: 'fix it' }],
         saveHistory: async () => undefined,
         recoverHistory: async () => [],
         loadEpoch: async () => ({ turnTreeId: 'tree-1', continuationUsed: 0 }),
@@ -168,7 +168,7 @@ describe('loadThreadSelection', () => {
         loadMessages: loadThreadMessages,
         loadTurnTreeId: async () => 'tree-1',
         // No saved checklist or brief, so there is nothing to recheck.
-        loadHistory: async () => [],
+        loadHistory: async () => [{ role: 'user', content: 'fix it' }],
         isRunning: () => false,
         dispatchMachine: (request) => dispatcher.dispatchMachine(request),
         reviewSavedState: async () => null,
