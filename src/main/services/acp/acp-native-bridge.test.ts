@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { readDecisionLog } from '../security/decision-log-store.ts'
+import { readDecisionLog, recordDecision } from '../security/decision-log-store.ts'
 import { storageGet, storageSet } from '../storage/storage.ts'
 import { drainWriteQueue } from '../storage/write-queue.ts'
 import { z } from 'zod'
@@ -508,10 +508,26 @@ describe('startAcpNativeBridge', () => {
   it('links identical bridge requests and their approvals by distinct execution IDs', async () => {
     const previousRoot = process.env['COPSE_WORKSPACE_DIR']
     const previousProjectId = storageGet('activeProjectId')
+    await drainWriteQueue()
+    const priorAuditRoot = mkdtempSync(join(tmpdir(), 'copse-bridge-prior-audit-'))
     const auditRoot = mkdtempSync(join(tmpdir(), 'copse-bridge-attribution-'))
-    process.env['COPSE_WORKSPACE_DIR'] = auditRoot
-    storageSet('activeProjectId', 'another-selected-project')
     try {
+      // A previous request may have returned while its audit append is queued.
+      // Keep a real queued record as a deterministic fixture-isolation control.
+      process.env['COPSE_WORKSPACE_DIR'] = priorAuditRoot
+      recordDecision({
+        projectId: 'project-1',
+        threadId: 'prior-audit-thread',
+        kind: 'bridge-request',
+        actor: 'system',
+        verdict: 'requested',
+        subject: 'queued-prior-audit-record',
+      })
+      // The writer resolves its directory when the queued append runs. Flush
+      // that append before redirecting the store to this test's isolated root.
+      await drainWriteQueue()
+      process.env['COPSE_WORKSPACE_DIR'] = auditRoot
+      storageSet('activeProjectId', 'another-selected-project')
       const executed: string[] = []
       setPermissionGateForTests(
         async (_check, signal) =>
@@ -539,6 +555,13 @@ describe('startAcpNativeBridge', () => {
       const approvals = events.filter((event) => event.verdict === 'approved')
       assert.equal(requests.length, 2)
       assert.equal(approvals.length, 2)
+      assert.match(
+        readFileSync(
+          join(priorAuditRoot, 'project-1', 'prior-audit-thread', 'events.jsonl'),
+          'utf8',
+        ),
+        /queued-prior-audit-record/,
+      )
       assert.equal(new Set(requests.map((event) => event.bridgeExecutionId)).size, 2)
       for (const request of requests) {
         assert.ok(request.bridgeExecutionId)
@@ -573,6 +596,7 @@ describe('startAcpNativeBridge', () => {
       if (previousRoot === undefined) delete process.env['COPSE_WORKSPACE_DIR']
       else process.env['COPSE_WORKSPACE_DIR'] = previousRoot
       rmSync(auditRoot, { recursive: true, force: true })
+      rmSync(priorAuditRoot, { recursive: true, force: true })
     }
   })
 
