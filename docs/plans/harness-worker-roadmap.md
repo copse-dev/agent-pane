@@ -114,8 +114,10 @@ Two choices need deciding before building:
   worker that has to reach the laptop to write has not offloaded anything.
 - **Credentials (decided 27 November 2026).** Keys stay on the laptop by default: the
   remote worker's model calls go through the laptop, so a run pauses while it sleeps. The
-  user can opt a host in, per provider, to holding a short-lived key scoped to the worker's lease (the
-  offload plan's decision 8), and only then does a run carry on with the laptop closed.
+  user can opt a host in, per provider, to holding a key for its turns (the offload plan's
+  decision 8), and only then does a run carry on with the laptop closed. As built (step 4)
+  that key is long-lived: one the user made for that host alone, used only in the worker's
+  memory for each turn, and revoked at the provider.
   So R3 builds both paths: an inference relay over the forward, as container runs already
   proxy model calls through their host (`host-inference.ts`), and the opt-in key lease.
 
@@ -200,15 +202,14 @@ _State._ R3 is built in five steps:
      there is refused. The copy back keeps the laptop's model choices, and the host's
      copy can only raise the thread's usage counts. The two copies are matched by a sync mark
      (`ssh-host-sync.json`): the side that moved since the last copy wins, and both moving
-     is refused as a fork.
+     is refused as a fork, except when all the laptop added is prompts the host refused while it ran a turn of
+     its own, and the one being sent: those go after the host's turn. A prompt that is
+     neither may have run here and been cut off, so it still counts as a fork.
    - **Still open in step 3:**
      - a turn the worker starts by itself (a wake) is seen at the thread's next turn, not
        live, and a line that reconnects mid-turn does not stream the rest of it;
      - a lost line cannot check the worker's pid, so such a turn is left to the user
        (Continue) rather than guessed;
-     - a prompt refused because the host is running a turn it started by itself is
-       still in the laptop's copy, so once that turn ends the two copies have both moved
-       and the thread is refused as forked until the user forks it;
      - a thread the host holds after its line went shows running until Stop reaches the
        host, or the app restarts;
      - each turn copies the whole thread history both ways, not only what changed;
@@ -216,7 +217,22 @@ _State._ R3 is built in five steps:
      - commands on the host run unconfined once the user allows them, as an SSH thread's
        do today, and background commands do not run there;
      - there is no e2e of a whole turn yet (step 5).
-4. **The opt-in key lease.**
+4. **The opt-in key lease.** Built. The user opts a host in from its row in SSH settings by
+   adding a provider key made for that host alone, never the laptop's own key (decided
+   28 November 2026), so it can be revoked at the provider without touching anything else.
+   The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and removing the host
+   forgets them. A key is bound to the address the host had when it was saved, so editing the
+   host to point elsewhere, or a new host reusing its id, does not hand the key on. Each SSH turn resolves its model and the role models its settings name; each
+   one whose provider the host has a key for goes in the dispatch (`keys`, protocol 5) with
+   the resolved provider and the key. The worker makes those models' calls itself
+   (`host-inference-relay.ts`), in memory, until the turn ends or four hours pass; every other
+   call is still relayed to the app. Local servers are never leased. Leased calls are
+   charged against the same 40M-token turn budget as relayed ones, by the worker, and the
+   app logs which providers' keys went to which host for which thread.
+   - **Still open in step 4:** a turn the worker starts by itself (a wake) gets no keys, so
+     it still needs the app; a key revoked at the provider shows as that provider's own error; the expiry is the
+     app's clock read by the host's; the host's login environment chooses the provider
+     endpoint, as it does for anything that account runs.
 5. **The exit gate** as an e2e.
 
 ### R4. External coding agents inside the worker
@@ -316,8 +332,10 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 
 1. **Thread files for a remote worker live on that machine,** with a read-only mirror on the
    laptop (R3).
-2. **Keys stay on the laptop unless the user opts a host in** to a short-lived key scoped
-   to the lease (R3, R8). Decided 27 November 2026.
+2. **Keys stay on the laptop unless the user opts a host in** to holding a key for its turns
+   (R3, R8). Decided 27 November 2026. The key is one the user made for that host alone,
+   never the laptop's own (decided 28 November 2026); it is long-lived, because no provider
+   offers a short-lived one to mint, so the user revokes it at the provider.
 3. **Order after R2.** Recommended: R3 (SSH), then R4, R5, R6, R7, then R8.
 
 ## Product areas

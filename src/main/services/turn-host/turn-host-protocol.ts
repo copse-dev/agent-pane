@@ -13,6 +13,10 @@ import type { LLMMessage, LLMTool, ProviderStreamChunk } from '@copse/llm/wire-t
 import { providerStreamChunkSchema } from '@copse/llm/provider-stream-schema.ts'
 import { REASONING_LEVELS, type ReasoningLevel } from '@copse/llm/model-parameters.ts'
 import { inferenceRequestSchema } from '../container-runtime/host-inference-wire.ts'
+import {
+  providerDescriptionSchema,
+  type ProviderDescription,
+} from '../providers/provider-description.ts'
 import type { ThreadPromptCommand, ThreadPromptResult } from '@shared/thread-prompt.ts'
 import type { AskUserRequest, AskUserResult } from '../ask-user.ts'
 import {
@@ -78,13 +82,15 @@ import {
  * - `infer` asks the app to make a model call for a worker that holds no keys
  *   (`host-inference-relay.ts`); the app streams the reply as `infer-chunk`,
  *   then `infer-end` or `infer-error`, with `infer-alive` each minute while
- *   it is still working on one. `infer-cancel` stops it.
+ *   it is still working on one. `infer-cancel` stops it. A `dispatch` may
+ *   carry `keys` the user leased this host for the turn: its calls for those
+ *   models are made here with them, until the turn ends or they expire.
  *
  * Written for any transport: nothing here assumes the two ends share a machine
  * beyond the profile path (`harness-worker-roadmap.md` R2).
  */
 
-export const TURN_HOST_PROTOCOL = 4
+export const TURN_HOST_PROTOCOL = 5
 
 export type AppToHost =
   | {
@@ -101,6 +107,8 @@ export type AppToHost =
       threadId: string
       payload: string
       reviewed: ReviewedTurn
+      /** Keys the user leased this host for the turn, so it runs with the app away. */
+      keys?: HostKeyLease | undefined
     }
   | { t: 'attach' }
   | { t: 'stop'; threadId: string; reason?: 'quit' | undefined }
@@ -129,6 +137,35 @@ export type AppToHost =
   | { t: 'infer-end'; id: string }
   | { t: 'infer-error'; id: string; error: string }
   | { t: 'infer-alive'; id: string }
+
+/**
+ * One model a leased key is for: the provider the app resolved for it, and the
+ * key the user gave this host for that provider (`harness-worker-roadmap.md`
+ * R3 step 4).
+ */
+export interface LeasedRoute {
+  model: string
+  description: ProviderDescription
+  apiKey: string
+}
+
+/** Keys a host holds for one turn, in memory only, until it ends or they expire. */
+export interface HostKeyLease {
+  /** Epoch ms after which the host makes no call with them. */
+  expiresAt: number
+  routes: LeasedRoute[]
+}
+
+/** The most models one turn's lease names, and the longest key it carries. */
+export const LEASED_ROUTES_MAX = 16
+export const LEASED_KEY_MAX = 4_096
+
+/** One leased model as a dispatch carries it; the app checks a route against it before sending. */
+export const leasedRouteSchema = z.object({
+  model: z.string().min(1).max(512),
+  description: providerDescriptionSchema,
+  apiKey: z.string().min(1).max(LEASED_KEY_MAX),
+})
 
 /** The provider settings a relayed model call is made with (`BuildProviderOptions`). */
 export interface RelayedProviderOptions {
@@ -282,6 +319,12 @@ export const appToHostSchema = z.discriminatedUnion('t', [
     payload: z.string(),
     // What main's protected review decided; the host runs no human prompt without it.
     reviewed: reviewedTurnSchema,
+    keys: z
+      .object({
+        expiresAt: z.number().int().positive(),
+        routes: z.array(leasedRouteSchema).max(LEASED_ROUTES_MAX),
+      })
+      .optional(),
   }),
   z.object({ t: z.literal('attach') }),
   z.object({ t: z.literal('stop'), threadId: id, reason: z.literal('quit').optional() }),
