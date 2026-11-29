@@ -58,7 +58,15 @@ describe('follow-up suggestion bubbles', () => {
 
       await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
 
-      await saveAppScreenshot('follow-up-suggestions-demo.png')
+      await saveAppScreenshot('follow-up-suggestions-demo.png', undefined, async () => {
+        // Resizing for capture must retain the answer as well as its follow-ups.
+        await expectAssistantReply(
+          'Start by checking the diff summary, then run the relevant tests before merging.',
+        )
+        await expect($('.msg-assistant .message-text')).toBeDisplayed()
+        await expect($$('.follow-up-bubble')).toBeElementsArrayOfSize(4)
+        await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
+      })
       await scenario.assertComplete()
     })
 
