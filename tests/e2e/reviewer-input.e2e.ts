@@ -187,7 +187,14 @@ describe('saved reviewer input', () => {
       title: 'Review answer',
       turns: [{ user: ANSWER_PROMPT, responses: [{ text: ANSWER_REPLY }] }],
     })
+    // The previous test opens Context; open it here too so this test also runs
+    // alone (burn-in isolates it). The control toggles, so only click it while
+    // the panel is hidden.
+    if (!(await $('.reviewer-input-panel').isDisplayed())) {
+      await $('[aria-label="Open thread context"]').click()
+    }
     const panel = $('.reviewer-input-panel')
+    await panel.waitForDisplayed({ timeout: 30_000 })
     const row = panel.$('[data-reviewer-input-id="request-tokens"]')
     await row.$('.reviewer-input-question').click()
     await row.$('.reviewer-input-option').click()

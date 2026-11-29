@@ -11,7 +11,11 @@ import { frameInTranscript } from './helpers/sticky-prompt.ts'
 
 let projectRoot = ''
 
-async function checkViewport(width: number, height: number, label: string): Promise<void> {
+async function checkViewport(
+  width: number,
+  height: number,
+  label: 'Mobile' | 'Desktop',
+): Promise<void> {
   const reply = `${label} viewport checked.`
   const previousImageCount = (await $$('.tool-result-preview-image').getElements()).length
   const scenario = await prepareMockTurn(`Check the ${label.toLowerCase()} layout.`, [
@@ -71,7 +75,12 @@ async function checkViewport(width: number, height: number, label: string): Prom
     `[data-message-id=${JSON.stringify(messageId)}] > .tool-result-images`,
   ])
   assert.ok(framed.fits, JSON.stringify(framed))
-  await saveAppViewportScreenshot(`browser-responsive-${label.toLowerCase()}.png`)
+  // Literal destinations let the native screenshot audit own both viewport captures.
+  if (label === 'Mobile') {
+    await saveAppViewportScreenshot('browser-responsive-mobile.png')
+  } else {
+    await saveAppViewportScreenshot('browser-responsive-desktop.png')
+  }
 }
 
 describe('responsive agent browser viewport', () => {
