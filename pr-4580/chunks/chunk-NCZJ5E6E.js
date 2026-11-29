@@ -46557,9 +46557,13 @@ function createSshWorkspaceSection(api, opts = {}) {
     ownToggle.addEventListener("change", () => {
       const on2 = ownToggle.checked;
       ownToggle.disabled = true;
-      void api.sshWorkspace.setHostUsesOwnKeys(host.id, on2).then((saved) => {
+      void api.sshWorkspace.setHostUsesOwnKeys(host.id, on2).then((result) => {
         ownToggle.disabled = false;
-        if (!saved) {
+        if (result === "declined") {
+          ownToggle.checked = !on2;
+          return;
+        }
+        if (result === "missing") {
           ownToggle.checked = !on2;
           setInlineStatus(status, "error", `\u201C${host.label}\u201D was removed.`);
           return;
