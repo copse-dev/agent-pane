@@ -6,6 +6,7 @@ import { setSecretCipher } from '../storage/secret-cipher.ts'
 import { setApiKey, setSetting } from '../storage/settings.ts'
 import {
   forgetSshHostKeys,
+  sshConnectionReachesSavedHost,
   setSshHostKey,
   setSshHostUsesOwnKeys,
   sshHostHasKeys,
@@ -221,6 +222,11 @@ describe('SSH host key store', () => {
     assert.equal(setSshHostUsesOwnKeys('dev', true, 'elsewhere'), false)
     assert.equal(sshHostUsesOwnKeys('dev'), false)
     setSshHostUsesOwnKeys('dev', true)
+
+    // A connection opened before an edit reaches the old machine: no keys over it.
+    assert.equal(sshConnectionReachesSavedHost('dev', { host: 'dev.example', user: 'me' }), true)
+    assert.equal(sshConnectionReachesSavedHost('dev', { host: 'old.example', user: 'me' }), false)
+    assert.equal(sshConnectionReachesSavedHost('gone', { host: 'dev.example', user: 'me' }), false)
 
     // Moved elsewhere: the opt-in does not follow.
     await hostAt('other.example', 'me')

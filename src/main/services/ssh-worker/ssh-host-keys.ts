@@ -26,6 +26,7 @@ import {
   type LeasedRoute,
 } from '../turn-host/turn-host-protocol.ts'
 import { findConfiguredSshHost } from '../ssh-workspace/hosts.ts'
+import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 
 const store = lazyPersistentStore({ name: 'ssh-host-keys' })
 const HOSTS_KEY = 'hosts'
@@ -46,8 +47,24 @@ interface StoredKey {
  */
 export function destinationOf(hostId: string): string | null {
   const host = findConfiguredSshHost(hostId)
-  if (host === undefined) return null
+  return host === undefined ? null : addressOf(host)
+}
+
+function addressOf(host: Pick<SshWorkspaceHost, 'host' | 'user' | 'port'>): string {
   return JSON.stringify([host.host.trim(), host.user ?? '', host.port ?? 22])
+}
+
+/**
+ * Whether a live connection still goes where the host is saved to point. One
+ * opened before the host was edited reaches the old machine, which the keys
+ * were never given to, so no key goes over it.
+ */
+export function sshConnectionReachesSavedHost(
+  hostId: string,
+  connected: Pick<SshWorkspaceHost, 'host' | 'user' | 'port'>,
+): boolean {
+  const saved = destinationOf(hostId)
+  return saved !== null && saved === addressOf(connected)
 }
 
 /** Each host's encrypted keys, by the provider they are for. */

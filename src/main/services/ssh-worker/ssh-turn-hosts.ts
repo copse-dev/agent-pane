@@ -15,7 +15,7 @@ import type {
   TurnHostLinkDependencies,
   TurnPlacement,
 } from '../turn-host/turn-host-link.ts'
-import { sshHostHasKeys, sshHostKeyLease } from './ssh-host-keys.ts'
+import { sshConnectionReachesSavedHost, sshHostHasKeys, sshHostKeyLease } from './ssh-host-keys.ts'
 import { callTokens, TURN_TOKEN_BUDGET } from '../turn-host/turn-token-budget.ts'
 import {
   connectTurnHost,
@@ -556,11 +556,17 @@ export function createSshTurnHosts(
     wait: (ms) => delay(ms),
     now: Date.now,
     log: launch.log,
-    // Only for a host the user opted in: its own keys, or this computer's.
-    keys: (hostId, models, expiresAt) =>
-      !sshHostHasKeys(hostId)
+    // Only for a host the user opted in: its own keys, or this computer's;
+    // and only over a connection that still reaches the address they were
+    // given to, not one opened before the host was edited.
+    keys: (hostId, models, expiresAt): Promise<HostKeyLease | undefined> => {
+      const connection = workerDeps.connection(hostId)
+      return connection === null ||
+        !sshConnectionReachesSavedHost(hostId, connection.host) ||
+        !sshHostHasKeys(hostId)
         ? Promise.resolve(undefined)
-        : sshHostKeyLease(hostId, models, expiresAt),
+        : sshHostKeyLease(hostId, models, expiresAt)
+    },
   })
   return turnHosts
 }
