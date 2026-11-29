@@ -46544,8 +46544,8 @@ function createSshWorkspaceSection(api, opts = {}) {
   }
   const openKeyBoxes = /* @__PURE__ */ new Set();
   function keysTitle(ownKeys, providers) {
-    const prefix = "Keep running while this computer is closed";
-    const hostKeys2 = providers.length === 0 ? "" : `keys for this host (${providers.map(providerLabel).join(", ")})`;
+    const prefix = "Runs while this computer is closed";
+    const hostKeys2 = providers.length === 0 ? "" : `keys just for this host (${providers.map(providerLabel).join(", ")})`;
     if (ownKeys && hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2} and your keys`;
     if (ownKeys) return `${prefix}: on, with your keys`;
     if (hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2}`;
@@ -46556,10 +46556,12 @@ function createSshWorkspaceSection(api, opts = {}) {
     ownToggle.checked = ownKeys;
     ownToggle.addEventListener("change", () => {
       const on2 = ownToggle.checked;
+      ownToggle.disabled = true;
       void api.sshWorkspace.setHostUsesOwnKeys(host.id, on2).then((saved) => {
+        ownToggle.disabled = false;
         if (!saved) {
           ownToggle.checked = !on2;
-          setInlineStatus(status, "error", `\u201C${host.label}\u201D changed meanwhile; try again.`);
+          setInlineStatus(status, "error", `\u201C${host.label}\u201D was removed.`);
           return;
         }
         setInlineStatus(
@@ -46569,6 +46571,7 @@ function createSshWorkspaceSection(api, opts = {}) {
         );
         return renderHosts();
       }).catch((error62) => {
+        ownToggle.disabled = false;
         ownToggle.checked = !on2;
         setInlineStatus(status, "error", `The setting was not saved: ${String(error62)}`);
       });
@@ -46586,8 +46589,15 @@ function createSshWorkspaceSection(api, opts = {}) {
       el(
         "p",
         { class: "field-hint" },
-        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read your keys while a turn runs. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
+        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read your keys while a turn runs. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
       ),
+      ...providers.length > 0 && !ownKeys ? [
+        el(
+          "p",
+          { class: "field-hint ssh-host-keys-in-use" },
+          `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(", ")}. The switch adds your own keys for other providers.`
+        )
+      ] : [],
       el("p", { class: "ssh-host-keys-advanced" }, "Advanced: a key just for this host"),
       el(
         "p",
@@ -46674,8 +46684,10 @@ function createSshWorkspaceSection(api, opts = {}) {
     });
     return box;
   }
+  let renderGeneration = 0;
   async function renderHosts(signal) {
     if (signal?.aborted) return;
+    const generation = ++renderGeneration;
     clear(hostList);
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get("sshWorkspaceHosts"),
@@ -46693,7 +46705,7 @@ function createSshWorkspaceSection(api, opts = {}) {
         ])
       )
     );
-    if (signal?.aborted) return;
+    if (signal?.aborted || generation !== renderGeneration) return;
     const credentialHosts = new Set(credentialHostIds);
     if (list.length === 0) {
       hostList.append(el("p", { class: "field-hint" }, "No SSH hosts configured yet."));
