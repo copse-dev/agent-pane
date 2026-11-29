@@ -16,6 +16,7 @@ import { getProjectRoot } from '../services/workspace.ts'
 import { THEME_BACKGROUND } from '@shared/theme.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
 import { renderTextBlock } from '@copse/agent/build-text-with-attachments.ts'
+import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
 
 const PROTECTED_PROMPT_PARTITION = 'protected-prompt'
 const submissionSchema = z.object({ text: z.string().max(1_000_000) }).strict()
@@ -274,11 +275,12 @@ export class ProtectedPromptReviewService {
 
   constructor(ipcMain: IpcMain) {
     ipcMain.handle('protected-prompt:submit', (event, submission: unknown) => {
-      const parsed = submissionSchema.parse(submission)
-      this.settle(event, parsed)
+      const pending = this.assertReviewSender(event)
+      this.settle(event, pending, submissionSchema.parse(submission))
     })
     ipcMain.handle('protected-prompt:cancel', (event) => {
-      this.settle(event, null)
+      const pending = this.assertReviewSender(event)
+      this.settle(event, pending, null)
     })
   }
 
@@ -369,11 +371,20 @@ export class ProtectedPromptReviewService {
     return result
   }
 
-  private settle(event: IpcMainInvokeEvent, submission: ProtectedPromptSubmission | null): void {
+  /** Only the review window's own main frame may answer it. */
+  private assertReviewSender(event: IpcMainInvokeEvent): PendingReview {
     const pending = this.pending.get(event.sender.id)
-    if (!pending || pending.window.webContents !== event.sender) {
+    if (!pending || !isWindowMainFrameSender(event, pending.window)) {
       throw new Error('Protected prompt response came from an untrusted window')
     }
+    return pending
+  }
+
+  private settle(
+    event: IpcMainInvokeEvent,
+    pending: PendingReview,
+    submission: ProtectedPromptSubmission | null,
+  ): void {
     this.pending.delete(event.sender.id)
     const parentId = pending.window.getParentWindow()?.webContents.id
     if (parentId !== undefined) this.pendingByParent.delete(parentId)

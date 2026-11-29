@@ -1157,6 +1157,10 @@
       "sha256": "fc5cfca5a7d5b69f8545827c96f4e8739702986ec6f56ef698b2a294f237796a",
       "bytes": 58806
     },
+    "browser-permissions-denied.png": {
+      "sha256": "21ba8827518ac7565bcf3ce8c37bbc16b4004371eebe255836e72020d63e03f2",
+      "bytes": 119962
+    },
     "browser-preview-missing-entry.png": {
       "sha256": "e12ddfef2c7a3e0dd7d1297374910f687f79cc9e1729e2c9707a661b1f654f6f",
       "bytes": 2105607
@@ -2844,6 +2848,14 @@
     "mermaid-parity-wide.png": {
       "sha256": "c78a1e21ef9504b34c832c5eea727c16bca6f8e3963e1e25b869ae8b1ae42a1e",
       "bytes": 42679
+    },
+    "mermaid-preview-attacker-guest.png": {
+      "sha256": "cd4fd699ac1c94db0eaa70c48a398c6c96f153bd885d66ae79ba8f86935eb7df",
+      "bytes": 23879
+    },
+    "mermaid-preview-combined-isolation.png": {
+      "sha256": "62c23ba57cebc79b24b0bd6533a3c9a45568aefc813a4762debd11f543992153",
+      "bytes": 264101
     },
     "message-fork-resend-actions.png": {
       "sha256": "3b226e68b208cf8a3992135c0ab49f5e7a770497aaaf1165bd6502a874afbf1a",
