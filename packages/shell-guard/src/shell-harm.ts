@@ -2107,6 +2107,9 @@ const DELETION_REASONS = new Set([
   REASON_RECURSIVE_DELETE,
   REASON_FIND_DELETE,
   'recursive deletion requires confirmation',
+  // A project's build and test scripts compute what they clean; a catastrophic target still denies.
+  'recursive deletion from interpreter code requires confirmation',
+  'recursive deletion from interpreter code with an unresolved target requires confirmation',
 ])
 
 /**

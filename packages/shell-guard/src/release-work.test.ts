@@ -149,6 +149,14 @@ describe('harm gate: review follow-ups', () => {
     asks('pnpm run seed', files)
     asks('pnpm run wipe', files)
     allows('pnpm run clean', files)
+    // A build script that cleans its own output is local work, read through a recipe.
+    allows('pnpm run build', {
+      [`${workspace}/package.json`]: JSON.stringify({
+        scripts: { build: 'node scripts/build.mjs' },
+      }),
+      [`${workspace}/scripts/build.mjs`]:
+        "import { rmSync } from 'node:fs'\nrmSync(outDir, { recursive: true, force: true })\n",
+    })
     asks('caffeinate -i git push --force origin main')
     asks('mise exec -- gh pr merge 12 --squash')
   })
