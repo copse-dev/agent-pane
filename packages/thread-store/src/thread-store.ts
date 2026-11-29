@@ -532,14 +532,24 @@ async function noteOwnSpineWrite(dir: string, expectedSize: number): Promise<voi
  * spine. It adds no message id, so the known-id cache stays right as long as
  * its stamp moves past exactly these bytes. Without that, the next
  * `appendMessage` would see a changed file and re-read the whole spine.
+ *
+ * The cache moves on only when the file is still the one it was seeded from:
+ * another process may have rewritten it since, even to the same length, and
+ * then the next append must reseed.
  */
 async function appendOwnSpineLine(
   dir: string,
   line: Exclude<SpineLine, SpineMessageLine>,
 ): Promise<void> {
-  const sizeBefore = knownMessageIdsByDir.get(dir)?.stamp?.size ?? 0
+  const cached = knownMessageIdsByDir.get(dir)
+  const current = cached ? await eventsStamp(dir) : null
   const appended = await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
-  await noteOwnSpineWrite(dir, sizeBefore + appended)
+  if (!cached) return
+  if (!sameStamp(cached.stamp, current)) {
+    knownMessageIdsByDir.delete(dir)
+    return
+  }
+  await noteOwnSpineWrite(dir, (current?.size ?? 0) + appended)
 }
 
 /**

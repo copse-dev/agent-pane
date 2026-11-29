@@ -1581,6 +1581,41 @@ describe('thread-store', () => {
       )
     })
 
+    it('still sees a same-size spine rewrite by another process before one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      // Another process rewrites the whole spine to new content of exactly the
+      // same length: u1's line now names u2. Only the mtime tells them apart.
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const before = readFileSync(eventsPath, 'utf8')
+      assert.ok(before.includes('"id":"u1"'))
+      fs.writeFileSync(eventsPath, before.replace('"id":"u1"', '"id":"u2"'))
+      const later = new Date(Date.now() + 5_000)
+      fs.utimesSync(eventsPath, later, later)
+      // Then this process appends a line of its own, without reading the spine.
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [['u2', 'hello, revised']],
+      )
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
+    })
+
     it('does not cache a message id when its asynchronous spine append fails', async () => {
       await createThread('proj-1', thread('t1'))
       const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
