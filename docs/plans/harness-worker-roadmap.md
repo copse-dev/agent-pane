@@ -221,7 +221,7 @@ _State._ R3 is built in five steps:
 4. **The opt-in key lease.** Built. Each host's row in SSH settings has a switch, "Keep
    running while this computer is closed", off by default (decided 29 November 2026,
    replacing the 28 November rule that only a key made for the host could go). Turned on,
-   the host's turns take the laptop's own keys. As the advanced option, the user can save a
+   the host's turns take the laptop's own keys; turning it on asks in a native dialog that names the host's address, so the renderer alone cannot opt a host in. As the advanced option, the user can save a
    provider key made for that host alone, which can be revoked at the provider without
    touching anything else; a saved key is used instead of the laptop's, even with the
    switch off. The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and

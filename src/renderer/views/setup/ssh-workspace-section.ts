@@ -108,9 +108,13 @@ export function createSshWorkspaceSection(
       ownToggle.disabled = true
       void api.sshWorkspace
         .setHostUsesOwnKeys(host.id, on)
-        .then((saved) => {
+        .then((result) => {
           ownToggle.disabled = false
-          if (!saved) {
+          if (result === 'declined') {
+            ownToggle.checked = !on
+            return
+          }
+          if (result === 'missing') {
             ownToggle.checked = !on
             setInlineStatus(status, 'error', `“${host.label}” was removed.`)
             return

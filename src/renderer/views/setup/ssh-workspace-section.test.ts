@@ -300,10 +300,13 @@ describe('createSshWorkspaceSection', () => {
         ...base.sshWorkspace,
         listHostKeyProviders: async (): Promise<string[]> => [],
         hostUsesOwnKeys: async (): Promise<boolean> => ownKeys,
-        setHostUsesOwnKeys: async (_hostId: string, on: boolean): Promise<boolean> => {
+        setHostUsesOwnKeys: async (
+          _hostId: string,
+          on: boolean,
+        ): Promise<'saved' | 'declined' | 'missing'> => {
           toggles.push(on)
           ownKeys = on
-          return true
+          return 'saved'
         },
       },
     }
