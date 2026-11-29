@@ -1470,15 +1470,27 @@ describe('thread-store', () => {
     function afterNextStat(path: string, action: () => void): () => boolean {
       const stat = fsPromises.stat.bind(fsPromises)
       let pending = true
+      let done = false
+      let failure: unknown
       mock.method(fsPromises, 'stat', async (...args: Parameters<typeof fsPromises.stat>) => {
         const result = await stat(...args)
         if (pending && args[0] === path) {
           pending = false
-          action()
+          try {
+            action()
+            done = true
+          } catch (caught) {
+            failure = caught
+          }
         }
         return result
       })
-      return () => !pending
+      // A write that failed would leave the store's own path untested, so the
+      // test reports it rather than passing on the cache being dropped.
+      return () => {
+        assert.equal(failure, undefined, "the other process's write failed")
+        return done
+      }
     }
 
     /**
@@ -1709,6 +1721,34 @@ describe('thread-store', () => {
         [
           ['u1', 'hello'],
           ['u2', 'second, revised'],
+        ],
+      )
+    })
+
+    it('still sees a same-size spine replaced by another process during its own message append', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      // Between appendMessage's check of the spine and its append of u3,
+      // another process renames a same-length spine over it: u1's line now
+      // names u2.
+      const raced = afterNextStat(eventsPath, () => {
+        const before = readFileSync(eventsPath, 'utf8')
+        assert.ok(before.includes('"id":"u1"'))
+        fs.writeFileSync(`${eventsPath}.other.tmp`, before.replace('"id":"u1"', '"id":"u2"'))
+        fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
+      })
+      await appendMessage('proj-1', 't1', userMsg('u3', 'third'))
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u2', 'hello, revised'],
+          ['u3', 'third'],
         ],
       )
     })
