@@ -3,9 +3,22 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { threadWith } from '@shared/store/transcript-stream.test-support.ts'
-import { loadThreadSelection } from './agent-dispatcher.ts'
-import { createThread, threadDirectoryPath, updateMeta } from './thread-store.ts'
+import { humanPrompt, threadWith } from '@shared/store/transcript-stream.test-support.ts'
+import {
+  AgentDispatcher,
+  loadThreadSelection,
+  type AgentDispatcherDependencies,
+} from './agent-dispatcher.ts'
+import type { RunAgentOptions } from './agent-service.ts'
+import { resumeInterruptedTurns } from './interrupted-turn-resume.ts'
+import { ToolRegistry } from './tool-registry.ts'
+import {
+  createThread,
+  loadProjectThreadMetas,
+  loadThreadMessages,
+  threadDirectoryPath,
+  updateMeta,
+} from './thread-store.ts'
 
 const PROJECT = 'project-1'
 const THREAD = 'thread-1'
@@ -27,7 +40,7 @@ describe('loadThreadSelection', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it('reads the model, reasoning dial and execution mode the chat saved', async () => {
+  it('reads the model and reasoning dial the chat saved, never its execution mode', async () => {
     await updateMeta(PROJECT, THREAD, {
       model: 'lmstudio:qwen3-coder',
       reasoning: 'high',
@@ -36,7 +49,6 @@ describe('loadThreadSelection', () => {
     assert.deepEqual(await loadThreadSelection(PROJECT, THREAD), {
       model: 'lmstudio:qwen3-coder',
       reasoning: 'high',
-      executionMode: 'agent',
     })
   })
 
@@ -54,5 +66,98 @@ describe('loadThreadSelection', () => {
 
   it('is null for a thread with no saved metadata', async () => {
     assert.equal(await loadThreadSelection(PROJECT, 'no-such-thread'), null)
+  })
+
+  describe('on a thread whose saved metadata says Agent managed', () => {
+    /** A dispatcher on the real metadata reader that records each turn's options. */
+    function recordingDispatcher(seen: RunAgentOptions[]): AgentDispatcher {
+      const dependencies: AgentDispatcherDependencies = {
+        loadPlan: async () => null,
+        loadHistory: async () => [],
+        saveHistory: async () => undefined,
+        recoverHistory: async () => [],
+        loadEpoch: async () => ({ turnTreeId: 'tree-1', continuationUsed: 0 }),
+        saveEpoch: async () => undefined,
+        appendMachineContinuation: async () => undefined,
+        now: () => 100,
+        createId: () => 'audit-id',
+        prepareExecutionContext: async (projectId, threadId) => ({
+          projectId,
+          threadId,
+          projectRoot: root,
+          root,
+          checkoutMode: 'shared',
+          branch: null,
+        }),
+        isScheduledAutomationRun: () => false,
+        transcriptLength: async () => 0,
+        loadThreadSelection,
+        run: async (_threadId, userContent, priorMessages, _host, _registry, options) => {
+          seen.push(options)
+          return {
+            usage: { inputTokens: 0, outputTokens: 0 },
+            messages: [...priorMessages, { role: 'user', content: userContent }],
+          }
+        },
+      }
+      return new AgentDispatcher({ emit: () => undefined }, new ToolRegistry(), dependencies)
+    }
+
+    const agentManaged = {
+      model: 'lmstudio:qwen3-coder',
+      reasoning: 'high',
+      executionMode: 'agent',
+    } as const
+
+    it('runs a wake main starts Copse managed, on the chat’s model', async () => {
+      // `threads:update-meta` writes this field as the renderer gives it.
+      await updateMeta(PROJECT, THREAD, agentManaged)
+      const seen: RunAgentOptions[] = []
+      const result = await recordingDispatcher(seen).dispatchMachine({
+        projectId: PROJECT,
+        threadId: THREAD,
+        operationId: 'wake-1',
+        turnTreeId: 'tree-1',
+        payload: {
+          userContent: 'The background task finished.',
+          invokedSkills: [],
+          priorTodos: [],
+        },
+      })
+      assert.equal(result, 'completed')
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0]?.model, 'lmstudio:qwen3-coder')
+      assert.equal(seen[0].reasoning, 'high')
+      assert.equal(seen[0].executionMode, undefined)
+    })
+
+    it('continues a turn the last exit cut off Copse managed', async () => {
+      await createThread(PROJECT, threadWith('cut-off', [humanPrompt('m1', 'fix it')]))
+      await updateMeta(PROJECT, 'cut-off', agentManaged)
+      const seen: RunAgentOptions[] = []
+      const dispatcher = recordingDispatcher(seen)
+      const errors: unknown[] = []
+      const resumed = await resumeInterruptedTurns({
+        listProjectIds: () => [PROJECT],
+        loadThreadMetas: (projectId) => loadProjectThreadMetas(projectId),
+        loadMessages: loadThreadMessages,
+        loadTurnTreeId: async () => 'tree-1',
+        isRunning: () => false,
+        dispatchMachine: (request) => dispatcher.dispatchMachine(request),
+        createId: () => 'op-1',
+        bootedAt: Date.now(),
+        previousRun: async () => ({ startedAt: 0 }),
+        onError: (error) => errors.push(error),
+      })
+      assert.deepEqual(errors, [])
+      assert.deepEqual(
+        resumed.map((turn) => [turn.threadId, turn.result]),
+        [['cut-off', 'completed']],
+      )
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0]?.model, 'lmstudio:qwen3-coder')
+      assert.equal(seen[0].reasoning, 'high')
+      assert.equal(seen[0].executionMode, undefined)
+    })
   })
 })
