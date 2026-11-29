@@ -79,6 +79,12 @@ export function e2eWorkspaceDir(): string {
   return override && override.length > 0 ? override : join(USER_DATA, 'workspace')
 }
 
+/** For empty-project fixtures: clear old stores after the outgoing app has closed them. */
+export function resetWorkspaceOnNextLaunch(): void {
+  mkdirSync(USER_DATA, { recursive: true })
+  writeFileSync(join(USER_DATA, '.e2e-reset-workspace'), '')
+}
+
 /** Remove a rebuildable per-project thread catalog after an app relaunch. */
 export function invalidateThreadCatalog(projectId: string): void {
   rmSync(join(e2eWorkspaceDir(), projectId, 'catalog.jsonl'), { force: true })
@@ -278,6 +284,7 @@ export function seedLastRun(record: { startedAt: number; ended?: 'quit' | 'updat
 }
 
 export function resetUserData(): void {
+  rmSync(join(USER_DATA, '.e2e-reset-workspace'), { force: true })
   rmSync(PENDING_CONFIG_PATH, { force: true })
   rmSync(PENDING_SETTINGS_PATH, { force: true })
   rmSync(PENDING_LAST_RUN_PATH, { force: true })

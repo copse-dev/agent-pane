@@ -7,6 +7,36 @@ import { join, resolve } from 'node:path'
 import { SqliteThreadIndex, THREAD_INDEX_FILE } from '@copse/thread-store/sqlite-thread-index.ts'
 import type { Thread } from '@copse/thread-store/thread-types.ts'
 
+it('clears an empty-project fixture workspace after shutdown only once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'copse-e2e-empty-seed-'))
+  const workspace = join(root, 'custom-workspace')
+  const marker = join(root, '.e2e-reset-workspace')
+  const launcher = resolve('tests/e2e/electron-shell/apply-seed-config.cjs')
+  const launch = (): Buffer =>
+    execFileSync(process.execPath, [
+      '-e',
+      'require(process.argv[1]).applyPendingSeedConfig(process.argv[2], process.argv[3])',
+      launcher,
+      root,
+      workspace,
+    ])
+  try {
+    writeFileSync(marker, '')
+    // The outgoing app flushes this store after the fixture requests a reset.
+    mkdirSync(join(workspace, 'outgoing-project'), { recursive: true })
+    writeFileSync(join(workspace, 'outgoing-project', 'late-write'), 'old thread')
+    launch()
+    assert.equal(existsSync(workspace), false)
+    assert.equal(existsSync(marker), false)
+    mkdirSync(workspace)
+    writeFileSync(join(workspace, 'current-thread'), 'keep on ordinary reload')
+    launch()
+    assert.equal(readFileSync(join(workspace, 'current-thread'), 'utf8'), 'keep on ordinary reload')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it('restores the pending fixture after an old app overwrites config, then preserves later app writes', () => {
   const root = mkdtempSync(join(tmpdir(), 'copse-e2e-seed-'))
   const config = join(root, 'config.json')

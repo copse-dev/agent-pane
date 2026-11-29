@@ -11,7 +11,7 @@ describe('reference screenshot motion', () => {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       svg.id = 'capture-motion-fixture'
       svg.setAttribute('viewBox', '0 0 1000 1000')
-      svg.style.cssText = 'position:fixed;top:100px;left:400px;width:80px;height:80px'
+      svg.style.cssText = 'position:fixed;top:100px;left:400px;width:80px;height:80px;z-index:9999'
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       path.setAttribute('class', 'reasoning-activity-path')
       path.setAttribute('d', 'M200 500 A300 300 0 1 1 500 800')
@@ -34,6 +34,13 @@ describe('reference screenshot motion', () => {
         }
       })
     await browser.waitUntil(async () => (await motion()).state === 'running')
+    assert.equal(
+      await browser.execute(() =>
+        Boolean(document.elementFromPoint(440, 140)?.closest('#capture-motion-fixture')),
+      ),
+      true,
+      'the motion fixture must be above the transcript before capture',
+    )
     await withCaptureFrame(async () => {
       assert.deepEqual(await motion(), { state: 'paused', time: 1250, opacity: '1' })
       await $('#capture-motion-fixture').saveScreenshot(
