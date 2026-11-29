@@ -586,6 +586,10 @@ export function seedEmptyProject(
     nextStepSuggestionEnabled?: boolean
     /** Opt into the experimental unattended container runs (off by default). */
     containerRunsEnabled?: boolean
+    /** Hand running turns to background workers at quit (on by default in the app). */
+    continueTurnsAfterQuit?: boolean
+    /** Run every turn in the resident turn host (Settings → Experimental). */
+    turnsRunInHost?: boolean
     /** Opt into the experimental "Start planning" composer control (off by default). */
     planModeEnabled?: boolean
     model?: string
@@ -724,6 +728,12 @@ export function seedEmptyProject(
   }
   if (options?.nextStepSuggestionEnabled !== undefined) {
     settings['nextStepSuggestionEnabled'] = options.nextStepSuggestionEnabled
+  }
+  if (options?.turnsRunInHost !== undefined) {
+    settings['turnsRunInHost'] = options.turnsRunInHost
+  }
+  if (options?.continueTurnsAfterQuit !== undefined) {
+    settings['continueTurnsAfterQuit'] = options.continueTurnsAfterQuit
   }
   if (options?.containerRunsEnabled !== undefined) {
     settings['containerRunsEnabled'] = options.containerRunsEnabled
@@ -2888,6 +2898,7 @@ export function seedMermaidDiagramFixture(workspaceRoot: string): void {
   writeSeedConfig({
     projects: [{ id: projectId, path: workspaceRoot, name: 'workspace' }],
     activeProjectId: projectId,
+    pluginDisabled: pluginDisabledSeed(['copse.mcp-ui-canvas']),
     [`threads:${projectId}`]: [
       {
         id: threadId,
@@ -6114,7 +6125,10 @@ export function seedThreadRenameArchiveFixture(workspaceRoot: string): {
  * exchanges, so the transcript shows a prompt that is *not* the latest (Fork
  * from here only) alongside the latest one (Fork from here + Resend).
  */
-export function seedForkResendFixture(workspaceRoot: string): {
+export function seedForkResendFixture(
+  workspaceRoot: string,
+  latestPrompt = 'Now make it fall back to the dashboard.',
+): {
   projectId: string
   threadId: string
   title: string
@@ -6153,7 +6167,7 @@ export function seedForkResendFixture(workspaceRoot: string): {
           {
             id: 'msg-fork-user-latest',
             role: 'user',
-            content: 'Now make it fall back to the dashboard.',
+            content: latestPrompt,
             toolCalls: [],
             createdAt: now + 2,
           },
