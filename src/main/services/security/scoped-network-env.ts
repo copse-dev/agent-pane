@@ -1,0 +1,102 @@
+import { INTERNAL_GIT_CONFIG } from './git-invocation.ts'
+
+/** Main's validated per-command plan, reduced to the values the worker needs. */
+export interface ScopedGitEnvironmentPlan {
+  readonly github: boolean
+  readonly disableGitHooks: boolean
+  readonly hooksPath: string | null
+  readonly programs: readonly string[]
+}
+
+/**
+ * Git config every scoped git run gets at execution time. A shared checkout's
+ * `.git/config` is writable by contained commands, so the gate's scan
+ * ({@link RepoNetworkFacts}) is only advisory there: a background task can
+ * rewrite the config between the scan and git's own read. These entries outrank
+ * every config file and switch off the keys that make fetch or push run a
+ * program — the same set internal git uses (`INTERNAL_GIT_CONFIG`), with hooks
+ * handled per plan. Submodule recursion is off so no other repository's config
+ * is read.
+ */
+const SCOPED_GIT_OVERRIDES: ReadonlyArray<[string, string]> = [
+  ...INTERNAL_GIT_CONFIG.filter((entry) => !entry.startsWith('core.hooksPath=')).map(
+    (entry): [string, string] => {
+      const eq = entry.indexOf('=')
+      return [entry.slice(0, eq), entry.slice(eq + 1)]
+    },
+  ),
+  // `true` (a shell builtin) lists no alternate refs; an empty value makes some
+  // git versions print "cannot run".
+  ['core.alternateRefsCommand', 'true'],
+  ['core.askPass', ''],
+  ['fetch.recurseSubmodules', 'false'],
+  ['push.recurseSubmodules', 'no'],
+]
+
+/** The empty tree: attributes read from it name no filter driver. */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+/**
+ * Environment for a network-scoped command. Git config travels as
+ * `GIT_CONFIG_COUNT` entries, which outrank every config file.
+ *
+ *  - {@link SCOPED_GIT_OVERRIDES} neutralise program-running config, and
+ *    `GIT_ALLOW_PROTOCOL` limits transports to HTTPS and SSH, which refuses
+ *    `ext::`, `file://` and every remote helper a `remote.*.vcs` could name.
+ *    `GIT_SSH_COMMAND` and `GIT_ASKPASS` outrank `core.sshCommand` and
+ *    `core.askPass`.
+ *  - Hooks are switched off for shapes that never mean to run one. A push gets
+ *    the hooks directory the gate judged write-protected, pinned here.
+ *  - With a GitHub token: SSH remotes on github.com are rewritten to HTTPS (the
+ *    contained process cannot read `~/.ssh`), and a credential helper that only
+ *    answers from `GH_TOKEN` replaces every configured one for github.com.
+ *  - gh is given a fresh config directory by the spawn (`freshGhConfig`): the
+ *    contained process cannot read `~/.config/gh`, and gh fails rather than
+ *    starting empty when that read is denied. Its own `git` calls read
+ *    attributes from the empty tree, so no filter driver can run.
+ */
+export function scopedNetworkEnv(
+  plan: ScopedGitEnvironmentPlan,
+  options: { githubToken: string | null },
+): Record<string, string> {
+  const config: Array<[string, string]> = [...SCOPED_GIT_OVERRIDES]
+  config.push([
+    'core.hooksPath',
+    plan.disableGitHooks ? '/dev/null' : (plan.hooksPath ?? '/dev/null'),
+  ])
+  const env: Record<string, string> = {
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ALLOW_PROTOCOL: 'https:ssh',
+    // Absolute, so a planted `ssh` earlier on PATH cannot stand in.
+    GIT_SSH_COMMAND: '/usr/bin/ssh',
+    GIT_ASKPASS: '/usr/bin/false',
+    SSH_ASKPASS: '/usr/bin/false',
+  }
+  // An empty helper resets the list collected from every config file. The
+  // user's helpers (osxkeychain, store) cannot reach their stores from inside
+  // the sandbox anyway; left in place they only fail noisily after each fetch.
+  config.push(['credential.helper', ''])
+  if (plan.github && options.githubToken !== null) {
+    env['GH_TOKEN'] = options.githubToken
+    config.push(
+      ['url.https://github.com/.insteadOf', 'git@github.com:'],
+      ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
+      [
+        'credential.https://github.com.helper',
+        '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f',
+      ],
+    )
+  }
+  if (plan.programs.includes('gh')) {
+    // GH_CONFIG_DIR is set by the spawn, inside the command's own temp directory.
+    env['GH_PROMPT_DISABLED'] = '1'
+    env['GH_NO_UPDATE_NOTIFIER'] = '1'
+    env['GIT_ATTR_SOURCE'] = EMPTY_TREE
+  }
+  env['GIT_CONFIG_COUNT'] = String(config.length)
+  config.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${String(index)}`] = key
+    env[`GIT_CONFIG_VALUE_${String(index)}`] = value
+  })
+  return env
+}

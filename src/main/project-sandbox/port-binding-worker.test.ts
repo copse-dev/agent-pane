@@ -322,17 +322,29 @@ describe('port-binding background host', () => {
     setProjectSandboxEnabled(true)
 
     const script =
-      "let input = ''; process.stdin.on('data', (d) => { input += d }); process.stdin.on('end', () => process.stdout.write('scoped env:' + String(process.env.SCOPED === 'yes' && !process.env.COPSE_PORT_BINDING_REQUEST) + ' gh:' + String((process.env.GH_CONFIG_DIR ?? '').includes('/gh-')) + ' stdin-closed net:' + require('node:fs').readFileSync(process.env.NET_MARKER, 'utf8') + '\\n'))"
+      "let input = ''; process.stdin.on('data', (d) => { input += d }); process.stdin.on('end', () => process.stdout.write('scoped env:' + String(process.env.SCOPED === 'yes' && !process.env.COPSE_PORT_BINDING_REQUEST && process.env.GH_TOKEN === 'scoped-github-canary' && !process.env.AWS_SECRET_ACCESS_KEY && !process.env.NPM_TOKEN) + ' gh:' + String((process.env.GH_CONFIG_DIR ?? '').includes('/gh-')) + ' helper:' + String(require('node:child_process').execFileSync('/usr/bin/git', ['credential', 'fill'], {input: 'protocol=https\\nhost=github.com\\n\\n', encoding: 'utf8'}).includes('password=scoped-github-canary')) + ' hooks:' + String(require('node:child_process').execFileSync('/usr/bin/git', ['config', '--get', 'core.hooksPath'], {encoding: 'utf8'}).trim() === '/dev/null') + ' stdin-closed net:' + require('node:fs').readFileSync(process.env.NET_MARKER, 'utf8') + '\\n'))"
     const denialMarker = networkDenialMarker()
     const proc = await spawnShellInProjectSandbox(
       formatArgvForShell(process.execPath, ['-e', script]),
       {
         cwd: fixture,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { NET_MARKER: join(fixture, 'network.json') },
+        env: {
+          NET_MARKER: join(fixture, 'network.json'),
+          SCOPED: 'yes',
+          GH_TOKEN: 'caller-github-canary',
+          AWS_SECRET_ACCESS_KEY: 'caller-cloud-canary',
+          NPM_TOKEN: 'caller-registry-canary',
+          GIT_CONFIG_PARAMETERS: "'core.hooksPath=/synthetic-hooks'",
+        },
         scopedNetwork: {
           domains: ['github.com', 'api.github.com'],
-          env: { SCOPED: 'yes' },
+          git: {
+            githubToken: 'scoped-github-canary',
+            disableGitHooks: true,
+            hooksPath: null,
+            usesGh: true,
+          },
           freshGhConfig: true,
         },
       },
@@ -345,7 +357,7 @@ describe('port-binding background host', () => {
       output += chunk.toString()
     })
     await once(proc, 'close')
-    assert.match(output, /scoped env:true gh:true stdin-closed/)
+    assert.match(output, /scoped env:true gh:true helper:true hooks:true stdin-closed/)
     // The host's allowlist while the command ran.
     assert.deepEqual(JSON.parse(/net:(.*)$/m.exec(output)?.[1] ?? 'null'), {
       allowedDomains: ['github.com', 'api.github.com'],
@@ -496,6 +508,37 @@ describe('port-binding host protocol', () => {
       withTrust({ allowedDomains: ['github.com'], deniedDomains: [], allowLocalBinding: false }),
     )
     assert.equal(withTrust(overlay.network), null)
+    const scopedGit = {
+      githubToken: 'explicit-scoped-canary',
+      disableGitHooks: true,
+      hooksPath: null,
+      usesGh: true,
+    }
+    const withGit = (
+      allowedDomains: string[],
+      git: unknown = scopedGit,
+      allowLocalBinding = false,
+    ): unknown =>
+      parsePortBindingRequest(
+        JSON.stringify({
+          ...request,
+          scopedGit: git,
+          overlay: {
+            ...overlay,
+            network: { allowedDomains, deniedDomains: [], allowLocalBinding },
+          },
+        }),
+      )
+    assert.ok(withGit(['github.com', 'api.github.com', '*.githubusercontent.com']))
+    assert.equal(withGit(['localhost'], scopedGit, true), null)
+    assert.equal(withGit(['registry.npmjs.org']), null)
+    assert.equal(withGit(['github.com', 'other.example.com']), null)
+    assert.equal(
+      withGit(['github.com'], { ...scopedGit, AWS_SECRET_ACCESS_KEY: 'not-an-exemption' }),
+      null,
+    )
+    assert.equal(withGit(['github.com'], { ...scopedGit, disableGitHooks: false }), null)
+    assert.ok(withGit(['git.example.com'], { ...scopedGit, githubToken: null, usesGh: false }))
     assert.equal(parsePortBindingMessage({ type: 'violations', count: -1 }), null)
     assert.equal(parsePortBindingMessage({ type: 'network-denial', host: 4 }), null)
     assert.deepEqual(parsePortBindingRequest(JSON.stringify(request)), request)

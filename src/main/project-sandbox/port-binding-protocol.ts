@@ -50,17 +50,51 @@ const overlaySchema = z
     { message: 'trust evaluation is only for a scoped public-host network' },
   )
 
-const requestSchema = z.object({
-  command: z.string().min(1),
-  cwd: z.string().refine(isAbsolute),
-  // Selected by main with its thread identity, never from the command's env.
-  tmpDir: z.string().refine(isAbsolute),
-  env: z.record(z.string(), z.string()).optional(),
-  overlay: overlaySchema,
-  violationId: z.string().optional(),
-  /** A foreground command: give it EOF on stdin instead of a held-open pipe. */
-  closeStdin: z.boolean().optional(),
-})
+/** Only Main's gate and token resolver populate this separate authority field.
+ * The generic caller env can never opt into credential preservation. */
+export const scopedGitSchema = z
+  .object({
+    githubToken: z.string().min(1).max(16_384).nullable(),
+    disableGitHooks: z.boolean(),
+    hooksPath: z.string().refine(isAbsolute).nullable(),
+    usesGh: z.boolean(),
+  })
+  .strict()
+export type ScopedGitRequest = z.infer<typeof scopedGitSchema>
+const githubCredentialDomains = new Set(['github.com', 'api.github.com', '*.githubusercontent.com'])
+
+const requestSchema = z
+  .object({
+    command: z.string().min(1),
+    cwd: z.string().refine(isAbsolute),
+    // Selected by main with its thread identity, never from the command's env.
+    tmpDir: z.string().refine(isAbsolute),
+    env: z.record(z.string(), z.string()).optional(),
+    overlay: overlaySchema,
+    scopedGit: scopedGitSchema.optional(),
+    violationId: z.string().optional(),
+    /** A foreground command: give it EOF on stdin instead of a held-open pipe. */
+    closeStdin: z.boolean().optional(),
+  })
+  .refine(
+    (request) => {
+      const git = request.scopedGit
+      if (!git) return true
+      const network = request.overlay.network
+      if (network.allowLocalBinding) return false
+      if (!git.disableGitHooks && git.hooksPath === null) return false
+      if (git.usesGh && !git.disableGitHooks) return false
+      if (git.githubToken !== null) {
+        if (
+          !network.allowedDomains.some((host) => host === 'github.com' || host === 'api.github.com')
+        )
+          return false
+        if (!network.allowedDomains.every((host) => githubCredentialDomains.has(host))) return false
+      }
+      return true
+    },
+    { message: 'scoped Git credentials require their dedicated validated network plan' },
+  )
 
 export type PortBindingRequest = z.infer<typeof requestSchema>
 

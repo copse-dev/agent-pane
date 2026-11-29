@@ -45,10 +45,7 @@ import {
   promptUnsandboxedShell,
   scopedNetworkRunFor,
 } from '../services/security/permission-gate.ts'
-import {
-  scopedNetworkEnv,
-  type ScopedNetworkPlan,
-} from '../services/security/network-scoped-shell.ts'
+import type { ScopedNetworkPlan } from '../services/security/network-scoped-shell.ts'
 import { resolveProgramOutsideRoots } from '../services/security/program-resolution.ts'
 import { resolveGitHubApiToken } from '../services/github/backend/github-token.ts'
 import {
@@ -558,9 +555,12 @@ export const runShellTool = defineTool({
     const scopedNetwork = networkPlan
       ? {
           domains: networkPlan.domains,
-          env: scopedNetworkEnv(networkPlan, {
+          git: {
             githubToken: networkPlan.github ? await resolveGitHubApiToken('github.com') : null,
-          }),
+            disableGitHooks: networkPlan.disableGitHooks,
+            hooksPath: networkPlan.hooksPath,
+            usesGh: networkPlan.programs.includes('gh'),
+          },
           freshGhConfig: networkPlan.programs.includes('gh'),
           trustEvaluation: networkPlan.trustEvaluation,
         }

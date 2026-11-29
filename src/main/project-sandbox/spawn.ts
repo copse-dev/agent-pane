@@ -21,7 +21,11 @@ import {
 import { recordNetworkDenial } from './network-scope.ts'
 import { isSpawnableWorkingDirectory } from './spawn-cwd.ts'
 import { withSandboxTmpEnv, withSandboxWrapTmpDir, withoutSandboxWrapTmpPin } from './tmp-env.ts'
-import { parsePortBindingMessage, PORT_BINDING_REQUEST_ENV } from './port-binding-protocol.ts'
+import {
+  parsePortBindingMessage,
+  PORT_BINDING_REQUEST_ENV,
+  type ScopedGitRequest,
+} from './port-binding-protocol.ts'
 import {
   createLocalExecutionRuntime,
   strippedBaseEnv,
@@ -260,7 +264,8 @@ export async function spawnShellInProjectSandbox(
                 shellCommandLine,
                 {
                   cwd: opts.cwd,
-                  env: { ...opts.env, ...scopedNetwork.env },
+                  ...(opts.env ? { env: opts.env } : {}),
+                  scopedGit: scopedNetwork.git,
                   violationId: `scoped-${randomUUID()}`,
                   closeStdin: true,
                   freshGhConfig: scopedNetwork.freshGhConfig,
@@ -282,7 +287,7 @@ export async function spawnShellInProjectSandbox(
 /** Hosts and environment for one network-scoped spawn. */
 export interface ScopedSpawnNetwork {
   domains: readonly string[]
-  env: Readonly<Record<string, string>>
+  git: ScopedGitRequest
   /** Point `GH_CONFIG_DIR` at a fresh directory inside the command's temp dir. */
   freshGhConfig: boolean
   /**
@@ -371,6 +376,7 @@ export async function spawnBackgroundProcess(
 }
 
 interface SandboxHostOptions {
+  scopedGit?: ScopedGitRequest
   cwd: string
   env?: NodeJS.ProcessEnv
   violationId?: string
@@ -414,6 +420,7 @@ function spawnSandboxHost(
         overlay,
         ...(opts.violationId ? { violationId: opts.violationId } : {}),
         ...(opts.closeStdin ? { closeStdin: true } : {}),
+        ...(opts.scopedGit ? { scopedGit: opts.scopedGit } : {}),
       }),
     },
     // Keep the hosted task's stdin open. A closed fd makes `--watch` and
