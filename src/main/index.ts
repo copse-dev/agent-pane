@@ -2528,7 +2528,7 @@ app
                 context: protectedPromptContext(payload, protectedInputs),
                 kind: 'machine',
               })
-              if (!submission) return null
+              if (!submission || protectedPromptWasInterrupted(submission)) return null
               const unchanged = protectedPromptSubmissionIsUnchanged(
                 payload.userContent,
                 submission,
