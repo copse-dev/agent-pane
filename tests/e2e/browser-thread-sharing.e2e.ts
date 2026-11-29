@@ -3,7 +3,10 @@ import { createServer, type Server } from 'node:http'
 import { mkdirSync } from 'node:fs'
 import type { WebviewTag } from 'electron'
 import { $, $$, browser, expect } from '@wdio/globals'
-import { navigateActiveBrowserTab } from './helpers/browser-address.ts'
+import {
+  navigateActiveBrowserTab,
+  pinBrowserAddressPortForCapture,
+} from './helpers/browser-address.ts'
 import {
   resetUserData,
   seedE2eViewport,
@@ -163,30 +166,38 @@ describe('browser context sharing with a thread', function () {
     assert.match((await image.getAttribute('src')) ?? '', /^data:image\/png;base64,/)
 
     await browser.pause(2_100)
-    await saveAppViewportScreenshot('browser-thread-sharing-attachments.png', async () => {
-      await browser.waitUntil(
-        () =>
-          browser.execute(async () => {
-            const guest = document.querySelector<WebviewTag>('.browser-tab-panel.is-active webview')
-            if (!guest) return false
-            const width: unknown = await guest.executeJavaScript('window.innerWidth')
-            return (
-              typeof width === 'number' &&
-              Math.abs(width - guest.getBoundingClientRect().width) <= 1
-            )
-          }),
-        { timeout: 10_000, timeoutMsg: 'guest must resize to the framed browser pane' },
-      )
-      const contentFits = await browser.execute(async () => {
-        const guest = document.querySelector<WebviewTag>('.browser-tab-panel.is-active webview')
-        if (!guest) return false
-        const fits: unknown = await guest.executeJavaScript(`
+    let restoreAddress: (() => Promise<void>) | undefined
+    try {
+      await saveAppViewportScreenshot('browser-thread-sharing-attachments.png', async () => {
+        await browser.waitUntil(
+          () =>
+            browser.execute(async () => {
+              const guest = document.querySelector<WebviewTag>(
+                '.browser-tab-panel.is-active webview',
+              )
+              if (!guest) return false
+              const width: unknown = await guest.executeJavaScript('window.innerWidth')
+              return (
+                typeof width === 'number' &&
+                Math.abs(width - guest.getBoundingClientRect().width) <= 1
+              )
+            }),
+          { timeout: 10_000, timeoutMsg: 'guest must resize to the framed browser pane' },
+        )
+        const contentFits = await browser.execute(async () => {
+          const guest = document.querySelector<WebviewTag>('.browser-tab-panel.is-active webview')
+          if (!guest) return false
+          const fits: unknown = await guest.executeJavaScript(`
           document.documentElement.scrollWidth <= window.innerWidth &&
           document.querySelector('article').getBoundingClientRect().right <= window.innerWidth
         `)
-        return fits === true
+          return fits === true
+        })
+        expect(contentFits).toBe(true)
+        restoreAddress = await pinBrowserAddressPortForCapture()
       })
-      expect(contentFits).toBe(true)
-    })
+    } finally {
+      await restoreAddress?.()
+    }
   })
 })

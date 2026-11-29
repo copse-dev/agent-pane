@@ -2,7 +2,10 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { WebviewTag } from 'electron'
 import { $, $$, browser, expect } from '@wdio/globals'
-import { navigateActiveBrowserTab } from './helpers/browser-address.ts'
+import {
+  navigateActiveBrowserTab,
+  pinBrowserAddressPortForCapture,
+} from './helpers/browser-address.ts'
 import {
   resetUserData,
   seedE2eViewport,
@@ -178,7 +181,12 @@ describe('browser panel display', () => {
     })
     expect(heading).toBe('Local browser page')
     // Capture the full app: WebDriver's element crop can misalign a native guest surface.
-    await saveAppScreenshot('browser-mode-local-page.png')
+    const restoreAddress = await pinBrowserAddressPortForCapture()
+    try {
+      await saveAppScreenshot('browser-mode-local-page.png')
+    } finally {
+      await restoreAddress()
+    }
 
     await navigateActiveBrowserTab(`${page.origin}/unstyled`)
     await waitForWebviewTitle('Copse browser fixture')

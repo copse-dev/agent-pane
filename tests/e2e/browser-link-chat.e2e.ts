@@ -7,6 +7,7 @@ import {
   seedStableWorkspace,
 } from './helpers/seed-config.ts'
 import { startBrowserPageFixture } from './helpers/browser-page-fixture.ts'
+import { pinBrowserAddressPortForCapture } from './helpers/browser-address.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
 
 async function waitForWebviewTitle(expected: string, timeoutMs = 25_000): Promise<void> {
@@ -80,6 +81,11 @@ describe('chat browser links', () => {
       return result
     })
     expect(heading).toBe('Local browser page')
-    await saveAppScreenshot('browser-link-chat-local-page.png')
+    const restoreAddress = await pinBrowserAddressPortForCapture()
+    try {
+      await saveAppScreenshot('browser-link-chat-local-page.png')
+    } finally {
+      await restoreAddress()
+    }
   })
 })
