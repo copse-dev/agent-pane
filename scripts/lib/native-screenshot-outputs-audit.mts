@@ -201,7 +201,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['terminal-copse-strong-dark.png', 'terminal-copse-strong-light.png'],
   },
   'tests/e2e/thread-explainer-drawing.e2e.ts': {
-    sourceSha256: 'd59d6be0466396a4050109f4c07d15d878218f9ac78221778038e7e5480292f4',
+    sourceSha256: '7d150b044981049f6060b9a2ef38b0abd5bd9e4c8119fd116f99a75f05f05f44',
     filenames: [
       'explainer-drawing-1-player.png',
       'explainer-drawing-1.png',
@@ -223,7 +223,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/thread-explainer.e2e.ts': {
-    sourceSha256: 'be1245a3f59821e2e7e4d0607bbb020870cd2a789aca065aa8a4e8ccc8fa9996',
+    sourceSha256: 'f682b677eb11d19326b3046ea7a3edfb1dff28442fe8274ea8e17dddd2994dc8',
     filenames: ['thread-explainer-player.png'],
   },
 }
