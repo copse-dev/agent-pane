@@ -54331,6 +54331,24 @@ function looksBinary(text) {
   }
   return undecodable * 10 > text.length;
 }
+function decodePickedText(bytes2) {
+  const encoding = bytes2[0] === 255 && bytes2[1] === 254 ? "utf-16le" : bytes2[0] === 254 && bytes2[1] === 255 ? "utf-16be" : "utf-8";
+  return new TextDecoder(encoding).decode(bytes2);
+}
+function recoverUtf16ReadAsUtf8(text) {
+  if (!text.startsWith("\uFFFD\uFFFD")) return text;
+  const sample = text.slice(2, 514);
+  const pairs = Math.floor(sample.length / 2);
+  let nulAtEven = 0;
+  let nulAtOdd = 0;
+  for (let i2 = 0; i2 < sample.length; i2++) {
+    if (sample.charCodeAt(i2) !== 0) continue;
+    if (i2 % 2 === 0) nulAtEven += 1;
+    else nulAtOdd += 1;
+  }
+  if (pairs < 2 || Math.max(nulAtEven, nulAtOdd) < pairs * 0.6) return text;
+  return text.slice(2).replaceAll("\0", "");
+}
 function refuseBinaryAttachment(name, inProject) {
   const instead = inProject ? "It's already in the project, so mention its path and the agent can open it with its tools." : "Attach it inside a .zip, or copy it into the project and mention its path so the agent can open it with its tools.";
   showToast(`Can't attach ${name} \u2014 it isn't a text file. ${instead}`, { variant: "error" });
@@ -54377,7 +54395,9 @@ async function attachWorkspacePath(path, handlers3, api2, workspaceRoot, owner) 
       handlers3.attachImage(dataUrl, imageMime);
       return;
     }
-    const content = await api2.fs.readFile(owner.projectId, owner.threadId, path);
+    const content = recoverUtf16ReadAsUtf8(
+      await api2.fs.readFile(owner.projectId, owner.threadId, path)
+    );
     if (looksBinary(content)) {
       refuseBinaryAttachment(name, true);
       return;
@@ -54423,7 +54443,9 @@ async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = n
     return;
   }
   try {
-    const head = await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).text();
+    const head = decodePickedText(
+      new Uint8Array(await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).arrayBuffer())
+    );
     if (looksBinary(head)) {
       refuseBinaryAttachment(file.name, false);
       return;
