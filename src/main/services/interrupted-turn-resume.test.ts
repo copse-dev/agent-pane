@@ -25,6 +25,8 @@ import {
 const BOOTED_AT = 1_000_000
 /** The previous run started before the threads below were last touched. */
 const PREVIOUS_START = BOOTED_AT - 50_000
+/** Provider history main wrote for an ordinary interrupted turn. */
+const MAIN_HISTORY: readonly LLMMessage[] = [{ role: 'user', content: 'fix it' }]
 
 function completed(): TurnOutcome {
   return {
@@ -163,7 +165,7 @@ function harness(
     running?: string[]
     result?: MachineDispatchResult
     previous?: LastRunRecord | null
-    /** Main's provider history per thread; empty by default. */
+    /** Main's provider history per thread; one plain prompt by default. */
     history?: Record<string, readonly LLMMessage[]>
     /** What the person does in protected review; approves unchanged by default. */
     review?: (request: MachineAgentDispatchRequest) => MachineAgentDispatchRequest | null
@@ -188,7 +190,7 @@ function harness(
       loadMessages: async (_projectId, threadId) => messages[threadId] ?? [],
       loadTurnTreeId: async (_projectId, threadId) =>
         threadId === 'legacy' ? null : `tree-${threadId}`,
-      loadHistory: async (_projectId, threadId) => options.history?.[threadId] ?? [],
+      loadHistory: async (_projectId, threadId) => options.history?.[threadId] ?? MAIN_HISTORY,
       isRunning: (threadId) => options.running?.includes(threadId) ?? false,
       dispatchMachine: async (request): Promise<MachineDispatchResult> => {
         dispatched.push(request)
@@ -355,6 +357,21 @@ describe('resumeInterruptedTurns', () => {
       'model',
       'priority',
     ])
+  })
+
+  it('has a person recheck a turn main holds no provider history for', async () => {
+    // The dispatcher would rebuild that history from the window-writable transcript.
+    const { deps, dispatched, reviewed } = harness(
+      { p: [meta({ id: 'b1', todos: [] })] },
+      { b1: cutOff },
+      { history: { b1: [] } },
+    )
+    await resumeInterruptedTurns(deps)
+    assert.deepEqual(
+      reviewed.map((request) => request.threadId),
+      ['b1'],
+    )
+    assert.equal(dispatched[0]?.canonicalPrompt, true)
   })
 
   it('leaves a thread for the Continue card when its review is declined', async () => {
