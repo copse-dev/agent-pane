@@ -97,7 +97,7 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
           cancelId: 1,
           message: `Send your API keys to ${target}?`,
           detail:
-            'Each turn on this host will take your API keys with it, so it keeps running while this computer is closed. Anyone who can use your account on that host, and its administrators, can read them while a turn runs.',
+            'Each turn on this host will take your API keys with it, so it keeps running while this computer is closed. Anyone who can use your account on that host, and its administrators, can copy them while a turn runs and keep using them until you revoke them at the provider.',
         })
         if (response !== 0) return 'declined'
       }

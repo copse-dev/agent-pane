@@ -218,7 +218,7 @@ describe('SSH settings section', function () {
     await row.$('.ssh-host-keys-summary').click()
     await expect(row.$('.ssh-host-keys')).toBeDisplayed()
     await expect(row.$('.ssh-host-keys .field-hint')).toHaveText(
-      expect.stringContaining('can read your keys while a turn runs'),
+      expect.stringContaining('keep using them until you revoke them at the provider'),
     )
     // The key box takes a line of its own under the host, not a third column.
     const layout = await browser.execute(() => {
