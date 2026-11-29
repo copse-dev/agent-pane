@@ -204,10 +204,7 @@ describe('GitHub credential broker', () => {
     assert.equal((await call(mine, { host: 'evil.example' })).status, 403)
     assert.equal((await call(mine, { host: 'github.com' })).status, 403)
     assert.equal((await call(mine, { authorization: `token ${CANARY}` })).status, 401)
-    assert.equal(
-      (await call(mine, { authorization: `token ${theirs.env.GH_TOKEN}` })).status,
-      401,
-    )
+    assert.equal((await call(mine, { authorization: `token ${theirs.env.GH_TOKEN}` })).status, 401)
     assert.equal((await call(mine, { authorization: '' })).status, 401)
     assert.equal(upstreamCalls.length, 0)
 
