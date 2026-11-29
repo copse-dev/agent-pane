@@ -46507,6 +46507,12 @@ var init_web_search_section = __esm({
 });
 
 // src/renderer/views/setup/ssh-workspace-section.ts
+function providerLabel(provider) {
+  if (provider === "anthropic") return "Anthropic";
+  if (provider === "openai") return "OpenAI";
+  if (provider === "openrouter") return "OpenRouter";
+  return provider;
+}
 function createSshWorkspaceSection(api, opts = {}) {
   const hostList = el("div", { class: "ssh-host-list" });
   const status = el("span", { class: "ssh-host-status" });
@@ -46536,6 +46542,98 @@ function createSshWorkspaceSection(api, opts = {}) {
   function clearDraft() {
     hostFields.reset();
   }
+  const openKeyBoxes = /* @__PURE__ */ new Set();
+  function hostKeys(host, providers) {
+    const title = providers.length === 0 ? "Keys for this host" : `Keys for this host: ${providers.map(providerLabel).join(", ")}`;
+    const box = el(
+      "details",
+      { class: "ssh-host-keys" },
+      el("summary", { class: "ssh-host-keys-summary" }, title),
+      el(
+        "p",
+        { class: "field-hint" },
+        "With \u201CRun each turn in a background process\u201D on (Experimental), a key saved here is sent to this host with each turn there, so the turn keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read the key and keep it, and Copse\u2019s limit on each turn cannot bind a host that ignores it. Make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. Removing it here does not reach a turn already running."
+      )
+    );
+    for (const provider of providers) {
+      const remove = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-remove" },
+        "Remove"
+      );
+      remove.addEventListener("click", () => {
+        void api.sshWorkspace.setHostKey(host.id, provider, "").then(() => {
+          setInlineStatus(
+            status,
+            "ok",
+            `Removed the ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+          );
+          return renderHosts();
+        }).catch((error62) => {
+          setInlineStatus(status, "error", `The key was not removed: ${String(error62)}`);
+        });
+      });
+      box.append(
+        el(
+          "div",
+          { class: "ssh-host-key" },
+          el("span", {}, `${providerLabel(provider)} key saved`),
+          remove
+        )
+      );
+    }
+    const providerSelect = el("select", {
+      class: "ssh-host-key-provider",
+      "aria-label": "Provider"
+    });
+    for (const provider of HOST_KEY_PROVIDERS)
+      providerSelect.append(el("option", { value: provider }, providerLabel(provider)));
+    const keyInput = el("input", {
+      type: "password",
+      class: "ssh-host-key-input",
+      autocomplete: "off",
+      // The longest key a turn can carry to its host.
+      maxlength: "4096",
+      "aria-label": `Key for ${host.label}`,
+      placeholder: "Key for this host"
+    });
+    const save = el(
+      "button",
+      { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-save" },
+      "Save key"
+    );
+    save.addEventListener("click", () => {
+      const key = keyInput.value.trim();
+      if (key === "") return;
+      const provider = providerSelect.value;
+      void api.sshWorkspace.setHostKey(host.id, provider, key).then((saved) => {
+        keyInput.value = "";
+        if (!saved) {
+          setInlineStatus(
+            status,
+            "error",
+            "The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile."
+          );
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          `Saved a ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        setInlineStatus(status, "error", `The key was not saved: ${String(error62)}`);
+      });
+    });
+    box.append(el("div", { class: "ssh-host-key-add" }, providerSelect, keyInput, save));
+    box.open = openKeyBoxes.has(host.id);
+    box.addEventListener("toggle", () => {
+      if (box.open) openKeyBoxes.add(host.id);
+      else openKeyBoxes.delete(host.id);
+    });
+    return box;
+  }
   async function renderHosts(signal) {
     if (signal?.aborted) return;
     clear(hostList);
@@ -46543,8 +46641,16 @@ function createSshWorkspaceSection(api, opts = {}) {
       api.settings.get("sshWorkspaceHosts"),
       api.sshWorkspace.listCredentialHostIds()
     ]);
-    if (signal?.aborted) return;
     const list = parseSshWorkspaceHosts(rawHosts);
+    const keyProviders = new Map(
+      await Promise.all(
+        list.map(async (host) => [
+          host.id,
+          await api.sshWorkspace.listHostKeyProviders(host.id)
+        ])
+      )
+    );
+    if (signal?.aborted) return;
     const credentialHosts = new Set(credentialHostIds);
     if (list.length === 0) {
       hostList.append(el("p", { class: "field-hint" }, "No SSH hosts configured yet."));
@@ -46586,12 +46692,12 @@ function createSshWorkspaceSection(api, opts = {}) {
         actions.append(forget);
       }
       actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
-      row.append(summary, actions);
+      row.append(summary, actions, hostKeys(host, keyProviders.get(host.id) ?? []));
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
       row.querySelector(".ssh-host-delete")?.addEventListener("click", () => {
-        void api.sshWorkspace.forgetCredentials(host.id).then(() => persistHosts(removeHost(list, host.id)));
+        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(() => persistHosts(removeHost(list, host.id)));
       });
       hostList.append(row);
     }
@@ -46696,6 +46802,7 @@ function createSshWorkspaceSection(api, opts = {}) {
     })
   };
 }
+var HOST_KEY_PROVIDERS;
 var init_ssh_workspace_section = __esm({
   "src/renderer/views/setup/ssh-workspace-section.ts"() {
     init_helpers();
@@ -46703,6 +46810,7 @@ var init_ssh_workspace_section = __esm({
     init_ssh_host_helpers();
     init_ssh_host_fields();
     init_ssh_host_helpers();
+    HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
   }
 });
 
