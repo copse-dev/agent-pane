@@ -8,6 +8,7 @@ import {
   withoutMainOwnedMessageFields,
   withoutMainOwnedThreadCreateFields,
   withoutMainOwnedThreadFields,
+  withVerifiedGitBranch,
 } from './thread-meta-guard.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import { readPendingDeferrals } from '../services/security/deferred-approval-store.ts'
@@ -24,6 +25,8 @@ import {
   zThreadId,
 } from './ipc-guards.ts'
 import { storageGet } from '../services/storage/storage.ts'
+import { getCurrentBranchName } from '../services/github/git-service.ts'
+import { resolveWatchedGitRoot } from '../services/thread-git-roots.ts'
 import {
   searchThreadRequests,
   cancelThreadRequestSearch,
@@ -295,13 +298,18 @@ export function registerThreadHandlers(
   )
   ipcMain.handle(
     'threads:update-meta',
-    (event, projectId: unknown, threadId: unknown, patch: unknown) => {
+    async (event, projectId: unknown, threadId: unknown, patch: unknown) => {
       assertMainFrameSender(event, win)
       const [pid, tid, payload] = parseIpcArgs(
         z.tuple([zProjectId, zThreadId, z.record(z.string(), z.unknown())]),
         [projectId, threadId, patch],
       )
-      return updateMeta(pid, tid, withoutMainOwnedThreadFields(payload))
+      const guarded = await withVerifiedGitBranch(
+        payload,
+        withoutMainOwnedThreadFields(payload),
+        async () => getCurrentBranchName(await resolveWatchedGitRoot(pid, tid)),
+      )
+      return updateMeta(pid, tid, guarded)
     },
   )
   ipcMain.handle(

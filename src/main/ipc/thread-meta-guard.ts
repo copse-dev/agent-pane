@@ -71,3 +71,22 @@ export function withoutMainOwnedThreadCreateFields(
     ),
   }
 }
+
+/**
+ * `patch` plus the renderer's `gitBranch` when main reads that same branch in
+ * the thread's own checkout. The renderer binds a thread to the branch it saw
+ * on its first message and follows a shell `git checkout`; dropping those
+ * left the stored thread without its branch. Main checks the live checkout
+ * instead of trusting the value, so a renderer still cannot name a branch
+ * the thread is not on, nor erase the stored one.
+ */
+export async function withVerifiedGitBranch(
+  payload: Record<string, unknown>,
+  patch: Record<string, unknown>,
+  readCheckoutBranch: () => Promise<string | null>,
+): Promise<Record<string, unknown>> {
+  const claimed = payload['gitBranch']
+  if (typeof claimed !== 'string' || claimed.length === 0) return patch
+  const live = await readCheckoutBranch().catch(() => null)
+  return live === claimed ? { ...patch, gitBranch: claimed } : patch
+}

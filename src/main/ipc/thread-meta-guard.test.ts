@@ -21,6 +21,7 @@ import {
   withoutMainOwnedMessageFields,
   withoutMainOwnedThreadCreateFields,
   withoutMainOwnedThreadFields,
+  withVerifiedGitBranch,
 } from './thread-meta-guard.ts'
 
 describe('withoutMainOwnedThreadFields', () => {
@@ -265,5 +266,49 @@ describe('main-owned worktree metadata at the renderer boundary', () => {
         )
       }
     }
+  })
+})
+
+describe('withVerifiedGitBranch', () => {
+  it('keeps a branch the thread checkout is really on', async () => {
+    const payload = { title: 'T', gitBranch: 'feature/x' }
+    const patch = await withVerifiedGitBranch(payload, withoutMainOwnedThreadFields(payload), () =>
+      Promise.resolve('feature/x'),
+    )
+    assert.deepEqual(patch, { title: 'T', gitBranch: 'feature/x' })
+  })
+
+  it('drops a branch the checkout is not on, a detached head, or an unreadable checkout', async () => {
+    const payload = { title: 'T', gitBranch: 'forged/shared' }
+    const reads: Array<() => Promise<string | null>> = [
+      (): Promise<string | null> => Promise.resolve('main'),
+      (): Promise<string | null> => Promise.resolve(null),
+      (): Promise<string | null> => Promise.reject(new Error('not a repository')),
+    ]
+    for (const read of reads) {
+      assert.deepEqual(
+        await withVerifiedGitBranch(payload, withoutMainOwnedThreadFields(payload), read),
+        { title: 'T' },
+      )
+    }
+  })
+
+  it('never reads the checkout for a patch that names no branch, and never erases one', async () => {
+    let reads = 0
+    const read = (): Promise<string | null> => {
+      reads += 1
+      return Promise.resolve('main')
+    }
+    const erase = { draft: 'x', gitBranch: undefined }
+    assert.deepEqual(
+      await withVerifiedGitBranch(erase, withoutMainOwnedThreadFields(erase), read),
+      {
+        draft: 'x',
+      },
+    )
+    assert.deepEqual(await withVerifiedGitBranch({ draft: 'y' }, { draft: 'y' }, read), {
+      draft: 'y',
+    })
+    assert.equal(reads, 0)
   })
 })
