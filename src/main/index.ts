@@ -256,6 +256,7 @@ import { recordContainerRunTurn } from './services/container-runtime/container-r
 import { recordUserReview } from './services/review/review-history.ts'
 import {
   AgentDispatcher,
+  loadThreadSelection,
   type AgentDispatchPayload,
   type AgentDispatchRequest,
 } from './services/agent-dispatcher.ts'
@@ -2460,11 +2461,16 @@ app
                 thread?.messages ?? [],
               )
               const { payload } = request
+              // The continuation names no model; the dispatcher runs it on the
+              // thread's saved one, so show that.
+              const model =
+                payload.model ??
+                (await loadThreadSelection(request.projectId, request.threadId))?.model
               const submission = await protectedPromptReview.review(win, {
                 projectId: request.projectId,
                 threadId: request.threadId,
                 content: payload.userContent,
-                ...(payload.model !== undefined ? { model: payload.model } : {}),
+                ...(model !== undefined ? { model } : {}),
                 context: protectedPromptContext(payload, protectedInputs),
                 kind: 'machine',
               })
