@@ -95,6 +95,7 @@ function hosts(
       return Promise.resolve()
     },
     ensureConnected: (): Promise<boolean> => Promise.resolve(true),
+    ready: true,
     profileChanged: (): void => {
       events.push('profile-changed')
     },
@@ -423,6 +424,60 @@ describe("an SSH thread's turns on its host", () => {
     assert.deepEqual(events.slice(-3), ['settle t1', 'repaint t1', 'unfollow'])
     assert.deepEqual(cleared, ['t1'])
     assert.equal(turnHosts.admits('dev', 't1'), false)
+  })
+
+  it('reaches the host with a Stop made while it was being reached after a relaunch', async () => {
+    const { hosts: turnHosts, events, deps } = hosts(connection().connection, 'host')
+    const started = deps.start
+    // The worker starts only once the test lets it.
+    const asked = Promise.withResolvers<() => void>()
+    deps.start = (hostId): ReturnType<typeof started> =>
+      new Promise((resolve) => {
+        asked.resolve(() => {
+          resolve(started(hostId))
+        })
+      })
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('dev')
+    const reach = await asked.promise
+    assert.equal(turnHosts.stop('t1'), true)
+    reach()
+    while (turnHosts.runningThreadIds().length > 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(
+      events.indexOf('stop t1') >= 0 && events.indexOf('stop t1') < events.indexOf('follow'),
+    )
+  })
+
+  it('drops the notes of the turns a quit stopped, so the next launch continues them', async () => {
+    // The turn is under way on the host once the link runs it.
+    const running = Promise.withResolvers<undefined>()
+    const { hosts: turnHosts, deps } = hosts(
+      connection().connection,
+      new Promise<TurnPlacement>(() => undefined),
+      true,
+      () => {
+        running.resolve(undefined)
+      },
+    )
+    const cleared: string[] = []
+    deps.notes = {
+      write: (): Promise<void> => Promise.resolve(),
+      clear: (_projectId, threadId): Promise<void> => {
+        cleared.push(threadId)
+        return Promise.resolve()
+      },
+    }
+    void turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS)
+    await running.promise
+    await turnHosts.stopAllForQuit(10)
+    assert.deepEqual(cleared, ['t1'])
   })
 
   it('keeps a noted turn waiting while its host cannot be reached', async () => {

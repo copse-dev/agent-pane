@@ -103,7 +103,7 @@ fi
 exec bash -c '
   for fd in /dev/fd/*; do
     fd="${fd##*/}"
-    [ "$fd" -gt 2 ] && eval "exec $fd>&-"
-  done 2>/dev/null
+    [ "$fd" -gt 2 ] && eval "exec $fd>&-" 2>/dev/null
+  done
   exec /bin/sh -c "$1"
 ' fake-ssh "$remote_command"

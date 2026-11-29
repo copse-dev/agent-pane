@@ -249,7 +249,11 @@ _State._ R3 is built in five steps:
    prompts the host asks again and its model calls, within the noted models and the
    four hours from the note, and copies the thread back when the host lets go.
    - **Still open in step 5:** reaching the host again asks once more, in that app run,
-     to use its worker; a turn's token budget starts again at the relaunch.
+     to use its worker; a turn's token budget starts again at the relaunch; a host gone for
+     good leaves its noted thread running here, with no way yet to let it go. A turn a
+     quit stopped is not noted, so the next launch continues it as before. At the copy
+     back after a relaunch the host's copy is taken only where it is ahead; a turn run
+     here since is kept.
 
    The exit gate is met: a turn waits on the host while the laptop is gone (or goes on,
    with the host's switch on) and is found finished once when it comes back.

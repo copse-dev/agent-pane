@@ -1463,6 +1463,8 @@ app
         // A thread the app is already running stays in the app, so the copy
         // here and the host's never go apart.
         // A delegated prompt runs here, so not while the host runs the thread.
+        // A turn an SSH host kept since the last run is known first.
+        await sshTurnsAtLaunch
         if (delegation && sshTurnHosts?.runningThreadIds().includes(threadId) === true)
           throw new SshThreadRefused(SSH_THREAD_BUSY)
         const onSshHost =
@@ -1656,7 +1658,8 @@ app
     // worker is still running for this profile counts as running here too.
     ipcMain.handle('agent:running-thread-ids', async (event) => {
       assertMainFrameSender(event, win)
-      const foreign = await foreignTurns.discover()
+      // A turn an SSH host kept since the last run counts once it is found.
+      const [foreign] = await Promise.all([foreignTurns.discover(), sshTurnsAtLaunch])
       const onSshHosts = sshTurnHosts?.runningThreadIds() ?? []
       return [...new Set([...listRunningThreadIds(), ...foreign, ...onSshHosts])]
     })

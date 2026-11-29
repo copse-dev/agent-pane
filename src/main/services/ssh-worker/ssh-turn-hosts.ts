@@ -30,6 +30,7 @@ import {
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
 import {
+  catchUpFromHost,
   hostThreadState,
   pullThreadMirror,
   seedSshWorker,
@@ -94,12 +95,21 @@ export interface SshTurnHostDependencies {
   }
   /** Show the window the thread as its copy back left it. */
   repaint?: (projectId: string, threadId: string) => Promise<void>
+  /** Replaces {@link catchUpFromHost} in tests. */
+  catchUp?: typeof catchUpFromHost
 }
 
 /** What a run needs of its host's link. */
 export type SshTurnHostLink = Pick<
   TurnHostLink,
-  'ensureConnected' | 'profileChanged' | 'run' | 'close' | 'subscribe' | 'stop' | 'stopAllForQuit'
+  | 'ensureConnected'
+  | 'profileChanged'
+  | 'run'
+  | 'close'
+  | 'subscribe'
+  | 'stop'
+  | 'stopAllForQuit'
+  | 'ready'
 >
 
 interface Host {
@@ -262,10 +272,12 @@ export class SshTurnHosts {
         return
       }
       thread.link = host.link
+      // Stopped while the host was reached: it reaches the host now.
+      if (thread.stopped) host.link.stop(threadId)
       const unfollow = this.deps.follow(host.link, threadId)
       try {
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
-          await this.mirror(hostId, host.node, project.id, threadId, {})
+          await this.catchUp(hostId, host.node, project.id, threadId)
           await this.deps.repaint?.(project.id, threadId)
         } else this.heldThere.set(threadId, { hostId, projectId: project.id })
       } finally {
@@ -339,11 +351,24 @@ export class SshTurnHosts {
    */
   async stopAllForQuit(timeoutMs: number): Promise<void> {
     await Promise.all(
-      [...this.opened.values()].map((host) =>
-        host.link.stopAllForQuit(timeoutMs).catch((error: unknown) => {
+      [...this.opened].map(async ([hostId, host]) => {
+        const told = host.link.ready
+        try {
+          await host.link.stopAllForQuit(timeoutMs)
+        } catch (error) {
           this.deps.log(`[ssh-worker] could not stop the turns on a host: ${String(error)}`)
-        }),
-      ),
+          return
+        }
+        if (!told) return
+        // Stopped for the quit, so cut off as the app's own turns are: the
+        // next launch continues them as it does those, not waiting on a host.
+        const threads = [
+          ...[...this.running].map(([threadId, thread]) => ({ threadId, ...thread })),
+          ...[...this.heldThere].map(([threadId, held]) => ({ threadId, ...held })),
+        ]
+        for (const thread of threads)
+          if (thread.hostId === hostId) await this.note(thread.projectId, thread.threadId, null)
+      }),
     )
   }
 
@@ -513,6 +538,28 @@ export class SshTurnHosts {
         return false
       await this.deps.wait(HELD_RECHECK_MS)
     }
+  }
+
+  /**
+   * After a relaunch, bring this computer's copy up to the host's only where
+   * the host's is ahead: a turn that ran here since the note (its copy moved
+   * on, and the host's did not) is kept, not written over.
+   */
+  private async catchUp(
+    hostId: string,
+    node: RemoteNode,
+    projectId: string,
+    threadId: string,
+  ): Promise<void> {
+    const connection = this.deps.connection(hostId)
+    if (connection === null) return
+    try {
+      await (this.deps.catchUp ?? catchUpFromHost)(connection, node, projectId, threadId)
+    } catch (error) {
+      this.deps.log(`[ssh-worker] kept this computer's copy of ${threadId}: ${String(error)}`)
+    }
+    await this.deps.settleRunning(projectId, threadId)
+    await this.note(projectId, threadId, null)
   }
 
   /** Bring the app's copy of a host thread up to the host's. */
@@ -721,7 +768,12 @@ export async function awaitSshHostTurnsAtLaunch(
     )
     for (const meta of running) {
       const note = await readSshHostTurnNote(id, meta.id)
-      if (note?.hostId !== ssh.hostId) continue
+      if (note === null) continue
+      // A note from before the project moved to another host is no turn of this one.
+      if (note.hostId !== ssh.hostId) {
+        await clearSshHostTurnNote(id, meta.id).catch(() => undefined)
+        continue
+      }
       turnHosts.awaitHost(ssh.hostId, ssh.project, meta.id, note)
       hosts.add(ssh.hostId)
     }

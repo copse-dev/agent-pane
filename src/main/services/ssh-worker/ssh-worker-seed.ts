@@ -326,6 +326,46 @@ export async function hostThreadState(
   return state
 }
 
+/**
+ * Bring this computer's copy of a thread up to the host's when the host's
+ * moved on since they last matched and this one did not, or moved only by
+ * prompts no turn ran. Throws `SshThreadRefused` when both went on.
+ */
+export async function catchUpFromHost(
+  connection: SshConnection,
+  node: RemoteNode,
+  projectId: string,
+  threadId: string,
+  known?: z.infer<typeof threadStateSchema>,
+): Promise<void> {
+  const local = threadDirectoryPath(projectId, threadId)
+  const there = known ?? (await hostThreadState(connection, node, projectId, threadId, WHOLE))
+  if (there.size >= 0) {
+    const here = await localEvents(local, WHOLE)
+    const synced = await readSyncMark(local, threadId)
+    if (there.prefixHash !== here.prefixHash) {
+      if (synced === null) {
+        // No sync yet to tell which side moved: the shorter copy must be
+        // where the longer one began.
+        const shared = Math.min(there.size, Math.max(here.size, 0))
+        const head = await hostThreadState(connection, node, projectId, threadId, shared)
+        if (here.size >= 0 && head.prefixHash !== (await localEvents(local, shared)).prefixHash)
+          throw new SshThreadRefused(SSH_THREAD_FORKED)
+        if (there.size > here.size) await pullThreadMirror(connection, node, projectId, threadId)
+      } else {
+        // Only the side that moved since the last sync wins; both is a fork.
+        const hostMoved = there.prefixHash !== synced.hash
+        const laptopMoved = here.prefixHash !== synced.hash
+        // Prompts here that no turn ran go after the host's turn rather than
+        // forking the thread; anything else here is a fork.
+        if (hostMoved && laptopMoved)
+          await pullThreadMirror(connection, node, projectId, threadId, {}, synced)
+        else if (hostMoved) await pullThreadMirror(connection, node, projectId, threadId)
+      }
+    }
+  }
+}
+
 /** The laptop's meta, as far as the seed and the mirror compare it. */
 async function readLocalMeta(dir: string): Promise<Record<string, unknown> | null> {
   const text = await readFile(join(dir, 'meta.json'), 'utf8').catch(() => null)
@@ -380,30 +420,7 @@ export async function seedSshWorker(
     await markRefusedOrLog(local, threadId)
     throw new SshThreadRefused(SSH_THREAD_BUSY)
   }
-  if (there.size >= 0) {
-    const here = await localEvents(local, WHOLE)
-    const synced = await readSyncMark(local, threadId)
-    if (there.prefixHash !== here.prefixHash) {
-      if (synced === null) {
-        // No sync yet to tell which side moved: the shorter copy must be
-        // where the longer one began.
-        const shared = Math.min(there.size, Math.max(here.size, 0))
-        const head = await hostThreadState(connection, node, projectId, threadId, shared)
-        if (here.size >= 0 && head.prefixHash !== (await localEvents(local, shared)).prefixHash)
-          throw new SshThreadRefused(SSH_THREAD_FORKED)
-        if (there.size > here.size) await pullThreadMirror(connection, node, projectId, threadId)
-      } else {
-        // Only the side that moved since the last sync wins; both is a fork.
-        const hostMoved = there.prefixHash !== synced.hash
-        const laptopMoved = here.prefixHash !== synced.hash
-        // Prompts here that no turn ran go after the host's turn rather than
-        // forking the thread; anything else here is a fork.
-        if (hostMoved && laptopMoved)
-          await pullThreadMirror(connection, node, projectId, threadId, {}, synced)
-        else if (hostMoved) await pullThreadMirror(connection, node, projectId, threadId)
-      }
-    }
-  }
+  await catchUpFromHost(connection, node, projectId, threadId, there)
   const seeded = await readLocalMeta(local)
 
   const entries: ArchiveEntry[] = []
