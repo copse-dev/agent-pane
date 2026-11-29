@@ -257,6 +257,7 @@ import { recordUserReview } from './services/review/review-history.ts'
 import {
   AgentDispatcher,
   loadThreadSelection,
+  mainStartedTurnPayload,
   type AgentDispatchPayload,
   type AgentDispatchRequest,
 } from './services/agent-dispatcher.ts'
@@ -2460,17 +2461,19 @@ app
                 request.threadId,
                 thread?.messages ?? [],
               )
-              const { payload } = request
-              // The continuation names no model; the dispatcher runs it on the
-              // thread's saved one, so show that.
-              const model =
-                payload.model ??
-                (await loadThreadSelection(request.projectId, request.threadId))?.model
+              // The continuation names no model or reasoning level. Fill them
+              // from the thread's selection now and send them with the approved
+              // request, so the turn runs on the model this review shows even if
+              // the window changes the selection while the review waits.
+              const payload = mainStartedTurnPayload(
+                request.payload,
+                await loadThreadSelection(request.projectId, request.threadId),
+              )
               const submission = await protectedPromptReview.review(win, {
                 projectId: request.projectId,
                 threadId: request.threadId,
                 content: payload.userContent,
-                ...(model !== undefined ? { model } : {}),
+                ...(payload.model !== undefined ? { model: payload.model } : {}),
                 context: protectedPromptContext(payload, protectedInputs),
                 kind: 'machine',
               })
