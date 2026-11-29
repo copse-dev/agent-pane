@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { readFileSync } from 'node:fs'
 import {
   shouldRunE2eHeadless,
   shouldUseChromiumHeadless,
@@ -7,6 +8,22 @@ import {
 } from '../tests/e2e/helpers/display-mode.mts'
 
 describe('shouldRunE2eHeadless', () => {
+  it('provides enough Linux desktop space for wide and tall capture frames at 2x DPR', () => {
+    const runner = readFileSync(new URL('./run-e2e.mts', import.meta.url), 'utf8')
+    const screen = /--server-args=-screen 0 (\d+)x(\d+)x24/.exec(runner)
+    assert.ok(screen, 'the native runner must declare its virtual desktop geometry')
+    const logicalWidth = Number(screen[1]) / 2
+    const logicalHeight = Number(screen[2]) / 2
+    assert.ok(
+      logicalWidth >= 1600,
+      `wide capture requires 1600 logical pixels, got ${String(logicalWidth)}`,
+    )
+    assert.ok(
+      logicalHeight >= 1400,
+      `tall capture requires 1400 logical pixels, got ${String(logicalHeight)}`,
+    )
+  })
+
   it('defaults to headless', () => {
     assert.equal(shouldRunE2eHeadless({}), true)
     assert.equal(shouldRunE2eHeadless({ COPSE_E2E_HEADLESS: '' }), true)
