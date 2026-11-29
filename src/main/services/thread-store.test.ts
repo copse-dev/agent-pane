@@ -30,6 +30,7 @@ import {
   createThread,
   appendMachineContinuation,
   appendHookRun,
+  appendSpineDecision,
   appendStreamStat,
   recordModelSelection,
   appendMessage,
@@ -1462,6 +1463,121 @@ describe('thread-store', () => {
         writeSpy.mock.calls.some((c) => c.arguments[0] === eventsPath),
         false,
         'a new id must not rewrite events.jsonl',
+      )
+    })
+
+    it("keeps the known-id cache across this process's own non-message spine lines", async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'one'))
+      await appendHookRun('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'hook_run',
+        id: 'hook-1',
+        event: 'beforeShellExecution',
+        hookId: './audit.sh',
+        executor: 'command',
+        startedAt: 100,
+        durationMs: 2,
+        parseOk: true,
+        decision: { permission: 'allow' },
+      })
+      await appendSpineDecision('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'decision',
+        id: 'decision-1',
+        at: 110,
+        kind: 'shell',
+        actor: 'user',
+        verdict: 'approved',
+        subject: 'ls',
+      })
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 120,
+        phase: 'started',
+      })
+      await appendContextCompaction('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'context_compaction',
+        id: 'compaction-1',
+        recordedAt: 130,
+        provider: 'openai-responses',
+        model: 'model-a',
+        projectionVersion: 1,
+        itemId: 'cmp_1',
+      })
+      await recordModelSelection('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'model_selected',
+        id: 'selection-1',
+        recordedAt: 140,
+        by: 'user',
+        to: 'model-b',
+      })
+      await createThreadPlan('proj-1', 't1', {
+        title: 'Fix login',
+        body: '# Goal\nFix login.\n\n# Constraints\nKeep sessions.\n\n# Scope\nAuth UI.\n\n# Definition of done\n- Sessions recover',
+      })
+
+      // Seeding the cache again opens and parses the whole spine; the new-id
+      // path only stats and appends to it.
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const openSpy = mock.method(fsPromises, 'open')
+      await appendMessage('proj-1', 't1', userMsg('u2', 'two'))
+      mock.restoreAll()
+
+      assert.deepEqual(
+        openSpy.mock.calls
+          .filter((call) => call.arguments[0] === eventsPath)
+          .map((call) => call.arguments),
+        [],
+        'appendMessage re-read the spine after lines this process appended itself',
+      )
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => message.id),
+        ['u1', 'u2'],
+      )
+    })
+
+    it('still sees a message another process appended before one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      // Another process (the app beside its turn host) appends u2. Build its
+      // line in a scratch thread and copy it over, as that process would write it.
+      await createThread('proj-1', thread('scratch'))
+      await appendMessage('proj-1', 'scratch', userMsg('u2', 'second'))
+      const scratch = join(root, 'proj-1', 'scratch')
+      const line = readFileSync(join(scratch, 'events.jsonl'), 'utf8').trimEnd().split('\n').at(-1)
+      assert.ok(line)
+      const t1 = join(root, 'proj-1', 't1')
+      for (const file of fs.readdirSync(join(scratch, 'messages'))) {
+        fs.copyFileSync(join(scratch, 'messages', file), join(t1, 'messages', file))
+      }
+      fs.appendFileSync(join(t1, 'events.jsonl'), `${line}\n`)
+      // Then this process appends a line of its own, without reading the spine.
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello'],
+          ['u2', 'second, revised'],
+        ],
       )
     })
 

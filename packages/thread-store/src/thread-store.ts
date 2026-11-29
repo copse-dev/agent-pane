@@ -52,6 +52,7 @@ import {
   type SpineContextCompactionLine,
   type SpineDecisionLine,
   type SpineEntry,
+  type SpineLine,
   type SpineMessageLine,
   type SpinePermissionDecisionLine,
   type ThreadMeta,
@@ -290,9 +291,10 @@ async function writeFileEnsuringDirAsync(fullPath: string, contents: string): Pr
 /**
  * Append one JSONL record without reading or rewriting the existing file.
  * App-written files already end in a newline; the one-byte read only repairs a
- * legacy/truncated final line before the new record is appended.
+ * legacy/truncated final line before the new record is appended. Resolves to
+ * the number of bytes appended, repair separator included.
  */
-async function appendJsonlLine(path: string, line: string): Promise<void> {
+async function appendJsonlLine(path: string, line: string): Promise<number> {
   assertStorePath(path)
   await fsPromises.mkdir(dirname(path), { recursive: true })
   assertStorePath(path)
@@ -309,7 +311,9 @@ async function appendJsonlLine(path: string, line: string): Promise<void> {
       const { bytesRead } = await handle.read(lastByte, 0, 1, size - 1)
       if (bytesRead === 1 && lastByte[0] !== 0x0a) prefix = '\n'
     }
-    await handle.appendFile(`${prefix}${line}\n`, 'utf8')
+    const appended = `${prefix}${line}\n`
+    await handle.appendFile(appended, 'utf8')
+    return Buffer.byteLength(appended)
   } finally {
     await handle.close()
   }
@@ -474,7 +478,9 @@ function listFilesRecursive(dir: string, base: string = dir): string[] {
  * process lifetime, this lets `appendMessage`'s common case (a brand-new
  * finalized message id) skip parsing and re-serializing the whole spine on
  * every call — see #1222. Anything that rewrites or removes the file outside
- * `appendMessage` must invalidate its entry so the next append reseeds.
+ * `appendMessage` must invalidate its entry so the next append reseeds. Other
+ * lines this process appends go through {@link appendOwnSpineLine}, which
+ * keeps the entry.
  */
 interface KnownMessageIds {
   ids: Set<string>
@@ -519,6 +525,21 @@ async function noteOwnSpineWrite(dir: string, expectedSize: number): Promise<voi
   const stamp = await eventsStamp(dir)
   if (stamp?.size === expectedSize) cached.stamp = stamp
   else knownMessageIdsByDir.delete(dir)
+}
+
+/**
+ * Append one non-message line (hook run, decision, plan, ...) to a thread's
+ * spine. It adds no message id, so the known-id cache stays right as long as
+ * its stamp moves past exactly these bytes. Without that, the next
+ * `appendMessage` would see a changed file and re-read the whole spine.
+ */
+async function appendOwnSpineLine(
+  dir: string,
+  line: Exclude<SpineLine, SpineMessageLine>,
+): Promise<void> {
+  const sizeBefore = knownMessageIdsByDir.get(dir)?.stamp?.size ?? 0
+  const appended = await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+  await noteOwnSpineWrite(dir, sizeBefore + appended)
 }
 
 /**
@@ -2565,7 +2586,7 @@ export function appendHookRun(
         await writeFileEnsuringDirAsync(full, blob.contents)
       }
     }
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2642,7 +2663,7 @@ export function appendSpineDecision(
     if (detailContents !== undefined && line.type === 'decision' && line.detail) {
       await writeFileEnsuringDirAsync(contentFilePathForWrite(dir, line.detail.ref), detailContents)
     }
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2654,7 +2675,7 @@ export function appendMachineContinuation(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2666,7 +2687,7 @@ export function appendContextCompaction(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2678,7 +2699,7 @@ export function recordModelSelection(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
 
     const current = readMeta(dir)
     if (current === null) return
@@ -2698,16 +2719,16 @@ export function recordModelSelection(
 
 /** Append one stream-cut observability record (project-level eval source). */
 export function appendStreamStat(projectId: string, line: unknown): Promise<void> {
-  return runStoreWrite(projectId, () =>
-    appendJsonlLine(streamStatsPath(projectId), JSON.stringify(line)),
-  )
+  return runStoreWrite(projectId, async () => {
+    await appendJsonlLine(streamStatsPath(projectId), JSON.stringify(line))
+  })
 }
 
 /** Append one reasoning-checkpoint decision (project-level eval source). */
 export function appendReasoningCheckpoint(projectId: string, line: unknown): Promise<void> {
-  return runStoreWrite(projectId, () =>
-    appendJsonlLine(reasoningCheckpointsPath(projectId), JSON.stringify(line)),
-  )
+  return runStoreWrite(projectId, async () => {
+    await appendJsonlLine(reasoningCheckpointsPath(projectId), JSON.stringify(line))
+  })
 }
 
 /** Preserve the legacy completion proxy before a metadata write changes updatedAt. */
@@ -3277,24 +3298,21 @@ async function commitPlan(
   const stateRef = { ref: `plans/${meta.planId}/states/${id}.json`, sha256: sha256Hex(raw) }
   await writeFileEnsuringDirAsync(join(dir, stateRef.ref), raw)
   options.assertIdle?.()
-  await appendJsonlLine(
-    join(dir, EVENTS_FILE),
-    serializeSpineLine({
-      v: SPINE_SCHEMA_VERSION,
-      type: 'plan',
-      action,
-      id,
-      planId: meta.planId,
-      revision: meta.currentRevision,
-      createdAt: meta.updatedAt,
-      artifact,
-      state: stateRef,
-      ...(commentId ? { commentId } : {}),
-      ...(approval
-        ? { executionProfileId: approval.executionProfileId, contentHash: approval.contentHash }
-        : {}),
-    }),
-  )
+  await appendOwnSpineLine(dir, {
+    v: SPINE_SCHEMA_VERSION,
+    type: 'plan',
+    action,
+    id,
+    planId: meta.planId,
+    revision: meta.currentRevision,
+    createdAt: meta.updatedAt,
+    artifact,
+    state: stateRef,
+    ...(commentId ? { commentId } : {}),
+    ...(approval
+      ? { executionProfileId: approval.executionProfileId, contentHash: approval.contentHash }
+      : {}),
+  })
   // Convenience projections only. Recovery always reads the committed snapshot above.
   const projections: Array<readonly [string, unknown]> = [
     [planMetaPath(meta.planId), meta],
