@@ -49,9 +49,12 @@ the [auto-approval guide](user/auto-approval.md) explains the user-facing contro
 | Agent managed thread mode        | Opt-in per thread for external coding agents. Copse does not apply its process sandbox and selects the agent-advertised Auto/Default session mode when available. The agent's permission requests are presented without Copse's shell classifier, remembered grants, or edit auto-approval. Copse's native-tool bridge remains available and every bridged call still uses the ordinary Copse tool gate. |
 
 Agent managed thread mode reaches only the turns the window sends, which carry the mode the chat
-shows. A turn Copse starts on its own (a wake, a restart continuation, a turn host's wake) runs
-Copse managed: the thread's saved mode is renderer-writable metadata, not a choice main recorded
-(`mainStartedTurnPayload` in `agent-dispatcher.ts`).
+shows. That includes queued follow-ups the window drains itself (hook follow-ups, send-now,
+cross-thread prompts, code-block follow-ups). A turn main dispatches on its own (a wake, a restart
+continuation, a turn host's wake) runs Copse managed: the thread's saved mode is renderer-writable
+metadata, not a choice main recorded (`mainStartedTurnPayload` in `agent-dispatcher.ts`). Such a
+wake on an Agent managed external-agent thread starts a separate Copse managed session, which
+replaces the live Agent managed process.
 
 The experimental `isolated_copse` tool asks for a fresh, non-rememberable grant before
 starting Linux Copse in an Apple container VM. The grant belongs to the invoking

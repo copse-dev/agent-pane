@@ -225,8 +225,10 @@ export async function loadThreadSelection(
 }
 
 /**
- * The payload a turn main starts on its own runs with: a wake, a restart
- * continuation, a turn host's wake. This is the one rule for all of them.
+ * The payload a turn main dispatches on its own runs with: a wake, a restart
+ * continuation, a turn host's wake. This is the one rule for all of them. Queue
+ * drains the renderer sends itself (`agent:run`) are not machine dispatches and
+ * keep the chat's mode.
  *
  * The model and reasoning level a payload leaves out are filled from the
  * thread's own selection, so the turn runs on the model the user picked for the
