@@ -331,6 +331,19 @@ export function planScopedNetwork(
     return { action: 'none', reason: `repository config: ${facts.unsafeConfig.join('; ')}` }
   }
   const runsHooks = scopes.some((scope) => scope.runsHooks)
+  // The worker only permits GitHub's credential inside an exclusively GitHub
+  // scope. Refuse before admission so mixed-host commands take the ordinary
+  // approval path instead of failing worker validation after auto-approval.
+  const domains = [...new Set(scopes.flatMap((scope) => scope.hosts))].sort()
+  const github = scopes.some((scope) => scope.github)
+  if (github && !domains.every((host) => GITHUB_DOMAINS.includes(host))) {
+    return { action: 'none', reason: 'GitHub credentials cannot share a scope with another host' }
+  }
+  // gh's repository discovery must run with hooks off. A push must preserve
+  // its pinned pre-push hook, so the two cannot share one scoped process.
+  if (runsHooks && scopes.some((scope) => scope.programs.includes('gh'))) {
+    return { action: 'none', reason: 'a push and gh cannot share the same Git hook policy' }
+  }
   if (runsHooks && facts?.workspaceHooks === true) {
     return { action: 'none', reason: 'git hooks run from a directory contained commands can write' }
   }
@@ -341,8 +354,8 @@ export function planScopedNetwork(
   return {
     action: 'scope',
     plan: {
-      domains: [...new Set(scopes.flatMap((scope) => scope.hosts))].sort(),
-      github: scopes.some((scope) => scope.github),
+      domains,
+      github,
       disableGitHooks: !runsHooks,
       hooksPath,
       reasons: scopes.map((scope) => scope.reason),

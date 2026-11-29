@@ -277,4 +277,33 @@ describe('run_shell network scope', () => {
     assert.equal(mainWraps.length, 1)
     assert.throws(() => readFileSync(join(record, 'network.json'), 'utf8'))
   })
+
+  it('uses ordinary approval for a mixed-host fetch instead of sending an invalid scoped request', async (t) => {
+    if (process.platform === 'win32' || OUTPUT_UNDER_TMP) {
+      t.skip('requires an OS sandbox and a test output directory outside OS temp')
+      return
+    }
+    const { root, record, prompts, mainWraps } = await setup()
+    writeFileSync(
+      join(root, '.git', 'config'),
+      '[remote "origin"]\nurl = https://github.com/acme/app.git\n' +
+        '[remote "upstream"]\nurl = https://git.example.com/acme/app.git\n',
+    )
+    clearGitRemotesCache()
+    setWorkspaceTrusted(root, true)
+    process.env['GH_TOKEN'] = 'synthetic-issued-token'
+    cleanups.push(() => {
+      delete process.env['GH_TOKEN']
+    })
+    const output = await run(root, 'git fetch', true)
+    assert.deepEqual(
+      prompts.map((prompt) => prompt.cause),
+      ['shell-expected-sandbox-block'],
+    )
+    assert.match(output, /main-contained/)
+    assert.doesNotMatch(output, /Invalid loopback task request/)
+    assert.equal(mainWraps.length, 1)
+    assert.throws(() => readFileSync(join(record, 'network.json'), 'utf8'))
+    assert.deepEqual(activeSandboxNetworkScopeLabels(), [])
+  })
 })

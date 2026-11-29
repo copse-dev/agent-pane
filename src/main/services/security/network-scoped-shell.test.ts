@@ -11,6 +11,7 @@ import {
 import { assessAutoApproval } from './auto-approval.ts'
 import { assessShellHarm } from './shell-harm.ts'
 import { repoNetworkFactsFromConfig, type RepoNetworkFacts } from './git-network-facts.ts'
+import { parsePortBindingRequest } from '../../project-sandbox/port-binding-protocol.ts'
 
 const root = '/Users/me/project'
 
@@ -101,6 +102,57 @@ describe('gitUrlHost', () => {
 })
 
 describe('planScopedNetwork', () => {
+  it('never admits a plan the scoped worker must reject', () => {
+    const unsupported = [
+      'git fetch',
+      'git fetch --all',
+      'git push',
+      'git fetch origin && git fetch corp',
+      'git push origin HEAD && gh pr checks',
+    ]
+    for (const command of unsupported) {
+      assert.equal(planScopedNetwork(command, facts()).action, 'none', command)
+    }
+    for (const command of [
+      'git fetch origin',
+      'git push origin HEAD',
+      'git fetch corp',
+      'git push fork HEAD',
+      'gh pr checks',
+      'git fetch origin && gh pr checks',
+    ]) {
+      const scoped = plan(command)
+      const request = parsePortBindingRequest(
+        JSON.stringify({
+          command,
+          cwd: root,
+          tmpDir: '/tmp/scoped-command',
+          scopedGit: {
+            githubToken: scoped.github ? 'synthetic-issued-token' : null,
+            disableGitHooks: scoped.disableGitHooks,
+            hooksPath: scoped.hooksPath,
+            usesGh: scoped.programs.includes('gh'),
+          },
+          overlay: {
+            network: {
+              allowedDomains: scoped.domains,
+              deniedDomains: [],
+              allowLocalBinding: false,
+            },
+            filesystem: {
+              denyRead: [],
+              allowRead: [],
+              allowWrite: [],
+              denyWrite: [],
+              allowGitConfig: true,
+            },
+          },
+        }),
+      )
+      assert.ok(request, command)
+    }
+  })
+
   it('scopes a fetch to the named remote host and disables hooks', () => {
     const result = plan('git fetch origin main')
     assert.deepEqual(result.domains, ['github.com'])
@@ -125,13 +177,23 @@ describe('planScopedNetwork', () => {
   it('names the remotes a push publishes to, for the outgoing-secret check', () => {
     assert.deepEqual(plan('git push -u fork feature').pushRemotes, ['fork'])
     assert.deepEqual(plan('git fetch origin && git push origin HEAD').pushRemotes, ['origin'])
-    assert.deepEqual(plan('git push').pushRemotes, ['corp', 'fork', 'origin'])
+    const githubOnly = repoNetworkFactsFromConfig(
+      '[remote "origin"]\nurl = https://github.com/acme/app\n[remote "fork"]\nurl = https://github.com/me/app',
+      `${root}/.git/hooks`,
+    )
+    assert.deepEqual(plan('git push', githubOnly).pushRemotes, ['fork', 'origin'])
     assert.deepEqual(plan('git fetch origin').pushRemotes, [])
     assert.deepEqual(plan('gh pr view 1').pushRemotes, [])
   })
 
   it('unions every remote for the implicit-upstream form', () => {
-    assert.deepEqual(plan('git fetch --prune').domains, ['git.example.com', 'github.com'])
+    const otherHosts = repoNetworkFactsFromConfig(
+      CONFIG.replaceAll('github.com', 'git.other.com'),
+      `${root}/.git/hooks`,
+    )
+    const result = plan('git fetch --prune', otherHosts)
+    assert.deepEqual(result.domains, ['git.example.com', 'git.other.com'])
+    assert.equal(result.github, false)
   })
 
   it('scopes gh to GitHub only', () => {

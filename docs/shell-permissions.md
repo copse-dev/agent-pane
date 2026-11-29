@@ -525,6 +525,10 @@ All of these must hold, or the command takes its ordinary path unchanged
   `tail`, `grep`, `wc`, `uniq`, `cut`, `tr`), named bare with no wrapper or environment
   assignment. The allowlist covers the whole spawn, so `gh repo view && python3 -c …` or `git
   fetch && curl …` gets no plan: the other program would hold the same egress;
+- a scope that uses GitHub's credential reaches only GitHub's hosts. An implicit-remote fetch or
+  push spanning GitHub and another host takes the ordinary approval path; name a single remote
+  to scope it separately. A push and a `gh` read on the same line also take the ordinary path:
+  pushes preserve their pinned hook directory, while `gh` requires hooks off;
 - the auto-approval classifier places every segment in a tier the user enabled. It accepts `git
   clone` only for a network-scoped run, never for an escape. `git pull` is never scoped: its merge
   checks out files, which runs the repository's filter drivers and merge hooks;
