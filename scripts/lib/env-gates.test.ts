@@ -65,6 +65,8 @@ describe('workflow matching', () => {
     assert.ok(workflowSetsVariable(`run: A_E2E=1 npm test\n`, 'A_E2E'))
     assert.ok(!workflowSetsVariable(`# A_E2E: '1' was set nowhere\n`, 'A_E2E'))
     assert.ok(!workflowSetsVariable(`env:\n  A_E2E_EXTRA: '1'\n`, 'A_E2E'))
+    assert.ok(workflowSetsVariable(`run: |\n  export A_E2E=1\n  npm test\n`, 'A_E2E'))
+    assert.ok(!workflowSetsVariable(`run: echo "A_E2E=1"\n`, 'A_E2E'))
   })
 
   it('sees a script by name or by its command, not a longer name', () => {

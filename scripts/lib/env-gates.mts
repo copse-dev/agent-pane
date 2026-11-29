@@ -203,10 +203,15 @@ function workflowCode(text: string): string {
 
 const escapeRegExp = (value: string): string => value.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** The workflow sets `variable`: as an `env:` key, or `VAR=value` in a script. */
+/**
+ * The workflow sets `variable`: as an `env:` key, or as `VAR=value` where a
+ * shell command starts. `echo "VAR=1"` only prints it.
+ */
 export function workflowSetsVariable(workflow: string, variable: string): boolean {
   const name = escapeRegExp(variable)
-  return new RegExp(`(?:^|[\\s"'])${name}(?:\\s*:\\s*\\S|=)`, 'm').test(workflowCode(workflow))
+  const envKey = `^[\\t ]*${name}:[\\t ]*\\S`
+  const assignment = `${COMMAND_START}(?:export[\\t ]+)?${name}=`
+  return new RegExp(`${envKey}|${assignment}`, 'm').test(workflowCode(workflow))
 }
 
 /**
