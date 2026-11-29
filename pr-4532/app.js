@@ -6,6 +6,7 @@ import {
   AUTOMATIONS_PLUGIN_ID,
   CHARS_PER_TOKEN,
   DEFAULT_ADVISOR_MODEL_ID,
+  KEEP_FOR_PROJECT_READ_FOOTER,
   PRODUCT_ANNOUNCEMENTS,
   ThreadPrRelationshipIndex,
   backlinksFor,
@@ -21,6 +22,7 @@ import {
   init_model_parameters,
   init_product_announcement_dialog,
   init_product_announcements,
+  init_sandbox_read_access,
   init_settings_dialog,
   init_sleep,
   init_storage_cleanup,
@@ -31,13 +33,15 @@ import {
   init_working_brief,
   init_zod,
   isReasoningLevel,
+  keepForProjectReadLabel,
   mountProductAnnouncements,
   openSettingsDialog,
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-3B5HUNDW.js";
+} from "./chunks/chunk-S4AXXXV5.js";
 import "./chunks/chunk-X6JZSFJR.js";
+import "./chunks/chunk-EPQ747CR.js";
 import {
   init_icons,
   init_unknown_value,
@@ -46,8 +50,10 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-HIIVOQP4.js";
-import "./chunks/chunk-OB2CWITE.js";
+} from "./chunks/chunk-JSCSK6EX.js";
+import "./chunks/chunk-WL34AAUC.js";
+import "./chunks/chunk-QFUPXTRM.js";
+import "./chunks/chunk-EMIRHVRH.js";
 import {
   __commonJS,
   __esm
@@ -2159,6 +2165,7 @@ var init_demo_scenarios = __esm({
     init_demo_concise_states();
     init_demo_bridged_tools();
     init_approval_copy();
+    init_sandbox_read_access();
     FIXED_TIME = Date.UTC(2026, 6, 17, 9, 0, 0);
     SIDE_CHATS_MAIN_ID = "7b3e9a10-5c2d-4f6e-8a41-0d9c2b7e5f13";
     SIDE_CHATS_OTHER_ID = "3c1f0a52-8b3e-4d7a-9f10-2a6b7c8d9e01";
@@ -5608,6 +5615,23 @@ var init_demo_scenarios = __esm({
           "/home/mira/harbor-board"
         )
       },
+      // The read-outside prompt for a sibling checkout: the chat grant is the
+      // primary action, keeping the folder for the project an unticked box.
+      approvalRiskScenario("approval-read-outside-folder", {
+        id: "read-outside-folder",
+        title: "Allow read access outside of the project?",
+        body: "rg --files ~/code/harbor-api",
+        bodyAdvice: "The agent requests read access to this path for this thread:\n\u2022 ~/code/harbor-api\n\n\u26A0\uFE0F A listed directory can contain sensitive files. Approving it also covers files nested inside it.",
+        bodyFooter: KEEP_FOR_PROJECT_READ_FOOTER,
+        type: "shell",
+        collapseDetails: true,
+        approveLabel: "Allow reads for this chat",
+        approveOnceLabel: "Approve this command",
+        allowTurnTreeLease: true,
+        turnTreeLeaseLabel: keepForProjectReadLabel(1),
+        turnTreeLeaseDefault: false,
+        turnTreeLeaseSubject: "project-read:/home/mira/code/harbor-api"
+      }),
       approvalRiskScenario("approval-port-binding", {
         id: "port-binding-pending",
         threadId: "demo-approval-port-binding-thread",
@@ -5961,6 +5985,8 @@ function createDemoApi(scenario2, options = {}) {
       },
       isTrusted: () => resolved(true),
       setTrusted: emptyArray,
+      trustFromApproval: () => resolved(true),
+      trustOfferDetails: () => resolved(null),
       unsandboxedProjectHooks: emptyArray,
       // The demo bundle is browser-targeted (no `node:path`), and demo paths are
       // display-only POSIX strings, so join by hand rather than importing path.
@@ -6232,6 +6258,9 @@ function createDemoApi(scenario2, options = {}) {
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -7542,7 +7571,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-CJD3XVQI.js").then(async (main) => {
+    void import("./chunks/main-XA65U5LT.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(

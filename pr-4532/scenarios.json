@@ -408,6 +408,10 @@
     "label": "Allow this project to bind a local port?"
   },
   {
+    "id": "approval-read-outside-folder",
+    "label": "Allow read access outside of the project?"
+  },
+  {
     "id": "approval-port-binding",
     "label": "Allow this project to bind a local port?"
   },
