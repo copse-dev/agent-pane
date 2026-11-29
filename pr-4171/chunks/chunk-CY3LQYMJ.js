@@ -46545,16 +46545,70 @@ function createSshWorkspaceSection(api, opts = {}) {
     hostFields.reset();
   }
   const openKeyBoxes = /* @__PURE__ */ new Set();
-  function hostKeys(host, providers) {
-    const title = providers.length === 0 ? "Keys for this host" : `Keys for this host: ${providers.map(providerLabel).join(", ")}`;
+  function keysTitle(ownKeys, providers) {
+    const prefix = "Runs while this computer is closed";
+    const hostKeys2 = providers.length === 0 ? "" : `keys just for this host (${providers.map(providerLabel).join(", ")})`;
+    if (ownKeys && hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2} and your keys`;
+    if (ownKeys) return `${prefix}: on, with your keys`;
+    if (hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2}`;
+    return `${prefix}: off`;
+  }
+  function hostKeys(host, providers, ownKeys) {
+    const ownToggle = el("input", { type: "checkbox", class: "ssh-host-own-keys" });
+    ownToggle.checked = ownKeys;
+    ownToggle.addEventListener("change", () => {
+      const on2 = ownToggle.checked;
+      ownToggle.disabled = true;
+      void api.sshWorkspace.setHostUsesOwnKeys(host.id, on2).then((result) => {
+        ownToggle.disabled = false;
+        if (result === "declined") {
+          ownToggle.checked = !on2;
+          return;
+        }
+        if (result === "missing") {
+          ownToggle.checked = !on2;
+          setInlineStatus(status, "error", `\u201C${host.label}\u201D was removed.`);
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          on2 ? `Turns on \u201C${host.label}\u201D now keep running while this computer is closed.` : `Turns on \u201C${host.label}\u201D now wait for this computer while it is closed.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        ownToggle.disabled = false;
+        ownToggle.checked = !on2;
+        setInlineStatus(status, "error", `The setting was not saved: ${String(error62)}`);
+      });
+    });
     const box = el(
       "details",
       { class: "ssh-host-keys" },
-      el("summary", { class: "ssh-host-keys-summary" }, title),
+      el("summary", { class: "ssh-host-keys-summary" }, keysTitle(ownKeys, providers)),
+      el(
+        "label",
+        { class: "checkbox-label" },
+        ownToggle,
+        " Keep running while this computer is closed"
+      ),
       el(
         "p",
         { class: "field-hint" },
-        "With \u201CRun each turn in a background process\u201D on (Experimental), a key saved here is sent to this host with each turn there, so the turn keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read the key and keep it, and Copse\u2019s limit on each turn cannot bind a host that ignores it. Make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. Removing it here does not reach a turn already running."
+        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can copy your keys while a turn runs and keep using them until you revoke them at the provider. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
+      ),
+      ...providers.length > 0 && !ownKeys ? [
+        el(
+          "p",
+          { class: "field-hint ssh-host-keys-in-use" },
+          `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(", ")}. The switch adds your own keys for other providers.`
+        )
+      ] : [],
+      el("p", { class: "ssh-host-keys-advanced" }, "Advanced: a key just for this host"),
+      el(
+        "p",
+        { class: "field-hint" },
+        "Safer than your own keys: make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. A key saved here is used instead of yours, even with the switch off, and Copse\u2019s limit on each turn cannot bind a host that ignores it."
       )
     );
     for (const provider of providers) {
@@ -46636,23 +46690,28 @@ function createSshWorkspaceSection(api, opts = {}) {
     });
     return box;
   }
+  let renderGeneration = 0;
   async function renderHosts(signal) {
     if (signal?.aborted) return;
+    const generation = ++renderGeneration;
     clear(hostList);
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get("sshWorkspaceHosts"),
       api.sshWorkspace.listCredentialHostIds()
     ]);
     const list = parseSshWorkspaceHosts(rawHosts);
-    const keyProviders = new Map(
+    const keyState = new Map(
       await Promise.all(
         list.map(async (host) => [
           host.id,
-          await api.sshWorkspace.listHostKeyProviders(host.id)
+          {
+            providers: await api.sshWorkspace.listHostKeyProviders(host.id),
+            ownKeys: await api.sshWorkspace.hostUsesOwnKeys(host.id)
+          }
         ])
       )
     );
-    if (signal?.aborted) return;
+    if (signal?.aborted || generation !== renderGeneration) return;
     const credentialHosts = new Set(credentialHostIds);
     if (list.length === 0) {
       hostList.append(el("p", { class: "field-hint" }, "No SSH hosts configured yet."));
@@ -46694,7 +46753,8 @@ function createSshWorkspaceSection(api, opts = {}) {
         actions.append(forget);
       }
       actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
-      row.append(summary, actions, hostKeys(host, keyProviders.get(host.id) ?? []));
+      const keys = keyState.get(host.id);
+      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false));
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
