@@ -480,6 +480,41 @@ describe("an SSH thread's turns on its host", () => {
     assert.deepEqual(cleared, ['t1'])
   })
 
+  it('follows a turn again when its host comes back after the line was lost', async () => {
+    // The host cannot be read until the app stops looking (twenty reads).
+    const looks = { unreadable: true }
+    const base = connection(false, () => true)
+    const conn: SshConnection = {
+      ...base.connection,
+      execArgv: (argv, options) =>
+        looks.unreadable && (argv[2] ?? '').includes('prefixHash')
+          ? Promise.resolve({ code: 1, stdout: '', stderr: 'gone' })
+          : base.connection.execArgv(argv, options),
+    }
+    const { hosts: turnHosts, events } = hosts(conn, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('dev')
+    while (!events.includes('unfollow'))
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+
+    // Back: followed again.
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && events.filter((event) => event === 'follow').length < 2; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(events.filter((event) => event === 'follow').length, 2)
+    assert.equal(turnHosts.admits('dev', 't1'), true)
+  })
+
   it('keeps a noted turn waiting while its host cannot be reached', async () => {
     const { hosts: turnHosts, events } = hosts(connection().connection, 'host', false)
     turnHosts.awaitHost('dev', PROJECT, 't1', {

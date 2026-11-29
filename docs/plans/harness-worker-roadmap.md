@@ -211,8 +211,8 @@ _State._ R3 is built in five steps:
        live, and a line that reconnects mid-turn does not stream the rest of it;
      - a lost line cannot check the worker's pid, so such a turn is left to the user
        (Continue) rather than guessed;
-     - a thread the host holds after its line went shows running until Stop reaches the
-       host; only a relaunch follows it there again (step 5);
+     - a thread the host holds after its line went shows running, and is followed there
+       again once the host is connected (step 5);
      - each turn copies the whole thread history both ways, not only what changed;
      - a thread deleted on the laptop stays in the host's store;
      - commands on the host run unconfined once the user allows them, as an SSH thread's

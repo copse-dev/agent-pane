@@ -279,7 +279,11 @@ export class SshTurnHosts {
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
           await this.catchUp(hostId, host.node, project.id, threadId)
           await this.deps.repaint?.(project.id, threadId)
-        } else this.heldThere.set(threadId, { hostId, projectId: project.id })
+        } else {
+          // Lost again: followed once the host is back.
+          this.heldThere.set(threadId, { hostId, projectId: project.id })
+          this.waiting.set(threadId, { hostId, project, note })
+        }
       } finally {
         unfollow()
       }
@@ -484,7 +488,15 @@ export class SshTurnHosts {
         // A line that dropped ends the run here while the turn goes on there.
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt))
           await this.mirror(hostId, host.node, project.id, threadId, seeded)
-        else this.heldThere.set(threadId, { hostId, projectId: project.id })
+        else {
+          // Followed again once the host is back, as after a relaunch.
+          this.heldThere.set(threadId, { hostId, projectId: project.id })
+          this.waiting.set(threadId, {
+            hostId,
+            project,
+            note: { hostId, startedAt: thread.startedAt, models: [...thread.models] },
+          })
+        }
       }
       return placement
     } finally {
