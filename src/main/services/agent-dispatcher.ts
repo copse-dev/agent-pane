@@ -118,7 +118,8 @@ export interface MachineAgentDispatchRequest extends AgentDispatchRequest {
    * renderer's own machine run reads model, reasoning and execution mode from
    * the chat, so a field it leaves out means the chat has none. Main sends such
    * a payload as it is. A wake main starts on its own goes through
-   * {@link mainStartedTurnPayload} instead.
+   * {@link mainStartedTurnPayload} instead, and one a person reviews first is
+   * bound to what the review showed with {@link withReviewedSelection}.
    */
   payloadCarriesSelection?: true
 }
@@ -261,12 +262,8 @@ export async function loadThreadSelection(
  * confirmed. Agent managed drops an external agent's process sandbox and
  * Copse's approvals, so a turn nobody sent runs Copse managed instead. A turn
  * the user sends still carries the mode the chat shows.
- *
- * A review that shows such a turn before it runs applies this first and sends
- * the result, so the turn runs on the model the person saw rather than one the
- * chat's selection changed to while the review waited.
  */
-export function mainStartedTurnPayload(
+function mainStartedTurnPayload(
   { executionMode: _unconfirmed, ...payload }: AgentDispatchPayload,
   selection: ThreadTurnSelection | null,
 ): AgentDispatchPayload {
@@ -279,6 +276,23 @@ export function mainStartedTurnPayload(
     ...(payload.reasoning === undefined && selection.reasoning !== undefined
       ? { reasoning: selection.reasoning }
       : {}),
+  }
+}
+
+/**
+ * A turn main starts that a person reviews before it runs: fill its model and
+ * reasoning now, for the review to show, and send it as carrying its selection.
+ * The dispatcher then runs exactly what the review showed, the global default
+ * included, even if the chat's selection changes while the review waits.
+ */
+export function withReviewedSelection(
+  request: MachineAgentDispatchRequest,
+  selection: ThreadTurnSelection | null,
+): MachineAgentDispatchRequest {
+  return {
+    ...request,
+    payload: mainStartedTurnPayload(request.payload, selection),
+    payloadCarriesSelection: true,
   }
 }
 
