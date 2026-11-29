@@ -660,6 +660,11 @@ export interface ApiClient {
     getStates: () => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
     listCredentialHostIds: () => Promise<string[]>
     forgetCredentials: (hostId: string) => Promise<void>
+    /** Providers this host has a key of its own for; the keys stay in main. */
+    listHostKeyProviders: (hostId: string) => Promise<string[]>
+    /** Keep a key made for this host alone, or forget it when empty; false when it cannot be encrypted. */
+    setHostKey: (hostId: string, provider: string, key: string) => Promise<boolean>
+    forgetHostKeys: (hostId: string) => Promise<void>
     connect: (
       hostId: string,
     ) => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
