@@ -1,18 +1,23 @@
 /**
- * Provider keys the user gave one SSH host, so its turns carry on with the
+ * The keys an SSH host's turns take with them, so they carry on with the
  * laptop closed (`docs/plans/harness-worker-roadmap.md`, R3 step 4).
  *
- * Each is a key the user made for that host alone, never their main key: it
- * can be revoked at the provider without touching any other machine, and a
- * host that leaks it leaks only it (decided 28 November 2026). The keys are
- * kept encrypted by the OS keyring here, as SSH logins are, and are never
- * written in plain text. A turn on the host takes the keys for its models in
+ * Nothing goes unless the user opts the host in (decided 29 November 2026):
+ * - "Keep running while this computer is closed" lets the host's turns take
+ *   this computer's own keys, the simple route most people take;
+ * - a key the user made at the provider for that host alone is the safer,
+ *   advanced route: it can be revoked without touching any other machine, and
+ *   a host that leaks it leaks only it. Where one is saved it is used instead.
+ *
+ * Host keys are kept encrypted by the OS keyring here, as SSH logins are, and
+ * never written in plain text. Both kinds are tied to the address the host had
+ * when the user chose them. A turn on the host takes the keys for its models in
  * memory, for that turn only (`host-inference-relay.ts`).
  */
 import { isRecord } from '@shared/unknown-value.ts'
 import { getSecretCipher, isSecretEncryptionAvailable } from '../storage/secret-cipher.ts'
 import { lazyPersistentStore } from '../storage/persistent-store.ts'
-import { describeProvider } from '../providers/provider-selection.ts'
+import { apiKeyForDescription, describeProvider } from '../providers/provider-selection.ts'
 import { providerNeedsKey, type ProviderDescription } from '../providers/provider-description.ts'
 import {
   LEASED_ROUTES_MAX,
@@ -24,6 +29,8 @@ import { findConfiguredSshHost } from '../ssh-workspace/hosts.ts'
 
 const store = lazyPersistentStore({ name: 'ssh-host-keys' })
 const HOSTS_KEY = 'hosts'
+/** Hosts whose turns may take this computer's own keys, by the address they were opted in at. */
+const OWN_KEYS_KEY = 'ownKeyHosts'
 
 /** A key as kept: encrypted, with the machine it was given to. */
 interface StoredKey {
@@ -127,11 +134,50 @@ export function setSshHostKey(hostId: string, provider: string, key: string): bo
   return true
 }
 
-/** Forget every key a host was given, as when the host is removed. */
+function readOwnKeyHosts(): Map<string, string> {
+  const raw = store.get(OWN_KEYS_KEY)
+  const hosts = new Map<string, string>()
+  if (!isRecord(raw)) return hosts
+  for (const [hostId, to] of Object.entries(raw)) if (typeof to === 'string') hosts.set(hostId, to)
+  return hosts
+}
+
+function writeOwnKeyHosts(hosts: Map<string, string>): void {
+  if (hosts.size === 0) store.delete(OWN_KEYS_KEY)
+  else store.set(OWN_KEYS_KEY, Object.fromEntries(hosts))
+}
+
+/** Whether this host's turns may take this computer's own keys: opted in, at its address now. */
+export function sshHostUsesOwnKeys(hostId: string): boolean {
+  const to = destinationOf(hostId)
+  return to !== null && readOwnKeyHosts().get(hostId) === to
+}
+
+/** Opt a host in to, or out of, taking this computer's own keys; false for a host not configured. */
+export function setSshHostUsesOwnKeys(hostId: string, on: boolean): boolean {
+  const hosts = readOwnKeyHosts()
+  if (on) {
+    const to = destinationOf(hostId)
+    if (to === null) return false
+    hosts.set(hostId, to)
+  } else {
+    hosts.delete(hostId)
+  }
+  writeOwnKeyHosts(hosts)
+  return true
+}
+
+/** Whether a turn on this host may take any key at all. */
+export function sshHostHasKeys(hostId: string): boolean {
+  return sshHostUsesOwnKeys(hostId) || sshHostKeyProviders(hostId).length > 0
+}
+
+/** Forget every key a host was given, and its opt-in, as when the host is removed. */
 export function forgetSshHostKeys(hostId: string): void {
   const hosts = readHosts()
-  if (!hosts.delete(hostId)) return
-  writeHosts(hosts)
+  if (hosts.delete(hostId)) writeHosts(hosts)
+  const own = readOwnKeyHosts()
+  if (own.delete(hostId)) writeOwnKeyHosts(own)
 }
 
 function sshHostKey(hostId: string, provider: string): string | null {
@@ -146,16 +192,27 @@ function sshHostKey(hostId: string, provider: string): string | null {
 }
 
 /**
- * The keys a turn on this host takes for these models: each one this host has
- * a key for, with the provider resolved here. None when it has none, so the
- * turn's calls all come back to the app.
+ * The key a turn on this host takes for a provider: the one made for the host
+ * when there is one, else this computer's own when the host is opted in to it.
+ */
+function hostOrOwnKey(hostId: string, description: ProviderDescription): string | null {
+  return (
+    sshHostKey(hostId, description.apiKeySlug) ??
+    (sshHostUsesOwnKeys(hostId) ? apiKeyForDescription(description) : null)
+  )
+}
+
+/**
+ * The keys a turn on this host takes for these models, with each provider
+ * resolved here. None when it has none, so the turn's calls all come back to
+ * the app.
  */
 export async function sshHostKeyLease(
   hostId: string,
   models: readonly string[],
   expiresAt: number,
   resolve: (model: string) => Promise<ProviderDescription> = describeProvider,
-  keyFor: (hostId: string, provider: string) => string | null = sshHostKey,
+  keyFor: (hostId: string, description: ProviderDescription) => string | null = hostOrOwnKey,
 ): Promise<HostKeyLease | undefined> {
   const routes: LeasedRoute[] = []
   for (const model of models) {
@@ -169,7 +226,7 @@ export async function sshHostKeyLease(
     }
     // A local server needs no key, and the host could not reach it anyway.
     if (!providerNeedsKey(description)) continue
-    const apiKey = keyFor(hostId, description.apiKeySlug)
+    const apiKey = keyFor(hostId, description)
     if (apiKey === null) continue
     // One the host's dispatch check would refuse would leave the turn unsent.
     const route = leasedRouteSchema.safeParse({ model, description, apiKey })

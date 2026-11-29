@@ -288,6 +288,38 @@ describe('createSshWorkspaceSection', () => {
     assert.deepEqual(forgotKeys, ['dev'])
   })
 
+  it('opts a host in to keep running with this computer closed', async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const { api: base } = mockApi({ hosts: [host] })
+    let ownKeys = false
+    const toggles: boolean[] = []
+    const api: ApiClient = {
+      ...base,
+      sshWorkspace: {
+        ...base.sshWorkspace,
+        listHostKeyProviders: async (): Promise<string[]> => [],
+        hostUsesOwnKeys: async (): Promise<boolean> => ownKeys,
+        setHostUsesOwnKeys: async (_hostId: string, on: boolean): Promise<boolean> => {
+          toggles.push(on)
+          ownKeys = on
+          return true
+        },
+      },
+    }
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const summary = (): string =>
+      section.root.querySelector('.ssh-host-keys-summary')?.textContent ?? ''
+    assert.equal(summary(), 'Keep running while this computer is closed: off')
+    const toggle = section.root.querySelector<HTMLInputElement>('.ssh-host-own-keys')
+    assert.ok(toggle && !toggle.checked)
+    toggle.click()
+    await drained(() => summary().endsWith('on, with your keys'))
+    assert.deepEqual(toggles, [true])
+    assert.equal(summary(), 'Keep running while this computer is closed: on, with your keys')
+  })
+
   it('imports colliding SSH aliases as separate hosts', async () => {
     const configAliases = [
       { id: 'build-prod-a1b2c3d4', label: 'build.prod', host: 'build.prod' },

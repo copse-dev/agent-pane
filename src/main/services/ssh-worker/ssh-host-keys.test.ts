@@ -3,12 +3,15 @@ import { after, describe, it } from 'node:test'
 import type { ProviderDescription } from '../providers/provider-description.ts'
 import { setPersistentStoreFactory } from '../storage/persistent-store.ts'
 import { setSecretCipher } from '../storage/secret-cipher.ts'
-import { setSetting } from '../storage/settings.ts'
+import { setApiKey, setSetting } from '../storage/settings.ts'
 import {
   forgetSshHostKeys,
   setSshHostKey,
+  setSshHostUsesOwnKeys,
+  sshHostHasKeys,
   sshHostKeyLease,
   sshHostKeyProviders,
+  sshHostUsesOwnKeys,
 } from './ssh-host-keys.ts'
 
 // Every store in memory, so nothing here reaches a real profile.
@@ -93,7 +96,10 @@ async function resolve(model: string): Promise<ProviderDescription> {
 describe('sshHostKeyLease', () => {
   it("leases only the host's own keys, for the models that need one", async () => {
     const asked: string[] = []
-    const keyFor = (hostId: string, provider: string): string | null => {
+    const keyFor = (
+      hostId: string,
+      { apiKeySlug: provider }: ProviderDescription,
+    ): string | null => {
       asked.push(`${hostId} ${provider}`)
       if (provider === 'anthropic') return 'sk-host'
       // Longer than a dispatch may carry: sending it would leave the turn unsent.
@@ -180,5 +186,39 @@ describe('SSH host key store', () => {
     assert.equal(setSshHostKey('gone', 'anthropic', 'sk-host'), false)
     assert.deepEqual(sshHostKeyProviders('dev'), [])
     assert.deepEqual(sshHostKeyProviders('gone'), [])
+  })
+
+  it("lends a host this computer's own keys only once opted in, and its own key first", async () => {
+    useCipher()
+    await hostAt('dev.example', 'me')
+    // A stand-in laptop key, in the in-memory settings store.
+    setApiKey('anthropic', 'sk-laptop')
+    assert.equal(sshHostHasKeys('dev'), false)
+    assert.equal(await leasedKey(), null)
+
+    assert.equal(setSshHostUsesOwnKeys('dev', true), true)
+    assert.equal(sshHostUsesOwnKeys('dev'), true)
+    assert.equal(sshHostHasKeys('dev'), true)
+    assert.equal(await leasedKey(), 'sk-laptop')
+
+    // A key made for the host wins over this computer's.
+    setSshHostKey('dev', 'anthropic', 'sk-host')
+    assert.equal(await leasedKey(), 'sk-host')
+    setSshHostKey('dev', 'anthropic', '')
+
+    // Moved elsewhere: the opt-in does not follow.
+    await hostAt('other.example', 'me')
+    assert.equal(sshHostUsesOwnKeys('dev'), false)
+    assert.equal(await leasedKey(), null)
+    await hostAt('dev.example', 'me')
+    assert.equal(await leasedKey(), 'sk-laptop')
+
+    // Off, or forgotten with the host.
+    assert.equal(setSshHostUsesOwnKeys('dev', false), true)
+    assert.equal(await leasedKey(), null)
+    setSshHostUsesOwnKeys('dev', true)
+    forgetSshHostKeys('dev')
+    assert.equal(sshHostUsesOwnKeys('dev'), false)
+    assert.equal(setSshHostUsesOwnKeys('gone', true), false)
   })
 })

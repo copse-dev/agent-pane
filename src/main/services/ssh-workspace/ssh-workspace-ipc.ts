@@ -19,7 +19,9 @@ import { listStoredSshCredentialHostIds } from './ssh-credential-store.ts'
 import {
   forgetSshHostKeys,
   setSshHostKey,
+  setSshHostUsesOwnKeys,
   sshHostKeyProviders,
+  sshHostUsesOwnKeys,
 } from '../ssh-worker/ssh-host-keys.ts'
 import { LEASED_KEY_MAX } from '../turn-host/turn-host-protocol.ts'
 
@@ -67,6 +69,19 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
       rawArgs,
     )
     return setSshHostKey(hostId, provider, key)
+  })
+
+  ipcMain.handle('ssh-workspace:host-uses-own-keys', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return sshHostUsesOwnKeys(parseIpcArgs(zSshHostId, rawArgs))
+  })
+
+  // "Keep running while this computer is closed": this computer's own keys go
+  // with each of the host's turns.
+  ipcMain.handle('ssh-workspace:set-host-uses-own-keys', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [hostId, on] = parseIpcArgs(z.tuple([zSshHostId, z.boolean()]), rawArgs)
+    return setSshHostUsesOwnKeys(hostId, on)
   })
 
   ipcMain.handle('ssh-workspace:forget-host-keys', (event, ...rawArgs) => {

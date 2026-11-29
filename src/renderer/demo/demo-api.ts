@@ -977,6 +977,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       forgetCredentials: resolvedVoid,
       listHostKeyProviders: emptyArray,
       setHostKey: () => resolved(false),
+      hostUsesOwnKeys: () => resolved(false),
+      setHostUsesOwnKeys: () => resolved(false),
       forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
