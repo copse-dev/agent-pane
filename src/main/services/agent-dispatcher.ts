@@ -261,8 +261,12 @@ export async function loadThreadSelection(
  * confirmed. Agent managed drops an external agent's process sandbox and
  * Copse's approvals, so a turn nobody sent runs Copse managed instead. A turn
  * the user sends still carries the mode the chat shows.
+ *
+ * A review that shows such a turn before it runs applies this first and sends
+ * the result, so the turn runs on the model the person saw rather than one the
+ * chat's selection changed to while the review waited.
  */
-function mainStartedTurnPayload(
+export function mainStartedTurnPayload(
   { executionMode: _unconfirmed, ...payload }: AgentDispatchPayload,
   selection: ThreadTurnSelection | null,
 ): AgentDispatchPayload {

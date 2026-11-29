@@ -7,6 +7,7 @@ import { humanPrompt, threadWith } from '@shared/store/transcript-stream.test-su
 import {
   AgentDispatcher,
   loadThreadSelection,
+  mainStartedTurnPayload,
   type AgentDispatcherDependencies,
 } from './agent-dispatcher.ts'
 import type { RunAgentOptions } from './agent-service.ts'
@@ -123,6 +124,30 @@ describe('loadThreadSelection', () => {
           invokedSkills: [],
           priorTodos: [],
         },
+      })
+      assert.equal(result, 'completed')
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0]?.model, 'lmstudio:qwen3-coder')
+      assert.equal(seen[0].reasoning, 'high')
+      assert.equal(seen[0].executionMode, undefined)
+    })
+
+    it('runs a reviewed restart continuation on the model its review showed', async () => {
+      await updateMeta(PROJECT, THREAD, agentManaged)
+      // The restart review fills the selection before it shows the turn...
+      const reviewed = mainStartedTurnPayload(
+        { userContent: 'Continue the interrupted turn.', invokedSkills: [], priorTodos: [] },
+        await loadThreadSelection(PROJECT, THREAD),
+      )
+      // ...and the window changes the chat's selection while the review waits.
+      await updateMeta(PROJECT, THREAD, { model: 'lmstudio:other-model', reasoning: 'low' })
+      const seen: RunAgentOptions[] = []
+      const result = await recordingDispatcher(seen).dispatchMachine({
+        projectId: PROJECT,
+        threadId: THREAD,
+        operationId: 'restart-1',
+        turnTreeId: 'tree-1',
+        payload: reviewed,
       })
       assert.equal(result, 'completed')
       assert.equal(seen.length, 1)
