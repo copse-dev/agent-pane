@@ -137,8 +137,38 @@ const CREDENTIAL_NAME_PATTERN =
  */
 const CREDENTIAL_PREFIX_PATTERN = /^(?:OP_SESSION_|TF_TOKEN_)|^npm_config_.*_auth(?:token)?$/i
 
-/** A URL carrying `user:password@`, as `DATABASE_URL` or `PIP_INDEX_URL` often do. */
-const URL_WITH_PASSWORD = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/i
+/**
+ * A URL carrying `user:password@`, including one embedded in a larger value.
+ * Scan separators instead of retrying a variable-length scheme at every letter:
+ * a long ordinary env value must not stall the main process during spawn.
+ */
+function hasPasswordUrl(value: string): boolean {
+  let separator = value.indexOf('://')
+  while (separator !== -1) {
+    let hasSchemeLetter = false
+    for (let i = separator - 1; i >= 0; i -= 1) {
+      const char = value.charAt(i)
+      if (!/[a-z0-9+.-]/i.test(char)) break
+      if (/[a-z]/i.test(char)) hasSchemeLetter = true
+    }
+    if (hasSchemeLetter) {
+      let passwordStart = -1
+      for (let i = separator + 3; i < value.length; i += 1) {
+        const char = value.charAt(i)
+        if (/\s/.test(char) || char === '/') break
+        if (char === '@') {
+          if (passwordStart !== -1 && i > passwordStart) return true
+          break
+        }
+        if (char === ':' && passwordStart === -1) passwordStart = i + 1
+      }
+    }
+    // Each scheme and authority scan ends at a slash (or sooner), so separate
+    // separators cannot repeatedly scan the same long suffix.
+    separator = value.indexOf('://', separator + 3)
+  }
+  return false
+}
 
 /** `GIT_CONFIG_KEY_<n>` names that make the paired value a credential. */
 const GIT_CONFIG_CREDENTIAL_KEY = /(?:extraheader|credential|askpass|password|token)/i
@@ -152,7 +182,7 @@ const FLAG_VALUE = /^(?:|0|1|true|false|yes|no|on|off)$/i
  * builds need most of the environment, so an unusual name can still get through.
  */
 export function isCredentialEnvKey(key: string, value: string): boolean {
-  if (URL_WITH_PASSWORD.test(value)) return true
+  if (hasPasswordUrl(value)) return true
   if (FLAG_VALUE.test(value.trim())) return false
   return (
     CREDENTIAL_ENV_KEYS.has(key.toUpperCase()) ||
