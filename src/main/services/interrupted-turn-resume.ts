@@ -5,11 +5,20 @@ import type { MachineDispatchResult } from '@shared/types/machine-dispatch.ts'
 import { explicitAgentForMessage } from '@shared/threads/explicit-agent.ts'
 import { INTERRUPTED_TURN_CONTINUATION } from '@shared/turn-recovery.ts'
 import { isReasoningLevel } from '@copse/llm/model-parameters.ts'
+import type { LLMMessage } from '@copse/llm/wire-types.ts'
+import { workingBriefFromUserContent } from '@copse/agent/working-brief.ts'
+import { TODOS_TOOL_NAME } from '@copse/agent/plugins/todos-plugin.ts'
+import { isRecord } from '@copse/std/unknown-value.ts'
 import type { MachineAgentDispatchRequest } from './agent-dispatcher.ts'
 import { listRunningThreadIds } from './agent-service.ts'
 import { previousRun, previousRunAllowsResume, type LastRunRecord } from './last-run.ts'
 import { storageGet } from './storage/storage.ts'
-import { loadAgentTurnEpoch, loadProjectThreadMetas, loadThreadMessages } from './thread-store.ts'
+import {
+  loadAgentHistory,
+  loadAgentTurnEpoch,
+  loadProjectThreadMetas,
+  loadThreadMessages,
+} from './thread-store.ts'
 
 /**
  * Continue the turns a quit, an update relaunch or a crash cut off.
@@ -38,6 +47,14 @@ import { loadAgentTurnEpoch, loadProjectThreadMetas, loadThreadMessages } from '
  * restart continuation was cut off again while resuming, so it is left for the
  * user to continue by hand, which keeps a turn that crashes the app from
  * relaunching itself in a loop.
+ *
+ * A thread's saved checklist and working brief come along, but the window can
+ * write both, and an ordinary prompt shows them in protected review before the
+ * model sees them. So they are rechecked first against the provider history
+ * main wrote: the brief must be one of the thread's own prompts, and every
+ * checklist item one the agent itself wrote with its checklist tool. When both
+ * hold, the turn continues unattended. When either does not, the continuation
+ * opens that same protected review and waits for the person to recheck it.
  */
 
 /** Operation ids this module dispatches start with this, so a repeat can be recognised. */
@@ -118,8 +135,19 @@ export interface InterruptedTurnResumeDependencies {
   loadMessages: (projectId: string, threadId: string) => Promise<readonly Message[]>
   /** The thread's persisted turn tree, or null for a thread that predates epochs. */
   loadTurnTreeId: (projectId: string, threadId: string) => Promise<string | null>
+  /** The provider history main wrote for the thread, to recheck saved state against. */
+  loadHistory: (projectId: string, threadId: string) => Promise<readonly LLMMessage[]>
   isRunning: (threadId: string) => boolean
   dispatchMachine: (request: MachineAgentDispatchRequest) => Promise<MachineDispatchResult>
+  /**
+   * Show a continuation whose saved checklist or working brief the provider
+   * history does not account for to the person in protected review. Resolves
+   * the request as reviewed, or null when the person declines; the thread then
+   * keeps the usual "Continue" card.
+   */
+  reviewSavedState: (
+    request: MachineAgentDispatchRequest,
+  ) => Promise<MachineAgentDispatchRequest | null>
   createId: () => string
   /** When this process started, to tell this launch's interruption stamps from older ones. */
   bootedAt: number
@@ -163,34 +191,46 @@ export async function resumeInterruptedTurns(
         // The user may have started something in the meantime.
         if (deps.isRunning(thread.id)) continue
         const threadId = thread.id
+        const priorTodos = thread.todos ?? []
+        const request: MachineAgentDispatchRequest = {
+          projectId,
+          threadId,
+          operationId: `${RESTART_RESUME_OPERATION_PREFIX}${deps.createId()}`,
+          turnTreeId,
+          display: { content: RESTART_RESUME_DISPLAY },
+          payload: {
+            userContent: INTERRUPTED_TURN_CONTINUATION,
+            invokedSkills: [],
+            priorTodos,
+            ...(thread.workingBrief !== undefined ? { workingBrief: thread.workingBrief } : {}),
+            // meta.json is read without checking these two; pass only valid values.
+            ...(typeof thread.model === 'string' && thread.model !== ''
+              ? { model: thread.model }
+              : {}),
+            ...(isReasoningLevel(thread.reasoning) ? { reasoning: thread.reasoning } : {}),
+            ...(thread.executionMode === 'agent' ? { executionMode: 'agent' as const } : {}),
+          },
+        }
+        const confirmed = savedStateMatchesHistory(
+          await deps.loadHistory(projectId, threadId),
+          priorTodos,
+          thread.workingBrief,
+        )
         dispatches.push(
-          deps
-            .dispatchMachine({
-              projectId,
-              threadId,
-              operationId: `${RESTART_RESUME_OPERATION_PREFIX}${deps.createId()}`,
-              turnTreeId,
-              display: { content: RESTART_RESUME_DISPLAY },
-              payload: {
-                userContent: INTERRUPTED_TURN_CONTINUATION,
-                invokedSkills: [],
-                priorTodos: thread.todos ?? [],
-                ...(thread.workingBrief !== undefined ? { workingBrief: thread.workingBrief } : {}),
-                // meta.json is read without checking these two; pass only valid values.
-                ...(typeof thread.model === 'string' && thread.model !== ''
-                  ? { model: thread.model }
-                  : {}),
-                ...(isReasoningLevel(thread.reasoning) ? { reasoning: thread.reasoning } : {}),
-                ...(thread.executionMode === 'agent' ? { executionMode: 'agent' as const } : {}),
-              },
-            })
-            .then(
-              (result): ResumedTurn => ({ projectId, threadId, result }),
-              (error: unknown): ResumedTurn => {
-                deps.onError(error)
-                return { projectId, threadId, result: 'failed' }
-              },
-            ),
+          (!confirmed
+            ? deps
+                .reviewSavedState(request)
+                .then((reviewed) =>
+                  reviewed === null ? ('cancelled' as const) : deps.dispatchMachine(reviewed),
+                )
+            : deps.dispatchMachine(request)
+          ).then(
+            (result): ResumedTurn => ({ projectId, threadId, result }),
+            (error: unknown): ResumedTurn => {
+              deps.onError(error)
+              return { projectId, threadId, result: 'failed' }
+            },
+          ),
         )
       } catch (error) {
         deps.onError(error)
@@ -198,6 +238,39 @@ export async function resumeInterruptedTurns(
     }
   }
   return Promise.all(dispatches)
+}
+
+/**
+ * Whether main's own provider history accounts for a thread's saved checklist
+ * and working brief: the brief is what one of the thread's prompts derives, and
+ * every checklist item's text is one the agent wrote with its checklist tool.
+ * Statuses are not compared; the window can only reorder progress, not add work.
+ */
+export function savedStateMatchesHistory(
+  history: readonly LLMMessage[],
+  todos: readonly { content: string }[],
+  workingBrief: string | undefined,
+): boolean {
+  if (workingBrief !== undefined) {
+    const briefs = history.flatMap((message) =>
+      message.role === 'user' ? [workingBriefFromUserContent(message.content)] : [],
+    )
+    if (!briefs.includes(workingBrief)) return false
+  }
+  if (todos.length === 0) return true
+  const written = new Set<string>()
+  for (const message of history) {
+    if (message.role !== 'assistant' || typeof message.content === 'string') continue
+    for (const call of message.content) {
+      if (call.name !== TODOS_TOOL_NAME || !isRecord(call.args)) continue
+      const items = call.args['todos']
+      if (!Array.isArray(items)) continue
+      for (const item of items) {
+        if (isRecord(item) && typeof item['content'] === 'string') written.add(item['content'])
+      }
+    }
+  }
+  return todos.every((todo) => written.has(todo.content))
 }
 
 const projectIdsSchema = z.array(z.object({ id: z.string().regex(/^[\w-]{1,128}$/) }))
@@ -209,17 +282,20 @@ export function listProfileProjectIds(): string[] {
 }
 
 /** The app's own stores and dispatcher, for the boot-time call. */
-export function defaultInterruptedTurnResumeDependencies(dispatcher: {
-  dispatchMachine: InterruptedTurnResumeDependencies['dispatchMachine']
-}): InterruptedTurnResumeDependencies {
+export function defaultInterruptedTurnResumeDependencies(
+  dispatcher: { dispatchMachine: InterruptedTurnResumeDependencies['dispatchMachine'] },
+  reviewSavedState: InterruptedTurnResumeDependencies['reviewSavedState'],
+): InterruptedTurnResumeDependencies {
   return {
     listProjectIds: listProfileProjectIds,
     loadThreadMetas: (projectId) => loadProjectThreadMetas(projectId),
     loadMessages: loadThreadMessages,
     loadTurnTreeId: async (projectId, threadId) =>
       (await loadAgentTurnEpoch(projectId, threadId))?.turnTreeId ?? null,
+    loadHistory: loadAgentHistory,
     isRunning: (threadId) => listRunningThreadIds().includes(threadId),
     dispatchMachine: (request) => dispatcher.dispatchMachine(request),
+    reviewSavedState,
     createId: randomUUID,
     bootedAt: Date.now() - process.uptime() * 1_000,
     previousRun,
