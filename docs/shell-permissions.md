@@ -1701,8 +1701,12 @@ path that already exists. So every agent command that runs contained (`run_shell
   can write: `config` and `config.worktree` of the checkout's git directory, each
   `worktrees/*/config.worktree`, submodule `config` files and `hooks/` under `modules/`, a linked
   worktree's `.git` pointer file, any file the config includes from inside the workspace, and the
-  directory `core.hooksPath` names when it is inside the workspace. `worktrees/` and `modules/` are
-  never followed through a symlink. Every directory between the workspace and a guarded path is
+  directory `core.hooksPath` names when it is inside the workspace. So is the git administration of every
+  submodule the index lists that is checked out with its own `.git` (an embedded `.git` directory,
+  or the directory a `.git` file names), because a plain `git status` in the parent runs a status in
+  each one with that submodule's own config. `worktrees/` and `modules/` entries and a submodule's
+  `.git` are never followed through a symlink: the symlink itself is guarded, so a new one is
+  removed. Every directory between the workspace and a guarded path is
   recorded too, so a planted symlink counts as a change. Every name in a guarded directory is
   listed; past 20,000 entries the directory counts as changed and is rebuilt from the baseline.
 - **When it is checked.** The snapshot is taken before the command starts and compared when it

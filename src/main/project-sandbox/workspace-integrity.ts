@@ -384,7 +384,11 @@ async function isRealDirectory(path: string): Promise<boolean> {
   return (await lstatOrNull(path))?.isDirectory() === true
 }
 
-/** Config, hooks and nested submodule administration under one git directory. */
+/**
+ * Config, hooks and nested submodule administration under one git directory.
+ * A symlink under `worktrees/` or `modules/` is never followed: it is guarded
+ * itself, so a new one is removed rather than left for host git to read.
+ */
 async function gitAdminTargets(adminDir: string, depth: number): Promise<Target[]> {
   const targets: Target[] = [
     { path: join(adminDir, 'config'), comparator: 'git-config', tree: false },
@@ -392,26 +396,114 @@ async function gitAdminTargets(adminDir: string, depth: number): Promise<Target[
     { path: join(adminDir, 'hooks'), comparator: 'bytes', tree: true, ignoreSamples: true },
   ]
   for (const child of ['worktrees', 'modules']) {
-    // Never follow a symlink out of the administration directory.
-    if (!(await isRealDirectory(join(adminDir, child)))) continue
+    const childDir = join(adminDir, child)
+    const childStats = await lstatOrNull(childDir)
+    if (childStats?.isSymbolicLink()) {
+      targets.push({ path: childDir, comparator: 'bytes', tree: false })
+      continue
+    }
+    if (!childStats?.isDirectory()) continue
     let names: string[]
     try {
-      names = await readdir(join(adminDir, child))
+      names = await readdir(childDir)
     } catch {
       continue
     }
     for (const name of names.sort()) {
-      if (!(await isRealDirectory(join(adminDir, child, name)))) continue
+      const entry = join(childDir, name)
+      const stats = await lstatOrNull(entry)
+      if (stats?.isSymbolicLink()) {
+        targets.push({ path: entry, comparator: 'bytes', tree: false })
+        continue
+      }
+      if (!stats?.isDirectory()) continue
       if (child === 'worktrees') {
         targets.push({
-          path: join(adminDir, child, name, 'config.worktree'),
+          path: join(entry, 'config.worktree'),
           comparator: 'git-config',
           tree: false,
         })
       } else if (depth < MAX_MODULE_DEPTH) {
-        targets.push(...(await gitAdminTargets(join(adminDir, child, name), depth + 1)))
+        targets.push(...(await gitAdminTargets(entry, depth + 1)))
       }
     }
+  }
+  return targets
+}
+
+/**
+ * Paths of the submodules (gitlinks) the index at `gitDir` lists. A plain
+ * `git status` in the parent runs a status in each populated one with that
+ * submodule's own config. Read with git, its fsmonitor off and no hooks run;
+ * listing the index starts no program.
+ */
+function gitlinkPaths(gitDir: string, checkout: string): Promise<string[]> {
+  return new Promise((resolvePromise) => {
+    execFile(
+      'git',
+      [
+        '-c',
+        'core.fsmonitor=false',
+        '--git-dir',
+        gitDir,
+        '--work-tree',
+        checkout,
+        'ls-files',
+        '--stage',
+        '-z',
+      ],
+      { cwd: tmpdir(), env: gitEnv(), timeout: 10_000, maxBuffer: 64 * MAX_RESTORABLE_BYTES },
+      (error, stdout) => {
+        if (error) {
+          resolvePromise([])
+          return
+        }
+        const paths: string[] = []
+        for (const record of stdout.split('\0')) {
+          const tab = record.indexOf('\t')
+          if (tab < 0 || !record.startsWith('160000 ')) continue
+          paths.push(record.slice(tab + 1))
+        }
+        resolvePromise(paths)
+      },
+    )
+  })
+}
+
+/**
+ * The git administration of every submodule checked out in `checkout`, as the
+ * index lists them: an embedded `.git` directory, or the git directory a
+ * `.git` file names (usually under the parent's `modules/`, already guarded).
+ * A symlinked `.git` is guarded itself.
+ */
+async function nestedRepositoryTargets(
+  checkout: string,
+  gitDir: string,
+  depth: number,
+): Promise<Target[]> {
+  if (depth >= MAX_MODULE_DEPTH) return []
+  const targets: Target[] = []
+  for (const relativePath of await gitlinkPaths(gitDir, checkout)) {
+    const submodule = resolve(checkout, relativePath)
+    if (!isPathWithin(checkout, submodule, { allowSelf: false })) continue
+    const dotGit = join(submodule, '.git')
+    const stats = await lstatOrNull(dotGit)
+    let adminDir: string | null = null
+    if (stats?.isSymbolicLink()) {
+      targets.push({ path: dotGit, comparator: 'bytes', tree: false })
+    } else if (stats?.isDirectory()) {
+      adminDir = dotGit
+    } else if (stats?.isFile()) {
+      const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, 'utf8').catch(() => ''))
+      const named = pointer?.[1]
+      if (named !== undefined) {
+        const resolved = await canonicalRoot(resolve(submodule, named))
+        if (await isRealDirectory(resolved)) adminDir = resolved
+      }
+    }
+    if (!adminDir) continue
+    targets.push(...(await gitAdminTargets(adminDir, depth + 1)))
+    targets.push(...(await nestedRepositoryTargets(submodule, adminDir, depth + 1)))
   }
   return targets
 }
@@ -532,6 +624,7 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
   const commonDir = await canonicalRoot(repository.commonDir)
   targets.push(...(await gitAdminTargets(gitDir, 0)))
   if (commonDir !== gitDir) targets.push(...(await gitAdminTargets(commonDir, 0)))
+  targets.push(...(await nestedRepositoryTargets(repository.checkout, gitDir, 0)))
   if (!derive) return dedupeTargets(targets)
   for (const config of [join(commonDir, 'config'), join(gitDir, 'config.worktree')]) {
     targets.push(...(await derivedGitTargets(config, repository.checkout, root)))

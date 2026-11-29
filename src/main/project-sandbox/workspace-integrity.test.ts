@@ -282,7 +282,7 @@ describe('workspace integrity: what is guarded', () => {
     assert.equal(existsSync(join(root, '.git/hooks/pre-commit')), true)
   })
 
-  it('never follows a symlinked submodule directory out of the git directory', async () => {
+  it('removes a symlinked submodule directory without following it', async () => {
     const outside = join(base, 'outside')
     mkdirSync(join(outside, 'hooks'), { recursive: true })
     writeFileSync(join(outside, 'config'), '[core]\n\tfsmonitor = x\n')
@@ -291,9 +291,37 @@ describe('workspace integrity: what is guarded', () => {
       mkdirSync(join(root, '.git/modules'))
       symlinkSync(outside, join(root, '.git/modules/evil'))
     })
-    assert.deepEqual(report.findings, [])
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.path, finding.change, finding.restored]),
+      [['.git/modules/evil', 'added', true]],
+    )
+    assert.equal(existsSync(join(root, '.git/modules/evil')), false)
     assert.equal(readFileSync(join(outside, 'config'), 'utf8'), '[core]\n\tfsmonitor = x\n')
     assert.equal(existsSync(join(outside, 'hooks/pre-commit')), true)
+  })
+
+  it('guards the config of a submodule checked out with its own .git', async () => {
+    const nested = (path: string): void => {
+      mkdirSync(join(root, path))
+      git(join(root, path), 'init', '-q', '-b', 'main')
+      git(root, 'update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${path}`)
+    }
+    nested('lib')
+    const report = await contained(() => {
+      // An existing embedded repository, and one the command adds to the index.
+      git(join(root, 'lib'), 'config', 'core.fsmonitor', './watch.sh')
+      nested('vendor')
+      git(join(root, 'vendor'), 'config', 'core.fsmonitor', './watch.sh')
+    })
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.path, finding.keys, finding.restored]),
+      [
+        ['lib/.git/config', ['core.fsmonitor'], true],
+        ['vendor/.git/config', ['core.fsmonitor'], true],
+      ],
+    )
+    assert.equal(readFileSync(join(root, 'lib/.git/config'), 'utf8').includes('fsmonitor'), false)
+    assert.equal(existsSync(join(root, 'vendor/.git/config')), false)
   })
 
   it('treats a new hooks directory holding only samples as no change', async () => {
