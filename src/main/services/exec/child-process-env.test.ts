@@ -116,8 +116,46 @@ describe('envForContainedChildProcess', () => {
     assert.equal(Object.keys(env).length, 7)
   })
 
-  it('keeps only the credentials the caller selected', () => {
-    const env = envForContainedChildProcess({ GH_TOKEN: 'g', GITHUB_TOKEN: 'g' }, ['GH_TOKEN'])
-    assert.deepEqual(env, { GH_TOKEN: 'g' })
+  it('drops credential names with no underscore, prefix families and password URLs', () => {
+    const env = envForContainedChildProcess({
+      PATH: '/usr/bin',
+      PGPASSWORD: 'p',
+      MYSQL_PWD: 'p',
+      SMTP_PASS: 'p',
+      GPG_PASSPHRASE: 'p',
+      BW_SESSION: 's',
+      OP_SESSION_myteam: 's',
+      TF_TOKEN_app_terraform_io: 't',
+      RAILS_MASTER_KEY: 'k',
+      SOPS_AGE_KEY: 'k',
+      AZURE_STORAGE_KEY: 'k',
+      npm_config__authToken: 't',
+      'npm_config_//registry.example/:_auth': 'a',
+      DATABASE_URL: 'postgres://app:hunter2@db.internal:5432/app',
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+      GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic abc',
+      GIT_CONFIG_KEY_1: 'safe.directory',
+      GIT_CONFIG_VALUE_1: '/repo',
+    })
+    assert.deepEqual(env, {
+      PATH: '/usr/bin',
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+      GIT_CONFIG_KEY_1: 'safe.directory',
+      GIT_CONFIG_VALUE_1: '/repo',
+    })
+  })
+
+  it('keeps PWD, public keys and URLs without a password', () => {
+    const env = envForContainedChildProcess({
+      PWD: '/repo',
+      OLDPWD: '/',
+      GPG_KEY: 'ABCDEF12',
+      SSH_PUBLIC_KEY: 'ssh-ed25519 AAAA',
+      PIP_INDEX_URL: 'https://pypi.org/simple',
+      DATABASE_URL: 'postgres://localhost:5432/app',
+    })
+    assert.equal(Object.keys(env).length, 6)
   })
 })

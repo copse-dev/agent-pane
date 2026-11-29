@@ -29,17 +29,28 @@ Approval, containment, network authority and credential access are separate prop
 the [auto-approval guide](user/auto-approval.md) explains the user-facing controls.
 
 Every agent-driven child loses Copse's own LLM provider keys. A command **contained** in the
-project sandbox also loses the user's inherited tool and cloud credentials (`GITHUB_TOKEN`,
-`GH_TOKEN`, `AWS_*` keys, registry tokens, and names ending in `_TOKEN`, `_SECRET`, `_PASSWORD`,
-`_API_KEY`, `_PAT` and similar; `envForContainedChildProcess`). This covers `run_shell`,
-`run_background`, todo checks and loopback-hosted tasks, and applies to the caller's env overlay too.
-A contained command has no network, so it has no use for them. Removing them means a command the
-harm gate wrongly passed cannot print them, write them into the workspace or pass them to a later
-approved step. A contained run that genuinely needs one names it in `keepCredentialEnv`, which a
-scoped network plan does for its `GH_TOKEN`. Commands approved to run outside the sandbox, and the
-user's own terminal, keep the full environment. Outbound requests to remote models also redact JWTs,
-kubeconfig credential fields and `.npmrc` auth (`redact-secrets.ts`): containment cannot stop a
-contained command from showing a workspace file to the model, and the file tools read the same files.
+project sandbox through the local runtime also loses the user's inherited tool and cloud
+credentials (`envForContainedChildProcess`): `GITHUB_TOKEN`, `GH_TOKEN`, `AWS_*` keys, registry
+tokens, names ending in `_TOKEN`, `_SECRET`, `_PASSWORD`, `_PASS`, `_PWD`, `_API_KEY`, `_PAT`,
+`_MASTER_KEY` and similar, prefix families such as `OP_SESSION_*` and `TF_TOKEN_*`, URLs carrying a
+password, and `GIT_CONFIG_VALUE_<n>` entries that set an auth header. It is a best-effort name list,
+not an allowlist, because contained builds need most of the environment.
+
+- **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
+  Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
+  fs server). It applies to the caller's env overlay too.
+- **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
+  outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
+  environment they had.
+
+Contained commands have no general network; loopback-hosted tasks can still reach `localhost`, so
+a dev server that logs in to a local database or Vault with a stripped `*_PASSWORD` or
+`VAULT_TOKEN` now fails there. Removing the credentials means a command the harm gate wrongly passed
+cannot print them, write them into the workspace or pass them to a later approved step. A future
+contained run that genuinely needs one, such as a scoped network plan's `GH_TOKEN`, must add an
+explicit exemption for it. Outbound requests to remote models also redact JWTs, kubeconfig
+credential fields and `.npmrc` auth (`redact-secrets.ts`): containment cannot stop a contained
+command from showing a workspace file to the model, and the file tools read the same files.
 
 | Control                          | Scope and restriction                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

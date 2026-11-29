@@ -188,10 +188,7 @@ export function createLocalExecutionRuntime(
           // env, overlay included: callers pass a copy of `process.env` there.
           env: withSandboxShellPath(
             withSandboxTmpEnv(
-              envForContainedChildProcess(
-                mergeSpawnEnv(strippedBaseEnv(env), request.env),
-                local.keepCredentialEnv,
-              ),
+              envForContainedChildProcess(mergeSpawnEnv(strippedBaseEnv(env), request.env)),
               tmpDir,
             ),
           ),

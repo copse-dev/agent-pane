@@ -138,6 +138,27 @@ describe('redactSecrets — workspace credential files', () => {
     assert.equal(out, '//registry.npmjs.org/:_authToken=[REDACTED_NPM_TOKEN]')
   })
 
+  it('leaves source code with the same keys alone', () => {
+    for (const text of [
+      '      token: runInput.egressToken,',
+      'token: getComputedStyle(document.documentElement).getPropertyValue(x)',
+      '  token: options.githubToken,',
+      '  token: options.githubToken',
+      '    _password = get_password_from(vault)',
+      '  let _auth = createAuthClient(config)',
+    ]) {
+      assert.equal(redactSecrets(text), text)
+    }
+  })
+
+  it('stays fast on long runs of blank lines', () => {
+    for (const text of ['\n'.repeat(100_000), ' \n'.repeat(50_000)]) {
+      const started = performance.now()
+      assert.equal(redactSecrets(text), text)
+      assert.ok(performance.now() - started < 500, 'redaction backtracked on blank lines')
+    }
+  })
+
   it('leaves short or templated values alone', () => {
     for (const text of [
       'token: ${{ secrets.GITHUB_TOKEN }}',

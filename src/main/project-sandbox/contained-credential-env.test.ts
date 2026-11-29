@@ -2,8 +2,7 @@
  * A command contained in the project sandbox never sees the user's tool or
  * cloud credentials: not from ASRT's wrap env (process.env verbatim on POSIX)
  * and not from a caller's overlay, which run_shell builds from process.env.
- * Only a credential the caller selected for that run (`keepCredentialEnv`)
- * reaches it. Outside the sandbox nothing changes: an approved `gh` or `aws`
+ * Outside the sandbox nothing changes: an approved `gh` or `aws`
  * still gets its token.
  */
 import { describe, it } from 'node:test'
@@ -90,16 +89,6 @@ describe('contained commands get no inherited credentials', () => {
       request(tmpdir(), 'printf "%s" "${GHCR_PAT:-unset}|${GITHUB_TOKEN:-unset}"'),
     )
     assert.equal(await done(execution.child), 'unset|unset')
-  })
-
-  it('keeps a credential the caller selected for this run', async () => {
-    const runtime = runtimeWithWrapEnv({})
-    const execution = await runtime.exec(
-      request(tmpdir(), 'printf "%s|%s" "${GH_TOKEN:-unset}" "${GITHUB_TOKEN:-unset}"', {
-        local: { sandbox: true, keepCredentialEnv: ['GH_TOKEN'], plan: () => ({ config: {} }) },
-      }),
-    )
-    assert.equal(await done(execution.child), `${CANARIES['GH_TOKEN'] ?? ''}|unset`)
   })
 
   it('leaves an approved command outside the sandbox its credentials', async () => {

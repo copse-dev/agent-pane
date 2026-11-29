@@ -103,10 +103,7 @@ async function main(): Promise<void> {
       cwd: request.cwd,
       env: withSandboxShellPath(
         withSandboxTmpEnv(
-          envForContainedChildProcess(
-            { ...envForRendererChildProcess(baseEnv), ...request.env },
-            request.keepCredentialEnv,
-          ),
+          envForContainedChildProcess({ ...envForRendererChildProcess(baseEnv), ...request.env }),
           tmpDir,
         ),
       ),

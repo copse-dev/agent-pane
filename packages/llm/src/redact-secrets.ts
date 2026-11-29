@@ -114,18 +114,24 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
   },
   // kubeconfig credentials (`kubectl config view --raw`, a checked-out
   // `kubeconfig.staging`): a YAML key that only ever holds a secret, followed by
-  // a long value. The key and indentation are kept so the structure still reads.
+  // a long value that is the whole rest of the line and contains a digit, so
+  // code such as `token: options.githubToken,` is left alone. Only horizontal
+  // whitespace is matched, keeping the pattern linear on runs of blank lines.
+  // The key and indentation are kept so the structure still reads.
   {
     label: 'KUBECONFIG_CREDENTIAL',
     regex:
-      /^(\s*(?:-\s+)?(?:client-key-data|token|id-token|refresh-token|access-token)\s*:\s*["']?)([A-Za-z0-9._~+/=-]{16,})/gm,
+      /^([ \t]*(?:-[ \t]+)?(?:client-key-data|token|id-token|refresh-token|access-token)[ \t]*:[ \t]*["']?)((?=[A-Za-z._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,})(?=["']?[ \t]*$)/gm,
     replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
   },
   // npm/pnpm/yarn registry auth in an `.npmrc`: `//registry/:_authToken=…`,
-  // `_auth=…`, `_password=…`. The registry prefix is kept.
+  // `_auth=…`, `_password=…`. The value must be the rest of the line and contain
+  // a digit, so code like `_auth = createAuthClient(config)` is left alone. The
+  // registry prefix is kept.
   {
     label: 'NPM_TOKEN',
-    regex: /((?:^|[\s:])_(?:authToken|auth|password)\s*=\s*["']?)([A-Za-z0-9._~+/=-]{8,})/gm,
+    regex:
+      /((?:^|[ \t:])_(?:authToken|auth|password)[ \t]*=[ \t]*["']?)((?=[A-Za-z._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,})(?=["']?[ \t]*$)/gm,
     replace: (_match, prefix: string): string => `${prefix}${placeholder('NPM_TOKEN')}`,
   },
   // Generic `Authorization: Bearer <token>` / `Authorization: Basic <token>`
