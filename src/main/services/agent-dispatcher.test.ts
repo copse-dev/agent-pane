@@ -211,15 +211,27 @@ describe('AgentDispatcher', () => {
       priorTodos: [],
     }
 
-    it('fills the model, reasoning and execution mode a wake leaves out', async () => {
+    it('fills the model and reasoning a wake leaves out, and runs it Copse managed', async () => {
       const options = await runOptions(wakePayload, {
         model: 'lmstudio:qwen3-coder',
         reasoning: 'high',
-        executionMode: 'agent',
       })
       assert.equal(options.model, 'lmstudio:qwen3-coder')
       assert.equal(options.reasoning, 'high')
-      assert.equal(options.executionMode, 'agent')
+      assert.equal(options.executionMode, undefined)
+    })
+
+    it('drops an execution mode a payload main built names', async () => {
+      // Nobody sent this turn, and the only record of a thread's mode is
+      // metadata the renderer writes, so no caller can carry one through.
+      const options = await runOptions({ ...wakePayload, executionMode: 'agent' }, null)
+      assert.equal(options.executionMode, undefined)
+      const filled = await runOptions(
+        { ...wakePayload, executionMode: 'agent' },
+        { model: 'lmstudio:qwen3-coder' },
+      )
+      assert.equal(filled.model, 'lmstudio:qwen3-coder')
+      assert.equal(filled.executionMode, undefined)
     })
 
     it('keeps what the payload names', async () => {
@@ -233,11 +245,11 @@ describe('AgentDispatcher', () => {
     })
 
     it('never fills a renderer-built payload from saved metadata', async () => {
-      // The renderer left executionMode and reasoning out because the chat has
-      // none; a slower meta.json write must not put them back.
+      // The renderer left reasoning out because the chat has none; a slower
+      // meta.json write must not put it back.
       const options = await runOptions(
         { ...wakePayload, model: 'claude-sonnet-4-6' },
-        { model: 'lmstudio:qwen3-coder', reasoning: 'high', executionMode: 'agent' },
+        { model: 'lmstudio:qwen3-coder', reasoning: 'high' },
         { payloadCarriesSelection: true },
       )
       assert.equal(options.model, 'claude-sonnet-4-6')
@@ -250,6 +262,32 @@ describe('AgentDispatcher', () => {
       assert.equal(options.model, undefined)
       assert.equal(options.reasoning, undefined)
       assert.equal(options.executionMode, undefined)
+    })
+
+    it('runs a turn the user sends in the execution mode the chat chose', async () => {
+      const seen: Array<Parameters<AgentDispatcherDependencies['run']>[5]> = []
+      const dispatcher = new AgentDispatcher(
+        host,
+        registry,
+        dependencies({
+          loadThreadSelection: async () => {
+            throw new Error('a send carries its own selection')
+          },
+          run: async (_threadId, userContent, priorMessages, _host, _registry, options) => {
+            seen.push(options)
+            return {
+              usage: { inputTokens: 0, outputTokens: 0 },
+              messages: [...priorMessages, { role: 'user', content: userContent }],
+            }
+          },
+        }),
+      )
+      await dispatcher.dispatch(
+        request({ payload: { ...wakePayload, model: 'acp:codex-acp', executionMode: 'agent' } }),
+      )
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0]?.model, 'acp:codex-acp')
+      assert.equal(seen[0].executionMode, 'agent')
     })
   })
 

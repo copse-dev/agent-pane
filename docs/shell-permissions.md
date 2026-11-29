@@ -92,6 +92,14 @@ the [auto-approval guide](user/auto-approval.md) explains the user-facing contro
 | ACP permission mode              | Agent-specific session mode, additional to Copse's gate and sandbox. Sandboxed Claude presets may default to acceptEdits; unsandboxed/SSH presets do not receive that default. Remembered ACP grants are per agent and tool kind; a request that runs a command is never remembered, so every command reaches the shell gate. See [ACP permission requests](#acp-permission-requests).                   |
 | Agent managed thread mode        | Opt-in per thread for external coding agents. Copse does not apply its process sandbox and selects the agent-advertised Auto/Default session mode when available. The agent's permission requests are presented without Copse's shell classifier, remembered grants, or edit auto-approval. Copse's native-tool bridge remains available and every bridged call still uses the ordinary Copse tool gate. |
 
+Agent managed thread mode reaches only the turns the window sends, which carry the mode the chat
+shows. That includes queued follow-ups the window drains itself (hook follow-ups, send-now,
+cross-thread prompts, code-block follow-ups). A turn main dispatches on its own (a wake, a restart
+continuation, a turn host's wake) runs Copse managed: the thread's saved mode is renderer-writable
+metadata, not a choice main recorded (`mainStartedTurnPayload` in `agent-dispatcher.ts`). Such a
+wake on an Agent managed external-agent thread starts a separate Copse managed session, which
+replaces the live Agent managed process.
+
 The experimental `isolated_copse` tool asks for a fresh, non-rememberable grant before
 starting Linux Copse in an Apple container VM. The grant belongs to the invoking
 project/thread, expires after 15 minutes, and includes at most 100,000 input/output tokens
