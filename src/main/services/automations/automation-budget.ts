@@ -78,6 +78,19 @@ export async function rejectExternalAutomationBudget(
   }
 }
 
+/**
+ * A run with an allowance stays in this process: a host on another machine
+ * makes its model calls where no reservation is taken. An unreadable record
+ * counts as one, so the in-process run reports it.
+ */
+export async function hasAutomationBudget(projectId: string, threadId: string): Promise<boolean> {
+  try {
+    return (await readBudget(budgetPath(projectId, threadId))) !== null
+  } catch {
+    return true
+  }
+}
+
 /** Detached queues cannot carry a run's allowance through IPC or a restart. */
 export async function rejectAutomationBudgetDelegation(owner?: {
   projectId: string
