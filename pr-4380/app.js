@@ -36,8 +36,9 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-NQBSU4VO.js";
+} from "./chunks/chunk-ZWM3AQ7K.js";
 import "./chunks/chunk-X6JZSFJR.js";
+import "./chunks/chunk-EPQ747CR.js";
 import {
   init_icons,
   init_unknown_value,
@@ -46,8 +47,10 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-HIIVOQP4.js";
-import "./chunks/chunk-OB2CWITE.js";
+} from "./chunks/chunk-JSCSK6EX.js";
+import "./chunks/chunk-WL34AAUC.js";
+import "./chunks/chunk-QFUPXTRM.js";
+import "./chunks/chunk-EMIRHVRH.js";
 import {
   __commonJS,
   __esm
@@ -115,6 +118,7 @@ function parseAgentRunPayload(rawPrompt) {
         ...typeof parsed["workingBrief"] === "string" ? { workingBrief: parsed["workingBrief"] } : {},
         ...typeof parsed["model"] === "string" && parsed["model"] ? { model: parsed["model"] } : {},
         ...isReasoningLevel(parsed["reasoning"]) ? { reasoning: parsed["reasoning"] } : {},
+        ...typeof parsed["profileId"] === "string" && parsed["profileId"] ? { profileId: parsed["profileId"] } : {},
         ...typeof parsed["turnTreeId"] === "string" && parsed["turnTreeId"] ? { turnTreeId: parsed["turnTreeId"] } : {},
         ...typeof parsed["continuationBudgetUsed"] === "number" && Number.isFinite(parsed["continuationBudgetUsed"]) ? { continuationBudgetUsed: parsed["continuationBudgetUsed"] } : {},
         ...reviewContext !== void 0 ? { reviewContext } : {}
@@ -203,7 +207,7 @@ async function playTrace(trace, emit, options = {}) {
     if (chunk.type === "text" || chunk.type === "reasoning") {
       for (const slice of sliceForStreaming(chunk.text, sliceChars)) {
         if (aborted()) return;
-        emit({ type: chunk.type, text: slice });
+        emit({ ...chunk, text: slice });
         await pause(slice.length / charsPerSecond * 1e3);
       }
       continue;
@@ -5960,6 +5964,8 @@ function createDemoApi(scenario2, options = {}) {
       },
       isTrusted: () => resolved(true),
       setTrusted: emptyArray,
+      trustFromApproval: () => resolved(true),
+      trustOfferDetails: () => resolved(null),
       unsandboxedProjectHooks: emptyArray,
       // The demo bundle is browser-targeted (no `node:path`), and demo paths are
       // display-only POSIX strings, so join by hand rather than importing path.
@@ -6231,6 +6237,9 @@ function createDemoApi(scenario2, options = {}) {
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -6458,7 +6467,9 @@ function createDemoApi(scenario2, options = {}) {
           prRefs: []
         }))
       ),
-      listOrphans: emptyArray
+      listOrphans: emptyArray,
+      listExternalSessions: () => resolved({ sessions: [], sourcesFound: [] }),
+      importExternalSessions: () => resolved({ imported: [], alreadyImported: [], failed: [] })
     },
     openRouter: { models: emptyArray },
     models: {
@@ -6944,6 +6955,8 @@ function createDemoApi(scenario2, options = {}) {
         currentBranch = branch;
         return resolvedVoid();
       },
+      setPathStaged: () => resolved({ ok: false, message: "The demo has no git checkout." }),
+      setLinesStaged: () => resolved({ ok: false, message: "The demo has no git checkout." }),
       listBranches: () => resolved([
         { name: currentBranch, lastCommitDate: DEMO_TIME },
         { name: "main", lastCommitDate: DEMO_TIME }
@@ -6978,6 +6991,8 @@ function createDemoApi(scenario2, options = {}) {
       createPrForThread: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       rerunFailedRuns: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       approvePr: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
+      replyToReviewThread: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
+      setReviewThreadResolved: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       markPrReady: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       enableAutoMerge: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" })
     },
@@ -7522,7 +7537,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-A6NNIYM4.js").then(async (main) => {
+    void import("./chunks/main-57D5MQR2.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
