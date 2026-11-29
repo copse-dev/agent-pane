@@ -16,6 +16,7 @@ import { getProjectRoot } from '../services/workspace.ts'
 import { THEME_BACKGROUND } from '@shared/theme.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
 import { renderTextBlock } from '@copse/agent/build-text-with-attachments.ts'
+import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
 
 const PROTECTED_PROMPT_PARTITION = 'protected-prompt'
 const PROTECTED_PROMPT_INTERRUPTION_TIMEOUT_MS = 1_000
@@ -358,24 +359,24 @@ export class ProtectedPromptReviewService {
 
   constructor(ipcMain: IpcMain) {
     ipcMain.handle('protected-prompt:submit', (event, submission: unknown) => {
+      const pending = this.assertReviewSender(event)
       const parsed = submissionSchema.parse(submission)
-      const pending = this.trustedPending(event)
       this.finishPending(
         pending,
         pending.interruption.isRequested ? { kind: 'interrupted', text: parsed.text } : parsed,
       )
     })
     ipcMain.handle('protected-prompt:cancel', (event, draft: unknown) => {
+      const pending = this.assertReviewSender(event)
       const parsed = submissionSchema.parse(draft)
-      const pending = this.trustedPending(event)
       this.finishPending(
         pending,
         pending.interruption.isRequested ? { kind: 'interrupted', text: parsed.text } : null,
       )
     })
     ipcMain.handle('protected-prompt:interrupted', (event, draft: unknown) => {
+      const pending = this.assertReviewSender(event)
       const parsed = submissionSchema.parse(draft)
-      const pending = this.trustedPending(event)
       if (!pending.interruption.isRequested) {
         throw new Error('Protected prompt draft arrived without an interruption request')
       }
@@ -506,9 +507,10 @@ export class ProtectedPromptReviewService {
     }
   }
 
-  private trustedPending(event: IpcMainInvokeEvent): PendingReview {
+  /** Only the review window's own main frame may answer it. */
+  private assertReviewSender(event: IpcMainInvokeEvent): PendingReview {
     const pending = this.pending.get(event.sender.id)
-    if (!pending || pending.window.webContents !== event.sender) {
+    if (!pending || !isWindowMainFrameSender(event, pending.window)) {
       throw new Error('Protected prompt response came from an untrusted window')
     }
     return pending
