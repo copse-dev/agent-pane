@@ -106,9 +106,9 @@ describe('hook cards in the transcript', function () {
     mkdirSync(SCREENSHOT_DIR, { recursive: true })
     await withCaptureFrame(async () => {
       await prepareE2eScreenshot({ width: 1280, height: 1400 })
-      // The window is capped at the 1024px-tall test display, so the overview
-      // does not fit from the top: scroll just far enough to bring the
-      // hook-started follow-up fully into view.
+      // Keep the overview at its start when it fits. In a shorter viewport,
+      // bring the hook-started follow-up into view and let the complete
+      // target and hit-test assertions verify the result.
       await browser.execute(() => {
         const list = document.querySelector('.messages-list')
         const origin = document.querySelector('.msg-hook-origin[data-hook-id="todo-closeout"]')

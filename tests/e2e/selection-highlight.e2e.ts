@@ -5,7 +5,12 @@ import {
   seedE2eViewport,
   seedStableWorkspace,
 } from './helpers/seed-config.ts'
-import { saveAppScreenshot } from './helpers/screenshot.ts'
+import {
+  prepareE2eScreenshot,
+  savePreparedAppScreenshot,
+  waitForSettledLayout,
+  withCaptureFrame,
+} from './helpers/screenshot.ts'
 
 /**
  * Selected text has to stay readable, and the app cannot lean on Chromium for
@@ -155,10 +160,10 @@ async function recordReplyDismissals(): Promise<void> {
 /**
  * What the capture must show: the passage painted as selected and the reply
  * box open beside it. `highlightSnapshot` only proves the selection existed
- * when it ran; the shell resize, layout and index waits in `saveAppScreenshot`
- * all come after it. Anything in between that dismisses the reply (a scroll, a
+ * when it ran. Anything afterwards that dismisses the reply (a scroll, a
  * window blur, a re-render) clears the highlight and closes the box, so check
- * both again inside the capture frame and once more after it. Dismissal never
+ * both immediately before and after the image, while the capture frame is
+ * still active. Restoring the shell afterwards can legitimately close it. Dismissal never
  * reopens by itself, so state that survives the capture was in the frame.
  */
 async function expectSelectionReplyVisible(expectedText: string): Promise<void> {
@@ -248,6 +253,16 @@ async function waitForTodoRowsSettled(expected: number): Promise<void> {
   )
 }
 
+/** Frame and settle before opening the reply; capture must not resize it away. */
+async function withSelectionCapture(capture: () => Promise<void>): Promise<void> {
+  await withCaptureFrame(async () => {
+    await prepareE2eScreenshot()
+    await waitForTodoRowsSettled(3)
+    await waitForSettledLayout('#app')
+    await capture()
+  })
+}
+
 describe('selected text stays visible', () => {
   before(async () => {
     process.env['COPSE_PANEL_MOCK_LLM'] = '1'
@@ -255,7 +270,9 @@ describe('selected text stays visible', () => {
     process.env['OPENAI_API_KEY'] = ''
     resetUserData()
     seedConversationVisualHierarchyFixture(seedStableWorkspace())
-    seedE2eViewport({ width: 1280, height: 800 })
+    // The capture must frame the shell before opening a transient selection reply.
+    // Start wider/taller so the canonical capture really has to reflow it.
+    seedE2eViewport({ width: 1440, height: 900 })
     await browser.reloadSession()
     await $('[data-message-id="msg-assistant-result"] .message-text').waitForExist({
       timeout: 30_000,
@@ -267,43 +284,43 @@ describe('selected text stays visible', () => {
   })
 
   it('highlights selected prose with a readable pair in both themes', async () => {
-    const darkText = await selectAssistantText()
-    const dark = await highlightSnapshot()
-    expect(dark).not.toBeNull()
-    // The rule must set both halves: a background alone leaves the text its own
-    // colour, which is exactly the unreadable UA behaviour being replaced.
-    expect(dark?.rule).toEqual({
-      background: 'var(--selection-bg)',
-      color: 'var(--selection-text)',
+    await withSelectionCapture(async () => {
+      const darkText = await selectAssistantText()
+      const dark = await highlightSnapshot()
+      expect(dark).not.toBeNull()
+      // The rule must set both halves: a background alone leaves the text its own
+      // colour, which is exactly the unreadable UA behaviour being replaced.
+      expect(dark?.rule).toEqual({
+        background: 'var(--selection-bg)',
+        color: 'var(--selection-text)',
+      })
+      expect(dark?.replyRule).toEqual(dark?.rule)
+      expect(dark?.selectionBackground).toBe('#2f6fd0')
+      expect(dark?.selectionText).toBe('#ffffff')
+      expect(dark?.selectionContrast).toBeGreaterThanOrEqual(4.5)
+      expect(dark?.currentMatchContrast).toBeGreaterThanOrEqual(4.5)
+      expect(darkText.length).toBeGreaterThan(0)
+      expect(dark?.selectedText).toBe(darkText)
+      await expectSelectionReplyVisible(darkText)
+      await savePreparedAppScreenshot('selection-highlight-dark.png')
+      await expectSelectionReplyVisible(darkText)
     })
-    expect(dark?.replyRule).toEqual(dark?.rule)
-    expect(dark?.selectionBackground).toBe('#2f6fd0')
-    expect(dark?.selectionText).toBe('#ffffff')
-    expect(dark?.selectionContrast).toBeGreaterThanOrEqual(4.5)
-    expect(dark?.currentMatchContrast).toBeGreaterThanOrEqual(4.5)
-    expect(darkText.length).toBeGreaterThan(0)
-    expect(dark?.selectedText).toBe(darkText)
-    await waitForTodoRowsSettled(3)
-    await saveAppScreenshot('selection-highlight-dark.png', undefined, () =>
-      expectSelectionReplyVisible(darkText),
-    )
-    await expectSelectionReplyVisible(darkText)
 
     await switchTheme('light')
-    const lightText = await selectAssistantText()
-    const light = await highlightSnapshot()
-    expect(light?.selectionBackground).toBe('#b0d3ff')
-    expect(light?.selectionText).toBe('#10243b')
-    expect(light?.selectionContrast).toBeGreaterThanOrEqual(4.5)
-    expect(light?.replyRule).toEqual(light?.rule)
-    expect(light?.selectedText).toBe(lightText)
-    // The light theme darkens --accent while --text-on-accent tracks the raw
-    // accent, so the current search match must not be built from that pair.
-    expect(light?.currentMatchContrast).toBeGreaterThanOrEqual(4.5)
-    await waitForTodoRowsSettled(3)
-    await saveAppScreenshot('selection-highlight-light.png', undefined, () =>
-      expectSelectionReplyVisible(lightText),
-    )
-    await expectSelectionReplyVisible(lightText)
+    await withSelectionCapture(async () => {
+      const lightText = await selectAssistantText()
+      const light = await highlightSnapshot()
+      expect(light?.selectionBackground).toBe('#b0d3ff')
+      expect(light?.selectionText).toBe('#10243b')
+      expect(light?.selectionContrast).toBeGreaterThanOrEqual(4.5)
+      expect(light?.replyRule).toEqual(light?.rule)
+      expect(light?.selectedText).toBe(lightText)
+      // The light theme darkens --accent while --text-on-accent tracks the raw
+      // accent, so the current search match must not be built from that pair.
+      expect(light?.currentMatchContrast).toBeGreaterThanOrEqual(4.5)
+      await expectSelectionReplyVisible(lightText)
+      await savePreparedAppScreenshot('selection-highlight-light.png')
+      await expectSelectionReplyVisible(lightText)
+    })
   })
 })
