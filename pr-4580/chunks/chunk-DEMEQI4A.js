@@ -46593,7 +46593,7 @@ function createSshWorkspaceSection(api, opts = {}) {
       el(
         "p",
         { class: "field-hint" },
-        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read your keys while a turn runs. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
+        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can copy your keys while a turn runs and keep using them until you revoke them at the provider. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
       ),
       ...providers.length > 0 && !ownKeys ? [
         el(
