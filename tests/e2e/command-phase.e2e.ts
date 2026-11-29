@@ -8,6 +8,8 @@ import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/
 import { saveAppScreenshot, saveElementScreenshot } from './helpers/screenshot.ts'
 import { waitForAgentIdle } from './helpers.ts'
 import { submitComposer } from './helpers/composer.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
+import { expectSeededMainBranch } from './helpers/branch-readiness.ts'
 
 const PROJECT_ID = 'e2e-command-phase'
 
@@ -41,6 +43,7 @@ describe('command phases on the tool card (#3956)', function () {
 
   before(async () => {
     resetUserData()
+    writeE2eEnv({ COPSE_PANEL_MOCK_BRANCH: '' })
     seedEmptyProject(seedStableWorkspace(), PROJECT_ID, {
       subagentsEnabled: false,
       model: 'claude-sonnet-4-6',
@@ -69,7 +72,9 @@ describe('command phases on the tool card (#3956)', function () {
     await expectLatestPhase('awaiting_approval', 'Waiting for approval')
     // The activity row agrees: a command waiting on the user is not running.
     await expect($('.agent-activity')).toHaveText(expect.stringContaining('Waiting for approval…'))
-    await saveAppScreenshot('command-phase-awaiting-approval.png')
+    await saveAppScreenshot('command-phase-awaiting-approval.png', undefined, async () => {
+      await expectSeededMainBranch(PROJECT_ID)
+    })
 
     await dialog.$('.approval-reject').click()
     await waitForAgentIdle(30_000)
