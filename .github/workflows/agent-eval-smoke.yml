@@ -1,0 +1,72 @@
+name: Agent eval harness smoke
+
+# The real-model agent eval (`wdio.eval.conf.ts` + `tests/e2e/agent-eval-drive.e2e.ts`)
+# only runs on the LM_EVAL_RUNNER lane, which needs a configured model host. Without a
+# runner nothing exercised the harness, so a change that broke it went unnoticed until the
+# next real-model run (#4387). This workflow drives the same harness end to end with the
+# scripted mock model (`COPSE_EVAL_USE_MOCK=1`), which needs no model or credentials, and
+# runs `validate:browser-tools`, the live Electron check of the built-in browser tools that
+# no other automation runs.
+#
+# ADVISORY, not a required check: it is not part of the `CI Passed` aggregate (pinned by
+# scripts/ci-workflow-invariants.test.ts).
+on:
+  pull_request:
+    paths:
+      - 'wdio.eval.conf.ts'
+      - 'tests/e2e/agent-eval-drive.e2e.ts'
+      - 'tests/e2e/scenarios/**'
+      - 'tests/e2e/helpers/agent-eval-*.ts'
+      - 'scripts/run-e2e.mts'
+      - 'scripts/validate-browser-tools.mts'
+      - 'src/main/services/browser/**'
+      - '.github/workflows/agent-eval-smoke.yml'
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-eval-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Mock agent eval and browser tools
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Same provisioning as the e2e job: ASRT needs bubblewrap and socat, and
+      # Electron's sandbox needs unprivileged user namespaces.
+      - name: Install Linux sandbox dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap socat xvfb
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      # The eval drives the packaged renderer through Electron, so the bundle has
+      # to exist before WDIO launches.
+      - run: npm run build
+      - name: Agent eval harness with the mock model
+        env:
+          COPSE_EVAL_USE_MOCK: '1'
+        run: npm run test:e2e:agent-eval
+      - name: Built-in browser tools in live Electron
+        run: xvfb-run -a npm run validate:browser-tools
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: agent-eval-smoke
+          path: tests/e2e/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
