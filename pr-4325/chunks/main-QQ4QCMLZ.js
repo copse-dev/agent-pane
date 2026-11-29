@@ -22273,6 +22273,9 @@ function hydrationFailureEl() {
     el("span", { class: "conversation-hydrating-label" }, "Couldn\u2019t load the conversation.")
   );
 }
+function userActionsMenuId(threadId, msgId) {
+  return `msg-actions-menu-${threadId}-${msgId}`.replace(/[^A-Za-z0-9_-]/g, "_");
+}
 function mountConversation(root, store2, api2, options = {}) {
   showAcpTransportNoiseDisclosure = () => store2.getState().developerMode;
   const scrollArea = el("div", { class: "conversation-scroll" });
@@ -23158,13 +23161,59 @@ function mountConversation(root, store2, api2, options = {}) {
       runResend(threadId);
     });
     const sideChat = buildSideChatAction(threadId, msgId);
-    const actions = el(
+    const menuId = userActionsMenuId(threadId, msgId);
+    const trigger = el(
+      "button",
+      {
+        class: "msg-action msg-actions-trigger",
+        type: "button",
+        title: "Message actions",
+        "aria-label": "Message actions",
+        "aria-expanded": "false",
+        "aria-controls": menuId
+      },
+      "\u22EF"
+    );
+    const menu = el(
       "div",
-      { class: "msg-actions" },
+      { class: "msg-actions-menu", id: menuId },
       fork,
       ...sideChat ? [sideChat] : [],
       resend
     );
+    const actions = el("div", { class: "msg-actions" }, trigger, menu);
+    const closeActions = () => {
+      actions.classList.remove("is-open");
+      trigger.setAttribute("aria-expanded", "false");
+      document.removeEventListener("click", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+    const closeOnOutsideClick = (event) => {
+      if (event.target instanceof Node && !actions.contains(event.target)) closeActions();
+    };
+    const closeOnEscape = (event) => {
+      if (event.key !== "Escape") return;
+      closeActions();
+      if (event.target instanceof Node && actions.contains(event.target)) trigger.focus();
+    };
+    actions.addEventListener("focusout", (event) => {
+      if (!document.hasFocus()) return;
+      if (event.relatedTarget instanceof Node && actions.contains(event.relatedTarget)) return;
+      closeActions();
+    });
+    trigger.addEventListener("click", () => {
+      if (actions.classList.contains("is-open")) {
+        closeActions();
+      } else {
+        actions.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+        document.addEventListener("click", closeOnOutsideClick);
+        document.addEventListener("keydown", closeOnEscape);
+      }
+    });
+    actions.addEventListener("click", (event) => {
+      if (event.target !== trigger) closeActions();
+    });
     const message2 = getThreadById(store2, threadId)?.messages.find((item) => item.id === msgId);
     if ((message2?.images?.length ?? 0) > 0) {
       const imageCount = message2?.images?.length ?? 0;
@@ -23180,7 +23229,7 @@ function mountConversation(root, store2, api2, options = {}) {
       resendWithoutImages.addEventListener("click", () => {
         runResend(threadId, false);
       });
-      actions.append(resendWithoutImages);
+      menu.append(resendWithoutImages);
     }
     return actions;
   }
