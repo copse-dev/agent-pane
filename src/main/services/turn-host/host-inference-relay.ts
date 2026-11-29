@@ -13,8 +13,11 @@ import {
   hostInferRequestSchema,
   MAX_OPEN_INFERENCES,
   type HostInferRequest,
+  type HostKeyLease,
+  type LeasedRoute,
   type TurnHostClient,
 } from './turn-host-protocol.ts'
+import { callTokens, TURN_TOKEN_BUDGET } from './turn-token-budget.ts'
 
 /**
  * A worker's model calls, made by the app that attached to it
@@ -37,7 +40,19 @@ import {
  * `infer-alive` each minute while it works): a line that stalled without
  * closing must not hold a turn for ever. At most {@link MAX_OPEN_INFERENCES}
  * calls are open at once; later ones wait for one to end.
+ *
+ * A turn the app sent with leased keys makes its calls for those models here,
+ * with them, so it carries on while the app is away (R3 step 4). The keys live
+ * only in this process, for that turn: they go when it ends, and no call is
+ * made with them once they expire. Other models still go to the app.
  */
+
+/** Make a provider for a leased model, with the leased key. */
+export type LeasedProviderBuilder = (
+  route: LeasedRoute,
+  promptCacheKey: string | undefined,
+  opts: BuildProviderOptions,
+) => LLMProvider
 
 /** How long a reply may go without a chunk before its call fails. */
 export const QUIET_LIMIT_MS = 10 * 60_000
@@ -77,10 +92,24 @@ export class HostInferenceRelay {
   private readonly slotWaiters = new Set<() => void>()
   private readonly createId: () => string
   private readonly quietLimitMs: number
+  /** The keys each thread's turn was leased, by thread. */
+  /** Each thread's leased keys, and what its calls with them have been charged. */
+  private readonly leases = new Map<string, { lease: HostKeyLease; spent: number }>()
+  private readonly buildLeased: LeasedProviderBuilder | undefined
+  private readonly now: () => number
 
-  constructor(options: { createId?: () => string; quietLimitMs?: number } = {}) {
+  constructor(
+    options: {
+      createId?: () => string
+      quietLimitMs?: number
+      buildLeased?: LeasedProviderBuilder
+      now?: () => number
+    } = {},
+  ) {
     this.createId = options.createId ?? randomUUID
     this.quietLimitMs = options.quietLimitMs ?? QUIET_LIMIT_MS
+    this.buildLeased = options.buildLeased
+    this.now = options.now ?? Date.now
   }
 
   attach(client: TurnHostClient): void {
@@ -90,10 +119,35 @@ export class HostInferenceRelay {
     for (const wake of waiters) wake()
   }
 
-  /** `client` sent the turn that runs `threadId` now; null when no app did. */
-  placed(threadId: string, client: TurnHostClient | null): void {
-    if (client === null) this.placers.delete(threadId)
-    else this.placers.set(threadId, client)
+  /**
+   * `client` sent the turn that runs `threadId` now, with the keys it leased
+   * for it; null when no app did, or the turn ended, which drops its keys.
+   */
+  placed(threadId: string, client: TurnHostClient | null, keys?: HostKeyLease): void {
+    this.leases.delete(threadId)
+    if (client === null) {
+      this.placers.delete(threadId)
+      return
+    }
+    this.placers.set(threadId, client)
+    if (keys !== undefined && keys.routes.length > 0)
+      this.leases.set(threadId, { lease: keys, spent: 0 })
+  }
+
+  /** This thread's turn's lease while it has not expired, and the route it gives `model`. */
+  private leasedRoute(
+    threadId: string | null,
+    model: string,
+  ): { route: LeasedRoute | undefined; held: { spent: number } } | undefined {
+    if (threadId === null || this.buildLeased === undefined) return undefined
+    const held = this.leases.get(threadId)
+    if (held === undefined) return undefined
+    if (this.now() >= held.lease.expiresAt) {
+      this.leases.delete(threadId)
+      return undefined
+    }
+    const route = held.lease.routes.find((candidate) => candidate.model === model)
+    return { route, held }
   }
 
   /** An app's line closed: its calls fail, and later ones go to another app. */
@@ -135,11 +189,30 @@ export class HostInferenceRelay {
   /** A provider for `model` whose calls the attached app makes. */
   provider(model: string, promptCacheKey?: string, opts: BuildProviderOptions = {}): LLMProvider {
     return {
-      stream: (messages, tools, signal, options) =>
-        this.stream(
-          { threadId: getActiveRunThread(), model, promptCacheKey, opts, messages, tools, options },
+      stream: (messages, tools, signal, options): AsyncIterable<ProviderStreamChunk> => {
+        const threadId = getActiveRunThread()
+        const leased = this.leasedRoute(threadId, model)
+        if (leased !== undefined) {
+          // A turn holding keys is charged here for every call, made here or
+          // relayed, as the app charges the calls it makes for a host: one
+          // cap for the whole turn, even with the laptop closed.
+          const tokens = callTokens(messages, tools, opts.maxOutputTokens)
+          if (leased.held.spent + tokens > TURN_TOKEN_BUDGET) return overBudget()
+          leased.held.spent += tokens
+        }
+        if (leased?.route !== undefined && this.buildLeased !== undefined) {
+          return this.buildLeased(leased.route, promptCacheKey, opts).stream(
+            messages,
+            tools,
+            signal,
+            options,
+          )
+        }
+        return this.stream(
+          { threadId, model, promptCacheKey, opts, messages, tools, options },
           signal,
-        ),
+        )
+      },
     }
   }
 
@@ -327,4 +400,11 @@ export class HostInferenceRelay {
       if (this.calls.delete(id)) client.send({ t: 'infer-cancel', id })
     }
   }
+}
+
+/** A call refused because its turn has spent its token budget. */
+async function* overBudget(): AsyncIterable<ProviderStreamChunk> {
+  await Promise.resolve()
+  yield* []
+  throw new Error('This turn has spent its token budget on the host.')
 }

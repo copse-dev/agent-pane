@@ -15,6 +15,7 @@ import {
   type DispatchState,
   type HostApprovalAnswer,
   type HostInferRequest,
+  type HostKeyLease,
   type HostProcessOp,
   type HostProcessRoot,
   type HostThreadPromptCommand,
@@ -244,6 +245,7 @@ export class TurnHostLink {
     threadId: string,
     payload: string,
     needs: TurnNeeds,
+    keys?: HostKeyLease,
   ): Promise<TurnPlacement> {
     if (!(await this.ensureConnected())) return 'app'
     const cannot = turnCannotRunOn(this.host?.capabilities ?? NO_CAPABILITIES, needs)
@@ -267,7 +269,14 @@ export class TurnHostLink {
       },
       done: ended.promise,
     })
-    this.send({ t: 'dispatch', id, projectId, threadId, payload })
+    this.send({
+      t: 'dispatch',
+      id,
+      projectId,
+      threadId,
+      payload,
+      ...(keys === undefined ? {} : { keys }),
+    })
     const placement = await placed.promise
     if (placement === 'host') await ended.promise
     this.pending.delete(id)

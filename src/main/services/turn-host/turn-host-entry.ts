@@ -23,6 +23,7 @@
  * Exit codes: 0 it went idle or retired; 2 another host already serves the
  * profile; 1 it could not start.
  */
+import type { LLMProvider } from '@copse/llm/wire-types.ts'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -138,10 +139,22 @@ async function main(): Promise<number> {
     setProjectSandboxEnabled(false)
   }
 
-  const relay = values['relay-inference'] ? new HostInferenceRelay() : undefined
-  if (relay !== undefined) {
-    const { setInferenceRelay } = await import('../providers/provider-selection.ts')
-    setInferenceRelay((model, promptCacheKey, opts) => relay.provider(model, promptCacheKey, opts))
+  let relay: HostInferenceRelay | undefined
+  if (values['relay-inference']) {
+    const { buildResolvedProvider, resolveTurnParameters, setInferenceRelay } =
+      await import('../providers/provider-selection.ts')
+    relay = new HostInferenceRelay({
+      // A leased model's call is made here, with this host's settings for
+      // the call's parameters and the key the user leased it.
+      buildLeased: (route, promptCacheKey, opts): LLMProvider =>
+        buildResolvedProvider(
+          { ...route.description, params: resolveTurnParameters(route.model, opts) },
+          route.apiKey,
+          promptCacheKey,
+        ),
+    })
+    const made = relay
+    setInferenceRelay((model, promptCacheKey, opts) => made.provider(model, promptCacheKey, opts))
   }
 
   const done = Promise.withResolvers<undefined>()
