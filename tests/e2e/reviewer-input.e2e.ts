@@ -188,6 +188,9 @@ describe('saved reviewer input', () => {
       turns: [{ user: ANSWER_PROMPT, responses: [{ text: ANSWER_REPLY }] }],
     })
     const panel = $('.reviewer-input-panel')
+    // Run on its own (burn-in isolation), the previous test has not opened Context.
+    if (!(await panel.isDisplayed())) await $('[aria-label="Open thread context"]').click()
+    await panel.waitForDisplayed({ timeout: 30_000 })
     const row = panel.$('[data-reviewer-input-id="request-tokens"]')
     await row.$('.reviewer-input-question').click()
     await row.$('.reviewer-input-option').click()
