@@ -6,7 +6,6 @@ import type { TodoItem } from '@shared/types/todo.ts'
 import type { MachineDispatchResult } from '@shared/types/machine-dispatch.ts'
 import { explicitAgentForMessage } from '@shared/threads/explicit-agent.ts'
 import { INTERRUPTED_TURN_CONTINUATION } from '@shared/turn-recovery.ts'
-import { isReasoningLevel } from '@copse/llm/model-parameters.ts'
 import type { LLMMessage } from '@copse/llm/wire-types.ts'
 import { workingBriefFromUserContent } from '@copse/agent/working-brief.ts'
 import { TODOS_TOOL_NAME } from '@copse/agent/plugins/todos-plugin.ts'
@@ -40,10 +39,12 @@ import {
  * usual "Continue" card. A thread last touched before the previous run started
  * was cut off longer ago, and is left alone too.
  *
- * Each continuation runs on the thread's own model, reasoning level and
- * execution mode, as the "Continue" button would send them
- * (`refreshAgentRunPayload`); otherwise a thread on an ACP or remote agent would
- * be continued by the Settings default.
+ * Each continuation runs on the thread's own model and reasoning level, which
+ * the dispatcher fills in from the thread's metadata as it does for every turn
+ * main starts; otherwise a thread on an ACP or remote agent would be continued
+ * by the Settings default. Unlike the "Continue" button it runs Copse managed
+ * even on an Agent managed thread, because nobody sent it
+ * (`mainStartedTurnPayload` in `agent-dispatcher.ts`).
  *
  * It resumes once per interruption. A thread whose newest prompt is already a
  * restart continuation was cut off again while resuming, so it is left for the
@@ -78,9 +79,6 @@ type ResumeThreadMeta = Pick<
   | 'todos'
   | 'workingBrief'
   | 'updatedAt'
-  | 'model'
-  | 'reasoning'
-  | 'executionMode'
 >
 
 /**
@@ -205,12 +203,8 @@ export async function resumeInterruptedTurns(
             invokedSkills: [],
             priorTodos,
             ...(thread.workingBrief !== undefined ? { workingBrief: thread.workingBrief } : {}),
-            // meta.json is read without checking these two; pass only valid values.
-            ...(typeof thread.model === 'string' && thread.model !== ''
-              ? { model: thread.model }
-              : {}),
-            ...(isReasoningLevel(thread.reasoning) ? { reasoning: thread.reasoning } : {}),
-            ...(thread.executionMode === 'agent' ? { executionMode: 'agent' as const } : {}),
+            // No model, reasoning or execution mode: the dispatcher applies
+            // the thread's selection to every turn main starts.
           },
         }
         const confirmed = savedStateMatchesHistory(
