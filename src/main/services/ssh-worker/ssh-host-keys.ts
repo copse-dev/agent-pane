@@ -44,7 +44,7 @@ interface StoredKey {
  * still points where it did when the key was saved, so editing the address,
  * or a new host that reuses a removed one's id, never hands it on.
  */
-function destinationOf(hostId: string): string | null {
+export function destinationOf(hostId: string): string | null {
   const host = findConfiguredSshHost(hostId)
   if (host === undefined) return null
   return JSON.stringify([host.host.trim(), host.user ?? '', host.port ?? 22])
@@ -153,12 +153,16 @@ export function sshHostUsesOwnKeys(hostId: string): boolean {
   return to !== null && readOwnKeyHosts().get(hostId) === to
 }
 
-/** Opt a host in to, or out of, taking this computer's own keys; false for a host not configured. */
-export function setSshHostUsesOwnKeys(hostId: string, on: boolean): boolean {
+/**
+ * Opt a host in to, or out of, taking this computer's own keys; false for a
+ * host not configured, or, given `expectedTo`, one that no longer points
+ * there (moved while the user was asked about the old address).
+ */
+export function setSshHostUsesOwnKeys(hostId: string, on: boolean, expectedTo?: string): boolean {
   const hosts = readOwnKeyHosts()
   if (on) {
     const to = destinationOf(hostId)
-    if (to === null) return false
+    if (to === null || (expectedTo !== undefined && to !== expectedTo)) return false
     hosts.set(hostId, to)
   } else {
     hosts.delete(hostId)

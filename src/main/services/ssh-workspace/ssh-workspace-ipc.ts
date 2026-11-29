@@ -17,6 +17,7 @@ import { z } from 'zod'
 import { forgetSshCredentials } from './ssh-credential-cache.ts'
 import { listStoredSshCredentialHostIds } from './ssh-credential-store.ts'
 import {
+  destinationOf,
   forgetSshHostKeys,
   setSshHostKey,
   setSshHostUsesOwnKeys,
@@ -85,7 +86,8 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
       assertMainFrameSender(event, win)
       const [hostId, on] = parseIpcArgs(z.tuple([zSshHostId, z.boolean()]), rawArgs)
       const host = findConfiguredSshHost(hostId)
-      if (host === undefined) return 'missing'
+      const shown = destinationOf(hostId)
+      if (host === undefined || shown === null) return 'missing'
       if (on && !sshHostUsesOwnKeys(hostId)) {
         const target = `${host.user ? `${host.user}@` : ''}${host.host}${host.port ? `:${String(host.port)}` : ''}`
         const { response } = await dialog.showMessageBox(win, {
@@ -99,7 +101,8 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
         })
         if (response !== 0) return 'declined'
       }
-      return setSshHostUsesOwnKeys(hostId, on) ? 'saved' : 'missing'
+      // Bound to the address the dialog named: a host moved meanwhile is not opted in.
+      return setSshHostUsesOwnKeys(hostId, on, shown) ? 'saved' : 'missing'
     },
   )
 

@@ -216,6 +216,12 @@ describe('SSH host key store', () => {
     useCipher()
     setSshHostKey('dev', 'anthropic', '')
 
+    // Asked about one address, saved only while the host still points there.
+    setSshHostUsesOwnKeys('dev', false)
+    assert.equal(setSshHostUsesOwnKeys('dev', true, 'elsewhere'), false)
+    assert.equal(sshHostUsesOwnKeys('dev'), false)
+    setSshHostUsesOwnKeys('dev', true)
+
     // Moved elsewhere: the opt-in does not follow.
     await hostAt('other.example', 'me')
     assert.equal(sshHostUsesOwnKeys('dev'), false)
