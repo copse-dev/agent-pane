@@ -356,7 +356,13 @@ async function continueTurn(
     },
   })
 
-  const resume = defaultInterruptedTurnResumeDependencies(dispatcher)
+  // No window here to recheck the window-written checklist and brief in, so the
+  // worker continues without them; the agent's own checklist calls stay in its
+  // provider history.
+  const resume = defaultInterruptedTurnResumeDependencies(dispatcher, (request) => {
+    const { workingBrief: _unreviewed, ...payload } = request.payload
+    return Promise.resolve({ ...request, payload: { ...payload, priorTodos: [] } })
+  })
   beginDeferralMode(threadId)
   try {
     const resumed = await runWithApprovalHandler(

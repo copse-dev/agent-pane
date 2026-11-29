@@ -2510,7 +2510,42 @@ app
         // the turns the last quit, update relaunch or crash ended, except
         // those a turn worker is still continuing.
         void foreignTurns.discover().then(() => {
-          const resume = defaultInterruptedTurnResumeDependencies(agentDispatcher)
+          const resume = defaultInterruptedTurnResumeDependencies(
+            agentDispatcher,
+            async (request) => {
+              const thread = await getProjectThread(request.projectId, request.threadId)
+              const protectedInputs = await freezeProtectedInputs(
+                request.projectId,
+                request.threadId,
+                thread?.messages ?? [],
+              )
+              const { payload } = request
+              const submission = await protectedPromptReview.review(win, {
+                projectId: request.projectId,
+                threadId: request.threadId,
+                content: payload.userContent,
+                ...(payload.model !== undefined ? { model: payload.model } : {}),
+                context: protectedPromptContext(payload, protectedInputs),
+                kind: 'machine',
+              })
+              if (!submission) return null
+              const unchanged = protectedPromptSubmissionIsUnchanged(
+                payload.userContent,
+                submission,
+              )
+              return {
+                ...request,
+                payload: {
+                  ...payload,
+                  userContent: withProtectedPromptText(payload.userContent, submission.text),
+                },
+                protectedHistory: protectedInputs.history,
+                protectedPlan: protectedInputs.plan,
+                canonicalPrompt: true,
+                ...(unchanged ? {} : { display: { content: submission.text } }),
+              }
+            },
+          )
           return resumeInterruptedTurns({
             ...resume,
             isRunning: (threadId) =>

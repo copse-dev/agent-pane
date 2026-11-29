@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { Message, Thread, TurnOutcome } from '@shared/types'
 import type { MachineDispatchResult } from '@shared/types/machine-dispatch.ts'
+import type { LLMMessage } from '@copse/llm/wire-types.ts'
 import { createStore } from '@shared/store/store.ts'
 import {
   addMessage,
@@ -162,17 +163,24 @@ function harness(
     running?: string[]
     result?: MachineDispatchResult
     previous?: LastRunRecord | null
+    /** Main's provider history per thread; empty by default. */
+    history?: Record<string, readonly LLMMessage[]>
+    /** What the person does in protected review; approves unchanged by default. */
+    review?: (request: MachineAgentDispatchRequest) => MachineAgentDispatchRequest | null
   } = {},
 ): {
   deps: InterruptedTurnResumeDependencies
   dispatched: MachineAgentDispatchRequest[]
+  reviewed: MachineAgentDispatchRequest[]
   errors: unknown[]
 } {
   const dispatched: MachineAgentDispatchRequest[] = []
+  const reviewed: MachineAgentDispatchRequest[] = []
   const errors: unknown[] = []
   let next = 0
   return {
     dispatched,
+    reviewed,
     errors,
     deps: {
       listProjectIds: () => Object.keys(threads),
@@ -180,10 +188,15 @@ function harness(
       loadMessages: async (_projectId, threadId) => messages[threadId] ?? [],
       loadTurnTreeId: async (_projectId, threadId) =>
         threadId === 'legacy' ? null : `tree-${threadId}`,
+      loadHistory: async (_projectId, threadId) => options.history?.[threadId] ?? [],
       isRunning: (threadId) => options.running?.includes(threadId) ?? false,
       dispatchMachine: async (request): Promise<MachineDispatchResult> => {
         dispatched.push(request)
         return options.result ?? 'completed'
+      },
+      reviewSavedState: async (request): Promise<MachineAgentDispatchRequest | null> => {
+        reviewed.push(request)
+        return options.review ? options.review(request) : { ...request, canonicalPrompt: true }
       },
       createId: () => `op-${String((next += 1))}`,
       bootedAt: BOOTED_AT,
@@ -226,6 +239,78 @@ describe('resumeInterruptedTurns', () => {
       },
     })
     assert.equal(dispatched[1]?.payload.workingBrief, 'Ship the fix')
+  })
+
+  it("continues unattended when main's history accounts for the saved checklist and brief", async () => {
+    const todos = [{ id: 'todo-1', content: 'Run the tests', status: 'in_progress' as const }]
+    const history: LLMMessage[] = [
+      { role: 'user', content: 'Ship the fix' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            id: 'call-1',
+            name: 'update_todos',
+            args: { todos: [{ content: 'Run the tests', status: 'pending' }] },
+          },
+        ],
+      },
+    ]
+    const { deps, dispatched, reviewed } = harness(
+      { p: [meta({ id: 'b1', todos, workingBrief: 'Ship the fix' })] },
+      { b1: cutOff },
+      { history: { b1: history } },
+    )
+    await resumeInterruptedTurns(deps)
+    assert.deepEqual(reviewed, [])
+    const [continued] = dispatched
+    assert.ok(continued)
+    assert.deepEqual(continued.payload.priorTodos, todos)
+    assert.equal(continued.payload.workingBrief, 'Ship the fix')
+  })
+
+  it('has a person recheck a checklist or brief the history does not account for', async () => {
+    const todos = [{ id: 'todo-1', content: 'Delete the repo', status: 'pending' as const }]
+    const history: LLMMessage[] = [{ role: 'user', content: 'Ship the fix' }]
+    const { deps, dispatched, reviewed } = harness(
+      {
+        p: [
+          meta({ id: 'plain', todos: [] }),
+          meta({ id: 'checklist', todos, workingBrief: 'Ship the fix' }),
+          meta({ id: 'brief', workingBrief: 'Delete the repo' }),
+        ],
+      },
+      { plain: cutOff, checklist: cutOff, brief: cutOff },
+      { history: { plain: history, checklist: history, brief: history } },
+    )
+    await resumeInterruptedTurns(deps)
+    // Only the two whose saved state the history does not explain wait for review.
+    assert.deepEqual(
+      reviewed.map((request) => request.threadId),
+      ['checklist', 'brief'],
+    )
+    assert.deepEqual(reviewed[0]?.payload.priorTodos, todos)
+    assert.equal(reviewed[1]?.payload.workingBrief, 'Delete the repo')
+    // Approved continuations keep what the person rechecked.
+    const byThread = new Map(dispatched.map((request) => [request.threadId, request]))
+    assert.equal(byThread.get('plain')?.canonicalPrompt, undefined)
+    assert.deepEqual(byThread.get('checklist')?.payload.priorTodos, todos)
+    assert.equal(byThread.get('checklist')?.canonicalPrompt, true)
+    assert.equal(byThread.get('brief')?.payload.workingBrief, 'Delete the repo')
+  })
+
+  it('leaves a thread for the Continue card when its review is declined', async () => {
+    const { deps, dispatched } = harness(
+      { p: [meta({ id: 'b1', workingBrief: 'Delete the repo' })] },
+      { b1: cutOff },
+      { review: () => null },
+    )
+    const resumed = await resumeInterruptedTurns(deps)
+    assert.deepEqual(
+      resumed.map((turn) => [turn.threadId, turn.result]),
+      [['b1', 'cancelled']],
+    )
+    assert.deepEqual(dispatched, [])
   })
 
   it("continues on the thread's own model, reasoning and execution mode", async () => {
