@@ -11,6 +11,15 @@ workspace, selected installed toolchains and limited supporting files and caches
 Writes stay within the permitted project and scratch paths; sensitive project
 configuration stays protected. The OS enforces this boundary.
 
+Contained local commands also lose inherited tool and cloud credentials, including tokens,
+passwords and URLs carrying a password, from both Copse's environment and caller overlays.
+This applies with the experimental GitHub broker setting off as well as on. The filter uses
+known names and value patterns; unusually named secrets and secrets in workspace files can
+still be readable. A local development server that needs an inherited database password can
+fail even when it only connects to localhost. Commands outside the sandbox, ACP agents and
+your own terminal keep their existing environment rules. An explicitly issued scoped grant
+can supply its own narrowly validated credentials after filtering.
+
 Approval and containment are separate. A command can run without asking inside
 the sandbox, or run without asking outside it because you granted host access.
 [Permission tiers and trusted commands](auto-approval.md) explain those grants.

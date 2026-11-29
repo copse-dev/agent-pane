@@ -28,6 +28,33 @@ Approval, containment, network authority and credential access are separate prop
 [user sandbox guide](user/project-sandbox.md#execution-boundaries) diagrams execution boundaries;
 the [auto-approval guide](user/auto-approval.md) explains the user-facing controls.
 
+Every agent-driven child loses Copse's own LLM provider keys. A command **contained** in the
+project sandbox through the local runtime also loses inherited tool and cloud credentials,
+including caller environment overlays. This general sanitation applies whether **Brokered GitHub
+credentials** is on or off. It is shared with #4562 and #4536.
+
+The filter removes known credential names and families (GitHub, cloud and registry tokens,
+passwords, API keys and similar), URLs carrying a password, and numbered Git configuration
+key/value pairs for credentials or auth headers. Remaining numbered Git pairs are reindexed.
+Opaque inherited `GIT_CONFIG_PARAMETERS` is removed entirely because it can override scoped
+configuration. This is a best-effort name/value filter, not a credential allowlist or a guarantee
+that unusually named secrets are detected.
+
+- **Covered:** local contained `run_shell`, plain and loopback-hosted `run_background`, todo
+  checks, hooks, and Copse's contained sandbox spawn callers. Both the base environment and the
+  caller overlay are filtered before any explicitly issued scoped credential is injected.
+- **Not covered by this general filter:** ACP agents and their own shells, worktree preparation,
+  commands outside the project sandbox, a machine without an active sandbox, and user terminals.
+  The broker setting separately strips raw GitHub tokens from its in-turn local host commands.
+- **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
+  private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
+  configuration at its own boundary. Arbitrary caller credentials have no exemption.
+
+Contained loopback tasks can still reach localhost. A development server that relied on an
+inherited database password or Vault token can therefore fail after this change; it needs a
+separately authorized credential path. Sanitizing the environment does not hide secrets stored
+in workspace files.
+
 | Control                          | Scope and restriction                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Standard shell mode              | Contained commands may auto-run; external and destructive commands normally prompt. Local containment requires active macOS Seatbelt or Linux bubblewrap.                                                                                                                                                                                                                                                |
@@ -1026,6 +1053,10 @@ token) and replays the request to `https://api.github.com`.
   Seatbelt admits that one socket path. On Linux, bubblewrap's seccomp filter refuses every
   AF_UNIX socket, so a contained command gets no grant. It still loses the raw token, and it had
   no network anyway.
+- **Separate turn processes:** the experimental turn worker/resident turn host and the headless
+  agent host do not register this broker. Their contained commands fail closed with no grant;
+  general credential sanitation still applies. These processes need their own reviewed broker
+  registration before they can use this feature.
 - **Limits.** The setting contains nothing outside the sandbox: such a command reaches other
   origins directly and uses `~/.config/gh` itself. It removes the raw token variables from that
   command's environment, not the login from the host. Inside the sandbox, `git` over HTTPS and
