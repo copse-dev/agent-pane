@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { Message, Thread } from '@shared/types'
+import type { TodoItem } from '@shared/types/todo.ts'
 import type { MachineDispatchResult } from '@shared/types/machine-dispatch.ts'
 import { explicitAgentForMessage } from '@shared/threads/explicit-agent.ts'
 import { INTERRUPTED_TURN_CONTINUATION } from '@shared/turn-recovery.ts'
@@ -242,13 +244,16 @@ export async function resumeInterruptedTurns(
 
 /**
  * Whether main's own provider history accounts for a thread's saved checklist
- * and working brief: the brief is what one of the thread's prompts derives, and
- * every checklist item's text is one the agent wrote with its checklist tool.
- * Statuses are not compared; the window can only reorder progress, not add work.
+ * and working brief: the brief is what one of the thread's prompts derive, and
+ * every checklist item is one the agent wrote with its checklist tool. Each
+ * item's text must be one the agent wrote, and every other field that reaches
+ * the resumed turn's prompt must be one the agent gave that same text (or one
+ * the tool itself mints: a generated id, a known status), so a window that
+ * keeps an item's text cannot smuggle its own id, check or assignment in.
  */
 export function savedStateMatchesHistory(
   history: readonly LLMMessage[],
-  todos: readonly { content: string }[],
+  todos: readonly TodoItem[],
   workingBrief: string | undefined,
 ): boolean {
   if (workingBrief !== undefined) {
@@ -258,7 +263,7 @@ export function savedStateMatchesHistory(
     if (!briefs.includes(workingBrief)) return false
   }
   if (todos.length === 0) return true
-  const written = new Set<string>()
+  const written = new Map<string, Record<string, unknown>[]>()
   for (const message of history) {
     if (message.role !== 'assistant' || typeof message.content === 'string') continue
     for (const call of message.content) {
@@ -266,12 +271,42 @@ export function savedStateMatchesHistory(
       const items = call.args['todos']
       if (!Array.isArray(items)) continue
       for (const item of items) {
-        if (isRecord(item) && typeof item['content'] === 'string') written.add(item['content'])
+        if (!isRecord(item) || typeof item['content'] !== 'string') continue
+        const same = written.get(item['content'])
+        if (same) same.push(item)
+        else written.set(item['content'], [item])
       }
     }
   }
-  return todos.every((todo) => written.has(todo.content))
+  return todos.every((todo) => {
+    const items = written.get(todo.content)
+    if (!items) return false
+    if (!TODO_STATUSES.has(todo.status)) return false
+    if (todo.priority !== undefined) return false
+    const idWritten = items.some((item) => item['id'] === todo.id)
+    if (!idWritten && !GENERATED_TODO_ID.test(todo.id)) return false
+    if (
+      todo.assignedModel !== undefined &&
+      !items.some((item) => item['assignedModel'] === todo.assignedModel)
+    )
+      return false
+    if (
+      todo.check !== undefined &&
+      !items.some((item) => isDeepStrictEqual(item['check'], todo.check))
+    )
+      return false
+    return true
+  })
 }
+
+const TODO_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'in_progress',
+  'completed',
+  'cancelled',
+])
+/** The id the checklist tool mints for an item the agent gave none. */
+const GENERATED_TODO_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 const projectIdsSchema = z.array(z.object({ id: z.string().regex(/^[\w-]{1,128}$/) }))
 
