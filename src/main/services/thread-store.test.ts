@@ -1466,6 +1466,40 @@ describe('thread-store', () => {
       )
     })
 
+    /** Run `action` right after this process's next stat of `path`, as another process would. */
+    function afterNextStat(path: string, action: () => void): () => boolean {
+      const stat = fsPromises.stat.bind(fsPromises)
+      let pending = true
+      mock.method(fsPromises, 'stat', async (...args: Parameters<typeof fsPromises.stat>) => {
+        const result = await stat(...args)
+        if (pending && args[0] === path) {
+          pending = false
+          action()
+        }
+        return result
+      })
+      return () => !pending
+    }
+
+    /**
+     * What another process writes to append `message` to thread t1: its files
+     * and its spine line, built in a scratch thread and copied over on call.
+     */
+    async function foreignAppendToT1(message: Message): Promise<() => void> {
+      await createThread('proj-1', thread('scratch'))
+      await appendMessage('proj-1', 'scratch', message)
+      const scratch = join(root, 'proj-1', 'scratch')
+      const line = readFileSync(join(scratch, 'events.jsonl'), 'utf8').trimEnd().split('\n').at(-1)
+      assert.ok(line)
+      const t1 = join(root, 'proj-1', 't1')
+      return () => {
+        for (const file of fs.readdirSync(join(scratch, 'messages'))) {
+          fs.copyFileSync(join(scratch, 'messages', file), join(t1, 'messages', file))
+        }
+        fs.appendFileSync(join(t1, 'events.jsonl'), `${line}\n`)
+      }
+    }
+
     it("keeps the known-id cache across this process's own non-message spine lines", async () => {
       await createThread('proj-1', thread('t1'))
       await appendMessage('proj-1', 't1', userMsg('u1', 'one'))
@@ -1623,18 +1657,11 @@ describe('thread-store', () => {
       // Between this process's check of the spine and its append, another
       // process replaces the spine the way every whole-spine writer does (a
       // temporary file renamed over it), with content of exactly the same length.
-      const stat = fsPromises.stat.bind(fsPromises)
-      let armed = true
-      mock.method(fsPromises, 'stat', async (...args: Parameters<typeof fsPromises.stat>) => {
-        const result = await stat(...args)
-        if (armed && args[0] === eventsPath) {
-          armed = false
-          const before = readFileSync(eventsPath, 'utf8')
-          assert.ok(before.includes('"id":"u1"'))
-          fs.writeFileSync(`${eventsPath}.other.tmp`, before.replace('"id":"u1"', '"id":"u2"'))
-          fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
-        }
-        return result
+      const raced = afterNextStat(eventsPath, () => {
+        const before = readFileSync(eventsPath, 'utf8')
+        assert.ok(before.includes('"id":"u1"'))
+        fs.writeFileSync(`${eventsPath}.other.tmp`, before.replace('"id":"u1"', '"id":"u2"'))
+        fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
       })
       await appendMachineContinuation('proj-1', 't1', {
         v: SPINE_SCHEMA_VERSION,
@@ -1646,13 +1673,65 @@ describe('thread-store', () => {
         phase: 'started',
       })
       mock.restoreAll()
-      assert.equal(armed, false, 'the race never ran')
+      assert.ok(raced(), 'the race never ran')
 
       await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
       const [loaded] = await loadProjectThreads('proj-1')
       assert.deepEqual(
         loaded?.messages.map((message) => [message.id, message.content]),
         [['u2', 'hello, revised']],
+      )
+    })
+
+    it('still sees a message another process appended during one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const appendU2 = await foreignAppendToT1(userMsg('u2', 'second'))
+      // Another process appends u2 between this process's check of the spine
+      // and its own append: same file, but more bytes than this process wrote.
+      const raced = afterNextStat(join(root, 'proj-1', 't1', 'events.jsonl'), appendU2)
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello'],
+          ['u2', 'second, revised'],
+        ],
+      )
+    })
+
+    it('learns every id in a spine it rebuilt to replace a message', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const appendU2 = await foreignAppendToT1(userMsg('u2', 'second'))
+      // Another process appends u2 just after this process checks the spine to
+      // replace u1, so the spine it rebuilds holds a message its cache lacks.
+      const raced = afterNextStat(join(root, 'proj-1', 't1', 'events.jsonl'), appendU2)
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello, revised'],
+          ['u2', 'second, revised'],
+        ],
       )
     })
 

@@ -2497,6 +2497,15 @@ async function appendMessageUnqueued(
     else entries.push({ raw, line })
     const spine = serializeSpineEntries(entries)
     await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
+    // The spine just written was read again above, so it can hold a message
+    // another process appended after the cache was seeded. Its ids are now
+    // the true set.
+    const cached = knownMessageIdsByDir.get(dir)
+    if (cached) {
+      cached.ids = new Set(
+        entries.flatMap((entry) => (entry.line?.type === 'message' ? [entry.line.id] : [])),
+      )
+    }
     await noteOwnSpineWrite(dir, Buffer.byteLength(spine), { replaced: true })
     if (previous?.type === 'message') await removeSupersededProse(dir, previous, entries)
   }
