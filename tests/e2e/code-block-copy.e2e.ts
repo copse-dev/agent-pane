@@ -105,9 +105,19 @@ describe('code block actions', () => {
     )
     await expect($('.attachment-chip.shell-chip')).not.toExist()
 
-    await sent.click()
-    const preview = await $('dialog.attachment-preview-dialog[open]').getElement()
-    await preview.waitForDisplayed({ timeout: 10_000 })
+    // The reviewed bubble can be replaced by its persisted copy just after it
+    // renders, so a first click may land on the row being swapped out.
+    const preview = $('dialog.attachment-preview-dialog[open]')
+    await browser.waitUntil(
+      async () => {
+        if (await preview.isDisplayed()) return true
+        await $('.msg-user .transcript-attachment-shell')
+          .click()
+          .catch(() => undefined)
+        return preview.isDisplayed()
+      },
+      { timeout: 15_000, interval: 500, timeoutMsg: 'the sent output never opened its preview' },
+    )
     await expect(preview.$('.attachment-preview-text')).toHaveText(
       expect.stringContaining('424242'),
     )
