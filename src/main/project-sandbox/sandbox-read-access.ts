@@ -1,6 +1,7 @@
 import { type Dirent, readdirSync, realpathSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   SENSITIVE_BASENAMES,
   SENSITIVE_DIR_SEGMENTS,
@@ -336,52 +337,183 @@ function isPermissionError(error: unknown): boolean {
   return code === 'EACCES' || code === 'EPERM'
 }
 
+/** Characters that make ASRT re-expand a Linux `denyRead` entry as a glob (`containsGlobChars`). */
+const GLOB_CHARS = /[*?[\]]/
+
+/**
+ * The path to deny for a credential at `path`: itself, or, when its spelling
+ * holds glob characters that ASRT would re-expand as a pattern (and so match
+ * nothing), its nearest ancestor that holds none. Null when only the folder's
+ * root is left, so the caller gives the folder up instead.
+ */
+function globSafeDeny(path: string, root: string): string | null {
+  let candidate = path
+  while (GLOB_CHARS.test(candidate)) {
+    if (candidate === root) return null
+    candidate = dirname(candidate)
+  }
+  return candidate === root ? null : candidate
+}
+
+interface WalkLimits {
+  entries: number
+  denies: number
+}
+
+const DEFAULT_WALK_LIMITS: WalkLimits = {
+  entries: APPROVED_FOLDER_WALK_LIMIT,
+  denies: APPROVED_FOLDER_DENY_LIMIT,
+}
+
+interface WalkState {
+  readonly root: string
+  readonly limits: WalkLimits
+  readonly denies: string[]
+  readonly pending: string[]
+  visited: number
+}
+
+function startWalk(root: string, limits: WalkLimits): WalkState {
+  return { root, limits, denies: [], pending: [root], visited: 0 }
+}
+
+/** False when the walk must give the folder up. */
+function walkReadFailed(state: WalkState, dir: string, error: unknown): boolean {
+  if (dir === state.root || !isPermissionError(error)) return false
+  state.denies.push(dir)
+  return true
+}
+
+/** False when the walk must give the folder up. */
+function walkEntries(state: WalkState, dir: string, entries: readonly Dirent[]): boolean {
+  for (const entry of entries) {
+    state.visited += 1
+    if (state.visited > state.limits.entries) return false
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (isApprovedFolderSecretDir(entry.name)) state.denies.push(path)
+      else state.pending.push(path)
+    } else if (isApprovedFolderSecretName(entry.name)) {
+      state.denies.push(path)
+    }
+    if (state.denies.length > state.limits.denies) return false
+  }
+  return true
+}
+
+function finishWalk(state: WalkState): string[] | null {
+  const denies = new Set<string>()
+  for (const path of state.denies) {
+    const deny = globSafeDeny(path, state.root)
+    if (deny === null) return null
+    denies.add(deny)
+  }
+  return [...denies]
+}
+
 /**
  * The concrete credential paths inside `root`, for Linux, where bubblewrap
  * takes no globs. ASRT's own expansion returns no paths at all when any
  * directory in the walk is unreadable, so Copse walks the folder itself: an
  * unreadable directory is denied whole and the walk goes on; any other error,
  * or a folder past the walk or deny limit, returns null and the caller drops
- * the folder rather than allow it without its denies. Symlinked directories
- * are not followed (their targets are judged by their own allow and deny).
- * The list is a spawn-time snapshot, as ASRT's was.
+ * the folder rather than allow it without its denies. A deny whose spelling
+ * holds glob characters is moved up to an ancestor that holds none (see
+ * {@link globSafeDeny}). Symlinked directories are not followed (their targets
+ * are judged by their own allow and deny). The list is a snapshot.
  */
 export function approvedFolderLinuxDenies(
   root: string,
-  limits: { entries: number; denies: number } = {
-    entries: APPROVED_FOLDER_WALK_LIMIT,
-    denies: APPROVED_FOLDER_DENY_LIMIT,
-  },
+  limits: WalkLimits = DEFAULT_WALK_LIMITS,
 ): string[] | null {
-  const denies: string[] = []
-  const pending = [root]
-  let visited = 0
-  while (pending.length > 0) {
-    const dir = pending.pop() ?? root
+  const state = startWalk(root, limits)
+  for (let dir = state.pending.pop(); dir !== undefined; dir = state.pending.pop()) {
     let entries: Dirent[]
     try {
       entries = readdirSync(dir, { withFileTypes: true })
     } catch (error) {
-      if (dir !== root && isPermissionError(error)) {
-        denies.push(dir)
-        continue
-      }
+      if (walkReadFailed(state, dir, error)) continue
       return null
     }
-    for (const entry of entries) {
-      visited += 1
-      if (visited > limits.entries) return null
-      const path = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        if (isApprovedFolderSecretDir(entry.name)) denies.push(path)
-        else pending.push(path)
-      } else if (isApprovedFolderSecretName(entry.name)) {
-        denies.push(path)
-      }
-      if (denies.length > limits.denies) return null
-    }
+    if (!walkEntries(state, dir, entries)) return null
   }
+  return finishWalk(state)
+}
+
+/** {@link approvedFolderLinuxDenies} off the main thread's critical path, for refreshes. */
+export async function approvedFolderLinuxDeniesAsync(
+  root: string,
+  limits: WalkLimits = DEFAULT_WALK_LIMITS,
+): Promise<string[] | null> {
+  const state = startWalk(root, limits)
+  for (let dir = state.pending.pop(); dir !== undefined; dir = state.pending.pop()) {
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (walkReadFailed(state, dir, error)) continue
+      return null
+    }
+    if (!walkEntries(state, dir, entries)) return null
+  }
+  return finishWalk(state)
+}
+
+/** A walk younger than this is used as it is. */
+export const APPROVED_FOLDER_WALK_FRESH_MS = 10_000
+/** A walk older than this is never used: the spawn walks again, synchronously. */
+export const APPROVED_FOLDER_WALK_MAX_AGE_MS = 60_000
+
+interface CachedWalk {
+  at: number
+  denies: string[] | null
+  refreshing: boolean
+}
+
+const walkCache = new Map<string, CachedWalk>()
+
+/**
+ * The Linux denies for `root`, walked at most once per spawn burst. A sibling
+ * checkout with its dependencies takes about half a second to walk, and the
+ * overlay is built synchronously on every contained spawn, so:
+ *
+ * - a walk under {@link APPROVED_FOLDER_WALK_FRESH_MS} old is reused;
+ * - one under {@link APPROVED_FOLDER_WALK_MAX_AGE_MS} is reused while an
+ *   asynchronous walk replaces it;
+ * - anything older, or no walk at all, walks now.
+ *
+ * So a credential file created inside an approved folder is denied within a
+ * minute at most, and at once for any command spawned after a fresh walk.
+ */
+export function cachedApprovedFolderLinuxDenies(
+  root: string,
+  now: number = Date.now(),
+): string[] | null {
+  const cached = walkCache.get(root)
+  const age = cached ? now - cached.at : Number.POSITIVE_INFINITY
+  if (cached && age < APPROVED_FOLDER_WALK_FRESH_MS) return cached.denies
+  if (cached && age < APPROVED_FOLDER_WALK_MAX_AGE_MS) {
+    if (!cached.refreshing) {
+      cached.refreshing = true
+      approvedFolderLinuxDeniesAsync(root).then(
+        (denies) => {
+          walkCache.set(root, { at: Date.now(), denies, refreshing: false })
+        },
+        () => {
+          walkCache.delete(root)
+        },
+      )
+    }
+    return cached.denies
+  }
+  const denies = approvedFolderLinuxDenies(root)
+  walkCache.set(root, { at: now, denies, refreshing: false })
   return denies
+}
+
+/** For tests: forget every cached walk. */
+export function clearApprovedFolderWalkCache(): void {
+  walkCache.clear()
 }
 
 export interface ApprovedFolderReadPlan {
@@ -406,7 +538,7 @@ export function approvedFolderReadPlan(
   const readable: string[] = []
   const deny: string[] = []
   for (const folder of folders) {
-    const found = approvedFolderLinuxDenies(folder)
+    const found = cachedApprovedFolderLinuxDenies(folder)
     if (found === null) continue
     readable.push(folder)
     deny.push(...found)

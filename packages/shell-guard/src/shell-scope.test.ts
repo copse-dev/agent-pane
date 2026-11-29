@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import {
   analyzeShellCommand,
   configureShellScopeEnvironment,
+  reliesOnStandingReadRoots,
   dangerousInSandboxReasons,
   describeShellScopeReasons,
   externalOnlyForOutsidePath,
@@ -613,6 +614,24 @@ describe('analyzeShellCommand', () => {
       ]) {
         assert.equal(analyzeShellCommand(`cat ${secret}`, root).verdict, 'external', secret)
       }
+    } finally {
+      configureShellScopeEnvironment()
+    }
+  })
+
+  it('says which commands are contained only because of a standing read root', () => {
+    configureShellScopeEnvironment({ standingReadRoots: () => ['/Users/dev/code/sibling'] })
+    try {
+      assert.equal(reliesOnStandingReadRoots('grep -r TOKEN /Users/dev/code/sibling', root), true)
+      // Contained anyway, and external anyway: neither relies on the root.
+      assert.equal(reliesOnStandingReadRoots('ls src', root), false)
+      assert.equal(reliesOnStandingReadRoots('cat /Users/dev/code/sibling/.env', root), false)
+      assert.equal(reliesOnStandingReadRoots('cp a /Users/dev/code/sibling/a', root), false)
+      // The probe leaves the roots in force for the next analysis.
+      assert.notEqual(
+        analyzeShellCommand('cat /Users/dev/code/sibling/README.md', root).verdict,
+        'external',
+      )
     } finally {
       configureShellScopeEnvironment()
     }

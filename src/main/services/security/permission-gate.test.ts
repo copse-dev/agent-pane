@@ -4331,6 +4331,21 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
     })
   })
 
+  it('keeps the folder for the project with the box ticked, whichever approve button is used', async () => {
+    await withRoot(async (root, readDir) => {
+      const once = await runWithActiveRunIdentity('thread-tick-once', () =>
+        runGate(
+          `ls -la ${quote([readDir])}`,
+          { approved: true, remember: false, grantScope: 'turn-tree' },
+          root,
+        ),
+      )
+      assert.equal(once.permitted, true)
+      assert.match(once.prompt?.bodyFooter ?? '', /whichever approve button you press/)
+      assert.deepEqual(storedProjectReadFolders(root), [realpathSync(readDir)])
+    })
+  })
+
   it('stops the approving thread too when the folder is removed or locked down', async () => {
     await withRoot(async (root, readDir) => {
       const note = join(readDir, 'note.txt')

@@ -5,6 +5,7 @@
  * unchanged; the approval-prompt copy
  * below is product UX and stays here with the other prompt formatters.
  */
+import { KEEP_FOR_PROJECT_READ_FOOTER } from '@shared/sandbox-read-access.ts'
 import './shell-guard-environment.ts'
 import type { ReadOutsideProjectAnalysis } from '@copse/shell-guard/read-outside-project.ts'
 import type { ShellPromptParts } from './permission-policy.ts'
@@ -42,11 +43,7 @@ export function formatReadOutsideProjectPromptParts(
       `\n\n⚠️ ${READ_OUTSIDE_PROJECT_WARNING}`,
     bodyFooter:
       scope === 'project'
-        ? 'Approve grants reads of the listed folders for the rest of this thread. ' +
-          'Tick the box to keep them readable in every chat in this project instead, including after a restart; ' +
-          'remove one in Settings → Permissions → Sandbox read access. ' +
-          'In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. ' +
-          'Writes, installs, and network access are not approved.'
+        ? KEEP_FOR_PROJECT_READ_FOOTER
         : 'Approve grants reads of the listed paths and files within listed directories for the rest of this thread. ' +
           'Other paths ask again. Writes, installs, and network access are not approved. ' +
           'Commands naming credential files or directories directly also ask again.',

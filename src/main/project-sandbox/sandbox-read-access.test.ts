@@ -19,6 +19,10 @@ import { runWithWorkspaceRoot } from '../services/workspace.ts'
 import { baseSandboxConfig, workspaceSandboxOverlay } from './config.ts'
 import {
   approvedFolderLinuxDenies,
+  approvedFolderLinuxDeniesAsync,
+  APPROVED_FOLDER_WALK_MAX_AGE_MS,
+  cachedApprovedFolderLinuxDenies,
+  clearApprovedFolderWalkCache,
   approvedFolderReadPlan,
   approvedFolderSecretDenyEntries,
   approvedFolderStillSafe,
@@ -263,6 +267,51 @@ describe('approved folders on Linux', () => {
       }
     },
   )
+
+  it('moves a deny whose spelling ASRT would read as a glob up to a plain ancestor', () => {
+    const { root, cleanup } = folder()
+    try {
+      // ASRT re-expands any Linux deny holding * ? [ or ] as a pattern, which
+      // matches nothing for a literal name and so would leave it readable.
+      mkdirSync(join(root, 'cfg'))
+      writeFileSync(join(root, 'cfg', 'prod[1].pem'), 'key\n')
+      writeFileSync(join(root, 'cfg', 'what?.env'), 'TOKEN=x\n')
+      const denies = approvedFolderLinuxDenies(root) ?? []
+      assert.ok(denies.includes(join(root, 'cfg')), 'the plain parent is denied whole')
+      assert.ok(!denies.some((path) => /[*?[\]]/.test(path)), denies.join('\n'))
+
+      // With no plain ancestor short of the root, the folder is given up.
+      mkdirSync(join(root, 'a*b'))
+      writeFileSync(join(root, 'a*b', '.env'), 'TOKEN=x\n')
+      assert.equal(approvedFolderLinuxDenies(root), null)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('walks a folder once per burst of spawns, and again once the walk is old', async () => {
+    const { root, cleanup } = folder()
+    clearApprovedFolderWalkCache()
+    try {
+      const start = 1_000_000
+      const first = cachedApprovedFolderLinuxDenies(root, start)
+      writeFileSync(join(root, 'late.pem'), 'key\n')
+      assert.deepEqual(cachedApprovedFolderLinuxDenies(root, start + 1_000), first, 'reused')
+      const rewalked = cachedApprovedFolderLinuxDenies(
+        root,
+        start + APPROVED_FOLDER_WALK_MAX_AGE_MS + 1,
+      )
+      assert.ok(rewalked?.includes(join(root, 'late.pem')), 'an old walk is never used')
+      assert.deepEqual(
+        new Set(await approvedFolderLinuxDeniesAsync(root)),
+        new Set(approvedFolderLinuxDenies(root)),
+        'the background refresh finds what the synchronous walk does',
+      )
+    } finally {
+      clearApprovedFolderWalkCache()
+      cleanup()
+    }
+  })
 
   it('gives the folder up rather than allow it without its denies', () => {
     const { root, cleanup } = folder()

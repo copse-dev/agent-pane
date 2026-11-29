@@ -65,3 +65,16 @@ export const SANDBOX_READ_FIXED_DENIALS: readonly string[] = [
   'Copse’s own folder (~/.copse): no folder inside it can be approved',
   'Inside an approved folder: .env files, private keys (.pem, .key, .p8, id_*), .npmrc, .netrc and similar names, in any letter case. Their names still show in a listing',
 ]
+
+/** The read prompt's footer when every target is a folder the project may keep. */
+export const KEEP_FOR_PROJECT_READ_FOOTER =
+  'Approve grants reads of the listed folders for the rest of this thread. ' +
+  'Tick the box to keep them readable in every chat in this project instead, whichever approve button you press, including after a restart; ' +
+  'remove one in Settings → Permissions → Sandbox read access. ' +
+  'In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. ' +
+  'Writes, installs, and network access are not approved.'
+
+/** The read prompt's "keep for this project" tick box. */
+export function keepForProjectReadLabel(folderCount: number): string {
+  return `Keep ${folderCount === 1 ? 'this folder' : 'these folders'} readable in every chat in this project`
+}

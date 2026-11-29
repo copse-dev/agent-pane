@@ -224,6 +224,7 @@ export type { ShellPermissionDecision, PermissionCheck } from './permission-poli
 export { decideShellPermission } from './permission-policy.ts'
 
 import type { PermissionCheck } from './permission-policy.ts'
+import { keepForProjectReadLabel } from '@shared/sandbox-read-access.ts'
 
 export interface ShellCommandPermissionOptions {
   sandboxEnabled?: boolean
@@ -557,7 +558,7 @@ async function resolveReadOutsideProject(
       ...(projectOffer
         ? {
             allowTurnTreeLease: true,
-            turnTreeLeaseLabel: `Keep ${projectOffer.length === 1 ? 'this folder' : 'these folders'} readable in every chat in this project`,
+            turnTreeLeaseLabel: keepForProjectReadLabel(projectOffer.length),
             turnTreeLeaseDefault: false,
             turnTreeLeaseSubject: `project-read:${projectOffer.join('\n')}`,
           }

@@ -19,8 +19,10 @@ import {
   disableGuardedYolo,
 } from '../services/security/guarded-yolo.ts'
 import { setWorkspaceTrusted } from '../services/security/workspace-trust.ts'
-import { setSetting } from '../services/storage/settings.ts'
-import { setWorkspaceRootForTest } from '../services/workspace.ts'
+import { deleteSetting, setSetting } from '../services/storage/settings.ts'
+import { SANDBOX_READ_PROJECT_FOLDERS_SETTING } from '@shared/sandbox-read-access.ts'
+import { reliesOnStandingReadRoots } from '../services/security/shell-scope.ts'
+import { runWithWorkspaceRoot, setWorkspaceRootForTest } from '../services/workspace.ts'
 import {
   runWithThreadExecutionContext,
   type ThreadExecutionContext,
@@ -173,9 +175,11 @@ describe('run_shell unsandboxed retry of a piped command (pipefail)', () => {
     command: string,
     violationLine = 'deny(1) network-outbound',
     level: 'read' | 'local-write' = 'read',
+    prepare: (root: string) => Promise<void> = async () => {},
   ): Promise<{ prompts: ApprovalRequest[]; outcome: string }> {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'copse-shell-retry-')))
     cleanups.push(async () => rm(root, { recursive: true, force: true }))
+    await prepare(root)
     await mkdir(join(root, '.git'))
     await writeFile(
       join(root, '.git', 'config'),
@@ -332,6 +336,36 @@ describe('run_shell unsandboxed retry of a piped command (pipefail)', () => {
     )
     assert.deepEqual(prompts, [])
     assert.ok(outcome.includes(SANDBOXED_OUTPUT), outcome)
+  })
+
+  it('asks before retrying a read that ran contained only because the project approved its folder', async () => {
+    // The same read-tier network denial that is auto-approved above, but the
+    // run was contained only because a project-approved folder counted as
+    // contained: a read grant never answers the outside retry (#4532).
+    const sibling = await realpath(await mkdtemp(join(tmpdir(), 'copse-shell-retry-sibling-')))
+    cleanups.push(async () => rm(sibling, { recursive: true, force: true }))
+    await writeFile(join(sibling, 'note.txt'), 'note')
+    cleanups.push(async () => {
+      await deleteSetting(SANDBOX_READ_PROJECT_FOLDERS_SETTING)
+    })
+    const command = `cat ${join(sibling, 'note.txt')} 2>&1 | tail -5`
+    const { prompts, outcome } = await runFailingSandboxedPipeline(
+      command,
+      'cat(2) deny(1) network-outbound 140.82.121.4:443',
+      'read',
+      async (root) => {
+        await setSetting(SANDBOX_READ_PROJECT_FOLDERS_SETTING, { [root]: [sibling] })
+        assert.equal(
+          runWithWorkspaceRoot(root, () => reliesOnStandingReadRoots(command, root)),
+          true,
+        )
+      },
+    )
+    assert.equal(outcome, 'User declined to run outside the sandbox.')
+    assert.deepEqual(
+      prompts.map((p) => p.cause),
+      ['shell-sandbox-retry'],
+    )
   })
 
   it('shows the agent-authored command, without pipefail, when the retry prompts', async () => {
