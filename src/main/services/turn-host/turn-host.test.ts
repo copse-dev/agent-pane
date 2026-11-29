@@ -506,6 +506,35 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("wakes a turn on the thread's model and reasoning, Copse managed whatever its metadata says", async () => {
+    // The renderer writes a thread's execution mode into its saved metadata.
+    await saveProjectThread('p1', idleThread('w', { reasoning: 'high', executionMode: 'agent' }))
+    const seen: Array<Parameters<typeof defaultAgentDispatcherDependencies.run>[5]> = []
+    const { host: turnHost } = host({
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: (...args) => {
+          seen.push(args[5])
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+    })
+    const result = await turnHost.runWake({
+      operationId: 'wake-w',
+      owner: { projectId: 'p1', threadId: 'w' },
+      // A thread with no saved epoch keys its turn tree by its id.
+      turnTreeId: 'w',
+      exitCode: 0,
+      timedOut: false,
+    })
+    assert.equal(result, 'completed')
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0]?.model, 'claude-sonnet-4-6')
+    assert.equal(seen[0].reasoning, 'high')
+    assert.equal(seen[0].executionMode, undefined)
+    turnHost.dispose()
+  })
+
   it('goes idle only with no turn and no app attached', (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0
