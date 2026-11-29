@@ -2327,6 +2327,13 @@
           0
         ]
       },
+      "ssh-workspace:host-uses-own-keys": {
+        "api": "sshWorkspace.hostUsesOwnKeys",
+        "args": [
+          1,
+          1
+        ]
+      },
       "ssh-workspace:list-config-aliases": {
         "api": "sshWorkspace.listConfigAliases",
         "args": [
@@ -2381,6 +2388,13 @@
         "args": [
           3,
           3
+        ]
+      },
+      "ssh-workspace:set-host-uses-own-keys": {
+        "api": "sshWorkspace.setHostUsesOwnKeys",
+        "args": [
+          2,
+          2
         ]
       },
       "storage:cleanup": {
