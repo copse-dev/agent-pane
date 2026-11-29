@@ -166,22 +166,56 @@ export function isCredentialEnvKey(key: string, value: string): boolean {
  * env with every inherited tool and cloud credential removed, including tokens
  * a caller's overlay copied from `process.env`. LLM keys are already gone via
  * {@link envForRendererChildProcess}; this strips them again so the function is
- * safe on any env. A `GIT_CONFIG_VALUE_<n>` is dropped when its paired key sets
- * an auth header or credential.
+ * safe on any env. The optional caller overlay is merged BEFORE filtering, so
+ * neither env source can put an inherited credential back. Explicit issued
+ * scoped credentials must be injected afterwards at their own validated boundary;
+ * this helper has no keep-list or credential exemption. Git config entries are
+ * filtered as complete key/value pairs and reindexed, so stripping an auth
+ * header or credential never leaves Git with a missing configuration value.
  */
-export function envForContainedChildProcess(env: NodeJS.ProcessEnv): Record<string, string> {
+export function envForContainedChildProcess(
+  base: NodeJS.ProcessEnv,
+  overlay?: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const env = { ...base, ...overlay }
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue
+    // The opaque CLI config string can carry credentials and outranks the
+    // separately issued scoped Git config. It must never cross this boundary.
+    if (key === 'GIT_CONFIG_PARAMETERS') continue
+    if (key === 'GIT_CONFIG_COUNT' || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(key)) continue
     if (isSecretEnvKey(key) || isCredentialEnvKey(key, value)) continue
-    const gitValue = /^GIT_CONFIG_VALUE_(\d+)$/.exec(key)
-    if (
-      gitValue &&
-      GIT_CONFIG_CREDENTIAL_KEY.test(env[`GIT_CONFIG_KEY_${gitValue[1] ?? ''}`] ?? '')
-    ) {
-      continue
-    }
     out[key] = value
+  }
+  const rawCount = env['GIT_CONFIG_COUNT']
+  if (rawCount !== undefined) {
+    const count = /^\d+$/.test(rawCount) ? Number(rawCount) : NaN
+    let kept = 0
+    if (Number.isSafeInteger(count)) {
+      // Iterate present keys rather than the untrusted count, which may be huge.
+      const indices = Object.keys(env)
+        .flatMap((key) => {
+          const index = /^GIT_CONFIG_KEY_(0|[1-9]\d*)$/.exec(key)?.[1]
+          return index !== undefined && Number(index) < count ? [index] : []
+        })
+        .sort((a, b) => Number(a) - Number(b))
+      for (const index of indices) {
+        const key = env[`GIT_CONFIG_KEY_${index}`]
+        const value = env[`GIT_CONFIG_VALUE_${index}`]
+        if (key === undefined || value === undefined) continue
+        if (
+          GIT_CONFIG_CREDENTIAL_KEY.test(key) ||
+          isCredentialEnvKey(`GIT_CONFIG_KEY_${index}`, key) ||
+          isCredentialEnvKey(`GIT_CONFIG_VALUE_${index}`, value)
+        )
+          continue
+        out[`GIT_CONFIG_KEY_${String(kept)}`] = key
+        out[`GIT_CONFIG_VALUE_${String(kept)}`] = value
+        kept += 1
+      }
+    }
+    out['GIT_CONFIG_COUNT'] = String(kept)
   }
   return out
 }
