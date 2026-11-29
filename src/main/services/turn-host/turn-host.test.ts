@@ -157,6 +157,42 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.deepEqual(attached, [current.client])
   })
 
+  it("gives a turn's leased keys to the relay, and takes them back when it ends", async () => {
+    await saveProjectThread('p1', idleThread('k'))
+    const relay = new HostInferenceRelay()
+    const placed: string[] = []
+    relay.placed = (threadId, client, keys): void => {
+      placed.push(
+        `${threadId} ${client === null ? 'none' : 'app'} ${keys?.routes[0]?.apiKey ?? '-'}`,
+      )
+    }
+    const { host: turnHost, broadcast } = host({ inferenceRelay: relay })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 5 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const keys = {
+      expiresAt: Date.now() + 60_000,
+      routes: [
+        {
+          model: 'm',
+          description: {
+            kind: 'anthropic' as const,
+            model: 'm',
+            apiKeySlug: 'anthropic',
+            params: {},
+          },
+          apiKey: 'sk-host',
+        },
+      ],
+    }
+    turnHost.handle(
+      { t: 'dispatch', id: 'dk', projectId: 'p1', threadId: 'k', payload: 'Hello', keys },
+      peer.client,
+    )
+    await until(() => ended([...peer.sent, ...broadcast], 'dk'), 'the turn')
+    assert.deepEqual(placed, ['k app sk-host', 'k none -'])
+  })
+
   it('runs turns on two threads and lets each thread go', async () => {
     await saveProjectThread('p1', idleThread('a'))
     await saveProjectThread('p1', idleThread('b'))

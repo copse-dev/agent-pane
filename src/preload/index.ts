@@ -882,6 +882,12 @@ const api: ApiClient = {
     listCredentialHostIds: () => ipcRenderer.invoke('ssh-workspace:list-credential-host-ids'),
     forgetCredentials: (hostId: string) =>
       ipcRenderer.invoke('ssh-workspace:forget-credentials', hostId),
+    listHostKeyProviders: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:list-host-key-providers', hostId),
+    setHostKey: (hostId: string, provider: string, key: string) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-key', hostId, provider, key),
+    forgetHostKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:forget-host-keys', hostId),
     connect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:connect', hostId),
     disconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:disconnect', hostId),
     reconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:reconnect', hostId),

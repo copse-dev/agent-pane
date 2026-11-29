@@ -5197,6 +5197,10 @@
       "sha256": "64c74d63f5b1494cde4fd53fcd4f62c73886c0c15addbbe5e19f6b20a91abd53",
       "bytes": 45659
     },
+    "settings-ssh-host-key.png": {
+      "sha256": "ad67dba71558f014b37e6aa2781b402279412c56a03c289945f8bb149e0f4353",
+      "bytes": 96873
+    },
     "settings-ssh-invalid-port.png": {
       "sha256": "1c49dd379e36c9b741242d81f8e04de1f9d13d4fea01d59bd6ceddf5f0033b3b",
       "bytes": 179936
@@ -5210,8 +5214,8 @@
       "bytes": 20359
     },
     "settings-ssh-workspace.png": {
-      "sha256": "692b73269f4e4f8643a8a825aa9eae493b43036d12eb70334585c447ea553ef6",
-      "bytes": 174520
+      "sha256": "cede9501164ac1511129711403ca8d587c5d1d84fb73422068ac2a13d3f05cb4",
+      "bytes": 179295
     },
     "settings-storage-maintenance-cleaned.png": {
       "sha256": "9d9a0463f1a34846857d9fe80309b9a67138c0f97caee7f604fe412db2d583d3",
@@ -5794,8 +5798,8 @@
       "bytes": 24786
     },
     "ssh-config-alias-collision.png": {
-      "sha256": "e3765ac2f04ed5b83b63a362e19f44be447c330cbd17111141e1758d1171ef70",
-      "bytes": 265237
+      "sha256": "2f30d23930b58624bb67958adfb62dfb71dc21d058571a4e9f699984f908ec10",
+      "bytes": 271083
     },
     "ssh-project-add-menu.png": {
       "sha256": "55edda2ae8d24f8068ddfb0d2dabc2c004e1df8329c16396acc5006f5891145e",
