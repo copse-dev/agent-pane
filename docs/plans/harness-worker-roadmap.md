@@ -116,8 +116,9 @@ Two choices need deciding before building:
   remote worker's model calls go through the laptop, so a run pauses while it sleeps. The
   user can opt a host in, per provider, to holding a key for its turns (the offload plan's
   decision 8), and only then does a run carry on with the laptop closed. As built (step 4)
-  that key is long-lived: one the user made for that host alone, used only in the worker's
-  memory for each turn, and revoked at the provider.
+  the host takes the laptop's own key once the user turns its switch on, or, as the
+  advanced option, a long-lived key the user made for that host alone. Either is used only
+  in the worker's memory for each turn.
   So R3 builds both paths: an inference relay over the forward, as container runs already
   proxy model calls through their host (`host-inference.ts`), and the opt-in key lease.
 
@@ -217,13 +218,16 @@ _State._ R3 is built in five steps:
      - commands on the host run unconfined once the user allows them, as an SSH thread's
        do today, and background commands do not run there;
      - there is no e2e of a whole turn yet (step 5).
-4. **The opt-in key lease.** Built. The user opts a host in from its row in SSH settings by
-   adding a provider key made for that host alone, never the laptop's own key (decided
-   28 November 2026), so it can be revoked at the provider without touching anything else.
-   The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and removing the host
-   forgets them. A key is bound to the address the host had when it was saved, so editing the
+4. **The opt-in key lease.** Built. Each host's row in SSH settings has a switch, "Keep
+   running while this computer is closed", off by default (decided 29 November 2026,
+   replacing the 28 November rule that only a key made for the host could go). Turned on,
+   the host's turns take the laptop's own keys; turning it on asks in a native dialog that names the host's address, so the renderer alone cannot opt a host in. As the advanced option, the user can save a
+   provider key made for that host alone, which can be revoked at the provider without
+   touching anything else; a saved key is used instead of the laptop's, even with the
+   switch off. The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and
+   removing the host forgets them and the switch. A key, and the switch, is bound to the address the host had when it was saved, so editing the
    host to point elsewhere, or a new host reusing its id, does not hand the key on. Each SSH turn resolves its model and the role models its settings name; each
-   one whose provider the host has a key for goes in the dispatch (`keys`, protocol 5) with
+   one whose provider the host has a key for (its own, or the laptop's with the switch on) goes in the dispatch (`keys`, protocol 5) with
    the resolved provider and the key. The worker makes those models' calls itself
    (`host-inference-relay.ts`), in memory, until the turn ends or four hours pass; every other
    call is still relayed to the app. Local servers are never leased. Leased calls are
@@ -333,9 +337,10 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 1. **Thread files for a remote worker live on that machine,** with a read-only mirror on the
    laptop (R3).
 2. **Keys stay on the laptop unless the user opts a host in** to holding a key for its turns
-   (R3, R8). Decided 27 November 2026. The key is one the user made for that host alone,
-   never the laptop's own (decided 28 November 2026); it is long-lived, because no provider
-   offers a short-lived one to mint, so the user revokes it at the provider.
+   (R3, R8). Decided 27 November 2026. On 29 November 2026 that became a per-host switch,
+   off by default, that lends the host the laptop's own keys; a long-lived key made for
+   that host alone is the advanced, safer option, and wins when saved. No provider offers a
+   short-lived key to mint.
 3. **Order after R2.** Recommended: R3 (SSH), then R4, R5, R6, R7, then R8.
 
 ## Product areas
