@@ -20,6 +20,7 @@ on:
       - 'scripts/run-e2e.mts'
       - 'scripts/validate-browser-tools.mts'
       - 'src/main/services/browser/**'
+      - 'src/main/windows/browser-web-contents.ts'
       - '.github/workflows/agent-eval-smoke.yml'
   schedule:
     - cron: '41 5 * * *'
