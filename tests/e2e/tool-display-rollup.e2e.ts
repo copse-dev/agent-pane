@@ -125,7 +125,33 @@ describe('tool call turn rollup', () => {
       if (list) list.scrollTop = 0
     })
     await $('.context-wheel.has-breakdown').waitForDisplayed({ timeout: 15_000 })
-    await saveAppScreenshot('tool-display-rollup-collapsed.png')
+    await saveAppScreenshot('tool-display-rollup-collapsed.png', undefined, async () => {
+      // Capture resize can re-pin the transcript after the earlier scroll.
+      await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Tool rollup transcript is missing')
+        list.scrollTop = 0
+      })
+      await browser.waitUntil(
+        () => browser.execute(() => document.querySelector('.messages-list')?.scrollTop === 0),
+        { timeout: 5_000, timeoutMsg: 'Tool rollup capture must retain its opening prompt' },
+      )
+      const prompt = await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        const text = list?.querySelector('.msg-user .message-text')
+        if (!list || !text) throw new Error('Opening tool-rollup prompt is missing')
+        const bounds = text.getBoundingClientRect()
+        const viewport = list.getBoundingClientRect()
+        return {
+          text: text.textContent,
+          fullyVisible: bounds.top >= viewport.top && bounds.bottom <= viewport.bottom,
+        }
+      })
+      expect(prompt.fullyVisible).toBe(true)
+      expect(prompt.text).toBe(
+        'When I open settings the chat model select flickers away and takes a while to come back. Same for the usage graph buttons — they show the button with no text. If we need to delay, hide the whole button, not just the label.',
+      )
+    })
   })
 
   it('expands the run into one step per message, each with its own reasoning and tools', async () => {
