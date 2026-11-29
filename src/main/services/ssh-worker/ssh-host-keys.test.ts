@@ -204,6 +204,16 @@ describe('SSH host key store', () => {
     // A key made for the host wins over this computer's.
     setSshHostKey('dev', 'anthropic', 'sk-host')
     assert.equal(await leasedKey(), 'sk-host')
+    // Its key unreadable (the keyring locked): nothing goes, not this computer's.
+    setSecretCipher({
+      isEncryptionAvailable: (): boolean => true,
+      encryptString: (text): Buffer => Buffer.from(text),
+      decryptString: (): string => {
+        throw new Error('locked')
+      },
+    })
+    assert.equal(await leasedKey(), null)
+    useCipher()
     setSshHostKey('dev', 'anthropic', '')
 
     // Moved elsewhere: the opt-in does not follow.

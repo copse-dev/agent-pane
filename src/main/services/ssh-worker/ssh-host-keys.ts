@@ -194,12 +194,14 @@ function sshHostKey(hostId: string, provider: string): string | null {
 /**
  * The key a turn on this host takes for a provider: the one made for the host
  * when there is one, else this computer's own when the host is opted in to it.
+ * A host key that is saved but cannot be read (the keyring locked) sends
+ * nothing for that provider, never this computer's key in its place.
  */
 function hostOrOwnKey(hostId: string, description: ProviderDescription): string | null {
-  return (
-    sshHostKey(hostId, description.apiKeySlug) ??
-    (sshHostUsesOwnKeys(hostId) ? apiKeyForDescription(description) : null)
-  )
+  if (currentKeys(hostId).has(description.apiKeySlug)) {
+    return sshHostKey(hostId, description.apiKeySlug)
+  }
+  return sshHostUsesOwnKeys(hostId) ? apiKeyForDescription(description) : null
 }
 
 /**
