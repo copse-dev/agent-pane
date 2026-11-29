@@ -126,7 +126,12 @@ export function collectEnvGates(sources: ReadonlyMap<string, string>): EnvGateUs
     const visit = (node: ts.Node): void => {
       if (ts.isPropertyAssignment(node) && propertyName(node.name) === 'skip') add(node.initializer)
       if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'skip') add(node.name)
-      if (ts.isIfStatement(node) && containsSkipCall(node.thenStatement)) add(node.expression)
+      if (
+        ts.isIfStatement(node) &&
+        (containsSkipCall(node.thenStatement) ||
+          (node.elseStatement !== undefined && containsSkipCall(node.elseStatement)))
+      )
+        add(node.expression)
       if (
         ts.isConditionalExpression(node) &&
         (isSkipMember(node.whenTrue) || isSkipMember(node.whenFalse))
@@ -204,11 +209,19 @@ export function workflowSetsVariable(workflow: string, variable: string): boolea
   return new RegExp(`(?:^|[\\s"'])${name}(?:\\s*:\\s*\\S|=)`, 'm').test(workflowCode(workflow))
 }
 
+/**
+ * Where a shell command starts: a line (after `- run:`), or after `&&`, `||`
+ * or `;`, with optional `VAR=value` prefixes. Text inside `echo "..."` is not
+ * a command start, so printing a command does not count as running it.
+ */
+const COMMAND_START = String.raw`(?:^[\t ]*(?:-[\t ]*)?(?:run:[\t ]*\|?[\t ]*)?|(?:&&|\|\||;)[\t ]*)(?:[A-Z_][A-Z0-9_]*=\S*[\t ]+)*`
+
 /** The workflow runs `script`, by name through npm or pnpm or by its command line. */
 export function workflowRunsScript(workflow: string, script: string, command: string): boolean {
   const code = workflowCode(workflow)
-  const byName = new RegExp(`\\b(?:npm run|pnpm run|pnpm) ${escapeRegExp(script)}(?![\\w:-])`)
-  return byName.test(code) || code.includes(command)
+  const byName = `(?:npm run|pnpm run|pnpm) ${escapeRegExp(script)}(?![\\w:-])`
+  const byCommand = `${escapeRegExp(command)}(?![\\w./-])`
+  return new RegExp(`${COMMAND_START}(?:${byName}|${byCommand})`, 'm').test(code)
 }
 
 export interface EnvGateInputs {

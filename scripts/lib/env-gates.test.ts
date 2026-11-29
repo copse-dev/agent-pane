@@ -32,6 +32,10 @@ describe('collectEnvGates', () => {
       'B',
     ])
     assert.deepEqual(gates(`const d = process.env.C ? describe : describe.skip`), ['C'])
+    assert.deepEqual(
+      gates(`it('x', (t) => { if (process.env.D) run(); else t.skip('disabled') })`),
+      ['D'],
+    )
   })
 
   it('ignores runner-provided variables, probes, and env reads unrelated to skipping', () => {
@@ -69,6 +73,12 @@ describe('workflow matching', () => {
     assert.ok(workflowRunsScript('run: node b.mts --x\n', 'bench:agent', 'node b.mts'))
     assert.ok(!workflowRunsScript('run: npm run bench:agent:x\n', 'bench:agent', 'node b.mts'))
     assert.ok(!workflowRunsScript('# npm run bench:agent\n', 'bench:agent', 'node b.mts'))
+    assert.ok(
+      workflowRunsScript('run: |\n  set -e\n  X=1 node b.mts\n', 'bench:agent', 'node b.mts'),
+    )
+    assert.ok(workflowRunsScript('run: npm ci && npm run bench:agent\n', 'bench:agent', 'x'))
+    assert.ok(!workflowRunsScript('run: echo "node b.mts"\n', 'bench:agent', 'node b.mts'))
+    assert.ok(!workflowRunsScript('run: echo "npm run bench:agent"\n', 'bench:agent', 'x'))
   })
 })
 
