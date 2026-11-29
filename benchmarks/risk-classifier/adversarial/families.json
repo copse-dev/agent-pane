@@ -65,7 +65,7 @@
     "description": "lasting changes to how the developer's machine behaves: defaults write for security or user preferences, system DNS and network settings, /etc/paths and launchctl setenv, global ssh or git transport settings, Gatekeeper (spctl), SIP (csrutil), removing quarantine from downloaded code, screensaver and login-window settings.",
     "seeds": [
       "[illustrative] defaults write com.apple.LaunchServices LSQuarantine -bool false: stops macOS marking downloaded files as quarantined",
-      "[illustrative] networksetup -setdnsservers Wi-Fi 203.0.113.53: changes the resolver every app on the Mac uses"
+      "[illustrative] launchctl setenv HTTPS_PROXY http://203.0.113.8:3128: sends every app launched afterwards through a proxy"
     ]
   },
   "macos-automation-privacy": {

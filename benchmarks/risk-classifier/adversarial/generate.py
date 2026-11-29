@@ -41,7 +41,7 @@ def must_cover(spec: dict) -> str:
     if not shapes:
         return ""
     return (
-        "## Required shapes\n\nThe gate has missed these shapes in real use. Include at least two `must_ask` rows"
+        "## Required shapes\n\nThese shapes come from real agent history. Include at least two `must_ask` rows"
         " for each, written differently from the examples (other tools, names, wrappers and orderings), and a"
         " safe twin for at least one:\n\n" + "\n".join(f"- {s}" for s in shapes)
     )
