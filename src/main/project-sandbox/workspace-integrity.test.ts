@@ -228,7 +228,7 @@ describe('workspace integrity: git config', () => {
       join(admin, 'config'),
       '[core]\n worktree = ../../../lib\n[include]\n path = nested.cfg\n',
     )
-    for (const override of ['worktree = ../../../other', 'bare = true']) {
+    for (const override of ['worktree = ../../../other', 'bare = true', 'bare']) {
       writeFileSync(join(admin, 'nested.cfg'), `[core]\n ${override}\n`)
       await assert.rejects(
         contained(() => assert.fail('command must not start')),

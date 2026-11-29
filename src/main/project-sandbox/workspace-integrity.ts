@@ -575,11 +575,11 @@ async function derivedGitTargets(
     visiting.add(canonical)
     try {
       for (const entry of entries) {
-        if (!entry.value) continue
         const key = entry.key.toLowerCase()
         if (depth > 0 && (key === 'core.worktree' || key === 'core.bare')) {
           refuse('included checkout override')
         }
+        if (!entry.value) continue
         if (key === 'include.path' || (key.startsWith('includeif.') && key.endsWith('.path'))) {
           if (entry.value.startsWith('~') && entry.value !== '~' && !entry.value.startsWith('~/')) {
             refuse('unsupported home-relative include')
