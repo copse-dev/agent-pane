@@ -2024,17 +2024,6 @@ function mergeDecision(out: MutableDecision, decision: ShellHarmDecision): void 
 }
 
 /**
- * Everything that depends on the text being a shell command line: redirects,
- * per-segment argv inspection, and the payloads shell syntax carries (`find
- * -exec`, `eval`, `$(…)`, backticks).
- *
- * Runs only over shell. Over JavaScript or Python the lexer produces a stream of
- * invented commands — a `require()` call becomes a segment whose head is the
- * module specifier, a template literal becomes a command substitution — and
- * every one of them is noise, because source code keeps its real commands inside
- * string literals, where the text-level inspectors read them instead.
- */
-/**
  * Wrappers the harm gate looks through that the shared argv unwrapping does not:
  * `caffeinate -i cmd`, `mise exec tool@1 -- cmd`, `asdf exec cmd`, `corepack pnpm …`. They
  * stay out of `unwrapWrappers`, which standard mode shares, so only this gate changes; the
@@ -2095,12 +2084,66 @@ const PROJECT_RUNNER_VALUE_OPTIONS = new Set([
 ])
 
 /**
- * Reasons from a task recipe that the gate adopts: release, secret and outward effects, and
- * any refusal. Uncertainty and local-effect prompts are left out, so reading a recipe never
- * asks about more than typing its release step would.
+ * Prompts a recipe or a newly unwrapped payload does not pass on, because the gate never
+ * raised them for the invocation before: it could not read something, or the work stays in
+ * the repository (`rm -rf dist`, `git clean`). Matched exactly, by the templates that raise
+ * them, so an outward reason (a force push, a `gh` write, `psql -f`) is never dropped.
  */
-const RECIPE_IGNORED_REASON =
-  /could not|cannot|not read|prevents complete|does not say|requires confirmation|relocation|overwrites|symlink|printf -v|^redirect |rsync --delete|deletes files found|crontab -r|recursive\/forced delete|find -delete|git clean removes|git reset --hard|git checkout discards|truncation\/shredding|unbounded/
+const UNCERTAINTY_REASONS = [
+  /^script contents could not be inspected safely: /,
+  /^nested [\w -]+ could not be fully inspected$/,
+  /^dynamic command path could not be inspected safely: /,
+  /^dynamic path or command expansion prevents complete harm analysis$/,
+  /: a scoped name does not say which file runs$/,
+  / runs the package in .+, which is not read$/,
+  / may run a package binary the gate cannot read$/,
+]
+const REPOSITORY_REASONS = new Set([
+  'git clean removes untracked files',
+  'git reset --hard discards changes',
+  'git checkout discards local changes',
+])
+const DELETION_REASONS = new Set([
+  REASON_RECURSIVE_DELETE,
+  REASON_FIND_DELETE,
+  'recursive deletion requires confirmation',
+])
+
+/**
+ * Whether a recipe line deletes anything outside the workspace, or anything the gate cannot
+ * place: a variable or glob target counts, so only a literal path inside the workspace is
+ * treated as clean-up.
+ */
+function deletesOutsideWorkspace(line: string, cwd: string, context: ShellHarmContext): boolean {
+  if (context.workspaceRoot === null) return true
+  let here = cwd
+  for (const segment of shellSegments(line)) {
+    const argv = unwrapWrappers(segment)
+    const head = commandName(argv[0])
+    if (argv[0] === 'cd') {
+      here = changedDirectory(argv, here, context)
+      continue
+    }
+    const targets =
+      head === 'rm' || head === 'rmdir'
+        ? nonOptionArgs(argv.slice(1))
+        : head === 'find' && argv.includes('-delete')
+          ? [argv.slice(1).find((arg) => !arg.startsWith('-')) ?? '.']
+          : []
+    for (const target of targets) {
+      if (/[$`*?[{]/.test(target)) return true
+      const expanded = expandTilde(target, context.homeDir, here)
+      const resolved = isAbsolute(expanded) ? resolve(expanded) : resolve(here, expanded)
+      if (
+        !isAtOrAbove(context.workspaceRoot, resolved) ||
+        resolved === resolve(context.workspaceRoot)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
 
 function inspectTaskRecipe(
   argv: string[],
@@ -2116,13 +2159,20 @@ function inspectTaskRecipe(
   for (const reason of recipe.reasons) addUnique(out.prompt, reason)
   if (recipe.lines.length === 0) return
   if (depth >= MAX_SCRIPT_DEPTH) return
-  const key = `recipe:${cwd}:${recipe.label}`
+  // Recipes run where their project file is, which may be a parent of `cwd`.
+  const dir = recipe.dir
+  const key = `recipe:${dir}:${recipe.label}`
   if (seenScripts.has(key)) return
   seenScripts.add(key)
   const seen = new Set(seenScripts)
   for (const line of recipe.lines) {
-    const decision = assess(`cd ${quoteWords([cwd])} && ${line}`, context, depth + 1, seen, 'shell')
-    adoptSpecificReasons(out, decision, `${recipe.label} runs: `)
+    const decision = assess(`cd ${quoteWords([dir])} && ${line}`, context, depth + 1, seen, 'shell')
+    adoptSpecificReasons(
+      out,
+      decision,
+      `${recipe.label} runs: `,
+      deletesOutsideWorkspace(line, dir, context),
+    )
   }
 }
 
@@ -2131,13 +2181,18 @@ function adoptSpecificReasons(
   out: MutableDecision,
   decision: ShellHarmDecision,
   prefix: string,
+  keepDeletion: boolean,
 ): void {
   if (decision.action === 'deny') {
     for (const reason of decision.reasons) addUnique(out.deny, `${prefix}${reason}`)
-  } else if (decision.action === 'prompt') {
-    for (const reason of decision.reasons) {
-      if (!RECIPE_IGNORED_REASON.test(reason)) addUnique(out.prompt, `${prefix}${reason}`)
-    }
+    return
+  }
+  if (decision.action !== 'prompt') return
+  for (const reason of decision.reasons) {
+    if (UNCERTAINTY_REASONS.some((re) => re.test(reason))) continue
+    if (REPOSITORY_REASONS.has(reason)) continue
+    if (DELETION_REASONS.has(reason) && !keepDeletion) continue
+    addUnique(out.prompt, `${prefix}${reason}`)
   }
 }
 
@@ -2150,6 +2205,17 @@ function changedDirectory(argv: string[], cwd: string, context: ShellHarmContext
   return isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded)
 }
 
+/**
+ * Everything that depends on the text being a shell command line: redirects,
+ * per-segment argv inspection, and the payloads shell syntax carries (`find
+ * -exec`, `eval`, `$(…)`, backticks).
+ *
+ * Runs only over shell. Over JavaScript or Python the lexer produces a stream of
+ * invented commands — a `require()` call becomes a segment whose head is the
+ * module specifier, a template literal becomes a command substitution — and
+ * every one of them is noise, because source code keeps its real commands inside
+ * string literals, where the text-level inspectors read them instead.
+ */
 function inspectCommandLine(
   command: string,
   context: ShellHarmContext,
@@ -2181,10 +2247,9 @@ function inspectCommandLine(
       addUnique(out.prompt, 'printf -v assigns a shell variable used by later commands')
     }
     argvs.push(argv)
-    if (commandName(argv[0]) === 'cd') {
-      cwd = changedDirectory(argv, cwd, context)
-      continue
-    }
+    // Only the builtin word moves later segments; `/usr/bin/cd` runs in a subshell. The
+    // segment still goes through every inspector below: `cd ~/.ssh` names a credential store.
+    const movesTo = argv[0] === 'cd' ? changedDirectory(argv, cwd, context) : null
     const atCwd =
       cwd === (context.workspaceRoot ?? process.cwd()) ? '' : `cd ${quoteWords([cwd])} && `
     // Looking through these wrappers is new, so their payload adds only specific reasons:
@@ -2194,17 +2259,20 @@ function inspectCommandLine(
       // A copy of the scripts already read: a script read here, filtered, must still be read
       // in full by the route that reached it before this one existed.
       const seen = new Set(seenScripts)
+      const payload = quoteWords(wrapped)
       adoptSpecificReasons(
         out,
-        assess(atCwd + quoteWords(wrapped), context, depth + 1, seen, 'shell'),
+        assess(atCwd + payload, context, depth + 1, seen, 'shell'),
         '',
+        deletesOutsideWorkspace(payload, cwd, context),
       )
       for (const program of heredocPrograms(command, wrapped)) {
-        adoptSpecificReasons(out, assess(program, context, depth + 1, seen, 'code'), '')
+        adoptSpecificReasons(out, assess(program, context, depth + 1, seen, 'code'), '', true)
       }
     }
     const alias = gitAliasExpansion(argv)
-    if (alias) nestedCommands.push([atCwd + alias])
+    if (alias && 'reason' in alias) addUnique(out.prompt, alias.reason)
+    else if (alias) nestedCommands.push([atCwd + alias.command])
     for (const reason of releaseWorkReasons(argv)) addUnique(out.prompt, reason)
     inspectTaskRecipe(argv, cwd, context, out, depth, seenScripts)
     inspectCredentialStoreOperands(argv, context, out)
@@ -2234,6 +2302,7 @@ function inspectCommandLine(
     if (commandName(argv[0]) === 'eval' && argv.length > 1) {
       nestedCommands.push(argv.slice(1))
     }
+    if (movesTo !== null) cwd = movesTo
   }
 
   inspectFindDeletion(argvs, context, out)

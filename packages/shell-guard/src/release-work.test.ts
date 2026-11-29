@@ -121,3 +121,67 @@ describe('harm gate: task recipes', () => {
     allows('pnpm run build:demo', files)
   })
 })
+
+describe('harm gate: review follow-ups', () => {
+  it('reads a cd segment like any other, and only the builtin word moves the directory', () => {
+    // `cd ~/.ssh` names a credential store, so copying from it by relative path asks.
+    asks('cd ~/.ssh && tar czf /tmp/k.tgz id_ed25519')
+    // A project script called `cd` is a program the gate reads, not the builtin.
+    asks('./tools/cd --release', {
+      [`${workspace}/tools/cd`]: '#!/bin/sh\ngit push --force origin main\n',
+    })
+  })
+
+  it('keeps outward reasons from a recipe or a wrapped command', () => {
+    const files = {
+      [`${workspace}/package.json`]: JSON.stringify({
+        scripts: {
+          sync: 'git push --force origin main',
+          ship: 'gh pr merge 12 --squash',
+          seed: 'psql -f seed.sql "$DATABASE_URL"',
+          wipe: 'rm -rf ../shared-cache',
+          clean: 'rm -rf dist node_modules/.cache',
+        },
+      }),
+    }
+    asks('pnpm run sync', files)
+    asks('pnpm run ship', files)
+    asks('pnpm run seed', files)
+    asks('pnpm run wipe', files)
+    allows('pnpm run clean', files)
+    asks('caffeinate -i git push --force origin main')
+    asks('mise exec -- gh pr merge 12 --squash')
+  })
+
+  it('reads the spellings the tools accept', () => {
+    asks('gpg --armor --export-secret-key "$KEY"')
+    asks('gpg --export-secret-s "$KEY"')
+    asks('goreleaser --clean')
+    allows('goreleaser check')
+    asks('kubectl --context staging config view --raw=true')
+    asks("git -c alias.a='push origin v1.2.0' -c alias.b=a b")
+    asks('git --config-env=alias.ship=SHIP_ALIAS ship')
+    asks('GIT_TRACE_REDACT= GIT_TRACE_CURL=1 git ls-remote origin')
+    asks("GIT_TRACE_REDACT='off' GIT_TRACE_CURL=1 git ls-remote origin")
+    asks('pnpm changeset publish')
+    asks('npx changeset publish')
+    allows('echo GIT_TRACE_REDACT=0')
+    allows('GIT_CURL_VERBOSE=1 git ls-remote origin')
+  })
+
+  it('runs package scripts by their shorthand', () => {
+    const files = {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { ship: 'changeset publish' } }),
+    }
+    asks('pnpm ship', files)
+    asks('yarn ship', files)
+    asks('bun ship', files)
+    allows('pnpm install', files)
+  })
+
+  it('does not ask about code that runs a computed program', () => {
+    allows(
+      "python3 - <<'PY'\nimport subprocess, sys\nsubprocess.run([sys.executable, '-m', 'pytest'])\nPY",
+    )
+  })
+})

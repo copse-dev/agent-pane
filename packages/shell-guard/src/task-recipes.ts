@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { commandName } from './shell-argv.ts'
 import { secretFileName } from './secrets.ts'
 
@@ -18,6 +18,8 @@ export interface TaskRecipe {
   lines: string[]
   /** Reasons the runner's own settings carry, such as loading a `.env` file. */
   reasons: string[]
+  /** The directory the recipe's lines run in: where its project file was found. */
+  dir: string
 }
 
 type Read = (path: string) => string | null
@@ -25,6 +27,29 @@ type Read = (path: string) => string | null
 const LISTING =
   /^(?:--list|-l|--summary|--show|-s|--dry-run|-n|--help|-h|--version|--evaluate|--dump|--choose|--edit|--init|--fmt)$/
 const MAX_RECIPE_LINES = 200
+const MAX_PARENT_LEVELS = 8
+
+/**
+ * The first of `names` in `cwd` or a parent directory, as `just`, `task` and npm search for
+ * their project file.
+ */
+function findUp(
+  names: readonly string[],
+  cwd: string,
+  read: Read,
+): { text: string; dir: string } | null {
+  let dir = cwd
+  for (let level = 0; level <= MAX_PARENT_LEVELS; level += 1) {
+    for (const name of names) {
+      const text = read(join(dir, name))
+      if (text !== null) return { text, dir }
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return null
+}
 
 function firstOperand(
   argv: readonly string[],
@@ -58,22 +83,26 @@ const JUST_VALUE_OPTIONS = new Set([
 
 function justRecipe(argv: readonly string[], cwd: string, read: Read): TaskRecipe | null {
   if (argv.slice(1).some((arg) => LISTING.test(arg))) return null
-  if (
-    argv.some(
-      (arg) =>
-        JUST_VALUE_OPTIONS.has(arg) && arg !== '--set' && arg !== '--color' && arg !== '--shell',
-    )
-  )
-    return null
-  const text = ['justfile', 'Justfile', '.justfile']
-    .map((name) => read(join(cwd, name)))
-    .find((t) => t !== null)
-  if (!text) return null
-  const lines = text.split(/\r?\n/)
+  const reasons: string[] = []
+  for (let i = 1; i < argv.length; i += 1) {
+    const option = /^(--dotenv-path|--dotenv-filename)(?:=(.*))?$/.exec(argv[i] ?? '')
+    if (!option) continue
+    const file = option[2] ?? argv[i + 1] ?? ''
+    if (secretFileName(file)) {
+      reasons.push(`loads a secret file into the recipe's environment (just: ${file})`)
+    }
+  }
+  // `--justfile` and `--working-directory` choose a file this reader does not look for.
+  if (argv.some((arg) => /^(?:-f|--justfile|-d|--working-directory)(?:=|$)/.test(arg))) {
+    return reasons.length > 0 ? { label: 'just', lines: [], reasons, dir: cwd } : null
+  }
+  const found = findUp(['justfile', 'Justfile', '.justfile'], cwd, read)
+  if (!found) return reasons.length > 0 ? { label: 'just', lines: [], reasons, dir: cwd } : null
+  // A trailing backslash continues a recipe line.
+  const lines = found.text.replace(/[ \t]*\\\r?\n[ \t]*/g, ' ').split(/\r?\n/)
   const recipes = new Map<string, { deps: string[]; body: string[] }>()
   let first: string | undefined
   let current: { deps: string[]; body: string[] } | null = null
-  const reasons: string[] = []
   let dotenv = false
   let dotenvFile = '.env'
   for (const line of lines) {
@@ -113,8 +142,15 @@ function justRecipe(argv: readonly string[], cwd: string, read: Read): TaskRecip
     reasons.push(`loads a secret file into the recipe's environment (just: ${dotenvFile})`)
   }
   const name = firstOperand(argv, JUST_VALUE_OPTIONS) ?? first
-  if (name === undefined) return reasons.length > 0 ? { label: 'just', lines: [], reasons } : null
-  return { label: `just ${name}`, lines: expand(name, (n) => recipes.get(n)), reasons }
+  if (name === undefined) {
+    return reasons.length > 0 ? { label: 'just', lines: [], reasons, dir: found.dir } : null
+  }
+  return {
+    label: `just ${name}`,
+    lines: expand(name, (n) => recipes.get(n)),
+    reasons,
+    dir: found.dir,
+  }
 }
 
 // --- go-task --------------------------------------------------------------------------------
@@ -146,65 +182,107 @@ function goTaskRecipe(argv: readonly string[], cwd: string, read: Read): TaskRec
   )
     return null
   if (argv.some((arg) => ['-t', '--taskfile', '-d', '--dir'].includes(arg))) return null
-  const text = ['Taskfile.yml', 'Taskfile.yaml', 'taskfile.yml', 'taskfile.yaml']
-    .map((name) => read(join(cwd, name)))
-    .find((t) => t !== null)
-  if (!text) return null
-  const tasks = new Map<string, { deps: string[]; body: string[] }>()
+  const found = findUp(
+    ['Taskfile.yml', 'Taskfile.yaml', 'taskfile.yml', 'taskfile.yaml'],
+    cwd,
+    read,
+  )
+  if (!found) return null
+  const text = found.text
+  const tasks = new Map<string, { deps: string[]; body: string[]; reasons: string[] }>()
   const reasons: string[] = []
+  const dotenvReasons = (value: string): string[] =>
+    value
+      .replace(/^\[|\]$/g, '')
+      .split(',')
+      .map((file) => secretFileName(unquote(file)))
+      .filter((name) => name !== null)
+      .map((name) => `loads a secret file into the task's environment (Taskfile: ${name})`)
   let inTasks = false
   let taskIndent = -1
-  let current: { deps: string[]; body: string[] } | null = null
-  let list: 'cmds' | 'deps' | null = null
+  let current: { deps: string[]; body: string[]; reasons: string[] } | null = null
+  let list: 'cmds' | 'deps' | 'dotenv' | null = null
+  // A `- |` or `cmd: >` block scalar: its deeper-indented lines are one command.
+  let block: { indent: number; lines: string[] } | null = null
+  const endBlock = (): void => {
+    if (block && current && block.lines.length > 0) current.body.push(block.lines.join('\n'))
+    block = null
+  }
   for (const raw of text.split(/\r?\n/)) {
-    if (/^\s*(?:#|$)/.test(raw)) continue
+    if (/^\s*$/.test(raw)) continue
     const indent = raw.length - raw.trimStart().length
     const line = raw.trim()
+    if (block) {
+      if (indent > block.indent) {
+        block.lines.push(line)
+        continue
+      }
+      endBlock()
+    }
+    if (line.startsWith('#')) continue
     if (indent === 0) {
       inTasks = line === 'tasks:'
       current = null
-      const dotenv = /^dotenv:\s*\[(.*)\]/.exec(line)
-      for (const file of dotenv?.[1]?.split(',') ?? []) {
-        const name = secretFileName(file.trim().replace(/^(['"])(.*)\1$/, '$2'))
-        if (name)
-          reasons.push(`loads a secret file into the task's environment (Taskfile: ${name})`)
-      }
+      const dotenv = /^dotenv:\s*(\[.*\])/.exec(line)
+      if (dotenv?.[1]) reasons.push(...dotenvReasons(dotenv[1]))
       continue
     }
     if (!inTasks) continue
     const key = /^([\w:.-]+):\s*(.*)$/.exec(line)
     if (key && (taskIndent === -1 || indent === taskIndent) && !line.startsWith('-')) {
       taskIndent = indent
-      current = { deps: [], body: [] }
+      current = { deps: [], body: [], reasons: [] }
       tasks.set(key[1] ?? '', current)
       list = null
       continue
     }
     if (!current) continue
-    const field = /^(cmds|deps|cmd):\s*(.*)$/.exec(line)
+    const field = /^(cmds|deps|cmd|dotenv):\s*(.*)$/.exec(line)
     if (field) {
-      if (field[1] === 'cmd' && field[2]) current.body.push(unquote(field[2]))
-      else if (field[1] === 'deps' && field[2]?.startsWith('[')) {
-        current.deps.push(
-          ...field[2]
-            .slice(1, -1)
-            .split(',')
-            .map((d) => unquote(d.trim()))
-            .filter(Boolean),
-        )
+      const value = (field[2] ?? '').trim()
+      list =
+        field[1] === 'cmd'
+          ? null
+          : field[1] === 'cmds'
+            ? 'cmds'
+            : field[1] === 'deps'
+              ? 'deps'
+              : 'dotenv'
+      if (/^[|>][-+]?$/.test(value)) {
+        block = { indent, lines: [] }
+        list = null
+      } else if (field[1] === 'cmd' && value) current.body.push(unquote(value))
+      else if (field[1] === 'dotenv' && value.startsWith('['))
+        current.reasons.push(...dotenvReasons(value))
+      else if (value.startsWith('[')) {
+        const items = value
+          .slice(1, -1)
+          .split(',')
+          .map((d) => unquote(d))
+          .filter(Boolean)
+        if (field[1] === 'deps') current.deps.push(...items)
+        else current.body.push(...items)
       }
-      list = field[1] === 'cmds' ? 'cmds' : field[1] === 'deps' ? 'deps' : null
       continue
     }
     const item = /^-\s+(?:(cmd|task):\s*)?(.+)$/.exec(line)
     if (item && list) {
-      const value = unquote(item[2] ?? '')
-      if (list === 'deps' || item[1] === 'task') current.deps.push(value)
-      else current.body.push(value)
+      const value = (item[2] ?? '').trim()
+      if (/^[|>][-+]?$/.test(value)) block = { indent, lines: [] }
+      else if (list === 'dotenv') current.reasons.push(...dotenvReasons(value))
+      else if (list === 'deps' || item[1] === 'task') current.deps.push(unquote(value))
+      else current.body.push(unquote(value))
     } else if (/^[\w-]+:/.test(line)) list = null
   }
+  endBlock()
   const name = firstOperand(argv, TASK_VALUE_OPTIONS) ?? 'default'
-  return { label: `task ${name}`, lines: expand(name, (n) => tasks.get(n)), reasons }
+  reasons.push(...(tasks.get(name)?.reasons ?? []))
+  return {
+    label: `task ${name}`,
+    lines: expand(name, (n) => tasks.get(n)),
+    reasons,
+    dir: found.dir,
+  }
 }
 
 function unquote(value: string): string {
@@ -261,6 +339,94 @@ const YARN_BUILTINS = new Set([
   'help',
 ])
 
+const PNPM_BUILTINS = new Set([
+  'add',
+  'install',
+  'i',
+  'remove',
+  'rm',
+  'uninstall',
+  'update',
+  'up',
+  'upgrade',
+  'link',
+  'ln',
+  'unlink',
+  'import',
+  'rebuild',
+  'rb',
+  'prune',
+  'fetch',
+  'patch',
+  'patch-commit',
+  'exec',
+  'dlx',
+  'create',
+  'run',
+  'run-script',
+  'test',
+  't',
+  'start',
+  'publish',
+  'pack',
+  'list',
+  'ls',
+  'll',
+  'outdated',
+  'why',
+  'audit',
+  'licenses',
+  'store',
+  'env',
+  'setup',
+  'init',
+  'config',
+  'c',
+  'root',
+  'bin',
+  'deploy',
+  'doctor',
+  'server',
+  'recursive',
+  'm',
+  'multi',
+  'help',
+  'dedupe',
+  'approve-builds',
+  'self-update',
+  'cat-file',
+  'cat-index',
+  'find-hash',
+])
+const BUN_BUILTINS = new Set([
+  'run',
+  'install',
+  'i',
+  'add',
+  'a',
+  'remove',
+  'rm',
+  'update',
+  'x',
+  'build',
+  'test',
+  'pm',
+  'init',
+  'create',
+  'c',
+  'upgrade',
+  'link',
+  'unlink',
+  'patch',
+  'publish',
+  'outdated',
+  'audit',
+  'info',
+  'repl',
+  'exec',
+  'help',
+])
+
 function packageScript(
   head: string,
   argv: readonly string[],
@@ -278,12 +444,18 @@ function packageScript(
   }
   const words = argv.slice(1).filter((arg) => !arg.startsWith('-'))
   let name: string | undefined
+  // `pnpm <script>` and `bun <script>` run a script of that name when no command has it.
+  const shorthand =
+    (head === 'yarn' && !YARN_BUILTINS.has(words[0] ?? '')) ||
+    (head === 'pnpm' && !PNPM_BUILTINS.has(words[0] ?? '')) ||
+    (head === 'bun' && !BUN_BUILTINS.has(words[0] ?? '') && !/[./]/.test(words[0] ?? ''))
   if (words[0] === 'run' || words[0] === 'run-script') name = words[1]
-  else if (head === 'yarn' && words[0] && !YARN_BUILTINS.has(words[0])) name = words[0]
+  else if (words[0] && shorthand) name = words[0]
   else if (/^(?:test|start)$/.test(words[0] ?? '') && head !== 'bun') name = words[0]
   if (!name) return null
-  const text = read(join(cwd, 'package.json'))
-  if (!text) return null
+  const found = findUp(['package.json'], cwd, read)
+  if (!found) return null
+  const text = found.text
   let scripts: Record<string, unknown>
   try {
     const parsed: unknown = JSON.parse(text)
@@ -298,7 +470,9 @@ function packageScript(
     const body = scripts[key]
     if (typeof body === 'string') lines.push(body)
   }
-  return lines.length > 0 ? { label: `${head} run ${name}`, lines, reasons: [] } : null
+  return lines.length > 0
+    ? { label: `${head} run ${name}`, lines, reasons: [], dir: found.dir }
+    : null
 }
 
 // ---------------------------------------------------------------------------------------------
