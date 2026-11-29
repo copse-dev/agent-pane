@@ -51,7 +51,7 @@ function call(
         path: options.path ?? '/user',
         headers: {
           host: options.host ?? 'api.github.com',
-          authorization: options.authorization ?? `token ${grant.env['GH_TOKEN'] ?? ''}`,
+          authorization: options.authorization ?? `token ${grant.env.GH_TOKEN}`,
           ...options.headers,
         },
       },
@@ -99,7 +99,7 @@ function stalledRequest(grant: IssuedGitHubGrant, method: string, path: string):
   })
   socket.write(
     `${method} ${path} HTTP/1.1\r\nhost: api.github.com\r\n` +
-      `authorization: token ${grant.env['GH_TOKEN'] ?? ''}\r\n` +
+      `authorization: token ${grant.env.GH_TOKEN}\r\n` +
       'expect: 100-continue\r\ncontent-type: application/json\r\n' +
       'content-length: 1048000\r\n\r\n',
   )
@@ -205,7 +205,7 @@ describe('GitHub credential broker', () => {
     assert.equal((await call(mine, { host: 'github.com' })).status, 403)
     assert.equal((await call(mine, { authorization: `token ${CANARY}` })).status, 401)
     assert.equal(
-      (await call(mine, { authorization: `token ${theirs.env['GH_TOKEN'] ?? ''}` })).status,
+      (await call(mine, { authorization: `token ${theirs.env.GH_TOKEN}` })).status,
       401,
     )
     assert.equal((await call(mine, { authorization: '' })).status, 401)
@@ -295,7 +295,7 @@ describe('GitHub credential broker', () => {
     assert.equal(records[0]?.scope, 'github-api-read')
     assert.deepEqual(records[1]?.reasons, ['status 200', 'bytes out 0', 'bytes in 19'])
     assert.equal(JSON.stringify(records).includes(CANARY), false)
-    assert.equal(JSON.stringify(records).includes(grant.env['GH_TOKEN'] ?? '?'), false)
+    assert.equal(JSON.stringify(records).includes(grant.env.GH_TOKEN), false)
   })
 
   it('refuses a method the grant does not name before reading any body', async () => {
