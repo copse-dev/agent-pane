@@ -48,6 +48,45 @@ function looksBinary(text: string): boolean {
 }
 
 /**
+ * Decode a picked file's bytes, honouring a UTF-16 byte-order mark. Excel's
+ * "Unicode Text" export and Windows Notepad write UTF-16 with one; read as
+ * UTF-8, it would put a NUL beside every character and be refused as binary.
+ * Without a mark the bytes are read as UTF-8, as `File.text()` reads them.
+ */
+function decodePickedText(bytes: Uint8Array): string {
+  const encoding =
+    bytes[0] === 0xff && bytes[1] === 0xfe
+      ? 'utf-16le'
+      : bytes[0] === 0xfe && bytes[1] === 0xff
+        ? 'utf-16be'
+        : 'utf-8'
+  return new TextDecoder(encoding).decode(bytes)
+}
+
+/**
+ * Recover UTF-16 text that the workspace reader decoded as UTF-8: the
+ * byte-order mark arrives as two U+FFFD and a NUL sits beside every ASCII
+ * character. Dropping those gives the ASCII back exactly; a wider character
+ * mostly arrives as U+FFFD, which the binary check weighs as it does an accent
+ * in a Latin-1 file. Any other text is returned unchanged.
+ */
+function recoverUtf16ReadAsUtf8(text: string): string {
+  if (!text.startsWith('\uFFFD\uFFFD')) return text
+  const sample = text.slice(2, 514)
+  const pairs = Math.floor(sample.length / 2)
+  let nulAtEven = 0
+  let nulAtOdd = 0
+  for (let i = 0; i < sample.length; i++) {
+    if (sample.charCodeAt(i) !== 0) continue
+    if (i % 2 === 0) nulAtEven += 1
+    else nulAtOdd += 1
+  }
+  // The share of NULs main's file reader takes as UTF-16 (read-text-file.ts).
+  if (pairs < 2 || Math.max(nulAtEven, nulAtOdd) < pairs * 0.6) return text
+  return text.slice(2).replaceAll('\u0000', '')
+}
+
+/**
  * Refuse a file whose bytes would be noise to the model if inlined as text.
  * Points at a route that does work: the agent's own tools for a file in the
  * project, and an archive attachment (which the model unpacks on demand) or the
@@ -134,7 +173,9 @@ async function attachWorkspacePath(
       handlers.attachImage(dataUrl, imageMime)
       return
     }
-    const content = await api.fs.readFile(owner.projectId, owner.threadId, path)
+    const content = recoverUtf16ReadAsUtf8(
+      await api.fs.readFile(owner.projectId, owner.threadId, path),
+    )
     // No size cap here (see MAX_TEXT_ATTACHMENT_BYTES): a large project file
     // still attaches, and the prompt keeps its head and tail.
     if (looksBinary(content)) {
@@ -208,7 +249,9 @@ async function attachDroppedFile(
     // Text or binary is decided before size, on up to the cap: a large .ai
     // opens with tens of KB of XML metadata before its first binary stream, so
     // a small head would pass as text and get the wrong refusal.
-    const head = await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).text()
+    const head = decodePickedText(
+      new Uint8Array(await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).arrayBuffer()),
+    )
     if (looksBinary(head)) {
       refuseBinaryAttachment(file.name, false)
       return

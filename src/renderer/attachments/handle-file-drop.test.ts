@@ -76,6 +76,17 @@ function utf8(text: string): number[] {
   return [...new TextEncoder().encode(text)]
 }
 
+/** UTF-16 bytes of text, one code unit at a time. */
+function utf16(text: string, littleEndian: boolean): number[] {
+  const bytes: number[] = []
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    const [low, high] = [unit & 0xff, unit >> 8]
+    bytes.push(...(littleEndian ? [low, high] : [high, low]))
+  }
+  return bytes
+}
+
 function workspacePathDrop(path: string): FileDropEvent {
   return {
     preventDefault: (): void => {},
@@ -216,6 +227,23 @@ describe('attaching dropped files', () => {
     assert.match(recorded.files[0]?.content ?? '', /^name,city\nRen\uFFFD,Paris/)
   })
 
+  it('attaches a picked UTF-16 text file, as Excel and Notepad save one, as its text', async () => {
+    const csv = 'name,size\nCaf\u00E9,A3\n'
+    const picks = [
+      new File([new Uint8Array(utf16(`\uFEFF${csv}`, true))], 'sizes-le.csv', { type: 'text/csv' }),
+      new File([new Uint8Array(utf16(`\uFEFF${csv}`, false))], 'sizes-be.csv', {
+        type: 'text/csv',
+      }),
+    ]
+    const { handlers, recorded } = recordingHandlers()
+    await attachFiles(picks, handlers, api, null)
+    assert.equal(takeToast(), '')
+    assert.deepEqual(recorded.files, [
+      { path: 'sizes-le.csv', content: csv },
+      { path: 'sizes-be.csv', content: csv },
+    ])
+  })
+
   it('refuses a picked text file over the cap as too large to save, not too much for a model', async () => {
     const big = new File([new Uint8Array(MAX_TEXT_ATTACHMENT_BYTES + 1).fill(0x61)], 'server.log', {
       type: 'text/plain',
@@ -316,6 +344,25 @@ describe('attaching dropped files', () => {
       takeToast(),
       /^Can't attach artwork\.ai — it isn't a text file\. It's already in the project, so mention its path/,
     )
+  })
+
+  it('recovers a UTF-16 project file that the workspace reader decoded as UTF-8', async () => {
+    const csv = 'size,width,height\nA3,297,420\n'
+    // What main's UTF-8 read hands the renderer for Excel's UTF-16 export.
+    const asRead = new TextDecoder().decode(new Uint8Array(utf16(`\uFEFF${csv}`, true)))
+    const utf16Api: FileDropApi = {
+      fs: {
+        readFile: (): Promise<string> => Promise.resolve(asRead),
+        readImage: (): Promise<string> => Promise.resolve(''),
+      },
+    }
+    const { handlers, recorded } = recordingHandlers()
+    await handleFileDrop(workspacePathDrop('/repo/data/sizes.csv'), handlers, utf16Api, '/repo', {
+      projectId: 'p',
+      threadId: 't',
+    })
+    assert.equal(takeToast(), '')
+    assert.deepEqual(recorded.files, [{ path: 'data/sizes.csv', content: csv }])
   })
 
   it('references a workspace video by path rather than reading it as text', async () => {
