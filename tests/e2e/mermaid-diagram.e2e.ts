@@ -5,6 +5,7 @@ import { $, browser, expect } from '@wdio/globals'
 import { z } from 'zod'
 import { prepareE2eScreenshot, saveAppScreenshot } from './helpers/screenshot.ts'
 import { expectAssistantReply, prepareMockToolTurn } from './helpers/mock-scenario.ts'
+import { submitComposer } from './helpers/composer.ts'
 import { waitForAgentIdle } from './helpers.ts'
 
 const SCREENSHOT_DIR = join(process.cwd(), 'tests/e2e/screenshots')
@@ -351,7 +352,7 @@ describe('isolated mermaid diagram rendering', () => {
         },
         reply,
       )
-      await $('.submit-btn').click()
+      await submitComposer()
       await expectAssistantReply(reply)
       await waitForAgentIdle(30_000)
       await scenario.assertComplete()

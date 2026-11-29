@@ -11,6 +11,7 @@ import { navigateActiveBrowserTab } from './helpers/browser-address.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { listenOnFixturePort } from './helpers/fixture-server.ts'
 import { expectAssistantReply, prepareMockToolTurn } from './helpers/mock-scenario.ts'
+import { submitComposer } from './helpers/composer.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 import { E2E_SCREENSHOT_DIR } from './helpers/screenshot.ts'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
@@ -99,7 +100,7 @@ describe('browser guest permission policy', function () {
     reply: string,
   ): Promise<void> {
     const scenario = await prepareMockToolTurn(reply, { name, args }, reply)
-    await $('.submit-btn').click()
+    await submitComposer()
     await expectAssistantReply(reply)
     await waitForAgentIdle()
     await scenario.assertComplete()
