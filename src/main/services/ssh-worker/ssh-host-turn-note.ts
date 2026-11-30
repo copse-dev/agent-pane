@@ -19,6 +19,8 @@ const noteSchema = z.object({
   startedAt: z.number(),
   /** The models the app may call for it: the turn's own and its settings' role models. */
   models: z.array(z.string().max(512)).max(64),
+  /** Tokens its model calls had sent when last written, which a follow goes on from. */
+  spent: z.number().nonnegative().optional(),
 })
 
 export type SshHostTurnNote = z.infer<typeof noteSchema>

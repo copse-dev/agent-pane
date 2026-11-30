@@ -541,6 +541,153 @@ describe("an SSH thread's turns on its host", () => {
     assert.ok(!events.includes('follow'))
   })
 
+  it('follows a first run whose line was lost within what the turn was given', async () => {
+    // The host holds the thread from the turn on, and cannot be read until
+    // the app stops looking (twenty reads).
+    const looks = { held: false, unreadable: false }
+    const base = connection(false, () => looks.held)
+    const conn: SshConnection = {
+      ...base.connection,
+      execArgv: (argv, options) =>
+        looks.unreadable && (argv[2] ?? '').includes('prefixHash')
+          ? Promise.resolve({ code: 1, stdout: '', stderr: 'gone' })
+          : base.connection.execArgv(argv, options),
+    }
+    const spent: { turnHosts?: SshTurnHosts; refused?: string | null | undefined } = {}
+    const {
+      hosts: turnHosts,
+      events,
+      deps,
+    } = hosts(conn, 'host', true, () => {
+      // Most of the turn's budget goes on its first call.
+      spent.refused = spent.turnHosts?.refuseCall('dev', call('t1', 'm', 'hi', 39_000_000))
+      looks.held = true
+      looks.unreadable = true
+    })
+    spent.turnHosts = turnHosts
+    const startedAt = clock.now
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.equal(spent.refused, null)
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+
+    // Back: followed again, with what the turn already spent, its models and its start.
+    looks.unreadable = false
+    const waits: Array<() => void> = []
+    deps.wait = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        waits.push(resolve)
+      })
+    clock.now += 60_000
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && waits.length === 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(events.filter((event) => event === 'follow').length, 2)
+    assert.equal(turnHosts.admits('dev', 't1'), true)
+    assert.match(
+      turnHosts.refuseCall('dev', call('t1', 'm', 'hi', 2_000_000)) ?? '',
+      /token budget/,
+    )
+    assert.equal(turnHosts.refuseCall('dev', call('t1', 'small')), null)
+    assert.match(turnHosts.refuseCall('dev', call('t1', 'other')) ?? '', /does not use other/)
+    const now = clock.now
+    clock.now = startedAt + 4 * 60 * 60_000 + 1
+    assert.match(turnHosts.refuseCall('dev', call('t1', 'm')) ?? '', /time limit/)
+    clock.now = now
+  })
+
+  it('sends a Stop made while the host was out of reach once it is back', async () => {
+    const { hosts: turnHosts, events, deps } = hosts(connection().connection, 'host')
+    const started = deps.start
+    const reach = { ok: false }
+    deps.start = (hostId): ReturnType<typeof started> =>
+      reach.ok
+        ? started(hostId)
+        : Promise.resolve({ ok: false, reason: 'the host is out of reach' })
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    assert.equal(turnHosts.stop('t1'), true)
+    for (let i = 0; i < 50; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(!events.includes('stop t1'))
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+
+    reach.ok = true
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && turnHosts.runningThreadIds().length > 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(
+      events.indexOf('stop t1') >= 0 && events.indexOf('stop t1') < events.indexOf('follow'),
+    )
+  })
+
+  it('notes what a followed turn spends, and a relaunch goes on from it', async () => {
+    const { hosts: turnHosts, deps } = hosts(connection(false, () => true).connection, 'host')
+    const written: unknown[] = []
+    deps.notes = {
+      write: (_projectId, _threadId, note): Promise<void> => {
+        written.push(note.spent)
+        return Promise.resolve()
+      },
+      clear: (): Promise<void> => Promise.resolve(),
+    }
+    const waits: Array<() => void> = []
+    deps.wait = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        waits.push(resolve)
+      })
+    // The last launch had spent most of the budget.
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+      spent: 37_000_000,
+    })
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && waits.length === 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(turnHosts.admits('dev', 't1'), true)
+    // Past the next step of the budget, the note is written again.
+    assert.equal(turnHosts.refuseCall('dev', call('t1', 'm', 'hi', 2_000_000)), null)
+    for (let i = 0; i < 20 && written.length === 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(written.length, 1)
+    assert.ok(typeof written[0] === 'number' && written[0] > 39_000_000)
+    assert.match(
+      turnHosts.refuseCall('dev', call('t1', 'm', 'hi', 2_000_000)) ?? '',
+      /token budget/,
+    )
+  })
+
+  it('only holds, for a Stop, a turn found past its time limit', async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now - 5 * 60 * 60_000,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 50; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(!events.includes('follow'))
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+  })
+
   it('finds the SSH host of a project, and none for a local or missing one', () => {
     const projects = [
       { id: 'p1', name: 'Site', path: '/srv/site', sshHost: 'dev', worktreeMode: 'never' },

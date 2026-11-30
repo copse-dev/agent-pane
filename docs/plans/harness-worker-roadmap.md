@@ -247,9 +247,15 @@ _State._ R3 is built in five steps:
    (running in the list, Stop reaching the host), and once the host is connected,
    which opening its project does, the app follows the turn there: it answers the
    prompts the host asks again and its model calls, within the noted models and the
-   four hours from the note, and copies the thread back when the host lets go.
+   four hours from the note, and copies the thread back when the host lets go. A line
+   lost during a turn, a first run's or a follow's, goes back to that wait with what the
+   turn already spent, and a Stop pressed while the host is out of reach is sent once it
+   is back; the note is written again each time a turn spends another twentieth of its
+   budget, so a relaunch goes on from near where it was. Past the four hours a held turn
+   is no longer followed, only kept for a Stop.
    - **Still open in step 5:** reaching the host again asks once more, in that app run,
-     to use its worker; a turn's token budget starts again at the relaunch; a host gone for
+     to use its worker; a relaunch may give a turn back up to a twentieth of its token
+     budget, spent since its note was last written; a host gone for
      good leaves its noted thread running here, with no way yet to let it go. A turn a
      quit stopped is not noted, so the next launch continues it as before (from a copy
      here that lacks the host's part of the cut-off turn, which the next seed refuses as a

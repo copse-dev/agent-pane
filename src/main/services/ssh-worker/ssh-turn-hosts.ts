@@ -134,6 +134,24 @@ interface RunningThread {
   /** Set once the host has the thread; before, a stop is only noted. */
   link: SshTurnHostLink | null
   stopped: boolean
+  /** The note kept of it on disk, until its copy back; what it spent goes in as it grows. */
+  note?: SshHostTurnNote | undefined
+}
+
+/**
+ * A turn held on its host that the app waits to reach again, with what it
+ * was given so far: a follow goes on from there, not from a fresh budget.
+ */
+interface WaitingTurn {
+  hostId: string
+  project: SeededProject
+  note: SshHostTurnNote
+  /** Tokens its model calls already sent in this run of the app. */
+  spent: number
+  /** A Stop pressed while the host was out of reach, sent once it is back. */
+  stopped: boolean
+  /** The laptop's copy as the host was given it, when this app run gave it. */
+  seeded: SeededThread
 }
 
 /** How often the app looks again at a thread a turn still holds on its host. */
@@ -157,6 +175,11 @@ const ROLE_MODEL_SETTINGS = [
 ]
 /** How many looks in a row may fail (about five minutes) before the app stops waiting. */
 const HELD_UNREAD_LIMIT = 20
+/**
+ * How much more a turn spends before its note is written again, so a
+ * relaunch's follow starts near where it was rather than from nothing.
+ */
+const NOTE_SPENT_STEP = TURN_TOKEN_BUDGET / 20
 
 export class SshTurnHosts {
   private readonly hosts = new Map<string, Promise<Host | null>>()
@@ -177,10 +200,9 @@ export class SshTurnHosts {
    * Turns an earlier run of the app gave a host and never saw end, found at
    * launch: held there until the host is reached again, then followed.
    */
-  private readonly waiting = new Map<
-    string,
-    { hostId: string; project: SeededProject; note: SshHostTurnNote }
-  >()
+  private readonly waiting = new Map<string, WaitingTurn>()
+  /** Each thread's last note write or clear, which the next one waits for. */
+  private readonly noting = new Map<string, Promise<void>>()
 
   private readonly deps: SshTurnHostDependencies
 
@@ -228,20 +250,37 @@ export class SshTurnHosts {
    */
   awaitHost(hostId: string, project: SeededProject, threadId: string, note: SshHostTurnNote): void {
     if (this.running.has(threadId) || this.heldThere.has(threadId)) return
-    this.waiting.set(threadId, { hostId, project, note })
-    this.heldThere.set(threadId, { hostId, projectId: project.id })
+    this.holdThere(threadId, {
+      hostId,
+      project,
+      note,
+      spent: note.spent ?? 0,
+      stopped: false,
+      seeded: {},
+    })
+  }
+
+  /**
+   * Keep a thread its host holds as running, so Stop can reach it, and follow
+   * it again once the host is back; past the turn's time limit there is
+   * nothing left to follow it for, so it waits only for a Stop.
+   */
+  private holdThere(threadId: string, turn: WaitingTurn): void {
+    this.heldThere.set(threadId, { hostId: turn.hostId, projectId: turn.project.id })
+    if (this.deps.now() - turn.note.startedAt <= TURN_WALL_CLOCK_MS)
+      this.waiting.set(threadId, turn)
+    else this.waiting.delete(threadId)
   }
 
   /** The host is reachable again: follow each turn found waiting on it. */
   resumeWaiting(hostId: string): void {
-    for (const [threadId, waiting] of this.waiting) {
+    // A copy: a follow that cannot start yet puts its thread back.
+    for (const [threadId, waiting] of [...this.waiting]) {
       if (waiting.hostId !== hostId || this.stopping.has(threadId)) continue
       this.waiting.delete(threadId)
-      void this.resume(threadId, waiting.hostId, waiting.project, waiting.note).catch(
-        (error: unknown) => {
-          this.deps.log(`[ssh-worker] could not follow ${threadId} on its host: ${String(error)}`)
-        },
-      )
+      void this.resume(threadId, waiting).catch((error: unknown) => {
+        this.deps.log(`[ssh-worker] could not follow ${threadId} on its host: ${String(error)}`)
+      })
     }
   }
 
@@ -250,13 +289,13 @@ export class SshTurnHosts {
    * calls are answered again, within what the turn was given, and once the
    * host lets go of the thread its copy comes back here.
    */
-  private async resume(
-    threadId: string,
-    hostId: string,
-    project: SeededProject,
-    note: SshHostTurnNote,
-  ): Promise<void> {
-    if (this.running.has(threadId)) return
+  private async resume(threadId: string, turn: WaitingTurn): Promise<void> {
+    const { hostId, project, note } = turn
+    if (this.running.has(threadId)) {
+      // A first run still ending: it holds the thread again itself if it must.
+      this.waiting.set(threadId, turn)
+      return
+    }
     this.heldThere.delete(threadId)
     // Admitted before the line attaches, so the host's replayed prompts are asked.
     const thread: RunningThread = {
@@ -264,16 +303,19 @@ export class SshTurnHosts {
       projectId: project.id,
       startedAt: note.startedAt,
       models: new Set(note.models),
-      spent: 0,
+      spent: turn.spent,
       link: null,
-      stopped: false,
+      stopped: turn.stopped,
+      note,
     }
     this.running.set(threadId, thread)
+    const again = (): void => {
+      this.holdThere(threadId, { ...turn, spent: thread.spent, stopped: thread.stopped })
+    }
     try {
       const host = await this.host(hostId)
       if (host === null) {
-        this.heldThere.set(threadId, { hostId, projectId: project.id })
-        this.waiting.set(threadId, { hostId, project, note })
+        again()
         return
       }
       thread.link = host.link
@@ -282,12 +324,11 @@ export class SshTurnHosts {
       const unfollow = this.deps.follow(host.link, threadId)
       try {
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
-          await this.mirror(hostId, host.node, project.id, threadId, {})
+          await this.mirror(hostId, host.node, project.id, threadId, turn.seeded)
           await this.deps.repaint?.(project.id, threadId)
         } else {
           // Lost again: followed once the host is back.
-          this.heldThere.set(threadId, { hostId, projectId: project.id })
-          this.waiting.set(threadId, { hostId, project, note })
+          again()
         }
       } finally {
         unfollow()
@@ -327,7 +368,12 @@ export class SshTurnHosts {
     )
     if (thread.spent + tokens > TURN_TOKEN_BUDGET)
       return 'This turn has spent its token budget on the host.'
+    const before = Math.floor(thread.spent / NOTE_SPENT_STEP)
     thread.spent += tokens
+    if (thread.note !== undefined && Math.floor(thread.spent / NOTE_SPENT_STEP) > before) {
+      thread.note = { ...thread.note, spent: thread.spent }
+      void this.note(thread.projectId, request.threadId, thread.note)
+    }
     return null
   }
 
@@ -375,8 +421,12 @@ export class SshTurnHosts {
           ...[...this.running].map(([threadId, thread]) => ({ threadId, ...thread })),
           ...[...this.heldThere].map(([threadId, held]) => ({ threadId, ...held })),
         ]
-        for (const thread of threads)
-          if (thread.hostId === hostId) await this.note(thread.projectId, thread.threadId, null)
+        for (const thread of threads) {
+          if (thread.hostId !== hostId) continue
+          const running = this.running.get(thread.threadId)
+          if (running !== undefined) running.note = undefined
+          await this.note(thread.projectId, thread.threadId, null)
+        }
       }),
     )
   }
@@ -385,6 +435,9 @@ export class SshTurnHosts {
   private async stopHeld(threadId: string, hostId: string, projectId: string): Promise<void> {
     const host = await this.host(hostId)
     if (host === null) {
+      // Sent when the host is back, before the turn is followed again.
+      const waiting = this.waiting.get(threadId)
+      if (waiting !== undefined) waiting.stopped = true
       this.deps.log(`[ssh-worker] ${hostId} is out of reach; ${threadId} keeps running there`)
       return
     }
@@ -397,17 +450,23 @@ export class SshTurnHosts {
   }
 
   /** Keep, or drop, the note of a turn given to a host; a failure costs only the follow after a crash. */
-  private async note(
-    projectId: string,
-    threadId: string,
-    note: SshHostTurnNote | null,
-  ): Promise<void> {
-    try {
-      if (note === null) await this.deps.notes?.clear(projectId, threadId)
-      else await this.deps.notes?.write(projectId, threadId, note)
-    } catch (error) {
-      this.deps.log(`[ssh-worker] could not note ${threadId}'s turn on its host: ${String(error)}`)
-    }
+  private note(projectId: string, threadId: string, note: SshHostTurnNote | null): Promise<void> {
+    // One at a time per thread, so a write of what it spent never lands after its clear.
+    const done = (this.noting.get(threadId) ?? Promise.resolve()).then(async () => {
+      try {
+        if (note === null) await this.deps.notes?.clear(projectId, threadId)
+        else await this.deps.notes?.write(projectId, threadId, note)
+      } catch (error) {
+        this.deps.log(
+          `[ssh-worker] could not note ${threadId}'s turn on its host: ${String(error)}`,
+        )
+      }
+    })
+    this.noting.set(threadId, done)
+    void done.then(() => {
+      if (this.noting.get(threadId) === done) this.noting.delete(threadId)
+    })
+    return done
   }
 
   /** The keys this turn takes to its host, for at most its time limit; none on a failure to read them. */
@@ -476,15 +535,15 @@ export class SshTurnHosts {
     }
     host.link.profileChanged()
     thread.link = host.link
-    await this.note(project.id, threadId, {
-      hostId,
-      startedAt: thread.startedAt,
-      models: [...thread.models],
-    })
+    thread.note = { hostId, startedAt: thread.startedAt, models: [...thread.models] }
+    await this.note(project.id, threadId, thread.note)
     const unfollow = this.deps.follow(host.link, threadId)
     try {
       const placement = await host.link.run(project.id, threadId, payload, needs, keys)
-      if (placement === 'app') await this.note(project.id, threadId, null)
+      if (placement === 'app') {
+        thread.note = undefined
+        await this.note(project.id, threadId, null)
+      }
       // The worker took the thread by itself since it was given it (a wake):
       // the app must not run it too.
       if (placement === 'app' && (await this.held(hostId, host.node, project.id, threadId)))
@@ -495,11 +554,13 @@ export class SshTurnHosts {
           await this.mirror(hostId, host.node, project.id, threadId, seeded)
         else {
           // Followed again once the host is back, as after a relaunch.
-          this.heldThere.set(threadId, { hostId, projectId: project.id })
-          this.waiting.set(threadId, {
+          this.holdThere(threadId, {
             hostId,
             project,
             note: { hostId, startedAt: thread.startedAt, models: [...thread.models] },
+            spent: thread.spent,
+            stopped: thread.stopped,
+            seeded,
           })
         }
       }
@@ -581,6 +642,9 @@ export class SshTurnHosts {
     // Nothing on either side runs the turn now: a copy that shows it running
     // is one whose turn was cut off.
     await this.deps.settleRunning(projectId, threadId)
+    // Its calls no longer write what they spent: the turn has ended.
+    const thread = this.running.get(threadId)
+    if (thread !== undefined) thread.note = undefined
     await this.note(projectId, threadId, null)
   }
 
