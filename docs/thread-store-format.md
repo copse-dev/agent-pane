@@ -264,7 +264,10 @@ Source files remain authoritative; deleting this cache is safe.
 - **`history-edit-transaction.json`** is a versioned rollback journal written
   before a same-thread history reconstruction replaces `events.jsonl` and
   `agent-history.json`. It contains the prior folded thread, the prior provider
-  history, and whether that provider sidecar existed. A thread or history read
+  history, and whether that provider sidecar existed. The replacement deletes
+  the blobs of the messages it drops, so their large tool images are held as
+  bytes here; the messages it keeps hold stored-image references to blobs that
+  stay on disk. A thread or history read
   that finds this file restores the prior state before returning, so a crash
   cannot expose a transcript/provider mismatch. The journal is removed only
   after the replacement and its Undo snapshot are durable.
@@ -382,8 +385,9 @@ that repeats the same bytes gets the same reference. Smaller images and
 subagent images are inlined as before. A window reads one image at a time with
 `threads:stored-tool-image` as it nears the viewport, and the paired phone's
 image request reads it the same way. Every store write reads references back
-into image bytes before it explodes a message, so the on-disk format never holds
-one; a reference whose blob is gone or no longer matches is dropped, as a fold
+into image bytes before it explodes a message, so the transcript's own files
+never hold one (the history-edit sidecars can, for messages whose blobs stay);
+a reference whose blob is gone or no longer matches is dropped, as a fold
 drops a tool blob that fails its hash check. A thread of a hundred generated
 images folded to over a gigabyte of data URLs: sending it to a window hung the
 main process, and folding it for several readers at once ran main out of heap

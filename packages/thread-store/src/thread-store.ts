@@ -2820,6 +2820,21 @@ function withStoredImagesRead(message: Message): Message {
   return { ...message, toolCalls }
 }
 
+/**
+ * `thread` with the stored-image references of each message outside `keep`
+ * read back into image bytes. A whole-thread write deletes the blobs of the
+ * messages it drops, so a copy kept to restore them later (a history edit's
+ * rollback and Undo) must hold their images, not references to those blobs.
+ */
+export function withDroppedImagesRead(thread: Thread, keep: ReadonlySet<string>): Thread {
+  return {
+    ...thread,
+    messages: thread.messages.map((message) =>
+      keep.has(message.id) ? message : withStoredImagesRead(message),
+    ),
+  }
+}
+
 /** Append one control-plane decision (and optional detail blob) to the thread spine. */
 export function appendSpineDecision(
   projectId: string,
