@@ -1,3 +1,4 @@
+import { hostAgentPath } from './acp-host-agent-path.ts'
 import { AcpStartupBuffer } from './acp-startup-buffer.ts'
 import { observeProcessShutdown } from '../diagnostics/process-memory.ts'
 import { noteAcpSessionActivity } from './acp-session-activity.ts'
@@ -1086,6 +1087,10 @@ async function spawnTransport(
     throw new Error('A read-only checkout cannot run a coding agent on a remote host')
   }
   if (sshTarget) return spawnRemoteAcpTransport(config, sshTarget, signal)
+  // In Copse's worker on an SSH host the agent is found, or installed, as the
+  // app finds it there over SSH, and starts on the PATH that sees it.
+  const hostPath = await hostAgentPath(config.command, signal)
+  if (hostPath !== undefined) config = { ...config, env: { ...config.env, PATH: hostPath } }
   let child: ChildProcess
   if (config.sandbox && willSandboxAcpAgent(config.sandbox)) {
     // A host failure cannot fall back into main: that would give all existing

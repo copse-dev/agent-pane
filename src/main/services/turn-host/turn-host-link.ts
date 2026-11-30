@@ -124,9 +124,10 @@ export interface TurnHostLinkDependencies {
   createId?: () => string
   /**
    * Let this app's own agent for the thread go before the host runs an
-   * external agent's turn for it: false while it still works here.
+   * external agent's turn for it: false while it still works here. A host
+   * that asks names the thread's project when it knows it.
    */
-  releaseLocalAgent?: (threadId: string) => Promise<boolean>
+  releaseLocalAgent?: (threadId: string, projectId?: string) => Promise<boolean>
   /** How long the host may take to say it let a thread's agent go (tests shorten it). */
   releaseTimeoutMs?: number
 }
@@ -569,7 +570,7 @@ export class TurnHostLink {
         // A turn the host started itself is about to run the thread's agent there.
         const release =
           this.deps.releaseLocalAgent ?? ((): Promise<boolean> => Promise.resolve(true))
-        void release(message.threadId)
+        void release(message.threadId, message.projectId)
           .catch(() => false)
           .then((released) => {
             this.send({ t: 'agent-released', id: message.id, released })

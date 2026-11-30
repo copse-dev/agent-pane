@@ -294,9 +294,8 @@ Steps:
    external agents, and runs an ACP turn as it runs Copse's own: the agent's session lives
    in the host's session pool, so the agent is the host's child and outlives the app with
    it. Its permission requests go to the window through the host's approvals, and come
-   back to the next window when the app was gone. A worker on an SSH host
-   (`--relay-inference`) still says it hosts none, and the one-shot turn worker still
-   leaves these turns for the next launch. `tests/e2e/turn-host-acp.e2e.ts` is the exit
+   back to the next window when the app was gone. The one-shot turn worker still leaves
+   these turns for the next launch. `tests/e2e/turn-host-acp.e2e.ts` is the exit
    gate here: the app is killed while the agent waits on a permission, the next window
    answers it, and the next turn finds the same agent session.
 
@@ -339,8 +338,43 @@ Steps:
    - A host's own turn that waited out those 30 minutes, or a late tool result that
      arrives while another turn of the thread runs in the host, is dropped.
 
-2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there
-   (`acp-over-ssh.md`).
+2. **The SSH host (done).** Copse's worker on an SSH host (`--relay-inference`) says it
+   hosts external agents too, and runs an SSH thread's agent turn as step 1's host does,
+   with the agent as its own child on the host. The agent's CLI, sign-in and files are
+   the host's, as for an agent the app starts there over SSH (`acp-over-ssh.md`). The
+   worker finds the agent with the same probes, run on the host itself
+   (`acp/acp-host-agent-path.ts`): the login PATH, an interactive login's, or a version
+   manager's newer Node. When it is missing, the pinned install is offered through the
+   window's approval, as the app offers it over SSH.
+
+   The app seeds the worker with that turn's agent only (`ssh-worker/ssh-host-agent.ts`),
+   and only when coding agents on the remote machine are turned on. An agent with
+   environment variables of its own (a token, say) stays in the app, where its turns run
+   as before, so none of its values reach the host. Releases go both ways as in step 1:
+   before the app runs a turn of an SSH thread itself, it asks the local host and then
+   that host's worker to let the thread's agent go. A host's worker may ask the app to let
+   its copy go for a thread of a project on that host. `tests/e2e/ssh-turn-host-acp.e2e.ts`
+   is the exit gate: the laptop's app is killed while the agent waits on a permission on
+   the host, the reopened app answers it, and the next turn finds the same agent session
+   in the same process there.
+
+   Two things this gate found hold for every host turn. An approval the window answers
+   for a host turn is logged in the thread by the host alone, since a second line from
+   the app made the two copies of an SSH thread go apart. A prompt sent right after a
+   followed turn ended has the app look at the host at once, rather than refusing the
+   prompt as still running until its next look 15 seconds later.
+
+   Still open:
+
+   - An agent with environment variables of its own runs in the app, over SSH, as
+     before. Sending them to the host would need the same opt-in as the host's own key
+     (`ssh-host-key-lease`).
+   - Permission grants a host turn makes while no app is attached are kept only in the
+     worker's memory, as in step 1.
+   - A host turn whose agent needs a sign-in fails with the error, as in step 1.
+   - When this run of the app never opened the host's worker, the app takes a thread's
+     turn without asking that worker to let its agent go. A worker left from an earlier
+     run that still holds the agent then keeps its copy until the agent is quiet.
 
 ### R5. Container runs become attachable workers
 

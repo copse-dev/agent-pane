@@ -2,7 +2,13 @@ import { spawn, type SpawnOptions } from 'node:child_process'
 import { mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { requestApproval, runWithApprovalOwner } from '../approval.ts'
+import {
+  requestApproval,
+  runWithApprovalOwner,
+  type ApprovalRequest,
+  type ApprovalResponse,
+} from '../approval.ts'
+import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
 import { canAskUser, requestUserAnswers, type AskUserResult } from '../ask-user.ts'
 import { reviewRemoteStagedDiff } from '../diff-queue.ts'
 import { requestSshPrompt } from '../ssh-workspace/ssh-prompt.ts'
@@ -139,9 +145,7 @@ export function createTurnHostLink(
     // Filed under the host turn's thread, so it shows on that thread and on
     // the user's other devices as an in-process turn's prompt does.
     askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> => {
-      const response = await runWithApprovalOwner({ projectId, threadId }, () =>
-        requestApproval(request, signal),
-      )
+      const response = await askForHost({ projectId, threadId }, request, signal)
       return {
         approved: response.approved,
         remember: response.remember,
@@ -206,6 +210,22 @@ export async function connectOrStartTurnHost(
   }
   deps.log('[turn-host] the host did not answer; turns run in the app')
   return false
+}
+
+/**
+ * Ask the window a host turn's approval, filed under its thread. The host
+ * logs the decision in the thread itself: a second line from here would
+ * repeat it, and on an SSH host would make the two copies go apart.
+ */
+export function askForHost(
+  owner: { projectId: string; threadId: string },
+  request: ApprovalRequest,
+  signal: AbortSignal,
+): Promise<ApprovalResponse> {
+  return runWithDecisionRecorder(
+    () => undefined,
+    () => runWithApprovalOwner(owner, () => requestApproval(request, signal)),
+  )
 }
 
 /**

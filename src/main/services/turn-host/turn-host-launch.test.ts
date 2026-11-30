@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { requestApproval, runWithApprovalHandler, runWithApprovalOwner } from '../approval.ts'
+import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
 import { getSetting } from '../storage/settings.ts'
 import { storageGet, storageSet } from '../storage/storage.ts'
-import { applyHostStoreWrite } from './turn-host-launch.ts'
+import { applyHostStoreWrite, askForHost } from './turn-host-launch.ts'
 
 describe('applyHostStoreWrite', () => {
   it("saves a host turn's config and settings writes, and never a key", async () => {
@@ -29,5 +31,34 @@ describe('applyHostStoreWrite', () => {
     await Promise.resolve()
     assert.equal(getSetting('turnsRunInHost', false), true)
     assert.equal(log.length, 2, log.join('\n'))
+  })
+})
+
+describe("a host turn's approval asked in the window", () => {
+  it('leaves logging the decision to the host, which logs it in the thread', async () => {
+    const owner = { projectId: 'p1', threadId: 't1' }
+    const logged: string[] = []
+    const approve = (): Promise<{ approved: boolean; remember: boolean }> =>
+      Promise.resolve({ approved: true, remember: false })
+    const ask = (subject: string, asking: typeof askForHost): Promise<unknown> =>
+      runWithDecisionRecorder(
+        (decision) => logged.push(decision.line.subject),
+        () =>
+          runWithApprovalHandler(approve, () =>
+            asking(
+              owner,
+              { type: 'shell', title: subject, body: '', subject },
+              new AbortController().signal,
+            ),
+          ),
+      )
+    // An approval of the app's own turn is logged here.
+    await ask('here', (who, request, signal) =>
+      runWithApprovalOwner(who, () => requestApproval(request, signal)),
+    )
+    assert.deepEqual(logged, ['here'])
+    // The host's is answered, and not logged a second time.
+    assert.deepEqual(await ask('host', askForHost), { approved: true, remember: false })
+    assert.deepEqual(logged, ['here'])
   })
 })

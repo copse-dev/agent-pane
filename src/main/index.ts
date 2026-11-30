@@ -304,6 +304,7 @@ import { setAcpToolCompletionHandler } from './services/acp/tool-completion.ts'
 import { setLateCommandPhaseRecorder } from './services/exec/command-phase.ts'
 import { closeVideoDecoder, setVideoDecoderPlatform } from './services/video/video-decoder.ts'
 import {
+  getThreadExecutionContext,
   inspectThreadCheckoutRoot,
   prepareThreadExecutionContext,
   resolveThreadExecutionContext,
@@ -985,7 +986,16 @@ app
       const link = createTurnHostLink(launch)
       turnHostLink = link
       // A turn of a thread that runs here has the host let the thread's agent go first.
-      setAcpSessionElsewhere((threadId) => link.releaseAgent(threadId))
+      setAcpSessionElsewhere(async (threadId) => {
+        if (!(await link.releaseAgent(threadId))) return false
+        // An SSH thread's agent may be in its host's worker instead (R4 step 2).
+        const projectId = getThreadExecutionContext()?.projectId
+        const onHost =
+          projectId === undefined ? null : sshProjectOf(storageGet('projects'), projectId)
+        return onHost === null || sshTurnHosts === undefined
+          ? true
+          : await sshTurnHosts.releaseAgent(onHost.hostId, threadId)
+      })
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
       sshTurnHosts = createSshTurnHosts(

@@ -543,7 +543,11 @@ export class TurnHost {
         resolve(released)
       }
       this.releaseWaiters.set(id, settle)
-      for (const client of this.attachedClients) client.send({ t: 'release-agent', id, threadId })
+      const projectId = [...this.running.values()].find(
+        (turn) => turn.threadId === threadId,
+      )?.projectId
+      for (const client of this.attachedClients)
+        client.send({ t: 'release-agent', id, threadId, ...(projectId ? { projectId } : {}) })
     })
   }
 

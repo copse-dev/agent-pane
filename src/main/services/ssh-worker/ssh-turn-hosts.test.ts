@@ -5,6 +5,7 @@ import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import type { TurnPlacement } from '../turn-host/turn-host-link.ts'
 import type { HostKeyLease, HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import type { HostAgentChoice } from './ssh-host-agent.ts'
 import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 
 const TURNS: WorkerCapabilities = { ...NO_CAPABILITIES, roles: ['turns'] }
@@ -110,6 +111,10 @@ function hosts(
       events.push('close')
     },
     subscribe: (): null => null,
+    releaseAgent: (threadId): Promise<boolean> => {
+      events.push(`release ${threadId}`)
+      return Promise.resolve(true)
+    },
   }
   const deps: SshTurnHostDependencies = {
     start: () =>
@@ -261,6 +266,37 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(await unable.hosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'app')
     assert.deepEqual(ran, [])
     assert.ok(!unable.events.includes('run'))
+  })
+
+  it("runs a coding agent's turn there only with what the agent may take there", async () => {
+    const AGENT_NEEDS = { ...NEEDS, model: 'acp:claude' }
+    const { connection: conn, ran } = connection()
+    const agents = { ...TURNS, models: { ...TURNS.models, externalAgents: true } }
+    const {
+      hosts: turnHosts,
+      events,
+      deps,
+    } = hosts(conn, 'host', true, undefined, undefined, agents)
+    deps.hostAgent = (): HostAgentChoice => ({
+      cannot: 'coding agents on the remote machine are off',
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'app')
+    assert.ok(!events.includes('run'))
+    assert.deepEqual(ran, [])
+    deps.hostAgent = (): HostAgentChoice => ({
+      agent: { id: 'claude', title: 'Claude', command: 'c', enabled: true },
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'host')
+    assert.ok(events.includes('run'))
+  })
+
+  it("has a host's worker let a thread's agent go, and asks no host it never started", async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
+    assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
+    assert.ok(!events.includes('release t1'))
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
+    assert.ok(events.includes('release t1'))
   })
 
   it('runs nothing on the host for a turn stopped while it was given the thread', async () => {
@@ -432,6 +468,31 @@ describe("an SSH thread's turns on its host", () => {
     assert.deepEqual(events.slice(-3), ['settle t1', 'repaint t1', 'unfollow'])
     assert.deepEqual(cleared, ['t1'])
     assert.equal(turnHosts.admits('dev', 't1'), false)
+  })
+
+  it('runs a prompt sent once the window saw a followed turn end, not waiting for the next look', async () => {
+    const looks = { held: true }
+    const { connection: conn } = connection(false, () => looks.held)
+    const { hosts: turnHosts, deps } = hosts(conn, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    // The next look is a long way off.
+    let looked = 0
+    deps.wait = (): Promise<void> => {
+      looked++
+      return new Promise<void>(() => undefined)
+    }
+    turnHosts.resumeWaiting('dev')
+    while (looked === 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    // The host let go: the prompt has the app look now, and runs.
+    looks.held = false
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
   })
 
   it('reaches the host with a Stop made while it was being reached after a relaunch', async () => {
