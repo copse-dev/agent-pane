@@ -364,6 +364,8 @@ export async function hostThreadState(
  * Bring this computer's copy of a thread up to the host's when the host's
  * moved on since they last matched and this one did not, or moved only by
  * prompts no turn ran. Throws `SshThreadRefused` when both went on.
+ * `afterTurn` for the copy back of a turn the host ran: with no new events
+ * there, the meta it kept (usage, a title it set) still comes back.
  */
 export async function catchUpFromHost(
   connection: SshConnection,
@@ -372,6 +374,7 @@ export async function catchUpFromHost(
   threadId: string,
   known?: z.infer<typeof threadStateSchema>,
   seeded: SeededThread = {},
+  afterTurn = false,
 ): Promise<void> {
   const local = threadDirectoryPath(projectId, threadId)
   const there = known ?? (await hostThreadState(connection, node, projectId, threadId, WHOLE))
@@ -399,7 +402,8 @@ export async function catchUpFromHost(
         else if (hostMoved)
           await pullThreadMirror(connection, node, projectId, threadId, seeded, undefined, here)
       }
-    }
+    } else if (afterTurn)
+      await pullThreadMirror(connection, node, projectId, threadId, seeded, undefined, here)
   }
 }
 

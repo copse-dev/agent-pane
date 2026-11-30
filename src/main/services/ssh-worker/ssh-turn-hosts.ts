@@ -634,7 +634,7 @@ export class SshTurnHosts {
     const connection = this.deps.connection(hostId)
     if (connection === null) return
     try {
-      await catchUpFromHost(connection, node, projectId, threadId, undefined, seeded)
+      await catchUpFromHost(connection, node, projectId, threadId, undefined, seeded, true)
     } catch (error) {
       // The next turn there takes the host's copy first.
       this.deps.log(`[ssh-worker] could not copy ${threadId} back from the host: ${String(error)}`)

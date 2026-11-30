@@ -526,6 +526,33 @@ describe('what the worker on an SSH host is given', () => {
     await assert.rejects(pullThreadMirror(localHost().connection, host, 'p1', 't8'), /cannot read/)
   })
 
+  it("brings back the host's meta after a turn that wrote no events there", async () => {
+    const host = node('home-meta-only')
+    const remote = remoteThreadDir(host, 'p1', 't9')
+    mkdirSync(remote, { recursive: true })
+    writeFileSync(join(remote, 'events.jsonl'), '{"n":1}\n')
+    writeFileSync(join(remote, 'meta.json'), meta('t9', { title: 'Set there', updatedAt: 5 }))
+    const read = (): unknown => JSON.parse(readFileSync(join(local, 'meta.json'), 'utf8'))
+    const local = localThread('t9', {
+      'events.jsonl': '{"n":1}\n',
+      'meta.json': meta('t9', { title: 'Before', updatedAt: 1 }),
+    })
+    // Before a turn, the same events are nothing to copy.
+    await catchUpFromHost(localHost().connection, host, 'p1', 't9', undefined, { title: 'Before' })
+    assert.partialDeepStrictEqual(read(), { updatedAt: 1 })
+    // After one, what the host kept of it comes back.
+    await catchUpFromHost(
+      localHost().connection,
+      host,
+      'p1',
+      't9',
+      undefined,
+      { title: 'Before' },
+      true,
+    )
+    assert.partialDeepStrictEqual(read(), { title: 'Set there', updatedAt: 5 })
+  })
+
   it('refuses a copy cut short on its way back', async () => {
     const cut: SshConnection = {
       ...localHost().connection,
