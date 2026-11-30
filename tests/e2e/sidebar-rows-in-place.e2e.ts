@@ -53,13 +53,16 @@ async function tagRows(): Promise<void> {
  * summaries) may still redraw every row, which is not what this spec checks.
  */
 async function tagSettledRows(): Promise<void> {
+  await tagRows()
+  let steadyChecks = 0
   await browser.waitUntil(
     async () => {
+      if ((await keptRows()).length === 3) return ++steadyChecks >= 3
+      steadyChecks = 0
       await tagRows()
-      await browser.pause(300)
-      return (await keptRows()).length === 3
+      return false
     },
-    { timeout: 10_000, timeoutMsg: 'the seeded sidebar rows kept redrawing' },
+    { timeout: 10_000, interval: 150, timeoutMsg: 'the seeded sidebar rows kept redrawing' },
   )
 }
 
