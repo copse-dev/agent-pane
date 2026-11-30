@@ -30,6 +30,7 @@ import {
   type TurnNeeds,
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
+import { isAcpModel } from '@shared/acp.ts'
 
 /**
  * The app's end of the line to the resident turn host
@@ -121,6 +122,13 @@ export interface TurnHostLinkDependencies {
   redact?: (text: string) => string
   log?: (line: string) => void
   createId?: () => string
+  /**
+   * Let this app's own agent for the thread go before the host runs an
+   * external agent's turn for it: false while it still works here.
+   */
+  releaseLocalAgent?: (threadId: string) => Promise<boolean>
+  /** How long the host may take to say it let a thread's agent go (tests shorten it). */
+  releaseTimeoutMs?: number
 }
 
 type PromptKinds = {
@@ -132,6 +140,9 @@ const ANSWERED_LIMIT = 256
 
 /** A host answers hello at once; one that does not in this time is not one. */
 const HELLO_TIMEOUT_MS = 10_000
+
+/** A host answers a release at once unless the agent is busy; past this it counts as busy. */
+const RELEASE_TIMEOUT_MS = 10_000
 
 interface Pending {
   projectId: string
@@ -160,6 +171,7 @@ export class TurnHostLink {
   private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
   private helloWaiters: (() => void)[] = []
   private stoppedAllWaiters: (() => void)[] = []
+  private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
   private readonly statusWaiters = new Map<string, (state: DispatchState) => void>()
   private readonly scenarioWaiters = new Map<string, (result: TestScenarioResult | null) => void>()
@@ -251,6 +263,16 @@ export class TurnHostLink {
     const cannot = turnCannotRunOn(this.host?.capabilities ?? NO_CAPABILITIES, needs)
     if (cannot !== null) {
       this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: ${cannot}`)
+      return 'app'
+    }
+    // One process holds a thread's external agent (`acp-session-owner.ts`).
+    if (
+      typeof needs.model === 'string' &&
+      isAcpModel(needs.model) &&
+      this.deps.releaseLocalAgent !== undefined &&
+      !(await this.deps.releaseLocalAgent(threadId))
+    ) {
+      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: its agent still works here`)
       return 'app'
     }
     const id = (this.deps.createId ?? randomUUID)()
@@ -378,9 +400,38 @@ export class TurnHostLink {
     if (this.ready) this.send({ t: 'task-changed', task })
   }
 
-  /** Stop a thread's turn in the host. */
-  stop(threadId: string): void {
+  /**
+   * Stop a thread's turn in the host, and a turn its agent there started on
+   * its own. Whether a host of this version was on the line to be told.
+   */
+  stop(threadId: string): boolean {
+    if (!this.ready) return false
     this.send({ t: 'stop', threadId })
+    return true
+  }
+
+  /**
+   * Have the host let the thread's external agent go, for a turn of the thread
+   * that runs in this app. True once no agent of the thread is left there, or
+   * no host of this version is on the line (a host gone takes its agents with
+   * it); false while one still works there, or when the host does not answer.
+   */
+  releaseAgent(threadId: string): Promise<boolean> {
+    if (!this.ready) return Promise.resolve(true)
+    const id = (this.deps.createId ?? randomUUID)()
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        settle(false)
+      }, this.deps.releaseTimeoutMs ?? RELEASE_TIMEOUT_MS)
+      timer.unref()
+      const settle = (released: boolean): void => {
+        clearTimeout(timer)
+        this.releaseWaiters.delete(id)
+        resolve(released)
+      }
+      this.releaseWaiters.set(id, settle)
+      this.send({ t: 'release-agent', id, threadId })
+    })
   }
 
   /**
@@ -502,6 +553,9 @@ export class TurnHostLink {
         return
       case 'stopped-all':
         for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
+        return
+      case 'agent-released':
+        this.releaseWaiters.get(message.id)?.(message.released)
         return
       case 'shell-output':
         this.deps.onShellOutput?.(message.chunk, message.taskId)
@@ -682,6 +736,8 @@ export class TurnHostLink {
     this.host = null
     for (const waiter of this.helloWaiters.splice(0)) waiter()
     for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
+    // The host may live on, but this app cannot know: it counts as busy.
+    for (const waiter of [...this.releaseWaiters.values()]) waiter(false)
     // A status asked on this line will not be answered on it.
     for (const waiter of [...this.statusWaiters.values()]) waiter('unknown')
     for (const waiter of [...this.scenarioWaiters.values()]) waiter(null)

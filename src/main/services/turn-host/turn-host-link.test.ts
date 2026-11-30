@@ -131,6 +131,71 @@ describe('TurnHostLink', () => {
     assert.deepEqual(line.runningThreadIds(), [])
   })
 
+  it("lets the app's own agent go before the host runs an external agent's turn", async () => {
+    const host = new FakeHost()
+    host.capabilities = {
+      roles: ['turns'],
+      models: { chatgptPlan: false, externalAgents: true, remoteAgents: false },
+      pluginRuntimes: false,
+      sandbox: true,
+    }
+    host.respond = (message, reply): void => {
+      if (message.t !== 'dispatch') return
+      reply({ t: 'accepted', id: message.id, threadId: message.threadId })
+      reply({ t: 'ended', id: message.id, threadId: message.threadId })
+    }
+    const asked: string[] = []
+    let idleHere = false
+    const { link: line } = link(host, {
+      releaseLocalAgent: (threadId) => {
+        asked.push(threadId)
+        return Promise.resolve(idleHere)
+      },
+    })
+    const acp: TurnNeeds = { model: 'acp:codex', pluginRuntimes: false, sandbox: false }
+    // Still at work here (a turn it started itself): the turn stays here too.
+    assert.equal(await line.run('p1', 't1', 'Hello', acp), 'app')
+    assert.equal(dispatched(host), 0)
+    idleHere = true
+    assert.equal(await line.run('p1', 't1', 'Hello', acp), 'host')
+    // A turn on Copse's own loop has no agent to let go.
+    assert.equal(await line.run('p1', 't2', 'Hello', PLAIN), 'host')
+    assert.deepEqual(asked, ['t1', 't1'])
+  })
+
+  it('asks the host to let a thread agent go, and counts silence as busy', async (context) => {
+    const host = new FakeHost()
+    const { link: line } = link(host, { releaseTimeoutMs: 1_000 })
+    // No host on the line: none holds the agent.
+    assert.equal(await line.releaseAgent('t1'), true)
+    assert.equal(line.stop('t1'), false)
+    assert.equal(await line.ensureConnected(), true)
+    let busy = false
+    host.respond = (message, reply): void => {
+      if (message.t === 'release-agent' && !busy)
+        reply({ t: 'agent-released', id: message.id, released: true })
+    }
+    assert.equal(await line.releaseAgent('t1'), true)
+    busy = true
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const silent = line.releaseAgent('t1')
+    context.mock.timers.tick(1_000)
+    assert.equal(await silent, false)
+    // A line lost while it waits: the host may live on, so the agent may too.
+    context.mock.timers.reset()
+    const lost = line.releaseAgent('t1')
+    host.drop()
+    assert.equal(await lost, false)
+  })
+
+  it('tells the host of a Stop for a thread it is not running a turn of', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host)
+    assert.equal(await line.ensureConnected(), true)
+    assert.equal(line.stop('t9'), true)
+    assert.ok(host.sent.some((m) => m.t === 'stop' && m.threadId === 't9'))
+  })
+
   it('runs a turn in the app when the host said it cannot run what the turn needs', async () => {
     const host = new FakeHost()
     host.respond = (message, reply): void => {

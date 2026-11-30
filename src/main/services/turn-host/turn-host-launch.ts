@@ -12,6 +12,7 @@ import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.
 import { redactSecrets } from '@copse/llm/redact-secrets.ts'
 import { knownSecrets } from '../classifiers/classifier-service.ts'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
+import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
@@ -179,6 +180,8 @@ export function createTurnHostLink(
     ...(deps.callTaskSupervisor ? { callTaskSupervisor: deps.callTaskSupervisor } : {}),
     ...(deps.onUnfollowedChunk ? { onUnfollowedChunk: deps.onUnfollowedChunk } : {}),
     log: deps.log,
+    // The host runs the thread's agent next: this app's own copy goes first.
+    releaseLocalAgent: releaseIdleAcpSession,
     ...replaced,
   }
   return new TurnHostLink(admits === undefined ? linkDeps : admitted(linkDeps, admits))

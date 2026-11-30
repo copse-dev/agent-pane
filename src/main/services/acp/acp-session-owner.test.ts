@@ -1,0 +1,92 @@
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { runAcpAgentFromSettings } from './acp-agent-service.ts'
+import { setAcpSessionElsewhere } from './acp-session-owner.ts'
+import { disposeAllAcpSessions, hasActiveAcpTurn } from './acp-session-pool.ts'
+import { ToolRegistry } from '../tool-registry.ts'
+import { setSetting } from '../storage/settings.ts'
+import { setWorkspaceRootForTest } from '../workspace.ts'
+import { runWithThreadExecutionContext } from '../thread-execution-context.ts'
+
+/**
+ * A thread's external agent lives in one process: a turn of the thread that
+ * runs in the app first has the background turn host let its copy go, and
+ * runs nothing while that copy still works there.
+ */
+const MOCK_AGENT = resolve('tests/fixtures/mock-acp-agent.mjs')
+const AGENT_ID = 'owner-fixture'
+let root = ''
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'copse-acp-owner-'))
+  execFileSync('git', ['init', '--quiet', root])
+  setWorkspaceRootForTest(root)
+  await setSetting('registeredAcpAgents', [
+    {
+      id: AGENT_ID,
+      title: 'Owner fixture',
+      command: process.execPath,
+      args: [MOCK_AGENT],
+      enabled: true,
+    },
+  ])
+})
+
+afterEach(async () => {
+  setAcpSessionElsewhere(null)
+  await disposeAllAcpSessions()
+  setWorkspaceRootForTest(null)
+  await setSetting('registeredAcpAgents', [])
+  await rm(root, { recursive: true, force: true })
+})
+
+function turn(threadId: string, prompt: string): Promise<unknown> {
+  return runWithThreadExecutionContext(
+    {
+      projectId: 'owner',
+      threadId,
+      projectRoot: root,
+      root,
+      checkoutMode: 'shared',
+      branch: 'main',
+    },
+    () =>
+      runAcpAgentFromSettings({
+        threadId,
+        agentId: AGENT_ID,
+        userPrompt: prompt,
+        priorMessages: [],
+        signal: AbortSignal.timeout(30_000),
+        onChunk: () => undefined,
+        registry: new ToolRegistry(),
+      }),
+  )
+}
+
+describe('one process holds a thread’s external agent', () => {
+  it('runs nothing here while the host’s copy of the agent still works', async () => {
+    const asked: string[] = []
+    setAcpSessionElsewhere((threadId) => {
+      asked.push(threadId)
+      return Promise.resolve(false)
+    })
+    await assert.rejects(turn('held-there', 'which-session'), AgentTurnBusyError)
+    assert.deepEqual(asked, ['held-there'])
+    assert.equal(hasActiveAcpTurn('held-there'), false)
+  })
+
+  it('runs here once the host has let its copy go', async () => {
+    const asked: string[] = []
+    setAcpSessionElsewhere((threadId) => {
+      asked.push(threadId)
+      return Promise.resolve(true)
+    })
+    await turn('let-go', 'which-session')
+    assert.deepEqual(asked, ['let-go'])
+  })
+})

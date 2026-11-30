@@ -103,6 +103,13 @@ export interface TurnHostDependencies {
    * (`host-inference-relay.ts`). A host on the app's own machine has none.
    */
   inferenceRelay?: HostInferenceRelay
+  /**
+   * Let the thread's external agent go if it is idle, for a turn the app runs
+   * itself; resolves whether none is left here (`acp-session-owner.ts`).
+   */
+  releaseAgent?: (threadId: string) => Promise<boolean>
+  /** Whether an external agent here still works (a turn it started itself, say). */
+  agentsBusy?: () => boolean
 }
 
 interface ClientState {
@@ -260,6 +267,19 @@ export class TurnHost {
       case 'stop':
         this.stop(message.threadId, message.reason)
         return
+      case 'release-agent': {
+        const release = this.deps.releaseAgent ?? ((): Promise<boolean> => Promise.resolve(true))
+        void release(message.threadId)
+          .catch((error: unknown) => {
+            this.deps.log(`could not let thread ${message.threadId}'s agent go: ${String(error)}`)
+            return false
+          })
+          .then((released) => {
+            client.send({ t: 'agent-released', id: message.id, released })
+            this.armIdle()
+          })
+        return
+      }
       case 'stop-all': {
         const threadIds = new Set([...this.running.values()].map((turn) => turn.threadId))
         for (const threadId of threadIds) this.stop(threadId, message.reason)
@@ -543,8 +563,10 @@ export class TurnHost {
    * still \`running\` on disk, so the next launch offers Retry.
    */
   private stop(threadId: string, reason: 'quit' | undefined): void {
+    let found = false
     for (const turn of this.running.values()) {
       if (turn.threadId !== threadId) continue
+      found = true
       this.deps.log(`stop requested for thread ${threadId}${reason ? ` (${reason})` : ''}`)
       if (reason === 'quit') this.transcripts.interruptThreadForShutdown(threadId)
       else this.transcripts.noteUserAbort(threadId, 'stop')
@@ -552,6 +574,13 @@ export class TurnHost {
       turn.stopped.abort()
       abortAgent(threadId)
     }
+    // No turn of ours: a turn the thread's agent started on its own, if any.
+    if (!found && reason === undefined) abortAgent(threadId)
+  }
+
+  /** Who may start a turn the thread's external agent began on its own (the host's dispatcher). */
+  get agentInitiatedTurns(): AgentDispatcher {
+    return this.dispatcher
   }
 
   /** Why this host must not run the turn, or null when it runs it. */
@@ -707,8 +736,10 @@ export class TurnHost {
     if (this.joined > 0) return
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      // A background command a turn left running keeps the host up.
-      if (listBackgroundProcessPids().length > 0) this.armIdle()
+      // A background command a turn left running, or an agent still at work
+      // on a turn it started itself, keeps the host up.
+      if (listBackgroundProcessPids().length > 0 || this.deps.agentsBusy?.() === true)
+        this.armIdle()
       else this.deps.onIdle()
     }, this.deps.idleMs ?? TURN_HOST_IDLE_MS)
     this.idleTimer.unref()

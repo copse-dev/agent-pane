@@ -535,6 +535,47 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("lets a thread's agent go when the app asks, and says whether it did", async () => {
+    const asked: string[] = []
+    const { host: turnHost } = host({
+      releaseAgent: (threadId) => {
+        asked.push(threadId)
+        return threadId === 'busy'
+          ? Promise.resolve(false)
+          : Promise.reject(new Error('gone wrong'))
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'release-agent', id: 'r1', threadId: 'busy' }, peer.client)
+    turnHost.handle({ t: 'release-agent', id: 'r2', threadId: 'broken' }, peer.client)
+    await until(() => peer.sent.filter((m) => m.t === 'agent-released').length === 2, 'answers')
+    const answers = peer.sent.filter((m) => m.t === 'agent-released')
+    assert.deepEqual(answers, [
+      { t: 'agent-released', id: 'r1', released: false },
+      { t: 'agent-released', id: 'r2', released: false },
+    ])
+    assert.deepEqual(asked, ['busy', 'broken'])
+    turnHost.dispose()
+  })
+
+  it('stays up while an agent works on a turn it started itself', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let busy = true
+    const { host: turnHost } = host({
+      idleMs: 1_000,
+      onIdle: () => (idle += 1),
+      agentsBusy: () => busy,
+    })
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 0, 'a working agent keeps the host up')
+    busy = false
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
   it('goes idle only with no turn and no app attached', (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0

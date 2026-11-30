@@ -299,6 +299,25 @@ Steps:
    leaves these turns for the next launch. `tests/e2e/turn-host-acp.e2e.ts` is the exit
    gate here: the app is killed while the agent waits on a permission, the next window
    answers it, and the next turn finds the same agent session.
+
+   One process holds a thread's agent at a time (`acp/acp-session-owner.ts`). Before the
+   host runs an agent's turn, the app lets its own copy of that thread's agent go. Before
+   the app runs one (a machine continuation, a delegated prompt, a turn the host refused),
+   it asks the host to let its copy go (`release-agent`). While either copy still works,
+   the turn stays where that copy is, or is refused as busy. A turn the agent starts on
+   its own in the host takes the thread through the host's dispatcher. Stop reaches such a
+   turn there, and it keeps the host from exiting idle.
+
+   Still open:
+
+   - The automation worktree check counts only agents in the app. An agent still working
+     in the host on a worktree thread does not hold that worktree.
+   - A host turn's writes to shared profile stores (permission grants, say) are kept only
+     in the host's memory while no app is attached. This applies to every host turn.
+   - A host turn whose agent needs a terminal sign-in fails with the error. It does not
+     offer the in-app sign-in.
+   - A host of another version can still hold an agent from its last turn. The app does
+     not ask that host to let it go.
 2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there
    (`acp-over-ssh.md`).
 

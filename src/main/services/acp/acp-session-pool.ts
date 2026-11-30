@@ -698,6 +698,21 @@ export function hasActiveAcpTurn(threadId: string): boolean {
   return entry !== undefined && sessionHasActiveTurn(entry)
 }
 
+/**
+ * Let the thread's agent go unless it still works: for a turn of the thread
+ * that runs in another process (`acp-session-owner.ts`). Whether none is left.
+ */
+export async function releaseIdleAcpSession(threadId: string): Promise<boolean> {
+  return (await withIdleAcpSession(threadId, () => Promise.resolve())).status === 'released'
+}
+
+/** Whether any pooled agent still works: a turn, one it started itself, or tools it reported. */
+export function anyActiveAcpTurn(): boolean {
+  if (threadOperations.size > 0) return true
+  for (const entry of pool.values()) if (sessionHasActiveTurn(entry)) return true
+  return false
+}
+
 /** Revoke every self-started turn's bridge authority before app teardown awaits IO. */
 export function cancelAllAgentInitiatedAcpTurns(): void {
   for (const entry of pool.values()) cancelAgentInitiatedTurn(entry.open)

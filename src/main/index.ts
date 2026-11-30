@@ -237,6 +237,7 @@ import { recordContainerRunTurn } from './services/container-runtime/container-r
 import { recordUserReview } from './services/review/review-history.ts'
 import { AgentDispatcher } from './services/agent-dispatcher.ts'
 import { setAgentInitiatedTurnAuthority } from './services/acp/agent-initiated-turn.ts'
+import { setAcpSessionElsewhere } from './services/acp/acp-session-owner.ts'
 import { setHookQueueMessageSender } from './services/hooks/hook-queue-channel.ts'
 import { initProjectSandbox, shutdownProjectSandbox } from './project-sandbox/index.ts'
 import { clearRemoteAgentSession } from './services/remote/remote-agent-client.ts'
@@ -983,6 +984,8 @@ app
       }
       const link = createTurnHostLink(launch)
       turnHostLink = link
+      // A turn of a thread that runs here has the host let the thread's agent go first.
+      setAcpSessionElsewhere((threadId) => link.releaseAgent(threadId))
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
       sshTurnHosts = createSshTurnHosts(
@@ -1649,7 +1652,8 @@ app
       abortAgent(threadId, reason)
       // A turn a worker or the turn host runs stops there.
       if (foreignTurns.requestStop(threadId) || sshTurnHosts?.stop(threadId) === true) return
-      if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
+      // Also one the thread's agent started on its own in the host.
+      turnHostLink?.stop(threadId)
     })
 
     // Thread ids with a live in-process run, so a renderer that's just loaded a
@@ -1996,6 +2000,7 @@ async function cleanupBeforeQuit(): Promise<void> {
   // outlive the app, leaving a partial scratch repository behind (#4407).
   const scratchFetchesAborted = abortScratchFetchesForQuit()
   setAgentInitiatedTurnAuthority(null)
+  setAcpSessionElsewhere(null)
   stopAllAgentRuns()
   await stopAllForegroundShellProcesses()
   await hostTurnsStopped

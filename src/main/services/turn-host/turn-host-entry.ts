@@ -111,6 +111,8 @@ async function main(): Promise<number> {
     { reloadMcpServers },
     { getPluginService },
     { turnHostCapabilities },
+    { anyActiveAcpTurn, releaseIdleAcpSession },
+    { setAgentInitiatedTurnAuthority },
   ] = await Promise.all([
     import('../workspace.ts'),
     import('../skills/skills-registry.ts'),
@@ -119,6 +121,8 @@ async function main(): Promise<number> {
     import('../mcp/mcp-registry.ts'),
     import('../plugins/plugin-service.ts'),
     import('./host-can-run.ts'),
+    import('../acp/acp-session-pool.ts'),
+    import('../acp/agent-initiated-turn.ts'),
   ])
   // As the app does when its window selects a project or toggles a plugin
   // (workspace-handlers.ts, plugin-handlers.ts).
@@ -178,7 +182,11 @@ async function main(): Promise<number> {
       if (rereadPersistedWorkspaceRoot() !== before || pluginsChanged) await workspaceChanged()
     },
     ...(await testScenarioDependency()),
+    releaseAgent: releaseIdleAcpSession,
+    agentsBusy: anyActiveAcpTurn,
   })
+  // A turn the agent starts on its own takes its thread through this host's dispatcher.
+  setAgentInitiatedTurnAuthority(host.agentInitiatedTurns)
   forward = (store, changes): void => {
     host.storeWrite(store, changes)
   }
