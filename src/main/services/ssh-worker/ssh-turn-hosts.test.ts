@@ -87,8 +87,9 @@ function hosts(
 ): { hosts: SshTurnHosts; events: string[]; deps: SshTurnHostDependencies } {
   const events: string[] = []
   const link: SshTurnHostLink = {
-    stop: (threadId): void => {
+    stop: (threadId): boolean => {
       events.push(`stop ${threadId}`)
+      return true
     },
     stopAllForQuit: (): Promise<void> => {
       events.push('stop-all')
