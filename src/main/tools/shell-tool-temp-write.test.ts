@@ -1,5 +1,7 @@
 import { describe, it, mock } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { mkdtemp, realpath, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -100,22 +102,54 @@ describe('registry-bound run_shell temp writes', () => {
       const sentinel = join(root, 'sentinel')
       await writeFile(sentinel, 'unchanged')
       const prompts: ApprovalRequest[] = []
-      setApprovalHandler(async (request) => {
-        prompts.push(request)
-        await symlink(sentinel, target)
-        return { approved: true, remember: false }
+      let wrapped = 0
+      mock.method(SandboxManager, 'wrapWithSandboxArgv', () => {
+        wrapped++
+        throw new Error('A changed temp target must not reach the contained runner')
       })
-      const outcome = await execute(`echo approved > ${target}`).then(
-        (result) => result,
-        (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      )
-      assert.equal(prompts.length, 1)
-      assert.equal(prompts[0]?.cause, 'shell-temp-write')
-      assert.match(
-        String(outcome),
-        /Temp write target traverses a symlink|Temporary write targets changed/,
-      )
-      assert.equal(await readFile(sentinel, 'utf8'), 'unchanged')
+      // withShell models Darwin routing. Linux does not have Darwin's fixed
+      // /tmp -> /private/tmp alias: model only this fixture target's lstat so
+      // the actual symlink is inspected in the canonical profile spelling.
+      // On macOS, keep the real filesystem inspection unmocked.
+      let restoreInspection: (() => void) | undefined
+      if ((await realpath('/tmp')) !== '/private/tmp') {
+        const canonical = target.replace(/^\/tmp(?=\/)/, '/private/tmp')
+        const inspect = fs.lstatSync
+        const inspection = mock.method(
+          fs,
+          'lstatSync',
+          (...args: Parameters<typeof fs.lstatSync>) => {
+            if (args[0] === canonical) args[0] = target
+            return inspect(...args)
+          },
+        )
+        syncBuiltinESMExports()
+        restoreInspection = (): void => {
+          inspection.mock.restore()
+          syncBuiltinESMExports()
+        }
+      }
+      try {
+        setApprovalHandler(async (request) => {
+          prompts.push(request)
+          await symlink(sentinel, target)
+          return { approved: true, remember: false }
+        })
+        const outcome = await execute(`echo approved > ${target}`).then(
+          (result) => result,
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        )
+        assert.equal(prompts.length, 1)
+        assert.equal(prompts[0]?.cause, 'shell-temp-write')
+        assert.match(
+          String(outcome),
+          /Temp write target traverses a symlink|Temporary write targets changed/,
+        )
+        assert.equal(wrapped, 0)
+        assert.equal(await readFile(sentinel, 'utf8'), 'unchanged')
+      } finally {
+        restoreInspection?.()
+      }
     })
   })
 
