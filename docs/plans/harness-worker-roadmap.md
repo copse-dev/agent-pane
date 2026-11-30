@@ -116,8 +116,9 @@ Two choices need deciding before building:
   remote worker's model calls go through the laptop, so a run pauses while it sleeps. The
   user can opt a host in, per provider, to holding a key for its turns (the offload plan's
   decision 8), and only then does a run carry on with the laptop closed. As built (step 4)
-  that key is long-lived: one the user made for that host alone, used only in the worker's
-  memory for each turn, and revoked at the provider.
+  the host takes the laptop's own key once the user turns its switch on, or, as the
+  advanced option, a long-lived key the user made for that host alone. Either is used only
+  in the worker's memory for each turn.
   So R3 builds both paths: an inference relay over the forward, as container runs already
   proxy model calls through their host (`host-inference.ts`), and the opt-in key lease.
 
@@ -210,20 +211,22 @@ _State._ R3 is built in five steps:
        live, and a line that reconnects mid-turn does not stream the rest of it;
      - a lost line cannot check the worker's pid, so such a turn is left to the user
        (Continue) rather than guessed;
-     - a thread the host holds after its line went shows running until Stop reaches the
-       host, or the app restarts;
+     - a thread the host holds after its line went shows running, and is followed there
+       again once the host is connected (step 5);
      - each turn copies the whole thread history both ways, not only what changed;
      - a thread deleted on the laptop stays in the host's store;
      - commands on the host run unconfined once the user allows them, as an SSH thread's
-       do today, and background commands do not run there;
-     - there is no e2e of a whole turn yet (step 5).
-4. **The opt-in key lease.** Built. The user opts a host in from its row in SSH settings by
-   adding a provider key made for that host alone, never the laptop's own key (decided
-   28 November 2026), so it can be revoked at the provider without touching anything else.
-   The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and removing the host
-   forgets them. A key is bound to the address the host had when it was saved, so editing the
+       do today, and background commands do not run there.
+4. **The opt-in key lease.** Built. Each host's row in SSH settings has a switch, "Keep
+   running while this computer is closed", off by default (decided 29 November 2026,
+   replacing the 28 November rule that only a key made for the host could go). Turned on,
+   the host's turns take the laptop's own keys; turning it on asks in a native dialog that names the host's address, so the renderer alone cannot opt a host in. As the advanced option, the user can save a
+   provider key made for that host alone, which can be revoked at the provider without
+   touching anything else; a saved key is used instead of the laptop's, even with the
+   switch off. The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and
+   removing the host forgets them and the switch. A key, and the switch, is bound to the address the host had when it was saved, so editing the
    host to point elsewhere, or a new host reusing its id, does not hand the key on. Each SSH turn resolves its model and the role models its settings name; each
-   one whose provider the host has a key for goes in the dispatch (`keys`, protocol 5) with
+   one whose provider the host has a key for (its own, or the laptop's with the switch on) goes in the dispatch (`keys`, protocol 5) with
    the resolved provider and the key. The worker makes those models' calls itself
    (`host-inference-relay.ts`), in memory, until the turn ends or four hours pass; every other
    call is still relayed to the app. Local servers are never leased. Leased calls are
@@ -233,7 +236,45 @@ _State._ R3 is built in five steps:
      it still needs the app; a key revoked at the provider shows as that provider's own error; the expiry is the
      app's clock read by the host's; the host's login environment chooses the provider
      endpoint, as it does for anything that account runs.
-5. **The exit gate** as an e2e.
+5. **The exit gate (done).** `tests/e2e/ssh-turn-laptop-closed.e2e.ts` starts a turn on
+   the fake SSH host, holds it at a command approval there, kills every process of the
+   app and its forwards, reopens the app, and finds the turn finished once: one prompt,
+   the command's output, one reply, no Retry card.
+   What it took: the app keeps a note beside its copy of the thread of each turn it
+   gives a host (`ssh-host-turn.json`: the host, when, and the models the turn may
+   call), cleared at the copy back. At launch an SSH thread that still shows running
+   with such a note is not called interrupted or continued here; it waits for its host
+   (running in the list, Stop reaching the host), and once the host is connected,
+   which opening its project does, the app follows the turn there: it answers the
+   prompts the host asks again and its model calls, within the noted models and the
+   four hours from the note, and copies the thread back when the host lets go. A line
+   lost during a turn, a first run's or a follow's, goes back to that wait with what the
+   turn already spent, and a Stop pressed while the host is out of reach is sent once it
+   is back; the note is written again each time a turn spends another twentieth of its
+   budget, so a relaunch goes on from near where it was. Past the four hours the app answers
+   nothing more for a held turn; it only looks whether the host let go, to bring the
+   thread back, for up to eight hours from the turn's start, then waits for the next
+   connection.
+   - **Still open in step 5:** reaching the host again asks once more, in that app run,
+     to use its worker; a relaunch may give a turn back up to a twentieth of its token
+     budget, spent since its note was last written; a host gone for
+     good leaves its noted thread running here, with no way yet to let it go. A turn a
+     quit stopped is not noted, so the next launch continues it as before (from a copy
+     here that lacks the host's part of the cut-off turn, which the next seed refuses as a
+     fork, as before this step); a quit's 10-second drain clears the notes even if the
+     host never confirmed the stop; a second Copse attached to the same host account
+     answers, and refuses, the first one's prompts. An app that died between noting a
+     turn and sending it leaves a note of a turn the host never had: the next launch's
+     follow finds the thread free there and settles it interrupted here, with its Retry
+     card, but after the launch's own pass over interrupted turns, so it is not continued
+     by itself.
+   - Every copy back (`catchUpFromHost`) takes the host's copy only where it is ahead: a
+     prompt queued or refused here meanwhile goes after the host's turn, one written
+     while the host's copy is on its way is merged rather than written over, and a copy
+     here that went on otherwise is kept.
+
+   The exit gate is met: a turn waits on the host while the laptop is gone (or goes on,
+   with the host's switch on) and is found finished once when it comes back.
 
 ### R4. External coding agents inside the worker
 
@@ -333,9 +374,10 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 1. **Thread files for a remote worker live on that machine,** with a read-only mirror on the
    laptop (R3).
 2. **Keys stay on the laptop unless the user opts a host in** to holding a key for its turns
-   (R3, R8). Decided 27 November 2026. The key is one the user made for that host alone,
-   never the laptop's own (decided 28 November 2026); it is long-lived, because no provider
-   offers a short-lived one to mint, so the user revokes it at the provider.
+   (R3, R8). Decided 27 November 2026. On 29 November 2026 that became a per-host switch,
+   off by default, that lends the host the laptop's own keys; a long-lived key made for
+   that host alone is the advanced, safer option, and wins when saved. No provider offers a
+   short-lived key to mint.
 3. **Order after R2.** Recommended: R3 (SSH), then R4, R5, R6, R7, then R8.
 
 ## Product areas

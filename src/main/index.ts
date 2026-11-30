@@ -167,6 +167,7 @@ import { setSshWorkerInstallApprover } from './services/ssh-worker/ssh-worker-in
 import { SSH_THREAD_BUSY } from './services/ssh-worker/ssh-worker-seed.ts'
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import {
+  awaitSshHostTurnsAtLaunch,
   createSshTurnHosts,
   sshProjectOf,
   type SshTurnHosts,
@@ -990,9 +991,20 @@ app
       turnHostLink = link
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
-      sshTurnHosts = createSshTurnHosts(launch, (message) => {
-        foreignTurnDependencies.deliver?.(message)
-      })
+      sshTurnHosts = createSshTurnHosts(
+        launch,
+        (message) => {
+          foreignTurnDependencies.deliver?.(message)
+        },
+        (projectId, threadId) => foreignTurnDependencies.repaint({ projectId, threadId }),
+      )
+      // Turns a host kept running after this app last stopped wait for it,
+      // rather than being continued here (R3 step 5).
+      sshTurnsAtLaunch = awaitSshHostTurnsAtLaunch(sshTurnHosts, storageGet('projects')).catch(
+        (error: unknown) => {
+          console.warn('[ssh-worker] could not look for turns left on SSH hosts:', error)
+        },
+      )
       // The host re-reads the profile before its next turn once the app wrote
       // it; one notice for every write made in the same tick.
       let profileNoticePending = false
@@ -1460,6 +1472,8 @@ app
         // A thread the app is already running stays in the app, so the copy
         // here and the host's never go apart.
         // A delegated prompt runs here, so not while the host runs the thread.
+        // A turn an SSH host kept since the last run is known first.
+        await sshTurnsAtLaunch
         if (delegation && sshTurnHosts?.runningThreadIds().includes(threadId) === true)
           throw new SshThreadRefused(SSH_THREAD_BUSY)
         const onSshHost =
@@ -1653,7 +1667,8 @@ app
     // worker is still running for this profile counts as running here too.
     ipcMain.handle('agent:running-thread-ids', async (event) => {
       assertMainFrameSender(event, win)
-      const foreign = await foreignTurns.discover()
+      // A turn an SSH host kept since the last run counts once it is found.
+      const [foreign] = await Promise.all([foreignTurns.discover(), sshTurnsAtLaunch])
       const onSshHosts = sshTurnHosts?.runningThreadIds() ?? []
       return [...new Set([...listRunningThreadIds(), ...foreign, ...onSshHosts])]
     })
@@ -1885,12 +1900,14 @@ app
         // Once the tools a cut-off turn may have been using are back, continue
         // the turns the last quit, update relaunch or crash ended, except
         // those a turn worker is still continuing.
-        void foreignTurns.discover().then(() => {
+        void Promise.all([foreignTurns.discover(), sshTurnsAtLaunch]).then(() => {
           const resume = defaultInterruptedTurnResumeDependencies(agentDispatcher)
           return resumeInterruptedTurns({
             ...resume,
             isRunning: (threadId) =>
-              resume.isRunning(threadId) || foreignTurns.isFollowing(threadId),
+              resume.isRunning(threadId) ||
+              foreignTurns.isFollowing(threadId) ||
+              sshTurnHosts?.runningThreadIds().includes(threadId) === true,
           })
         })
       })
@@ -1937,6 +1954,8 @@ let stopFollowingForeignTurns: (() => void) | undefined
 let turnHostLink: TurnHostLink | undefined
 /** SSH projects' turn hosts, when `turnsRunInHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
+/** Settles once the turns SSH hosts kept since the last run wait for them. */
+let sshTurnsAtLaunch: Promise<void> = Promise.resolve()
 
 /**
  * Start a turn worker for each turn this quit cut off, so it continues now

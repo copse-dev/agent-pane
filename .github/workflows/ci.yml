@@ -1091,6 +1091,20 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --unshare-all --dev-bind / / --die-with-parent true
+      # The real-toolchain preparation fixtures (Cargo, Go, uv, pip, rustup)
+      # skip on a host without the tool, so nothing showed whether CI ran them
+      # (#4387). The hosted image ships Go, rustup, Python and pip; uv is the
+      # one missing. With it installed, COPSE_REQUIRE_TOOL_FIXTURES below turns
+      # a missing tool into a failure instead of a silent skip.
+      - name: Install uv for the real-toolchain fixtures
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        run: |
+          set -euxo pipefail
+          pipx install uv
+          uv --version
+          go version
+          "$HOME/.cargo/bin/cargo" --version
+          python3 -m pip --version
       # Unit suite under c8 + coverage-baseline.json ratchet (replaces the
       # separate coverage job — same tests, no duplicate npm test run).
       #
@@ -1121,6 +1135,9 @@ jobs:
           # the whole suite had passed. ubuntu-24.04 has 16 GB, and only this
           # one process is live at that point.
           NODE_OPTIONS: --max-old-space-size=8192
+          # Only where the step above provisioned every tool: a self-hosted or
+          # macOS runner keeps the skip.
+          COPSE_REQUIRE_TOOL_FIXTURES: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && '1' || '' }}
           UNIT_MODE: ${{ needs.precheck.outputs.unit_mode }}
           UNIT_SPECS: ${{ needs.precheck.outputs.unit_specs }}
           # True only for a PR stacked on another PR's branch. `push`, tags and
