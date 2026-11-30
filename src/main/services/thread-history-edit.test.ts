@@ -4,13 +4,17 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import type { LLMMessage, Message, Thread } from '@shared/types'
+import type { LLMMessage, Message, Thread, ToolCall } from '@shared/types'
+import { isStoredToolImageUrl } from '@shared/threads/stored-tool-image.ts'
 import {
+  STORED_IMAGE_MIN_BYTES,
   commitThreadHistoryMutation,
   finishThreadHistoryUndo,
   threadDirectoryPath,
   getProjectThread,
   loadAgentHistory,
+  loadThreadMessages,
+  readStoredToolImage,
   recoverThreadHistoryMutation,
   saveAgentHistory,
   saveProjectThread,
@@ -290,6 +294,69 @@ describe('thread history editing', () => {
     assert.deepEqual(await loadAgentHistory('project', 'thread'), originalHistory)
     assert.equal(undone.canUndo, false)
     assert.equal(forgets, 2)
+  })
+
+  it('undo restores a removed message with its large tool image', async () => {
+    // Images this large stay on disk, and a read holds a reference to each.
+    const image = (fill: string): string =>
+      `data:image/png;base64,${fill.repeat(STORED_IMAGE_MIN_BYTES / fill.length + 1)}`
+    const kept = image('S0VQVA==')
+    const removed = image('UkVNT1ZFRA==')
+    const imageCall = (id: string, dataUrl: string): ToolCall => ({
+      id,
+      name: 'image_gen',
+      args: {},
+      status: 'done',
+      result: 'Generated an image.',
+      images: [{ dataUrl, kind: 'screenshot' }],
+      content: [{ type: 'content', content: { type: 'image', dataUrl, mimeType: 'image/png' } }],
+    })
+    const original = thread('images')
+    original.messages = original.messages.map((item) => {
+      if (item.id === 'a1') return { ...item, toolCalls: [imageCall('call-kept', kept)] }
+      if (item.id === 'a2') return { ...item, toolCalls: [imageCall('call-removed', removed)] }
+      return item
+    })
+    await saveProjectThread('project', original)
+    const snapshot = await loadThreadHistorySnapshot('project', 'images')
+    const edited = await applyThreadHistoryEdit(
+      'project',
+      'images',
+      {
+        expectedRevision: snapshot.revision,
+        messages: snapshot.messages.map(({ id, content }) => ({
+          id,
+          content,
+          included: id !== 'a2',
+        })),
+      },
+      runtime,
+    )
+
+    const undone = await undoThreadHistoryEdit('project', 'images', edited.revision, runtime)
+
+    const loaded = await loadThreadMessages('project', 'images')
+    const shown = (id: string): Promise<Array<string | null>> =>
+      Promise.all(
+        (loaded.find((item) => item.id === id)?.toolCalls ?? [])
+          .flatMap((call) => [
+            ...(call.images ?? []).map((entry) => entry.dataUrl),
+            ...(call.content ?? []).flatMap((item) =>
+              item.type === 'content' && item.content.type === 'image'
+                ? [item.content.dataUrl]
+                : [],
+            ),
+          ])
+          .map((url) =>
+            isStoredToolImageUrl(url) ? readStoredToolImage(url) : Promise.resolve(url),
+          ),
+      )
+    assert.deepEqual(await shown('a2'), [removed, removed])
+    assert.deepEqual(await shown('a1'), [kept, kept])
+    // The window gets the thread as a read returns it, so its next edit's
+    // expected revision matches.
+    assert.deepEqual(undone.thread.messages, loaded)
+    assert.equal(undone.revision, (await loadThreadHistorySnapshot('project', 'images')).revision)
   })
 
   it('rolls back an interrupted replacement when recovery is requested', async () => {

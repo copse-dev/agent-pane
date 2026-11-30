@@ -18,10 +18,12 @@ import {
   getProjectThread,
   loadAgentHistory,
   loadThreadHistoryUndo,
+  loadThreadMessages,
   recoverThreadHistoryMutation,
   saveAgentHistory,
   saveProjectThread,
   stageThreadHistoryMutation,
+  withDroppedImagesRead,
   type ThreadHistoryStateSnapshot,
 } from './thread-store.ts'
 
@@ -307,8 +309,14 @@ export async function applyThreadHistoryEdit(
     const previousHistoryExisted = await agentHistoryExists(projectId, threadId)
     const previousHistory = await loadAgentHistory(projectId, threadId)
     const nextThread = editedThread(previousThread, request, Date.now())
+    // Saving the edit deletes the image blobs of the messages it drops, so the
+    // copy kept for rollback and Undo carries those images itself.
+    const restorable = withDroppedImagesRead(
+      previousThread,
+      new Set(nextThread.messages.map((message) => message.id)),
+    )
     const previous: ThreadHistoryStateSnapshot = {
-      thread: previousThread,
+      thread: restorable,
       agentHistory: previousHistory,
       hadAgentHistory: previousHistoryExisted,
     }
@@ -317,7 +325,7 @@ export async function applyThreadHistoryEdit(
     try {
       await replaceHistory(
         projectId,
-        previousThread,
+        restorable,
         nextThread,
         previousHistory,
         previousHistoryExisted,
@@ -385,9 +393,12 @@ export async function undoThreadHistoryEdit(
       throw error
     }
     runtime.forgetAgentHistory(projectId, threadId)
+    // The restored messages can carry image bytes. Return them as a read does,
+    // with references, so the window's next edit expects a matching revision.
+    const messages = await loadThreadMessages(projectId, threadId)
     return {
-      thread: restoredThread,
-      revision: threadHistoryRevision(restoredThread.messages),
+      thread: { ...restoredThread, messages },
+      revision: threadHistoryRevision(messages),
       canUndo: false,
     }
   } finally {
