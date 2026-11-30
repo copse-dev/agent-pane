@@ -1325,9 +1325,19 @@ async function runAgentWithInlineCanvas(
   // The thread's agent lives in one process (`acp-session-owner.ts`): while
   // the turn host's copy still works, the turn is refused as busy before
   // anything of it is recorded, a switch of the thread's model included.
-  const assertAcpAgentHere = async (): Promise<void> => {
-    if (!(await releaseAcpSessionElsewhere(threadId, admission.signal)))
-      throw new AgentTurnBusyError(threadId, 'the background turn host')
+  // A Stop while it waits ends the turn as stopped, never as busy, which would
+  // be queued again: null then, the turn's result.
+  const acpAgentHere = async (): Promise<RunAgentResult | null> => {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    if (admission.signal.aborted) {
+      sendChunk({ type: 'done', stopReason: 'cancelled' })
+      return {
+        usage: { inputTokens: 0, outputTokens: 0 },
+        messages: [...priorMessages, { role: 'user', content: outboundPrompt }],
+      }
+    }
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+    return null
   }
   const runAcpTurn = async (
     acpRunAgentId: string,
@@ -1335,7 +1345,8 @@ async function runAgentWithInlineCanvas(
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
-    await assertAcpAgentHere()
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)
@@ -1754,7 +1765,8 @@ async function runAgentWithInlineCanvas(
       ...(resolved.blockedRemoteAgent.model ? { model: resolved.blockedRemoteAgent.model } : {}),
     })
     if (choice) {
-      await assertAcpAgentHere()
+      const stopped = await acpAgentHere()
+      if (stopped !== null) return stopped
       const switched = parseAcpModelSelection(choice.modelValue)
       recordThreadModel(threadId, choice.modelValue)
       setActiveRunModel(choice.modelValue)
@@ -1884,7 +1896,8 @@ async function runAgentWithInlineCanvas(
       return resultWithOutcome(emptyTurn)
     }
 
-    await assertAcpAgentHere()
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     const switched = parseAcpModelSelection(choice.modelValue)
     recordThreadModel(threadId, choice.modelValue)
     setActiveRunModel(choice.modelValue)

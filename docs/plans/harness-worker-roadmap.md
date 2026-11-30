@@ -324,6 +324,8 @@ Steps:
      another process that lasts until the agent has been quiet for 30 minutes: until
      then the thread's turns there are refused, and the host stays up. The pending ids
      are not cleared when a turn ends.
+   - Quiet time is the only test: an agent's background tool that sends nothing for 30
+     minutes (a silent build) counts as idle, and a release or the host's exit ends it.
    - A thread's agent moving between the app and the host starts fresh there, from the
      thread's transcript, rather than resuming its session.
 2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there

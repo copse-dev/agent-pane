@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { runAcpAgentFromSettings } from './acp-agent-service.ts'
+import { abortAgent, runAgent } from '../agent-service.ts'
+import { runWithActiveRunIdentity } from '../thread-models.ts'
+import type { StreamChunk } from '@shared/types'
 import { releaseAcpSessionElsewhere, setAcpSessionElsewhere } from './acp-session-owner.ts'
 import { disposeAllAcpSessions, hasActiveAcpTurn } from './acp-session-pool.ts'
 import { ToolRegistry } from '../tool-registry.ts'
@@ -98,6 +101,49 @@ describe('one process holds a thread’s external agent', () => {
     stop.abort()
     assert.equal(await refused, false)
     assert.equal(asks, 1)
+  })
+
+  it('ends a turn stopped while it waits as stopped, not busy', async () => {
+    const threadId = 'stopped-waiting'
+    let asks = 0
+    setAcpSessionElsewhere(
+      () => {
+        asks += 1
+        // The user presses Stop while the host's copy is still at work.
+        setImmediate(() => {
+          abortAgent(threadId)
+        })
+        return Promise.resolve(false)
+      },
+      { busyRetryMs: 60_000 },
+    )
+    const chunks: StreamChunk[] = []
+    const result = await runWithThreadExecutionContext(
+      {
+        projectId: 'owner',
+        threadId,
+        projectRoot: root,
+        root,
+        checkoutMode: 'shared',
+        branch: 'main',
+      },
+      () =>
+        runWithActiveRunIdentity(threadId, () =>
+          runAgent(
+            threadId,
+            'which-session',
+            [],
+            { emit: (_id, chunk) => chunks.push(chunk) },
+            new ToolRegistry(),
+            {
+              model: `acp:${AGENT_ID}`,
+            },
+          ),
+        ),
+    )
+    assert.equal(asks, 1)
+    assert.deepEqual(chunks.at(-1), { type: 'done', stopReason: 'cancelled' })
+    assert.equal(result.usage.outputTokens, 0)
   })
 
   it('runs here once the host has let its copy go', async () => {
