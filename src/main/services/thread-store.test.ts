@@ -1651,14 +1651,14 @@ describe('thread-store', () => {
 
       await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
       const [loaded] = await loadProjectThreads('proj-1')
-      assert.deepEqual(
-        loaded?.messages.map((message) => [message.id, message.content]),
-        [['u2', 'hello, revised']],
-      )
       assert.equal(
         readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
         1,
         'u2 was appended a second time instead of replacing its line',
+      )
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [['u2', 'hello, revised']],
       )
     })
 
@@ -1744,17 +1744,17 @@ describe('thread-store', () => {
 
       await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
       const [loaded] = await loadProjectThreads('proj-1')
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
       assert.deepEqual(
         loaded?.messages.map((message) => [message.id, message.content]),
         [
           ['u2', 'hello, revised'],
           ['u3', 'third'],
         ],
-      )
-      assert.equal(
-        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
-        1,
-        'u2 was appended a second time instead of replacing its line',
       )
     })
 
@@ -1843,6 +1843,11 @@ describe('thread-store', () => {
 
       await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
       const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
       assert.deepEqual(
         loaded?.messages.map((message) => [message.id, message.content]),
         [
@@ -1850,11 +1855,6 @@ describe('thread-store', () => {
           ['u2', 'second, revised'],
           ['u3', 'third'],
         ],
-      )
-      assert.equal(
-        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
-        1,
-        'u2 was appended a second time instead of replacing its line',
       )
     })
 
@@ -1876,17 +1876,17 @@ describe('thread-store', () => {
 
       await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
       const [loaded] = await loadProjectThreads('proj-1')
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
       assert.deepEqual(
         loaded?.messages.map((message) => [message.id, message.content]),
         [
           ['u2', 'hello, revised'],
           ['u3', 'third'],
         ],
-      )
-      assert.equal(
-        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
-        1,
-        'u2 was appended a second time instead of replacing its line',
       )
     })
 
@@ -1976,6 +1976,38 @@ describe('thread-store', () => {
           ['u2', 'second'],
         ],
       )
+    })
+
+    it('still saves to a thread whose spine is missing', async () => {
+      await createThread('proj-1', thread('t1'))
+      fs.rmSync(join(root, 'proj-1', 't1', 'events.jsonl'), { force: true })
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [['u1', 'hello, revised']],
+      )
+    })
+
+    it('refuses to save through a symlinked spine and leaves its target alone', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const dir = join(root, 'proj-1', 't1')
+      const eventsPath = join(dir, 'events.jsonl')
+      // No final newline, so a save that read through the link would also
+      // rewrite it as a legacy spine.
+      const outside = join(root, 'outside-spine.jsonl')
+      fs.writeFileSync(outside, readFileSync(eventsPath, 'utf8').trimEnd())
+      fs.rmSync(eventsPath)
+      symlinkSync(outside, eventsPath)
+      const outsideBefore = readFileSync(outside, 'utf8')
+      const filesBefore = fs.readdirSync(dir, { recursive: true }).sort()
+
+      await assert.rejects(appendMessage('proj-1', 't1', userMsg('u2', 'second')))
+      assert.equal(readFileSync(outside, 'utf8'), outsideBefore)
+      assert.ok(fs.lstatSync(eventsPath).isSymbolicLink())
+      assert.deepEqual(fs.readdirSync(dir, { recursive: true }).sort(), filesBefore)
     })
 
     it('keeps the known-id cache across its own whole-spine rewrite', async () => {
