@@ -129,6 +129,19 @@ describe('canvas blocked scripts', () => {
 
     await saveAppViewportScreenshot('canvas-blocked-script-notice.png', async () => {
       await revealToolResult()
+      // Establish a reader position, releasing any final stream-follow frame.
+      // Wheel over the list padding so the tool output's own scroller keeps
+      // its notice visible rather than consuming the movement.
+      const point = await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Transcript missing')
+        const rect = list.getBoundingClientRect()
+        return { x: Math.round(rect.left + 8), y: Math.round(rect.top + rect.height / 2) }
+      })
+      await browser
+        .action('wheel')
+        .scroll({ ...point, deltaX: 0, deltaY: -10_000 })
+        .perform()
       await waitForSettledLayout('#app')
       await expect($('.scroll-to-bottom')).toBeDisplayed()
     })
