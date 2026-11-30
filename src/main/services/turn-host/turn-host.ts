@@ -297,6 +297,13 @@ export class TurnHost {
         this.stop(message.threadId, message.reason)
         return
       case 'release-agent': {
+        // A turn of the thread here, even one still waiting to start (a wake
+        // between its own check and its agent), keeps the agent: an idle pool
+        // would otherwise let both processes start it.
+        if ([...this.running.values()].some((turn) => turn.threadId === message.threadId)) {
+          client.send({ t: 'agent-released', id: message.id, released: false })
+          return
+        }
         const release = this.deps.releaseAgent ?? ((): Promise<boolean> => Promise.resolve(true))
         void release(message.threadId)
           .catch((error: unknown) => {

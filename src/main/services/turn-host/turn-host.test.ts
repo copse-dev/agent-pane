@@ -565,6 +565,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'agent-released', id: asks()[0]?.id ?? '', released: false }, peer.client)
     await until(() => asks().length === 2, 'second ask')
     assert.equal(runs, 0)
+    // Meanwhile the app's own turn of the thread is told the host keeps the agent.
+    turnHost.handle({ t: 'release-agent', id: 'app-ask', threadId: 'wait' }, peer.client)
+    assert.ok(peer.sent.some((m) => m.t === 'agent-released' && m.id === 'app-ask' && !m.released))
     turnHost.handle({ t: 'agent-released', id: asks()[1]?.id ?? '', released: true }, peer.client)
     assert.equal(await woken, 'completed')
     assert.equal(runs, 1)
