@@ -535,6 +535,42 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("waits for the app to let the thread's agent go before it claims a wake", async () => {
+    await saveProjectThread('p1', idleThread('wait'))
+    let runs = 0
+    const { host: turnHost } = host({
+      releaseRetryMs: 1,
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: (...args) => {
+          runs += 1
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const woken = turnHost.runWake({
+      operationId: 'wake-wait',
+      owner: { projectId: 'p1', threadId: 'wait' },
+      turnTreeId: 'wait',
+      exitCode: 0,
+      timedOut: false,
+    })
+    // The app's copy is still busy: no turn yet, and it asks again.
+    const asks = (): Extract<(typeof peer.sent)[number], { t: 'release-agent' }>[] =>
+      peer.sent.filter((m) => m.t === 'release-agent')
+    await until(() => asks().length === 1, 'first ask')
+    turnHost.handle({ t: 'agent-released', id: asks()[0]?.id ?? '', released: false }, peer.client)
+    await until(() => asks().length === 2, 'second ask')
+    assert.equal(runs, 0)
+    turnHost.handle({ t: 'agent-released', id: asks()[1]?.id ?? '', released: true }, peer.client)
+    assert.equal(await woken, 'completed')
+    assert.equal(runs, 1)
+    turnHost.dispose()
+  })
+
   it("lets a thread's agent go when the app asks, and says whether it did", async () => {
     const asked: string[] = []
     const { host: turnHost } = host({

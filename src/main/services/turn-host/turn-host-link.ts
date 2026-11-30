@@ -339,8 +339,9 @@ export class TurnHostLink {
   async stopAllForQuit(timeoutMs: number): Promise<void> {
     const turns = [...this.pending.values()]
     // Every turn the host runs, not only the ones this app sent it: a wake the
-    // host began itself, or a turn an earlier app session sent.
-    if (!this.ready) return
+    // host began itself, or a turn an earlier app session sent. A host of
+    // another version too: a retiring one may still run its agent's own turn.
+    if (this.connection === null) return
     const drained = new Promise<void>((resolve) => {
       this.stoppedAllWaiters.push(resolve)
     })

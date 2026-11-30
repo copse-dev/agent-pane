@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { runAcpAgentFromSettings } from './acp-agent-service.ts'
 import { abortAgent, runAgent } from '../agent-service.ts'
-import { runWithActiveRunIdentity } from '../thread-models.ts'
+import { getThreadModels, runWithActiveRunIdentity } from '../thread-models.ts'
 import type { StreamChunk } from '@shared/types'
 import { releaseAcpSessionElsewhere, setAcpSessionElsewhere } from './acp-session-owner.ts'
 import { disposeAllAcpSessions, hasActiveAcpTurn } from './acp-session-pool.ts'
@@ -178,6 +178,7 @@ describe('one process holds a thread’s external agent', () => {
     // Refused at the first check, ahead of the model record, meta and hooks: the
     // agent service's own check never ran.
     assert.equal(asks, 2)
+    assert.deepEqual(getThreadModels(threadId), [], 'nothing of the turn was recorded')
     assert.equal(hasActiveAcpTurn(threadId), false)
   })
 

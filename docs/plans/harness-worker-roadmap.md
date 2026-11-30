@@ -310,7 +310,8 @@ Steps:
    again once after 2 seconds before the turn is refused, since a refused turn is queued
    again at once. A turn the agent starts on its own in the host (a wake, or a tool call
    that finished after its turn ended) takes the thread through the host's dispatcher,
-   and first asks an attached app to let its copy go. Stop reaches such a turn there, from
+   and first waits for an attached app to let its copy go, asking again every 5 seconds
+   for up to 30 minutes before it claims the thread. Stop reaches such a turn there, from
    an app of any version, and a quit stops it before the host says it has stopped
    everything. Such a turn keeps the host from exiting idle. The app checks that the
    agent is free before a turn writes anything or runs its hooks.
@@ -335,6 +336,8 @@ Steps:
      reaches the host, is not seen by that turn.
    - The app's copy is let go before the host accepts the turn, so a host that then
      refuses it leaves the next turn in the app to start the agent again.
+   - A host's own turn that waited out those 30 minutes, or a late tool result that
+     arrives while another turn of the thread runs in the host, is dropped.
 
 2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there
    (`acp-over-ssh.md`).

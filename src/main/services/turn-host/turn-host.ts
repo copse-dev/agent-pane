@@ -1,5 +1,6 @@
 import type { HostInferenceRelay } from './host-inference-relay.ts'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { parseAgentRunPayload } from '@copse/agent/parse-agent-run-payload.ts'
 import type { StreamChunk } from '@shared/types'
 import type { ThreadPromptResult } from '@shared/thread-prompt.ts'
@@ -132,6 +133,8 @@ export interface TurnHostDependencies {
   stopAgent?: (threadId: string) => void
   /** How long the host waits for an attached app to let a thread's agent go. */
   releaseTimeoutMs?: number
+  /** How long a turn the host starts itself waits before asking an app with a busy agent again. */
+  releaseRetryMs?: number
 }
 
 interface ClientState {
@@ -430,6 +433,7 @@ export class TurnHost {
     this.deps.log(`thread ${threadId}: background command finished, waking its turn`)
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
       return await this.withPrompts(projectId, threadId, stopped.signal, () =>
         this.dispatcher.dispatchMachine({
           projectId,
@@ -471,6 +475,7 @@ export class TurnHost {
     this.deps.log(`thread ${threadId}: an agent's tool call finished, continuing its turn`)
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
       return await this.withPrompts(projectId, threadId, stopped.signal, () =>
         this.dispatcher.dispatchMachine({
           projectId,
@@ -487,6 +492,27 @@ export class TurnHost {
       this.armIdle()
       this.deps.log(`thread ${threadId}: tool continuation ended`)
     }
+  }
+
+  /**
+   * Wait until no attached app holds the thread's external agent, before a
+   * turn this host started itself claims the thread and its continuation
+   * budget: a turn refused as busy after that claim would be lost. Asks again
+   * every few seconds while the app's copy works, for at most the busy limit.
+   * False when stopped or out of time; the turn is then dropped, as stale.
+   */
+  private async agentFreeForOwnTurn(threadId: string, signal: AbortSignal): Promise<boolean> {
+    const deadline = (this.deps.now ?? Date.now)() + AGENT_BUSY_LIMIT_MS
+    while (!signal.aborted) {
+      if (await this.releaseInApp(threadId)) return !signal.aborted
+      if ((this.deps.now ?? Date.now)() >= deadline) break
+      await delay(this.deps.releaseRetryMs ?? RETIRING_RECHECK_MS, undefined, {
+        signal,
+        ref: false,
+      }).catch(() => undefined)
+    }
+    this.deps.log(`thread ${threadId}: the app's agent stayed busy, so its own turn was dropped`)
+    return false
   }
 
   /**
@@ -624,6 +650,9 @@ export class TurnHost {
     if (client !== undefined) {
       this.deps.inferenceRelay?.left(client)
       this.attachedClients.delete(client)
+      // With no app left, none holds an agent: a pending ask need not wait out its timeout.
+      if (this.attachedClients.size === 0)
+        for (const settle of [...this.releaseWaiters.values()]) settle(true)
     }
     this.joined = Math.max(0, this.joined - 1)
     this.armIdle()

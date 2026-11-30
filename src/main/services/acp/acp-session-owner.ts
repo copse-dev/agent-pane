@@ -6,8 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises'
  * resident turn host, the host's pool may still hold the thread's agent from
  * its last turn when a turn of the thread runs in the app (a machine
  * continuation, a turn the host cannot take). The app asks the host to let it
- * go first, here; the host has no such check, since the app lets its own go
- * before it sends the host a turn (`turn-host-link.ts`).
+ * go first, here. The app lets its own go before it sends the host a turn
+ * (`turn-host-link.ts`), and a turn the host starts itself asks the attached
+ * apps through this same hook (`turn-host.ts` `releaseInApp`).
  */
 let releaseElsewhere: ((threadId: string) => Promise<boolean>) | null = null
 
