@@ -110,7 +110,29 @@ describe('automatic worktree branch naming', () => {
     await waitForSettledLayout('#app')
     await expect(branchLabel).toHaveText(TITLED_BRANCH)
     await expect($('.workspace-branch')).toHaveText(TITLED_BRANCH)
+    assert.equal(git(projectRoot, ['status', '--porcelain=v1']), '')
+    assert.equal(git(worktreeRoot, ['status', '--porcelain=v1']), '')
+    // Sidebar status can overlap worktree setup. Read the real summary to settle
+    // that request, then capture only once the row agrees this text-only turn is clean.
+    await browser.waitUntil(
+      () =>
+        browser.execute(
+          async (ref: { projectId: string; threadId: string }) => {
+            const [summary] = await window.api.git.threadChangeSummary([ref], { fresh: true })
+            return summary?.dirty === false && (summary.unpushed ?? 0) === 0
+          },
+          { projectId: PROJECT_ID, threadId: THREAD_ID },
+        ),
+      { timeout: 30_000, interval: 100, timeoutMsg: 'The title-only worktree was not clean' },
+    )
+    await expect($('.chat-row.selected .chat-changes-status')).not.toExist({ wait: 35_000 })
     await savePreparedAppScreenshot('thread-worktree-branch-auto-named.png')
+    assert.equal(
+      await $('.chat-row.selected .chat-changes-status').isExisting(),
+      false,
+      'The clean title-only turn must stay clean in the captured frame',
+    )
+    assert.equal(git(worktreeRoot, ['status', '--porcelain=v1']), '')
     await expect(branchLabel).toHaveText(TITLED_BRANCH)
     await expect($('.workspace-branch')).toHaveText(TITLED_BRANCH)
   })
