@@ -106,6 +106,27 @@ describe('an external agent turn in the background host', function () {
     await $('.prompt-input').waitForExist({ timeout: 60_000 })
   })
 
+  // A failure in CI leaves only the job log: say what the window and the host showed.
+  afterEach(async function () {
+    if (this.currentTest?.state !== 'failed') return
+    const shown = await browser.execute(() => ({
+      composer: document.querySelector('.prompt-input')?.textContent ?? null,
+      alerts: [...document.querySelectorAll('[role="alert"], [role="status"], .toast')].map(
+        (node) => node.textContent.trim(),
+      ),
+      messages: [...document.querySelectorAll('.messages-list .message-text')].map((node) =>
+        node.textContent.trim().slice(0, 200),
+      ),
+      submitDisabled: document.querySelector('.submit-btn')?.hasAttribute('disabled') ?? null,
+    }))
+    console.log(`[turn-host-acp] window: ${JSON.stringify(shown)}`)
+    const log = join(copseUserDataDir(), 'logs', 'turn-host.log')
+    if (existsSync(log))
+      console.log(
+        `[turn-host-acp] host log:\n${readFileSync(log, 'utf8').split('\n').slice(-80).join('\n')}`,
+      )
+  })
+
   after(() => {
     writeE2eEnv({ COPSE_PRESERVE_PATH: originalPreservePath, PATH: originalPath })
     resetUserData()
