@@ -3365,6 +3365,7 @@ export function mountConversation(
           syncStickyImagePreview()
           // A narrow pane un-sticks the prompt, so its clearance follows width.
           syncStickyPromptClearance()
+          updateScrollButton()
         })
   listResizeObserver?.observe(list)
   const stickyPromptResizeObserver =

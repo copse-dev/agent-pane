@@ -8,6 +8,7 @@ import { recentreClippedCapture, restoreScrollAfterCapture } from './capture-fra
 import { mockConversationLeaks } from './mock-content.ts'
 import { withFrozenAnimations } from './frozen-animations.ts'
 import { installCaptureTextPin, restoreCaptureTextPin } from './screenshot-text-pin.ts'
+import { waitForSettledContextEstimate } from './context-estimate-settled.ts'
 
 /** Fixed viewport for committed e2e reference screenshots (see tests/e2e/screenshots/). */
 export const E2E_VIEWPORT = { width: 1280, height: 800 } as const
@@ -762,10 +763,7 @@ async function withSettledIndex(capture: () => Promise<void>): Promise<void> {
   // A store update schedules the context estimate before its IPC request starts.
   // Capturing during that debounce alternates the usage-only ring and its final
   // estimated breakdown even after the rest of the shell has stopped moving.
-  await browser.waitUntil(
-    () => browser.execute(() => !document.querySelector('.context-wheel[aria-busy="true"]')),
-    { timeout: 15_000, interval: 100, timeoutMsg: 'context estimate stayed pending at capture' },
-  )
+  await waitForSettledContextEstimate()
   let state = await readIndexState()
   const deadline = Date.now() + INDEX_SETTLE_TIMEOUT_MS
   while (

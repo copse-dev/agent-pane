@@ -53,6 +53,38 @@ function scroll(list: HTMLElement, position: number): void {
 }
 
 describe('first prompt navigation', () => {
+  it('refreshes Back to latest after a resize changes the distance from the bottom', () => {
+    const original = globalThis.ResizeObserver
+    const observers = new Map<Element, () => void>()
+    class TestResizeObserver implements ResizeObserver {
+      private readonly callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      observe(target: Element): void {
+        observers.set(target, () => this.callback([], this))
+      }
+      unobserve(target: Element): void {
+        observers.delete(target)
+      }
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = TestResizeObserver
+    try {
+      const { list, back } = fixture()
+      scroll(list, 9_400)
+      assert.equal(back.hidden, true, 'the reader starts at the bottom')
+      Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => 200 })
+      const resize = observers.get(list)
+      assert.ok(resize)
+      resize()
+      assert.equal(back.hidden, false, 'resizing must reveal the live-end navigation')
+      assert.equal(list.scrollTop, 9_400, 'resizing must preserve the reading position')
+    } finally {
+      globalThis.ResizeObserver = original
+    }
+  })
+
   it('returns to a middle reading position instead of jumping to latest', () => {
     const { list, first, back } = fixture()
     scroll(list, 935)

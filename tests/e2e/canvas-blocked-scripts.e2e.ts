@@ -3,7 +3,7 @@ import { expectAssistantReply, prepareMockToolTurn } from './helpers/mock-scenar
 import { $, browser, expect } from '@wdio/globals'
 import { resetUserData, seedStableWorkspace, writeSeedConfig } from './helpers/seed-config.ts'
 import { waitForAgentIdle, waitForPromptReady } from './helpers.ts'
-import { saveAppViewportScreenshot } from './helpers/screenshot.ts'
+import { saveAppViewportScreenshot, waitForSettledLayout } from './helpers/screenshot.ts'
 
 const PROJECT_ID = 'e2e-canvas-blocked-scripts'
 const CANVAS_TOOL = 'mcp__copse-canvas__render_html_artefact'
@@ -129,6 +129,8 @@ describe('canvas blocked scripts', () => {
 
     await saveAppViewportScreenshot('canvas-blocked-script-notice.png', async () => {
       await revealToolResult()
+      await waitForSettledLayout('#app')
+      await expect($('.scroll-to-bottom')).toBeDisplayed()
     })
   })
 })
