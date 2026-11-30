@@ -1,4 +1,5 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
@@ -285,7 +286,7 @@ import {
   offerAcpClaudeFallback,
   type CloudAgentBlockReason,
 } from './providers/acp-billing-fallback.ts'
-import { parseAcpModelSelection } from '@shared/acp.ts'
+import { isAcpModel, parseAcpModelSelection } from '@shared/acp.ts'
 import { AcpTurnFailure, runAcpAgentFromSettings } from './acp/acp-agent-service.ts'
 import {
   cancelAgentInitiatedAcpTurn,
@@ -958,6 +959,14 @@ async function runAgentWithInlineCanvas(
     resolveAgentChatModel(previousPromptModel ?? requestedModel),
   )
   admission.signal.throwIfAborted()
+  // An external agent's turn is refused as busy while the turn host's copy
+  // of the thread's agent still works, before anything of it is recorded or
+  // any submit hook runs (`acp-session-owner.ts`).
+  if (isAcpModel(resolved.model)) {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    admission.signal.throwIfAborted()
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+  }
   let model = resolved.model
   recordThreadModel(threadId, model)
   // Persist the resolved model so a turn that fails before any usage (e.g. a
@@ -1328,12 +1337,31 @@ async function runAgentWithInlineCanvas(
   // after the user accepted the offer to switch. Both need the identical run —
   // abort registration, advisor bridge, partial-transcript salvage — so it lives
   // in one closure rather than being duplicated down the remote-agent path.
+  // The thread's agent lives in one process (`acp-session-owner.ts`): while
+  // the turn host's copy still works, the turn is refused as busy before
+  // anything of it is recorded, a switch of the thread's model included.
+  // A Stop while it waits ends the turn as stopped, never as busy, which would
+  // be queued again: null then, the turn's result.
+  const acpAgentHere = async (): Promise<RunAgentResult | null> => {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    if (admission.signal.aborted) {
+      sendChunk({ type: 'done', stopReason: 'cancelled' })
+      return {
+        usage: { inputTokens: 0, outputTokens: 0 },
+        messages: [...priorMessages, { role: 'user', content: outboundPrompt }],
+      }
+    }
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+    return null
+  }
   const runAcpTurn = async (
     acpRunAgentId: string,
     acpRunModel: string | undefined,
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)
@@ -1752,6 +1780,8 @@ async function runAgentWithInlineCanvas(
       ...(resolved.blockedRemoteAgent.model ? { model: resolved.blockedRemoteAgent.model } : {}),
     })
     if (choice) {
+      const stopped = await acpAgentHere()
+      if (stopped !== null) return stopped
       const switched = parseAcpModelSelection(choice.modelValue)
       recordThreadModel(threadId, choice.modelValue)
       setActiveRunModel(choice.modelValue)
@@ -1881,6 +1911,8 @@ async function runAgentWithInlineCanvas(
       return resultWithOutcome(emptyTurn)
     }
 
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     const switched = parseAcpModelSelection(choice.modelValue)
     recordThreadModel(threadId, choice.modelValue)
     setActiveRunModel(choice.modelValue)

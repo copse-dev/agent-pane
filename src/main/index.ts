@@ -279,6 +279,7 @@ import {
 } from './services/protected-prompt-receipts.ts'
 import { threadPromptDispatchGrants } from './services/thread-prompt-dispatch-grants.ts'
 import { setAgentInitiatedTurnAuthority } from './services/acp/agent-initiated-turn.ts'
+import { setAcpSessionElsewhere } from './services/acp/acp-session-owner.ts'
 import { setHookQueueMessageSender } from './services/hooks/hook-queue-channel.ts'
 import { initProjectSandbox, shutdownProjectSandbox } from './project-sandbox/index.ts'
 import {
@@ -1102,6 +1103,8 @@ app
       }
       const link = createTurnHostLink(launch)
       turnHostLink = link
+      // A turn of a thread that runs here has the host let the thread's agent go first.
+      setAcpSessionElsewhere((threadId) => link.releaseAgent(threadId))
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
       sshTurnHosts = createSshTurnHosts(
@@ -2239,7 +2242,10 @@ app
       abortAgent(threadId, reason)
       // A turn a worker or the turn host runs stops there.
       if (foreignTurns.requestStop(threadId) || sshTurnHosts?.stop(threadId) === true) return
-      if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
+      // Also one the thread's agent started on its own in the host. Send-now
+      // keeps the host's approvals, so it reaches only a turn sent there.
+      if (reason !== 'send_now') turnHostLink?.stop(threadId)
+      else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
     })
 
     ipcMain.handle(
@@ -2683,6 +2689,7 @@ async function cleanupBeforeQuit(): Promise<void> {
   // outlive the app, leaving a partial scratch repository behind (#4407).
   const scratchFetchesAborted = abortScratchFetchesForQuit()
   setAgentInitiatedTurnAuthority(null)
+  setAcpSessionElsewhere(null)
   stopAllAgentRuns()
   await stopAllForegroundShellProcesses()
   await hostTurnsStopped
