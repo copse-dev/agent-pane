@@ -208,11 +208,17 @@ describe('update pump and agent-started turns', () => {
     // The agent wakes up again with no prompt outstanding: the lease takes it,
     // so Stop can cancel this turn too.
     calls.length = 0
+    const began = Promise.withResolvers<undefined>()
+    const begin = lease.begin
+    lease.begin = (): void => {
+      begin()
+      began.resolve(undefined)
+    }
     entry.open.updates.enqueue({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: 'woke up again' },
     })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await began.promise
     assert.equal(lease.isActive(), true)
     assert.deepEqual(calls, ['begin'])
     assert.equal(cancelAgentInitiatedAcpTurn('restart-thread'), true)
