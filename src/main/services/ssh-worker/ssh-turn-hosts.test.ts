@@ -5,11 +5,18 @@ import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import type { TurnPlacement } from '../turn-host/turn-host-link.ts'
 import type { HostKeyLease, HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import type { HostAgentChoice } from './ssh-host-agent.ts'
 import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 
 const TURNS: WorkerCapabilities = { ...NO_CAPABILITIES, roles: ['turns'] }
+import { setSetting } from '../storage/settings.ts'
+import { getThreadMeta, saveProjectThread } from '../thread-store.ts'
+import { readSshHostTurnNote } from './ssh-host-turn-note.ts'
 import {
   SshTurnHosts,
+  hostMayReleaseAgent,
+  noteHostTurn,
+  sshHostAgentFor,
   sshProjectOf,
   type SshTurnHostDependencies,
   type SshTurnHostLink,
@@ -110,6 +117,10 @@ function hosts(
       events.push('close')
     },
     subscribe: (): null => null,
+    releaseAgent: (threadId): Promise<boolean> => {
+      events.push(`release ${threadId}`)
+      return Promise.resolve(true)
+    },
   }
   const deps: SshTurnHostDependencies = {
     start: () =>
@@ -261,6 +272,46 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(await unable.hosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'app')
     assert.deepEqual(ran, [])
     assert.ok(!unable.events.includes('run'))
+  })
+
+  it("runs a coding agent's turn there only with what the agent may take there", async () => {
+    const AGENT_NEEDS = { ...NEEDS, model: 'acp:claude' }
+    const { connection: conn, ran } = connection()
+    const agents = { ...TURNS, models: { ...TURNS.models, externalAgents: true } }
+    const {
+      hosts: turnHosts,
+      events,
+      deps,
+    } = hosts(conn, 'host', true, undefined, undefined, agents)
+    deps.hostAgent = (): HostAgentChoice => ({
+      cannot: 'coding agents on the remote machine are off',
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'app')
+    assert.ok(!events.includes('run'))
+    assert.deepEqual(ran, [])
+    deps.hostAgent = (): HostAgentChoice => ({
+      agent: { id: 'claude', title: 'Claude', command: 'c', enabled: true },
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'host')
+    assert.ok(events.includes('run'))
+  })
+
+  it("stops an agent's own turn on each worker this app opened", async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
+    turnHosts.stopAgent('t1')
+    assert.ok(!events.includes('stop t1'), 'no worker opened yet')
+    assert.equal(await turnHosts.run('dev', PROJECT, 't2', '{}', NEEDS), 'host')
+    turnHosts.stopAgent('t1')
+    assert.ok(events.includes('stop t1'))
+  })
+
+  it("has a host's worker let a thread's agent go, and asks no host it never started", async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
+    assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
+    assert.ok(!events.includes('release t1'))
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
+    assert.ok(events.includes('release t1'))
   })
 
   it('runs nothing on the host for a turn stopped while it was given the thread', async () => {
@@ -432,6 +483,31 @@ describe("an SSH thread's turns on its host", () => {
     assert.deepEqual(events.slice(-3), ['settle t1', 'repaint t1', 'unfollow'])
     assert.deepEqual(cleared, ['t1'])
     assert.equal(turnHosts.admits('dev', 't1'), false)
+  })
+
+  it('runs a prompt sent once the window saw a followed turn end, not waiting for the next look', async () => {
+    const looks = { held: true }
+    const { connection: conn } = connection(false, () => looks.held)
+    const { hosts: turnHosts, deps } = hosts(conn, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    // The next look is a long way off.
+    let looked = 0
+    deps.wait = (): Promise<void> => {
+      looked++
+      return new Promise<void>(() => undefined)
+    }
+    turnHosts.resumeWaiting('dev')
+    while (looked === 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    // The host let go: the prompt has the app look now, and runs.
+    looks.held = false
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
   })
 
   it('reaches the host with a Stop made while it was being reached after a relaunch', async () => {
@@ -792,5 +868,57 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(sshProjectOf(projects, 'p2'), null)
     assert.equal(sshProjectOf(projects, 'p3'), null)
     assert.equal(sshProjectOf('not a list', 'p1'), null)
+  })
+})
+
+describe("what an SSH host's worker is let do with coding agents", () => {
+  const projects = [
+    { id: 'on-dev', name: 'a', path: '/a', sshHost: 'dev' },
+    { id: 'on-other', name: 'b', path: '/b', sshHost: 'other' },
+    { id: 'here', name: 'c', path: '/c' },
+  ]
+  const read = {
+    projects: (): unknown => projects,
+    threads: (projectId: string): Promise<{ id: string }[]> =>
+      Promise.resolve(projectId === 'on-dev' ? [{ id: 't1' }] : [{ id: 't9' }]),
+  }
+
+  it('keeps a thread given to its host as running here, with the note of its turn', async () => {
+    const at = Date.now()
+    await saveProjectThread('p-noted', {
+      id: 't-noted',
+      title: 't',
+      status: 'idle',
+      model: 'm',
+      messages: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: at,
+      updatedAt: at,
+    })
+    await noteHostTurn('p-noted', 't-noted', { hostId: 'dev', startedAt: at, models: ['m'] })
+    assert.equal((await getThreadMeta('p-noted', 't-noted'))?.status, 'running')
+    assert.equal((await readSshHostTurnNote('p-noted', 't-noted'))?.hostId, 'dev')
+  })
+
+  it("has the app let go only an agent of its own project's thread", async () => {
+    assert.equal(await hostMayReleaseAgent('dev', 't1', 'on-dev', read), true)
+    // A thread that is not that project's, another host's project, a project here, or none.
+    assert.equal(await hostMayReleaseAgent('dev', 't9', 'on-dev', read), false)
+    assert.equal(await hostMayReleaseAgent('dev', 't9', 'on-other', read), false)
+    assert.equal(await hostMayReleaseAgent('dev', 't9', 'here', read), false)
+    assert.equal(await hostMayReleaseAgent('dev', 't1', undefined, read), false)
+  })
+
+  it('is given an agent only with coding agents on the remote machine turned on', async () => {
+    await setSetting('registeredAcpAgents', [
+      { id: 'host-agent', title: 'Agent', command: 'agent-acp', enabled: true },
+    ])
+    await setSetting('acpOverSshEnabled', false)
+    assert.ok('cannot' in (sshHostAgentFor('acp:host-agent') ?? {}))
+    await setSetting('acpOverSshEnabled', true)
+    assert.deepEqual(sshHostAgentFor('acp:host-agent'), {
+      agent: { id: 'host-agent', title: 'Agent', command: 'agent-acp', enabled: true },
+    })
+    await setSetting('acpOverSshEnabled', false)
   })
 })

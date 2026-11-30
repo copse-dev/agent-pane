@@ -17,6 +17,7 @@ import {
   type AcpTransport,
 } from './acp-client.ts'
 import { ToolRegistry } from '../tool-registry.ts'
+import { setSshHostWorker } from './acp-host-worker.ts'
 import { setSetting } from '../storage/settings.ts'
 import { storageSet } from '../storage/storage.ts'
 import { checkpointAcpTranscript } from './acp-transcript-checkpoint.ts'
@@ -1404,5 +1405,22 @@ describe('acp-session-pool native bridge on SSH workspaces', () => {
     const servers = offered[0]?.mcpServers ?? []
     assert.equal(servers.length, 1)
     assert.match(JSON.stringify(servers[0]), /Bearer /)
+  })
+
+  it("offers an agent in Copse's worker on an SSH host no bridge either", async () => {
+    const offered: NewSessionRequest[] = []
+    setSshHostWorker('dev box')
+    try {
+      const { entry } = await acquireAcpSession({
+        threadId: 'worker-bridge',
+        config: CONFIG,
+        createTransport: httpCapableAgent(offered),
+        registry: registryWithOneTool(),
+      })
+      assert.equal(entry.bridge, null)
+      assert.deepEqual(offered[0]?.mcpServers, [])
+    } finally {
+      setSshHostWorker(null)
+    }
   })
 })
