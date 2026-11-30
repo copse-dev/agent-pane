@@ -343,15 +343,21 @@ function atomicWriteFile(path: string, data: string, mode?: number): void {
   }
 }
 
-/** Async atomic replace with an operation-unique temp path, safe across yielded writes. */
-async function atomicWriteFileAsync(path: string, data: string, mode?: number): Promise<void> {
+/**
+ * Async atomic replace with an operation-unique temp path, safe across yielded
+ * writes. Resolves to the inode the file has once it is in place, so a caller
+ * can tell its own write from one another process renamed over it later.
+ */
+async function atomicWriteFileAsync(path: string, data: string, mode?: number): Promise<number> {
   assertStorePath(path)
   const tmp = `${path}.copse-${String(process.pid)}-${randomUUID()}.tmp`
   try {
     if (mode === undefined) await writeStoreFileAsync(tmp, data)
     else await writeStoreFileAsync(tmp, data, mode)
+    const { ino } = await fsPromises.stat(tmp)
     markIndexSourceWrite(path)
     await fsPromises.rename(tmp, path)
+    return ino
   } catch (error) {
     await fsPromises.rm(tmp, { force: true }).catch(() => undefined)
     throw error
@@ -535,18 +541,22 @@ const sameStamp = (a: EventsStamp | null, b: EventsStamp | null): boolean =>
  * This process just wrote the spine and expects it to be \`expectedSize\` bytes.
  * Keep the cache only when it is, and, after an append, only when it is still
  * the same file: any other size, or a file another process (a turn host, say)
- * renamed over it in the meantime, and the next append reseeds. \`replaced\` is
- * for this process's own whole-spine rewrite, which makes a new file itself.
+ * renamed over it in the meantime, and the next append reseeds. \`ino\` is the
+ * new file this process's own whole-spine rewrite put in place: the spine must
+ * still be that file, not one another process renamed over it since.
  */
 async function noteOwnSpineWrite(
   dir: string,
   expectedSize: number,
-  { replaced = false }: { replaced?: boolean } = {},
+  { ino }: { ino?: number } = {},
 ): Promise<void> {
   const cached = knownMessageIdsByDir.get(dir)
   if (!cached) return
   const stamp = await eventsStamp(dir)
-  const sameFile = replaced || cached.stamp === null || cached.stamp.ino === stamp?.ino
+  const sameFile =
+    ino === undefined
+      ? cached.stamp === null || cached.stamp.ino === stamp?.ino
+      : stamp?.ino === ino
   if (stamp?.size === expectedSize && sameFile) cached.stamp = stamp
   else knownMessageIdsByDir.delete(dir)
 }
@@ -595,8 +605,10 @@ async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
   if (raw !== '' && !raw.endsWith('\n')) {
     // Normalize a legacy file with no trailing newline before switching to
     // true appends below, which assume one is already there.
-    await atomicWriteFileAsync(eventsPath, `${raw}\n`)
-    stamp = await eventsStamp(dir)
+    const ino = await atomicWriteFileAsync(eventsPath, `${raw}\n`)
+    const after = await eventsStamp(dir)
+    // Another process may have replaced the file since: then reseed next time.
+    stamp = after?.ino === ino ? after : UNMATCHED_STAMP
   }
   const ids = new Set<string>()
   for (const entry of parseSpineEntries(raw)) {
@@ -2586,7 +2598,7 @@ async function appendMessageUnqueued(
     if (existingIndex >= 0) entries[existingIndex] = { raw, line }
     else entries.push({ raw, line })
     const spine = serializeSpineEntries(entries)
-    await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
+    const ino = await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
     // The spine just written was read again above, so it can hold a message
     // another process appended after the cache was seeded. Its ids are now
     // the true set.
@@ -2596,7 +2608,7 @@ async function appendMessageUnqueued(
         entries.flatMap((entry) => (entry.line?.type === 'message' ? [entry.line.id] : [])),
       )
     }
-    await noteOwnSpineWrite(dir, Buffer.byteLength(spine), { replaced: true })
+    await noteOwnSpineWrite(dir, Buffer.byteLength(spine), { ino })
     if (previous?.type === 'message') await removeSupersededProse(dir, previous, entries)
   }
   // The sidebar's PR chip is derived from links in message text, which a

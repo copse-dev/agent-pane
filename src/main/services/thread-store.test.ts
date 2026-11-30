@@ -1775,6 +1775,46 @@ describe('thread-store', () => {
       )
     })
 
+    it('still sees a same-size spine replaced by another process right after its own rewrite', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      await appendMessage('proj-1', 't1', userMsg('u2', 'world'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      // Right after this process renames its rebuilt spine into place to
+      // replace u1, another process renames a same-length one over it, in
+      // which u2's line names u3.
+      const rename = fsPromises.rename.bind(fsPromises)
+      let pending = true
+      mock.method(fsPromises, 'rename', async (...args: Parameters<typeof fsPromises.rename>) => {
+        await rename(...args)
+        if (pending && args[1] === eventsPath) {
+          pending = false
+          const ours = readFileSync(eventsPath, 'utf8')
+          assert.ok(ours.includes('"id":"u2"'))
+          fs.writeFileSync(`${eventsPath}.other.tmp`, ours.replace('"id":"u2"', '"id":"u3"'))
+          fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
+        }
+      })
+      await appendMessage('proj-1', 't1', userMsg('u1', 'HELLO'))
+      mock.restoreAll()
+      assert.equal(pending, false, 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u3', 'world, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'HELLO'],
+          ['u3', 'world, revised'],
+        ],
+      )
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u3"').length - 1,
+        1,
+        'u3 was appended a second time instead of replacing its line',
+      )
+    })
+
     it('does not cache a message id when its asynchronous spine append fails', async () => {
       await createThread('proj-1', thread('t1'))
       const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
