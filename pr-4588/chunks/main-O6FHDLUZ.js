@@ -13187,6 +13187,7 @@ function createTranscriptScroll(host) {
     } else restoreReadingAnchor(readingAnchor, prevScrollTop);
   }
   list.addEventListener("scroll", handleUserScroll, { passive: true });
+  list.addEventListener("toggle", updateScrollButton, true);
   function nestedScrollerTakesWheelUp(target) {
     for (let node = target instanceof Element ? target : null; node && node !== list; node = node.parentElement) {
       if (node.scrollTop <= 0 || node.scrollHeight <= node.clientHeight) continue;
