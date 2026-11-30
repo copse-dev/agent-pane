@@ -77754,19 +77754,63 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
     renderMeta();
     renderSections();
   }
-  function actionButton(label, confirmMessage, run4) {
+  function actionButton(label, confirmMessage, run4, confirmation = "dialog") {
     const btn = el(
       "button",
       { type: "button", class: "ui-btn ui-btn-secondary ui-btn-compact pr-action-btn" },
       label
     );
+    let armedRef = null;
+    let cancel = null;
+    const resetInline = () => {
+      armedRef = null;
+      cancel?.remove();
+      cancel = null;
+      btn.textContent = label;
+      btn.removeAttribute("aria-label");
+      btn.removeAttribute("data-tooltip");
+    };
+    const cancelOnEscape = (event) => {
+      if (event.key !== "Escape" || !armedRef) return;
+      event.preventDefault();
+      event.stopPropagation();
+      resetInline();
+      btn.focus();
+    };
+    btn.addEventListener("keydown", cancelOnEscape);
     btn.addEventListener("click", () => {
       const ref = selectedPr;
       if (!ref) return;
+      if (confirmation === "inline") {
+        if (!armedRef) {
+          armedRef = ref;
+          btn.textContent = `Confirm ${label.toLowerCase()}`;
+          btn.setAttribute("aria-label", confirmMessage);
+          btn.setAttribute("data-tooltip", confirmMessage);
+          cancel = el(
+            "button",
+            { type: "button", class: "ui-btn ui-btn-ghost ui-btn-compact pr-action-cancel" },
+            "Cancel"
+          );
+          cancel.addEventListener("click", () => {
+            resetInline();
+            btn.focus();
+          });
+          cancel.addEventListener("keydown", cancelOnEscape);
+          btn.after(cancel);
+          return;
+        }
+        if (!isStillSelected(armedRef)) {
+          resetInline();
+          return;
+        }
+        resetInline();
+      }
       const menu = btn.closest("details");
       if (menu) menu.open = false;
       void (async () => {
-        if (!await showConfirmDialog({ message: confirmMessage, confirmLabel: label })) return;
+        if (confirmation === "dialog" && !await showConfirmDialog({ message: confirmMessage, confirmLabel: label }))
+          return;
         for (const other of metaHost.querySelectorAll(".pr-action-btn")) {
           other.disabled = true;
         }
@@ -77939,7 +77983,8 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
           actionButton(
             "Merge",
             `Merge pull request #${String(ref.number)} now?`,
-            (r) => api2.gh.mergePr(r.owner, r.repo, r.number, headSha)
+            (r) => api2.gh.mergePr(r.owner, r.repo, r.number, headSha),
+            "inline"
           )
         );
       }
