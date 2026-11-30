@@ -186,7 +186,7 @@ send({jsonrpc:'2.0',id:q.id,result:r})});process.stdin.on('end',()=>process.exit
     if (root) removeE2eTree(root)
   })
 
-  it('delivers the intervening request and partial progress without replacing the agent session', async () => {
+  it('preserves handoff history through recovery and Stop before prompt dispatch', async () => {
     await send('OLD_AGENT_GOAL: finish the first request.')
     await settle()
     await expect($('.messages-list')).toHaveText('Completed the old goal.', { containing: true })
@@ -234,9 +234,8 @@ send({jsonrpc:'2.0',id:q.id,result:r})});process.stdin.on('end',()=>process.exit
     )
     assert.equal(localCalls, 2, 'the completed local write must not be repeated')
     await saveAppScreenshot('provider-handoff-current-request-recovered.png')
-  })
 
-  it('keeps unseen provider context when Stop cancels before prompt dispatch', async () => {
+    // Stop acts on the same recovered session and must retain its unseen next request.
     const goal = 'SECOND_PROVIDER_REQUEST_91c2'
     const promptRecords = (): string[] =>
       readFileSync(join(root, 'wire.jsonl'), 'utf8')
@@ -257,10 +256,10 @@ send({jsonrpc:'2.0',id:q.id,result:r})});process.stdin.on('end',()=>process.exit
     assert.equal(promptRecords().length, 2, 'Stop during configuration must not dispatch a prompt')
     await send('Continue the interrupted provider request from the existing checkpoint.')
     await settle()
-    const prompts = promptRecords()
-    assert.equal(prompts.length, 3)
+    const resumedPrompts = promptRecords()
+    assert.equal(resumedPrompts.length, 3)
     assert.ok(
-      prompts.at(-1)?.includes(goal),
+      resumedPrompts.at(-1)?.includes(goal),
       'the stopped turn must not consume unseen provider history',
     )
     await browser.waitUntil(
