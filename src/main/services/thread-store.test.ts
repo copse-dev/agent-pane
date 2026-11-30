@@ -1751,6 +1751,11 @@ describe('thread-store', () => {
           ['u3', 'third'],
         ],
       )
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
     })
 
     it('learns every id in a spine it rebuilt to replace a message', async () => {
@@ -1775,6 +1780,20 @@ describe('thread-store', () => {
       )
     })
 
+    /** Run `action` right after this process next renames a file over `path`. */
+    function afterNextRenameOnto(path: string, action: () => void): () => boolean {
+      const rename = fsPromises.rename.bind(fsPromises)
+      let pending = true
+      mock.method(fsPromises, 'rename', async (...args: Parameters<typeof fsPromises.rename>) => {
+        await rename(...args)
+        if (pending && args[1] === path) {
+          pending = false
+          action()
+        }
+      })
+      return () => !pending
+    }
+
     it('still sees a same-size spine replaced by another process right after its own rewrite', async () => {
       await createThread('proj-1', thread('t1'))
       await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
@@ -1783,21 +1802,15 @@ describe('thread-store', () => {
       // Right after this process renames its rebuilt spine into place to
       // replace u1, another process renames a same-length one over it, in
       // which u2's line names u3.
-      const rename = fsPromises.rename.bind(fsPromises)
-      let pending = true
-      mock.method(fsPromises, 'rename', async (...args: Parameters<typeof fsPromises.rename>) => {
-        await rename(...args)
-        if (pending && args[1] === eventsPath) {
-          pending = false
-          const ours = readFileSync(eventsPath, 'utf8')
-          assert.ok(ours.includes('"id":"u2"'))
-          fs.writeFileSync(`${eventsPath}.other.tmp`, ours.replace('"id":"u2"', '"id":"u3"'))
-          fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
-        }
+      const raced = afterNextRenameOnto(eventsPath, () => {
+        const ours = readFileSync(eventsPath, 'utf8')
+        assert.ok(ours.includes('"id":"u2"'))
+        fs.writeFileSync(`${eventsPath}.other.tmp`, ours.replace('"id":"u2"', '"id":"u3"'))
+        fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
       })
       await appendMessage('proj-1', 't1', userMsg('u1', 'HELLO'))
       mock.restoreAll()
-      assert.equal(pending, false, 'the race never ran')
+      assert.ok(raced(), 'the race never ran')
 
       await appendMessage('proj-1', 't1', userMsg('u3', 'world, revised'))
       const [loaded] = await loadProjectThreads('proj-1')
@@ -1814,20 +1827,6 @@ describe('thread-store', () => {
         'u3 was appended a second time instead of replacing its line',
       )
     })
-
-    /** Run `action` right after this process next renames a file over `path`. */
-    function afterNextRenameOnto(path: string, action: () => void): () => boolean {
-      const rename = fsPromises.rename.bind(fsPromises)
-      let pending = true
-      mock.method(fsPromises, 'rename', async (...args: Parameters<typeof fsPromises.rename>) => {
-        await rename(...args)
-        if (pending && args[1] === path) {
-          pending = false
-          action()
-        }
-      })
-      return () => !pending
-    }
 
     it('still sees a message another process appended right after the legacy newline fix', async () => {
       await createThread('proj-1', thread('t1'))
@@ -1851,6 +1850,11 @@ describe('thread-store', () => {
           ['u2', 'second, revised'],
           ['u3', 'third'],
         ],
+      )
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
       )
     })
 
@@ -1877,6 +1881,99 @@ describe('thread-store', () => {
         [
           ['u2', 'hello, revised'],
           ['u3', 'third'],
+        ],
+      )
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
+    })
+
+    it('keeps the known-id cache across an unraced legacy newline fix', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      fs.writeFileSync(eventsPath, readFileSync(eventsPath, 'utf8').trimEnd())
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second'))
+      assert.ok(readFileSync(eventsPath, 'utf8').endsWith('\n'))
+      const openSpy = mock.method(fsPromises, 'open')
+      await appendMessage('proj-1', 't1', userMsg('u3', 'third'))
+      mock.restoreAll()
+      assert.deepEqual(
+        openSpy.mock.calls
+          .filter((call) => call.arguments[0] === eventsPath)
+          .map((call) => call.arguments),
+        [],
+        'appendMessage re-read the spine after its own newline fix',
+      )
+    })
+
+    /** Make this process's next open of `path` fail as an exhausted descriptor table would. */
+    function failNextOpenOf(path: string): () => boolean {
+      const open = fsPromises.open.bind(fsPromises)
+      let pending = true
+      mock.method(fsPromises, 'open', async (...args: Parameters<typeof fsPromises.open>) => {
+        if (pending && args[0] === path) {
+          pending = false
+          throw Object.assign(new Error(`EMFILE: too many open files, open '${path}'`), {
+            code: 'EMFILE',
+          })
+        }
+        return open(...args)
+      })
+      return () => !pending
+    }
+
+    it('fails an append rather than seed the known ids from a spine it could not read', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const appendU2 = await foreignAppendToT1(userMsg('u2', 'second'))
+      // Another process's write makes the next append seed the cache again.
+      appendU2()
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const spineBefore = readFileSync(eventsPath, 'utf8')
+      const failed = failNextOpenOf(eventsPath)
+      await assert.rejects(appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised')), {
+        code: 'EMFILE',
+      })
+      mock.restoreAll()
+      assert.ok(failed(), 'the spine read never failed')
+      assert.equal(readFileSync(eventsPath, 'utf8'), spineBefore)
+
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello, revised'],
+          ['u2', 'second'],
+        ],
+      )
+    })
+
+    it('fails a replace rather than rebuild the spine from one it could not read', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const spineBefore = readFileSync(eventsPath, 'utf8')
+      // The cache knows u1, so replacing it reads the spine again to rebuild it.
+      const failed = failNextOpenOf(eventsPath)
+      await assert.rejects(appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised')), {
+        code: 'EMFILE',
+      })
+      mock.restoreAll()
+      assert.ok(failed(), 'the spine read never failed')
+      assert.equal(readFileSync(eventsPath, 'utf8'), spineBefore)
+
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello, revised'],
+          ['u2', 'second'],
         ],
       )
     })

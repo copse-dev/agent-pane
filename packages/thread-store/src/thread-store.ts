@@ -599,7 +599,9 @@ async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
   // Taken before the read: a write that lands between the two leaves sizes
   // that differ, and the cache is then seeded again on the next append.
   const before = await eventsStamp(dir)
-  const raw = (await readOrNull(eventsPath)) ?? ''
+  // Strict: seeding from a spine that failed to read would treat every
+  // message on it as new, and an append would then store one a second time.
+  const raw = (await readOrNull(eventsPath, true)) ?? ''
   let stamp: EventsStamp | null =
     before === null || before.size === Buffer.byteLength(raw) ? before : UNMATCHED_STAMP
   if (raw !== '' && !raw.endsWith('\n')) {
@@ -2585,7 +2587,9 @@ async function appendMessageUnqueued(
     knownIds.add(message.id)
     await noteOwnSpineWrite(dir, sizeBefore + Buffer.byteLength(appended))
   } else {
-    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE))) ?? '')
+    // Strict: rebuilding from a spine that failed to read would rename one
+    // holding only this message over the thread's whole history.
+    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE), true)) ?? '')
     // Replacing an existing spine line has one more await before its write.
     // Preserve a dispatch that became active while that file was read.
     if (canCommit && !canCommit()) return false
