@@ -343,6 +343,7 @@ describe('TurnTranscriptWriter', () => {
     void running.catch(() => undefined)
     try {
       await seedStarted.promise
+      turn.writer.interruptThreadForShutdown(THREAD)
       await new Promise<void>((resolve) => setImmediate(resolve))
       t.mock.timers.tick(TRANSCRIPT_SETTLEMENT_TIMEOUT_MS)
       await assert.rejects(running, TranscriptSettlementTimeoutError)

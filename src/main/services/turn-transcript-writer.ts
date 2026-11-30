@@ -374,7 +374,11 @@ export class TurnTranscriptWriter {
       if (session.pending !== null && session.writes.size === 0) {
         session.pending = null
         session.markSeeded()
-        if (this.sessions.get(threadId) === session) this.sessions.delete(threadId)
+        if (this.sessions.get(threadId) === session) {
+          this.sessions.delete(threadId)
+          this.userAborts.delete(threadId)
+          this.quitInterrupted.delete(threadId)
+        }
         this.revision += 1
         session.markDrained()
         if (this.drains.get(threadId) === session.drained) this.drains.delete(threadId)
