@@ -259,6 +259,7 @@ import {
   init_sleep,
   init_state,
   init_store,
+  init_stored_tool_image,
   init_theme,
   init_thread_helpers,
   init_thread_hydration,
@@ -304,6 +305,7 @@ import {
   isRightPanelPosition,
   isRuntimeOwnedMessage,
   isSettingsDialogOpen,
+  isStoredToolImageUrl,
   isThemePreference,
   isThreadArchived,
   isThreadGroupMode,
@@ -486,7 +488,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-DEMEQI4A.js";
+} from "./chunk-J34FGKYB.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -19758,24 +19760,6 @@ var init_reviewer_input3 = __esm({
   }
 });
 
-// packages/thread-store/src/stored-tool-image.ts
-function isStoredToolImageUrl(value) {
-  return value.startsWith(STORED_TOOL_IMAGE_SCHEME);
-}
-var STORED_TOOL_IMAGE_SCHEME;
-var init_stored_tool_image = __esm({
-  "packages/thread-store/src/stored-tool-image.ts"() {
-    STORED_TOOL_IMAGE_SCHEME = "copse-stored-image:";
-  }
-});
-
-// src/shared/threads/stored-tool-image.ts
-var init_stored_tool_image2 = __esm({
-  "src/shared/threads/stored-tool-image.ts"() {
-    init_stored_tool_image();
-  }
-});
-
 // src/renderer/views/stored-tool-image-source.ts
 function markUnavailable(img) {
   img.dataset[STATE] = "unavailable";
@@ -19834,7 +19818,7 @@ function setTranscriptImageSource(img, src, read = readFromMain) {
 var STATE, URL_KEY, UNAVAILABLE_ALT, observer, waiting, readFromMain;
 var init_stored_tool_image_source = __esm({
   "src/renderer/views/stored-tool-image-source.ts"() {
-    init_stored_tool_image2();
+    init_stored_tool_image();
     STATE = "storedImageState";
     URL_KEY = "storedImageUrl";
     UNAVAILABLE_ALT = "Image unavailable: it is no longer in this thread\u2019s store.";
@@ -56745,7 +56729,7 @@ async function downloadThreadArchive(api2, projectId, thread) {
 var init_export_thread = __esm({
   "src/renderer/export-thread.ts"() {
     init_export_jsonl2();
-    init_stored_tool_image2();
+    init_stored_tool_image();
     init_export_jsonl2();
   }
 });
