@@ -162,6 +162,8 @@ const HELD_RECHECK_MS = 15_000
  * as a container run's are past its time limit.
  */
 const TURN_WALL_CLOCK_MS = 4 * 60 * 60_000
+/** How long the app looks at a thread its host holds, past which it waits for a connection. */
+const HELD_LOOK_LIMIT_MS = 2 * TURN_WALL_CLOCK_MS
 /** Settings that name a model a turn may call for one of its roles. */
 const ROLE_MODEL_SETTINGS = [
   'model',
@@ -324,7 +326,7 @@ export class SshTurnHosts {
       const late = this.deps.now() - thread.startedAt > TURN_WALL_CLOCK_MS
       const unfollow = late ? (): void => undefined : this.deps.follow(host.link, threadId)
       try {
-        if (await this.whileHeld(hostId, host.node, project.id, threadId)) {
+        if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
           await this.mirror(hostId, host.node, project.id, threadId, turn.seeded)
           await this.deps.repaint?.(project.id, threadId)
         } else {
@@ -451,7 +453,7 @@ export class SshTurnHosts {
       return
     }
     host.link.stop(threadId)
-    if (!(await this.whileHeld(hostId, host.node, projectId, threadId))) return
+    if (!(await this.whileHeld(hostId, host.node, projectId, threadId, this.deps.now()))) return
     await this.mirror(hostId, host.node, projectId, threadId, {})
     this.heldThere.delete(threadId)
     this.waiting.delete(threadId)
@@ -559,7 +561,7 @@ export class SshTurnHosts {
         throw new SshThreadRefused(SSH_THREAD_BUSY)
       if (placement === 'host') {
         // A line that dropped ends the run here while the turn goes on there.
-        if (await this.whileHeld(hostId, host.node, project.id, threadId))
+        if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt))
           await this.mirror(hostId, host.node, project.id, threadId, seeded)
         else {
           // Followed again once the host is back, as after a relaunch.
@@ -609,6 +611,7 @@ export class SshTurnHosts {
     node: RemoteNode,
     projectId: string,
     threadId: string,
+    startedAt: number,
   ): Promise<boolean> {
     let unread = 0
     for (;;) {
@@ -622,7 +625,10 @@ export class SshTurnHosts {
       )
       if (state !== null && !state.held) return true
       unread = state === null ? unread + 1 : 0
-      if (unread >= HELD_UNREAD_LIMIT) return false
+      // A host that never lets go (its worker hung) is given up on in the
+      // end, so the thread waits for the next connection rather than for ever.
+      if (unread >= HELD_UNREAD_LIMIT || this.deps.now() - startedAt > HELD_LOOK_LIMIT_MS)
+        return false
       await this.deps.wait(HELD_RECHECK_MS)
     }
   }

@@ -253,7 +253,8 @@ _State._ R3 is built in five steps:
    is back; the note is written again each time a turn spends another twentieth of its
    budget, so a relaunch goes on from near where it was. Past the four hours the app answers
    nothing more for a held turn; it only looks whether the host let go, to bring the
-   thread back.
+   thread back, for up to eight hours from the turn's start, then waits for the next
+   connection.
    - **Still open in step 5:** reaching the host again asks once more, in that app run,
      to use its worker; a relaunch may give a turn back up to a twentieth of its token
      budget, spent since its note was last written; a host gone for

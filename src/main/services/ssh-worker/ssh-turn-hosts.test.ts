@@ -738,6 +738,28 @@ describe("an SSH thread's turns on its host", () => {
     assert.deepEqual(run.hosts.runningThreadIds(), [])
   })
 
+  it('stops looking, in the end, at a host that never lets go', async () => {
+    const now = clock.now
+    const looks = { held: false, n: 0 }
+    const run = hosts(connection(false, () => looks.held).connection, 'host', true, () => {
+      looks.held = true
+    })
+    run.deps.wait = (): Promise<void> => {
+      looks.n++
+      clock.now += 60 * 60_000
+      return Promise.resolve()
+    }
+    try {
+      assert.equal(await run.hosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    } finally {
+      clock.now = now
+    }
+    // Looked at until past eight hours, then held for the next connection, not settled.
+    assert.equal(looks.n, 9)
+    assert.ok(!run.events.includes('settle t1'))
+    assert.deepEqual(run.hosts.runningThreadIds(), ['t1'])
+  })
+
   it('only looks, past its time limit, whether the host let go of a turn', async () => {
     const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
     turnHosts.awaitHost('dev', PROJECT, 't1', {
