@@ -107,6 +107,10 @@ Source files remain authoritative; deleting this cache is safe.
     history-edit-transaction.json    # pending edit rollback journal (temporary, private)
     history-edit-undo.json           # previous transcript/history for one-step Undo (optional, private)
     writer.lease.<epoch>             # which process may advance this thread's turn (optional, private)
+    ssh-host-sync.json               # SSH host threads: the events both copies last shared
+                                     #   (hash, length, prompts the host refused); not history
+    ssh-host-turn.json               # SSH host threads: the turn this app gave the host (host id,
+                                     #   start, models) until its copy back; read at launch
     messages/<messageId>.md          # OKF: verbatim message content (frontmatter + body)
     messages/<messageId>.reasoning.md  # OKF: thinking text (optional)
     messages/~rev-<sha256>.md        # an already-saved message's replacement prose; its reasoning,
