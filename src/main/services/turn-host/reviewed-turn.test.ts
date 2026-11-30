@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { LLMMessage } from '@copse/llm/wire-types.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
+import { reviewedRequest } from './reviewed-request.ts'
 import { reviewedTurnSchema, type ReviewedTurn } from './reviewed-turn.ts'
 import { appToHostSchema } from './turn-host-protocol.ts'
-import { reviewedRequest } from './turn-host.ts'
 
 const HISTORY: LLMMessage[] = [
   { role: 'user', content: 'Earlier prompt' },
