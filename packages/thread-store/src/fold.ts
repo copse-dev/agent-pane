@@ -37,6 +37,7 @@ import {
   serializeSpine,
 } from './spine-schema.ts'
 import { parseOkfMessage, serializeOkfMessage } from './okf-message.ts'
+import { idPathSegment, toolCallBlobBase, toolImageBlobRef } from './blob-names.ts'
 
 /**
  * Pure fold/explode between an in-memory {@link Thread} and its on-disk shape
@@ -89,60 +90,6 @@ export interface ExplodedMessage {
 
 const EVENTS_FILE = 'events.jsonl'
 const EVIDENCE_UNAVAILABLE_REASON = 'Evidence image is unavailable.'
-
-/** Ids written into file names verbatim: short, and nothing a path could interpret. */
-const PLAIN_ID_SEGMENT = /^[A-Za-z0-9_-]{1,128}$/
-const SEGMENT_SAFE_BYTE = /^[A-Za-z0-9_-]$/
-const MAX_ESCAPED_SEGMENT = 160
-
-function fnv1a32(bytes: Uint8Array, seed: number): string {
-  let h = seed
-  for (const byte of bytes) h = Math.imul(h ^ byte, 0x01000193)
-  return (h >>> 0).toString(16).padStart(8, '0')
-}
-
-/** UTF-8 for well-formed strings; preserve lone UTF-16 units as WTF-8 bytes. */
-function idBytes(id: string): Uint8Array {
-  const encoder = new TextEncoder()
-  if (!/[\uD800-\uDFFF]/u.test(id)) return encoder.encode(id)
-  const bytes: number[] = []
-  for (const character of id) {
-    const unit = character.charCodeAt(0)
-    if (character.length === 1 && unit >= 0xd800 && unit <= 0xdfff) {
-      bytes.push(0xe0 | (unit >> 12), 0x80 | ((unit >> 6) & 0x3f), 0x80 | (unit & 0x3f))
-    } else {
-      bytes.push(...encoder.encode(character))
-    }
-  }
-  return new Uint8Array(bytes)
-}
-
-/**
- * The file-name form of a message, tool-call, or subagent id. Those ids arrive
- * from model endpoints and ACP agents, so they are untrusted input to a path.
- *
- * A plain id (`[A-Za-z0-9_-]`, at most 128 characters — every id Copse and the
- * mainstream providers mint) is used unchanged, so existing threads keep their
- * exact file names. Anything else is marked with a leading `~` and each UTF-8/WTF-8
- * byte outside that set becomes `~XX` (upper-case hex); the result can hold no
- * separator, NUL, or `.`/`..` segment. Lone UTF-16 surrogates are retained rather
- * than replaced with U+FFFD. The short form is injective because a plain id never
- * contains `~`. An escaped form that would still be too long for a file name is
- * replaced by `~h` plus a 64-bit digest.
- */
-export function idPathSegment(id: string): string {
-  if (PLAIN_ID_SEGMENT.test(id)) return id
-  const bytes = idBytes(id)
-  let escaped = '~'
-  for (const byte of bytes) {
-    const char = String.fromCharCode(byte)
-    escaped += SEGMENT_SAFE_BYTE.test(char)
-      ? char
-      : `~${byte.toString(16).toUpperCase().padStart(2, '0')}`
-  }
-  if (escaped.length <= MAX_ESCAPED_SEGMENT) return escaped
-  return `~h${fnv1a32(bytes, 0x811c9dc5)}${fnv1a32(bytes, 0x050c5d1f)}`
-}
 
 function contentRef(ref: string, content: string, hash: HashFn): ContentRef {
   return { ref, sha256: hash(content) }
@@ -215,7 +162,7 @@ export interface ToolCallSlot {
 
 /** Thread-relative path prefix shared by every blob one tool call spills. */
 function toolBlobBase(slot: ToolCallSlot): string {
-  return `blobs/${idPathSegment(slot.messageId)}.tool-${String(slot.index)}`
+  return toolCallBlobBase(slot.messageId, slot.index)
 }
 
 function toolArgsBlobPath(slot: ToolCallSlot): string {
@@ -346,7 +293,7 @@ function explodeToolCall(
   let images: SpineToolResultImage[] | undefined
   if (tc.images !== undefined && tc.images.length > 0) {
     images = tc.images.map((image, i) => {
-      const ref = `${base}-img-${String(i)}.dataurl`
+      const ref = toolImageBlobRef(slot.messageId, slot.index, i)
       files.push({ ref, contents: image.dataUrl })
       return {
         dataUrl: { ref, sha256: hash(image.dataUrl) },
@@ -610,6 +557,28 @@ export interface FoldOptions {
    * hash check. The fold degrades that one tool card instead of throwing.
    */
   onIntegrityFailure?: (ref: string) => void
+  /**
+   * Tool images to leave on disk (`stored-tool-image.ts`): the byte size of
+   * each top-level image blob not read for this fold, by spine ref, and the
+   * reference its folded `dataUrl` holds instead. The ACP content block that
+   * repeats one of them, the same bytes, gets the same reference.
+   */
+  storedImages?: {
+    readonly sizes: ReadonlyMap<string, number>
+    readonly reference: (ref: ContentRef) => string
+    /**
+     * ACP display content the store already read, checked and slimmed with
+     * {@link slimToolContent}, by content ref. A call whose images stay on disk
+     * repeats them here, so a read that kept the raw files would still hold
+     * every image once.
+     */
+    readonly content?: ReadonlyMap<string, AcpToolCallContent[]>
+  }
+}
+
+/** What a fold threads through its reads: a subagent's refs are relative to its own directory. */
+interface FoldContext extends FoldOptions {
+  readonly nested?: true
 }
 
 function verify(ref: ContentRef, body: string, hash: HashFn | undefined): void {
@@ -684,7 +653,7 @@ function foldToolCall(
   spine: SpineToolCall,
   slot: ToolCallSlot,
   resolve: RefResolver,
-  ctx: FoldOptions,
+  ctx: FoldContext,
 ): ToolCall {
   // Each tool-call blob that fails its hash check degrades just its own field.
   let result: string | null = null
@@ -703,8 +672,18 @@ function foldToolCall(
     args = raw === undefined ? {} : parseToolArgsJson(raw)
   }
 
+  // Each image left on disk, so its ACP repeat below can share the reference.
+  const leftOnDisk: StoredImageOnDisk[] = []
   const images = spine.images?.flatMap((image) => {
-    const dataUrl = resolveToolBlob(image.dataUrl, resolve, ctx)
+    const stored = ctx.nested === true ? undefined : ctx.storedImages
+    const size = stored?.sizes.get(image.dataUrl.ref)
+    let dataUrl: string | undefined
+    if (stored !== undefined && size !== undefined) {
+      dataUrl = stored.reference(image.dataUrl)
+      leftOnDisk.push({ ref: image.dataUrl, size, reference: dataUrl })
+    } else {
+      dataUrl = resolveToolBlob(image.dataUrl, resolve, ctx)
+    }
     if (dataUrl === undefined) return []
     return [
       {
@@ -730,9 +709,17 @@ function foldToolCall(
       : commandPhaseSchema.safeParse(spine.commandPhase).data
 
   let content: AcpToolCallContent[] | undefined
-  if (spine.content !== undefined) {
+  const prepared =
+    spine.content === undefined || ctx.nested === true
+      ? undefined
+      : ctx.storedImages?.content?.get(spine.content.ref)
+  if (prepared !== undefined) {
+    content = prepared
+  } else if (spine.content !== undefined) {
     const serialized = resolveToolBlob(spine.content, resolve, ctx)
-    if (serialized !== undefined) content = parseAcpToolCallContent(serialized)
+    if (serialized !== undefined) {
+      content = withRepeatsReferenced(parseAcpToolCallContent(serialized), leftOnDisk, ctx.hash)
+    }
   }
 
   const tc: ToolCall = {
@@ -761,18 +748,68 @@ function foldToolCall(
   return tc
 }
 
+/** An image a read left on disk: its spine ref, byte size and the reference standing in for it. */
+export interface StoredImageOnDisk {
+  readonly ref: ContentRef
+  readonly size: number
+  readonly reference: string
+}
+
+/**
+ * A tool call's ACP display content, from its serialized blob, with each image
+ * block that repeats one of `leftOnDisk` pointing at that image's reference, or
+ * null when the blob no longer hashes to `contentRef`. The store calls this as
+ * it reads each blob, so it never holds every repeated image at once; the fold
+ * then takes the result through `storedImages.content`.
+ */
+export function slimToolContent(
+  serialized: string,
+  contentRef: ContentRef,
+  leftOnDisk: ReadonlyArray<StoredImageOnDisk>,
+  hash: HashFn,
+): AcpToolCallContent[] | null {
+  if (hash(serialized) !== contentRef.sha256) return null
+  return withRepeatsReferenced(parseAcpToolCallContent(serialized), leftOnDisk, hash)
+}
+
+/**
+ * `content` with each image block that repeats an image left on disk pointing
+ * at that image's reference, so the fold does not keep a second copy of it. A
+ * repeat is the same bytes: same length, and (checked only when lengths match)
+ * the same sha256 the spine recorded for the image blob. Without a hash to
+ * check, nothing is replaced.
+ */
+function withRepeatsReferenced(
+  content: AcpToolCallContent[],
+  leftOnDisk: ReadonlyArray<StoredImageOnDisk>,
+  hash: HashFn | undefined,
+): AcpToolCallContent[] {
+  if (leftOnDisk.length === 0 || hash === undefined) return content
+  return content.map((item) => {
+    if (item.type !== 'content' || item.content.type !== 'image') return item
+    const { dataUrl } = item.content
+    const repeat = leftOnDisk.find(
+      (image) => image.size === dataUrl.length && hash(dataUrl) === image.ref.sha256,
+    )
+    return repeat === undefined
+      ? item
+      : { ...item, content: { ...item.content, dataUrl: repeat.reference } }
+  })
+}
+
 function foldSubagent(
   ref: SpineSubagentRef,
   resolve: RefResolver,
-  ctx: FoldOptions,
+  ctx: FoldContext,
 ): SubagentSession {
   const nested: RefResolver = (r) => resolve(ref.ref + r)
   const report = ctx.onIntegrityFailure
-  const nestedCtx: FoldOptions =
+  const nestedCtx: FoldContext =
     report === undefined
-      ? ctx
+      ? { ...ctx, nested: true }
       : {
           ...ctx,
+          nested: true,
           onIntegrityFailure: (r: string): void => {
             report(ref.ref + r)
           },
@@ -806,7 +843,7 @@ function foldSubagent(
   }
 }
 
-function foldOne(line: SpineMessageLine, resolve: RefResolver, ctx: FoldOptions): MessageLike {
+function foldOne(line: SpineMessageLine, resolve: RefResolver, ctx: FoldContext): MessageLike {
   const hash = ctx.hash
   const content = readBody(line.content.ref, resolve)
   verify(line.content, content, hash)
