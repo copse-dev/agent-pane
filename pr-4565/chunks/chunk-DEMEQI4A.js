@@ -46507,6 +46507,12 @@ var init_web_search_section = __esm({
 });
 
 // src/renderer/views/setup/ssh-workspace-section.ts
+function providerLabel(provider) {
+  if (provider === "anthropic") return "Anthropic";
+  if (provider === "openai") return "OpenAI";
+  if (provider === "openrouter") return "OpenRouter";
+  return provider;
+}
 function createSshWorkspaceSection(api, opts = {}) {
   const hostList = el("div", { class: "ssh-host-list" });
   const status = el("span", { class: "ssh-host-status" });
@@ -46536,15 +46542,174 @@ function createSshWorkspaceSection(api, opts = {}) {
   function clearDraft() {
     hostFields.reset();
   }
+  const openKeyBoxes = /* @__PURE__ */ new Set();
+  function keysTitle(ownKeys, providers) {
+    const prefix = "Runs while this computer is closed";
+    const hostKeys2 = providers.length === 0 ? "" : `keys just for this host (${providers.map(providerLabel).join(", ")})`;
+    if (ownKeys && hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2} and your keys`;
+    if (ownKeys) return `${prefix}: on, with your keys`;
+    if (hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2}`;
+    return `${prefix}: off`;
+  }
+  function hostKeys(host, providers, ownKeys) {
+    const ownToggle = el("input", { type: "checkbox", class: "ssh-host-own-keys" });
+    ownToggle.checked = ownKeys;
+    ownToggle.addEventListener("change", () => {
+      const on2 = ownToggle.checked;
+      ownToggle.disabled = true;
+      void api.sshWorkspace.setHostUsesOwnKeys(host.id, on2).then((result) => {
+        ownToggle.disabled = false;
+        if (result === "declined") {
+          ownToggle.checked = !on2;
+          return;
+        }
+        if (result === "missing") {
+          ownToggle.checked = !on2;
+          setInlineStatus(status, "error", `\u201C${host.label}\u201D was removed.`);
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          on2 ? `Turns on \u201C${host.label}\u201D now keep running while this computer is closed.` : `Turns on \u201C${host.label}\u201D now wait for this computer while it is closed.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        ownToggle.disabled = false;
+        ownToggle.checked = !on2;
+        setInlineStatus(status, "error", `The setting was not saved: ${String(error62)}`);
+      });
+    });
+    const box = el(
+      "details",
+      { class: "ssh-host-keys" },
+      el("summary", { class: "ssh-host-keys-summary" }, keysTitle(ownKeys, providers)),
+      el(
+        "label",
+        { class: "checkbox-label" },
+        ownToggle,
+        " Keep running while this computer is closed"
+      ),
+      el(
+        "p",
+        { class: "field-hint" },
+        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can copy your keys while a turn runs and keep using them until you revoke them at the provider. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
+      ),
+      ...providers.length > 0 && !ownKeys ? [
+        el(
+          "p",
+          { class: "field-hint ssh-host-keys-in-use" },
+          `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(", ")}. The switch adds your own keys for other providers.`
+        )
+      ] : [],
+      el("p", { class: "ssh-host-keys-advanced" }, "Advanced: a key just for this host"),
+      el(
+        "p",
+        { class: "field-hint" },
+        "Safer than your own keys: make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. A key saved here is used instead of yours, even with the switch off, and Copse\u2019s limit on each turn cannot bind a host that ignores it."
+      )
+    );
+    for (const provider of providers) {
+      const remove = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-remove" },
+        "Remove"
+      );
+      remove.addEventListener("click", () => {
+        void api.sshWorkspace.setHostKey(host.id, provider, "").then(() => {
+          setInlineStatus(
+            status,
+            "ok",
+            `Removed the ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+          );
+          return renderHosts();
+        }).catch((error62) => {
+          setInlineStatus(status, "error", `The key was not removed: ${String(error62)}`);
+        });
+      });
+      box.append(
+        el(
+          "div",
+          { class: "ssh-host-key" },
+          el("span", {}, `${providerLabel(provider)} key saved`),
+          remove
+        )
+      );
+    }
+    const providerSelect = el("select", {
+      class: "ssh-host-key-provider",
+      "aria-label": "Provider"
+    });
+    for (const provider of HOST_KEY_PROVIDERS)
+      providerSelect.append(el("option", { value: provider }, providerLabel(provider)));
+    const keyInput = el("input", {
+      type: "password",
+      class: "ssh-host-key-input",
+      autocomplete: "off",
+      // The longest key a turn can carry to its host.
+      maxlength: "4096",
+      "aria-label": `Key for ${host.label}`,
+      placeholder: "Key for this host"
+    });
+    const save = el(
+      "button",
+      { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-save" },
+      "Save key"
+    );
+    save.addEventListener("click", () => {
+      const key = keyInput.value.trim();
+      if (key === "") return;
+      const provider = providerSelect.value;
+      void api.sshWorkspace.setHostKey(host.id, provider, key).then((saved) => {
+        keyInput.value = "";
+        if (!saved) {
+          setInlineStatus(
+            status,
+            "error",
+            "The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile."
+          );
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          `Saved a ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        setInlineStatus(status, "error", `The key was not saved: ${String(error62)}`);
+      });
+    });
+    box.append(el("div", { class: "ssh-host-key-add" }, providerSelect, keyInput, save));
+    box.open = openKeyBoxes.has(host.id);
+    box.addEventListener("toggle", () => {
+      if (box.open) openKeyBoxes.add(host.id);
+      else openKeyBoxes.delete(host.id);
+    });
+    return box;
+  }
+  let renderGeneration = 0;
   async function renderHosts(signal) {
     if (signal?.aborted) return;
+    const generation = ++renderGeneration;
     clear(hostList);
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get("sshWorkspaceHosts"),
       api.sshWorkspace.listCredentialHostIds()
     ]);
-    if (signal?.aborted) return;
     const list = parseSshWorkspaceHosts(rawHosts);
+    const keyState = new Map(
+      await Promise.all(
+        list.map(async (host) => [
+          host.id,
+          {
+            providers: await api.sshWorkspace.listHostKeyProviders(host.id),
+            ownKeys: await api.sshWorkspace.hostUsesOwnKeys(host.id)
+          }
+        ])
+      )
+    );
+    if (signal?.aborted || generation !== renderGeneration) return;
     const credentialHosts = new Set(credentialHostIds);
     if (list.length === 0) {
       hostList.append(el("p", { class: "field-hint" }, "No SSH hosts configured yet."));
@@ -46586,12 +46751,13 @@ function createSshWorkspaceSection(api, opts = {}) {
         actions.append(forget);
       }
       actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
-      row.append(summary, actions);
+      const keys = keyState.get(host.id);
+      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false));
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
       row.querySelector(".ssh-host-delete")?.addEventListener("click", () => {
-        void api.sshWorkspace.forgetCredentials(host.id).then(() => persistHosts(removeHost(list, host.id)));
+        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(() => persistHosts(removeHost(list, host.id)));
       });
       hostList.append(row);
     }
@@ -46696,6 +46862,7 @@ function createSshWorkspaceSection(api, opts = {}) {
     })
   };
 }
+var HOST_KEY_PROVIDERS;
 var init_ssh_workspace_section = __esm({
   "src/renderer/views/setup/ssh-workspace-section.ts"() {
     init_helpers();
@@ -46703,6 +46870,7 @@ var init_ssh_workspace_section = __esm({
     init_ssh_host_helpers();
     init_ssh_host_fields();
     init_ssh_host_helpers();
+    HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
   }
 });
 
