@@ -60,6 +60,8 @@ import { resolveAcpAgentTurnEnv } from './acp-agent-config-dir.ts'
 import { probeAcpAgentIsolated } from './acp-probe-host.ts'
 import { acquireAcpSession, disposeAcpSession, type PooledAcpSession } from './acp-session-pool.ts'
 import { recordStoredSessionCheckpoint, threadAcpStoredSession } from './acp-stored-session.ts'
+import { releaseAcpSessionElsewhere } from './acp-session-owner.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { createAgentInitiatedTurnLease } from './agent-initiated-turn.ts'
 import { requestUserAnswers } from '../ask-user.ts'
 import { runWithActiveRunIdentity } from '../active-run-identity.ts'
@@ -927,6 +929,11 @@ async function runAcpAgentTurn(
     staleModelNoticed = true
     options.onChunk({ type: 'text', text: notice })
   }
+
+  // The thread's agent lives in one process: one the turn host still holds goes
+  // first. `runAgent` asks before recording the turn; this covers other callers.
+  if (!(await releaseAcpSessionElsewhere(options.threadId, options.signal)))
+    throw new AgentTurnBusyError(options.threadId, 'the background turn host')
 
   // One attempt = acquire (reuse the thread's live session, or open a fresh
   // one), install this turn's handlers, prompt. History is replayed only into
