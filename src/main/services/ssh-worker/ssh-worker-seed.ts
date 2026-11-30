@@ -233,11 +233,17 @@ function promptIds(events: Buffer, from: number): string[] {
     .flatMap((line) => (line?.type === 'message' && line.role === 'user' ? [line.id] : []))
 }
 
-/** {@link markRefused}, whose failure must not stop the refusal it goes with. */
-async function markRefusedOrLog(dir: string, threadId: string): Promise<void> {
-  await markRefused(dir, threadId).catch((error: unknown) => {
-    console.warn(`[ssh-worker] could not keep ${threadId}'s refused prompt: ${String(error)}`)
-  })
+/**
+ * {@link markRefused}, through the thread store's write queue so it never
+ * interleaves with a copy back; its failure must not stop the refusal it goes
+ * with.
+ */
+async function markRefusedOrLog(projectId: string, threadId: string, every = false): Promise<void> {
+  await adoptThreadFiles(projectId, threadId, (dir) => markRefused(dir, threadId, every)).catch(
+    (error: unknown) => {
+      console.warn(`[ssh-worker] could not keep ${threadId}'s refused prompt: ${String(error)}`)
+    },
+  )
 }
 
 /**
@@ -245,17 +251,19 @@ async function markRefusedOrLog(dir: string, threadId: string): Promise<void> {
  * added here since the sync are kept as refused, so once that turn ends they
  * go after it rather than forking the thread.
  */
-async function markRefused(dir: string, threadId: string): Promise<void> {
+async function markRefused(dir: string, threadId: string, every: boolean): Promise<void> {
   const mark = await readSyncMark(dir, threadId)
   const events = await readFile(join(dir, 'events.jsonl')).catch(() => null)
   if (mark === null || events === null) return
   const shared = sharedLength(events, mark)
   if (shared === null) return
   // The prompt being sent now, which the store wrote before asking for the
-  // turn; an earlier one may have run here.
-  const refusedNow = promptIds(events, shared).at(-1)
-  if (refusedNow === undefined) return
-  const refused = [...new Set([...mark.refused, refusedNow])]
+  // turn; an earlier one may have run here. With `every`, the host has held
+  // the thread since the sync, so none of them ran here.
+  const added = promptIds(events, shared)
+  const refusedNow = every ? added : added.slice(-1)
+  if (refusedNow.length === 0) return
+  const refused = [...new Set([...mark.refused, ...refusedNow])]
   await writeMark(dir, threadId, { hash: mark.hash, size: shared, refused })
 }
 
@@ -310,7 +318,8 @@ function queuedIds(meta: Record<string, unknown> | null): Set<string> {
  * so it goes after the host's turn at the copy back rather than forking it.
  */
 export async function keepRefusedPrompt(projectId: string, threadId: string): Promise<void> {
-  await markRefusedOrLog(threadDirectoryPath(projectId, threadId), threadId)
+  // This app gave the host the thread at the sync, so nothing ran here since.
+  await markRefusedOrLog(projectId, threadId, true)
 }
 
 /** The events with their last line ended, so more can follow. */
@@ -445,7 +454,7 @@ export async function seedSshWorker(
   const local = threadDirectoryPath(projectId, threadId)
   const there = await hostThreadState(connection, node, projectId, threadId, WHOLE)
   if (there.held) {
-    await markRefusedOrLog(local, threadId)
+    await markRefusedOrLog(projectId, threadId)
     throw new SshThreadRefused(SSH_THREAD_BUSY)
   }
   await catchUpFromHost(connection, node, projectId, threadId, there)
@@ -465,7 +474,7 @@ export async function seedSshWorker(
     timeoutMs: 600_000,
   })
   if (copied.code === THREAD_HELD_EXIT) {
-    await markRefusedOrLog(local, threadId)
+    await markRefusedOrLog(projectId, threadId)
     throw new SshThreadRefused(SSH_THREAD_BUSY)
   }
   if (copied.code !== 0)
@@ -527,6 +536,10 @@ export async function pullThreadMirror(
         if (keep === undefined) throw new SshThreadRefused(SSH_THREAD_FORKED)
       }
     }
+    // Prompts refused here since the caller read the mark count too.
+    const current = keep === undefined ? null : await readSyncMark(dir, threadId)
+    if (keep !== undefined && current?.hash === keep.hash)
+      keep = { ...keep, refused: [...new Set([...keep.refused, ...current.refused])] }
     const here = await readLocalMeta(dir)
     let prompts: Buffer | null = null
     if (keep !== undefined) {

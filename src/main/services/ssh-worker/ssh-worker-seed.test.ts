@@ -21,6 +21,7 @@ import { threadDirectoryPath } from '../thread-store.ts'
 import {
   catchUpFromHost,
   isThreadHistoryPath,
+  keepRefusedPrompt,
   pullThreadMirror,
   seedSshWorker,
   workerStores,
@@ -400,6 +401,31 @@ describe('what the worker on an SSH host is given', () => {
       }),
     )
     await catchUpFromHost(connection, host, 'p1', 't13')
+    assert.equal(
+      readFileSync(join(local, 'events.jsonl'), 'utf8'),
+      `${synced}{"n":"turn"}\n${line('q1')}${line('q2')}`,
+    )
+  })
+
+  it('keeps every prompt sent while the host held the thread as refused', async () => {
+    const host = node('home-drain')
+    const synced = '{"n":1}\n'
+    const line = (id: string): string => `${JSON.stringify(userLine(id))}\n`
+    const local = localThread('t15', { 'meta.json': meta('t15'), 'events.jsonl': synced })
+    const remote = remoteThreadDir(host, 'p1', 't15')
+    const { connection } = localHost()
+    await seedSshWorker(connection, host, { settings: {}, project: PROJECT, threadId: 't15' })
+
+    // Two prompts queued during the host's turn; the first is being sent (so
+    // no longer queued) when the app refuses it.
+    writeFileSync(join(remote, 'events.jsonl'), `${synced}{"n":"turn"}\n`)
+    writeFileSync(join(local, 'events.jsonl'), synced + line('q1') + line('q2'))
+    writeFileSync(
+      join(local, 'meta.json'),
+      meta('t15', { pendingMessages: [{ messageId: 'q2', payload: {}, createdAt: 1 }] }),
+    )
+    await keepRefusedPrompt('p1', 't15')
+    await catchUpFromHost(connection, host, 'p1', 't15')
     assert.equal(
       readFileSync(join(local, 'events.jsonl'), 'utf8'),
       `${synced}{"n":"turn"}\n${line('q1')}${line('q2')}`,
