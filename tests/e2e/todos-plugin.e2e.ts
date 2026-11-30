@@ -32,9 +32,15 @@ describe('copse.todos plan panel (P4)', function () {
   before(async () => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
-    seedTodoPlanFixtures(process.cwd())
+    const { planThreadTitle } = seedTodoPlanFixtures(process.cwd())
     seedE2eThreePaneLayout()
     await browser.reloadSession()
+    // Startup selection can follow asynchronous sidebar ordering. This case
+    // exercises the plan-bearing thread, not whichever thread ranks first.
+    const planTitle = $(`.chat-title=${planThreadTitle}`)
+    await planTitle.waitForDisplayed({ timeout: 30_000 })
+    await planTitle.click()
+    await expect($('.chat-row.selected .chat-title')).toHaveText(planThreadTitle)
   })
 
   after(() => {

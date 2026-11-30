@@ -11,7 +11,7 @@ import {
 import { waitForAgentIdle } from './helpers.ts'
 import { prepareMockTurn } from './helpers/mock-scenario.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
-import { saveAppScreenshot } from './helpers/screenshot.ts'
+import { saveAppScreenshot, waitForSettledLayout } from './helpers/screenshot.ts'
 import { isDisplayFace, readHeadingStyle } from './helpers/heading-style.ts'
 import { assertNoErrorToasts } from './helpers/assert-no-error-toasts.ts'
 
@@ -30,6 +30,7 @@ const DIALOG = '#create-pr-dialog'
 const TITLE_INPUT = `${DIALOG} .create-pr-dialog-title-input`
 const BODY_INPUT = `${DIALOG} .create-pr-dialog-body-input`
 const CREATE_BUTTON = `${DIALOG} .create-pr-dialog-create`
+const CREATE_PR_CHIP = '.follow-up-bubble[data-id="create-pr"]'
 
 async function completeMockTurn(): Promise<void> {
   await $('.prompt-input').waitForExist({ timeout: 30_000 })
@@ -40,7 +41,11 @@ async function completeMockTurn(): Promise<void> {
 
   await waitForAgentIdle(20_000)
 
-  await $('.follow-up-bubble').waitForExist({ timeout: 30_000 })
+  await $(CREATE_PR_CHIP).waitForDisplayed({ timeout: 30_000 })
+  // The mock offers Changes before the real clean-checkout refresh removes it.
+  // That leading chip moves Create PR while WebDriver computes its click point.
+  await expect($('.follow-up-bubble-changes')).not.toExist()
+  await waitForSettledLayout(CREATE_PR_CHIP)
 }
 
 /** Set the title field the way a user would: value plus the input event the button listens to. */
@@ -84,7 +89,7 @@ describe('create PR dialog', function () {
   it('opens from the chip, needs a title, and records the create as a card', async () => {
     await completeMockTurn()
 
-    const chip = await $('.follow-up-bubble[data-id="create-pr"]').getElement()
+    const chip = await $(CREATE_PR_CHIP).getElement()
     await expect(chip).toBeDisplayed()
     await expect(chip).toHaveText('Create PR')
     await chip.click()
