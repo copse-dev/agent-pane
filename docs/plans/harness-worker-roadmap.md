@@ -251,9 +251,15 @@ _State._ R3 is built in five steps:
    - **Still open in step 5:** reaching the host again asks once more, in that app run,
      to use its worker; a turn's token budget starts again at the relaunch; a host gone for
      good leaves its noted thread running here, with no way yet to let it go. A turn a
-     quit stopped is not noted, so the next launch continues it as before. At the copy
-     back after a relaunch the host's copy is taken only where it is ahead; a turn run
-     here since is kept.
+     quit stopped is not noted, so the next launch continues it as before (from a copy
+     here that lacks the host's part of the cut-off turn, which the next seed refuses as a
+     fork, as before this step); a quit's 10-second drain clears the notes even if the
+     host never confirmed the stop; a second Copse attached to the same host account
+     answers, and refuses, the first one's prompts.
+   - Every copy back (`catchUpFromHost`) takes the host's copy only where it is ahead: a
+     prompt queued or refused here meanwhile goes after the host's turn, one written
+     while the host's copy is on its way is merged rather than written over, and a copy
+     here that went on otherwise is kept.
 
    The exit gate is met: a turn waits on the host while the laptop is gone (or goes on,
    with the host's switch on) and is found finished once when it comes back.

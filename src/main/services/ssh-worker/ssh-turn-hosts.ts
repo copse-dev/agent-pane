@@ -32,7 +32,7 @@ import {
 import {
   catchUpFromHost,
   hostThreadState,
-  pullThreadMirror,
+  keepRefusedPrompt,
   seedSshWorker,
   SSH_THREAD_BUSY,
   type SeededProject,
@@ -95,8 +95,11 @@ export interface SshTurnHostDependencies {
   }
   /** Show the window the thread as its copy back left it. */
   repaint?: (projectId: string, threadId: string) => Promise<void>
-  /** Replaces {@link catchUpFromHost} in tests. */
-  catchUp?: typeof catchUpFromHost
+  /**
+   * Keep the prompt just written here for a thread its host still runs as
+   * refused, so the copy back puts it after the host's turn.
+   */
+  refused?: (projectId: string, threadId: string) => Promise<void>
 }
 
 /** What a run needs of its host's link. */
@@ -197,8 +200,10 @@ export class SshTurnHosts {
     payload: string,
     needs: TurnNeeds,
   ): Promise<TurnPlacement> {
-    if (this.running.has(threadId) || this.heldThere.has(threadId))
+    if (this.running.has(threadId) || this.heldThere.has(threadId)) {
+      await this.deps.refused?.(project.id, threadId)
       throw new SshThreadRefused(SSH_THREAD_BUSY)
+    }
     const thread: RunningThread = {
       hostId,
       projectId: project.id,
@@ -277,7 +282,7 @@ export class SshTurnHosts {
       const unfollow = this.deps.follow(host.link, threadId)
       try {
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
-          await this.catchUp(hostId, host.node, project.id, threadId)
+          await this.mirror(hostId, host.node, project.id, threadId, {})
           await this.deps.repaint?.(project.id, threadId)
         } else {
           // Lost again: followed once the host is back.
@@ -553,28 +558,11 @@ export class SshTurnHosts {
   }
 
   /**
-   * After a relaunch, bring this computer's copy up to the host's only where
-   * the host's is ahead: a turn that ran here since the note (its copy moved
-   * on, and the host's did not) is kept, not written over.
+   * Bring the app's copy of a host thread up to the host's, where the host's
+   * is ahead: prompts written here meanwhile go after the host's turn, and a
+   * copy here that went on otherwise (a turn run here since) is kept, not
+   * written over.
    */
-  private async catchUp(
-    hostId: string,
-    node: RemoteNode,
-    projectId: string,
-    threadId: string,
-  ): Promise<void> {
-    const connection = this.deps.connection(hostId)
-    if (connection === null) return
-    try {
-      await (this.deps.catchUp ?? catchUpFromHost)(connection, node, projectId, threadId)
-    } catch (error) {
-      this.deps.log(`[ssh-worker] kept this computer's copy of ${threadId}: ${String(error)}`)
-    }
-    await this.deps.settleRunning(projectId, threadId)
-    await this.note(projectId, threadId, null)
-  }
-
-  /** Bring the app's copy of a host thread up to the host's. */
   private async mirror(
     hostId: string,
     node: RemoteNode,
@@ -585,7 +573,7 @@ export class SshTurnHosts {
     const connection = this.deps.connection(hostId)
     if (connection === null) return
     try {
-      await pullThreadMirror(connection, node, projectId, threadId, seeded)
+      await catchUpFromHost(connection, node, projectId, threadId, undefined, seeded)
     } catch (error) {
       // The next turn there takes the host's copy first.
       this.deps.log(`[ssh-worker] could not copy ${threadId} back from the host: ${String(error)}`)
@@ -747,6 +735,7 @@ export function createSshTurnHosts(
         : sshHostKeyLease(hostId, models, expiresAt, undefined, undefined, connection.host)
     },
     notes: { write: writeSshHostTurnNote, clear: clearSshHostTurnNote },
+    refused: keepRefusedPrompt,
     ...(repaint ? { repaint } : {}),
   })
   // A turn found waiting on a host at launch is followed once the host is

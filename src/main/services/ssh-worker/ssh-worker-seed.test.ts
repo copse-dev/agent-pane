@@ -19,6 +19,7 @@ import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
 import {
+  catchUpFromHost,
   isThreadHistoryPath,
   pullThreadMirror,
   seedSshWorker,
@@ -374,6 +375,61 @@ describe('what the worker on an SSH host is given', () => {
       synced + line('ran') + line('refused') + line('next'),
     )
     await assert.rejects(seedSshWorker(connection, host, input), /went on both/)
+  })
+
+  it("puts prompts still queued here after the host's turn at the copy back", async () => {
+    const host = node('home-queued')
+    const synced = '{"n":1}\n'
+    const line = (id: string): string => `${JSON.stringify(userLine(id))}\n`
+    const local = localThread('t13', { 'meta.json': meta('t13'), 'events.jsonl': synced })
+    const remote = remoteThreadDir(host, 'p1', 't13')
+    const { connection } = localHost()
+    await seedSshWorker(connection, host, { settings: {}, project: PROJECT, threadId: 't13' })
+
+    // Two prompts typed while the host's turn ran, both still queued here.
+    writeFileSync(join(remote, 'events.jsonl'), `${synced}{"n":"turn"}\n`)
+    writeFileSync(join(local, 'events.jsonl'), synced + line('q1') + line('q2'))
+    writeFileSync(
+      join(local, 'meta.json'),
+      meta('t13', {
+        pendingMessages: ['q1', 'q2'].map((messageId) => ({
+          messageId,
+          payload: { content: messageId },
+          createdAt: 1,
+        })),
+      }),
+    )
+    await catchUpFromHost(connection, host, 'p1', 't13')
+    assert.equal(
+      readFileSync(join(local, 'events.jsonl'), 'utf8'),
+      `${synced}{"n":"turn"}\n${line('q1')}${line('q2')}`,
+    )
+  })
+
+  it("keeps a prompt written here while the host's copy is on its way", async () => {
+    const host = node('home-race')
+    const synced = '{"n":1}\n'
+    const line = (id: string): string => `${JSON.stringify(userLine(id))}\n`
+    const local = localThread('t14', { 'meta.json': meta('t14'), 'events.jsonl': synced })
+    const remote = remoteThreadDir(host, 'p1', 't14')
+    const { connection: base } = localHost()
+    await seedSshWorker(base, host, { settings: {}, project: PROJECT, threadId: 't14' })
+    writeFileSync(join(remote, 'events.jsonl'), `${synced}{"n":"turn"}\n`)
+
+    // The prompt lands here between the choice of the host's copy and its write.
+    const connection: SshConnection = {
+      ...base,
+      execArgv: (argv, options) => {
+        if ((argv[2] ?? '').includes("process.stdout.write(text + '"))
+          writeFileSync(join(local, 'events.jsonl'), synced + line('typed'))
+        return base.execArgv(argv, options)
+      },
+    }
+    await catchUpFromHost(connection, host, 'p1', 't14')
+    assert.equal(
+      readFileSync(join(local, 'events.jsonl'), 'utf8'),
+      `${synced}{"n":"turn"}\n${line('typed')}`,
+    )
   })
 
   it('reads a sync mark from before its length was kept', async () => {

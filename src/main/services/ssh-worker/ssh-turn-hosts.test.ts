@@ -151,8 +151,8 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
     assert.deepEqual(events, ['profile-changed', 'follow', 'run', 'settle t1', 'unfollow'])
     // Stores, what the host has of the thread, whether the turn still holds
-    // it there, then the copy back.
-    assert.deepEqual(ran, ['stores', 'state', 'state', 'mirror'])
+    // it there, then what the copy back finds there (here: nothing ahead).
+    assert.deepEqual(ran, ['stores', 'state', 'state', 'state'])
   })
 
   it('leases the turn the keys the user gave its host, for its models and time limit', async () => {
@@ -395,7 +395,14 @@ describe("an SSH thread's turns on its host", () => {
     })
     assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
     assert.equal(turnHosts.admits('dev', 't1'), false)
+    const refused: string[] = []
+    deps.refused = (_projectId, threadId): Promise<void> => {
+      refused.push(threadId)
+      return Promise.resolve()
+    }
     await assert.rejects(turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), /still running/)
+    // Kept as refused, so the copy back puts it after the host's turn.
+    assert.deepEqual(refused, ['t1'])
 
     // The host is reached: the turn is followed, and its calls answered for
     // the models it was given, and no other.

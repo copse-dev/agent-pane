@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { $, $$, browser, expect } from '@wdio/globals'
@@ -8,7 +8,6 @@ import { z } from 'zod'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { installFakeSshHost, type FakeSshHost } from './helpers/fake-ssh.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
-import { E2E_SCREENSHOT_DIR } from './helpers/screenshot.ts'
 import {
   readSeededSettings,
   resetUserData,
@@ -115,7 +114,6 @@ describe('a turn on an SSH host with the laptop closed', function () {
   let workerPid: number | undefined
 
   before(async () => {
-    mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
     const remoteHome = mkdtempSync(join(tmpdir(), 'copse-e2e-ssh-closed-home-'))
     host = installFakeSshHost({ remoteHome })
