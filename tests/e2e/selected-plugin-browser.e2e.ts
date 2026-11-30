@@ -82,7 +82,13 @@ describe('selected plugin browser behavior', function () {
             mimeType: 'image/png',
             dataBase64: 'iVBORw0KGgo=',
           }])
-          const after = await context.browser.snapshot(tab.tabId)
+          // The page records the click and the upload from its own event
+          // handlers, which can land just after those calls return.
+          let after = await context.browser.snapshot(tab.tabId)
+          for (let i = 0; i < 20 && !(after.includes('Opened saved personal review') && after.includes('Received example.png')); i++) {
+            await new Promise((resolve) => setTimeout(resolve, 100))
+            after = await context.browser.snapshot(tab.tabId)
+          }
           return { text: 'Visible browser handoff completed.\\n\\n' + after }
         })
       }
