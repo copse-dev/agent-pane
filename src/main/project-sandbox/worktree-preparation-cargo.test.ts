@@ -28,6 +28,7 @@ import {
   prepareWorktree,
   resolveInstalledRustToolchainBin,
 } from '../services/worktree-preparation.ts'
+import { skipUnlessToolInstalled } from './tool-fixture-gate.test-support.ts'
 
 function write(path: string, text: string): void {
   mkdirSync(join(path, '..'), { recursive: true })
@@ -60,7 +61,7 @@ it(
   async (t) => {
     const toolchainBin = resolveInstalledRustToolchainBin(process.cwd(), process.env)
     if (!toolchainBin || spawnSync(join(toolchainBin, 'cargo'), ['--version']).status !== 0) {
-      t.skip('real Cargo fixture requires an installed direct Cargo toolchain')
+      skipUnlessToolInstalled(t, 'real Cargo fixture requires an installed direct Cargo toolchain')
       return
     }
     // This path is embedded in the fixture's file:// Git dependency URI. The
