@@ -62,7 +62,13 @@ export interface TurnTranscriptWriterDependencies {
 /** One turn's transcript, from dispatch to its terminal chunk. */
 export interface TurnTranscript {
   emit(chunk: StreamChunk): void
-  /** The turn released its slot. Writes anything still unwritten, then detaches. */
+  /**
+   * Apply the closing chunks and settle this session's writes while its lease
+   * is still held. The returned publisher delivers those chunks once the
+   * dispatcher has released the lease and its in-process admission slot.
+   */
+  seal(chunks: readonly StreamChunk[]): Promise<() => void>
+  /** The turn stopped producing chunks. Write anything unwritten, then detach. */
   end(): void
   /**
    * Another process took the thread's writer lease over: write nothing more for
@@ -306,6 +312,11 @@ export class TurnTranscriptWriter {
         session.markSeeded()
       })
 
+    const end = (): void => {
+      if (session.ended) return
+      session.ended = true
+      if (!session.pending) this.finish(session)
+    }
     return {
       emit: (chunk): void => {
         // A quit drops what the stopped turn says next, its idle status among it.
@@ -313,10 +324,31 @@ export class TurnTranscriptWriter {
         if (session.pending) session.pending.push(chunk)
         else this.process(session, chunk)
       },
-      end: (): void => {
-        session.ended = true
-        if (!session.pending) this.finish(session)
+      seal: async (chunks): Promise<() => void> => {
+        await session.seeded
+        const deliveries: (() => void)[] = []
+        for (const chunk of chunks) {
+          if (this.shuttingDown || this.quitInterrupted.has(session.threadId)) break
+          this.process(session, chunk, (threadId, forwarded, stamp) => {
+            const copy = structuredClone(forwarded)
+            const copiedStamp = structuredClone(stamp)
+            deliveries.push(() => {
+              this.deps.forward(threadId, copy, copiedStamp)
+            })
+          })
+        }
+        end()
+        // As for settled(), write failures retain the existing onError policy.
+        // Await only this session, never a later turn's drain for the same id.
+        await session.drained
+        let published = false
+        return (): void => {
+          if (published || session.fenced) return
+          published = true
+          for (const deliver of deliveries) deliver()
+        }
       },
+      end,
       fence: (): void => {
         session.fenced = true
         session.unsubscribe()
@@ -407,10 +439,10 @@ export class TurnTranscriptWriter {
     return write
   }
 
-  private process(session: Session, chunk: StreamChunk): void {
+  private process(session: Session, chunk: StreamChunk, forward = this.deps.forward): void {
     if (session.fenced) return
     if (session.passthrough || session.done) {
-      this.deps.forward(session.threadId, chunk)
+      forward(session.threadId, chunk)
       return
     }
     session.created = []
@@ -422,7 +454,7 @@ export class TurnTranscriptWriter {
     }
     const stamp: TranscriptStamp = { messageIds: session.created }
     session.created = []
-    this.deps.forward(session.threadId, this.forWindow(session.threadId, chunk), stamp)
+    forward(session.threadId, this.forWindow(session.threadId, chunk), stamp)
     if (chunk.type === 'done') this.complete(session)
   }
 

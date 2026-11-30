@@ -767,10 +767,10 @@ export class AgentDispatcher {
   }
 
   /**
-   * Keep a turn's ownership through the final history commit, but publish its
-   * terminal outcome and `done` only after that ownership releases. The renderer
-   * treats `done` as permission to submit the next turn; publishing it while the
-   * active map still owns the thread turns an immediate follow-up into a false
+   * Keep a turn's ownership through its final history and transcript writes,
+   * but publish its terminal outcome and `done` only after ownership releases.
+   * The renderer treats `done` as permission to submit the next turn; publishing
+   * it while the active map still owns the thread turns a follow-up into a false
    * "already running" rejection. Deferring those terminal records does not defer
    * post-turn work: `execute` has already awaited it and persisted history.
    */
@@ -822,6 +822,27 @@ export class AgentDispatcher {
         deliver(threadId, chunk)
       },
     }
+    let publishTranscript: (() => void) | undefined
+    const runOwned = async (): Promise<T> => {
+      let committed = false
+      try {
+        const result = await run(terminalDeferringHost)
+        committed = true
+        return result
+      } finally {
+        // Reduce the terminal records before releasing the cross-process
+        // lease. A follower treats that release as permission to read the
+        // settled transcript; another writer may immediately claim the thread.
+        // Delivery waits until the in-process slot is free as well.
+        const closing: StreamChunk[] = []
+        if (committed && terminalDone !== undefined) {
+          if (terminalOutcome !== undefined) closing.push(terminalOutcome)
+          closing.push(terminalDone)
+          open()
+        }
+        if (transcript) publishTranscript = await transcript.seal(closing)
+      }
+    }
     const claimWriter = this.dependencies.claimWriter
     const running = claimWriter
       ? (async (): Promise<T> => {
@@ -846,13 +867,13 @@ export class AgentDispatcher {
           this.fences.set(key, fence)
           try {
             if (openTranscript === 'at-dispatch') open()
-            return await run(terminalDeferringHost)
+            return await runOwned()
           } finally {
             if (this.fences.get(key) === fence) this.fences.delete(key)
             await claimed.claim.release()
           }
         })()
-      : run(terminalDeferringHost)
+      : runOwned()
     this.active.set(key, running)
     onAdmitted?.()
     let committed = false
@@ -866,10 +887,14 @@ export class AgentDispatcher {
       // reached disk. Do not tell the renderer the turn succeeded when the
       // final commit failed; a retry must start from the still-authoritative
       // persisted history instead.
-      if (committed && terminalDone !== undefined) {
+      if (committed && publishTranscript) {
+        publishTranscript()
+      } else if (committed && terminalDone !== undefined) {
         if (terminalOutcome !== undefined) deliver(request.threadId, terminalOutcome)
         deliver(request.threadId, terminalDone)
       }
+      // A failed finalization must still detach its session. end() is
+      // idempotent, including when seal() already settled it.
       transcript?.end()
     }
   }
