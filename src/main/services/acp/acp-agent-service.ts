@@ -1,3 +1,4 @@
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import { checkpointAcpTranscript, unseenAcpTranscript } from './acp-transcript-checkpoint.ts'
 import { canonicalAcpAgentId } from '@shared/acp-known-agents.ts'
 import { abortedTurnEndReason, AcpTurnEnded } from './turn-end.ts'
@@ -43,6 +44,7 @@ import {
 import { CHARS_PER_TOKEN } from '@copse/agent/token-estimate.ts'
 import {
   ACP_CANCEL_GRACE_MS,
+  cancelAgentInitiatedTurn,
   runAcpSessionPrompt,
   willSandboxAcpAgent,
   type AcpAgentProbe,
@@ -62,7 +64,7 @@ import { acquireAcpSession, disposeAcpSession, type PooledAcpSession } from './a
 import { recordStoredSessionCheckpoint, threadAcpStoredSession } from './acp-stored-session.ts'
 import { releaseAcpSessionElsewhere } from './acp-session-owner.ts'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
-import { createAgentInitiatedTurnLease } from './agent-initiated-turn.ts'
+import { createAgentInitiatedTurnLease, type AgentTurnBridge } from './agent-initiated-turn.ts'
 import { requestUserAnswers } from '../ask-user.ts'
 import { runWithActiveRunIdentity } from '../active-run-identity.ts'
 import { acpSessionHandoverNotice } from './acp-session-reattach.ts'
@@ -466,6 +468,15 @@ export async function runWithAcpRetry<T>(
   }
 }
 
+/** The lease's bridge hooks for a session that has no bridge. */
+function noBridge<TContext>(): AgentTurnBridge<TContext> {
+  return {
+    setExecutionContext: () => undefined,
+    setTurnSignal: () => undefined,
+    setPendingExecutionContext: () => undefined,
+  }
+}
+
 /**
  * Run one ACP turn. A turn that starts on a read-only view of the user's
  * checkout (a deferred worktree) may end with the thread owning a worktree: the
@@ -487,33 +498,41 @@ function installAgentInitiatedTurnLease(
   cwd: string,
 ): void {
   const bridge = entry.bridge
-  if (!bridge || !projectId || entry.open.agentInitiated) return
+  if (!projectId || entry.open.agentInitiated) return
   entry.open.agentInitiated = createAgentInitiatedTurnLease({
     projectId,
     threadId,
-    bridge: {
-      setExecutionContext: (context, turnTreeId) => {
-        if (!context) {
-          bridge.setExecutionContext(null)
-          return
-        }
-        // The bridge captures per-thread scopes from the async context at bind time.
-        runWithThreadExecutionContext(context, () => {
-          runWithActiveRunIdentity(threadId, () => {
-            if (turnTreeId !== undefined) setActiveRunTurnTreeId(asTurnTreeId(turnTreeId))
-            bridge.setExecutionContext(context)
-          })
-        })
-      },
-      setTurnSignal: (signal) => {
-        bridge.setTurnSignal(signal)
-      },
-      setPendingExecutionContext: (pending) => {
-        bridge.setPendingExecutionContext(pending)
-      },
-    },
+    // A session with no bridge (an agent on an SSH host) has no bridged calls
+    // to bind, but its own turns are still seen, charged, stopped and refused.
+    bridge:
+      bridge === null
+        ? noBridge()
+        : {
+            setExecutionContext: (context, turnTreeId): void => {
+              if (!context) {
+                bridge.setExecutionContext(null)
+                return
+              }
+              // The bridge captures per-thread scopes from the async context at bind time.
+              runWithThreadExecutionContext(context, () => {
+                runWithActiveRunIdentity(threadId, () => {
+                  if (turnTreeId !== undefined) setActiveRunTurnTreeId(asTurnTreeId(turnTreeId))
+                  bridge.setExecutionContext(context)
+                })
+              })
+            },
+            setTurnSignal: (signal): void => {
+              bridge.setTurnSignal(signal)
+            },
+            setPendingExecutionContext: (pending): void => {
+              bridge.setPendingExecutionContext(pending)
+            },
+          },
     resolveContext: resolveThreadExecutionContext,
     beginWriter: () => beginWorktreeWriter(cwd),
+    cancel: () => {
+      cancelAgentInitiatedTurn(entry.open)
+    },
     confirmContinue: async () => {
       // Outside any turn: name the thread's project so the question is filed
       // with it, not with whichever project the window shows.
@@ -1335,7 +1354,10 @@ export function resolveAcpRunContainment(input: {
   localSandbox: boolean
   unattendedContainer: boolean
 }): AcpRunContainment {
-  if (spawnConfigSshTarget(input)) return { sandboxed: false, contained: false, remote: true }
+  // An agent Copse's worker on an SSH host runs is on that host as one the
+  // app starts there over SSH is, and gated the same way.
+  if (spawnConfigSshTarget(input) || sshHostWorkerLabel() !== null)
+    return { sandboxed: false, contained: false, remote: true }
   // Inside an unattended container the container is the sandbox
   // (`docs/plans/thread-in-container.md`, decision A5): the agent spawns
   // without a seatbelt of its own, but for every decision that asks "is this

@@ -1,3 +1,4 @@
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import type { AcpTranscriptCheckpoint } from './acp-transcript-checkpoint.ts'
 import type { AcpAgentSpawnConfig, AcpTransportFactory, OpenAcpSession } from './acp-client.ts'
 import {
@@ -463,7 +464,8 @@ async function acquireAcpSessionUnlocked(
   // exists (#771): the bridge listens on THIS machine's loopback, which the
   // remote host cannot reach, and handing its URL + bearer token to the remote
   // process would expose the token to whatever listens on that port there.
-  const remote = spawnConfigSshTarget(opts.config) !== null
+  // So does one Copse's worker on an SSH host runs: it is on that host too.
+  const remote = spawnConfigSshTarget(opts.config) !== null || sshHostWorkerLabel() !== null
   const shareNetworkScope = !remote && willSandboxAcpAgent(opts.config.sandbox)
   // A bridge that fails to start used to resolve to null silently, which is
   // indistinguishable from an agent that simply was not offered one — the
