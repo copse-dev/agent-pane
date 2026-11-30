@@ -1,4 +1,8 @@
 import {
+  canonicalTempWriteTargets,
+  consumeTempWriteApproval,
+} from '../services/security/temp-write-route.ts'
+import {
   runShellOnce,
   type ShellRunResult,
   type ShellYieldOptions,
@@ -455,11 +459,25 @@ export const runShellTool = defineTool({
     // Likewise a command that leaves the sandbox ONLY to write named /tmp paths
     // stays contained with just those paths writable. The permission gate asked
     // about exactly these paths, from the same analysis of the same command.
-    const tempTargets =
-      outsideSandbox && readGrantTargets === null && !isRemote
-        ? shellTempWriteTargets(command, agentRoots, cwd)
-        : null
-    if (tempTargets) {
+    const approvedTempTargets = consumeTempWriteApproval(command, cwd, threadId)
+    const recheckedTempTargets = approvedTempTargets
+      ? shellTempWriteTargets(command, agentRoots, cwd)
+      : null
+    const tempTargets = recheckedTempTargets
+      ? canonicalTempWriteTargets(recheckedTempTargets)
+      : null
+    if (approvedTempTargets) {
+      if (
+        process.platform !== 'darwin' ||
+        !sandboxEnabled ||
+        isRemote ||
+        readGrantTargets !== null ||
+        tempTargets === null ||
+        tempTargets.length !== approvedTempTargets.length ||
+        tempTargets.some((target, index) => target !== approvedTempTargets[index])
+      ) {
+        return 'Temporary write targets changed after approval. Request approval again.'
+      }
       outsideSandbox = false
       recordDecision({
         kind: 'shell',

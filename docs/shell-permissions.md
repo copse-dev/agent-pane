@@ -500,7 +500,7 @@ commands do not prompt because they cannot open a network connection.
 
 ### Writing named /tmp paths inside the sandbox
 
-A command whose only reason to leave the sandbox is writing literal paths under `/tmp`
+On macOS, a command whose only reason to leave the sandbox is writing literal paths under `/tmp`
 (`curl -c /tmp/cookies.txt …`, `node server.js > /tmp/server.log`) is not run outside. The gate
 asks **Let this command write to /tmp?** (cause `shell-temp-write`), and on approval `run_shell`
 runs it contained with exactly those paths writable (`tempWriteTargets`, `withTempWrites`): no
@@ -511,7 +511,14 @@ a named path that is or sits under a symlink is refused. **Allow for this chat**
 commands in that thread write the `/tmp` paths they name the same way, until Copse quits
 (`temp-write-grant.ts`, `source: temp-write-grant`); **Allow once** grants nothing further.
 This route is specific to `run_shell`; `run_background` keeps the ordinary external approval
-because its background spawn does not apply temp-write overlays.
+because its background spawn does not apply temp-write overlays. Callers that omit the tool identity,
+including todo verification and an ACP agent's own shell, also keep ordinary external approval.
+Linux and Windows do not apply this macOS temp overlay and keep that external question too.
+
+Narrow approval is carried by the main-owned native tool invocation, bound to its command,
+execution root, thread and exact target paths. The runner rechecks that route before execution;
+a changed or uninspectable route fails closed instead of becoming an outside-sandbox run. A
+model-authored argument cannot carry or reuse this approval.
 
 ### Reaching the thread's own dev server
 
@@ -1598,8 +1605,12 @@ In an interactive chat, a fast-forward `git_push` of the branch checked out wher
 offers **Push once** and **Allow for this chat** (`push-grant.ts`), unless that branch is the
 repository's default branch, the default branch is unknown, the call carries
 `expected_remote_sha`, or the user set `git_push` to always ask. The grant covers pushes of that
-branch from that checkout in that thread until Copse quits, logged with
-`source: chat-push-grant`. Other branches and history rewrites still ask.
+branch from that checkout in that thread to the same effective origin push destinations until
+Copse quits, logged with `source: chat-push-grant`. The destinations include every `pushurl` and
+Git URL rewrite; missing or unreadable origin destinations cannot earn a standing grant. Changing
+those destinations asks again. Other branches and history rewrites still ask. This binds standing
+grant reuse to the destinations read at that check; it does not atomically pin all later Git config
+reads during the push.
 
 PR maintenance also offers separate grants for `git_push`, `gh_pr_merge`, `gh_pr_comment`,
 and `gh_pr_resolve_review_thread`. Push publishes one branch to origin and only replaces

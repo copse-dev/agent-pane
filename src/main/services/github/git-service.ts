@@ -629,6 +629,32 @@ export async function isInsideGitWorkTree(root: string | null): Promise<boolean>
   return confirmInsideWorkTree(root, false)
 }
 
+/** Effective push destinations, including pushurl and Git URL rewrites. */
+export async function getOriginPushUrls(root: string | null): Promise<string[] | null> {
+  if (!(await isGitAvailableForTarget()) || !root) return null
+  // get-url separates destinations with newlines. A literal control character
+  // in a configured URL/rewrite must not impersonate several destinations.
+  const config = await runGitRead(
+    [
+      'config',
+      '--null',
+      '--get-regexp',
+      '^(remote\\.origin\\.(url|pushurl)|url\\..*\\.(insteadof|pushinsteadof))$',
+    ],
+    root,
+  )
+  if (config.code !== 0) return null
+  const records = config.stdout.split('\0').filter((record) => record.length > 0)
+  if (records.some((record) => !/^[^\x00-\x1f\x7f]+\n[^\x00-\x1f\x7f]*$/.test(record))) return null
+  const { stdout, code } = await runGitRead(
+    ['remote', 'get-url', '--push', '--all', 'origin'],
+    root,
+  )
+  if (code !== 0) return null
+  const urls = stdout.replace(/\n$/, '').split('\n')
+  return urls.length > 0 && urls.every((url) => url.length > 0) ? urls : null
+}
+
 /** `org/repo` from `origin` when the workspace remote is GitHub. */
 export async function getGithubRepoSlug(root: string | null): Promise<string | null> {
   if (!(await isGitAvailableForTarget()) || !root) return null
@@ -1851,13 +1877,16 @@ export function resetDefaultBranchCache(): void {
   defaultBranchCache.clear()
 }
 
-/** Return the default branch name for the current repository. */
-export async function getDefaultBranch(root: string | null): Promise<string | null> {
+/** Return the default branch name; permission decisions can bypass the UI cache. */
+export async function getDefaultBranch(
+  root: string | null,
+  options: { fresh?: boolean } = {},
+): Promise<string | null> {
   if (!root) return null
   if (e2eBranchOverride()) return DEFAULT_GIT_BRANCH
 
   const cached = defaultBranchCache.get(root)
-  if (cached) {
+  if (cached && !options.fresh) {
     const ttl = cached.branch === null ? DEFAULT_BRANCH_MISS_TTL_MS : DEFAULT_BRANCH_TTL_MS
     if (Date.now() - cached.checkedAt < ttl) return cached.branch
   }

@@ -1,3 +1,4 @@
+import { withToolCallRoute } from './temp-write-route.ts'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -27,9 +28,15 @@ describe('temp write grants', () => {
 describe('Let this command write to /tmp?', () => {
   async function withGate(
     fn: (
-      shell: (thread: string, command: string, toolName?: ShellRoutingTool) => Promise<boolean>,
+      shell: (
+        thread: string,
+        command: string,
+        toolName?: ShellRoutingTool | null,
+      ) => Promise<boolean>,
     ) => Promise<void>,
   ): Promise<void> {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
     setPermissionGateForTests(null)
     clearTempWriteGrants()
     const root = mkdtempSync(join(tmpdir(), 'copse-temp-write-'))
@@ -45,17 +52,20 @@ describe('Let this command write to /tmp?', () => {
       await fn((thread, command, toolName = 'run_shell') =>
         runWithWorkspaceRoot(root, () =>
           runWithActiveRunIdentity(thread, () =>
-            ensureShellCommandPermitted(command, {
-              sandboxEnabled: true,
-              autoRun: true,
-              executionRoot: root,
-              toolName,
-            }),
+            withToolCallRoute(toolName ?? 'todo-verification', () =>
+              ensureShellCommandPermitted(command, {
+                sandboxEnabled: true,
+                autoRun: true,
+                executionRoot: root,
+                ...(toolName === null ? {} : { toolName }),
+              }),
+            ),
           ),
         ),
       )
     } finally {
       await drainWriteQueue()
+      if (platform) Object.defineProperty(process, 'platform', platform)
       setApprovalHandler(null)
       clearTempWriteGrants()
       restore()
@@ -123,6 +133,26 @@ describe('Let this command write to /tmp?', () => {
         'external',
         'a foreground grant cannot cover a background spawn',
       )
+    })
+  })
+
+  it('keeps unnamed callers on the external route even with a foreground grant', async () => {
+    await withGate(async (shell) => {
+      const requests: ApprovalRequest[] = []
+      setApprovalHandler(async (request) => {
+        requests.push(request)
+        return { approved: true, remember: true }
+      })
+      await shell('unnamed', 'echo hi > /tmp/unnamed-output.txt', null)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0]?.scope, 'external')
+      assert.equal(requests[0].cause, 'shell-sandbox-escalation')
+      assert.equal(hasTempWriteGrant('unnamed'), false)
+
+      grantTempWrites('unnamed-with-grant')
+      await shell('unnamed-with-grant', 'echo hi > /tmp/unnamed-other.txt', null)
+      assert.equal(requests.length, 2)
+      assert.equal(requests[1]?.scope, 'external')
     })
   })
 

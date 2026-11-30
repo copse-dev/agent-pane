@@ -1,3 +1,4 @@
+import { canRetainTempWriteApproval, retainTempWriteApproval } from './temp-write-route.ts'
 import { projectAllowsPortBinding, rememberProjectPortBinding } from './project-port-grants.ts'
 import { planToolBlockReason } from '../thread-plan-context.ts'
 import { z } from 'zod'
@@ -532,12 +533,19 @@ async function resolveTempWrite(
   workspaceRoot: string | null,
   signal?: AbortSignal,
 ): Promise<boolean | null> {
-  if (spawnRunsOnSshTarget(workspaceRoot)) return null
+  if (
+    process.platform !== 'darwin' ||
+    !workspaceRoot ||
+    !canRetainTempWriteApproval() ||
+    spawnRunsOnSshTarget(workspaceRoot)
+  )
+    return null
   const targets = safeTempWriteTargets(command, workspaceRoot)
   if (targets === null) return null
   const reasons = [`writes inside the sandbox to: ${targets.join(', ')}`]
   const threadId = getActiveRunThread()
   if (threadId && hasTempWriteGrant(threadId)) {
+    if (!retainTempWriteApproval(command, workspaceRoot, threadId, targets)) return false
     recordDecision({
       kind: 'shell',
       actor: 'user',
@@ -561,6 +569,7 @@ async function resolveTempWrite(
     },
     signal,
   )
+  if (approved && !retainTempWriteApproval(command, workspaceRoot, threadId, targets)) return false
   if (approved && remember && threadId) grantTempWrites(threadId)
   return approved
 }
@@ -1875,8 +1884,9 @@ export async function ensureShellCommandPermitted(
   // A command that leaves the sandbox only to write named /tmp paths is asked
   // the narrower question and stays contained with just those paths writable.
   // Only run_shell applies this per-spawn overlay; background commands must
-  // retain the ordinary external approval and execution route.
-  if (!forceAsk && sandboxEnabled && outsideSandbox && routingTool === 'run_shell') {
+  // retain the ordinary external approval and execution route. Unnamed callers
+  // such as todo verification do not apply the overlay either.
+  if (!forceAsk && sandboxEnabled && outsideSandbox && opts.toolName === 'run_shell') {
     const tempWrite = await resolveTempWrite(command, workspaceRoot, opts.signal)
     if (tempWrite !== null) return tempWrite
   }

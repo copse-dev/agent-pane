@@ -1,3 +1,4 @@
+import { withToolCallRoute } from './security/temp-write-route.ts'
 import { planToolBlockReason } from './thread-plan-context.ts'
 import { z } from 'zod'
 import {
@@ -292,6 +293,14 @@ export class ToolRegistry {
   }
 
   async execute(name: string, rawArgs: unknown, signal: AbortSignal): Promise<ToolExecuteResult> {
+    return withToolCallRoute(name, () => this.executeInCallRoute(name, rawArgs, signal))
+  }
+
+  private async executeInCallRoute(
+    name: string,
+    rawArgs: unknown,
+    signal: AbortSignal,
+  ): Promise<ToolExecuteResult> {
     const blocked = planToolBlockReason(name)
     if (blocked) return blocked
     const tool = this.tools.get(name)
