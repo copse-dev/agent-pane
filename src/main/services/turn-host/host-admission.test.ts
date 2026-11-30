@@ -63,6 +63,10 @@ function handlers(): {
     onShellOutput: () => {
       reached.push('shell')
     },
+    releaseLocalAgent: (threadId) => {
+      reached.push(`release ${threadId}`)
+      return Promise.resolve(true)
+    },
   }
   return { deps, reached, shown }
 }
@@ -102,5 +106,13 @@ describe('what a host on another machine may act for', () => {
     gated.onInstructionActivation?.('p1', 't2', ['AGENTS.md'])
     assert.equal(gated.onShellOutput, undefined)
     assert.deepEqual(reached, ['infer', 'chunk t1'])
+  })
+
+  it('has this app let go only the agent of a thread it was given', async () => {
+    const { deps, reached } = handlers()
+    const gated = admitted(deps, admission)
+    assert.equal(await gated.releaseLocalAgent?.('t1'), true)
+    assert.equal(await gated.releaseLocalAgent?.('t2'), false)
+    assert.deepEqual(reached, ['release t1'])
   })
 })
