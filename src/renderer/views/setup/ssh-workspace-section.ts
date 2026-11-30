@@ -74,26 +74,95 @@ export function createSshWorkspaceSection(
   }
 
   /**
-   * The keys made for this host alone, which its turns take with them so they
-   * carry on with this computer closed. Never this computer's own keys.
+   * Whether this host's turns carry on with this computer closed, and the keys
+   * they take to do it: this computer's own once the user opts the host in, or
+   * keys made for this host alone, the advanced route, which win where saved.
    */
   const openKeyBoxes = new Set<string>()
 
-  function hostKeys(host: SshWorkspaceHost, providers: readonly string[]): HTMLDetailsElement {
+  function keysTitle(ownKeys: boolean, providers: readonly string[]): string {
+    // Says what turns here do, not what the switch says: a key saved for the
+    // host keeps them running with the switch off.
+    const prefix = 'Runs while this computer is closed'
+    const hostKeys =
+      providers.length === 0
+        ? ''
+        : `keys just for this host (${providers.map(providerLabel).join(', ')})`
+    if (ownKeys && hostKeys !== '') return `${prefix}: on, with ${hostKeys} and your keys`
+    if (ownKeys) return `${prefix}: on, with your keys`
+    if (hostKeys !== '') return `${prefix}: on, with ${hostKeys}`
+    return `${prefix}: off`
+  }
+
+  function hostKeys(
+    host: SshWorkspaceHost,
+    providers: readonly string[],
+    ownKeys: boolean,
+  ): HTMLDetailsElement {
     // Folded by default, so the host list stays one line a host; it stays
     // open across a re-render once the user opened it.
-    const title =
-      providers.length === 0
-        ? 'Keys for this host'
-        : `Keys for this host: ${providers.map(providerLabel).join(', ')}`
+    const ownToggle = el('input', { type: 'checkbox', class: 'ssh-host-own-keys' })
+    ownToggle.checked = ownKeys
+    ownToggle.addEventListener('change', () => {
+      const on = ownToggle.checked
+      ownToggle.disabled = true
+      void api.sshWorkspace
+        .setHostUsesOwnKeys(host.id, on)
+        .then((result) => {
+          ownToggle.disabled = false
+          if (result === 'declined') {
+            ownToggle.checked = !on
+            return
+          }
+          if (result === 'missing') {
+            ownToggle.checked = !on
+            setInlineStatus(status, 'error', `“${host.label}” was removed.`)
+            return
+          }
+          setInlineStatus(
+            status,
+            'ok',
+            on
+              ? `Turns on “${host.label}” now keep running while this computer is closed.`
+              : `Turns on “${host.label}” now wait for this computer while it is closed.`,
+          )
+          return renderHosts()
+        })
+        .catch((error: unknown) => {
+          ownToggle.disabled = false
+          ownToggle.checked = !on
+          setInlineStatus(status, 'error', `The setting was not saved: ${String(error)}`)
+        })
+    })
     const box = el(
       'details',
       { class: 'ssh-host-keys' },
-      el('summary', { class: 'ssh-host-keys-summary' }, title),
+      el('summary', { class: 'ssh-host-keys-summary' }, keysTitle(ownKeys, providers)),
+      el(
+        'label',
+        { class: 'checkbox-label' },
+        ownToggle,
+        ' Keep running while this computer is closed',
+      ),
       el(
         'p',
         { class: 'field-hint' },
-        'With “Run each turn in a background process” on (Experimental), a key saved here is sent to this host with each turn there, so the turn keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can read the key and keep it, and Copse’s limit on each turn cannot bind a host that ignores it. Make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. Removing it here does not reach a turn already running.',
+        'With “Run each turn in a background process” on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can copy your keys while a turn runs and keep using them until you revoke them at the provider. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running.',
+      ),
+      ...(providers.length > 0 && !ownKeys
+        ? [
+            el(
+              'p',
+              { class: 'field-hint ssh-host-keys-in-use' },
+              `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(', ')}. The switch adds your own keys for other providers.`,
+            ),
+          ]
+        : []),
+      el('p', { class: 'ssh-host-keys-advanced' }, 'Advanced: a key just for this host'),
+      el(
+        'p',
+        { class: 'field-hint' },
+        'Safer than your own keys: make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. A key saved here is used instead of yours, even with the switch off, and Copse’s limit on each turn cannot bind a host that ignores it.',
       ),
     )
     for (const provider of providers) {
@@ -182,23 +251,31 @@ export function createSshWorkspaceSection(
     return box
   }
 
+  // Each render's number; one overtaken by a later render while it waits on
+  // the main process adds nothing, so quick toggles cannot list a host twice.
+  let renderGeneration = 0
+
   async function renderHosts(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return
+    const generation = ++renderGeneration
     clear(hostList)
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get('sshWorkspaceHosts'),
       api.sshWorkspace.listCredentialHostIds(),
     ])
     const list = parseSshWorkspaceHosts(rawHosts)
-    const keyProviders = new Map(
+    const keyState = new Map(
       await Promise.all(
-        list.map(async (host): Promise<[string, string[]]> => [
+        list.map(async (host): Promise<[string, { providers: string[]; ownKeys: boolean }]> => [
           host.id,
-          await api.sshWorkspace.listHostKeyProviders(host.id),
+          {
+            providers: await api.sshWorkspace.listHostKeyProviders(host.id),
+            ownKeys: await api.sshWorkspace.hostUsesOwnKeys(host.id),
+          },
         ]),
       ),
     )
-    if (signal?.aborted) return
+    if (signal?.aborted || generation !== renderGeneration) return
     const credentialHosts = new Set(credentialHostIds)
     if (list.length === 0) {
       hostList.append(el('p', { class: 'field-hint' }, 'No SSH hosts configured yet.'))
@@ -242,7 +319,8 @@ export function createSshWorkspaceSection(
         actions.append(forget)
       }
       actions.append(el('button', { type: 'button', class: 'ssh-host-delete' }, 'Remove'))
-      row.append(summary, actions, hostKeys(host, keyProviders.get(host.id) ?? []))
+      const keys = keyState.get(host.id)
+      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false))
       row.querySelector('.ssh-host-edit')?.addEventListener('click', () => {
         hostFields.edit(host)
       })

@@ -886,6 +886,10 @@ const api: ApiClient = {
       ipcRenderer.invoke('ssh-workspace:list-host-key-providers', hostId),
     setHostKey: (hostId: string, provider: string, key: string) =>
       ipcRenderer.invoke('ssh-workspace:set-host-key', hostId, provider, key),
+    hostUsesOwnKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:host-uses-own-keys', hostId),
+    setHostUsesOwnKeys: (hostId: string, on: boolean) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-uses-own-keys', hostId, on),
     forgetHostKeys: (hostId: string) =>
       ipcRenderer.invoke('ssh-workspace:forget-host-keys', hostId),
     connect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:connect', hostId),
@@ -1043,6 +1047,7 @@ const api: ApiClient = {
     cancelRequestSearch: () => ipcRenderer.invoke('threads:cancel-request-search'),
     loadMessages: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('threads:load-messages', projectId, threadId),
+    storedToolImage: (url: string) => ipcRenderer.invoke('threads:stored-tool-image', url),
     onPrRefs: (
       handler: (
         projectId: string,
