@@ -13,6 +13,8 @@ import {
   type RunHostToApp,
 } from './run-host.ts'
 import type { RunThreadOptions } from './thread-container.ts'
+import type { ApprovalResponse } from '../approval.ts'
+import { crossingAnswer } from './run-control.ts'
 
 /**
  * The app's end of a container run whose host side runs in its own process
@@ -110,9 +112,15 @@ export async function followHost(
   })
   let settled = false
   let connection: LocalLineConnection<AppToRunHost> | null = null
+  // The host's questions this window is answering, by the host's id (R5).
+  const asked = new Map<number, AbortController>()
+  let stopAttending = (): void => undefined
   const finish = (outcome: ThreadContainerRecord | Error): void => {
     if (settled) return
     settled = true
+    stopAttending()
+    for (const controller of asked.values()) controller.abort()
+    asked.clear()
     connection?.close()
     if (outcome instanceof Error) settle.reject(outcome)
     else settle.resolve(outcome)
@@ -134,6 +142,31 @@ export async function followHost(
         return
       case 'phase':
         options.onPhase?.(message.phase)
+        return
+      case 'attendance':
+        return
+      case 'approval': {
+        const attendance = options.attendance
+        if (!attendance || asked.has(message.id)) return
+        const controller = new AbortController()
+        asked.set(message.id, controller)
+        const answer = (response: ApprovalResponse): void => {
+          if (asked.get(message.id) !== controller) return
+          asked.delete(message.id)
+          connection?.send({
+            t: 'approval-answer',
+            id: message.id,
+            response: crossingAnswer(response),
+          })
+        }
+        attendance.ask(message.request, controller.signal).then(answer, () => {
+          answer({ approved: false, remember: false, resolution: 'unavailable' })
+        })
+        return
+      }
+      case 'approval-cancel':
+        asked.get(message.id)?.abort()
+        asked.delete(message.id)
         return
       case 'done':
         finish(message.record)
@@ -169,6 +202,14 @@ export async function followHost(
     protocol: CONTAINER_RUN_HOST_PROTOCOL,
   })
   live.send({ t: 'attach' })
+  // Answer the run's questions from here while the window says so (R5).
+  const attendance = options.attendance
+  if (attendance) {
+    if (attendance.attended()) live.send({ t: 'attend', on: true })
+    stopAttending = attendance.subscribe((on) => {
+      live.send({ t: 'attend', on })
+    })
+  }
   const askStop = (): void => {
     live.send({ t: 'stop' })
   }
