@@ -344,6 +344,7 @@ import { setAcpToolCompletionHandler } from './services/acp/tool-completion.ts'
 import { setLateCommandPhaseRecorder } from './services/exec/command-phase.ts'
 import { closeVideoDecoder, setVideoDecoderPlatform } from './services/video/video-decoder.ts'
 import {
+  getThreadExecutionContext,
   inspectThreadCheckoutRoot,
   prepareThreadExecutionContext,
   resolveThreadExecutionContext,
@@ -1100,7 +1101,16 @@ app
       const link = createTurnHostLink(launch)
       turnHostLink = link
       // A turn of a thread that runs here has the host let the thread's agent go first.
-      setAcpSessionElsewhere((threadId) => link.releaseAgent(threadId))
+      setAcpSessionElsewhere(async (threadId) => {
+        if (!(await link.releaseAgent(threadId))) return false
+        // An SSH thread's agent may be in its host's worker instead (R4 step 2).
+        const projectId = getThreadExecutionContext()?.projectId
+        const onHost =
+          projectId === undefined ? null : sshProjectOf(storageGet('projects'), projectId)
+        return onHost === null || sshTurnHosts === undefined
+          ? true
+          : await sshTurnHosts.releaseAgent(onHost.hostId, threadId)
+      })
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
       sshTurnHosts = createSshTurnHosts(
@@ -2236,10 +2246,13 @@ app
       abortAgent(threadId, reason)
       // A turn a worker or the turn host runs stops there.
       if (foreignTurns.requestStop(threadId) || sshTurnHosts?.stop(threadId) === true) return
-      // Also one the thread's agent started on its own in the host. Send-now
-      // keeps the host's approvals, so it reaches only a turn sent there.
-      if (reason !== 'send_now') turnHostLink?.stop(threadId)
-      else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
+      // Also one the thread's agent started on its own in the host, or in an
+      // SSH host's worker. Send-now keeps the host's approvals, so it reaches
+      // only a turn sent there.
+      if (reason !== 'send_now') {
+        turnHostLink?.stop(threadId)
+        sshTurnHosts?.stopAgent(threadId)
+      } else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
     })
 
     // Thread ids with a live in-process run, so a renderer that's just loaded a

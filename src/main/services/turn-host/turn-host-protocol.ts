@@ -226,6 +226,10 @@ export interface HostApprovalAnswer {
   approved: ApprovalResponse['approved']
   remember: ApprovalResponse['remember']
   grantScope?: ApprovalResponse['grantScope'] | undefined
+  /** How the window's prompt settled, for the host's log; absent is the user's answer. */
+  resolution?: ApprovalResponse['resolution'] | undefined
+  /** The device that answered, when not this computer's window. */
+  device?: { id: string; label: string; source?: 'plugin-client' | undefined } | undefined
 }
 
 /**
@@ -302,7 +306,7 @@ export type HostToApp =
   /** Whether the thread's agent is gone from the host; false while it still works. */
   | { t: 'agent-released'; id: string; released: boolean }
   /** A turn the host started itself runs the thread's agent: let the app's go, if idle. */
-  | { t: 'release-agent'; id: string; threadId: string }
+  | { t: 'release-agent'; id: string; threadId: string; projectId?: string | undefined }
   | { t: 'approval-cancel'; id: string }
   | { t: 'store-write'; store: string; changes: ProfileStoreChange[] }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
@@ -347,6 +351,14 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       approved: z.boolean(),
       remember: z.boolean(),
       grantScope: z.enum(['once', 'turn-tree']).optional(),
+      resolution: z.enum(['user', 'timeout', 'window-closed', 'unavailable']).optional(),
+      device: z
+        .object({
+          id: z.string().max(200),
+          label: z.string().max(200),
+          source: z.literal('plugin-client').optional(),
+        })
+        .optional(),
     }),
   }),
   z.object({ t: z.literal('review-diff-answer'), id, approved: z.boolean() }),
@@ -651,7 +663,7 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
   }),
   z.object({ t: z.literal('stopped-all') }),
   z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
-  z.object({ t: z.literal('release-agent'), id, threadId: id }),
+  z.object({ t: z.literal('release-agent'), id, threadId: id, projectId: id.optional() }),
   hostInferRequestSchema,
   z.object({ t: z.literal('infer-cancel'), id }),
   z.object({ t: z.literal('taken'), projectId: id, threadId: id }),

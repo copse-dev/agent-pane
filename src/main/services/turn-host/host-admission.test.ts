@@ -114,5 +114,14 @@ describe('what a host on another machine may act for', () => {
     assert.equal(await gated.releaseLocalAgent?.('t1'), true)
     assert.equal(await gated.releaseLocalAgent?.('t2'), false)
     assert.deepEqual(reached, ['release t1'])
+    // A turn it started itself of a thread of a project on it.
+    const own = admitted(deps, {
+      ...admission,
+      agent: (_threadId, projectId) => Promise.resolve(projectId === 'p1'),
+    })
+    assert.equal(await own.releaseLocalAgent?.('t3', 'p1'), true)
+    assert.equal(await own.releaseLocalAgent?.('t3', 'p2'), false)
+    assert.equal(await own.releaseLocalAgent?.('t3'), false)
+    assert.deepEqual(reached, ['release t1', 'release t3'])
   })
 })

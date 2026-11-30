@@ -26,6 +26,7 @@
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
 import { writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
@@ -150,6 +151,8 @@ async function main(): Promise<number> {
 
   let relay: HostInferenceRelay | undefined
   if (values['relay-inference']) {
+    const { setSshHostWorker } = await import('../acp/acp-host-worker.ts')
+    setSshHostWorker(hostname())
     const { buildResolvedProvider, resolveTurnParameters, setInferenceRelay } =
       await import('../providers/provider-selection.ts')
     relay = new HostInferenceRelay({
@@ -171,10 +174,10 @@ async function main(): Promise<number> {
     registry: runtime.registry,
     log,
     version,
-    // A worker on an SSH host runs no external agent yet: its CLI, sign-in and
-    // sandbox there are R4's SSH half.
+    // On an SSH host too: the agent runs there as the host's own process,
+    // signed in there, found or installed as the app finds it over SSH.
     capabilities: (): ReturnType<typeof turnHostCapabilities> =>
-      turnHostCapabilities({ externalAgents: !values['relay-inference'] }),
+      turnHostCapabilities({ externalAgents: true }),
     ...(relay === undefined ? {} : { inferenceRelay: relay }),
     onIdle: (): void => {
       done.resolve(undefined)

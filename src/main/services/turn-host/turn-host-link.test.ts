@@ -499,6 +499,32 @@ describe('TurnHostLink', () => {
     )
   })
 
+  it('answers an approval it could not ask as unanswered, not as the user denying it', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host, {
+      askUser: () => Promise.reject(new Error('no window')),
+    })
+    assert.ok(await line.ensureConnected())
+    host.say({
+      t: 'approval',
+      id: 'a9',
+      projectId: 'p1',
+      threadId: 't1',
+      request: { title: 'Run ls?', body: 'ls', type: 'shell' },
+    })
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    assert.deepEqual(
+      host.sent.filter((m) => m.t === 'approval-answer'),
+      [
+        {
+          t: 'approval-answer',
+          id: 'a9',
+          response: { approved: false, remember: false, resolution: 'unavailable' },
+        },
+      ],
+    )
+  })
+
   it('takes a prompt down when the host no longer needs it, and sends nothing', async () => {
     const host = new FakeHost()
     let aborted = false

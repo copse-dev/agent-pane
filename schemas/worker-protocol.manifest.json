@@ -175,6 +175,7 @@
         ],
         "release-agent": [
           "id",
+          "projectId?",
           "threadId"
         ],
         "review-diff": [

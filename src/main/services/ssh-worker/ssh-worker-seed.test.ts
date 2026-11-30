@@ -127,6 +127,16 @@ describe('what the worker on an SSH host is given', () => {
     })
   })
 
+  it('gets the one agent a turn there runs, as it was let go, in place of the registry', () => {
+    const agent = { id: 'claude', title: 'Claude', command: 'claude-agent-acp', enabled: true }
+    const stores = workerStores(
+      { registeredAcpAgents: [{ ...agent, env: { TOKEN: 'x' } }, { id: 'other' }] },
+      PROJECT,
+      [agent],
+    )
+    assert.deepEqual(stores.settings, { registeredAcpAgents: [agent] })
+  })
+
   it("copies a thread's history, not its leases or indexes", () => {
     for (const path of [
       'meta.json',
