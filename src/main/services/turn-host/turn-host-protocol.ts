@@ -112,6 +112,8 @@ export type AppToHost =
   | { t: 'stop-all'; reason: 'quit' }
   /** A turn of the thread runs in the app: let its external agent go, if idle. */
   | { t: 'release-agent'; id: string; threadId: string }
+  /** Whether the thread's agent is gone from the app; false while it still works. */
+  | { t: 'agent-released'; id: string; released: boolean }
   | { t: 'status'; id: string }
   | { t: 'approval-answer'; id: string; response: HostApprovalAnswer }
   | { t: 'review-diff-answer'; id: string; approved: boolean }
@@ -295,6 +297,8 @@ export type HostToApp =
   | { t: 'stopped-all' }
   /** Whether the thread's agent is gone from the host; false while it still works. */
   | { t: 'agent-released'; id: string; released: boolean }
+  /** A turn the host started itself runs the thread's agent: let the app's go, if idle. */
+  | { t: 'release-agent'; id: string; threadId: string }
   | { t: 'approval-cancel'; id: string }
   | { t: 'store-write'; store: string; changes: ProfileStoreChange[] }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
@@ -327,6 +331,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('attach') }),
   z.object({ t: z.literal('stop'), threadId: id, reason: z.literal('quit').optional() }),
   z.object({ t: z.literal('release-agent'), id, threadId: id }),
+  z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
   z.object({ t: z.literal('stop-all'), reason: z.literal('quit') }),
   z.object({ t: z.literal('status'), id }),
   z.object({
@@ -640,6 +645,7 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
   }),
   z.object({ t: z.literal('stopped-all') }),
   z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
+  z.object({ t: z.literal('release-agent'), id, threadId: id }),
   hostInferRequestSchema,
   z.object({ t: z.literal('infer-cancel'), id }),
   z.object({ t: z.literal('taken'), projectId: id, threadId: id }),

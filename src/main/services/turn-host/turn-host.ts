@@ -10,6 +10,7 @@ import {
   type AgentDispatcherDependencies,
 } from '../agent-dispatcher.ts'
 import { abortAgent } from '../agent-service.ts'
+import type { AcpToolContinuation } from '../acp/tool-completion.ts'
 import { runWithApprovalHandler } from '../approval.ts'
 import { runWithAskUserHandler } from '../ask-user.ts'
 import { runWithStagedDiffResolver } from '../diff-queue.ts'
@@ -122,6 +123,15 @@ export interface TurnHostDependencies {
   agentsBusy?: () => boolean
   /** The clock; tests set it. */
   now?: () => number
+  /**
+   * Stop every turn an agent here started on its own, and resolve once they
+   * have stopped (or a bound passed): a quit's `stop-all` takes them too.
+   */
+  stopAgentTurns?: () => Promise<void>
+  /** Stop a thread's work here that no turn of ours runs: a turn its agent started itself. */
+  stopAgent?: (threadId: string) => void
+  /** How long the host waits for an attached app to let a thread's agent go. */
+  releaseTimeoutMs?: number
 }
 
 interface ClientState {
@@ -142,7 +152,7 @@ export class TurnHost {
   private readonly dispatcher: AgentDispatcher
   private readonly transcripts: TurnTranscriptWriter
   private readonly clients = new WeakMap<TurnHostClient, ClientState>()
-  private readonly attachedClients = new WeakSet<TurnHostClient>()
+  private readonly attachedClients = new Set<TurnHostClient>()
   /** Threads with a turn running here, by key, with their project. */
   private readonly running = new Map<
     string,
@@ -157,6 +167,8 @@ export class TurnHost {
   private retiring = false
   /** Since when the host's agents have been at work on their own, while they are. */
   private agentsBusySince: number | null = null
+  /** Asks of the attached apps to let a thread's agent go, by id. */
+  private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   /** The app wrote the profile since this host last read it. */
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
@@ -294,10 +306,19 @@ export class TurnHost {
           })
         return
       }
+      case 'agent-released':
+        this.releaseWaiters.get(message.id)?.(message.released)
+        return
       case 'stop-all': {
         const threadIds = new Set([...this.running.values()].map((turn) => turn.threadId))
         for (const threadId of threadIds) this.stop(threadId, message.reason)
-        void this.whenNothingRuns().then(() => {
+        // And what the agents here started on their own, which no turn of ours runs.
+        const agents = (this.deps.stopAgentTurns?.() ?? Promise.resolve()).catch(
+          (error: unknown) => {
+            this.deps.log(`could not stop the agents' own turns: ${String(error)}`)
+          },
+        )
+        void Promise.all([this.whenNothingRuns(), agents]).then(() => {
           client.send({ t: 'stopped-all' })
         })
         return
@@ -431,6 +452,68 @@ export class TurnHost {
     }
   }
 
+  /**
+   * A bridged tool call of a host turn's agent finished after its turn, or the
+   * user approved one it left waiting: the turn it asked for runs here, as
+   * the app runs one for its own agents (`acp/tool-completion.ts`).
+   */
+  async runToolCompletion(
+    completion: AcpToolContinuation,
+    prompt: string,
+  ): Promise<MachineDispatchResult> {
+    const { projectId, threadId } = completion.owner
+    const turnKey = key(projectId, threadId)
+    if (this.running.has(turnKey) || this.claimed.has(turnKey)) return 'stale'
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: an agent's tool call finished, continuing its turn`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+        this.dispatcher.dispatchMachine({
+          projectId,
+          threadId,
+          operationId: completion.operationId,
+          turnTreeId: completion.turnTreeId,
+          ...(completion.alreadyObserved ? { alreadyObserved: completion.alreadyObserved } : {}),
+          payload: { userContent: prompt, invokedSkills: [], priorTodos: [] },
+        }),
+      )
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.running.delete(turnKey)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: tool continuation ended`)
+    }
+  }
+
+  /**
+   * Have the attached apps let the thread's external agent go, before a turn
+   * this host started itself (a wake, a tool continuation) acquires one here.
+   * True with no app attached (an app gone takes its agents with it), or once
+   * an app says none is left there; false while one still works there, or
+   * when no app answers in time.
+   */
+  releaseInApp(threadId: string): Promise<boolean> {
+    if (this.attachedClients.size === 0) return Promise.resolve(true)
+    const id = randomUUID()
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        settle(false)
+      }, this.deps.releaseTimeoutMs ?? 10_000)
+      timer.unref()
+      const settle = (released: boolean): void => {
+        clearTimeout(timer)
+        this.releaseWaiters.delete(id)
+        resolve(released)
+      }
+      this.releaseWaiters.set(id, settle)
+      for (const client of this.attachedClients) client.send({ t: 'release-agent', id, threadId })
+    })
+  }
+
   /** Run a host turn with its prompts put to the window. */
   private withPrompts<T>(
     projectId: string,
@@ -538,7 +621,10 @@ export class TurnHost {
 
   /** An attached app's line closed. */
   left(client?: TurnHostClient): void {
-    if (client !== undefined) this.deps.inferenceRelay?.left(client)
+    if (client !== undefined) {
+      this.deps.inferenceRelay?.left(client)
+      this.attachedClients.delete(client)
+    }
     this.joined = Math.max(0, this.joined - 1)
     this.armIdle()
   }
@@ -550,6 +636,8 @@ export class TurnHost {
     if (!this.attachedClients.has(client)) {
       this.attachedClients.add(client)
       this.joined += 1
+      // The agents' own work is timed afresh from the next sample with no app.
+      this.agentsBusySince = null
       this.armIdle()
       // Model calls go only to an app of this host's version, never to one
       // that only asked which version serves here.
@@ -589,7 +677,7 @@ export class TurnHost {
       abortAgent(threadId)
     }
     // No turn of ours: a turn the thread's agent started on its own, if any.
-    if (!found && reason === undefined) abortAgent(threadId)
+    if (!found && reason === undefined) (this.deps.stopAgent ?? abortAgent)(threadId)
   }
 
   /** Who may start a turn the thread's external agent began on its own (the host's dispatcher). */

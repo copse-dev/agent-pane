@@ -559,6 +559,55 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("stops the agents' own turns for a quit, and says so only once they stopped", async () => {
+    const agentsStopped = Promise.withResolvers<undefined>()
+    let asked = 0
+    const stoppedHere: string[] = []
+    const { host: turnHost } = host({
+      stopAgentTurns: () => {
+        asked += 1
+        return agentsStopped.promise
+      },
+      stopAgent: (threadId) => stoppedHere.push(threadId),
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
+    await Promise.resolve()
+    assert.equal(asked, 1)
+    assert.ok(!peer.sent.some((m) => m.t === 'stopped-all'), 'not before the agents stopped')
+    agentsStopped.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'stopped-all'), 'stopped-all')
+    // A Stop for a thread with no turn of ours reaches its agent's own turn; a quit's does not.
+    turnHost.handle({ t: 'stop', threadId: 'self-started' }, peer.client)
+    turnHost.handle({ t: 'stop', threadId: 'quitting', reason: 'quit' }, peer.client)
+    assert.deepEqual(stoppedHere, ['self-started'])
+    turnHost.dispose()
+  })
+
+  it('has the attached app let a thread agent go before a turn it started itself', async (context) => {
+    const { host: turnHost } = host({ releaseTimeoutMs: 1_000 })
+    // No app attached: none holds the agent.
+    assert.equal(await turnHost.releaseInApp('t1'), true)
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const asked = turnHost.releaseInApp('t1')
+    const ask = peer.sent.find((m) => m.t === 'release-agent')
+    assert.ok(ask?.t === 'release-agent' && ask.threadId === 't1')
+    turnHost.handle({ t: 'agent-released', id: ask.id, released: true }, peer.client)
+    assert.equal(await asked, true)
+    // An app that does not answer counts as still holding it.
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const silent = turnHost.releaseInApp('t1')
+    context.mock.timers.tick(1_000)
+    assert.equal(await silent, false)
+    // Once the app has gone, nothing is asked.
+    turnHost.left(peer.client)
+    assert.equal(await turnHost.releaseInApp('t1'), true)
+    turnHost.dispose()
+  })
+
   it('stays up while an agent works on a turn it started itself', (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0

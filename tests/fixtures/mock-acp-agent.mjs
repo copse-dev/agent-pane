@@ -297,9 +297,10 @@ agent({ name: 'mock-acp-agent' })
       return { stopReason: 'end_turn' }
     }
 
-    // Which session this is, so a test can tell a live session from a new one.
+    // Which session this is, and in which agent process, so a test can tell a
+    // live session from a new one in a respawned agent that counts from 1 again.
     if (text.includes('which-session')) {
-      await say(`session:${sessionId}`)
+      await say(`session:${sessionId} agent:${process.pid}`)
       return { stopReason: 'end_turn' }
     }
 

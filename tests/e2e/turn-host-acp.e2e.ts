@@ -32,7 +32,7 @@ import { turnHostPids } from './helpers/turn-host-processes.ts'
  *
  * The agent is the mock ACP agent (tests/fixtures/mock-acp-agent.mjs): `ask`
  * asks permission and replies with the answer, `which-session` names its
- * session.
+ * session and its process.
  */
 const PROJECT_ID = 'e2e-turn-host-acp'
 const ROUTE = 'acp:host-fixture#fixture-sonnet'
@@ -84,6 +84,12 @@ async function replyContaining(text: string): Promise<void> {
       ),
     { timeout: 60_000, timeoutMsg: `no reply with "${text}"` },
   )
+}
+
+/** What each `which-session` reply named: the agent's session and its process. */
+async function sessionReplies(): Promise<string[]> {
+  const texts = await $$('.msg-assistant .message-text').map((node) => node.getText())
+  return texts.flatMap((text) => /session:\S+ agent:\d+/.exec(text)?.[0] ?? [])
 }
 
 async function settled(threadId: string): Promise<void> {
@@ -186,6 +192,14 @@ describe('an external agent turn in the background host', function () {
     await replyContaining('session:mock-session-1')
     await settled(threadId)
     assert.ok(turnHostPids(copseUserDataDir()).length > 0, 'the turn ran in a host')
+    const hostLog = join(copseUserDataDir(), 'logs', 'turn-host.log')
+    assert.ok(
+      existsSync(hostLog) &&
+        readFileSync(hostLog, 'utf8').includes(`thread ${threadId}: turn starting`),
+      'the host ran this turn',
+    )
+    const first = (await sessionReplies())[0]
+    assert.ok(first, 'the agent named its session and process')
 
     // The agent asks; the app goes away while it waits.
     await setComposerValue(ASK)
@@ -210,19 +224,16 @@ describe('an external agent turn in the background host', function () {
     await replyContaining('client answered allow')
     await settled(threadId)
 
-    // The same agent session, not a new one.
+    // The same agent session in the same agent process, not a respawned one.
     await setComposerValue(WHICH)
     await submit()
-    await browser.waitUntil(
-      async () =>
-        (await $$('.msg-assistant .message-text').map((node) => node.getText())).filter((reply) =>
-          reply.includes('session:mock-session-1'),
-        ).length === 2,
-      { timeout: 60_000, timeoutMsg: 'the second turn did not find the same session' },
-    )
+    await browser.waitUntil(async () => (await sessionReplies()).length === 2, {
+      timeout: 60_000,
+      timeoutMsg: 'the second turn did not name its session',
+    })
     await settled(threadId)
+    expect(await sessionReplies()).toEqual([first, first])
     const replies = await $$('.msg-assistant .message-text').map((node) => node.getText())
-    expect(replies.some((reply) => reply.includes('session:mock-session-2'))).toBe(false)
 
     // Once each: three prompts, one answer to the question, no Retry card.
     const users = await $$('.messages-list .msg-user .message-text').map((node) => node.getText())

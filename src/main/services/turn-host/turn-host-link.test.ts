@@ -199,6 +199,32 @@ describe('TurnHostLink', () => {
     assert.equal(await lost, false)
   })
 
+  it('tells a host of another version of a Stop too', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host, { version: '9.9.9' })
+    assert.equal(await line.ensureConnected(), false)
+    assert.equal(line.stop('t1'), true)
+    assert.ok(host.sent.some((m) => m.t === 'stop' && m.threadId === 't1'))
+  })
+
+  it("lets this app's agent go when the host starts a turn of the thread itself", async () => {
+    const host = new FakeHost()
+    let idle = false
+    const { link: line } = link(host, { releaseLocalAgent: () => Promise.resolve(idle) })
+    assert.equal(await line.ensureConnected(), true)
+    host.say({ t: 'release-agent', id: 'r1', threadId: 't1' })
+    idle = true
+    host.say({ t: 'release-agent', id: 'r2', threadId: 't1' })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(
+      host.sent.filter((m) => m.t === 'agent-released'),
+      [
+        { t: 'agent-released', id: 'r1', released: false },
+        { t: 'agent-released', id: 'r2', released: true },
+      ],
+    )
+  })
+
   it('tells the host of a Stop for a thread it is not running a turn of', async () => {
     const host = new FakeHost()
     const { link: line } = link(host)

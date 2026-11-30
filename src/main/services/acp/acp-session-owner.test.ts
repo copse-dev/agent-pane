@@ -146,6 +146,41 @@ describe('one process holds a thread’s external agent', () => {
     assert.equal(result.usage.outputTokens, 0)
   })
 
+  it('refuses a busy agent before the turn writes anything or runs hooks', async () => {
+    const threadId = 'busy-early'
+    let asks = 0
+    setAcpSessionElsewhere(
+      () => {
+        asks += 1
+        return Promise.resolve(false)
+      },
+      { busyRetryMs: 1 },
+    )
+    await assert.rejects(
+      runWithThreadExecutionContext(
+        {
+          projectId: 'owner',
+          threadId,
+          projectRoot: root,
+          root,
+          checkoutMode: 'shared',
+          branch: 'main',
+        },
+        () =>
+          runWithActiveRunIdentity(threadId, () =>
+            runAgent(threadId, 'which-session', [], { emit: () => undefined }, new ToolRegistry(), {
+              model: `acp:${AGENT_ID}`,
+            }),
+          ),
+      ),
+      AgentTurnBusyError,
+    )
+    // Refused at the first check, ahead of the model record, meta and hooks: the
+    // agent service's own check never ran.
+    assert.equal(asks, 2)
+    assert.equal(hasActiveAcpTurn(threadId), false)
+  })
+
   it('runs here once the host has let its copy go', async () => {
     const asked: string[] = []
     setAcpSessionElsewhere((threadId) => {

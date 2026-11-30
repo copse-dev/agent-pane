@@ -25,6 +25,7 @@
  */
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
 import { writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
@@ -111,8 +112,10 @@ async function main(): Promise<number> {
     { reloadMcpServers },
     { getPluginService },
     { turnHostCapabilities },
-    { anyActiveAcpTurn, releaseIdleAcpSession },
+    { anyActiveAcpTurn, cancelAllAgentInitiatedAcpTurns, releaseIdleAcpSession },
     { setAgentInitiatedTurnAuthority },
+    { setAcpSessionElsewhere },
+    { setAcpToolCompletionHandler },
   ] = await Promise.all([
     import('../workspace.ts'),
     import('../skills/skills-registry.ts'),
@@ -123,6 +126,8 @@ async function main(): Promise<number> {
     import('./host-can-run.ts'),
     import('../acp/acp-session-pool.ts'),
     import('../acp/agent-initiated-turn.ts'),
+    import('../acp/acp-session-owner.ts'),
+    import('../acp/tool-completion.ts'),
   ])
   // As the app does when its window selects a project or toggles a plugin
   // (workspace-handlers.ts, plugin-handlers.ts).
@@ -184,7 +189,18 @@ async function main(): Promise<number> {
     ...(await testScenarioDependency()),
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
+    stopAgentTurns: async (): Promise<void> => {
+      cancelAllAgentInitiatedAcpTurns()
+      // Each acknowledges its cancel; a quit waits a little for them.
+      const deadline = Date.now() + 5_000
+      while (anyActiveAcpTurn() && Date.now() < deadline) await delay(100)
+    },
   })
+  // A turn this host starts itself (a wake, a tool continuation) has the app
+  // let the thread's agent go first, as the app has the host.
+  setAcpSessionElsewhere((threadId) => host.releaseInApp(threadId))
+  // A bridged call that finished after its turn, or was approved late, continues here.
+  setAcpToolCompletionHandler((completion, prompt) => host.runToolCompletion(completion, prompt))
   // A turn the agent starts on its own takes its thread through this host's dispatcher.
   setAgentInitiatedTurnAuthority(host.agentInitiatedTurns)
   forward = (store, changes): void => {

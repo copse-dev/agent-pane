@@ -402,10 +402,12 @@ export class TurnHostLink {
 
   /**
    * Stop a thread's turn in the host, and a turn its agent there started on
-   * its own. Whether a host of this version was on the line to be told.
+   * its own. Whether a host was on the line to be told.
    */
   stop(threadId: string): boolean {
-    if (!this.ready) return false
+    // Any host on the line, whatever its version: a retiring one may still run
+    // a turn its agent started itself.
+    if (this.connection === null) return false
     this.send({ t: 'stop', threadId })
     return true
   }
@@ -562,6 +564,17 @@ export class TurnHostLink {
       case 'agent-released':
         this.releaseWaiters.get(message.id)?.(message.released)
         return
+      case 'release-agent': {
+        // A turn the host started itself is about to run the thread's agent there.
+        const release =
+          this.deps.releaseLocalAgent ?? ((): Promise<boolean> => Promise.resolve(true))
+        void release(message.threadId)
+          .catch(() => false)
+          .then((released) => {
+            this.send({ t: 'agent-released', id: message.id, released })
+          })
+        return
+      }
       case 'shell-output':
         this.deps.onShellOutput?.(message.chunk, message.taskId)
         return

@@ -12,6 +12,10 @@
     "turns": {
       "protocol": 5,
       "clientToWorker": {
+        "agent-released": [
+          "id",
+          "released"
+        ],
         "approval-answer": [
           "id",
           "response"
@@ -166,6 +170,10 @@
         "refused": [
           "id",
           "reason",
+          "threadId"
+        ],
+        "release-agent": [
+          "id",
           "threadId"
         ],
         "review-diff": [
