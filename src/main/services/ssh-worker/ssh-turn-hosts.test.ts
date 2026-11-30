@@ -712,6 +712,32 @@ describe("an SSH thread's turns on its host", () => {
     )
   })
 
+  it('keeps looking at a turn its host holds past its time limit, answering nothing', async () => {
+    const looks = { held: false }
+    const now = clock.now
+    const admitted: boolean[] = []
+    const run = hosts(connection(false, () => looks.held).connection, 'host', true, () => {
+      looks.held = true
+    })
+    let waits = 0
+    run.deps.wait = (): Promise<void> => {
+      waits++
+      // The turn goes past its four hours while the host still holds it.
+      if (waits === 1) clock.now += 5 * 60 * 60_000
+      admitted.push(run.hosts.admits('dev', 't1'))
+      if (waits === 3) looks.held = false
+      return Promise.resolve()
+    }
+    try {
+      assert.equal(await run.hosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    } finally {
+      clock.now = now
+    }
+    assert.deepEqual(admitted, [false, false, false])
+    assert.ok(run.events.includes('settle t1'))
+    assert.deepEqual(run.hosts.runningThreadIds(), [])
+  })
+
   it('only looks, past its time limit, whether the host let go of a turn', async () => {
     const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
     turnHosts.awaitHost('dev', PROJECT, 't1', {

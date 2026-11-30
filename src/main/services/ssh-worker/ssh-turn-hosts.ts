@@ -289,8 +289,9 @@ export class SshTurnHosts {
   private async resume(threadId: string, turn: WaitingTurn): Promise<void> {
     const { hostId, project, note } = turn
     if (this.running.has(threadId)) {
-      // A first run still ending: it holds the thread again itself if it must.
-      this.waiting.set(threadId, turn)
+      // A first run that already let the host keep it, still ending: kept
+      // for the next connection. A follow under way holds it again itself.
+      if (this.heldThere.has(threadId)) this.waiting.set(threadId, turn)
       return
     }
     this.heldThere.delete(threadId)
@@ -323,7 +324,7 @@ export class SshTurnHosts {
       const late = this.deps.now() - thread.startedAt > TURN_WALL_CLOCK_MS
       const unfollow = late ? (): void => undefined : this.deps.follow(host.link, threadId)
       try {
-        if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
+        if (await this.whileHeld(hostId, host.node, project.id, threadId)) {
           await this.mirror(hostId, host.node, project.id, threadId, turn.seeded)
           await this.deps.repaint?.(project.id, threadId)
         } else {
@@ -343,10 +344,17 @@ export class SshTurnHosts {
     return [...this.running.keys(), ...this.heldThere.keys()]
   }
 
-  /** Whether a host may act for this thread now: a turn of it this app sent there. */
+  /**
+   * Whether a host may act for this thread now: a turn of it this app sent
+   * there, within its time limit.
+   */
   admits(hostId: string, threadId: string, projectId?: string): boolean {
     const thread = this.running.get(threadId)
-    return thread?.hostId === hostId && (projectId === undefined || thread.projectId === projectId)
+    return (
+      thread?.hostId === hostId &&
+      (projectId === undefined || thread.projectId === projectId) &&
+      this.deps.now() - thread.startedAt <= TURN_WALL_CLOCK_MS
+    )
   }
 
   /**
@@ -443,7 +451,7 @@ export class SshTurnHosts {
       return
     }
     host.link.stop(threadId)
-    if (!(await this.whileHeld(hostId, host.node, projectId, threadId, this.deps.now()))) return
+    if (!(await this.whileHeld(hostId, host.node, projectId, threadId))) return
     await this.mirror(hostId, host.node, projectId, threadId, {})
     this.heldThere.delete(threadId)
     this.waiting.delete(threadId)
@@ -551,7 +559,7 @@ export class SshTurnHosts {
         throw new SshThreadRefused(SSH_THREAD_BUSY)
       if (placement === 'host') {
         // A line that dropped ends the run here while the turn goes on there.
-        if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt))
+        if (await this.whileHeld(hostId, host.node, project.id, threadId))
           await this.mirror(hostId, host.node, project.id, threadId, seeded)
         else {
           // Followed again once the host is back, as after a relaunch.
@@ -591,15 +599,16 @@ export class SshTurnHosts {
 
   /**
    * Wait while a turn on the host still holds the thread, so Stop still
-   * reaches it. A host that cannot be read is tried again for a while.
-   * Resolves whether the host let go; false when the app stopped waiting.
+   * reaches it, past the turn's time limit too (the app answers nothing for
+   * it then), so the thread comes back once the host lets go. A host that
+   * cannot be read is tried again for a while. Resolves whether the host let
+   * go; false when the app stopped waiting.
    */
   private async whileHeld(
     hostId: string,
     node: RemoteNode,
     projectId: string,
     threadId: string,
-    startedAt: number,
   ): Promise<boolean> {
     let unread = 0
     for (;;) {
@@ -613,8 +622,7 @@ export class SshTurnHosts {
       )
       if (state !== null && !state.held) return true
       unread = state === null ? unread + 1 : 0
-      if (unread >= HELD_UNREAD_LIMIT || this.deps.now() - startedAt > TURN_WALL_CLOCK_MS)
-        return false
+      if (unread >= HELD_UNREAD_LIMIT) return false
       await this.deps.wait(HELD_RECHECK_MS)
     }
   }
