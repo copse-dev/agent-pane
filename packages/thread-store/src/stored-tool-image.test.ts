@@ -4,7 +4,9 @@ import {
   isStoredToolImageUrl,
   parseStoredToolImageUrl,
   storedToolImageUrl,
+  withStoredImagesOwnedBy,
 } from './stored-tool-image.ts'
+import type { Message } from './thread-types.ts'
 
 const address = {
   projectId: 'proj-1',
@@ -32,5 +34,55 @@ describe('stored tool image references', () => {
     assert.equal(parseStoredToolImageUrl('copse-stored-image:a/b/c/not-a-hash'), null)
     assert.equal(parseStoredToolImageUrl('copse-stored-image:%E0%A4%A/b/c/' + 'a'.repeat(64)), null)
     assert.equal(parseStoredToolImageUrl('copse-stored-image://b/c/' + 'a'.repeat(64)), null)
+  })
+
+  it('points another thread’s references at the owner’s blob, and leaves the rest', () => {
+    const own = storedToolImageUrl({
+      ...address,
+      threadId: 'fork',
+      ref: 'blobs/m1.tool-0-img-0.dataurl',
+    })
+    const message: Message = {
+      id: 'm1',
+      role: 'assistant',
+      content: '',
+      createdAt: 1,
+      toolCalls: [
+        {
+          id: 'c1',
+          name: 'image_gen',
+          args: {},
+          status: 'done',
+          result: null,
+          images: [
+            { dataUrl: storedToolImageUrl(address) },
+            { dataUrl: 'data:image/png;base64,AA' },
+          ],
+          content: [
+            { type: 'content', content: { type: 'text', text: 'Badge' } },
+            {
+              type: 'content',
+              content: {
+                type: 'image',
+                dataUrl: storedToolImageUrl(address),
+                mimeType: 'image/png',
+              },
+            },
+          ],
+        },
+      ],
+    }
+    const owner = { projectId: address.projectId, threadId: 'fork' }
+    const adopted = withStoredImagesOwnedBy(message, owner)
+    assert.deepEqual(adopted.toolCalls.at(0)?.images, [
+      { dataUrl: own },
+      { dataUrl: 'data:image/png;base64,AA' },
+    ])
+    assert.deepEqual(adopted.toolCalls.at(0)?.content?.slice(1), [
+      { type: 'content', content: { type: 'image', dataUrl: own, mimeType: 'image/png' } },
+    ])
+    assert.deepEqual(adopted.toolCalls.at(0)?.content?.[0], message.toolCalls.at(0)?.content?.[0])
+    // A message already pointing at its owner's blobs comes back as itself.
+    assert.equal(withStoredImagesOwnedBy(adopted, owner), adopted)
   })
 })

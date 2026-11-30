@@ -18,6 +18,9 @@
  * recorded, which a read checks before it returns the image.
  */
 
+import { toolImageBlobRef } from './blob-names.ts'
+import type { Message } from './thread-types.ts'
+
 const STORED_TOOL_IMAGE_SCHEME = 'copse-stored-image:'
 const SHA256_HEX = /^[0-9a-f]{64}$/
 
@@ -56,4 +59,51 @@ export function parseStoredToolImageUrl(value: string): StoredToolImageAddress |
     return null
   }
   return { projectId, threadId, ref, sha256 }
+}
+
+/**
+ * `message` with each stored-image reference that names another thread's blob
+ * pointed at the blob `owner` wrote for it. A fork's messages come from its
+ * source with the source's references; saving the fork copies each image into
+ * the fork's own `blobs/`, under the fork's message id, so the window can stop
+ * reading the source, which may delete or rewrite its copy. The sha256 is
+ * unchanged, so a blob that does not hold the same image reads as unavailable.
+ * Returns `message` itself when nothing needs pointing elsewhere.
+ */
+export function withStoredImagesOwnedBy(
+  message: Message,
+  owner: { readonly projectId: string; readonly threadId: string },
+): Message {
+  const toolCalls = message.toolCalls.map((call, toolIndex) => {
+    if (call.images === undefined) return call
+    const moved = new Map<string, string>()
+    const images = call.images.map((image, imageIndex) => {
+      const address = parseStoredToolImageUrl(image.dataUrl)
+      if (
+        address === null ||
+        (address.projectId === owner.projectId && address.threadId === owner.threadId)
+      ) {
+        return image
+      }
+      const dataUrl = storedToolImageUrl({
+        projectId: owner.projectId,
+        threadId: owner.threadId,
+        ref: toolImageBlobRef(message.id, toolIndex, imageIndex),
+        sha256: address.sha256,
+      })
+      moved.set(image.dataUrl, dataUrl)
+      return { ...image, dataUrl }
+    })
+    if (moved.size === 0) return call
+    // An ACP agent's display content repeats the image under the same reference.
+    const content = call.content?.map((item) => {
+      if (item.type !== 'content' || item.content.type !== 'image') return item
+      const dataUrl = moved.get(item.content.dataUrl)
+      return dataUrl === undefined ? item : { ...item, content: { ...item.content, dataUrl } }
+    })
+    return { ...call, images, ...(content !== undefined ? { content } : {}) }
+  })
+  return toolCalls.some((call, index) => call !== message.toolCalls[index])
+    ? { ...message, toolCalls }
+    : message
 }

@@ -7,13 +7,13 @@ import {
   attachHookCards,
   explodeThread,
   foldThread,
-  idPathSegment,
   isToolArgsBlobRef,
   refsOfLine,
   slimToolContent,
   type FileToWrite,
   type RefResolver,
 } from './fold.ts'
+import { idPathSegment } from './blob-names.ts'
 import {
   SPINE_SCHEMA_VERSION,
   parseSpine,

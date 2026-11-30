@@ -388,7 +388,11 @@ image request reads it the same way. Every store write reads references back
 into image bytes before it explodes a message, so the transcript's own files
 never hold one (the history-edit sidecars can, for messages whose blobs stay);
 a reference whose blob is gone or no longer matches is dropped, as a fold
-drops a tool blob that fails its hash check. A thread of a hundred generated
+drops a tool blob that fails its hash check. A thread created from another
+one's messages (a fork, a promoted side chat) therefore gets its own copy of
+each image, and once main has created it the window points its copy's
+references at the new thread's blobs (`withStoredImagesOwnedBy`), so the images
+outlive a source that is deleted or drops them. A thread of a hundred generated
 images folded to over a gigabyte of data URLs: sending it to a window hung the
 main process, and folding it for several readers at once ran main out of heap
 ([`stored-tool-image.ts`](../packages/thread-store/src/stored-tool-image.ts)).

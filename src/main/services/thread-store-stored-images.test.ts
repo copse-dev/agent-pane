@@ -8,11 +8,14 @@ import {
   isStoredToolImageUrl,
   parseStoredToolImageUrl,
   storedToolImageUrl,
+  withStoredImagesOwnedBy,
 } from '@shared/threads/stored-tool-image.ts'
+import { buildForkedThread } from '@shared/store/fork-thread.ts'
 import {
   STORED_IMAGE_MIN_BYTES,
   appendMessage,
   createThread,
+  deleteProjectThread,
   getProjectThread,
   loadThreadMessages,
   readStoredToolImage,
@@ -171,6 +174,28 @@ describe('thread store: large tool images stay on disk', () => {
     assert.equal(references.length, 4)
     assert.ok(references.every((url) => parseStoredToolImageUrl(url)?.threadId === 'thread-copy'))
     assert.deepEqual(await shownImages(loaded[1]), imageUrls(messages[1]))
+  })
+
+  it('points a fork at its own copies once it is created, so they outlive the source', async () => {
+    const source = await getProjectThread(PROJECT, THREAD)
+    assert.ok(source)
+    const fork = buildForkedThread(source)
+    assert.ok(fork)
+    await createThread(PROJECT, fork)
+    const owner = { projectId: PROJECT, threadId: fork.id }
+    const adopted = fork.messages.map((message) => withStoredImagesOwnedBy(message, owner))
+    // The window's adopted copy names exactly what a read of the fork returns.
+    assert.deepEqual(
+      adopted.map(imageUrls),
+      (await loadThreadMessages(PROJECT, fork.id)).map(imageUrls),
+    )
+    await deleteProjectThread(PROJECT, THREAD)
+    assert.deepEqual(
+      await shownImages(fork.messages[1]),
+      [null, null, null, null, ICON, ICON],
+      'the source’s references went with it',
+    )
+    assert.deepEqual(await shownImages(adopted[1]), imageUrls(messages[1]))
   })
 
   it('reads multi-megabyte files with multi-byte text back unchanged', async () => {
