@@ -1326,7 +1326,7 @@ async function runAgentWithInlineCanvas(
   // the turn host's copy still works, the turn is refused as busy before
   // anything of it is recorded, a switch of the thread's model included.
   const assertAcpAgentHere = async (): Promise<void> => {
-    if (!(await releaseAcpSessionElsewhere(threadId)))
+    if (!(await releaseAcpSessionElsewhere(threadId, admission.signal)))
       throw new AgentTurnBusyError(threadId, 'the background turn host')
   }
   const runAcpTurn = async (

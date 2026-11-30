@@ -36,8 +36,11 @@ import {
   cancelAllAgentInitiatedAcpTurns,
   hasActiveAcpTurn,
   reapIdleAcpSessions,
+  releaseIdleAcpSession,
+  ACP_TOOLS_STALE_MS,
   withIdleAcpSession,
 } from './acp-session-pool.ts'
+import { noteAcpSessionActivity } from './acp-session-activity.ts'
 
 /**
  * Persistent per-thread ACP sessions (issue #605), tested against Copse's own
@@ -196,6 +199,28 @@ describe('acp-session-pool', () => {
       assert.equal(entry.open.isClosed(), false)
     })
   }
+
+  it('lets another process have an agent whose unsettled tool call went quiet long ago', async (context) => {
+    const { entry } = await acquireAcpSession({
+      threadId: 'dangling-tool',
+      config: CONFIG,
+      createTransport: makeTransportFactory({ spawns: 0, promptSessions: [] }),
+    })
+    noteAcpSessionActivity(entry.open, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'never-settled',
+      title: 'Run a command',
+      status: 'in_progress',
+    })
+    // Its own checkout cleanup still waits on it, and so does another process, for now.
+    assert.deepEqual(await withIdleAcpSession('dangling-tool', async () => 'unsafe'), {
+      status: 'busy',
+    })
+    assert.equal(await releaseIdleAcpSession('dangling-tool'), false)
+    context.mock.timers.enable({ apis: ['Date'], now: Date.now() + ACP_TOOLS_STALE_MS })
+    assert.equal(await releaseIdleAcpSession('dangling-tool'), true)
+    assert.equal(entry.open.isClosed(), true)
+  })
 
   it('refuses automatic checkout changes while a prompt is outstanding', async () => {
     const entered = Promise.withResolvers<undefined>()

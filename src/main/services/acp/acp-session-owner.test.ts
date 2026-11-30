@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { runAcpAgentFromSettings } from './acp-agent-service.ts'
-import { setAcpSessionElsewhere } from './acp-session-owner.ts'
+import { releaseAcpSessionElsewhere, setAcpSessionElsewhere } from './acp-session-owner.ts'
 import { disposeAllAcpSessions, hasActiveAcpTurn } from './acp-session-pool.ts'
 import { ToolRegistry } from '../tool-registry.ts'
 import { setSetting } from '../storage/settings.ts'
@@ -82,6 +82,22 @@ describe('one process holds a thread’s external agent', () => {
     // Asked again after a pause before refusing, at each of the two checks.
     assert.deepEqual(asked, ['held-there', 'held-there'])
     assert.equal(hasActiveAcpTurn('held-there'), false)
+  })
+
+  it('refuses at once when stopped while it waits to ask again', async () => {
+    let asks = 0
+    setAcpSessionElsewhere(
+      () => {
+        asks += 1
+        return Promise.resolve(false)
+      },
+      { busyRetryMs: 60_000 },
+    )
+    const stop = new AbortController()
+    const refused = releaseAcpSessionElsewhere('stopped-here', stop.signal)
+    stop.abort()
+    assert.equal(await refused, false)
+    assert.equal(asks, 1)
   })
 
   it('runs here once the host has let its copy go', async () => {

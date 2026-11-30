@@ -27,10 +27,18 @@ export function setAcpSessionElsewhere(
 }
 
 /** Whether no other process holds the thread's agent now: false while one still works there. */
-export async function releaseAcpSessionElsewhere(threadId: string): Promise<boolean> {
+export async function releaseAcpSessionElsewhere(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const release = releaseElsewhere
   if (release === null) return true
   if (await release(threadId)) return true
-  await delay(busyRetryMs)
+  try {
+    await delay(busyRetryMs, undefined, signal ? { signal } : {})
+  } catch {
+    // Stopped while waiting: refused at once, which records nothing.
+    return false
+  }
   return release(threadId)
 }

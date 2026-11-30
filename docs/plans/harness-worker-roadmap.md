@@ -320,9 +320,10 @@ Steps:
      in the host's memory while no app is attached. This applies to every host turn.
    - A host turn whose agent needs a terminal sign-in fails with the error. It does not
      offer the in-app sign-in.
-   - A tool call the agent reported and never settled leaves its session busy. In the
-     host that holds the thread's app turns off, and keeps the host up, for up to 30
-     minutes. The pending ids are not cleared when a turn ends.
+   - A tool call the agent reported and never settled leaves its session busy. For
+     another process that lasts until the agent has been quiet for 30 minutes: until
+     then the thread's turns there are refused, and the host stays up. The pending ids
+     are not cleared when a turn ends.
    - A thread's agent moving between the app and the host starts fresh there, from the
      thread's transcript, rather than resuming its session.
 2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there

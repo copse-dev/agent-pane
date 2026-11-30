@@ -932,7 +932,7 @@ async function runAcpAgentTurn(
 
   // The thread's agent lives in one process: one the turn host still holds goes
   // first. `runAgent` asks before recording the turn; this covers other callers.
-  if (!(await releaseAcpSessionElsewhere(options.threadId)))
+  if (!(await releaseAcpSessionElsewhere(options.threadId, options.signal)))
     throw new AgentTurnBusyError(options.threadId, 'the background turn host')
 
   // One attempt = acquire (reuse the thread's live session, or open a fresh
