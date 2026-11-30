@@ -106,13 +106,26 @@ describe('browser guest permission policy', function () {
     await scenario.assertComplete()
   }
 
+  // Consecutive tool turns can share one run rollup that stays open, so a
+  // blind summary click may close it. Open only what is closed, then read the
+  // newest tool in it: the snapshot this turn just took.
+  async function openDetails(details: WebdriverIO.Element): Promise<void> {
+    if (await details.getProperty('open')) return
+    await details.$(':scope > summary').click()
+  }
+
   async function snapshotText(): Promise<string> {
     const rollups = await $$('.tool-card-rollup').getElements()
     const latest = rollups.at(-1)
     assert.ok(latest)
-    await latest.$(':scope > summary').click()
-    await latest.$('[data-tool-id] > summary').click()
-    return latest.$('.tool-result').getText()
+    await openDetails(latest)
+    const tools = await latest.$$('[data-tool-id]').getElements()
+    const tool = tools.at(-1)
+    assert.ok(tool)
+    await openDetails(tool)
+    const result = tool.$('.tool-result')
+    await result.waitForExist({ timeout: 10_000 })
+    return result.getText()
   }
 
   function events(): z.infer<typeof permissionEvent>[] {
