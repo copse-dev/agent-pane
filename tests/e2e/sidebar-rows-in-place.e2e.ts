@@ -30,6 +30,9 @@ function thread(id: string, title: string, at: number): Thread {
       },
     ],
     usage: { inputTokens: 0, outputTokens: 0 },
+    // Known PR refs, so no visible-row PR backfill lands after the rows are
+    // tagged and replaces every thread object (and so every row) with it.
+    prRefs: [],
     lastPromptAt: at,
     createdAt: at,
     updatedAt: at,
@@ -43,6 +46,21 @@ async function tagRows(): Promise<void> {
       row.setAttribute(probe, row.querySelector('.chat-title')?.textContent ?? '')
     }
   }, PROBE)
+}
+
+/**
+ * Tag the rows once the sidebar has settled: startup reads (PR refs, change
+ * summaries) may still redraw every row, which is not what this spec checks.
+ */
+async function tagSettledRows(): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      await tagRows()
+      await browser.pause(300)
+      return (await keptRows()).length === 3
+    },
+    { timeout: 10_000, timeoutMsg: 'the seeded sidebar rows kept redrawing' },
+  )
 }
 
 /** Titles of the rows still carrying the tag, so the nodes that were kept. */
@@ -109,7 +127,7 @@ describe('sidebar rows update in place', () => {
     const turn = await prepareMockTurn('Keep refactoring the loader', [
       { waitFor: 'finish', text: 'The loader now reads settings once.' },
     ])
-    await tagRows()
+    await tagSettledRows()
     await $(`.chat-row*=${HOVERED_TITLE}`).moveTo()
     expect(await hoveredRowTitle()).toBe(HOVERED_TITLE)
 
