@@ -664,6 +664,10 @@ export interface ApiClient {
     listHostKeyProviders: (hostId: string) => Promise<string[]>
     /** Keep a key made for this host alone, or forget it when empty; false when it cannot be encrypted. */
     setHostKey: (hostId: string, provider: string, key: string) => Promise<boolean>
+    /** Whether this host's turns take this computer's own keys ("keep running while closed"). */
+    hostUsesOwnKeys: (hostId: string) => Promise<boolean>
+    /** Opt a host in to, or out of, taking this computer's own keys; false for a host not configured. */
+    setHostUsesOwnKeys: (hostId: string, on: boolean) => Promise<'saved' | 'declined' | 'missing'>
     forgetHostKeys: (hostId: string) => Promise<void>
     connect: (
       hostId: string,
