@@ -126,8 +126,10 @@ describe('turns in the background host', function () {
     const replies = await $$('.msg-assistant .message-text').map((node) => node.getText())
     expect(replies.filter((text) => text.includes(CRASH_REPLY))).toHaveLength(1)
     await $('.stop-btn').waitForDisplayed({ reverse: true, timeout: 15_000 })
+    await expect($$('.messages-list .msg-assistant')).toBeElementsArrayOfSize(1)
     await saveAppScreenshot('turn-host-crash-recovery-complete.png', undefined, async () => {
       await expectAssistantReply(CRASH_REPLY)
+      await expect($$('.messages-list .msg-assistant')).toBeElementsArrayOfSize(1)
       await expect($('.stop-btn')).not.toBeDisplayed()
       await expect($('[data-turn-recovery-card]')).not.toExist()
     })

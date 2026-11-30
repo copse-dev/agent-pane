@@ -25,6 +25,21 @@ import type {
   TranscriptSnapshot,
 } from '@shared/types'
 
+export const TRANSCRIPT_SETTLEMENT_TIMEOUT_MS = 30_000
+
+/** The caller may fail, but issued writes still own the thread until settled. */
+export class TranscriptSettlementTimeoutError extends Error {
+  readonly settled: Promise<void>
+
+  constructor(settled: Promise<void>) {
+    super(
+      'Saving the turn did not finish within 30 seconds. Retry and deletion are unavailable until its pending writes settle.',
+    )
+    this.name = 'TranscriptSettlementTimeoutError'
+    this.settled = settled
+  }
+}
+
 /**
  * Main is the writer of a dispatched turn's transcript.
  *
@@ -112,6 +127,11 @@ export class TurnTranscriptWriter {
   private readonly quitInterrupted = new Set<string>()
   private readonly deps: TurnTranscriptWriterDependencies
   private readonly sessions = new Map<string, Session>()
+  /** A late-attaching window must restore the same prefix as held terminal chunks. */
+  private readonly publications = new Map<
+    string,
+    { session: Session; snapshot: TranscriptSnapshot | undefined }
+  >()
   private revision = 0
   private readonly userAborts = new Map<string, 'send_now' | 'stop'>()
   /**
@@ -174,13 +194,23 @@ export class TurnTranscriptWriter {
    */
   async attach(projectId: string, threadIds: readonly string[]): Promise<void> {
     const listed = new Set(threadIds)
-    const running = [...this.sessions.values()]
+    const running = [
+      ...new Set([
+        ...this.sessions.values(),
+        ...[...this.publications.values()].map((entry) => entry.session),
+      ]),
+    ]
       .filter((session) => session.projectId === projectId && !listed.has(session.threadId))
       .map((session) => session.threadId)
     for (const threadId of [...threadIds, ...running]) {
       // A turn may start or finish during a disk read. Retry until the read
       // and the active session agree, then send without another await.
       for (;;) {
+        const publication = this.publications.get(threadId)
+        if (publication && publication.session.projectId === projectId) {
+          if (publication.snapshot) this.deps.snapshot?.(structuredClone(publication.snapshot))
+          break
+        }
         const before = this.sessions.get(threadId)
         if (before?.pending) {
           await before.seeded
@@ -213,16 +243,27 @@ export class TurnTranscriptWriter {
   }
 
   private sendSnapshot(session: Session): void {
+    const snapshot = this.runtimeSnapshot(session)
+    if (snapshot) this.deps.snapshot?.(snapshot)
+  }
+
+  private runtimeSnapshot(session: Session): TranscriptSnapshot | undefined {
     const thread = getThreadById(session.store, session.threadId)
-    if (thread)
-      this.deps.snapshot?.(
-        structuredClone({
+    return thread
+      ? structuredClone({
           projectId: session.projectId,
           source: 'runtime',
           thread,
           checkpoint: session.reducer.checkpoint(session.threadId),
-        }),
-      )
+        })
+      : undefined
+  }
+
+  private forgetPublication(session: Session): void {
+    if (this.publications.get(session.threadId)?.session === session) {
+      this.publications.delete(session.threadId)
+      this.revision += 1
+    }
   }
 
   begin(projectId: string, threadId: string): TurnTranscript {
@@ -304,6 +345,12 @@ export class TurnTranscriptWriter {
         this.deps.onError?.(error)
       })
       .finally(() => {
+        if (session.fenced) {
+          session.pending = null
+          if (session.ended && this.sessions.get(threadId) === session) this.finish(session)
+          session.markSeeded()
+          return
+        }
         const queued = session.pending ?? []
         session.pending = null
         this.sendSnapshot(session)
@@ -317,6 +364,22 @@ export class TurnTranscriptWriter {
       session.ended = true
       if (!session.pending) this.finish(session)
     }
+    const fence = (): void => {
+      session.fenced = true
+      session.unsubscribe()
+      this.forgetPublication(session)
+      // A read that has not returned issued no writes. Abandon it without
+      // pretending an already-issued write was canceled; its continuation
+      // checks fenced before it can touch the store.
+      if (session.pending !== null && session.writes.size === 0) {
+        session.pending = null
+        session.markSeeded()
+        if (this.sessions.get(threadId) === session) this.sessions.delete(threadId)
+        this.revision += 1
+        session.markDrained()
+        if (this.drains.get(threadId) === session.drained) this.drains.delete(threadId)
+      }
+    }
     return {
       emit: (chunk): void => {
         // A quit drops what the stopped turn says next, its idle status among it.
@@ -325,34 +388,55 @@ export class TurnTranscriptWriter {
         else this.process(session, chunk)
       },
       seal: async (chunks): Promise<() => void> => {
-        await session.seeded
-        const deliveries: (() => void)[] = []
-        for (const chunk of chunks) {
-          if (this.shuttingDown || this.quitInterrupted.has(session.threadId)) break
-          this.process(session, chunk, (threadId, forwarded, stamp) => {
-            const copy = structuredClone(forwarded)
-            const copiedStamp = structuredClone(stamp)
-            deliveries.push(() => {
-              this.deps.forward(threadId, copy, copiedStamp)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            fence()
+            end()
+            reject(new TranscriptSettlementTimeoutError(session.drained))
+          }, TRANSCRIPT_SETTLEMENT_TIMEOUT_MS)
+          timer.unref()
+        })
+        const closing = async (): Promise<() => void> => {
+          await session.seeded
+          if (!session.fenced) {
+            this.publications.set(threadId, { session, snapshot: this.runtimeSnapshot(session) })
+            this.revision += 1
+          }
+          const deliveries: (() => void)[] = []
+          for (const chunk of chunks) {
+            if (this.shuttingDown || this.quitInterrupted.has(session.threadId)) break
+            this.process(session, chunk, (threadId, forwarded, stamp) => {
+              const copy = structuredClone(forwarded)
+              const copiedStamp = structuredClone(stamp)
+              deliveries.push(() => {
+                this.deps.forward(threadId, copy, copiedStamp)
+              })
             })
-          })
+          }
+          end()
+          // As for settled(), write failures retain the existing onError policy.
+          // Await this session only; a timeout cannot cancel its issued writes.
+          await session.drained
+          let published = false
+          return (): void => {
+            if (published || session.fenced) return
+            published = true
+            this.forgetPublication(session)
+            for (const deliver of deliveries) deliver()
+          }
         }
+        try {
+          return await Promise.race([closing(), deadline])
+        } finally {
+          clearTimeout(timer)
+        }
+      },
+      end: (): void => {
         end()
-        // As for settled(), write failures retain the existing onError policy.
-        // Await only this session, never a later turn's drain for the same id.
-        await session.drained
-        let published = false
-        return (): void => {
-          if (published || session.fenced) return
-          published = true
-          for (const deliver of deliveries) deliver()
-        }
+        this.forgetPublication(session)
       },
-      end,
-      fence: (): void => {
-        session.fenced = true
-        session.unsubscribe()
-      },
+      fence,
     }
   }
 
@@ -595,9 +679,11 @@ export class TurnTranscriptWriter {
       this.persistMeta(session)
     }
     session.unsubscribe()
-    if (this.sessions.get(session.threadId) === session) this.sessions.delete(session.threadId)
-    this.userAborts.delete(session.threadId)
-    this.quitInterrupted.delete(session.threadId)
+    if (this.sessions.get(session.threadId) === session) {
+      this.sessions.delete(session.threadId)
+      this.userAborts.delete(session.threadId)
+      this.quitInterrupted.delete(session.threadId)
+    }
     void Promise.allSettled([...session.writes]).then(() => {
       session.markDrained()
       if (this.drains.get(session.threadId) === session.drained) {
