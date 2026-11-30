@@ -263,6 +263,7 @@ import {
   init_sleep,
   init_state,
   init_store,
+  init_stored_tool_image,
   init_theme,
   init_thread_helpers,
   init_thread_hydration,
@@ -308,6 +309,7 @@ import {
   isRightPanelPosition,
   isRuntimeOwnedMessage,
   isSettingsDialogOpen,
+  isStoredToolImageUrl,
   isThemePreference,
   isThreadArchived,
   isThreadGroupMode,
@@ -492,7 +494,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-HDI5JG55.js";
+} from "./chunk-2MQPDGNP.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -900,6 +902,8 @@ var init_remote_interface = __esm({
       "settings:model-pricing",
       "threads:load-project",
       "threads:load-messages",
+      // The tool images `threads:load-messages` sends as references, one at a time.
+      "threads:stored-tool-image",
       "agent:running-thread-ids",
       "agent:suggest-next-step",
       "agent:suggest-follow-ups",
@@ -2469,12 +2473,12 @@ function mountPanelModeControls(store2, api2, opts = {}) {
         if (e.key === "Escape" && overflowOpen) setOverflowOpen(false);
       })
     );
-    const observer = new ResizeObserver(() => {
+    const observer2 = new ResizeObserver(() => {
       syncOverflow?.();
     });
-    observer.observe(controls);
+    observer2.observe(controls);
     const observeChildren = () => {
-      for (const child of controls.children) observer.observe(child);
+      for (const child of controls.children) observer2.observe(child);
     };
     observeChildren();
     const childrenObserver = new MutationObserver(() => {
@@ -2484,7 +2488,7 @@ function mountPanelModeControls(store2, api2, opts = {}) {
     childrenObserver.observe(controls, { childList: true });
     cleanups.push(() => {
       cancelAnimationFrame(overflowFrame);
-      observer.disconnect();
+      observer2.disconnect();
       childrenObserver.disconnect();
     });
   }
@@ -2726,16 +2730,16 @@ function bindTitlebarCompactLayout(titlebar, observedContents) {
       titlebar.classList.toggle(TITLEBAR_COMPACT_CLASS, titlebarNeedsCompact(titlebar));
     });
   };
-  const observer = new ResizeObserver(sync);
-  observer.observe(titlebar);
+  const observer2 = new ResizeObserver(sync);
+  observer2.observe(titlebar);
   observedContents.forEach((element) => {
-    observer.observe(element);
+    observer2.observe(element);
   });
   window.addEventListener("resize", sync, { passive: true });
   sync();
   return () => {
     cancelAnimationFrame(frame);
-    observer.disconnect();
+    observer2.disconnect();
     window.removeEventListener("resize", sync);
     titlebar.classList.remove(TITLEBAR_COMPACT_CLASS);
   };
@@ -3635,7 +3639,7 @@ function createArchivedThreads(store2, api2, onRestored) {
   const element = el("section", { class: "archived-threads", "aria-label": "Archived threads" });
   let generation = 0;
   let selection = "";
-  async function load(projects, query, current) {
+  async function load2(projects, query, current) {
     element.replaceChildren(
       el("div", { class: "sidebar-empty", role: "status" }, "Loading archives\u2026")
     );
@@ -3712,7 +3716,7 @@ function createArchivedThreads(store2, api2, onRestored) {
       const next = JSON.stringify([projects.map((project) => [project.id, project.name]), query]);
       if (selection === next) return;
       selection = next;
-      void load(projects, query, ++generation);
+      void load2(projects, query, ++generation);
     },
     invalidate,
     hide: invalidate
@@ -4314,7 +4318,7 @@ function createThreadFilter(store2, api2, changed) {
   let generation = 0;
   let timer;
   let pending = false;
-  let waiting = false;
+  let waiting2 = false;
   let failed = false;
   const notify = () => {
     try {
@@ -4328,7 +4332,7 @@ function createThreadFilter(store2, api2, changed) {
     clearTimeout(timer);
     matches3.clear();
     pending = false;
-    waiting = false;
+    waiting2 = false;
     failed = false;
     void api2.threads.cancelRequestSearch().catch(() => {
     });
@@ -4344,9 +4348,9 @@ function createThreadFilter(store2, api2, changed) {
       (thread) => thread.archivedAt == null && !filterText(thread.title || "New Thread").includes(query)
     );
     if (candidates.length === 0) return;
-    waiting = true;
+    waiting2 = true;
     timer = setTimeout(() => {
-      waiting = false;
+      waiting2 = false;
       pending = true;
       notify();
       const run4 = async () => {
@@ -4382,7 +4386,7 @@ function createThreadFilter(store2, api2, changed) {
       return pending;
     },
     get waiting() {
-      return waiting;
+      return waiting2;
     },
     get failed() {
       return failed;
@@ -4829,7 +4833,7 @@ function finalReplyText(messages) {
   }
   return null;
 }
-function createFinalReplyCache(load, onLoaded) {
+function createFinalReplyCache(load2, onLoaded) {
   const entries = /* @__PURE__ */ new Map();
   const remember = (key, reply) => {
     entries.delete(key);
@@ -4850,7 +4854,7 @@ function createFinalReplyCache(load, onLoaded) {
     if (known) return known;
     const loading = { state: "loading" };
     remember(request.key, loading);
-    load(request.projectId, request.threadId).then(
+    load2(request.projectId, request.threadId).then(
       (messages) => {
         remember(request.key, { state: "ready", text: finalReplyText(messages) });
         onLoaded();
@@ -5237,10 +5241,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function syncAttention() {
     const activeThreadId = store2.getState().activeThreadId;
     const hidden = isWindowHidden();
-    const waiting = queue.map((req) => req.threadId ? attentionThreadId(store2, req.threadId) : void 0).filter(
+    const waiting2 = queue.map((req) => req.threadId ? attentionThreadId(store2, req.threadId) : void 0).filter(
       (id) => !!id && (hidden || isSettingsDialogOpen() || id !== activeThreadId)
     );
-    setAttentionThreads(store2, "approval", waiting);
+    setAttentionThreads(store2, "approval", waiting2);
     const hiddenBySettings = queue.filter(
       (req) => !req.showWhileSettingsOpen && (!req.threadId || attentionThreadId(store2, req.threadId) === activeThreadId || activeThreadId !== null && proposingThreadId(store2, req.threadId) === activeThreadId)
     ).length;
@@ -6578,9 +6582,9 @@ function createActivityView(api2, store2, sources3, deps, host) {
     const allThreads = collectActivityThreads(store2);
     const approvals = sources3.approvals.pending();
     const questions = sources3.questions.pending();
-    const waiting = new Set(questions.map((request) => request.id));
+    const waiting2 = new Set(questions.map((request) => request.id));
     for (const requestId of drafts.keys()) {
-      if (!waiting.has(requestId)) drafts.delete(requestId);
+      if (!waiting2.has(requestId)) drafts.delete(requestId);
     }
     const everything = deriveActivity({
       threads: allThreads,
@@ -8069,13 +8073,13 @@ function mountProjectsPane(root, store2, api2) {
     openActivityPanel();
   });
   const syncActivityButton = () => {
-    const waiting = getAttentionThreadIds().length;
-    activityBtn.classList.toggle("has-attention", waiting > 0);
-    activityCount.hidden = waiting === 0;
-    activityCount.textContent = waiting > 0 ? String(waiting) : "";
+    const waiting2 = getAttentionThreadIds().length;
+    activityBtn.classList.toggle("has-attention", waiting2 > 0);
+    activityCount.hidden = waiting2 === 0;
+    activityCount.textContent = waiting2 > 0 ? String(waiting2) : "";
     activityBtn.setAttribute(
       "aria-label",
-      waiting === 0 ? "Activity" : `Activity: ${String(waiting)} ${waiting === 1 ? "thread needs" : "threads need"} you`
+      waiting2 === 0 ? "Activity" : `Activity: ${String(waiting2)} ${waiting2 === 1 ? "thread needs" : "threads need"} you`
     );
   };
   syncActivityButton();
@@ -10105,12 +10109,12 @@ function mountProjectsPane(root, store2, api2) {
       const rowThreads = new Map(
         liveBackfillRows.map(({ row: row2, projectId, threadId }) => [row2, { projectId, threadId }])
       );
-      const observer = new IntersectionObserver((entries) => {
-        if (prBackfillObserver !== observer) return;
+      const observer2 = new IntersectionObserver((entries) => {
+        if (prBackfillObserver !== observer2) return;
         const pending = /* @__PURE__ */ new Map();
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
-          observer.unobserve(entry.target);
+          observer2.unobserve(entry.target);
           const thread = rowThreads.get(entry.target);
           if (!thread) continue;
           const requested = prBackfillRequested.get(thread.projectId) ?? /* @__PURE__ */ new Set();
@@ -10155,8 +10159,8 @@ function mountProjectsPane(root, store2, api2) {
           }
         }
       });
-      prBackfillObserver = observer;
-      for (const { row: row2 } of liveBackfillRows) observer.observe(row2);
+      prBackfillObserver = observer2;
+      for (const { row: row2 } of liveBackfillRows) observer2.observe(row2);
     }
     threadChangeRendered = threadChangeSeen;
     const pruneBefore = Date.now() - 2 * THREAD_CHANGE_TTL_MS;
@@ -11471,7 +11475,7 @@ function createInlineWebview(stage, artefact, projectId, threadId, onReady, onFa
   let settled = false;
   let wasConnected = false;
   let timer = null;
-  let observer = null;
+  let observer2 = null;
   const syncSize = () => {
     if (webview.isConnected && stage.isConnected) {
       wasConnected = true;
@@ -11479,8 +11483,8 @@ function createInlineWebview(stage, artefact, projectId, threadId, onReady, onFa
       return;
     }
     if (wasConnected) {
-      observer?.disconnect();
-      observer = null;
+      observer2?.disconnect();
+      observer2 = null;
     }
   };
   const finish = (ready3) => {
@@ -11494,8 +11498,8 @@ function createInlineWebview(stage, artefact, projectId, threadId, onReady, onFa
     if (!webview.isConnected || !stage.isConnected) {
       if (timer) clearTimeout(timer);
       timer = null;
-      observer?.disconnect();
-      observer = null;
+      observer2?.disconnect();
+      observer2 = null;
       settled = true;
       return;
     }
@@ -11513,14 +11517,14 @@ function createInlineWebview(stage, artefact, projectId, threadId, onReady, onFa
   webview.addEventListener("did-fail-load", () => {
     if (loadingArtefact) finish(false);
   });
-  observer = new ResizeObserver(syncSize);
-  observer.observe(stage);
+  observer2 = new ResizeObserver(syncSize);
+  observer2.observe(stage);
   webview.addEventListener("destroyed", () => {
     if (timer) clearTimeout(timer);
     timer = null;
     settled = true;
-    observer?.disconnect();
-    observer = null;
+    observer2?.disconnect();
+    observer2 = null;
   });
   webview.setAttribute("src", "about:blank");
   requestAnimationFrame(syncSize);
@@ -12464,7 +12468,7 @@ function createMermaidFrame(source, options) {
     }
     const channel = new MessageChannel();
     let settled = false;
-    const observer = new MutationObserver((records) => {
+    const observer2 = new MutationObserver((records) => {
       if (!element.isConnected && records.some((record) => Array.from(record.removedNodes).some((node) => node === element || node.contains(element))))
         dispose();
     });
@@ -12473,7 +12477,7 @@ function createMermaidFrame(source, options) {
         return;
       settled = true;
       clearTimeout(timer);
-      observer.disconnect();
+      observer2.disconnect();
       options.signal?.removeEventListener("abort", dispose);
       channel.port1.close();
       channel.port2.close();
@@ -12509,7 +12513,7 @@ function createMermaidFrame(source, options) {
       }
     };
     options.signal?.addEventListener("abort", dispose, { once: true });
-    observer.observe(document, { childList: true, subtree: true });
+    observer2.observe(document, { childList: true, subtree: true });
     element.src = options.url;
   });
   return { element, ready: ready3, dispose };
@@ -15685,7 +15689,7 @@ function createAgentAvatarMotion() {
   const sync = () => {
     if (active2) setMoving(active2, visible && !document.hidden && !reducedMotion.matches);
   };
-  const observer = new window.IntersectionObserver((entries) => {
+  const observer2 = new window.IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (entry.target === active2) visible = entry.isIntersecting;
     }
@@ -15694,7 +15698,7 @@ function createAgentAvatarMotion() {
   const setActive = (img) => {
     if (active2 === img) return;
     if (active2) {
-      observer.unobserve(active2);
+      observer2.unobserve(active2);
       setMoving(active2, false);
       active2.removeAttribute("data-avatar-active");
     }
@@ -15702,7 +15706,7 @@ function createAgentAvatarMotion() {
     visible = false;
     if (active2) {
       active2.setAttribute("data-avatar-active", "");
-      observer.observe(active2);
+      observer2.observe(active2);
     }
   };
   reducedMotion.addEventListener("change", sync);
@@ -15711,7 +15715,7 @@ function createAgentAvatarMotion() {
     setActive,
     dispose: () => {
       setActive(null);
-      observer.disconnect();
+      observer2.disconnect();
       reducedMotion.removeEventListener("change", sync);
       document.removeEventListener("visibilitychange", sync);
     }
@@ -16613,7 +16617,7 @@ function bindPrLinkPreviews(root, gh) {
       return;
     }
     const gen = requestGen;
-    const load = () => {
+    const load2 = () => {
       hoverTimer = null;
       if (disposed || activeLink !== link || gen !== requestGen) return;
       show2(ref, null);
@@ -16625,8 +16629,8 @@ function bindPrLinkPreviews(root, gh) {
         if (activeLink === link && gen === requestGen) hide2();
       });
     };
-    if (immediate) load();
-    else hoverTimer = setTimeout(load, HOVER_DELAY_MS);
+    if (immediate) load2();
+    else hoverTimer = setTimeout(load2, HOVER_DELAY_MS);
   }
   const onPointerOver = (event) => {
     if (event.pointerType === "touch") return;
@@ -19859,6 +19863,74 @@ var init_reviewer_input3 = __esm({
   }
 });
 
+// src/renderer/views/stored-tool-image-source.ts
+function markUnavailable(img) {
+  img.dataset[STATE] = "unavailable";
+  img.classList.add("stored-image-unavailable");
+  img.alt = UNAVAILABLE_ALT;
+}
+function load(target) {
+  const entry = waiting.get(target);
+  if (entry === void 0) return;
+  waiting.delete(target);
+  const { img, read } = entry;
+  const url = img.dataset[URL_KEY];
+  if (url === void 0 || img.dataset[STATE] !== "pending") return;
+  img.dataset[STATE] = "loading";
+  read(url).then(
+    (dataUrl) => {
+      if (img.dataset[URL_KEY] !== url) return;
+      if (dataUrl === null) {
+        markUnavailable(img);
+        return;
+      }
+      img.src = dataUrl;
+      img.dataset[STATE] = "loaded";
+    },
+    () => {
+      if (img.dataset[URL_KEY] === url) markUnavailable(img);
+    }
+  );
+}
+function nearViewport() {
+  if (typeof IntersectionObserver === "undefined") return null;
+  observer ??= new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer?.unobserve(entry.target);
+        load(entry.target);
+      }
+    },
+    { rootMargin: "1500px 0px" }
+  );
+  return observer;
+}
+function setTranscriptImageSource(img, src, read = readFromMain) {
+  if (!isStoredToolImageUrl(src)) {
+    img.src = src;
+    return;
+  }
+  img.dataset[URL_KEY] = src;
+  img.dataset[STATE] = "pending";
+  waiting.set(img, { img, read });
+  const watcher = nearViewport();
+  if (watcher) watcher.observe(img);
+  else load(img);
+}
+var STATE, URL_KEY, UNAVAILABLE_ALT, observer, waiting, readFromMain;
+var init_stored_tool_image_source = __esm({
+  "src/renderer/views/stored-tool-image-source.ts"() {
+    init_stored_tool_image();
+    STATE = "storedImageState";
+    URL_KEY = "storedImageUrl";
+    UNAVAILABLE_ALT = "Image unavailable: it is no longer in this thread\u2019s store.";
+    observer = null;
+    waiting = /* @__PURE__ */ new WeakMap();
+    readFromMain = (url) => window.api.threads.storedToolImage(url);
+  }
+});
+
 // src/renderer/controller/resend-message.ts
 function lastResendableMessage(thread) {
   const queued = queuedMessageIds(thread);
@@ -20126,7 +20198,7 @@ function mountConversationSearch(root) {
   let ranges = [];
   let currentIdx = 0;
   let debounce = null;
-  let observer = null;
+  let observer2 = null;
   function messagesList() {
     return root.querySelector(".messages-list");
   }
@@ -20243,13 +20315,13 @@ function mountConversationSearch(root) {
     if (!alreadyOpen) {
       const container = messagesList();
       if (container) {
-        observer = new MutationObserver(() => {
+        observer2 = new MutationObserver(() => {
           if (debounce) clearTimeout(debounce);
           debounce = setTimeout(() => {
             runSearch(true);
           }, 120);
         });
-        observer.observe(container, { childList: true, subtree: true, characterData: true });
+        observer2.observe(container, { childList: true, subtree: true, characterData: true });
       }
     }
     input.focus();
@@ -20268,8 +20340,8 @@ function mountConversationSearch(root) {
       clearTimeout(debounce);
       debounce = null;
     }
-    observer?.disconnect();
-    observer = null;
+    observer2?.disconnect();
+    observer2 = null;
     ranges = [];
     currentIdx = 0;
     clearHighlights();
@@ -21568,10 +21640,10 @@ function createAcpContentBlock(block, context, workspaceRoot, previewImageDataUr
     if (context === "tool" && previewImageDataUrls?.has(block.dataUrl)) {
       const img2 = el("img", {
         class: "tool-result-preview-image",
-        src: block.dataUrl,
         alt: label2,
         loading: "lazy"
       });
+      setTranscriptImageSource(img2, block.dataUrl);
       attachImageExpand(img2, label2);
       return el(
         "figure",
@@ -21582,10 +21654,10 @@ function createAcpContentBlock(block, context, workspaceRoot, previewImageDataUr
     }
     const img = el("img", {
       class: `message-image acp-content-image${context === "tool" ? " tool-result-image" : ""}`,
-      src: block.dataUrl,
       alt: label2,
       loading: "lazy"
     });
+    setTranscriptImageSource(img, block.dataUrl);
     attachImageExpand(img, label2, imageGallery?.items, imageGallery?.index);
     return img;
   }
@@ -21828,7 +21900,7 @@ function fillHookInspector(body, detail) {
   const empty2 = hookRunDetailEmptyReason(detail);
   if (empty2 !== null) body.append(el("div", { class: "hook-card-raw-status" }, empty2));
 }
-function createHookCardInspector(card, load) {
+function createHookCardInspector(card, load2) {
   const body = el("div", { class: "hook-card-raw-body" });
   const inspector = el(
     "details",
@@ -21841,7 +21913,7 @@ function createHookCardInspector(card, load) {
     if (!inspector.open || requested) return;
     requested = true;
     body.append(el("div", { class: "hook-card-raw-status" }, "Reading the recorded run\u2026"));
-    void load(card.id).then(
+    void load2(card.id).then(
       (detail) => {
         fillHookInspector(body, detail);
       },
@@ -21855,7 +21927,7 @@ function createHookCardInspector(card, load) {
   });
   return inspector;
 }
-function createHookCard(card, load) {
+function createHookCard(card, load2) {
   const cardEl = el("details", {
     class: "hook-card",
     "data-hook-id": card.hookId,
@@ -21881,7 +21953,7 @@ function createHookCard(card, load) {
   for (const line of hookCardDetailLines(card)) {
     detail.append(el("div", { class: "hook-card-detail-line" }, line));
   }
-  cardEl.append(header, detail, createHookCardInspector(card, load));
+  cardEl.append(header, detail, createHookCardInspector(card, load2));
   return cardEl;
 }
 function buildMessageOriginMarker(origin, editedByUser, showCommand) {
@@ -21945,7 +22017,7 @@ function hookGroupSummaryLabel(cards) {
   }
   return `No changes \xB7 ${ran}`;
 }
-function createHookCardHost(messageId, cards, load) {
+function createHookCardHost(messageId, cards, load2) {
   const host = el("div", {
     class: "hook-card-host",
     "data-hook-cards-for": messageId
@@ -21965,7 +22037,7 @@ function createHookCardHost(messageId, cards, load) {
     el("span", { class: "hook-status-icon", "aria-label": status }, hookCardStatusIcon(status))
   );
   const body = el("div", { class: "hook-card-group-body" });
-  for (const card of cards) body.append(createHookCard(card, load));
+  for (const card of cards) body.append(createHookCard(card, load2));
   group.append(header, body);
   host.append(group);
   return host;
@@ -23503,12 +23575,12 @@ function mountConversation(root, store2, api2, options = {}) {
     const msg = getActiveThread(store2)?.messages.find((m2) => m2.id === messageId);
     const cards = msg?.hookCards ?? [];
     if (!msgEl || cards.length === 0) return;
-    const load = (runId) => {
+    const load2 = (runId) => {
       const projectId = store2.getState().activeProjectId;
       if (projectId === null) return Promise.resolve({ found: false });
       return api2.hooks.runDetail(projectId, threadId, runId);
     };
-    msgEl.after(createHookCardHost(messageId, cards, load));
+    msgEl.after(createHookCardHost(messageId, cards, load2));
   }
   function renderMessageReview(threadId, messageId, drawn) {
     if (threadId !== store2.getState().activeThreadId) return;
@@ -24320,6 +24392,7 @@ var init_conversation = __esm({
     init_reviewer_input3();
     init_reviewer_input();
     init_render_signature();
+    init_stored_tool_image_source();
     init_tool_card_refresh();
     init_message_queue();
     init_fork_thread3();
@@ -24406,8 +24479,8 @@ function mountClientActionOffers(api2, read, composerRoot = document.body) {
     })().catch(() => {
     });
   });
-  const observer = new MutationObserver(refresh);
-  observer.observe(document.body, { attributes: true, subtree: true, attributeFilter: ["open"] });
+  const observer2 = new MutationObserver(refresh);
+  observer2.observe(document.body, { attributes: true, subtree: true, attributeFilter: ["open"] });
   const composerObserver = new MutationObserver(refresh);
   composerObserver.observe(composerRoot, { childList: true, subtree: true });
   refresh();
@@ -24415,7 +24488,7 @@ function mountClientActionOffers(api2, read, composerRoot = document.body) {
     refresh,
     destroy: () => {
       destroyed = true;
-      observer.disconnect();
+      observer2.disconnect();
       composerObserver.disconnect();
       unsubscribe();
       void api2.clientActions.publish(null).catch(() => {
@@ -53662,7 +53735,7 @@ function mountPlanDocumentEditor(onChange, onSelection, identity = { id: "plan",
   addFormat("Redo", redoIcon, () => {
     editor.chain().focus().redo().run();
   });
-  function load(markdown) {
+  function load2(markdown) {
     original = markdown;
     source.value = markdown;
     passage = null;
@@ -53677,7 +53750,7 @@ function mountPlanDocumentEditor(onChange, onSelection, identity = { id: "plan",
     const markdown = value();
     sourceMode = useSource;
     if (useSource) source.value = markdown;
-    else load(markdown);
+    else load2(markdown);
     host.hidden = useSource;
     source.hidden = !useSource;
     passage = null;
@@ -53706,7 +53779,7 @@ function mountPlanDocumentEditor(onChange, onSelection, identity = { id: "plan",
       return value();
     },
     set value(markdown) {
-      load(markdown);
+      load2(markdown);
     },
     get readOnly() {
       return locked;
@@ -56615,11 +56688,11 @@ function bindFooterCompactLayout(footer, onChange) {
       }
     });
   };
-  const observer = new ResizeObserver(sync);
-  observer.observe(footer);
-  for (const control of footer.children) observer.observe(control);
+  const observer2 = new ResizeObserver(sync);
+  observer2.observe(footer);
+  for (const control of footer.children) observer2.observe(control);
   const inputBar = footer.closest("#input-bar");
-  if (inputBar) observer.observe(inputBar);
+  if (inputBar) observer2.observe(inputBar);
   const mutations = new MutationObserver(sync);
   mutations.observe(footer, {
     subtree: true,
@@ -56634,7 +56707,7 @@ function bindFooterCompactLayout(footer, onChange) {
     isCompact: () => footer.classList.contains("is-compact"),
     destroy: () => {
       cancelAnimationFrame(frame);
-      observer.disconnect();
+      observer2.disconnect();
       mutations.disconnect();
       window.removeEventListener("resize", sync);
     }
@@ -56819,9 +56892,50 @@ function download(blob, fileName) {
   a.click();
   URL.revokeObjectURL(url);
 }
-function downloadThreadJsonl(thread) {
-  const blob = new Blob([threadToJsonl(thread)], { type: "application/x-ndjson" });
-  download(blob, `${threadExportBaseName(thread)}.jsonl`);
+async function threadWithStoredImages(thread, read) {
+  const references = /* @__PURE__ */ new Set();
+  for (const message2 of thread.messages)
+    for (const call of message2.toolCalls) {
+      for (const image of call.images ?? [])
+        if (isStoredToolImageUrl(image.dataUrl)) references.add(image.dataUrl);
+      for (const item of call.content ?? [])
+        if (item.type === "content" && item.content.type === "image" && isStoredToolImageUrl(item.content.dataUrl))
+          references.add(item.content.dataUrl);
+    }
+  if (references.size === 0) return thread;
+  const images = /* @__PURE__ */ new Map();
+  for (const reference of references) images.set(reference, await read(reference));
+  const withImages = (call) => {
+    const callImages = call.images?.flatMap((image) => {
+      if (!isStoredToolImageUrl(image.dataUrl)) return [image];
+      const dataUrl = images.get(image.dataUrl) ?? null;
+      return dataUrl === null ? [] : [{ ...image, dataUrl }];
+    });
+    const content = call.content?.flatMap((item) => {
+      if (item.type !== "content" || item.content.type !== "image" || !isStoredToolImageUrl(item.content.dataUrl))
+        return [item];
+      const dataUrl = images.get(item.content.dataUrl) ?? null;
+      return dataUrl === null ? [] : [{ ...item, content: { ...item.content, dataUrl } }];
+    });
+    const { images: _images, content: _content, ...rest } = call;
+    return {
+      ...rest,
+      ...callImages !== void 0 && callImages.length > 0 ? { images: callImages } : {},
+      ...content !== void 0 ? { content } : {}
+    };
+  };
+  return {
+    ...thread,
+    messages: thread.messages.map((message2) => ({
+      ...message2,
+      toolCalls: message2.toolCalls.map(withImages)
+    }))
+  };
+}
+async function downloadThreadJsonl(api2, thread) {
+  const complete = await threadWithStoredImages(thread, (url) => api2.threads.storedToolImage(url));
+  const blob = new Blob([threadToJsonl(complete)], { type: "application/x-ndjson" });
+  download(blob, `${threadExportBaseName(complete)}.jsonl`);
 }
 async function downloadThreadArchive(api2, projectId, thread) {
   const { bytes: bytes2 } = await api2.threads.exportArchive(projectId, thread.id);
@@ -56830,6 +56944,7 @@ async function downloadThreadArchive(api2, projectId, thread) {
 var init_export_thread = __esm({
   "src/renderer/export-thread.ts"() {
     init_export_jsonl2();
+    init_stored_tool_image();
     init_export_jsonl2();
   }
 });
@@ -59172,7 +59287,10 @@ ${context}` : text;
       hidden: () => !store2.getState().developerMode || !threadHasExportableContent(getActiveThread(store2)),
       onClick: () => {
         const thread = getActiveThread(store2);
-        if (threadHasExportableContent(thread)) downloadThreadJsonl(thread);
+        if (!threadHasExportableContent(thread)) return;
+        void downloadThreadJsonl(api2, thread).catch((error) => {
+          showErrorToast("Export conversation failed", error);
+        });
       }
     },
     {
@@ -59364,7 +59482,9 @@ ${context}` : text;
   function shareTrace() {
     const thread = getActiveThread(store2);
     if (!threadHasExportableContent(thread)) return;
-    downloadThreadJsonl(thread);
+    void downloadThreadJsonl(api2, thread).catch((error) => {
+      showErrorToast("Export conversation failed", error);
+    });
     void api2.shell.openExternal(buildShareTraceIssueUrl(thread)).catch((error) => {
       showErrorToast("Share trace failed", error);
     });
@@ -61262,10 +61382,10 @@ ${reply}`);
       updateCheckoutControl();
     })
   ];
-  const observer = new MutationObserver(() => {
+  const observer2 = new MutationObserver(() => {
     updateComposerPlaceholder();
   });
-  observer.observe(followUps.root, { attributes: true, attributeFilter: ["hidden"] });
+  observer2.observe(followUps.root, { attributes: true, attributeFilter: ["hidden"] });
   const advisoryStrips = [
     guardedYolo.element,
     branchWarning,
@@ -61316,7 +61436,7 @@ ${reply}`);
       document.removeEventListener("keydown", disarmStopOnOtherKey, true);
       clearStopPending();
       document.removeEventListener("click", closeCheckoutMenu);
-      observer.disconnect();
+      observer2.disconnect();
       topEdgeObserver.disconnect();
       followUps.destroy();
       nextStepHint.destroy();
@@ -72502,18 +72622,18 @@ function sameTokens(a, b2) {
 }
 function watchEditorTheme(onChange, root = document.documentElement) {
   let current = readEditorThemeTokens(root);
-  const observer = new MutationObserver(() => {
+  const observer2 = new MutationObserver(() => {
     const next = readEditorThemeTokens(root);
     if (sameTokens(current, next)) return;
     current = next;
     onChange(next);
   });
-  observer.observe(root, {
+  observer2.observe(root, {
     attributes: true,
     attributeFilter: ["data-theme", "data-tint-palette", "data-tint-strength", "style"]
   });
   return () => {
-    observer.disconnect();
+    observer2.disconnect();
   };
 }
 function installMonacoEditorTheme(monaco) {
@@ -72726,13 +72846,13 @@ async function setGitFileDiffModel(diffEditorSource, monaco, diff, host, isCurre
   return true;
 }
 function observeDiffHostLayout(host, getDiffEditor) {
-  const observer = new ResizeObserver(() => {
+  const observer2 = new ResizeObserver(() => {
     if (!viewerVisible(host)) return;
     getDiffEditor()?.layout();
   });
-  observer.observe(host);
+  observer2.observe(host);
   return () => {
-    observer.disconnect();
+    observer2.disconnect();
   };
 }
 var diffModelVersion, attachedViewModels, presentedDiffs, pendingPresentations, attachedDiffIds;
@@ -75191,7 +75311,7 @@ function attachDiffLineComments(diffEditor, drafts, getContext) {
     );
   }
   function clearZones() {
-    for (const observer of resizeObservers.splice(0)) observer.disconnect();
+    for (const observer2 of resizeObservers.splice(0)) observer2.disconnect();
     if (zoneIds.length === 0) return;
     const ids = zoneIds;
     zoneIds = [];
@@ -75225,7 +75345,7 @@ function attachDiffLineComments(diffEditor, drafts, getContext) {
     editor.changeViewZones((accessor) => {
       const id = accessor.addZone(zone);
       zoneIds.push(id);
-      const observer = new ResizeObserver(() => {
+      const observer2 = new ResizeObserver(() => {
         const height = Math.ceil(domNode.scrollHeight);
         if (height <= 0 || height === zone.heightInPx) return;
         zone.heightInPx = height;
@@ -75233,8 +75353,8 @@ function attachDiffLineComments(diffEditor, drafts, getContext) {
           layout.layoutZone(id);
         });
       });
-      observer.observe(card);
-      resizeObservers.push(observer);
+      observer2.observe(card);
+      resizeObservers.push(observer2);
     });
   }
   function render2() {
@@ -75885,8 +76005,8 @@ function mountGitChangesPane(listRoot, viewerRoot, store2, api2, monaco) {
     const owner = lineCommentOwner();
     const count = owner ? lineComments.list(owner.key).length : 0;
     commentsBar.hidden = count === 0;
-    const waiting = pendingBatch !== null && pendingBatch.owner === owner?.key;
-    commentsCount.textContent = count === 0 ? "" : `${lineCommentBatchLabel(count)}${waiting ? " \xB7 in the composer" : ""}`;
+    const waiting2 = pendingBatch !== null && pendingBatch.owner === owner?.key;
+    commentsCount.textContent = count === 0 ? "" : `${lineCommentBatchLabel(count)}${waiting2 ? " \xB7 in the composer" : ""}`;
   }
   async function sendLineComments() {
     const owner = lineCommentOwner();
@@ -88975,8 +89095,8 @@ function mountAskUserDialog(api2, store2) {
   }
   function syncAttention() {
     const activeThreadId = store2.getState().activeThreadId;
-    const waiting = queue.map((req) => req.threadId ? attentionThreadId(store2, req.threadId) : void 0).filter((id) => !!id && id !== activeThreadId);
-    setAttentionThreads(store2, "ask", waiting);
+    const waiting2 = queue.map((req) => req.threadId ? attentionThreadId(store2, req.threadId) : void 0).filter((id) => !!id && id !== activeThreadId);
+    setAttentionThreads(store2, "ask", waiting2);
     for (const listener of [...changeListeners]) listener();
   }
   function renderActive() {
@@ -89121,9 +89241,9 @@ function mountAskUserDialog(api2, store2) {
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("blur", releaseEscape);
-  const observer = new MutationObserver(() => {
+  const observer2 = new MutationObserver(() => {
     if (!dialog.isConnected) {
-      observer.disconnect();
+      observer2.disconnect();
       if (presentationTimer !== void 0) window.clearTimeout(presentationTimer);
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("keyup", onKeyUp, true);
@@ -89132,7 +89252,7 @@ function mountAskUserDialog(api2, store2) {
     }
     scheduleNext();
   });
-  observer.observe(document.body, {
+  observer2.observe(document.body, {
     attributes: true,
     attributeFilter: ["open"],
     childList: true,
@@ -93626,8 +93746,8 @@ function bindChatComposerLayout(store2, onActivityHome) {
   };
   sync();
   requestAnimationFrame(sync);
-  const observer = new ResizeObserver(sync);
-  observer.observe(input, { box: "border-box" });
+  const observer2 = new ResizeObserver(sync);
+  observer2.observe(input, { box: "border-box" });
   window.addEventListener("resize", sync, { passive: true });
   const unsubs = [
     // Which thread, and whether it is the empty Activity home.
@@ -93638,7 +93758,7 @@ function bindChatComposerLayout(store2, onActivityHome) {
     unsubs.forEach((u3) => {
       u3();
     });
-    observer.disconnect();
+    observer2.disconnect();
     window.removeEventListener("resize", sync);
   };
 }
