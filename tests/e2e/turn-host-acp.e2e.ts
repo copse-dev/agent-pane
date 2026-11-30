@@ -75,6 +75,17 @@ async function settled(threadId: string): Promise<void> {
     timeoutMsg: 'the host turn did not finish',
   })
   await $('.stop-btn').waitForDisplayed({ reverse: true, timeout: 30_000 })
+  // The host writes the thread idle before it tells the app the turn ended;
+  // until then the app still counts the turn as running, and a prompt sent
+  // meanwhile would wait in the queue instead of opening protected review.
+  await browser.waitUntil(
+    async () =>
+      !(await browser.execute(
+        async (id) => (await window.api.agent.runningThreadIds()).includes(id),
+        threadId,
+      )),
+    { timeout: 30_000, timeoutMsg: 'the app still counts the host turn as running' },
+  )
 }
 
 describe('an external agent turn in the background host', function () {
