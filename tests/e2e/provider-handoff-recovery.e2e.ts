@@ -15,6 +15,8 @@ import { saveAppScreenshot } from './helpers/screenshot.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 
 const MODEL = 'qwen/qwen3.6-35b-a3b'
+// Report the fake server's loaded window; the 8K fallback cannot fit tool schemas.
+const CONTEXT_WINDOW = 128_000
 const NEW_GOAL = 'NEW_PROVIDER_GOAL_72f4'
 let root = ''
 let localCalls = 0
@@ -32,8 +34,16 @@ const server = createServer((request, response) => {
       response.end(
         JSON.stringify(
           request.url.includes('/api/')
-            ? { models: [{ key: MODEL, type: 'llm' }] }
-            : { data: [{ id: MODEL }] },
+            ? {
+                models: [
+                  {
+                    key: MODEL,
+                    type: 'llm',
+                    loaded_instances: [{ config: { context_length: CONTEXT_WINDOW } }],
+                  },
+                ],
+              }
+            : { data: [{ id: MODEL, context_length: CONTEXT_WINDOW }] },
         ),
       )
       return
