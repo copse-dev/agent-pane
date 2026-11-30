@@ -12,7 +12,7 @@ import { delimiter, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { $, $$, browser, expect } from '@wdio/globals'
 import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
-import { composerText, setComposerValue } from './helpers/composer.ts'
+import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 import {
@@ -51,29 +51,6 @@ async function selectedThreadId(): Promise<string> {
   const threadId = await row.getAttribute('data-thread-id')
   assert.ok(threadId, 'a thread is selected')
   return threadId
-}
-
-/**
- * Send the composer's prompt. With the e2e branch mock (`COPSE_PANEL_MOCK_BRANCH`)
- * naming a branch the seeded repository lacks, the first turn can bind the
- * thread to the default branch, and the next send then asks whether to
- * continue on the mocked one: it does.
- */
-async function submit(): Promise<void> {
-  await $('.submit-btn').click()
-  await browser.waitUntil(
-    async () => {
-      const proceed = $('.composer-branch-continue-btn')
-      if (await proceed.isDisplayed()) {
-        await proceed.click()
-        if ((await composerText()).trim() !== '') await $('.submit-btn').click()
-      }
-      const dirty = $('.composer-dirty-send-btn')
-      if (await dirty.isDisplayed()) await dirty.click()
-      return (await composerText()).trim() === ''
-    },
-    { timeout: 30_000, interval: 200, timeoutMsg: 'The composer prompt did not submit' },
-  )
 }
 
 async function replyContaining(text: string): Promise<void> {
@@ -188,7 +165,7 @@ describe('an external agent turn in the background host', function () {
   it('keeps going while the app is gone, and keeps its agent session', async () => {
     const threadId = await selectedThreadId()
     await setComposerValue(WHICH)
-    await submit()
+    await submitComposer()
     await replyContaining('session:mock-session-1')
     await settled(threadId)
     assert.ok(turnHostPids(copseUserDataDir()).length > 0, 'the turn ran in a host')
@@ -203,7 +180,7 @@ describe('an external agent turn in the background host', function () {
 
     // The agent asks; the app goes away while it waits.
     await setComposerValue(ASK)
-    await submit()
+    await submitComposer()
     await $('#approval-dialog').waitForDisplayed({ timeout: 60_000 })
     const mainPid = await browser.execute(
       async () =>
@@ -226,7 +203,7 @@ describe('an external agent turn in the background host', function () {
 
     // The same agent session in the same agent process, not a respawned one.
     await setComposerValue(WHICH)
-    await submit()
+    await submitComposer()
     await browser.waitUntil(async () => (await sessionReplies()).length === 2, {
       timeout: 60_000,
       timeoutMsg: 'the second turn did not name its session',
