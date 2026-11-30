@@ -62,7 +62,9 @@ describe('first prompt navigation', () => {
         this.callback = callback
       }
       observe(target: Element): void {
-        observers.set(target, () => this.callback([], this))
+        observers.set(target, () => {
+          this.callback([], this)
+        })
       }
       unobserve(target: Element): void {
         observers.delete(target)
