@@ -630,6 +630,46 @@ describe("an SSH thread's turns on its host", () => {
     )
   })
 
+  it('sends a Stop again when the line was lost just after it was sent', async () => {
+    const looks = { unreadable: true }
+    const base = connection(false, () => true)
+    const conn: SshConnection = {
+      ...base.connection,
+      execArgv: (argv, options) =>
+        looks.unreadable && (argv[2] ?? '').includes('prefixHash')
+          ? Promise.resolve({ code: 1, stdout: '', stderr: 'gone' })
+          : base.connection.execArgv(argv, options),
+    }
+    const { hosts: turnHosts, events, deps } = hosts(conn, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    // Sent, then the host cannot be read until the app stops looking.
+    assert.equal(turnHosts.stop('t1'), true)
+    for (let i = 0; i < 1_000 && !events.includes('stop t1'); i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    for (let i = 0; i < 200; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+
+    // Back: the Stop goes again before the turn is followed.
+    looks.unreadable = false
+    deps.wait = (): Promise<void> => new Promise<void>(() => undefined)
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && !events.includes('follow'); i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(events.filter((event) => event === 'stop t1').length, 2)
+    assert.ok(events.lastIndexOf('stop t1') < events.indexOf('follow'))
+  })
+
   it('notes what a followed turn spends, and a relaunch goes on from it', async () => {
     const { hosts: turnHosts, deps } = hosts(connection(false, () => true).connection, 'host')
     const written: unknown[] = []
@@ -672,7 +712,7 @@ describe("an SSH thread's turns on its host", () => {
     )
   })
 
-  it('only holds, for a Stop, a turn found past its time limit', async () => {
+  it('only looks, past its time limit, whether the host let go of a turn', async () => {
     const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
     turnHosts.awaitHost('dev', PROJECT, 't1', {
       hostId: 'dev',
@@ -685,7 +725,8 @@ describe("an SSH thread's turns on its host", () => {
         queueMicrotask(resolve)
       })
     assert.ok(!events.includes('follow'))
-    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.ok(events.includes('settle t1'))
+    assert.deepEqual(turnHosts.runningThreadIds(), [])
   })
 
   it('finds the SSH host of a project, and none for a local or missing one', () => {

@@ -262,14 +262,11 @@ export class SshTurnHosts {
 
   /**
    * Keep a thread its host holds as running, so Stop can reach it, and follow
-   * it again once the host is back; past the turn's time limit there is
-   * nothing left to follow it for, so it waits only for a Stop.
+   * it again once the host is back.
    */
   private holdThere(threadId: string, turn: WaitingTurn): void {
     this.heldThere.set(threadId, { hostId: turn.hostId, projectId: turn.project.id })
-    if (this.deps.now() - turn.note.startedAt <= TURN_WALL_CLOCK_MS)
-      this.waiting.set(threadId, turn)
-    else this.waiting.delete(threadId)
+    this.waiting.set(threadId, turn)
   }
 
   /** The host is reachable again: follow each turn found waiting on it. */
@@ -321,7 +318,10 @@ export class SshTurnHosts {
       thread.link = host.link
       // Stopped while the host was reached: it reaches the host now.
       if (thread.stopped) host.link.stop(threadId)
-      const unfollow = this.deps.follow(host.link, threadId)
+      // Past its time limit the app answers nothing more for it: it only
+      // looks whether the host let go, to bring the thread back.
+      const late = this.deps.now() - thread.startedAt > TURN_WALL_CLOCK_MS
+      const unfollow = late ? (): void => undefined : this.deps.follow(host.link, threadId)
       try {
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
           await this.mirror(hostId, host.node, project.id, threadId, turn.seeded)
@@ -433,11 +433,12 @@ export class SshTurnHosts {
 
   /** Reach the host again to stop a turn it held, then bring the thread back. */
   private async stopHeld(threadId: string, hostId: string, projectId: string): Promise<void> {
+    // Sent again when the host is back, before the turn is followed again,
+    // in case this one never reaches it.
+    const waiting = this.waiting.get(threadId)
+    if (waiting !== undefined) waiting.stopped = true
     const host = await this.host(hostId)
     if (host === null) {
-      // Sent when the host is back, before the turn is followed again.
-      const waiting = this.waiting.get(threadId)
-      if (waiting !== undefined) waiting.stopped = true
       this.deps.log(`[ssh-worker] ${hostId} is out of reach; ${threadId} keeps running there`)
       return
     }
