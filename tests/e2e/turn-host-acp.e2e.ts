@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -111,15 +118,22 @@ describe('an external agent turn in the background host', function () {
     if (this.currentTest?.state !== 'failed') return
     const shown = await browser.execute(() => ({
       composer: document.querySelector('.prompt-input')?.textContent ?? null,
-      alerts: [...document.querySelectorAll('[role="alert"], [role="status"], .toast')].map(
-        (node) => node.textContent.trim(),
-      ),
+      alerts: [
+        ...document.querySelectorAll('[role="alert"], [role="status"], .toast, .composer-banner'),
+      ]
+        .filter((node) => node instanceof HTMLElement && node.offsetParent !== null)
+        .map((node) => node.textContent.trim()),
       messages: [...document.querySelectorAll('.messages-list .message-text')].map((node) =>
         node.textContent.trim().slice(0, 200),
       ),
       submitDisabled: document.querySelector('.submit-btn')?.hasAttribute('disabled') ?? null,
     }))
     console.log(`[turn-host-acp] window: ${JSON.stringify(shown)}`)
+    for (const threadId of readdirSync(join(e2eWorkspaceDir(), PROJECT_ID))) {
+      const meta = join(e2eWorkspaceDir(), PROJECT_ID, threadId, 'meta.json')
+      if (existsSync(meta))
+        console.log(`[turn-host-acp] ${threadId} meta: ${readFileSync(meta, 'utf8')}`)
+    }
     const log = join(copseUserDataDir(), 'logs', 'turn-host.log')
     if (existsSync(log))
       console.log(
