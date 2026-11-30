@@ -21,6 +21,11 @@ export interface FakeSshHost {
   takeDown: () => void
   /** Make the host reachable again. Nothing reconnects until the app asks. */
   bringUp: () => void
+  /**
+   * Kill the socket forwards the app opened, as a lost connection would. The
+   * relays are detached, so they outlive an app killed outright.
+   */
+  dropForwards: () => void
   /** Restore PATH and delete the scratch state. Call from `after`. */
   remove: () => void
 }
@@ -49,6 +54,17 @@ export function installFakeSshHost(options: FakeSshHostOptions = {}): FakeSshHos
     COPSE_E2E_FAKE_SSH_STATE: stateDir,
   })
   const hostDown = join(stateDir, 'host-down')
+  const dropForwards = (): void => {
+    for (const name of readdirSync(stateDir))
+      if (name.startsWith('relay-')) {
+        try {
+          process.kill(Number(readFileSync(join(stateDir, name), 'utf8').trim()))
+        } catch {
+          // already gone
+        }
+        rmSync(join(stateDir, name), { force: true })
+      }
+  }
   return {
     remoteRoot,
     takeDown: (): void => {
@@ -57,17 +73,11 @@ export function installFakeSshHost(options: FakeSshHostOptions = {}): FakeSshHos
     bringUp: (): void => {
       rmSync(hostDown, { force: true })
     },
+    dropForwards,
     remove: (): void => {
       writeE2eEnv({ PATH: originalPath, COPSE_E2E_FAKE_SSH_STATE: undefined })
-      // Socket forwards the app left open (the stub's relays).
-      for (const name of readdirSync(stateDir))
-        if (name.startsWith('relay-')) {
-          try {
-            process.kill(Number(readFileSync(join(stateDir, name), 'utf8').trim()))
-          } catch {
-            // already gone
-          }
-        }
+      // Socket forwards the app left open.
+      dropForwards()
       rmSync(stateDir, { recursive: true, force: true })
       rmSync(remoteRoot, { recursive: true, force: true })
       if (remoteHome !== undefined) rmSync(remoteHome, { recursive: true, force: true })
