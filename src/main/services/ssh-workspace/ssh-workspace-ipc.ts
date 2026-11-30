@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { ipcMain } from 'electron'
+import { dialog, ipcMain } from 'electron'
 import type { SshConnectionState } from '@shared/types/ssh-workspace.ts'
 import {
   assertMainFrameSender,
@@ -10,16 +10,19 @@ import {
   zSshHostId,
 } from '../../ipc/ipc-guards.ts'
 import { readSshConfigAliases } from './ssh-config.ts'
-import { hostFromSshConfigAlias, listConfiguredSshHosts } from './hosts.ts'
+import { findConfiguredSshHost, hostFromSshConfigAlias, listConfiguredSshHosts } from './hosts.ts'
 import { getSshConnectionManager } from './connection-manager.ts'
 import { listRemoteDirectory, registerRemoteWorkspaceRoot } from './remote-directory.ts'
 import { z } from 'zod'
 import { forgetSshCredentials } from './ssh-credential-cache.ts'
 import { listStoredSshCredentialHostIds } from './ssh-credential-store.ts'
 import {
+  destinationOf,
   forgetSshHostKeys,
   setSshHostKey,
+  setSshHostUsesOwnKeys,
   sshHostKeyProviders,
+  sshHostUsesOwnKeys,
 } from '../ssh-worker/ssh-host-keys.ts'
 import { LEASED_KEY_MAX } from '../turn-host/turn-host-protocol.ts'
 
@@ -68,6 +71,40 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
     )
     return setSshHostKey(hostId, provider, key)
   })
+
+  ipcMain.handle('ssh-workspace:host-uses-own-keys', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return sshHostUsesOwnKeys(parseIpcArgs(zSshHostId, rawArgs))
+  })
+
+  // "Keep running while this computer is closed": this computer's own keys go
+  // with each of the host's turns. Turning it on asks in a native dialog that
+  // names the address read here, so the renderer alone cannot send the keys.
+  ipcMain.handle(
+    'ssh-workspace:set-host-uses-own-keys',
+    async (event, ...rawArgs): Promise<'saved' | 'declined' | 'missing'> => {
+      assertMainFrameSender(event, win)
+      const [hostId, on] = parseIpcArgs(z.tuple([zSshHostId, z.boolean()]), rawArgs)
+      const host = findConfiguredSshHost(hostId)
+      const shown = destinationOf(hostId)
+      if (host === undefined || shown === null) return 'missing'
+      if (on && !sshHostUsesOwnKeys(hostId)) {
+        const target = `${host.user ? `${host.user}@` : ''}${host.host}${host.port ? `:${String(host.port)}` : ''}`
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'warning',
+          buttons: ['Send my keys', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          message: `Send your API keys to ${target}?`,
+          detail:
+            'Each turn on this host will take your API keys with it, so it keeps running while this computer is closed. Anyone who can use your account on that host, and its administrators, can copy them while a turn runs and keep using them until you revoke them at the provider.',
+        })
+        if (response !== 0) return 'declined'
+      }
+      // Bound to the address the dialog named: a host moved meanwhile is not opted in.
+      return setSshHostUsesOwnKeys(hostId, on, shown) ? 'saved' : 'missing'
+    },
+  )
 
   ipcMain.handle('ssh-workspace:forget-host-keys', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)

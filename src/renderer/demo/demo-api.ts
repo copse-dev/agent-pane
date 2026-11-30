@@ -977,6 +977,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       forgetCredentials: resolvedVoid,
       listHostKeyProviders: emptyArray,
       setHostKey: () => resolved(false),
+      hostUsesOwnKeys: () => resolved(false),
+      setHostUsesOwnKeys: () => resolved('missing' as const),
       forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
@@ -1146,6 +1148,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           incomplete: false,
         }),
       cancelRequestSearch: () => resolvedVoid(),
+      // Demo transcripts carry their images inline; there is no thread store.
+      storedToolImage: () => Promise.resolve(null),
       loadMessages: (_projectId: string, threadId: string) =>
         scenario.holdThreadHydration === true
           ? new Promise<never>(() => undefined)

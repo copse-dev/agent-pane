@@ -133,6 +133,108 @@ describe('TurnHostLink', () => {
     assert.deepEqual(line.runningThreadIds(), [])
   })
 
+  it("lets the app's own agent go before the host runs an external agent's turn", async () => {
+    const host = new FakeHost()
+    host.capabilities = {
+      roles: ['turns'],
+      models: { chatgptPlan: false, externalAgents: true, remoteAgents: false },
+      pluginRuntimes: false,
+      sandbox: true,
+    }
+    host.respond = (message, reply): void => {
+      if (message.t !== 'dispatch') return
+      reply({ t: 'accepted', id: message.id, threadId: message.threadId })
+      reply({ t: 'ended', id: message.id, threadId: message.threadId })
+    }
+    const asked: string[] = []
+    let idleHere = false
+    const { link: line } = link(host, {
+      releaseLocalAgent: (threadId) => {
+        asked.push(threadId)
+        return Promise.resolve(idleHere)
+      },
+    })
+    const acp: TurnNeeds = { model: 'acp:codex', pluginRuntimes: false, sandbox: false }
+    // Still at work here (a turn it started itself): the turn stays here too.
+    assert.equal(await line.run('p1', 't1', 'Hello', acp), 'app')
+    assert.equal(dispatched(host), 0)
+    idleHere = true
+    assert.equal(await line.run('p1', 't1', 'Hello', acp), 'host')
+    // A turn on Copse's own loop has no agent to let go.
+    assert.equal(await line.run('p1', 't2', 'Hello', PLAIN), 'host')
+    assert.deepEqual(asked, ['t1', 't1'])
+  })
+
+  it('asks the host to let a thread agent go, and counts silence as busy', async (context) => {
+    const host = new FakeHost()
+    const { link: line } = link(host, { releaseTimeoutMs: 1_000 })
+    // No host answers: none holds the agent.
+    host.reachable = false
+    assert.equal(await line.releaseAgent('t1'), true)
+    assert.equal(line.stop('t1'), false)
+    // A host that hosts no external agents holds none either.
+    host.reachable = true
+    assert.equal(await line.releaseAgent('t1'), true)
+    assert.ok(!host.sent.some((m) => m.t === 'release-agent'))
+    host.drop()
+    host.capabilities = {
+      roles: ['turns'],
+      models: { chatgptPlan: false, externalAgents: true, remoteAgents: false },
+      pluginRuntimes: false,
+      sandbox: true,
+    }
+    let busy = false
+    host.respond = (message, reply): void => {
+      if (message.t === 'release-agent' && !busy)
+        reply({ t: 'agent-released', id: message.id, released: true })
+    }
+    assert.equal(await line.releaseAgent('t1'), true)
+    busy = true
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const silent = line.releaseAgent('t1')
+    context.mock.timers.tick(1_000)
+    assert.equal(await silent, false)
+    // A line lost while it waits: the host may live on, so the agent may too.
+    context.mock.timers.reset()
+    const lost = line.releaseAgent('t1')
+    host.drop()
+    assert.equal(await lost, false)
+  })
+
+  it('tells a host of another version of a Stop too', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host, { version: '9.9.9' })
+    assert.equal(await line.ensureConnected(), false)
+    assert.equal(line.stop('t1'), true)
+    assert.ok(host.sent.some((m) => m.t === 'stop' && m.threadId === 't1'))
+  })
+
+  it("lets this app's agent go when the host starts a turn of the thread itself", async () => {
+    const host = new FakeHost()
+    let idle = false
+    const { link: line } = link(host, { releaseLocalAgent: () => Promise.resolve(idle) })
+    assert.equal(await line.ensureConnected(), true)
+    host.say({ t: 'release-agent', id: 'r1', threadId: 't1' })
+    idle = true
+    host.say({ t: 'release-agent', id: 'r2', threadId: 't1' })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(
+      host.sent.filter((m) => m.t === 'agent-released'),
+      [
+        { t: 'agent-released', id: 'r1', released: false },
+        { t: 'agent-released', id: 'r2', released: true },
+      ],
+    )
+  })
+
+  it('tells the host of a Stop for a thread it is not running a turn of', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host)
+    assert.equal(await line.ensureConnected(), true)
+    assert.equal(line.stop('t9'), true)
+    assert.ok(host.sent.some((m) => m.t === 'stop' && m.threadId === 't9'))
+  })
+
   it('runs a turn in the app when the host said it cannot run what the turn needs', async () => {
     const host = new FakeHost()
     host.respond = (message, reply): void => {
@@ -403,6 +505,32 @@ describe('TurnHostLink', () => {
     assert.deepEqual(
       host.sent.filter((m) => m.t === 'approval-answer'),
       [{ t: 'approval-answer', id: 'a1', response: { approved: true, remember: false } }],
+    )
+  })
+
+  it('answers an approval it could not ask as unanswered, not as the user denying it', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host, {
+      askUser: () => Promise.reject(new Error('no window')),
+    })
+    assert.ok(await line.ensureConnected())
+    host.say({
+      t: 'approval',
+      id: 'a9',
+      projectId: 'p1',
+      threadId: 't1',
+      request: { title: 'Run ls?', body: 'ls', type: 'shell' },
+    })
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    assert.deepEqual(
+      host.sent.filter((m) => m.t === 'approval-answer'),
+      [
+        {
+          t: 'approval-answer',
+          id: 'a9',
+          response: { approved: false, remember: false, resolution: 'unavailable' },
+        },
+      ],
     )
   })
 

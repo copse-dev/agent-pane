@@ -1,5 +1,6 @@
 import { sha256Hex } from '@copse/std/sha256.ts'
-import { idPathSegment, type ExplodedMessage } from './fold.ts'
+import type { ExplodedMessage } from './fold.ts'
+import { idPathSegment } from './blob-names.ts'
 
 /**
  * Stage a replacement message without overwriting a file the live spine still
