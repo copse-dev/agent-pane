@@ -2,12 +2,7 @@ import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { z } from 'zod'
 import { prRefSchema } from '@shared/git/thread-pr-relations.ts'
 import { defineHandler, defineSenderHandler } from './define-handler.ts'
-import {
-  defineSenderRootHandler,
-  senderProjectId,
-  senderProjectRoot,
-} from './sender-project-root.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { defineSenderRootHandler, senderProjectId } from './sender-project-root.ts'
 import {
   ghCreatePrForThreadArgs,
   ghPrFileDiffArgs,
@@ -149,23 +144,11 @@ export function registerGhHandlers(win: BrowserWindow): void {
   )
   // PR lifecycle write actions. They mutate GitHub state, so each asserts a
   // main-frame sender (the `defineHandler` default) before acting.
-  defineSenderHandler(
+  defineSenderRootHandler(
     win,
     'gh:merge-pr',
     ghPrMergeArgs,
-    async (sender, owner, repo, number, headSha) => {
-      const root = senderProjectRoot(sender)
-      if (
-        !(await confirmNativeAction(sender, {
-          title: 'Merge pull request?',
-          detail: `Merge ${owner}/${repo}#${String(number)} at head commit ${headSha}.\n\nThis publishes the pull request changes to its base branch on GitHub.`,
-          approveLabel: 'Merge pull request',
-        }))
-      ) {
-        return { ok: false, message: 'Merge cancelled' }
-      }
-      return mergePr(root, { owner, repo, number }, headSha)
-    },
+    (root, owner, repo, number, headSha) => mergePr(root, { owner, repo, number }, headSha),
     { errors: 'per-argument' },
   )
   //
