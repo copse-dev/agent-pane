@@ -305,7 +305,10 @@ Steps:
    the app runs one (a machine continuation, a delegated prompt, a turn the host refused),
    it asks the host to let its copy go (`release-agent`). While either copy still works,
    the turn stays where that copy is, or is refused as busy. A host of another version is
-   asked too, and a retiring host waits for its agents to finish before it exits. A turn the agent starts on
+   asked too, and a retiring host waits for its agents to finish before it exits. An
+   agent's own work keeps the host up for at most 30 minutes. A busy answer is asked
+   again once after 2 seconds before the turn is refused, since a refused turn is queued
+   again at once. A turn the agent starts on
    its own in the host takes the thread through the host's dispatcher. Stop reaches such a
    turn there, and it keeps the host from exiting idle.
 
@@ -317,6 +320,9 @@ Steps:
      in the host's memory while no app is attached. This applies to every host turn.
    - A host turn whose agent needs a terminal sign-in fails with the error. It does not
      offer the in-app sign-in.
+   - A tool call the agent reported and never settled leaves its session busy. In the
+     host that holds the thread's app turns off, and keeps the host up, for up to 30
+     minutes. The pending ids are not cleared when a turn ends.
    - A thread's agent moving between the app and the host starts fresh there, from the
      thread's transcript, rather than resuming its session.
 2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there

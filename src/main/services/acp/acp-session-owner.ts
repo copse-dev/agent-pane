@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 /**
  * A thread's external agent lives in one process at a time: two processes must
  * never write one agent session (`acp-session-pool.ts`). With turns in the
@@ -9,14 +11,26 @@
  */
 let releaseElsewhere: ((threadId: string) => Promise<boolean>) | null = null
 
+/**
+ * How long a turn waits before it asks once more, and then is refused as busy.
+ * A refused turn is queued again at once, so a busy answer comes no sooner.
+ */
+let busyRetryMs = 2_000
+
 /** How this process asks another to let a thread's agent go; null for none. */
 export function setAcpSessionElsewhere(
   release: ((threadId: string) => Promise<boolean>) | null,
+  options: { busyRetryMs?: number } = {},
 ): void {
   releaseElsewhere = release
+  busyRetryMs = options.busyRetryMs ?? 2_000
 }
 
 /** Whether no other process holds the thread's agent now: false while one still works there. */
-export function releaseAcpSessionElsewhere(threadId: string): Promise<boolean> {
-  return releaseElsewhere?.(threadId) ?? Promise.resolve(true)
+export async function releaseAcpSessionElsewhere(threadId: string): Promise<boolean> {
+  const release = releaseElsewhere
+  if (release === null) return true
+  if (await release(threadId)) return true
+  await delay(busyRetryMs)
+  return release(threadId)
 }

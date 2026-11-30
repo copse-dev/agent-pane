@@ -1322,17 +1322,20 @@ async function runAgentWithInlineCanvas(
   // after the user accepted the offer to switch. Both need the identical run —
   // abort registration, advisor bridge, partial-transcript salvage — so it lives
   // in one closure rather than being duplicated down the remote-agent path.
+  // The thread's agent lives in one process (`acp-session-owner.ts`): while
+  // the turn host's copy still works, the turn is refused as busy before
+  // anything of it is recorded, a switch of the thread's model included.
+  const assertAcpAgentHere = async (): Promise<void> => {
+    if (!(await releaseAcpSessionElsewhere(threadId)))
+      throw new AgentTurnBusyError(threadId, 'the background turn host')
+  }
   const runAcpTurn = async (
     acpRunAgentId: string,
     acpRunModel: string | undefined,
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
-    // The thread's agent lives in one process (`acp-session-owner.ts`): while
-    // the turn host's copy still works, this turn is refused as busy before
-    // anything of it is recorded.
-    if (!(await releaseAcpSessionElsewhere(threadId)))
-      throw new AgentTurnBusyError(threadId, 'the background turn host')
+    await assertAcpAgentHere()
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)
@@ -1751,6 +1754,7 @@ async function runAgentWithInlineCanvas(
       ...(resolved.blockedRemoteAgent.model ? { model: resolved.blockedRemoteAgent.model } : {}),
     })
     if (choice) {
+      await assertAcpAgentHere()
       const switched = parseAcpModelSelection(choice.modelValue)
       recordThreadModel(threadId, choice.modelValue)
       setActiveRunModel(choice.modelValue)
@@ -1880,6 +1884,7 @@ async function runAgentWithInlineCanvas(
       return resultWithOutcome(emptyTurn)
     }
 
+    await assertAcpAgentHere()
     const switched = parseAcpModelSelection(choice.modelValue)
     recordThreadModel(threadId, choice.modelValue)
     setActiveRunModel(choice.modelValue)

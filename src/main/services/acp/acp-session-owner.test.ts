@@ -71,12 +71,16 @@ function turn(threadId: string, prompt: string): Promise<unknown> {
 describe('one process holds a thread’s external agent', () => {
   it('runs nothing here while the host’s copy of the agent still works', async () => {
     const asked: string[] = []
-    setAcpSessionElsewhere((threadId) => {
-      asked.push(threadId)
-      return Promise.resolve(false)
-    })
+    setAcpSessionElsewhere(
+      (threadId) => {
+        asked.push(threadId)
+        return Promise.resolve(false)
+      },
+      { busyRetryMs: 1 },
+    )
     await assert.rejects(turn('held-there', 'which-session'), AgentTurnBusyError)
-    assert.deepEqual(asked, ['held-there'])
+    // Asked again after a pause before refusing, at each of the two checks.
+    assert.deepEqual(asked, ['held-there', 'held-there'])
     assert.equal(hasActiveAcpTurn('held-there'), false)
   })
 

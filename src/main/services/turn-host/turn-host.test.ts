@@ -23,7 +23,7 @@ import {
 import type { HostToApp, TurnHostClient } from './turn-host-protocol.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import { TurnHost } from './turn-host.ts'
+import { AGENT_BUSY_LIMIT_MS, TurnHost } from './turn-host.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 
 let root = ''
@@ -587,6 +587,24 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     busy = false
     context.mock.timers.tick(5_000)
     assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
+  it('stops waiting on an agent that stays busy past the limit', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let now = 0
+    const { host: turnHost } = host({
+      idleMs: 1_000,
+      onIdle: () => (idle += 1),
+      agentsBusy: () => true,
+      now: () => now,
+    })
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 0)
+    now = AGENT_BUSY_LIMIT_MS
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1, 'a tool call the agent never settled does not hold the host for good')
     turnHost.dispose()
   })
 

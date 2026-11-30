@@ -82,6 +82,13 @@ export const TURN_HOST_IDLE_MS = 10 * 60_000
 /** How often a retiring host looks again at agents still at work. */
 const RETIRING_RECHECK_MS = 5_000
 
+/**
+ * How long an agent's own work keeps the host up. An agent can leave a tool
+ * call it reported unsettled for good (`acp-session-activity.ts`); past this,
+ * the host stops waiting on it.
+ */
+export const AGENT_BUSY_LIMIT_MS = 30 * 60_000
+
 export interface TurnHostDependencies {
   registry: ToolRegistry
   log: (line: string) => void
@@ -113,6 +120,8 @@ export interface TurnHostDependencies {
   releaseAgent?: (threadId: string) => Promise<boolean>
   /** Whether an external agent here still works (a turn it started itself, say). */
   agentsBusy?: () => boolean
+  /** The clock; tests set it. */
+  now?: () => number
 }
 
 interface ClientState {
@@ -146,6 +155,8 @@ export class TurnHost {
   private joined = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private retiring = false
+  /** Since when the host's agents have been at work on their own, while they are. */
+  private agentsBusySince: number | null = null
   /** The app wrote the profile since this host last read it. */
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
@@ -734,7 +745,7 @@ export class TurnHost {
     // A retiring host has nothing more to wait for once its turns are over,
     // and its agents' turns they started themselves.
     if (this.retiring) {
-      if (this.deps.agentsBusy?.() !== true) {
+      if (!this.agentsStillBusy()) {
         this.deps.onIdle()
         return
       }
@@ -750,11 +761,21 @@ export class TurnHost {
       this.idleTimer = null
       // A background command a turn left running, or an agent still at work
       // on a turn it started itself, keeps the host up.
-      if (listBackgroundProcessPids().length > 0 || this.deps.agentsBusy?.() === true)
-        this.armIdle()
+      if (listBackgroundProcessPids().length > 0 || this.agentsStillBusy()) this.armIdle()
       else this.deps.onIdle()
     }, this.deps.idleMs ?? TURN_HOST_IDLE_MS)
     this.idleTimer.unref()
+  }
+
+  /** Whether an agent's own work still keeps the host up: for at most `AGENT_BUSY_LIMIT_MS`. */
+  private agentsStillBusy(): boolean {
+    if (this.deps.agentsBusy?.() !== true) {
+      this.agentsBusySince = null
+      return false
+    }
+    const now = (this.deps.now ?? Date.now)()
+    this.agentsBusySince ??= now
+    return now - this.agentsBusySince < AGENT_BUSY_LIMIT_MS
   }
 
   /** Stop counting down; for shutdown. */
