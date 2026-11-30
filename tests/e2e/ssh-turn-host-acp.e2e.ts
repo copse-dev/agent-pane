@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { installFakeSshHost, type FakeSshHost } from './helpers/fake-ssh.ts'
 import {
+  e2eWorkspaceDir,
   readSeededSettings,
   resetUserData,
   seedEmptyProject,
@@ -195,6 +196,18 @@ describe("a coding agent's turn on an SSH host with the laptop closed", function
     await submitComposer()
     const dialog = $('#approval-dialog')
     await dialog.waitForDisplayed({ timeout: 60_000 })
+    // What the next launch reads to wait for the host: the thread still
+    // running here, with a note of the turn its host was given.
+    const threadDir = join(e2eWorkspaceDir(), PROJECT_ID, threadId)
+    await browser.waitUntil(
+      () =>
+        existsSync(join(threadDir, 'ssh-host-turn.json')) &&
+        /"status":\s*"running"/.test(readFileSync(join(threadDir, 'meta.json'), 'utf8')),
+      {
+        timeout: 10_000,
+        timeoutMsg: 'the thread was not kept as running on its host before the laptop closed',
+      },
+    )
     const mainPid = await browser.execute(
       async () =>
         (await window.api.processManager.snapshot()).processes.find((row) => row.type === 'App')

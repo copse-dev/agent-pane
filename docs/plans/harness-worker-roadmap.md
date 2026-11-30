@@ -364,7 +364,9 @@ Steps:
    followed turn ended has the app look at the host every second for up to 10 seconds,
    rather than refusing the prompt as still running until its next look 15 seconds later.
    The window's answer carries how it settled and which device answered, so the host's
-   line says so.
+   line says so. The app also saves the thread as running when it gives the host the turn, as
+   the next launch waits for the host only for a thread it finds running: a laptop that
+   closed within seconds of a host turn starting left it waiting on the window's save.
 
    Still open:
 

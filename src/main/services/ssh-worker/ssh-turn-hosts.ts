@@ -7,7 +7,7 @@ import { isRecord } from '@shared/unknown-value.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { getSshConnectionManager, type SshConnection } from '../ssh-workspace/connection-manager.ts'
-import { loadProjectThreadMetas } from '../thread-store.ts'
+import { loadProjectThreadMetas, updateMeta } from '../thread-store.ts'
 import {
   createTurnHostLink,
   settleInterrupted,
@@ -918,7 +918,16 @@ export function createSshTurnHosts(
         ? Promise.resolve(undefined)
         : sshHostKeyLease(hostId, models, expiresAt, undefined, undefined, connection.host)
     },
-    notes: { write: writeSshHostTurnNote, clear: clearSshHostTurnNote },
+    notes: {
+      // Kept as running here too, at once: the next launch waits for the host
+      // only for a thread it finds running, and the window's own save of
+      // that can come after the laptop has closed.
+      write: async (projectId, threadId, note): Promise<void> => {
+        await writeSshHostTurnNote(projectId, threadId, note)
+        await updateMeta(projectId, threadId, { status: 'running' })
+      },
+      clear: clearSshHostTurnNote,
+    },
     refused: keepRefusedPrompt,
     ...(repaint ? { repaint } : {}),
   })
