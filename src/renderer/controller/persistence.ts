@@ -8,6 +8,7 @@ import { backgroundProjectOf } from './background-threads.ts'
 import { isApplyingRuntimeOwnedChunk, isRuntimeOwnedMessage } from './runtime-transcript.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import type { RendererStorageKey } from '@shared/storage-keys.ts'
+import { withStoredImagesOwnedBy } from '@shared/threads/stored-tool-image.ts'
 
 // On-disk persistence for projects and their chat threads. Projects stay in the
 // shared electron-store (config.json). Threads live in the filesystem-native
@@ -255,6 +256,9 @@ function sendNavigation(api: ApiClient, navigation: MainWindowNavigation): Promi
 const threadWriteKey = (projectId: string, threadId: string): string =>
   `thread:${projectId}:${threadId}`
 
+/** The active autosave's update of the window's copy of a thread main has just created. */
+let threadCreated: ((projectId: string, threadId: string) => void) | null = null
+
 /**
  * Run `start` once this window's queued writes for a thread have landed —
  * synchronously when none are queued. Starting a turn goes through here: main
@@ -499,6 +503,7 @@ function queueThreadWrite(
           creations.set(threadId, creation)
           const { nativeSteeringRunId: _nativeSteeringRunId, ...durableThread } = target.thread
           await api.threads.create(projectId, { ...durableThread, ...target.meta })
+          threadCreated?.(projectId, threadId)
           submittedPatch = retryMetaPatch(creation.meta, target.meta, uncertain)
         } else {
           submittedPatch = retryMetaPatch(previous, target.meta, uncertain)
@@ -1009,6 +1014,27 @@ export function attachAutosave(store: AppStore, api: ApiClient): Autosave {
   const reconcile = (projectId: string): Promise<void> =>
     reconcileThreads(api, projectId, store.getState().threads)
 
+  // A thread copied from another (a fork, a promoted side chat) starts with that
+  // thread's stored-image references. Creating it copies those images into its
+  // own store, so from then on the window reads its copies, which outlive a
+  // source that is deleted or drops the message.
+  const adoptStoredImages = (projectId: string, threadId: string): void => {
+    const state = store.getState()
+    if (state.activeProjectId !== projectId) return
+    const thread = state.threads.find((candidate) => candidate.id === threadId)
+    if (!thread) return
+    const owner = { projectId, threadId }
+    const messages = thread.messages.map((message) => withStoredImagesOwnedBy(message, owner))
+    if (messages.every((message, index) => message === thread.messages[index])) return
+    store.setState({
+      threads: state.threads.map((candidate) =>
+        candidate.id === threadId ? { ...candidate, messages } : candidate,
+      ),
+    })
+    store.emit('threads_changed')
+  }
+  threadCreated = adoptStoredImages
+
   // Persist one message immediately. Reconcile first (same per-thread queue) so a
   // not-yet-created thread is created before its message is appended.
   const persistMessage = (projectId: string, threadId: string, messageId: string): void => {
@@ -1263,6 +1289,7 @@ export function attachAutosave(store: AppStore, api: ApiClient): Autosave {
         u()
       })
       window.removeEventListener('pagehide', onPagehide)
+      if (threadCreated === adoptStoredImages) threadCreated = null
       if (activeAutosave === autosave) activeAutosave = null
     },
   }
