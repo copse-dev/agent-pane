@@ -265,6 +265,7 @@ export async function saveAppViewportScreenshot(
     await prepareE2eScreenshot()
     await waitForSettledLayout('#app')
     await beforeCapture?.()
+    await waitForSettledLayout('#app')
     const bounds = await browser.execute(() => {
       const rect = document.getElementById('app')?.getBoundingClientRect()
       if (!rect) throw new Error('App shell is missing')
@@ -758,6 +759,13 @@ async function readIndexState(): Promise<{ building: number[]; chipBuilding: boo
  * is genuinely part of the frame: pin only its seconds and keep the real copy.
  */
 async function withSettledIndex(capture: () => Promise<void>): Promise<void> {
+  // A store update schedules the context estimate before its IPC request starts.
+  // Capturing during that debounce alternates the usage-only ring and its final
+  // estimated breakdown even after the rest of the shell has stopped moving.
+  await browser.waitUntil(
+    () => browser.execute(() => !document.querySelector('.context-wheel[aria-busy="true"]')),
+    { timeout: 15_000, interval: 100, timeoutMsg: 'context estimate stayed pending at capture' },
+  )
   let state = await readIndexState()
   const deadline = Date.now() + INDEX_SETTLE_TIMEOUT_MS
   while (
