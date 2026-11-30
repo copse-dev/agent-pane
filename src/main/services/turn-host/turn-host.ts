@@ -79,6 +79,9 @@ import {
 /** How long the host stays up with no turn running and no app attached. */
 export const TURN_HOST_IDLE_MS = 10 * 60_000
 
+/** How often a retiring host looks again at agents still at work. */
+const RETIRING_RECHECK_MS = 5_000
+
 export interface TurnHostDependencies {
   registry: ToolRegistry
   log: (line: string) => void
@@ -728,9 +731,18 @@ export class TurnHost {
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.idleTimer = null
     if (this.running.size > 0) return
-    // A retiring host has nothing more to wait for once its turns are over.
+    // A retiring host has nothing more to wait for once its turns are over,
+    // and its agents' turns they started themselves.
     if (this.retiring) {
-      this.deps.onIdle()
+      if (this.deps.agentsBusy?.() !== true) {
+        this.deps.onIdle()
+        return
+      }
+      this.idleTimer = setTimeout(() => {
+        this.idleTimer = null
+        this.armIdle()
+      }, RETIRING_RECHECK_MS)
+      this.idleTimer.unref()
       return
     }
     if (this.joined > 0) return

@@ -1652,8 +1652,10 @@ app
       abortAgent(threadId, reason)
       // A turn a worker or the turn host runs stops there.
       if (foreignTurns.requestStop(threadId) || sshTurnHosts?.stop(threadId) === true) return
-      // Also one the thread's agent started on its own in the host.
-      turnHostLink?.stop(threadId)
+      // Also one the thread's agent started on its own in the host. Send-now
+      // keeps the host's approvals, so it reaches only a turn sent there.
+      if (reason !== 'send_now') turnHostLink?.stop(threadId)
+      else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
     })
 
     // Thread ids with a live in-process run, so a renderer that's just loaded a

@@ -412,12 +412,17 @@ export class TurnHostLink {
 
   /**
    * Have the host let the thread's external agent go, for a turn of the thread
-   * that runs in this app. True once no agent of the thread is left there, or
-   * no host of this version is on the line (a host gone takes its agents with
-   * it); false while one still works there, or when the host does not answer.
+   * that runs in this app, whatever the host's version. True once no agent of
+   * the thread is left there, when no host answers (a host gone takes its
+   * agents with it) or when the host hosts none; false while one still works
+   * there, or when the host does not answer.
    */
-  releaseAgent(threadId: string): Promise<boolean> {
-    if (!this.ready) return Promise.resolve(true)
+  async releaseAgent(threadId: string): Promise<boolean> {
+    // A host of another version, or one still being reached, may hold the
+    // agent too; only a host that says it hosts none, or no host, holds none.
+    if (!this.ready) await this.ensureConnected()
+    if (this.connection === null || this.host === null) return true
+    if (!this.host.capabilities.models.externalAgents) return true
     const id = (this.deps.createId ?? randomUUID)()
     return new Promise((resolve) => {
       const timer = setTimeout(() => {

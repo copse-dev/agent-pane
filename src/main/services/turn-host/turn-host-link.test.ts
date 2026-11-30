@@ -166,10 +166,21 @@ describe('TurnHostLink', () => {
   it('asks the host to let a thread agent go, and counts silence as busy', async (context) => {
     const host = new FakeHost()
     const { link: line } = link(host, { releaseTimeoutMs: 1_000 })
-    // No host on the line: none holds the agent.
+    // No host answers: none holds the agent.
+    host.reachable = false
     assert.equal(await line.releaseAgent('t1'), true)
     assert.equal(line.stop('t1'), false)
-    assert.equal(await line.ensureConnected(), true)
+    // A host that hosts no external agents holds none either.
+    host.reachable = true
+    assert.equal(await line.releaseAgent('t1'), true)
+    assert.ok(!host.sent.some((m) => m.t === 'release-agent'))
+    host.drop()
+    host.capabilities = {
+      roles: ['turns'],
+      models: { chatgptPlan: false, externalAgents: true, remoteAgents: false },
+      pluginRuntimes: false,
+      sandbox: true,
+    }
     let busy = false
     host.respond = (message, reply): void => {
       if (message.t === 'release-agent' && !busy)

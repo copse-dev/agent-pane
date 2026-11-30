@@ -1,4 +1,5 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
@@ -1327,6 +1328,11 @@ async function runAgentWithInlineCanvas(
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
+    // The thread's agent lives in one process (`acp-session-owner.ts`): while
+    // the turn host's copy still works, this turn is refused as busy before
+    // anything of it is recorded.
+    if (!(await releaseAcpSessionElsewhere(threadId)))
+      throw new AgentTurnBusyError(threadId, 'the background turn host')
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)

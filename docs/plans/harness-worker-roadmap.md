@@ -304,7 +304,8 @@ Steps:
    host runs an agent's turn, the app lets its own copy of that thread's agent go. Before
    the app runs one (a machine continuation, a delegated prompt, a turn the host refused),
    it asks the host to let its copy go (`release-agent`). While either copy still works,
-   the turn stays where that copy is, or is refused as busy. A turn the agent starts on
+   the turn stays where that copy is, or is refused as busy. A host of another version is
+   asked too, and a retiring host waits for its agents to finish before it exits. A turn the agent starts on
    its own in the host takes the thread through the host's dispatcher. Stop reaches such a
    turn there, and it keeps the host from exiting idle.
 
@@ -316,8 +317,8 @@ Steps:
      in the host's memory while no app is attached. This applies to every host turn.
    - A host turn whose agent needs a terminal sign-in fails with the error. It does not
      offer the in-app sign-in.
-   - A host of another version can still hold an agent from its last turn. The app does
-     not ask that host to let it go.
+   - A thread's agent moving between the app and the host starts fresh there, from the
+     thread's transcript, rather than resuming its session.
 2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there
    (`acp-over-ssh.md`).
 

@@ -930,7 +930,8 @@ async function runAcpAgentTurn(
     options.onChunk({ type: 'text', text: notice })
   }
 
-  // The thread's agent lives in one process: one the turn host still holds goes first.
+  // The thread's agent lives in one process: one the turn host still holds goes
+  // first. `runAgent` asks before recording the turn; this covers other callers.
   if (!(await releaseAcpSessionElsewhere(options.threadId)))
     throw new AgentTurnBusyError(options.threadId, 'the background turn host')
 

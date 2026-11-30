@@ -703,8 +703,24 @@ export function hasActiveAcpTurn(threadId: string): boolean {
  * that runs in another process (`acp-session-owner.ts`). Whether none is left.
  */
 export async function releaseIdleAcpSession(threadId: string): Promise<boolean> {
+  // A reap or an eviction may be under way; one waiting on the user (an
+  // agent's startup approval) is not waited out.
+  const pending = threadOperations.get(threadId)
+  if (pending !== undefined) {
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      pending,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RELEASE_SETTLE_MS)
+      }),
+    ])
+    clearTimeout(timer)
+  }
   return (await withIdleAcpSession(threadId, () => Promise.resolve())).status === 'released'
 }
+
+/** How long a release waits for the thread's agent operation under way. */
+const RELEASE_SETTLE_MS = 2_000
 
 /** Whether any pooled agent still works: a turn, one it started itself, or tools it reported. */
 export function anyActiveAcpTurn(): boolean {

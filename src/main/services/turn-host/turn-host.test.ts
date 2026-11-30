@@ -576,6 +576,20 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it('retires only once its agents are done with turns they started themselves', (context) => {
+    let idle = 0
+    let busy = true
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), agentsBusy: () => busy })
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    turnHost.retire()
+    context.mock.timers.tick(60_000)
+    assert.equal(idle, 0, 'a working agent keeps a retiring host up')
+    busy = false
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
   it('goes idle only with no turn and no app attached', (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0
