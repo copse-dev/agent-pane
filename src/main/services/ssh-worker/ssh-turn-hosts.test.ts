@@ -300,13 +300,13 @@ describe("an SSH thread's turns on its host", () => {
     deps.hostAgent = (): HostAgentChoice => ({
       cannot: 'coding agents on the remote machine are off',
     })
-    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'app')
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), AGENT_NEEDS), 'app')
     assert.ok(!events.includes('run'))
     assert.deepEqual(ran, [])
     deps.hostAgent = (): HostAgentChoice => ({
       agent: { id: 'claude', title: 'Claude', command: 'c', enabled: true },
     })
-    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'host')
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), AGENT_NEEDS), 'host')
     assert.ok(events.includes('run'))
   })
 
@@ -314,7 +314,7 @@ describe("an SSH thread's turns on its host", () => {
     const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
     turnHosts.stopAgent('t1')
     assert.ok(!events.includes('stop t1'), 'no worker opened yet')
-    assert.equal(await turnHosts.run('dev', PROJECT, 't2', '{}', NEEDS), 'host')
+    assert.equal(await turnHosts.run('dev', PROJECT, 't2', '{}', reviewed(''), NEEDS), 'host')
     turnHosts.stopAgent('t1')
     assert.ok(events.includes('stop t1'))
   })
@@ -323,7 +323,7 @@ describe("an SSH thread's turns on its host", () => {
     const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
     assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
     assert.ok(!events.includes('release t1'))
-    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), NEEDS), 'host')
     assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
     assert.ok(events.includes('release t1'))
   })
@@ -527,7 +527,7 @@ describe("an SSH thread's turns on its host", () => {
       })
     // The host let go: the prompt has the app look now, and runs.
     looks.held = false
-    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), NEEDS), 'host')
   })
 
   it('reaches the host with a Stop made while it was being reached after a relaunch', async () => {

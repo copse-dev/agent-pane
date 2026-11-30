@@ -749,7 +749,11 @@ describe('TurnHostLink', () => {
     assert.deepEqual(
       host.sent.filter((m) => m.t.endsWith('-answer')),
       [
-        { t: 'approval-answer', id: 'a1', response: { approved: false, remember: false } },
+        {
+          t: 'approval-answer',
+          id: 'a1',
+          response: { approved: false, remember: false, resolution: 'unavailable' },
+        },
         { t: 'review-diff-answer', id: 'd1', approved: false },
         { t: 'ssh-prompt-answer', id: 's1', response: { value: '' } },
         {
