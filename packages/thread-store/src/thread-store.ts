@@ -607,8 +607,10 @@ async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
     // true appends below, which assume one is already there.
     const ino = await atomicWriteFileAsync(eventsPath, `${raw}\n`)
     const after = await eventsStamp(dir)
-    // Another process may have replaced the file since: then reseed next time.
-    stamp = after?.ino === ino ? after : UNMATCHED_STAMP
+    // Another process may have replaced the file since, or appended to it:
+    // then reseed next time.
+    stamp =
+      after?.ino === ino && after.size === Buffer.byteLength(raw) + 1 ? after : UNMATCHED_STAMP
   }
   const ids = new Set<string>()
   for (const entry of parseSpineEntries(raw)) {
