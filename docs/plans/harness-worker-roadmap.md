@@ -328,6 +328,7 @@ Steps:
      minutes (a silent build) counts as idle, and a release or the host's exit ends it.
    - A thread's agent moving between the app and the host starts fresh there, from the
      thread's transcript, rather than resuming its session.
+
 2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there
    (`acp-over-ssh.md`).
 
