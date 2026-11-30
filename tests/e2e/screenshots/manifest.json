@@ -1094,12 +1094,12 @@
       "bytes": 59522
     },
     "browser-canvas-annotation-after-send.png": {
-      "sha256": "99b71f74bc5c18b26b1e3f685203164bd55079538212249ff1263c99b1a28655",
-      "bytes": 1034241
+      "sha256": "3bf8e30feb7c41b830783274aa34cf25a00f4f598852958d749f6b3760166bcf",
+      "bytes": 1005319
     },
     "browser-canvas-annotation-scrolled.png": {
-      "sha256": "0bdcb67e826c3deb62c7c136b16a4270056126e1a80f8caf4bf37d8340b915d6",
-      "bytes": 960515
+      "sha256": "eb91e596dd0406e30b0fcb8860ed6edc9e3e15dedd53e43d1a850e856f555a6d",
+      "bytes": 931913
     },
     "browser-canvas-annotation.png": {
       "sha256": "f3aaf67eb23f21fa5899d42f6dbd174f3919a98e2151bea1351fc432813d4dcc",
