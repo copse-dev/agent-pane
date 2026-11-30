@@ -471,6 +471,15 @@ export class SshTurnHosts {
     return await opened.link.releaseAgent(threadId)
   }
 
+  /**
+   * Stop a turn a thread's coding agent started on its own in a host's worker,
+   * which this app sent no turn of: each worker this app opened is asked, and
+   * one with no such turn does nothing.
+   */
+  stopAgent(threadId: string): void {
+    for (const host of this.opened.values()) host.link.stop(threadId)
+  }
+
   /** Stop a thread's turn on its host; false when none runs there. */
   stop(threadId: string): boolean {
     const held = this.heldThere.get(threadId)
@@ -857,8 +866,7 @@ export function createSshTurnHosts(
     start: (hostId) => startSshWorker(hostId, workerDeps),
     connection: workerDeps.connection,
     settings: async () => (await readProfileStores(launch.userDataPath)).get('settings') ?? {},
-    hostAgent: (model) =>
-      hostAgentChoice(model, { remoteAgentsOn: isAcpOverSshEnabled(), agent: getAcpAgent }),
+    hostAgent: (model) => sshHostAgentFor(model),
     link: (hostId, elsewhere) =>
       createTurnHostLink(launch, {
         ...elsewhere,
@@ -868,10 +876,7 @@ export function createSshTurnHosts(
           call: (request) => turnHosts.refuseCall(hostId, request),
           // A turn the worker started there itself (a wake) of a thread of
           // this host's project: the thread must be one of that project here.
-          agent: async (threadId, projectId) =>
-            projectId !== undefined &&
-            sshProjectOf(storageGet('projects'), projectId)?.hostId === hostId &&
-            (await loadProjectThreadMetas(projectId)).some((thread) => thread.id === threadId),
+          agent: (threadId, projectId) => hostMayReleaseAgent(hostId, threadId, projectId),
         },
         // The host is another machine: nothing it sends changes this one's
         // settings or projects, starts a turn of another thread, records a
@@ -938,6 +943,32 @@ export function createSshTurnHosts(
       if (state.status === 'connected') turnHosts.resumeWaiting(state.hostId)
   })
   return turnHosts
+}
+
+/**
+ * Which agent an SSH thread's turn on `model` takes to its host's worker, from
+ * this app's settings: only with coding agents on the remote machine turned on.
+ */
+export function sshHostAgentFor(model: string): HostAgentChoice | null {
+  return hostAgentChoice(model, { remoteAgentsOn: isAcpOverSshEnabled(), agent: getAcpAgent })
+}
+
+/**
+ * Whether a host's worker may have this app let a thread's coding agent go
+ * for a turn it started itself: only a thread of a project on that host.
+ */
+export async function hostMayReleaseAgent(
+  hostId: string,
+  threadId: string,
+  projectId: string | undefined,
+  read: {
+    projects: () => unknown
+    threads: (projectId: string) => Promise<readonly { id: string }[]>
+  } = { projects: () => storageGet('projects'), threads: loadProjectThreadMetas },
+): Promise<boolean> {
+  if (projectId === undefined || sshProjectOf(read.projects(), projectId)?.hostId !== hostId)
+    return false
+  return (await read.threads(projectId)).some((thread) => thread.id === threadId)
 }
 
 /**

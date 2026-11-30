@@ -4,7 +4,7 @@ import { requestApproval, runWithApprovalHandler, runWithApprovalOwner } from '.
 import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
 import { getSetting } from '../storage/settings.ts'
 import { storageGet, storageSet } from '../storage/storage.ts'
-import { applyHostStoreWrite, askForHost } from './turn-host-launch.ts'
+import { applyHostStoreWrite, askForHost, hostApprovalAnswer } from './turn-host-launch.ts'
 
 describe('applyHostStoreWrite', () => {
   it("saves a host turn's config and settings writes, and never a key", async () => {
@@ -60,5 +60,19 @@ describe("a host turn's approval asked in the window", () => {
     // The host's is answered, and not logged a second time.
     assert.deepEqual(await ask('host', askForHost), { approved: true, remember: false })
     assert.deepEqual(logged, ['here'])
+  })
+})
+
+describe("the window's answer to a host turn's approval", () => {
+  it('goes back with how it settled and which device answered', () => {
+    const device = { id: 'phone-1', label: 'Phone' }
+    assert.deepEqual(
+      hostApprovalAnswer({ approved: true, remember: false, device, resolution: 'user' }),
+      { approved: true, remember: false, grantScope: undefined, resolution: 'user', device },
+    )
+    assert.equal(
+      hostApprovalAnswer({ approved: false, remember: false, resolution: 'timeout' }).resolution,
+      'timeout',
+    )
   })
 })

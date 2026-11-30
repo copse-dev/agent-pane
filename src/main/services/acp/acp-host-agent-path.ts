@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import type { SshExecResult } from '@shared/types/ssh-workspace.ts'
 import { resolveRemoteLoginShell } from '../ssh-workspace/remote-env.ts'
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import { resolveAgentPathOn, resolveCachedRemoteAgentPath } from './acp-ssh-transport.ts'
 
 /**
@@ -12,14 +13,6 @@ import { resolveAgentPathOn, resolveCachedRemoteAgentPath } from './acp-ssh-tran
  * itself was started by a non-interactive SSH command, so its own PATH is
  * often too short for an agent installed under nvm.
  */
-
-/** The host's name in prompts; null outside a worker on an SSH host. */
-let hostLabel: string | null = null
-
-/** Set once by the worker on an SSH host at start. */
-export function setHostAgentSetup(label: string | null): void {
-  hostLabel = label
-}
 
 const PROBE_OUTPUT_LIMIT = 16 * 1024 * 1024
 
@@ -59,8 +52,8 @@ export async function hostAgentPath(
   command: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  if (hostLabel === null) return undefined
-  const label = hostLabel
+  const label = sshHostWorkerLabel()
+  if (label === null) return undefined
   const loginShell = resolveRemoteLoginShell(process.env['SHELL'])
   const path = await resolveCachedRemoteAgentPath('this-host', loginShell, command, () =>
     resolveAgentPathOn({ execArgv: execHere }, command, label, loginShell, true, signal),

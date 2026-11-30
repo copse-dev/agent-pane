@@ -853,7 +853,12 @@ export class TurnHostLink {
 function refusal(prompt: Extract<HostToApp, PromptKinds>): AppToHost {
   switch (prompt.t) {
     case 'approval':
-      return { t: 'approval-answer', id: prompt.id, response: { approved: false, remember: false } }
+      // Not the user's denial: the host logs it as the prompt that went unanswered.
+      return {
+        t: 'approval-answer',
+        id: prompt.id,
+        response: { approved: false, remember: false, resolution: 'unavailable' },
+      }
     case 'review-diff':
       return { t: 'review-diff-answer', id: prompt.id, approved: false }
     case 'ssh-prompt':

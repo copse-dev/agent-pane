@@ -145,14 +145,7 @@ export function createTurnHostLink(
     // Filed under the host turn's thread, so it shows on that thread and on
     // the user's other devices as an in-process turn's prompt does.
     askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> => {
-      const response = await askForHost({ projectId, threadId }, request, signal)
-      return {
-        approved: response.approved,
-        remember: response.remember,
-        grantScope: response.grantScope,
-        resolution: response.resolution,
-        device: response.device,
-      }
+      return hostApprovalAnswer(await askForHost({ projectId, threadId }, request, signal))
     },
     // The window's question dialog, filed under the host turn's thread.
     // With no window to ask, or one that closed before an answer, the host
@@ -212,6 +205,17 @@ export async function connectOrStartTurnHost(
   }
   deps.log('[turn-host] the host did not answer; turns run in the app')
   return false
+}
+
+/** What of the window's answer goes back to the host, which logs it. */
+export function hostApprovalAnswer(response: ApprovalResponse): HostApprovalAnswer {
+  return {
+    approved: response.approved,
+    remember: response.remember,
+    grantScope: response.grantScope,
+    resolution: response.resolution,
+    device: response.device,
+  }
 }
 
 /**

@@ -151,8 +151,8 @@ async function main(): Promise<number> {
 
   let relay: HostInferenceRelay | undefined
   if (values['relay-inference']) {
-    const { setHostAgentSetup } = await import('../acp/acp-host-agent-path.ts')
-    setHostAgentSetup(hostname())
+    const { setSshHostWorker } = await import('../acp/acp-host-worker.ts')
+    setSshHostWorker(hostname())
     const { buildResolvedProvider, resolveTurnParameters, setInferenceRelay } =
       await import('../providers/provider-selection.ts')
     relay = new HostInferenceRelay({

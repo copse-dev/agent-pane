@@ -158,9 +158,12 @@ export class HostApprovals {
 
   /** An app answered an approval. A prompt already settled ignores it. */
   answer(id: string, answer: HostApprovalAnswer): void {
+    const resolution = answer.resolution ?? 'user'
+    // Only the user grants: a prompt that settled any other way denies.
+    const granted = answer.approved && resolution === 'user'
     this.settle(this.approvals, id, {
-      approved: answer.approved,
-      remember: answer.remember,
+      approved: granted,
+      remember: granted && answer.remember,
       ...(answer.grantScope ? { grantScope: answer.grantScope } : {}),
       ...(answer.device
         ? {
@@ -171,7 +174,7 @@ export class HostApprovals {
             },
           }
         : {}),
-      resolution: answer.resolution ?? 'user',
+      resolution,
     })
   }
 

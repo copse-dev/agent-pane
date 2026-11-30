@@ -621,6 +621,14 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'stop', threadId: 'self-started' }, peer.client)
     turnHost.handle({ t: 'stop', threadId: 'quitting', reason: 'quit' }, peer.client)
     assert.deepEqual(stoppedHere, ['self-started'])
+    // After a quit an agent here starts no turn of its own until an app is back.
+    const claim = (): Promise<{ status: string }> =>
+      turnHost.agentInitiatedTurns.claimAgentInitiatedTurn('p1', 't1', { override: false })
+    assert.deepEqual(await claim(), { status: 'refused' })
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2, probe: true }, app().client)
+    assert.deepEqual(await claim(), { status: 'refused' }, 'a probe is no app back')
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, app().client)
+    assert.notEqual((await claim()).status, 'refused')
     turnHost.dispose()
   })
 

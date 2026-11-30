@@ -347,6 +347,12 @@ Steps:
    manager's newer Node. When it is missing, the pinned install is offered through the
    window's approval, as the app offers it over SSH.
 
+   It is gated as the same agent run over SSH is (`acp/acp-host-worker.ts`): never treated
+   as seatbelted, so edits are asked about; no native-tool bridge; no thread-scoped config
+   dir; and no grant remembered for this computer. Stop reaches a turn the agent starts
+   there on its own, and a quit stops those turns and grants it no more until an app
+   attaches again (the same holds for this computer's host).
+
    The app seeds the worker with that turn's agent only (`ssh-worker/ssh-host-agent.ts`),
    and only when coding agents on the remote machine are turned on. An agent with
    environment variables of its own (a token, say) stays in the app, where its turns run
@@ -380,6 +386,8 @@ Steps:
      so one that resolves to a coding agent there finds no agent and fails. Each seed also
      carries only its own turn's agent, so a turn the worker starts itself (a late tool
      result) after a turn on another model finds none either.
+   - A turn the agent starts on its own in an SSH host's worker is not shown in the
+     window while it runs.
    - When this run of the app never opened the host's worker, the app takes a thread's
      turn without asking that worker to let its agent go. A worker left from an earlier
      run that still holds the agent then keeps its copy until the agent is quiet.

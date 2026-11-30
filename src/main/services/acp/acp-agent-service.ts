@@ -1,3 +1,4 @@
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import { checkpointAcpTranscript, unseenAcpTranscript } from './acp-transcript-checkpoint.ts'
 import { canonicalAcpAgentId } from '@shared/acp-known-agents.ts'
 import { abortedTurnEndReason, AcpTurnEnded } from './turn-end.ts'
@@ -1335,7 +1336,10 @@ export function resolveAcpRunContainment(input: {
   localSandbox: boolean
   unattendedContainer: boolean
 }): AcpRunContainment {
-  if (spawnConfigSshTarget(input)) return { sandboxed: false, contained: false, remote: true }
+  // An agent Copse's worker on an SSH host runs is on that host as one the
+  // app starts there over SSH is, and gated the same way.
+  if (spawnConfigSshTarget(input) || sshHostWorkerLabel() !== null)
+    return { sandboxed: false, contained: false, remote: true }
   // Inside an unattended container the container is the sandbox
   // (`docs/plans/thread-in-container.md`, decision A5): the agent spawns
   // without a seatbelt of its own, but for every decision that asks "is this

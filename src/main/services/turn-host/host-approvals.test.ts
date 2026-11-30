@@ -63,9 +63,13 @@ describe('HostApprovals', () => {
     const timedOut = prompts.ask('p1', 't1', request)
     prompts.answer('a1', { approved: false, remember: false, resolution: 'timeout' })
     assert.equal((await timedOut).resolution, 'timeout')
+    // A grant that says it timed out grants nothing.
+    const odd = prompts.ask('p1', 't1', request)
+    prompts.answer('a2', { approved: true, remember: true, resolution: 'timeout' })
+    assert.deepEqual(await odd, { approved: false, remember: false, resolution: 'timeout' })
     const fromPhone = prompts.ask('p1', 't1', request)
     const device = { id: 'phone-1', label: 'Phone' }
-    prompts.answer('a2', { approved: true, remember: false, device })
+    prompts.answer('a3', { approved: true, remember: false, device })
     assert.deepEqual(await fromPhone, {
       approved: true,
       remember: false,

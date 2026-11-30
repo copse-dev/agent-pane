@@ -1,3 +1,4 @@
+import type { AgentInitiatedTurnAuthority } from '../acp/agent-initiated-turn.ts'
 import type { HostInferenceRelay } from './host-inference-relay.ts'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -168,6 +169,8 @@ export class TurnHost {
   private joined = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private retiring = false
+  /** Stopped for a quit: the agents here start no turns of their own until an app attaches. */
+  private quitStopped = false
   /** Since when the host's agents have been at work on their own, while they are. */
   private agentsBusySince: number | null = null
   /** Asks of the attached apps to let a thread's agent go, by id. */
@@ -270,6 +273,8 @@ export class TurnHost {
     switch (message.t) {
       case 'hello':
         this.clients.set(client, { version: message.version, probe: message.probe === true })
+        // An app that attaches after a quit lets the agents here start turns again.
+        if (message.probe !== true) this.quitStopped = false
         // An app of another version means an update was installed: finish the
         // turns here and make way for a host of the app's own version. An app
         // that is only asking which version serves here changes nothing.
@@ -320,6 +325,8 @@ export class TurnHost {
         this.releaseWaiters.get(message.id)?.(message.released)
         return
       case 'stop-all': {
+        // A quit stops the agents' own turns, and the next ones until an app is back.
+        this.quitStopped = true
         const threadIds = new Set([...this.running.values()].map((turn) => turn.threadId))
         for (const threadId of threadIds) this.stop(threadId, message.reason)
         // And what the agents here started on their own, which no turn of ours runs.
@@ -720,9 +727,17 @@ export class TurnHost {
     if (!found && reason === undefined) (this.deps.stopAgent ?? abortAgent)(threadId)
   }
 
-  /** Who may start a turn the thread's external agent began on its own (the host's dispatcher). */
-  get agentInitiatedTurns(): AgentDispatcher {
-    return this.dispatcher
+  /**
+   * Who may start a turn the thread's external agent began on its own: the
+   * host's dispatcher, which grants none after a quit until an app attaches.
+   */
+  get agentInitiatedTurns(): AgentInitiatedTurnAuthority {
+    return {
+      claimAgentInitiatedTurn: (projectId, threadId, options) =>
+        this.quitStopped
+          ? Promise.resolve({ status: 'refused' })
+          : this.dispatcher.claimAgentInitiatedTurn(projectId, threadId, options),
+    }
   }
 
   /** Why this host must not run the turn, or null when it runs it. */

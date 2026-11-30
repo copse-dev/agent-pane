@@ -28,6 +28,8 @@ export type AgentInitiatedTurnClaim =
       release: () => Promise<void>
     }
   | { status: 'budget-exhausted' }
+  /** No turn of its own now: the user quit the app that the host serves. */
+  | { status: 'refused' }
 
 export interface AgentInitiatedTurnAuthority {
   claimAgentInitiatedTurn: (
