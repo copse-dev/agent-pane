@@ -417,7 +417,10 @@ describe("an SSH thread's turns on its host", () => {
       refused.push(threadId)
       return Promise.resolve()
     }
-    await assert.rejects(turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), NEEDS), /still running/)
+    await assert.rejects(
+      turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), NEEDS),
+      /still running/,
+    )
     // Kept as refused, so the copy back puts it after the host's turn.
     assert.deepEqual(refused, ['t1'])
 
