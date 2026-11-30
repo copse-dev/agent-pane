@@ -262,7 +262,11 @@ _State._ R3 is built in five steps:
      here that lacks the host's part of the cut-off turn, which the next seed refuses as a
      fork, as before this step); a quit's 10-second drain clears the notes even if the
      host never confirmed the stop; a second Copse attached to the same host account
-     answers, and refuses, the first one's prompts.
+     answers, and refuses, the first one's prompts. An app that died between noting a
+     turn and sending it leaves a note of a turn the host never had: the next launch's
+     follow finds the thread free there and settles it interrupted here, with its Retry
+     card, but after the launch's own pass over interrupted turns, so it is not continued
+     by itself.
    - Every copy back (`catchUpFromHost`) takes the host's copy only where it is ahead: a
      prompt queued or refused here meanwhile goes after the host's turn, one written
      while the host's copy is on its way is merged rather than written over, and a copy
