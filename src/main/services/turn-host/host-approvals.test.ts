@@ -58,6 +58,22 @@ describe('HostApprovals', () => {
     assert.equal(sent.length, 2, 'a stopped turn asks nothing')
   })
 
+  it('settles as the window did, and with the device that answered', async () => {
+    const { approvals: prompts } = approvals()
+    const timedOut = prompts.ask('p1', 't1', request)
+    prompts.answer('a1', { approved: false, remember: false, resolution: 'timeout' })
+    assert.equal((await timedOut).resolution, 'timeout')
+    const fromPhone = prompts.ask('p1', 't1', request)
+    const device = { id: 'phone-1', label: 'Phone' }
+    prompts.answer('a2', { approved: true, remember: false, device })
+    assert.deepEqual(await fromPhone, {
+      approved: true,
+      remember: false,
+      device,
+      resolution: 'user',
+    })
+  })
+
   it('asks an app that attaches every prompt still open', () => {
     const { approvals: prompts } = approvals()
     void prompts.ask('p1', 't1', request)

@@ -14,7 +14,7 @@ export interface HostAdmission {
    * Whether it may have this app let go a thread's coding agent beyond the
    * turns it was given: a turn of its own of a thread whose project is on it.
    */
-  agent?: (threadId: string, projectId?: string) => boolean
+  agent?: (threadId: string, projectId?: string) => boolean | Promise<boolean>
 }
 
 /** A link's handlers that act only for what `admission` lets the host act for. */
@@ -79,10 +79,11 @@ export function admitted(
   }
   // It may have this app let go only the agent of a thread it runs a turn of,
   // or of a thread of a project on it: another's idle agent is not its to close.
-  gated.releaseLocalAgent = (threadId, projectId): Promise<boolean> =>
-    (admits(threadId) || admission.agent?.(threadId, projectId) === true) && releaseLocalAgent
-      ? releaseLocalAgent(threadId, projectId)
-      : Promise.resolve(false)
+  gated.releaseLocalAgent = async (threadId, projectId): Promise<boolean> => {
+    if (releaseLocalAgent === undefined) return false
+    const may = admits(threadId) || (await admission.agent?.(threadId, projectId)) === true
+    return may ? await releaseLocalAgent(threadId, projectId) : false
+  }
   // Output for the app's own task pane: a host's processes stay there.
   delete gated.onShellOutput
   return gated

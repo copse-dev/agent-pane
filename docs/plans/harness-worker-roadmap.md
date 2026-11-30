@@ -361,8 +361,10 @@ Steps:
    Two things this gate found hold for every host turn. An approval the window answers
    for a host turn is logged in the thread by the host alone, since a second line from
    the app made the two copies of an SSH thread go apart. A prompt sent right after a
-   followed turn ended has the app look at the host at once, rather than refusing the
-   prompt as still running until its next look 15 seconds later.
+   followed turn ended has the app look at the host every second for up to 10 seconds,
+   rather than refusing the prompt as still running until its next look 15 seconds later.
+   The window's answer carries how it settled and which device answered, so the host's
+   line says so.
 
    Still open:
 
@@ -372,6 +374,10 @@ Steps:
    - Permission grants a host turn makes while no app is attached are kept only in the
      worker's memory, as in step 1.
    - A host turn whose agent needs a sign-in fails with the error, as in step 1.
+   - A turn on a per-prompt model choice is given the worker before its model is known,
+     so one that resolves to a coding agent there finds no agent and fails. Each seed also
+     carries only its own turn's agent, so a turn the worker starts itself (a late tool
+     result) after a turn on another model finds none either.
    - When this run of the app never opened the host's worker, the app takes a thread's
      turn without asking that worker to let its agent go. A worker left from an earlier
      run that still holds the agent then keeps its copy until the agent is quiet.

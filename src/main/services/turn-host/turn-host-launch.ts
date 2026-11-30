@@ -150,6 +150,8 @@ export function createTurnHostLink(
         approved: response.approved,
         remember: response.remember,
         grantScope: response.grantScope,
+        resolution: response.resolution,
+        device: response.device,
       }
     },
     // The window's question dialog, filed under the host turn's thread.
@@ -214,8 +216,9 @@ export async function connectOrStartTurnHost(
 
 /**
  * Ask the window a host turn's approval, filed under its thread. The host
- * logs the decision in the thread itself: a second line from here would
- * repeat it, and on an SSH host would make the two copies go apart.
+ * logs the decision in the thread itself, from how it settled and who
+ * answered: a second line from here would repeat it, and on an SSH host would
+ * make the two copies go apart.
  */
 export function askForHost(
   owner: { projectId: string; threadId: string },

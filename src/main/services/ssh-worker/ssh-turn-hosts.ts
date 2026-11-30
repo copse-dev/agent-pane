@@ -171,6 +171,8 @@ const HELD_RECHECK_MS = 15_000
  * bring its thread back, before it is refused as still running there.
  */
 const FOLLOW_SETTLE_MS = 10_000
+/** How often the app looks at the host while such a prompt waits. */
+const FOLLOW_SETTLE_LOOK_MS = 1_000
 /**
  * How long one turn on a host may have the app make its model calls, and wait
  * for the host to let go of the thread. Past it the host's calls are refused,
@@ -311,21 +313,35 @@ export class SshTurnHosts {
 
   /**
    * A prompt for a thread whose followed turn the window saw end, while the
-   * app has not yet seen its host let go: look again now, and give the copy
-   * back a moment, rather than refuse the prompt as still running there.
+   * app has not yet seen its host let go: look every second for a moment,
+   * rather than refuse the prompt as still running there until the next look.
+   * A prompt sent while the turn still runs there waits that moment too.
    */
   private async settleFollow(threadId: string): Promise<void> {
     const follow = this.following.get(threadId)
     if (follow === undefined) return
-    this.lookNow.get(threadId)?.()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([
-      follow,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, FOLLOW_SETTLE_MS)
-      }),
-    ])
-    clearTimeout(timer)
+    const settle = { done: false }
+    void follow.then(() => {
+      settle.done = true
+    })
+    const deadline = setTimeout(() => {
+      settle.done = true
+    }, FOLLOW_SETTLE_MS)
+    try {
+      while (!settle.done) {
+        this.lookNow.get(threadId)?.()
+        let look: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([
+          follow,
+          new Promise<void>((resolve) => {
+            look = setTimeout(resolve, FOLLOW_SETTLE_LOOK_MS)
+          }),
+        ])
+        clearTimeout(look)
+      }
+    } finally {
+      clearTimeout(deadline)
+    }
   }
 
   /** The wait before the next look at a held thread, cut short by {@link settleFollow}. */
@@ -850,10 +866,12 @@ export function createSshTurnHosts(
         admits: {
           thread: (threadId, projectId) => turnHosts.admits(hostId, threadId, projectId),
           call: (request) => turnHosts.refuseCall(hostId, request),
-          // A turn the worker started there itself (a wake) of a thread of this host's project.
-          agent: (_threadId, projectId) =>
+          // A turn the worker started there itself (a wake) of a thread of
+          // this host's project: the thread must be one of that project here.
+          agent: async (threadId, projectId) =>
             projectId !== undefined &&
-            sshProjectOf(storageGet('projects'), projectId)?.hostId === hostId,
+            sshProjectOf(storageGet('projects'), projectId)?.hostId === hostId &&
+            (await loadProjectThreadMetas(projectId)).some((thread) => thread.id === threadId),
         },
         // The host is another machine: nothing it sends changes this one's
         // settings or projects, starts a turn of another thread, records a
@@ -885,7 +903,8 @@ export function createSshTurnHosts(
       }
     },
     settleRunning: settleInterrupted,
-    wait: (ms) => delay(ms),
+    // Never keeps a quitting app up; a look cut short leaves its timer behind.
+    wait: (ms) => delay(ms, undefined, { ref: false }),
     now: Date.now,
     log: launch.log,
     // Only for a host the user opted in: its own keys, or this computer's;

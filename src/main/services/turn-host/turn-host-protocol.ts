@@ -222,6 +222,10 @@ export interface HostApprovalAnswer {
   approved: ApprovalResponse['approved']
   remember: ApprovalResponse['remember']
   grantScope?: ApprovalResponse['grantScope'] | undefined
+  /** How the window's prompt settled, for the host's log; absent is the user's answer. */
+  resolution?: ApprovalResponse['resolution'] | undefined
+  /** The device that answered, when not this computer's window. */
+  device?: { id: string; label: string; source?: 'plugin-client' | undefined } | undefined
 }
 
 /**
@@ -341,6 +345,14 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       approved: z.boolean(),
       remember: z.boolean(),
       grantScope: z.enum(['once', 'turn-tree']).optional(),
+      resolution: z.enum(['user', 'timeout', 'window-closed', 'unavailable']).optional(),
+      device: z
+        .object({
+          id: z.string().max(200),
+          label: z.string().max(200),
+          source: z.literal('plugin-client').optional(),
+        })
+        .optional(),
     }),
   }),
   z.object({ t: z.literal('review-diff-answer'), id, approved: z.boolean() }),

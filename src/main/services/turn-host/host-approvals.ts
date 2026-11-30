@@ -162,7 +162,16 @@ export class HostApprovals {
       approved: answer.approved,
       remember: answer.remember,
       ...(answer.grantScope ? { grantScope: answer.grantScope } : {}),
-      resolution: 'user',
+      ...(answer.device
+        ? {
+            device: {
+              id: answer.device.id,
+              label: answer.device.label,
+              ...(answer.device.source ? { source: answer.device.source } : {}),
+            },
+          }
+        : {}),
+      resolution: answer.resolution ?? 'user',
     })
   }
 
