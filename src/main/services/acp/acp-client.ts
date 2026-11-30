@@ -1210,6 +1210,12 @@ function startAcpUpdatePump(open: OpenAcpSession): void {
       // A stopped self-started turn is acknowledged by the agent ending it.
       if (open.agentInitiatedCancel && endsSelfStartedTurn(update)) {
         open.agentInitiatedCancel.acknowledge()
+        // The stopped turn is over, so what comes next is new: show it, and let
+        // a later self-start take the lease again so Stop and quit still reach it.
+        if (open.turnStop === null) {
+          open.suppressChunks = false
+          continue
+        }
       }
       if (open.suppressChunks) continue
       if (open.turnStop === null && open.agentInitiated) {

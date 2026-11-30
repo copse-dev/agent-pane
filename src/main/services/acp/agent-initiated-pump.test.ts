@@ -185,6 +185,39 @@ describe('update pump and agent-started turns', () => {
     assert.equal(next.entry.open, entry.open)
   })
 
+  it('tracks a turn the agent starts on its own after a stopped one ended', async () => {
+    const { entry } = await acquireAcpSession({
+      threadId: 'restart-thread',
+      config: CONFIG,
+      createTransport: runnerTransport(() => Promise.resolve({ stopReason: 'end_turn' })),
+    })
+    const { lease, calls } = recordingLease()
+    entry.open.agentInitiated = lease
+    lease.begin()
+
+    assert.equal(cancelAgentInitiatedTurn(entry.open, 60_000), true)
+    entry.open.updates.enqueue({
+      sessionUpdate: 'usage_update',
+      used: 1,
+      size: 2,
+      _meta: { '_claude/origin': { kind: 'task-notification' } },
+    })
+    await entry.open.agentInitiatedCancel?.settled
+    assert.equal(entry.open.suppressChunks, false, 'the stopped turn no longer hides output')
+
+    // The agent wakes up again with no prompt outstanding: the lease takes it,
+    // so Stop can cancel this turn too.
+    calls.length = 0
+    entry.open.updates.enqueue({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'woke up again' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(lease.isActive(), true)
+    assert.deepEqual(calls, ['begin'])
+    assert.equal(cancelAgentInitiatedAcpTurn('restart-thread'), true)
+  })
+
   it('classifies work, state replacement and the end-of-turn marker', () => {
     const chunk: SessionUpdate = {
       sessionUpdate: 'agent_message_chunk',
