@@ -10,9 +10,12 @@ import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/wor
 
 const TURNS: WorkerCapabilities = { ...NO_CAPABILITIES, roles: ['turns'] }
 import { setSetting } from '../storage/settings.ts'
+import { getThreadMeta, saveProjectThread } from '../thread-store.ts'
+import { readSshHostTurnNote } from './ssh-host-turn-note.ts'
 import {
   SshTurnHosts,
   hostMayReleaseAgent,
+  noteHostTurn,
   sshHostAgentFor,
   sshProjectOf,
   type SshTurnHostDependencies,
@@ -879,6 +882,23 @@ describe("what an SSH host's worker is let do with coding agents", () => {
     threads: (projectId: string): Promise<{ id: string }[]> =>
       Promise.resolve(projectId === 'on-dev' ? [{ id: 't1' }] : [{ id: 't9' }]),
   }
+
+  it('keeps a thread given to its host as running here, with the note of its turn', async () => {
+    const at = Date.now()
+    await saveProjectThread('p-noted', {
+      id: 't-noted',
+      title: 't',
+      status: 'idle',
+      model: 'm',
+      messages: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: at,
+      updatedAt: at,
+    })
+    await noteHostTurn('p-noted', 't-noted', { hostId: 'dev', startedAt: at, models: ['m'] })
+    assert.equal((await getThreadMeta('p-noted', 't-noted'))?.status, 'running')
+    assert.equal((await readSshHostTurnNote('p-noted', 't-noted'))?.hostId, 'dev')
+  })
 
   it("has the app let go only an agent of its own project's thread", async () => {
     assert.equal(await hostMayReleaseAgent('dev', 't1', 'on-dev', read), true)

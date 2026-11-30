@@ -924,13 +924,7 @@ export function createSshTurnHosts(
         : sshHostKeyLease(hostId, models, expiresAt, undefined, undefined, connection.host)
     },
     notes: {
-      // Kept as running here too, at once: the next launch waits for the host
-      // only for a thread it finds running, and the window's own save of
-      // that can come after the laptop has closed.
-      write: async (projectId, threadId, note): Promise<void> => {
-        await writeSshHostTurnNote(projectId, threadId, note)
-        await updateMeta(projectId, threadId, { status: 'running' })
-      },
+      write: noteHostTurn,
       clear: clearSshHostTurnNote,
     },
     refused: keepRefusedPrompt,
@@ -943,6 +937,20 @@ export function createSshTurnHosts(
       if (state.status === 'connected') turnHosts.resumeWaiting(state.hostId)
   })
   return turnHosts
+}
+
+/**
+ * Note a turn given to a host, with the thread kept as running here at once:
+ * the next launch waits for the host only for a thread it finds running, and
+ * the window's own save of that can come after the laptop has closed.
+ */
+export async function noteHostTurn(
+  projectId: string,
+  threadId: string,
+  note: SshHostTurnNote,
+): Promise<void> {
+  await writeSshHostTurnNote(projectId, threadId, note)
+  await updateMeta(projectId, threadId, { status: 'running' })
 }
 
 /**
