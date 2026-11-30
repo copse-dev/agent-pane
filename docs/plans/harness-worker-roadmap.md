@@ -288,6 +288,20 @@ This removes the largest remaining "runs in the app only" exception.
 _Exit gate:_ an ACP thread keeps running through an app quit and reattaches with its session
 intact.
 
+Steps:
+
+1. **This computer (done).** The resident turn host says in its hello that it hosts
+   external agents, and runs an ACP turn as it runs Copse's own: the agent's session lives
+   in the host's session pool, so the agent is the host's child and outlives the app with
+   it. Its permission requests go to the window through the host's approvals, and come
+   back to the next window when the app was gone. A worker on an SSH host
+   (`--relay-inference`) still says it hosts none, and the one-shot turn worker still
+   leaves these turns for the next launch. `tests/e2e/turn-host-acp.e2e.ts` is the exit
+   gate here: the app is killed while the agent waits on a permission, the next window
+   answers it, and the next turn finds the same agent session.
+2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there
+   (`acp-over-ssh.md`).
+
 ### R5. Container runs become attachable workers
 
 _Unlocks:_ watch, steer or take over a container run while it runs, and switch it between

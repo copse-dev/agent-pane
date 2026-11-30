@@ -297,6 +297,12 @@ agent({ name: 'mock-acp-agent' })
       return { stopReason: 'end_turn' }
     }
 
+    // Which session this is, so a test can tell a live session from a new one.
+    if (text.includes('which-session')) {
+      await say(`session:${sessionId}`)
+      return { stopReason: 'end_turn' }
+    }
+
     if (text.includes('echo-prompt')) {
       await say(`prompt:${text}`)
       return { stopReason: 'end_turn' }

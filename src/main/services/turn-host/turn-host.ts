@@ -24,7 +24,6 @@ import {
 import type { ThreadWriterClaimResult } from '../thread-writer-lease.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
 import { TurnTranscriptWriter } from '../turn-transcript-writer.ts'
-import { modelCannotRunInWorker } from '../turn-worker/turn-worker.ts'
 import { HostApprovals } from './host-approvals.ts'
 import { HostTaskSupervisor, type HostTaskCall } from './host-task-supervisor.ts'
 import {
@@ -53,7 +52,11 @@ import {
   type TestScenarioStatus,
   type TurnHostClient,
 } from './turn-host-protocol.ts'
-import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
+import {
+  modelCannotRunOn,
+  NO_CAPABILITIES,
+  type WorkerCapabilities,
+} from '../worker-protocol/worker-capabilities.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -567,9 +570,11 @@ export class TurnHost {
     }
     const thread = await getProjectThread(message.projectId, message.threadId)
     const setting = getSetting<unknown>('model', undefined)
-    return modelCannotRunInWorker(
-      model ?? thread?.model ?? (typeof setting === 'string' ? setting : undefined),
-    )
+    const turnModel = model ?? thread?.model ?? (typeof setting === 'string' ? setting : undefined)
+    // What it said it can run in its hello: the app checked the same before it sent the turn.
+    return turnModel === undefined
+      ? null
+      : modelCannotRunOn(this.deps.capabilities?.() ?? NO_CAPABILITIES, turnModel)
   }
 
   private async dispatch(

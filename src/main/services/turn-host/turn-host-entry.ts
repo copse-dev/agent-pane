@@ -162,7 +162,10 @@ async function main(): Promise<number> {
     registry: runtime.registry,
     log,
     version,
-    capabilities: turnHostCapabilities,
+    // A worker on an SSH host runs no external agent yet: its CLI, sign-in and
+    // sandbox there are R4's SSH half.
+    capabilities: (): ReturnType<typeof turnHostCapabilities> =>
+      turnHostCapabilities({ externalAgents: !values['relay-inference'] }),
     ...(relay === undefined ? {} : { inferenceRelay: relay }),
     onIdle: (): void => {
       done.resolve(undefined)
