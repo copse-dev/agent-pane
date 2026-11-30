@@ -623,6 +623,40 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("continues an agent's turn once its bridged tool call finished, once per thread", async () => {
+    await saveProjectThread('p1', idleThread('tool'))
+    const prompts: string[] = []
+    const { host: turnHost, broadcast } = host({
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: (...args) => {
+          prompts.push(JSON.stringify(args[1]))
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+    })
+    const completion = {
+      operationId: 'tool-1',
+      owner: { projectId: 'p1', threadId: 'tool' },
+      turnTreeId: 'tool',
+      toolName: 'run_tests',
+      alreadyObserved: (): boolean => false,
+    }
+    const first = turnHost.runToolCompletion(completion, 'The tests passed.')
+    // A second completion for the thread while the first runs is stale.
+    assert.equal(await turnHost.runToolCompletion(completion, 'again'), 'stale')
+    assert.equal(await first, 'completed')
+    assert.equal(prompts.length, 1)
+    assert.ok(prompts[0]?.includes('The tests passed.'))
+    assert.ok(
+      broadcast.some(
+        (message) =>
+          message.t === 'taken' && message.projectId === 'p1' && message.threadId === 'tool',
+      ),
+    )
+    turnHost.dispose()
+  })
+
   it("waits for the app to let the thread's agent go before it claims a wake", async () => {
     await saveProjectThread('p1', idleThread('wait'))
     let runs = 0
@@ -781,6 +815,99 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     now = AGENT_BUSY_LIMIT_MS
     context.mock.timers.tick(1_000)
     assert.equal(idle, 1, 'a tool call the agent never settled does not hold the host for good')
+    turnHost.dispose()
+  })
+
+  it("answers an app's requests about operations, commands and scenarios, with nothing running", async () => {
+    const logged: string[] = []
+    const stoppedAgents: string[] = []
+    const { host: turnHost, broadcast } = host({
+      log: (line) => logged.push(line),
+      stopAgent: (threadId) => stoppedAgents.push(threadId),
+      stopAgentTurns: () => Promise.reject(new Error('agents gone')),
+      testScenario: (op) => {
+        if (op.kind === 'clear') throw new Error('nothing to clear')
+        return undefined
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4 }, peer.client)
+    const answers = (): HostToApp[] => peer.sent.filter((message) => message.t !== 'hello')
+
+    // An operation it never saw, and commands it never started.
+    turnHost.handle({ t: 'status', id: 'never' }, peer.client)
+    const owner = { projectId: 'p1', threadId: 'nobody', processId: 'gone' }
+    turnHost.handle({ t: 'process', id: 'ps', op: 'stop', ...owner }, peer.client)
+    turnHost.handle({ t: 'process', id: 'pa', op: 'alive', ...owner }, peer.client)
+    turnHost.handle({ t: 'process', id: 'pl', op: 'logs', ...owner }, peer.client)
+    turnHost.handle({ t: 'processes', id: 'all' }, peer.client)
+    // A scenario op the host's runner throws on comes back as its error.
+    turnHost.handle(
+      { t: 'test-scenario', id: 'ok', op: { kind: 'status', scenarioId: 's' } },
+      peer.client,
+    )
+    turnHost.handle({ t: 'test-scenario', id: 'bad', op: { kind: 'clear' } }, peer.client)
+    assert.deepEqual(answers(), [
+      { t: 'status', id: 'never', state: 'unknown' },
+      { t: 'process-result', id: 'ps', ok: false },
+      { t: 'process-result', id: 'pa', ok: false },
+      { t: 'process-result', id: 'pl', ok: false, logs: null },
+      { t: 'processes-result', id: 'all', processes: [] },
+      { t: 'test-scenario-result', id: 'ok' },
+      { t: 'test-scenario-result', id: 'bad', error: 'nothing to clear' },
+    ])
+
+    // Late answers to prompts that already settled change nothing.
+    peer.sent.length = 0
+    turnHost.handle(
+      { t: 'approval-answer', id: 'late', response: { approved: true, remember: false } },
+      peer.client,
+    )
+    turnHost.handle({ t: 'review-diff-answer', id: 'late', approved: true }, peer.client)
+    turnHost.handle({ t: 'ssh-prompt-answer', id: 'late', response: { value: '' } }, peer.client)
+    turnHost.handle(
+      { t: 'thread-prompt-answer', id: 'late', result: { ok: true, queued: false } },
+      peer.client,
+    )
+    turnHost.handle({ t: 'ask-user-answer', id: 'late', result: { answers: [] } }, peer.client)
+    turnHost.handle({ t: 'task-call-answer', id: 'late', result: { task: null } }, peer.client)
+    turnHost.handle({ t: 'profile-changed' }, peer.client)
+    // A model call's chunk with no relay to take it.
+    turnHost.handle({ t: 'infer-alive', id: 'no-relay' }, peer.client)
+    assert.deepEqual(peer.sent, [])
+
+    // With no window attached, a host turn cannot prompt another thread.
+    const promptCommand = {
+      projectId: 'p1',
+      sourceThreadId: 'source',
+      thread: idleThread('destination'),
+      text: 'Check the tests',
+    }
+    assert.deepEqual(await turnHost.threadPrompt(promptCommand), {
+      ok: false,
+      error: 'Open the desktop window to send a prompt.',
+    })
+
+    // With one, the window sends it and the host turn gets the window's answer.
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const sent = turnHost.threadPrompt(promptCommand)
+    await until(() => broadcast.some((message) => message.t === 'thread-prompt'), 'the prompt')
+    const prompt = broadcast.find((message) => message.t === 'thread-prompt')
+    assert.ok(prompt?.t === 'thread-prompt')
+    turnHost.handle(
+      { t: 'thread-prompt-answer', id: prompt.id, result: { ok: true, queued: true } },
+      peer.client,
+    )
+    assert.deepEqual(await sent, { ok: true, queued: true })
+
+    // A Stop for a thread with no host turn stops the turn its agent started itself.
+    turnHost.handle({ t: 'stop', threadId: 'nobody' }, peer.client)
+    turnHost.handle({ t: 'stop', threadId: 'nobody', reason: 'quit' }, peer.client)
+    assert.deepEqual(stoppedAgents, ['nobody'])
+    // A quit with nothing running says so, even when the agents could not be stopped.
+    turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
+    await until(() => peer.sent.some((message) => message.t === 'stopped-all'), 'stopped-all')
+    assert.ok(logged.some((line) => line.includes('agents gone')))
     turnHost.dispose()
   })
 

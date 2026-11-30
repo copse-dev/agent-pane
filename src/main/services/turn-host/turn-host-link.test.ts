@@ -613,6 +613,32 @@ describe('TurnHostLink', () => {
     assert.deepEqual(await line.processes(5), [], 'a host that does not answer lists nothing')
   })
 
+  it("asks the host about one of its commands, by the command's thread", async () => {
+    const host = new FakeHost()
+    const asked: AppToHost[] = []
+    host.respond = (message, reply): void => {
+      if (message.t !== 'process') return
+      asked.push(message)
+      reply({ t: 'process-result', id: message.id, ok: message.op === 'alive' })
+    }
+    const { link: line } = link(host)
+    assert.ok(await line.ensureConnected())
+    const owner = { projectId: 'p1', threadId: 't1' }
+    const alive = await line.process('alive', 'proc-1', owner)
+    assert.equal(alive?.t, 'process-result')
+    assert.equal(alive.ok, true)
+    assert.equal((await line.process('stop', 'proc-1', owner))?.ok, false)
+    assert.deepEqual(
+      asked.map(
+        (message) => message.t === 'process' && [message.op, message.processId, message.threadId],
+      ),
+      [
+        ['alive', 'proc-1', 't1'],
+        ['stop', 'proc-1', 't1'],
+      ],
+    )
+  })
+
   it("leaves a host turn's question with the host when no window can answer it", async () => {
     const host = new FakeHost()
     let asked = 0
@@ -640,6 +666,80 @@ describe('TurnHostLink', () => {
     host.say(question)
     await new Promise((resolve) => setImmediate(resolve))
     assert.equal(asked, 2, 'asked again when the host asks again')
+  })
+
+  it('refuses each host prompt the app failed to put to the user, and logs why', async () => {
+    const host = new FakeHost()
+    const logged: string[] = []
+    const failed = (): Promise<never> => Promise.reject(new Error('no window'))
+    const { link: line } = link(host, {
+      log: (line) => logged.push(line),
+      askUser: failed,
+      reviewDiff: failed,
+      askSsh: failed,
+      callTaskSupervisor: failed,
+      askQuestions: failed,
+      sendThreadPrompt: failed,
+    })
+    assert.ok(await line.ensureConnected())
+    const owner = { projectId: 'p1', threadId: 't1' }
+    host.say({
+      t: 'approval',
+      id: 'a1',
+      ...owner,
+      request: { title: 'Run ls?', body: 'ls', type: 'shell' },
+    })
+    host.say({
+      t: 'review-diff',
+      id: 'd1',
+      ...owner,
+      entry: { path: 'a.txt', before: 'a', after: 'b', language: 'plaintext' },
+    })
+    host.say({
+      t: 'ssh-prompt',
+      id: 's1',
+      ...owner,
+      request: { prompt: 'Continue connecting?', kind: 'confirm' },
+    })
+    host.say({
+      t: 'task-call',
+      id: 'c1',
+      ...owner,
+      call: { op: 'cancel', projectId: 'p1', taskId: 'task-1' },
+    })
+    host.say({
+      t: 'ask-user',
+      id: 'q1',
+      ...owner,
+      request: { questions: [{ question: 'Which branch?' }, { question: 'Why?' }] },
+    })
+    host.say({
+      t: 'thread-prompt',
+      id: 'p1',
+      ...owner,
+      command: { sourceThreadId: 't1', projectId: 'p1', thread: childThread, text: 'Go.' },
+    })
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    assert.deepEqual(
+      host.sent.filter((m) => m.t.endsWith('-answer')),
+      [
+        { t: 'approval-answer', id: 'a1', response: { approved: false, remember: false } },
+        { t: 'review-diff-answer', id: 'd1', approved: false },
+        { t: 'ssh-prompt-answer', id: 's1', response: { value: '' } },
+        {
+          t: 'task-call-answer',
+          id: 'c1',
+          result: { error: 'The app could not record the task.' },
+        },
+        { t: 'ask-user-answer', id: 'q1', result: { answers: ['', ''], cancelled: true } },
+        {
+          t: 'thread-prompt-answer',
+          id: 'p1',
+          result: { ok: false, error: 'The prompt could not be sent.' },
+        },
+      ],
+    )
+    assert.equal(logged.filter((entry) => entry.includes('no window')).length, 6)
   })
 
   it("has this window submit a host turn's prompt to another thread", async () => {
