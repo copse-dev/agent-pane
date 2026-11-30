@@ -288,6 +288,60 @@ This removes the largest remaining "runs in the app only" exception.
 _Exit gate:_ an ACP thread keeps running through an app quit and reattaches with its session
 intact.
 
+Steps:
+
+1. **This computer (done).** The resident turn host says in its hello that it hosts
+   external agents, and runs an ACP turn as it runs Copse's own: the agent's session lives
+   in the host's session pool, so the agent is the host's child and outlives the app with
+   it. Its permission requests go to the window through the host's approvals, and come
+   back to the next window when the app was gone. A worker on an SSH host
+   (`--relay-inference`) still says it hosts none, and the one-shot turn worker still
+   leaves these turns for the next launch. `tests/e2e/turn-host-acp.e2e.ts` is the exit
+   gate here: the app is killed while the agent waits on a permission, the next window
+   answers it, and the next turn finds the same agent session.
+
+   One process holds a thread's agent at a time (`acp/acp-session-owner.ts`). Before the
+   host runs an agent's turn, the app lets its own copy of that thread's agent go. Before
+   the app runs one (a machine continuation, a delegated prompt, a turn the host refused),
+   it asks the host to let its copy go (`release-agent`). While either copy still works,
+   the turn stays where that copy is, or is refused as busy. A host of another version is
+   asked too, and a retiring host waits for its agents to finish before it exits. An
+   agent's own work keeps the host up for at most 30 minutes. A busy answer is asked
+   again once after 2 seconds before the turn is refused, since a refused turn is queued
+   again at once. A turn the agent starts on its own in the host (a wake, or a tool call
+   that finished after its turn ended) takes the thread through the host's dispatcher,
+   and first waits for an attached app to let its copy go, asking again every 5 seconds
+   for up to 30 minutes before it claims the thread. Stop reaches such a turn there, from
+   an app of any version, and a quit stops it before the host says it has stopped
+   everything. Such a turn keeps the host from exiting idle. The app checks that the
+   agent is free before a turn writes anything or runs its hooks.
+
+   Still open:
+
+   - The automation worktree check counts only agents in the app. An agent still working
+     in the host on a worktree thread does not hold that worktree.
+   - A host turn's writes to shared profile stores (permission grants, say) are kept only
+     in the host's memory while no app is attached. This applies to every host turn.
+   - A host turn whose agent needs a terminal sign-in fails with the error. It does not
+     offer the in-app sign-in.
+   - A tool call the agent reported and never settled leaves its session busy. For
+     another process that lasts until the agent has been quiet for 30 minutes: until
+     then the thread's turns there are refused, and the host stays up. The pending ids
+     are not cleared when a turn ends.
+   - Quiet time is the only test: an agent's background tool that sends nothing for 30
+     minutes (a silent build) counts as idle, and a release or the host's exit ends it.
+   - A thread's agent moving between the app and the host starts fresh there, from the
+     thread's transcript, rather than resuming its session.
+   - A Stop that arrives while the app is letting its own copy go, before the turn
+     reaches the host, is not seen by that turn.
+   - The app's copy is let go before the host accepts the turn, so a host that then
+     refuses it leaves the next turn in the app to start the agent again.
+   - A host's own turn that waited out those 30 minutes, or a late tool result that
+     arrives while another turn of the thread runs in the host, is dropped.
+
+2. **The SSH host.** The agent runs on the host, with its CLI, sign-in and sandbox there
+   (`acp-over-ssh.md`).
+
 ### R5. Container runs become attachable workers
 
 _Unlocks:_ watch, steer or take over a container run while it runs, and switch it between

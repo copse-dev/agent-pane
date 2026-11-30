@@ -18,8 +18,15 @@ export function admitted(
   admission: HostAdmission,
 ): TurnHostLinkDependencies {
   const admits = admission.thread
-  const { askUser, askQuestions, reviewDiff, infer, onUnfollowedChunk, onInstructionActivation } =
-    deps
+  const {
+    askUser,
+    askQuestions,
+    reviewDiff,
+    infer,
+    onUnfollowedChunk,
+    onInstructionActivation,
+    releaseLocalAgent,
+  } = deps
   const gated: TurnHostLinkDependencies = {
     ...deps,
     ...(askUser && {
@@ -65,6 +72,10 @@ export function admitted(
       },
     }),
   }
+  // It may have this app let go only the agent of a thread it runs a turn of:
+  // another thread's idle agent is not its to close.
+  gated.releaseLocalAgent = (threadId): Promise<boolean> =>
+    admits(threadId) && releaseLocalAgent ? releaseLocalAgent(threadId) : Promise.resolve(false)
   // Output for the app's own task pane: a host's processes stay there.
   delete gated.onShellOutput
   return gated

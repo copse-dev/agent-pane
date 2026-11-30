@@ -160,10 +160,12 @@ export function modelCannotRunInWorker(model: string | undefined): string | null
   if (model === undefined) return null
   if (isChatGptPlanModel(model))
     return 'its model signs in with ChatGPT, whose tokens only the app can save'
-  // The worker runs Copse's own loop and hosts no external agent CLI
+  // This one-shot worker runs Copse's own loop and hosts no external agent CLI
   // (local-turn-worker.md): it could not stop one, or the processes it starts,
   // once it exits. The next launch continues these, as the hand-off record says.
-  if (isAcpModel(model)) return 'it runs on an external coding agent, which only the app hosts'
+  // The resident turn host does host them (`host-can-run.ts`).
+  if (isAcpModel(model))
+    return 'it runs on an external coding agent, which only the app or its turn host hosts'
   if (isRemoteAgentModel(model)) return 'it runs on a remote agent, which only the app connects to'
   return null
 }
