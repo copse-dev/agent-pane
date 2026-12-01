@@ -15,6 +15,8 @@ export interface AcpTranscriptCheckpoint {
 interface PrefixHashState {
   messages: readonly LLMMessage[]
   hash: Hash
+  /** The last message of the remembered prefix this one extended. */
+  extendedFrom?: LLMMessage
 }
 
 /**
@@ -61,13 +63,15 @@ function rememberPrefix(state: PrefixHashState, extended: PrefixHashState | unde
   const last = state.messages.at(-1)
   if (!last) return
   // A thread's checks alternate between the checkpointed slice and the prior
-  // history, each extending the one before. Dropping the prefix this one grew
-  // from keeps one snapshot per thread instead of one per turn; a later check
-  // of exactly that shorter slice just hashes it again.
+  // history, each extending the one before. Keeping the prefix this one grew
+  // from, and dropping the one before that, holds two snapshots per thread
+  // instead of one per turn. Two, because a stopped turn keeps its old
+  // checkpoint: the retry checks that same shorter slice again.
   const extendedLast = extended?.messages.at(-1)
-  if (extendedLast && extendedLast !== last && knownPrefixes.get(extendedLast) === extended) {
-    knownPrefixes.delete(extendedLast)
-  }
+  if (extendedLast === last) return
+  const older = extended?.extendedFrom
+  if (older && older !== last) knownPrefixes.delete(older)
+  if (extendedLast) state.extendedFrom = extendedLast
   knownPrefixes.set(last, state)
 }
 

@@ -188,3 +188,28 @@ test('a remembered prefix does not keep a history its caller has dropped', async
   const afterReload: LLMMessage[] = [...reloaded(varied), { role: 'user', content: 'continue' }]
   assert.deepEqual(await unseenAcpTranscript(afterReload, checkpoint), [])
 })
+
+test('a stopped turn retried on its old checkpoint does not rehash the checkpointed slice', async () => {
+  let reads = 0
+  const first: LLMMessage = {
+    role: 'user',
+    get content() {
+      reads++
+      return 'first task'
+    },
+  }
+  const opening: LLMMessage[] = [first, { role: 'assistant', content: 'first answer' }]
+  const checkpoint = await checkpointAcpTranscript(opening, 'continue')
+  const history: LLMMessage[] = [
+    ...opening,
+    { role: 'user', content: 'continue' },
+    { role: 'assistant', content: 'done' },
+  ]
+  // The next turn checks the checkpointed slice, then checkpoints the longer
+  // history; it is stopped, so the old checkpoint stays.
+  assert.deepEqual(await unseenAcpTranscript(history, checkpoint), [])
+  await checkpointAcpTranscript(history, 'next')
+  const before = reads
+  assert.deepEqual(await unseenAcpTranscript(history, checkpoint), [])
+  assert.equal(reads, before)
+})
