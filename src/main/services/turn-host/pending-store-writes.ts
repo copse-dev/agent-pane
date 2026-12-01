@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import {
@@ -36,10 +37,15 @@ export class PendingStoreWrites {
   private readonly log: (line: string) => void
   private writes: PendingStoreWrite[]
 
-  constructor(file: string, log: (line: string) => void) {
+  private constructor(file: string, log: (line: string) => void, writes: PendingStoreWrite[]) {
     this.file = file
     this.log = log
-    this.writes = readPending(file, log)
+    this.writes = writes
+  }
+
+  /** The writes kept at `file` so far, by this host or one before it. */
+  static async load(file: string, log: (line: string) => void): Promise<PendingStoreWrites> {
+    return new PendingStoreWrites(file, log, await readPending(file, log))
   }
 
   /** Whether any write is waiting for an app. */
@@ -84,10 +90,13 @@ export class PendingStoreWrites {
   }
 }
 
-function readPending(file: string, log: (line: string) => void): PendingStoreWrite[] {
+async function readPending(
+  file: string,
+  log: (line: string) => void,
+): Promise<PendingStoreWrite[]> {
   let text: string
   try {
-    text = readFileSync(file, 'utf8')
+    text = await readFile(file, 'utf8')
   } catch {
     return []
   }

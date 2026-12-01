@@ -84,7 +84,7 @@ async function main(): Promise<number> {
   // so everything past this point is imported dynamically.
   // A turn's writes to shared stores go to the app once the host is up (decision 5).
   // With no app attached, a write waits on disk for the next one (R6 step 1).
-  const pending = new PendingStoreWrites(
+  const pending = await PendingStoreWrites.load(
     join(userDataPath, 'turn-host', 'pending-store-writes.jsonl'),
     log,
   )

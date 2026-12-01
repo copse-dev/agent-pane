@@ -324,9 +324,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
-  it('keeps a write made with no app attached for the next app of its version', () => {
+  it('keeps a write made with no app attached for the next app of its version', async () => {
     const file = join(root, 'pending', 'writes.jsonl')
-    const pending = new PendingStoreWrites(file, silent)
+    const pending = await PendingStoreWrites.load(file, silent)
     const { host: turnHost, broadcast } = host({ pendingStoreWrites: pending })
     turnHost.storeWrite('config', [{ key: 'automations', value: { runs: 1 } }])
     assert.ok(existsSync(file), 'kept on disk, for a host that exits before an app comes')

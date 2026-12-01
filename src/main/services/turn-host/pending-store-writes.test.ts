@@ -16,24 +16,24 @@ function file(): string {
   return join(dir, 'turn-host', 'pending-store-writes.jsonl')
 }
 
-describe('shared-store writes kept for the next app', () => {
-  it('outlive the host that kept them, in order, and are handed over once', () => {
+describe('shared-store writes kept for the next app', async () => {
+  it('outlive the host that kept them, in order, and are handed over once', async () => {
     const path = file()
-    const first = new PendingStoreWrites(path, () => undefined)
+    const first = await PendingStoreWrites.load(path, () => undefined)
     first.add('config', [{ key: 'automations', value: { a: 1 } }])
     first.add('settings', [{ key: 'model', value: 'mock' }])
     first.add('config', [{ key: 'automations', deleted: true }])
-    const next = new PendingStoreWrites(path, () => undefined)
+    const next = await PendingStoreWrites.load(path, () => undefined)
     assert.deepEqual(next.take(), [
       { store: 'config', changes: [{ key: 'automations', value: { a: 1 } }] },
       { store: 'settings', changes: [{ key: 'model', value: 'mock' }] },
       { store: 'config', changes: [{ key: 'automations', deleted: true }] },
     ])
-    assert.equal(new PendingStoreWrites(path, () => undefined).size, 0)
+    assert.equal((await PendingStoreWrites.load(path, () => undefined)).size, 0)
   })
 
-  it('lie over every read of the profile until handed over', () => {
-    const pending = new PendingStoreWrites(file(), () => undefined)
+  it('lie over every read of the profile until handed over', async () => {
+    const pending = await PendingStoreWrites.load(file(), () => undefined)
     pending.add('config', [{ key: 'automations.runs', value: 2 }])
     pending.add('config', [{ key: 'old', deleted: true }])
     const read = new Map([['config', { old: true, automations: { runs: 1, keep: 'x' } }]])
@@ -45,12 +45,13 @@ describe('shared-store writes kept for the next app', () => {
     assert.deepEqual(pending.overlay(read).get('config'), read.get('config'))
   })
 
-  it('keep the writes before a line a dying host cut short', () => {
+  it('keep the writes before a line a dying host cut short', async () => {
     const path = file()
     const logged: string[] = []
-    new PendingStoreWrites(path, () => undefined).add('config', [{ key: 'a', value: 1 }])
+    const writer = await PendingStoreWrites.load(path, () => undefined)
+    writer.add('config', [{ key: 'a', value: 1 }])
     appendFileSync(path, '{"store":"config","chan')
-    const pending = new PendingStoreWrites(path, (line) => logged.push(line))
+    const pending = await PendingStoreWrites.load(path, (line) => logged.push(line))
     assert.deepEqual(pending.take(), [{ store: 'config', changes: [{ key: 'a', value: 1 }] }])
     assert.equal(logged.length, 1)
   })
