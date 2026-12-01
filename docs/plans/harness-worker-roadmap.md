@@ -422,6 +422,13 @@ Steps:
 2. **Watch.** The guest sends its turn's stream over the link, and the run host relays it
    (with what the turn has said so far on attach), so the window shows the running turn in
    the thread rather than log lines. This is R2's open item for the run host.
+   _As built:_ the guest folds its own stream, as it does for the record (A13), and sends
+   the recent end of it (`run-watch.ts`: 60 messages, results cut at 2,000 characters,
+   under 1 MB) as a `transcript` control message at most once a second while the turn
+   moves. The host reads it with the transcript file's own decoder and relocates its
+   paths, the run host keeps the latest for a window that attaches mid-run (`state`) and
+   relays each new one (`transcript`), and the run's card shows it in place of the log
+   until the record's transcript replaces it.
 3. **Steer and take over.** A follow-up from the window reaches the running guest, and
    Stop from the thread stops the run.
 
