@@ -16,7 +16,8 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import type { Message, Thread } from './thread-types.ts'
-import { explodeThread, foldThread, idPathSegment, type FileToWrite } from './fold.ts'
+import { explodeThread, foldThread, type FileToWrite } from './fold.ts'
+import { idPathSegment } from './blob-names.ts'
 import {
   SPINE_SCHEMA_VERSION,
   serializeSpineLine,
