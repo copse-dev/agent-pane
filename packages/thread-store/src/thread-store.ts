@@ -66,6 +66,7 @@ import {
   type SpineContextCompactionLine,
   type SpineDecisionLine,
   type SpineEntry,
+  type SpineLine,
   type SpineMessageLine,
   type SpinePermissionDecisionLine,
   type ThreadMeta,
@@ -306,9 +307,10 @@ async function writeFileEnsuringDirAsync(fullPath: string, contents: string): Pr
 /**
  * Append one JSONL record without reading or rewriting the existing file.
  * App-written files already end in a newline; the one-byte read only repairs a
- * legacy/truncated final line before the new record is appended.
+ * legacy/truncated final line before the new record is appended. Resolves to
+ * the number of bytes appended, repair separator included.
  */
-async function appendJsonlLine(path: string, line: string): Promise<void> {
+async function appendJsonlLine(path: string, line: string): Promise<number> {
   assertStorePath(path)
   await fsPromises.mkdir(dirname(path), { recursive: true })
   assertStorePath(path)
@@ -325,7 +327,9 @@ async function appendJsonlLine(path: string, line: string): Promise<void> {
       const { bytesRead } = await handle.read(lastByte, 0, 1, size - 1)
       if (bytesRead === 1 && lastByte[0] !== 0x0a) prefix = '\n'
     }
-    await handle.appendFile(`${prefix}${line}\n`, 'utf8')
+    const appended = `${prefix}${line}\n`
+    await handle.appendFile(appended, 'utf8')
+    return Buffer.byteLength(appended)
   } finally {
     await handle.close()
   }
@@ -346,15 +350,21 @@ function atomicWriteFile(path: string, data: string, mode?: number): void {
   }
 }
 
-/** Async atomic replace with an operation-unique temp path, safe across yielded writes. */
-async function atomicWriteFileAsync(path: string, data: string, mode?: number): Promise<void> {
+/**
+ * Async atomic replace with an operation-unique temp path, safe across yielded
+ * writes. Resolves to the inode the file has once it is in place, so a caller
+ * can tell its own write from one another process renamed over it later.
+ */
+async function atomicWriteFileAsync(path: string, data: string, mode?: number): Promise<number> {
   assertStorePath(path)
   const tmp = `${path}.copse-${String(process.pid)}-${randomUUID()}.tmp`
   try {
     if (mode === undefined) await writeStoreFileAsync(tmp, data)
     else await writeStoreFileAsync(tmp, data, mode)
+    const { ino } = await fsPromises.stat(tmp)
     markIndexSourceWrite(path)
     await fsPromises.rename(tmp, path)
+    return ino
   } catch (error) {
     await fsPromises.rm(tmp, { force: true }).catch(() => undefined)
     throw error
@@ -490,7 +500,9 @@ function listFilesRecursive(dir: string, base: string = dir): string[] {
  * process lifetime, this lets `appendMessage`'s common case (a brand-new
  * finalized message id) skip parsing and re-serializing the whole spine on
  * every call — see #1222. Anything that rewrites or removes the file outside
- * `appendMessage` must invalidate its entry so the next append reseeds.
+ * `appendMessage` must invalidate its entry so the next append reseeds. Other
+ * lines this process appends go through {@link appendOwnSpineLine}, which
+ * keeps the entry.
  */
 interface KnownMessageIds {
   ids: Set<string>
@@ -503,6 +515,12 @@ interface KnownMessageIds {
 interface EventsStamp {
   size: number
   mtimeMs: number
+  /**
+   * Every writer that replaces the whole spine (this store, the SSH worker's
+   * copy back) writes a temporary file and renames it over, so a new inode
+   * means the file was replaced, whatever its size and mtime say.
+   */
+  ino: number
 }
 
 const knownMessageIdsByDir = new Map<string, KnownMessageIds>()
@@ -545,7 +563,7 @@ function readSpineForDeletionGuard(dir: string): string {
 function eventsStampSync(dir: string): EventsStamp | null {
   try {
     const stat = statSync(join(dir, EVENTS_FILE))
-    return { size: stat.size, mtimeMs: stat.mtimeMs }
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino }
   } catch {
     return null
   }
@@ -587,29 +605,68 @@ function invalidateKnownMessageIds(dir: string): void {
 async function eventsStamp(dir: string): Promise<EventsStamp | null> {
   try {
     const stat = await fsPromises.stat(join(dir, EVENTS_FILE))
-    return { size: stat.size, mtimeMs: stat.mtimeMs }
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino }
   } catch {
     return null
   }
 }
 
 /** A stamp no file has: the cache it is on is seeded again on next use. */
-const UNMATCHED_STAMP: EventsStamp = { size: -1, mtimeMs: -1 }
+const UNMATCHED_STAMP: EventsStamp = { size: -1, mtimeMs: -1, ino: -1 }
 
 const sameStamp = (a: EventsStamp | null, b: EventsStamp | null): boolean =>
-  a === null || b === null ? a === b : a.size === b.size && a.mtimeMs === b.mtimeMs
+  a === null || b === null
+    ? a === b
+    : a.size === b.size && a.mtimeMs === b.mtimeMs && a.ino === b.ino
 
 /**
  * This process just wrote the spine and expects it to be \`expectedSize\` bytes.
- * Keep the cache only when it is: any other size means another process (a turn
- * host, say) wrote it too, and the next append reseeds.
+ * Keep the cache only when it is, and, after an append, only when it is still
+ * the same file: any other size, or a file another process (a turn host, say)
+ * renamed over it in the meantime, and the next append reseeds. \`ino\` is the
+ * new file this process's own whole-spine rewrite put in place: the spine must
+ * still be that file, not one another process renamed over it since.
  */
-async function noteOwnSpineWrite(dir: string, expectedSize: number): Promise<void> {
+async function noteOwnSpineWrite(
+  dir: string,
+  expectedSize: number,
+  { ino }: { ino?: number } = {},
+): Promise<void> {
   const cached = knownMessageIdsByDir.get(dir)
   if (!cached) return
   const stamp = await eventsStamp(dir)
-  if (stamp?.size === expectedSize) cached.stamp = stamp
+  const sameFile =
+    ino === undefined
+      ? cached.stamp === null || cached.stamp.ino === stamp?.ino
+      : stamp?.ino === ino
+  if (stamp?.size === expectedSize && sameFile) cached.stamp = stamp
   else knownMessageIdsByDir.delete(dir)
+}
+
+/**
+ * Append one non-message line (hook run, decision, plan, ...) to a thread's
+ * spine. It adds no message id, so the known-id cache stays right as long as
+ * its stamp moves past exactly these bytes. Without that, the next
+ * `appendMessage` would see a changed file and re-read the whole spine.
+ *
+ * The cache moves on only when the file is still the one it was seeded from:
+ * another process may have rewritten it since, even to the same length, and
+ * then the next append must reseed. A rewrite that lands between that check and
+ * the append replaces the file, which {@link noteOwnSpineWrite} sees.
+ */
+async function appendOwnSpineLine(
+  dir: string,
+  line: Exclude<SpineLine, SpineMessageLine>,
+): Promise<void> {
+  const cached = knownMessageIdsByDir.get(dir)
+  const current = cached ? await eventsStamp(dir) : null
+  const appended = await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+  if (!cached) return
+  if (!sameStamp(cached.stamp, current)) {
+    knownMessageIdsByDir.delete(dir)
+    return
+  }
+  await noteOwnSpineWrite(dir, (current?.size ?? 0) + appended)
 }
 
 /**
@@ -624,14 +681,20 @@ async function knownMessageIdsFor(dir: string): Promise<KnownMessageIds> {
   // Taken before the read: a write that lands between the two leaves sizes
   // that differ, and the cache is then seeded again on the next append.
   const before = await eventsStamp(dir)
+  // Strict: seeding from a spine that failed to read would treat every
+  // message on it as new, and an append would then store one a second time.
   const raw = (await readOrNull(eventsPath, true)) ?? ''
   let stamp: EventsStamp | null =
     before === null || before.size === Buffer.byteLength(raw) ? before : UNMATCHED_STAMP
   if (raw !== '' && !raw.endsWith('\n')) {
     // Normalize a legacy file with no trailing newline before switching to
     // true appends below, which assume one is already there.
-    await atomicWriteFileAsync(eventsPath, `${raw}\n`)
-    stamp = await eventsStamp(dir)
+    const ino = await atomicWriteFileAsync(eventsPath, `${raw}\n`)
+    const after = await eventsStamp(dir)
+    // Another process may have replaced the file since, or appended to it:
+    // then reseed next time.
+    stamp =
+      after?.ino === ino && after.size === Buffer.byteLength(raw) + 1 ? after : UNMATCHED_STAMP
   }
   const known: KnownMessageIds = { ...messageIdsFromSpine(raw), stamp }
   knownMessageIdsByDir.set(dir, known)
@@ -2792,8 +2855,17 @@ async function appendMessageUnqueued(
     else entries.push({ raw, line })
     if (lifecycle) entries.push({ raw: serializeSpineLine(lifecycle), line: lifecycle })
     const spine = serializeSpineEntries(entries)
-    await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
-    await noteOwnSpineWrite(dir, Buffer.byteLength(spine))
+    const ino = await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
+    // The spine just written was read again above, so it can hold a message
+    // another process appended after the cache was seeded. Its ids are now
+    // the true set.
+    const cached = knownMessageIdsByDir.get(dir)
+    if (cached) {
+      cached.ids = new Set(
+        entries.flatMap((entry) => (entry.line?.type === 'message' ? [entry.line.id] : [])),
+      )
+    }
+    await noteOwnSpineWrite(dir, Buffer.byteLength(spine), { ino })
     if (previous?.type === 'message') await removeSupersededProse(dir, previous, entries)
   }
   if (userState !== undefined) knownIds.userStates.set(message.id, userState)
@@ -3294,7 +3366,7 @@ export function appendHookRun(
         await writeFileEnsuringDirAsync(full, blob.contents)
       }
     }
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -3487,7 +3559,7 @@ export function appendSpineDecision(
     if (detailContents !== undefined && line.type === 'decision' && line.detail) {
       await writeFileEnsuringDirAsync(contentFilePathForWrite(dir, line.detail.ref), detailContents)
     }
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -3499,7 +3571,7 @@ export function appendMachineContinuation(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -3511,7 +3583,7 @@ export function appendContextCompaction(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -3523,7 +3595,7 @@ export function recordModelSelection(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
 
     const current = readMeta(dir)
     if (current === null) return
@@ -3546,16 +3618,16 @@ export function recordModelSelection(
 
 /** Append one stream-cut observability record (project-level eval source). */
 export function appendStreamStat(projectId: string, line: unknown): Promise<void> {
-  return runStoreWrite(projectId, () =>
-    appendJsonlLine(streamStatsPath(projectId), JSON.stringify(line)),
-  )
+  return runStoreWrite(projectId, async () => {
+    await appendJsonlLine(streamStatsPath(projectId), JSON.stringify(line))
+  })
 }
 
 /** Append one reasoning-checkpoint decision (project-level eval source). */
 export function appendReasoningCheckpoint(projectId: string, line: unknown): Promise<void> {
-  return runStoreWrite(projectId, () =>
-    appendJsonlLine(reasoningCheckpointsPath(projectId), JSON.stringify(line)),
-  )
+  return runStoreWrite(projectId, async () => {
+    await appendJsonlLine(reasoningCheckpointsPath(projectId), JSON.stringify(line))
+  })
 }
 
 /** Preserve the legacy completion proxy before a metadata write changes updatedAt. */
@@ -4130,24 +4202,21 @@ async function commitPlan(
   const stateRef = { ref: `plans/${meta.planId}/states/${id}.json`, sha256: sha256Hex(raw) }
   await writeFileEnsuringDirAsync(join(dir, stateRef.ref), raw)
   options.assertIdle?.()
-  await appendJsonlLine(
-    join(dir, EVENTS_FILE),
-    serializeSpineLine({
-      v: SPINE_SCHEMA_VERSION,
-      type: 'plan',
-      action,
-      id,
-      planId: meta.planId,
-      revision: meta.currentRevision,
-      createdAt: meta.updatedAt,
-      artifact,
-      state: stateRef,
-      ...(commentId ? { commentId } : {}),
-      ...(approval
-        ? { executionProfileId: approval.executionProfileId, contentHash: approval.contentHash }
-        : {}),
-    }),
-  )
+  await appendOwnSpineLine(dir, {
+    v: SPINE_SCHEMA_VERSION,
+    type: 'plan',
+    action,
+    id,
+    planId: meta.planId,
+    revision: meta.currentRevision,
+    createdAt: meta.updatedAt,
+    artifact,
+    state: stateRef,
+    ...(commentId ? { commentId } : {}),
+    ...(approval
+      ? { executionProfileId: approval.executionProfileId, contentHash: approval.contentHash }
+      : {}),
+  })
   // Convenience projections only. Recovery always reads the committed snapshot above.
   const projections: Array<readonly [string, unknown]> = [
     [planMetaPath(meta.planId), meta],
