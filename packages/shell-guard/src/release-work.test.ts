@@ -143,8 +143,14 @@ describe('harm gate: review follow-ups', () => {
           clean: 'rm -rf dist node_modules/.cache',
           tidy: 'git clean -fdx',
           other: 'cd ../other && git clean -fd',
+          awake: 'caffeinate -i rm -rf ../outside',
+          awakeLocal: 'caffeinate -i rm -rf dist',
+          inline: "sh -c 'rm -rf ../outside'",
+          piped: 'xargs rm -rf < stale.txt',
+          script: 'sh ./scripts/wipe.sh',
         },
       }),
+      [`${workspace}/scripts/wipe.sh`]: 'rm -rf ../outside\n',
     }
     asks('pnpm run sync', files)
     asks('pnpm run ship', files)
@@ -153,6 +159,12 @@ describe('harm gate: review follow-ups', () => {
     allows('pnpm run clean', files)
     allows('pnpm run tidy', files)
     asks('pnpm run other', files)
+    // Deletion behind a wrapper, a shell or a script is placed only by the command itself.
+    asks('pnpm run awake', files)
+    allows('pnpm run awakeLocal', files)
+    asks('pnpm run inline', files)
+    asks('pnpm run piped', files)
+    asks('pnpm run script', files)
     // A build script that cleans its own output is local work, read through a recipe.
     allows('pnpm run build', {
       [`${workspace}/package.json`]: JSON.stringify({

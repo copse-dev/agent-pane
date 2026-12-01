@@ -2103,13 +2103,18 @@ const REPOSITORY_REASONS = new Set([
   'git reset --hard discards changes',
   'git checkout discards local changes',
 ])
+/** Deletion reasons a project's own build or test code raises for targets it computes. */
+const INTERPRETER_DELETION_REASONS = new Set([
+  'recursive deletion from interpreter code requires confirmation',
+  'recursive deletion from interpreter code with an unresolved target requires confirmation',
+])
+
 const DELETION_REASONS = new Set([
   REASON_RECURSIVE_DELETE,
   REASON_FIND_DELETE,
   'recursive deletion requires confirmation',
   // A project's build and test scripts compute what they clean; a catastrophic target still denies.
-  'recursive deletion from interpreter code requires confirmation',
-  'recursive deletion from interpreter code with an unresolved target requires confirmation',
+  ...INTERPRETER_DELETION_REASONS,
 ])
 
 /**
@@ -2117,25 +2122,61 @@ const DELETION_REASONS = new Set([
  * command pointed at another checkout), or anything the gate cannot
  * place: a variable or glob target counts, so only a literal path inside the workspace is
  * treated as clean-up.
+ *
+ * Only `rm`, `rmdir`, `find -delete` and `git` are placed here, after the harm-only wrappers
+ * (`caffeinate`, `mise exec`, …) are looked through. Any other segment that deletes or discards
+ * on its own (`sh -c '…'`, `xargs rm`, a shell script) counts as outside, because its target is
+ * not one this check reads. Deletion from interpreter code is the exception: a project's build
+ * and test code computes what it cleans, and a catastrophic target there still denies.
  */
-function deletesOutsideWorkspace(line: string, cwd: string, context: ShellHarmContext): boolean {
+function deletesOutsideWorkspace(
+  line: string,
+  cwd: string,
+  context: ShellHarmContext,
+  depth: number,
+  seenScripts: Set<string>,
+): boolean {
   if (context.workspaceRoot === null) return true
   let here = cwd
   for (const segment of shellSegments(line)) {
-    const argv = unwrapWrappers(segment)
+    let argv = unwrapWrappers(segment)
+    for (let hops = 0; hops < MAX_SCRIPT_DEPTH; hops += 1) {
+      const payload = harmOnlyWrapperPayload(argv)
+      if (payload === null) break
+      argv = unwrapWrappers(payload)
+    }
     const head = commandName(argv[0])
     if (argv[0] === 'cd') {
       here = changedDirectory(argv, here, context)
       continue
     }
+    const placed =
+      head === 'rm' ||
+      head === 'rmdir' ||
+      (head === 'find' && argv.includes('-delete')) ||
+      head === 'git'
+    if (!placed) {
+      if (depth >= MAX_SCRIPT_DEPTH) return true
+      const atHere = `cd ${quoteWords([here])} && ${quoteWords(argv)}`
+      const decision = assess(atHere, context, depth + 1, new Set(seenScripts), 'shell')
+      const discards =
+        decision.action !== 'allow' &&
+        decision.reasons.some(
+          (reason) =>
+            (DELETION_REASONS.has(reason) && !INTERPRETER_DELETION_REASONS.has(reason)) ||
+            REPOSITORY_REASONS.has(reason),
+        )
+      if (discards) return true
+      continue
+    }
     const targets =
       head === 'rm' || head === 'rmdir'
         ? nonOptionArgs(argv.slice(1))
-        : head === 'find' && argv.includes('-delete')
+        : head === 'find'
           ? [argv.slice(1).find((arg) => !arg.startsWith('-')) ?? '.']
-          : head === 'git'
-            ? gitRepositoryPaths(argv, here)
-            : []
+          : gitRepositoryPaths(argv, here)
+    // `xargs rm -rf` takes its targets from input this check does not read.
+    if (targets.length === 0 && head !== 'git') return true
     for (const target of targets) {
       if (/[$`*?[{]/.test(target)) return true
       const expanded = expandTilde(target, context.homeDir, here)
@@ -2196,7 +2237,7 @@ function inspectTaskRecipe(
       out,
       decision,
       `${recipe.label} runs: `,
-      deletesOutsideWorkspace(line, dir, context),
+      deletesOutsideWorkspace(line, dir, context, depth + 1, seenScripts),
     )
   }
 }
@@ -2289,7 +2330,7 @@ function inspectCommandLine(
         out,
         assess(atCwd + payload, context, depth + 1, seen, 'shell'),
         '',
-        deletesOutsideWorkspace(payload, cwd, context),
+        deletesOutsideWorkspace(payload, cwd, context, depth + 1, seenScripts),
       )
       for (const program of heredocPrograms(command, wrapped)) {
         adoptSpecificReasons(out, assess(program, context, depth + 1, seen, 'code'), '', true)

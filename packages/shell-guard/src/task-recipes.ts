@@ -276,13 +276,34 @@ function goTaskRecipe(argv: readonly string[], cwd: string, read: Read): TaskRec
   }
   endBlock()
   const name = firstOperand(argv, TASK_VALUE_OPTIONS) ?? 'default'
-  reasons.push(...(tasks.get(name)?.reasons ?? []))
+  // A dependency's `dotenv` loads its files before the requested task runs.
+  for (const task of reachableTasks(name, (n) => tasks.get(n))) reasons.push(...task.reasons)
   return {
     label: `task ${name}`,
     lines: expand(name, (n) => tasks.get(n)),
     reasons,
     dir: found.dir,
   }
+}
+
+/** The task `name` names and every task its `deps` reach, each once. */
+function reachableTasks<T extends { deps: string[] }>(
+  name: string,
+  lookup: (name: string) => T | undefined,
+): T[] {
+  const found: T[] = []
+  const seen = new Set<string>()
+  const pending = [name]
+  while (pending.length > 0) {
+    const next = pending.pop() ?? ''
+    if (seen.has(next)) continue
+    seen.add(next)
+    const task = lookup(next)
+    if (!task) continue
+    found.push(task)
+    pending.push(...task.deps)
+  }
+  return found
 }
 
 function unquote(value: string): string {

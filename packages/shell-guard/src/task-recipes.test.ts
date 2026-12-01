@@ -44,6 +44,22 @@ describe('task recipes', () => {
     assert.match(recipe.reasons[0] ?? '', /\.env\.release/)
   })
 
+  it('reads the dotenv files of the tasks a task depends on', () => {
+    const read = reader({
+      '/w/Taskfile.yml': [
+        "version: '3'",
+        'tasks:',
+        '  test:',
+        '    deps: [credential]',
+        '    cmds: [echo test]',
+        '  credential:',
+        '    dotenv: [.env.production]',
+        '    cmds: [echo credential]',
+      ].join('\n'),
+    })
+    assert.match(taskRecipe(['task', 'test'], '/w', read)?.reasons[0] ?? '', /\.env\.production/)
+  })
+
   it('runs pre and post scripts with the named one', () => {
     const read = reader({
       '/w/package.json': JSON.stringify({
