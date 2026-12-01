@@ -1,11 +1,19 @@
 import { INTERNAL_GIT_CONFIG } from './git-invocation.ts'
 
+/** A shell-safe `owner/repo`, as GitHub names a repository. */
+export const GITHUB_REPO_PATH = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
 /** Main's validated per-command plan, reduced to the values the worker needs. */
 export interface ScopedGitEnvironmentPlan {
   readonly github: boolean
   readonly disableGitHooks: boolean
   readonly hooksPath: string | null
   readonly programs: readonly string[]
+  /**
+   * For a push: the only github.com `owner/repo` paths the token is given for.
+   * Empty for every other shape, which publishes nothing.
+   */
+  readonly githubRepos: readonly string[]
 }
 
 /**
@@ -40,6 +48,28 @@ const SCOPED_GIT_OVERRIDES: ReadonlyArray<[string, string]> = [
  * leaves no driver defined.
  */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+/**
+ * A credential helper that answers only from `GH_TOKEN`. For a push it answers
+ * only for the repositories the gate pinned: a contained command can rewrite
+ * `remote.*.pushurl` in a shared checkout after the gate, and git would then
+ * push the scanned commits to another github.com repository with the token.
+ * `repos` are `owner/repo` paths the planner checked against
+ * {@link GITHUB_REPO_PATH}, so they are safe in a `case` pattern.
+ */
+function githubCredentialHelper(repos: readonly string[]): string {
+  const answer = 'echo username=x-access-token; echo "password=$GH_TOKEN"'
+  if (repos.length === 0) return `!f() { test "$1" = get || exit 0; ${answer}; }; f`
+  for (const repo of repos) {
+    if (!GITHUB_REPO_PATH.test(repo)) throw new Error(`not an owner/repo path: ${repo}`)
+  }
+  return (
+    '!f() { test "$1" = get || exit 0; p=; ' +
+    'while IFS= read -r l; do case "$l" in path=*) p="${l#path=}";; esac; done; ' +
+    'p="${p#/}"; p="${p%/}"; p="${p%.git}"; ' +
+    `case "$p" in ${repos.join('|')}) ;; *) exit 0;; esac; ${answer}; }; f`
+  )
+}
 
 /**
  * Environment for a network-scoped command. Git config travels as
@@ -97,11 +127,11 @@ export function scopedNetworkEnv(
     config.push(
       ['url.https://github.com/.insteadOf', 'git@github.com:'],
       ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
-      [
-        'credential.https://github.com.helper',
-        '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f',
-      ],
+      ['credential.https://github.com.helper', githubCredentialHelper(plan.githubRepos)],
     )
+    // Git only tells the helper the repository path when asked to.
+    if (plan.githubRepos.length > 0)
+      config.push(['credential.https://github.com.useHttpPath', 'true'])
   }
   if (plan.programs.includes('gh')) {
     // GH_CONFIG_DIR is set by the spawn, inside the command's own temp directory.

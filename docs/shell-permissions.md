@@ -604,8 +604,11 @@ the recognised tool runs while the egress is open, not the host name. For GitHub
 gets the user's token as `GH_TOKEN`, a git credential helper scoped to `https://github.com` that
 answers only from it, SSH-to-HTTPS rewrites for github.com remotes (the sandbox cannot read
 `~/.ssh`), and a fresh `GH_CONFIG_DIR` in its temp directory. Every configured credential helper is
-reset first, since none can reach its store from inside the sandbox. Other hosts get no
-credentials, so a private remote elsewhere fails contained and offers the usual retry. On macOS a
+reset first, since none can reach its store from inside the sandbox. For a push the helper answers
+only for the `owner/repo` paths of the remotes the gate pinned (`credential.useHttpPath`): a
+contained command can rewrite `remote.*.pushurl` in a shared checkout after the gate, and git would
+otherwise push the scanned commits, with the token, to another github.com repository. Other hosts
+get no credentials, so a private remote elsewhere fails contained and offers the usual retry. On macOS a
 line that is a single `gh` read, optionally piped through the filters above, also gets ASRT's
 `enableWeakerNetworkIsolation`: the `com.apple.trustd.agent` lookup Go needs to verify TLS. trustd
 fetches the AIA and OCSP URLs of any certificate it is asked to evaluate, itself and outside the

@@ -113,6 +113,7 @@ async function main(): Promise<void> {
             disableGitHooks: request.scopedGit.disableGitHooks,
             hooksPath: request.scopedGit.hooksPath,
             programs: request.scopedGit.usesGh ? ['gh', 'git'] : ['git'],
+            githubRepos: request.scopedGit.githubRepos,
           },
           { githubToken: request.scopedGit.githubToken },
         )

@@ -623,6 +623,7 @@ export const runShellTool = defineTool({
             disableGitHooks: networkPlan.disableGitHooks,
             hooksPath: networkPlan.hooksPath,
             usesGh: networkPlan.programs.includes('gh'),
+            githubRepos: networkPlan.githubRepos,
           },
           freshGhConfig: networkPlan.programs.includes('gh'),
           trustEvaluation: networkPlan.trustEvaluation,

@@ -351,6 +351,7 @@ describe('port-binding background host', () => {
               disableGitHooks: true,
               hooksPath: null,
               usesGh: true,
+              githubRepos: [],
             },
             freshGhConfig: true,
           },
@@ -521,6 +522,7 @@ describe('port-binding host protocol', () => {
       disableGitHooks: true,
       hooksPath: null,
       usesGh: true,
+      githubRepos: [] as string[],
     }
     const withGit = (
       allowedDomains: string[],
@@ -547,6 +549,17 @@ describe('port-binding host protocol', () => {
     )
     assert.equal(withGit(['github.com'], { ...scopedGit, disableGitHooks: false }), null)
     assert.ok(withGit(['git.example.com'], { ...scopedGit, githubToken: null, usesGh: false }))
+    // A push with the token names the repositories it may publish to; nothing else names any.
+    const push = {
+      ...scopedGit,
+      usesGh: false,
+      disableGitHooks: false,
+      hooksPath: '/repo/.git/hooks',
+    }
+    assert.equal(withGit(['github.com'], push), null)
+    assert.ok(withGit(['github.com'], { ...push, githubRepos: ['acme/app'] }))
+    assert.equal(withGit(['github.com'], { ...push, githubRepos: ['acme/app; touch x'] }), null)
+    assert.equal(withGit(['github.com'], { ...scopedGit, githubRepos: ['acme/app'] }), null)
     assert.equal(parsePortBindingMessage({ type: 'violations', count: -1 }), null)
     assert.equal(parsePortBindingMessage({ type: 'network-denial', host: 4 }), null)
     assert.deepEqual(parsePortBindingRequest(JSON.stringify(request)), request)

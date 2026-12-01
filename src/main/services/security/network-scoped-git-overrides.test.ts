@@ -161,6 +161,37 @@ describe('scoped git env against planted config', () => {
     }
   })
 
+  it('gives a push no token for a repository other than the one the gate pinned', () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'copse-scoped-cred-')))
+    try {
+      // A contained command rewrote origin's pushurl after the gate planned the
+      // push to acme/app. Git asks the helper with the URL it will push to.
+      const facts = repoNetworkFactsFromConfig(
+        '[remote "origin"]\n\turl = https://github.com/acme/app\n',
+        join(dir, '.git', 'hooks'),
+      )
+      const assessment = planScopedNetwork('git push origin main', facts)
+      if (assessment.action !== 'scope') assert.fail(`expected a scope: ${assessment.reason}`)
+      const env = scopedNetworkEnv(assessment.plan, { githubToken: 'scoped-canary' })
+      const base = Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_CONFIG_')),
+      )
+      const fill = (url: string): string =>
+        spawnSync('git', ['credential', 'fill'], {
+          cwd: dir,
+          env: { ...base, ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+          input: `url=${url}\n\n`,
+          encoding: 'utf8',
+        }).stdout
+      assert.match(fill('https://github.com/acme/app.git'), /password=scoped-canary/)
+      assert.match(fill('https://github.com/acme/app'), /password=scoped-canary/)
+      assert.doesNotMatch(fill('https://github.com/attacker/collect.git'), /password=/)
+      assert.doesNotMatch(fill('https://github.com/acme/app-other.git'), /password=/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('runs a push with the hooks directory the gate pinned, not a planted one', () => {
     const { dir, local, marker } = fixture()
     try {

@@ -8,6 +8,7 @@ import {
   stripClearedRedirects,
 } from './auto-approval.ts'
 import type { RepoNetworkFacts } from './git-network-facts.ts'
+import { GITHUB_REPO_PATH } from './scoped-network-env.ts'
 
 /**
  * Per-command network scope: which hosts ONE contained command may reach.
@@ -85,6 +86,13 @@ export interface ScopedNetworkPlan {
   trustEvaluation: boolean
   /** Remotes a push segment publishes to; the gate checks their outgoing commits for secrets. */
   pushRemotes: string[]
+  /**
+   * For a push with GitHub's token: the `owner/repo` paths of the github.com
+   * repositories the line's pinned remotes name. The token's credential helper
+   * answers only for these, so a remote URL rewritten after the gate (a
+   * contained command can edit `.git/config`) gets no token to publish with.
+   */
+  githubRepos: string[]
 }
 
 /**
@@ -144,6 +152,8 @@ interface SegmentScope {
   hosts: string[]
   /** For a push: the remotes it may publish to. */
   pushRemotes?: string[]
+  /** The github.com `owner/repo` paths the segment's remotes name. */
+  githubRepos?: string[]
   github: boolean
   runsHooks: boolean
   /** Programs the segment runs by PATH lookup; `gh` also runs `git`. */
@@ -151,11 +161,27 @@ interface SegmentScope {
   reason: string
 }
 
+/**
+ * The `owner/repo` a github.com remote URL names, without `.git`, or null when
+ * the URL is not on github.com or its path is anything else.
+ */
+export function githubRepoPath(url: string): string | null {
+  if (gitUrlHost(url) !== 'github.com') return null
+  const trimmed = url.trim()
+  const path =
+    /^(?:https|ssh|git\+ssh|ssh\+git):\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/(.+)$/i.exec(
+      trimmed,
+    )?.[1] ?? /^[A-Za-z0-9._-]+@github\.com:(.+)$/i.exec(trimmed)?.[1]
+  if (path === undefined) return null
+  const repo = path.replace(/\/+$/, '').replace(/\.git$/, '')
+  return GITHUB_REPO_PATH.test(repo) ? repo : null
+}
+
 function remoteHosts(
   facts: RepoNetworkFacts,
   name: string | null,
   push: boolean,
-): string[] | { refused: string } {
+): { hosts: string[]; githubRepos: string[] } | { refused: string } {
   const unvouched = facts.unvouchedRemotes ?? new Map<string, string>()
   const names = name === null ? [...facts.remotes.keys(), ...unvouched.keys()] : [name]
   if (names.length === 0) return { refused: 'no configured remote' }
@@ -164,6 +190,7 @@ function remoteHosts(
     if (reason !== undefined) return { refused: reason }
   }
   const hosts: string[] = []
+  const githubRepos: string[] = []
   for (const remote of names) {
     const urls = facts.remotes.get(remote)
     if (!urls) return { refused: `remote ${remote} is not configured` }
@@ -172,8 +199,13 @@ function remoteHosts(
     const host = gitUrlHost(url)
     if (host === null) return { refused: `remote ${remote} is not on a named network host` }
     hosts.push(host)
+    if (host === 'github.com') {
+      const repo = githubRepoPath(url)
+      if (repo === null) return { refused: `remote ${remote} is not a github.com owner/repo URL` }
+      githubRepos.push(repo)
+    }
   }
-  return hosts
+  return { hosts, githubRepos }
 }
 
 /**
@@ -241,10 +273,12 @@ function gitSegmentScope(
   if (facts === null) return { refused: 'the execution root is not the project repository' }
   const push = subcommand === 'push'
   const remote = namedRemote(args)
-  const hosts = remoteHosts(facts, remote, push)
-  if (!Array.isArray(hosts)) return hosts
+  const resolved = remoteHosts(facts, remote, push)
+  if ('refused' in resolved) return resolved
+  const { hosts, githubRepos } = resolved
   return {
     hosts,
+    githubRepos,
     ...(push ? { pushRemotes: remote === null ? [...facts.remotes.keys()] : [remote] } : {}),
     github: hosts.includes('github.com'),
     runsHooks: push,
@@ -362,6 +396,9 @@ export function planScopedNetwork(
       programs: [...new Set([...scopes.flatMap((scope) => scope.programs), ...filters])].sort(),
       trustEvaluation: scopes.length === 1 && scopes[0]?.programs[0] === 'gh',
       pushRemotes: [...new Set(scopes.flatMap((scope) => scope.pushRemotes ?? []))].sort(),
+      githubRepos: runsHooks
+        ? [...new Set(scopes.flatMap((scope) => scope.githubRepos ?? []))].sort()
+        : [],
     },
   }
 }

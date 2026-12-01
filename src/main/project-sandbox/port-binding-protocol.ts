@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
+import { GITHUB_REPO_PATH } from '../services/security/scoped-network-env.ts'
 
 export const PORT_BINDING_REQUEST_ENV = 'COPSE_PORT_BINDING_REQUEST'
 
@@ -58,6 +59,8 @@ export const scopedGitSchema = z
     disableGitHooks: z.boolean(),
     hooksPath: z.string().refine(isAbsolute).nullable(),
     usesGh: z.boolean(),
+    /** For a push: the github.com `owner/repo` paths the token may be given for. */
+    githubRepos: z.array(z.string().regex(GITHUB_REPO_PATH)).max(32),
   })
   .strict()
 export type ScopedGitRequest = z.infer<typeof scopedGitSchema>
@@ -84,6 +87,10 @@ const requestSchema = z
       if (network.allowLocalBinding) return false
       if (!git.disableGitHooks && git.hooksPath === null) return false
       if (git.usesGh && !git.disableGitHooks) return false
+      // Only a push names repositories, and a push carrying the token must.
+      if (git.disableGitHooks && git.githubRepos.length > 0) return false
+      if (!git.disableGitHooks && git.githubToken !== null && git.githubRepos.length === 0)
+        return false
       if (git.githubToken !== null) {
         if (
           !network.allowedDomains.some((host) => host === 'github.com' || host === 'api.github.com')

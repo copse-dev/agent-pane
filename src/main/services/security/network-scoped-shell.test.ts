@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { homedir } from 'node:os'
 import {
   GITHUB_DOMAINS,
+  githubRepoPath,
   gitUrlHost,
   planScopedNetwork,
   scopedNetworkEnv,
@@ -132,6 +133,7 @@ describe('planScopedNetwork', () => {
             disableGitHooks: scoped.disableGitHooks,
             hooksPath: scoped.hooksPath,
             usesGh: scoped.programs.includes('gh'),
+            githubRepos: scoped.githubRepos,
           },
           overlay: {
             network: {
@@ -360,6 +362,18 @@ describe('planScopedNetwork', () => {
   })
 })
 
+describe('githubRepoPath', () => {
+  it('reads owner/repo from the URL forms git accepts for github.com', () => {
+    assert.equal(githubRepoPath('https://github.com/acme/app'), 'acme/app')
+    assert.equal(githubRepoPath('https://github.com/acme/app.git/'), 'acme/app')
+    assert.equal(githubRepoPath('git@github.com:acme/app.git'), 'acme/app')
+    assert.equal(githubRepoPath('ssh://git@github.com/acme/app.git'), 'acme/app')
+    assert.equal(githubRepoPath('https://git.example.com/acme/app'), null)
+    assert.equal(githubRepoPath('https://github.com/acme/app/extra'), null)
+    assert.equal(githubRepoPath('https://github.com/acme/$(id)'), null)
+  })
+})
+
 describe('scopedNetworkEnv', () => {
   const github = plan('git fetch origin')
 
@@ -399,6 +413,23 @@ describe('scopedNetworkEnv', () => {
       assert.equal(env['GIT_SSH_COMMAND'], '/usr/bin/ssh')
       assert.equal(env['GIT_ASKPASS'], '/usr/bin/false')
     }
+  })
+
+  it('names the pinned GitHub repositories for a push, and none otherwise', () => {
+    assert.deepEqual(plan('git push origin main').githubRepos, ['acme/app'])
+    assert.deepEqual(plan('git fetch origin').githubRepos, [])
+    assert.deepEqual(plan('git fetch origin && git push origin main').githubRepos, ['acme/app'])
+  })
+
+  it('gives the token to a push only for the repositories the gate pinned', () => {
+    const env = scopedNetworkEnv(plan('git push origin main'), { githubToken: 'tok' })
+    assert.equal(lastValue(env, 'credential.https://github.com.useHttpPath'), 'true')
+    assert.match(
+      lastValue(env, 'credential.https://github.com.helper') ?? '',
+      /case "\$p" in acme\/app\)/,
+    )
+    const fetch = scopedNetworkEnv(plan('git fetch origin'), { githubToken: 'tok' })
+    assert.equal(lastValue(fetch, 'credential.https://github.com.useHttpPath'), undefined)
   })
 
   it('pins a push to the hooks directory the gate judged', () => {
