@@ -297,6 +297,33 @@ describe('container run host', () => {
     assert.deepEqual(lines, ['working'], 'the relaunched app gets the log so far')
   })
 
+  it('counts a follow-up as not taken when a host from an older build never answers it', async () => {
+    const sent: unknown[] = []
+    const link: { send: ((text: string) => Promise<boolean>) | null } = { send: null }
+    let closeLink: () => void = () => undefined
+    const following = followHost(
+      '/old-host.sock',
+      {
+        onFollowUps: (send) => {
+          link.send = send
+        },
+      },
+      {
+        // A host that reads nothing it does not know, and says nothing back.
+        connect: (_path, _schema, _onMessage, onClose) => {
+          closeLink = onClose
+          return Promise.resolve({ send: (message) => sent.push(message), close: () => undefined })
+        },
+        followUpWaitMs: 10,
+      },
+    )
+    while (link.send === null) await new Promise((resolve) => setTimeout(resolve, 1))
+    assert.equal(await link.send('Now add a test'), false, 'not left waiting')
+    assert.ok(sent.some((message) => isRecord(message) && message['t'] === 'follow-up'))
+    closeLink()
+    await assert.rejects(following, RunHostLostError)
+  })
+
   it('lists live, ended and lost hosts, and clears unreadable files', async () => {
     const dir = scratch()
     const hosts = join(dir, 'container-hosts')

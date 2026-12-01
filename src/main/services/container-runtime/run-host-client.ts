@@ -87,6 +87,9 @@ export async function runThroughHost(
   }
 }
 
+/** How long a follow-up waits for the guest to say it took it. */
+const FOLLOW_UP_WAIT_MS = 30_000
+
 /**
  * Attach to a host that is serving a run, and settle as the in-process runner
  * would: with the record, or with the run's failure. A relaunched app follows
@@ -103,6 +106,8 @@ export async function followHost(
     gone?: () => boolean
     /** This app's version, said in its hello. */
     version?: string
+    /** How long a follow-up waits for the guest's word before it counts as not taken. */
+    followUpWaitMs?: number
   } = {},
 ): Promise<ThreadContainerRecord> {
   const connect = deps.connect ?? connectLocalLine<RunHostToApp, AppToRunHost>
@@ -237,7 +242,16 @@ export async function followHost(
         }
         const id = nextFollowUp
         nextFollowUp += 1
-        followUps.set(id, resolve)
+        // The guest answers as soon as it queues a follow-up. A host from an
+        // older build drops a message it cannot read and never answers, so
+        // one with no word in time is not taken, rather than left waiting.
+        const timer = setTimeout(() => {
+          if (followUps.delete(id)) resolve(false)
+        }, deps.followUpWaitMs ?? FOLLOW_UP_WAIT_MS)
+        followUps.set(id, (taken) => {
+          clearTimeout(timer)
+          resolve(taken)
+        })
         live.send({ t: 'follow-up', id, text })
       }),
   )
