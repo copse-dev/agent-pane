@@ -1,5 +1,5 @@
-import type { LLMMessage, Message } from '@shared/types'
-import { rebuildAgentHistory } from './thread-fork.ts'
+import type { LLMMessage, Message, Thread } from '@shared/types'
+import { rebuildAgentHistory, selectedMessages } from './thread-fork.ts'
 
 /**
  * Recovering provider history for a thread whose `agent-history.json` sidecar is
@@ -47,4 +47,21 @@ export function transcriptBeforePendingTurn(messages: readonly Message[]): Messa
  */
 export function recoverAgentHistory(messages: readonly Message[]): LLMMessage[] {
   return rebuildAgentHistory(transcriptBeforePendingTurn(messages))
+}
+
+/**
+ * The provider history a thread with an empty sidecar recovers: its transcript,
+ * after the parent context a side chat continues from. A side chat's own
+ * transcript holds only what was said in it, and a fork rebuilt from the
+ * window's rows stores no sidecar, so without the parent prefix its first turn
+ * would start with none of the conversation it was opened from.
+ */
+export async function recoverThreadHistory(
+  thread: Thread,
+  loadThread: (threadId: string) => Promise<Thread | null>,
+): Promise<LLMMessage[]> {
+  if (thread.sideChat === undefined) return recoverAgentHistory(thread.messages)
+  const parent = await loadThread(thread.sideChat.parentThreadId)
+  const prefix = parent ? selectedMessages(parent, thread.sideChat.anchorMessageId) : null
+  return recoverAgentHistory([...(prefix ?? []), ...thread.messages])
 }

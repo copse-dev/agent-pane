@@ -135,7 +135,12 @@ function settledMessages(thread: Thread): Message[] {
   return thread.messages.filter((message) => !queued.has(message.id))
 }
 
-function selectedMessages(thread: Thread, throughMessageId?: string): Message[] | null {
+/**
+ * The settled messages of `thread`, through `throughMessageId` when given, or
+ * null when that message is not among them. A side chat's own transcript starts
+ * empty, so this is the parent context its first turn continues from.
+ */
+export function selectedMessages(thread: Thread, throughMessageId?: string): Message[] | null {
   const settled = settledMessages(thread)
   if (throughMessageId === undefined) return settled
   return sliceThrough(settled, throughMessageId)
@@ -339,7 +344,8 @@ export async function forkThreadHistory(
   // A rebuilt one comes from window-writable transcript rows, and a stored
   // sidecar reads as main's own to an unattended restart continuation. Leave
   // it empty instead: the fork's first turn recovers the same history from the
-  // copied transcript, and a restart before that run commits asks a person.
+  // copied transcript (for a side chat, from its parent through the anchor; see
+  // `recoverThreadHistory`), and a restart before that run commits asks a person.
   await createThreadWithAgentHistory(
     projectId,
     stored,
