@@ -2,18 +2,24 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SubagentMessage } from '@shared/types'
 import type { StreamChunk } from '@shared/types'
-import { foldGuestTranscript } from './guest-transcript.ts'
+import { decodeGuestTranscript, foldGuestTranscript } from './guest-transcript.ts'
 import { HostRunControl, NOBODY_ATTENDS } from './run-control.ts'
 import {
   GuestStreamWatch,
   LIVE_MESSAGE_LIMIT,
   LIVE_RESULT_LIMIT,
   LIVE_CHUNK_LIMIT,
+  LIVE_INTERVAL_MS,
   LIVE_SNAPSHOT_LIMIT,
   liveTranscript,
   recentChunks,
   type Schedule,
 } from './run-watch.ts'
+
+/** One message of a turn, as a guest would send it. */
+function said(content: string): SubagentMessage {
+  return { id: content, role: 'assistant', content, toolCalls: [] }
+}
 
 /** A schedule the test runs by hand. */
 function manual(): { schedule: Schedule; due: () => number; tick: () => void } {
@@ -48,6 +54,7 @@ describe('watching a container run', () => {
       [['Reading the tests']],
     )
     clock.tick()
+    watch.flush()
     assert.equal(sent.length, 1, 'a turn that did not move is not said again')
 
     watch.add({ type: 'tool_call', toolCall: { id: 'c1', name: 'read_file', args: {} } })
@@ -147,44 +154,120 @@ describe('watching a container run', () => {
       ['tool_call', 'tool_result'],
       'starts at a call, not at the result of one it dropped',
     )
+    // Calls whose results come after both: the one left behind loses its result.
+    const interleaved: StreamChunk[] = [
+      { type: 'tool_call', toolCall: { id: 'a', name: 'run', args: {} } },
+      { type: 'tool_call', toolCall: { id: 'b', name: 'run', args: {} } },
+      { type: 'tool_result', toolCallId: 'a', result: 'A', isError: false },
+      { type: 'tool_result', toolCallId: 'b', result: 'B', isError: false },
+    ]
+    assert.deepEqual(
+      recentChunks(interleaved, 3).map((chunk) =>
+        chunk.type === 'tool_call' ? `call ${chunk.toolCall.id}` : chunk.type,
+      ),
+      ['call b', 'tool_result'],
+    )
+    assert.equal(recentChunks(interleaved, 3).at(-1)?.type, 'tool_result')
 
-    let sent = 0
+    let last: SubagentMessage[] = []
     const watch = new GuestStreamWatch(
-      () => {
-        sent += 1
+      (messages) => {
+        last = messages
       },
       (): (() => void) => () => undefined,
     )
     for (const chunk of stream) watch.add(chunk)
     watch.close()
-    assert.equal(sent, 1)
+    const calls = last.flatMap((message) => message.toolCalls.map((call) => call.id))
+    assert.equal(calls.at(-1), `c${String(LIVE_CHUNK_LIMIT - 1)}`, 'the recent end is kept')
+    assert.ok(!calls.includes('c0'), 'the start is not')
   })
 
-  it('shows arguments it cannot write as such, and the host drops what it cannot pass on', () => {
+  it('shows arguments nested too deep as such, on both ends, and never throws into the link', () => {
     let deep: unknown = {}
     for (let depth = 0; depth < 20_000; depth += 1) deep = { a: deep }
-    const stream: StreamChunk[] = [
+    const shown = liveTranscript([
       { type: 'tool_call', toolCall: { id: 'c1', name: 'run', args: deep } },
-    ]
-    const shown = liveTranscript(stream)
+    ])
     assert.equal(shown.at(0)?.toolCalls.at(0)?.args, '(arguments nested too deep to show)')
 
     const heard: SubagentMessage[][] = []
+    const host = new HostRunControl(
+      () => undefined,
+      NOBODY_ATTENDS,
+      () => undefined,
+      // As the run host relays it: written out as JSON.
+      (messages) => {
+        const written: unknown = JSON.parse(JSON.stringify(messages))
+        heard.push(decodeGuestTranscript(written) ?? [])
+      },
+    )
+    // As decoded from the link: deeper than the live view carries, though JSON reads it.
+    let nested = '{}'
+    for (let depth = 0; depth < 5_000; depth += 1) nested = `{"a":${nested}}`
+    host.receive(
+      `{"t":"transcript","messages":[{"id":"1","role":"assistant","content":"x","toolCalls":[{"id":"c1","name":"run","args":${nested},"status":"running","result":null}]}]}`,
+    )
+    assert.equal(heard.at(0)?.at(0)?.toolCalls.at(0)?.args, '(arguments nested too deep to show)')
+  })
+
+  it("logs a throw on the way to the app instead of letting it out of the link's reader", () => {
     const log: string[] = []
     const host = new HostRunControl(
       () => undefined,
       NOBODY_ATTENDS,
       (line) => log.push(line),
-      (messages) => heard.push(messages),
+      () => {
+        throw new RangeError('could not send')
+      },
     )
-    // As decoded from the link: a payload JSON can read but not write back.
-    let nested = '{}'
-    for (let depth = 0; depth < 5_000; depth += 1) nested = `{"a":${nested}}`
-    const payload = `{"t":"transcript","messages":[{"id":"1","role":"assistant","content":"x","toolCalls":[{"id":"c1","name":"run","args":${nested},"status":"running","result":null}]}]}`
     assert.doesNotThrow(() => {
-      host.receive(payload)
+      host.receive(JSON.stringify({ t: 'transcript', messages: [said('one')] }))
     })
-    assert.equal(heard.length + log.length, 1, 'passed on whole, or dropped and noted')
+    assert.match(log.at(-1) ?? '', /could not pass on.*could not send/)
+  })
+
+  it("holds the host to the guest's bounds: size, fields and pace", () => {
+    const clock = manual()
+    let now = 0
+    const heard: SubagentMessage[][] = []
+    const host = new HostRunControl(
+      () => undefined,
+      NOBODY_ATTENDS,
+      () => undefined,
+      (messages) => heard.push(messages),
+      { now: (): number => now, schedule: clock.schedule },
+    )
+    // Far more messages, and far longer ones, than a guest of ours would send.
+    const flood = Array.from({ length: 60_000 }, (_, index) => said(String(index)))
+    host.receive(JSON.stringify({ t: 'transcript', messages: flood }))
+    assert.equal(heard.at(0)?.length, LIVE_MESSAGE_LIMIT + 1, 'only the recent messages')
+    host.receive(
+      JSON.stringify({
+        t: 'transcript',
+        messages: [{ ...said('big'), content: 'x'.repeat(3_000_000) }],
+      }),
+    )
+    host.receive(JSON.stringify({ t: 'transcript', messages: [said('newest')] }))
+    assert.equal(heard.length, 1, 'snapshots sooner than the interval are held')
+    assert.equal(clock.due(), 1, 'and passed on once, when it is up')
+    now = LIVE_INTERVAL_MS
+    clock.tick()
+    assert.deepEqual(
+      heard.map((messages) => messages.map((message) => message.content)).at(-1),
+      ['newest'],
+      'the latest held one replaces the rest',
+    )
+    host.receive(
+      JSON.stringify({
+        t: 'transcript',
+        messages: [{ ...said('big'), content: 'x'.repeat(3_000_000) }],
+      }),
+    )
+    host.close()
+    const big = heard.at(-1)?.at(0)?.content ?? ''
+    assert.ok(big.length < 200_000, 'a field is cut to what the live view carries')
+    assert.match(big, /more characters not carried/)
   })
 
   it('reaches the host as a transcript it reads like the record, whoever attends', () => {

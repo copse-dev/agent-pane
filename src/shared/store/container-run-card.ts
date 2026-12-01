@@ -254,15 +254,14 @@ export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
   }
   // The record's transcript once the run ends; until then what the turn has
   // come to so far (R5), which takes the log's place while the turn moves. A
-  // run that ended without a record keeps what was watched, with nothing
-  // still running, and shows its log again for why it ended.
+  // run that ended without a transcript of its own keeps what was watched,
+  // with nothing still running, and shows its log again for why it ended.
   const ended = progress.phase === 'finished' || progress.phase === 'failed'
   const watched = progress.transcript ?? []
-  const transcript = progress.record
-    ? progress.record.transcript
-    : ended
-      ? settleWatched(watched)
-      : watched
+  // A run stopped by force writes no transcript of its own: what was watched
+  // is the only account of the turn, so it stays.
+  const recorded = progress.record?.transcript ?? []
+  const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched
   const watching = !ended && transcript.length > 0
   const log = watching ? null : logMessage(progress)
   const session: SubagentSession = {

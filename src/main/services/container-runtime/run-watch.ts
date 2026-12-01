@@ -27,33 +27,39 @@ export const LIVE_INTERVAL_MS = 1_000
 /** Schedule `run` after `ms`; returns the cancel. */
 export type Schedule = (run: () => void, ms: number) => () => void
 
-const realSchedule: Schedule = (run, ms) => {
+export const realSchedule: Schedule = (run, ms) => {
   const timer = setTimeout(run, ms)
   return () => {
     clearTimeout(timer)
   }
 }
 
-/** The turn so far, as a bounded snapshot: fewer messages when the recent ones are large. */
+/** The turn so far, as a bounded snapshot (`boundSnapshot`). */
 export function liveTranscript(chunks: readonly StreamChunk[]): SubagentMessage[] {
-  for (let limit = LIVE_MESSAGE_LIMIT; limit >= 1; limit = Math.floor(limit / 2)) {
-    const messages = foldGuestTranscript(chunks, {
-      messageLimit: limit,
+  return boundSnapshot(
+    foldGuestTranscript(chunks, {
+      messageLimit: LIVE_MESSAGE_LIMIT,
       // Room for the note a result was already cut with when it was kept.
       resultLimit: LIVE_RESULT_LIMIT + 100,
       live: true,
-    })
-    if (fits(messages)) return messages
+    }),
+  )
+}
+
+/**
+ * A live snapshot within the live view's bounds: the recent messages, each
+ * with its fields cut, its latest calls and arguments a window can show, and
+ * the whole under the size a snapshot may cross in, with fewer messages when
+ * the recent ones are large. The guest applies it to what it sends and the
+ * host again to what it is sent, since the guest is the side to distrust.
+ */
+export function boundSnapshot(messages: readonly SubagentMessage[]): SubagentMessage[] {
+  const bounded = messages.slice(-(LIVE_MESSAGE_LIMIT + 1)).map(boundMessage)
+  for (let count = bounded.length; count >= 1; count = Math.floor(count / 2)) {
+    const recent = bounded.slice(-count)
+    if (fits(recent)) return recent
   }
-  // The newest message alone is too large: show it cut rather than nothing.
-  const newest = foldGuestTranscript(chunks, {
-    messageLimit: 1,
-    resultLimit: LIVE_RESULT_LIMIT + 100,
-    live: true,
-  }).at(-1)
-  if (newest === undefined) return []
-  const cut = boundMessage(newest)
-  return fits([cut]) ? [cut] : []
+  return []
 }
 
 /**
@@ -94,23 +100,26 @@ export function recentChunks(chunks: readonly StreamChunk[], keep: number): Stre
   )
 }
 
-/** Longest prose, reasoning or tool arguments one message carries when it is too large whole. */
+/** Longest prose, reasoning or tool arguments one message carries. */
 const LIVE_FIELD_LIMIT = 100_000
-/** Most tool calls one message carries when it is too large whole; the latest are kept. */
+/** Most tool calls one message carries; the latest are kept. */
 const LIVE_CALL_LIMIT = 20
+/**
+ * Deepest arguments carried as they are; deeper ones are shown as text. Well
+ * inside what JSON and the structured clone of an IPC send will write.
+ */
+const LIVE_ARGS_DEPTH = 32
 
-/** One message cut to fit a snapshot: long fields shortened, the latest calls kept. */
+/** One message cut to the live view's bounds. */
 function boundMessage(message: SubagentMessage): SubagentMessage {
   const calls = message.toolCalls.slice(-LIVE_CALL_LIMIT).map((call) => {
-    // A model's arguments are JSON; absent ones have nothing to cut.
-    let args: string
-    try {
-      args = call.args === undefined ? '' : JSON.stringify(call.args)
-    } catch {
-      return { ...call, args: '(arguments nested too deep to show)' }
+    // Images are not carried: the host's decoder drops them anyway.
+    const { images: _images, ...rest } = call
+    return {
+      ...rest,
+      args: boundArgs(call.args),
+      result: call.result === null ? null : cutText(call.result, LIVE_RESULT_LIMIT + 100),
     }
-    if (args.length <= LIVE_FIELD_LIMIT) return call
-    return { ...call, args: cutText(args, LIVE_FIELD_LIMIT) }
   })
   return {
     ...message,
@@ -120,6 +129,27 @@ function boundMessage(message: SubagentMessage): SubagentMessage {
       : {}),
     toolCalls: calls,
   }
+}
+
+/** A call's arguments as the live view carries them: as they are, or as cut text. */
+function boundArgs(args: unknown): unknown {
+  if (args === undefined) return args
+  if (depthOver(args, LIVE_ARGS_DEPTH)) return '(arguments nested too deep to show)'
+  const text = JSON.stringify(args)
+  return text.length <= LIVE_FIELD_LIMIT ? args : cutText(text, LIVE_FIELD_LIMIT)
+}
+
+/** Whether a JSON value nests deeper than `limit`, found without recursion. */
+function depthOver(value: unknown, limit: number): boolean {
+  const stack: { value: unknown; depth: number }[] = [{ value, depth: 0 }]
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    if (next.value === null || typeof next.value !== 'object') continue
+    if (next.depth >= limit) return true
+    for (const child of Object.values(next.value)) {
+      stack.push({ value: child, depth: next.depth + 1 })
+    }
+  }
+  return false
 }
 
 /**
