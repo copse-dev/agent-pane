@@ -335,10 +335,15 @@ export async function forkThreadHistory(
     }
   }
   const stored = canonicalForkThread(target, canonical.messages)
+  // Only a copy of the source's own sidecar is provider history main wrote.
+  // A rebuilt one comes from window-writable transcript rows, and a stored
+  // sidecar reads as main's own to an unattended restart continuation. Leave
+  // it empty instead: the fork's first turn recovers the same history from the
+  // copied transcript, and a restart before that run commits asks a person.
   await createThreadWithAgentHistory(
     projectId,
     stored,
-    history,
+    result.source === 'copied' ? history : [],
     canonical.sourceSnapshots,
     result.source === 'copied' ? { threadId: sourceThreadId, history } : undefined,
   )
