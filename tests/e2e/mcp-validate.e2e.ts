@@ -220,13 +220,14 @@ describe('MCP validation', () => {
           },
         },
       })
-      await browser.waitUntil(
-        async () =>
-          (await browser.execute(() => window.api.mcp.list())).some(
-            (server) => server.name === 'native_fixture' && server.state === 'connected',
-          ),
-        { timeout: 30_000 },
-      )
+      // A workspace reload can clear the live registry while mcp.list still
+      // reports its earlier connected status. Await the serialized lifecycle
+      // before the model snapshots the tools for this request.
+      const servers = await browser.execute(() => window.api.mcp.reload())
+      const native = servers.find((server) => server.name === 'native_fixture')
+      assert.ok(native, 'the native fixture is discovered after reload')
+      assert.equal(native.state, 'connected')
+      assert.ok(native.tools.includes('session_set_defaults'), 'native defaults tool is registered')
       const scenario = await installMockScenario({
         title: 'Recover a native defaults error',
         turns: [

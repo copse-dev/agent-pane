@@ -405,6 +405,11 @@ export class ContainerRunService {
           this.update(progress, { phase })
         }
       },
+      onTranscript: (transcript): void => {
+        if (progress.phase !== 'finished' && progress.phase !== 'failed') {
+          this.update(progress, { transcript })
+        }
+      },
       signal: stopSignal.signal,
       ...(detach ? { detach } : {}),
     }
@@ -435,6 +440,9 @@ export class ContainerRunService {
       this.update(progress, {
         phase: outcome.failure === null && !stopped ? 'finished' : 'failed',
         record,
+        // The record's own transcript replaces what was watched; without one
+        // (a stopped run) the watched turn is the run's only account of it.
+        ...(record.transcript.length > 0 ? { transcript: [] } : {}),
         finishedAt: Date.now(),
         error: stopped ? 'Stopped by you before the guest finished' : outcome.failure,
         warnings: outcome.warnings,

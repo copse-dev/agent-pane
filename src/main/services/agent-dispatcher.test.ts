@@ -520,10 +520,11 @@ describe('AgentDispatcher', () => {
         },
       }),
       {
-        begin: (): { emit: () => void; end: () => void; fence: () => void } => {
+        begin: (): ReturnType<TurnTranscriptSink['begin']> => {
           transcripts += 1
           return {
             emit: (): void => undefined,
+            seal: async () => () => undefined,
             end: (): void => undefined,
             fence: (): void => undefined,
           }
@@ -2564,6 +2565,11 @@ describe('AgentDispatcher', () => {
       {
         begin: (): ReturnType<TurnTranscriptSink['begin']> => ({
           emit: (chunk): void => void owned.push(chunk),
+          seal: async (chunks) => {
+            owned.push(...chunks)
+            ended = true
+            return () => undefined
+          },
           end: (): void => {
             ended = true
           },
@@ -2595,7 +2601,12 @@ describe('AgentDispatcher', () => {
       {
         begin: (_projectId, threadId): ReturnType<TurnTranscriptSink['begin']> => {
           begun.push(threadId)
-          return { emit: (): void => {}, end: (): void => {}, fence: (): void => {} }
+          return {
+            emit: (): void => {},
+            seal: async () => () => undefined,
+            end: (): void => {},
+            fence: (): void => {},
+          }
         },
       },
     )
@@ -2740,7 +2751,12 @@ describe('AgentDispatcher', () => {
         {
           begin: (_projectId, threadId): ReturnType<TurnTranscriptSink['begin']> => {
             begun.push(threadId)
-            return { emit: (): void => {}, end: (): void => {}, fence: (): void => {} }
+            return {
+              emit: (): void => {},
+              seal: async () => () => undefined,
+              end: (): void => {},
+              fence: (): void => {},
+            }
           },
         },
       )
@@ -2793,7 +2809,12 @@ describe('AgentDispatcher', () => {
         {
           begin: (): ReturnType<TurnTranscriptSink['begin']> => {
             events.push('open transcript')
-            return { emit: (): void => {}, end: (): void => {}, fence: (): void => {} }
+            return {
+              emit: (): void => {},
+              seal: async () => () => undefined,
+              end: (): void => {},
+              fence: (): void => {},
+            }
           },
         },
       )
@@ -2858,6 +2879,7 @@ describe('AgentDispatcher', () => {
         {
           begin: (): ReturnType<TurnTranscriptSink['begin']> => ({
             emit: (chunk): void => void owned.push(chunk),
+            seal: async () => () => undefined,
             end: (): void => {},
             fence: (): void => {
               fenced = true

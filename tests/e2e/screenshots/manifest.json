@@ -649,6 +649,10 @@
       "sha256": "22ace61d1ce5dc67fd5ab0a6fa2294395cbc7621c734ffb75bf541030423354b",
       "bytes": 21914
     },
+    "approval-read-outside-folder.png": {
+      "sha256": "2d2de456c476d97ef7a9fc40c5178d2b97755e9bb930b86227374bb9f0e74168",
+      "bytes": 43498
+    },
     "approval-reasons-list.png": {
       "sha256": "acc4ba546c86854fd1698bd1d90a633a6ab90b946f38f4c6bb0af5966c6fc1c0",
       "bytes": 70674
@@ -1716,6 +1720,10 @@
     "container-run-card-applied.png": {
       "sha256": "506aebf6dd7579c82b81334f36cb92c498a335a2afecc40ce2d49f523dab55b2",
       "bytes": 45340
+    },
+    "container-run-card-live.png": {
+      "sha256": "188d784b8417f5674d812a7b3dff2e072d4c390c1fda0b97fd2c2a28e6bd748d",
+      "bytes": 45849
     },
     "container-run-card.png": {
       "sha256": "c0e774912e1fb9499644acd96d81f737f325de5859e184f2871f7177dfbeb391",
@@ -4854,8 +4862,8 @@
       "bytes": 61532
     },
     "settings-experimental-plugins.png": {
-      "sha256": "23a37e930c49d7d085bfdd5ef60a90f51f74bc5f59c07a0382d26c450cfe2051",
-      "bytes": 111608
+      "sha256": "29571de4aeb9e6737c9752b61b4356331c212f847d419905361fe742875cf9d5",
+      "bytes": 111449
     },
     "settings-experimental.png": {
       "sha256": "ed684aa7729d47dbe84838a8214b7e26214584959b156d40cc9766d8574d18e4",
@@ -4896,6 +4904,14 @@
     "settings-git-thread-links.png": {
       "sha256": "721fdff51250713e3bd8df26812d6ce77b4ff29a57afeff7635cbc0709ceac9a",
       "bytes": 278257
+    },
+    "settings-github-credential-broker-off.png": {
+      "sha256": "49e4da568966bf9d1b6cd053110d2584bfb3e253c7d03ab8c8bb8380c749d0b4",
+      "bytes": 75025
+    },
+    "settings-github-credential-broker-on.png": {
+      "sha256": "b035a99aeae01e6efb614446c296dee554543c43434ae965c1edb3434f2c2e60",
+      "bytes": 75280
     },
     "settings-guarded-yolo-contain-first.png": {
       "sha256": "74a836914cb034a23eb5c08dd6a81e1de38c0fac397c9f15b64f6ac91726baf0",
@@ -4962,8 +4978,8 @@
       "bytes": 306640
     },
     "settings-mcp-permission-group-blocked.png": {
-      "sha256": "bd8c796c9498d26aded090f6bbb077fffcc18fddb8b7e0f3a7ec3b286c47a4ba",
-      "bytes": 334246
+      "sha256": "d44976e442204cc5a1a9d2e86f83e9143f1e9dbb97e7e600b9939e8aeaaf4539",
+      "bytes": 337067
     },
     "settings-mcp-server-row.png": {
       "sha256": "7abb6896093b3dfa579f6fdfa949fa25c247769d7a1fe31637d02289946c2e85",
@@ -5156,6 +5172,14 @@
     "settings-read-terminal.png": {
       "sha256": "d6c76b0acf83976023b0782f787de48e25e0ebcc45634d1f2b4fe3fce21450aa",
       "bytes": 333333
+    },
+    "settings-sandbox-read-access.png": {
+      "sha256": "2869649c78e8df696c569bcb7058bda066a9373f45eb398ed4e477f667c7e875",
+      "bytes": 382120
+    },
+    "settings-sandbox-read-lockdown.png": {
+      "sha256": "5c8f24c234447533ec41b4d18f06fbea04b9ff66f8a7dcde689337adab3e786f",
+      "bytes": 250503
     },
     "settings-save-no-error.png": {
       "sha256": "7323e11028ead3a235d6135d4c7baa0f2a0a3f7f11baf54e497e86f8b7b34718",
@@ -6552,6 +6576,10 @@
     "truncated-tool-call-inspector.png": {
       "sha256": "373d248344551aa86f3d2a2c2cce089a32ab708f81513e2481cc339021cd4596",
       "bytes": 373238
+    },
+    "turn-host-crash-recovery-complete.png": {
+      "sha256": "53917fb8c8de8dd8a44e53c5bb5cfa008f415a5a75afe4c23237aea36c587271",
+      "bytes": 262739
     },
     "turn-recovery-layout-360.png": {
       "sha256": "8636d0104618d0f9a4567539500f4cad2254f0b0ac9dc068266563e49232800c",
