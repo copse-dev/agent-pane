@@ -100,8 +100,10 @@ export const GITHUB_BROKER_REQUEST_TIMEOUT_MS = 30_000
 
 /**
  * How long one upstream request, body included, may take before the broker
- * aborts it and answers 504. Without it a stalled upstream would hold its
- * slot in {@link GITHUB_BROKER_MAX_CONCURRENT_REQUESTS} for good.
+ * aborts it and answers 504, and then how long the client has to take the
+ * relayed body before its connection is dropped. Without either, a stalled
+ * upstream or a client that stops reading would hold its slot in
+ * {@link GITHUB_BROKER_MAX_CONCURRENT_REQUESTS} for good.
  */
 export const GITHUB_BROKER_UPSTREAM_TIMEOUT_MS = 60_000
 
@@ -216,6 +218,29 @@ export async function fetchUpstream(request: UpstreamRequest): Promise<UpstreamR
     headers: [...response.headers.entries()],
     body: await readCappedBody(response, MAX_UPSTREAM_RESPONSE_BYTES),
   }
+}
+
+/**
+ * Resolve once `res` has handed its last byte to the socket or its connection
+ * has closed. A client that has not read the body by `timeoutMs` has its
+ * connection destroyed, which frees the queued bytes.
+ */
+function deliveredOrDropped(res: ServerResponse, timeoutMs: number): Promise<void> {
+  if (res.writableFinished || res.destroyed) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer)
+      res.off('finish', done)
+      res.off('close', done)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      res.destroy()
+      done()
+    }, timeoutMs)
+    res.once('finish', done)
+    res.once('close', done)
+  })
 }
 
 /** Read a response body, cancelling it once it passes `limit` decoded bytes. */
@@ -511,6 +536,9 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
         res.setHeader('content-length', String(upstream.body.length))
         res.writeHead(upstream.status)
         res.end(method === 'HEAD' ? undefined : upstream.body)
+        // Hold this request's slots until the body has left the process, so a
+        // client that stops reading cannot queue response after response here.
+        await deliveredOrDropped(res, dependencies.upstreamTimeoutMs)
         recordEffect({
           ...audit,
           kind: 'credential-use',

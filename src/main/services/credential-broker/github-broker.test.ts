@@ -126,6 +126,18 @@ function stalledRequest(grant: IssuedGitHubGrant, method: string, path: string):
   return { socket, waitFor, closed }
 }
 
+/** A client that sends a read and then never reads the reply. */
+function unreadRequest(grant: IssuedGitHubGrant): Socket {
+  const socket = connect(grant.socketPath)
+  socket.pause()
+  socket.on('error', () => {})
+  socket.write(
+    'GET /user HTTP/1.1\r\nhost: api.github.com\r\n' +
+      `authorization: token ${grant.env.GH_TOKEN}\r\n\r\n`,
+  )
+  return socket
+}
+
 describe('GitHub credential broker', () => {
   let stateDir: string
   let now: number
@@ -140,6 +152,8 @@ describe('GitHub credential broker', () => {
   let upstreamTimeoutMs: number
   let upstreamHangs: boolean
   let onUpstream: () => void
+  let upstreamBody: Buffer
+  let onRecord: () => void
 
   const broker = (): ReturnType<typeof createGitHubCredentialBroker> =>
     createGitHubCredentialBroker({
@@ -153,11 +167,12 @@ describe('GitHub credential broker', () => {
         return Promise.resolve({
           status: upstreamStatus,
           headers: upstreamHeaders,
-          body: Buffer.from('{"login":"octocat"}'),
+          body: upstreamBody,
         })
       },
       record: (input) => {
         records.push(input)
+        onRecord()
       },
       now: () => now,
       stateDir: () => stateDir,
@@ -199,6 +214,8 @@ describe('GitHub credential broker', () => {
     upstreamTimeoutMs = 30_000
     upstreamHangs = false
     onUpstream = (): void => undefined
+    upstreamBody = Buffer.from('{"login":"octocat"}')
+    onRecord = (): void => undefined
   })
 
   afterEach(async () => {
@@ -415,6 +432,49 @@ describe('GitHub credential broker', () => {
     )
     upstreamHangs = false
     assert.equal((await call(other)).status, 200)
+  })
+
+  it('holds a slot until a client takes its reply, and drops a client that never does', async () => {
+    upstreamTimeoutMs = 500
+    // Far larger than a socket buffer, so an unread reply stays queued here.
+    upstreamBody = Buffer.alloc(8 * 1024 * 1024, 'a')
+    const shared = broker()
+    const issueFrom = async (threadId: string): Promise<IssuedGitHubGrant> => {
+      const grant = await shared.issue({
+        principal: humanPrincipal('proj'),
+        projectId: 'proj',
+        threadId,
+        profile: { kind: 'local', containment: 'contained' },
+        stillPermitted: () => permitted,
+      })
+      grants.push(grant)
+      return grant
+    }
+    const busy = await issueFrom('thread-a')
+    const other = await issueFrom('thread-b')
+    const allReached = upstreamReached(GITHUB_BROKER_MAX_CONCURRENT_REQUESTS)
+    // The broker records each relayed read once its slot is free again.
+    const relayed = (): number => records.filter((r) => r.kind === 'credential-use').length
+    const allFreed = new Promise<void>((resolve) => {
+      onRecord = (): void => {
+        if (relayed() >= GITHUB_BROKER_MAX_CONCURRENT_REQUESTS) resolve()
+      }
+    })
+    const unread = Array.from({ length: GITHUB_BROKER_MAX_CONCURRENT_REQUESTS }, () =>
+      unreadRequest(busy),
+    )
+    try {
+      await allReached
+      // Every reply is relayed but none taken, so every broker-wide slot is held.
+      assert.equal((await call(other)).status, 429)
+      assert.equal(relayed(), 0)
+      // At the deadline the broker drops the clients and frees their slots.
+      await allFreed
+      upstreamBody = Buffer.from('{"login":"octocat"}')
+      assert.equal((await call(other)).status, 200)
+    } finally {
+      for (const socket of unread) socket.destroy()
+    }
   })
 
   it('aborts its upstream requests when a grant is released', async () => {
