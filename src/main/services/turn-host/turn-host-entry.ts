@@ -209,6 +209,7 @@ async function main(): Promise<number> {
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
     holdsUp: (): boolean => schedules?.holdsUp() === true,
+    schedulesSettled: (): Promise<void> => schedules?.settled() ?? Promise.resolve(),
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.

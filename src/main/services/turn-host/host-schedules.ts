@@ -82,6 +82,11 @@ export class HostSchedules {
     return this.ticking
   }
 
+  /** Settles once the minute running now, if any, is done. */
+  settled(): Promise<void> {
+    return this.ticking
+  }
+
   stop(): void {
     this.cancel?.()
     this.cancel = null

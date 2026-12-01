@@ -481,7 +481,9 @@ Steps (planned 1 December 2026):
    (`TurnHost.runScheduledTurn`). With `turnsRunInHost` off, an app at launch attaches to a
    host it finds, sends it no turns, and gets the kept writes. A prompt a scheduled run's
    later turns raise (a staged diff, say) waits for the next app, as other host prompts do.
-   SSH hosts run no schedules.
+   SSH hosts run no schedules. Neither does a host on Windows, which has no profile lock
+   file to show it an app open without attaching, nor a host retiring for an app of
+   another version.
 3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
    host, relaunches, and finds the run's thread with its deferred items in the Context
    panel's review list (`deferred-approvals.md` D2, read-only today).
@@ -490,7 +492,7 @@ Steps (planned 1 December 2026):
    shell request queued as not run. It found one double run, now fixed: an app reopened in
    the minute the host had just run a schedule read the schedule before the host's run
    records reached it, and ran it again. The host now ends its answer to `attach` with
-   `attached`, after the writes it kept; the app's link counts as connected only then, and
+   `attached`, after the writes it kept and after any scheduled minute it is in the middle of; the app's link counts as connected only then, and
    the app's schedules wait for that (at most 15 seconds) before reading anything.
 
 Background commands for a host turn with no app attached (the task supervisor, H7) still

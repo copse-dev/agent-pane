@@ -2260,6 +2260,8 @@ describe('AutomationService', () => {
           reads += 1
           return false
         },
+        createProjectThread: createThread,
+        releasePreviousRun: () => Promise.resolve({ released: true }),
         supervisor: () => new FakeTaskSupervisor(),
       })
       const handover = Promise.withResolvers<undefined>()
