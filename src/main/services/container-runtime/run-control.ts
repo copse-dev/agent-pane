@@ -3,6 +3,7 @@ import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import type { SubagentMessage } from '@shared/types'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 import { decodeGuestTranscript, relocateTranscript } from './guest-transcript.ts'
+import { boundSnapshot, LIVE_INTERVAL_MS, realSchedule, type Schedule } from './run-watch.ts'
 
 /**
  * Who answers a container run's questions (`harness-worker-roadmap.md`, R5
@@ -184,13 +185,19 @@ export class HostRunControl {
   private readonly attendance: RunAttendance
   private readonly log: (line: string) => void
   private readonly onTranscript: ((messages: SubagentMessage[]) => void) | undefined
+  private readonly pace: { now: () => number; schedule: Schedule }
+  private held: SubagentMessage[] | null = null
+  private lastPassedOn = Number.NEGATIVE_INFINITY
+  private cancelPaced: (() => void) | null = null
 
   constructor(
     send: (payload: string) => void,
     attendance: RunAttendance,
     log: (line: string) => void,
     onTranscript?: (messages: SubagentMessage[]) => void,
+    pace: { now: () => number; schedule: Schedule } = { now: Date.now, schedule: realSchedule },
   ) {
+    this.pace = pace
     this.send = send
     this.attendance = attendance
     this.log = log
@@ -220,16 +227,8 @@ export class HostRunControl {
         this.log('[run] dropped a transcript from the guest it could not read')
         return
       }
-      const relocated = relocateTranscript(messages)
-      // Passed on as JSON to the app: one that cannot be written (arguments
-      // nested past what JSON.stringify reaches) is dropped here, not thrown
-      // into the link's reader.
-      try {
-        JSON.stringify(relocated)
-        this.onTranscript?.(relocated)
-      } catch {
-        this.log('[run] dropped a transcript from the guest it could not pass on')
-      }
+      // The guest's bounds, applied again here: it is the side to distrust.
+      this.paceTranscript(boundSnapshot(relocateTranscript(messages)))
       return
     }
     if (this.pending.has(message.id)) return
@@ -276,6 +275,44 @@ export class HostRunControl {
     this.unsubscribe()
     for (const controller of this.pending.values()) controller.abort()
     this.pending.clear()
+    // The last word the guest sent still counts; nothing comes after it.
+    this.cancelPaced?.()
+    this.cancelPaced = null
+    this.passOnHeld()
+  }
+
+  /**
+   * Pass a snapshot on at most once an interval, as the guest should send
+   * them: one that comes sooner is held, replacing any held already, and
+   * passed on when the interval is up.
+   */
+  private paceTranscript(messages: SubagentMessage[]): void {
+    this.held = messages
+    if (this.cancelPaced !== null) return
+    const wait = this.lastPassedOn + LIVE_INTERVAL_MS - this.pace.now()
+    if (wait <= 0) {
+      this.passOnHeld()
+      return
+    }
+    this.cancelPaced = this.pace.schedule(() => {
+      this.cancelPaced = null
+      this.passOnHeld()
+    }, wait)
+  }
+
+  private passOnHeld(): void {
+    const messages = this.held
+    if (messages === null) return
+    this.held = null
+    this.lastPassedOn = this.pace.now()
+    // A throw on the way to the app is not thrown into the link's reader.
+    try {
+      this.onTranscript?.(messages)
+    } catch (error) {
+      this.log(
+        `[run] could not pass on what the guest's turn came to: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
   }
 
   private settle(id: number, response: ApprovalResponse): void {

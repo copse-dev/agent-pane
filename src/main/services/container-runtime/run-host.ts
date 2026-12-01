@@ -14,6 +14,7 @@ import type {
   resolveContainerProvider,
 } from '../providers/container-provider.ts'
 import { DEPENDENCY_INSTALL_ORIGINS } from './guest-install.ts'
+import { decodeGuestTranscript } from './guest-transcript.ts'
 import type {
   RunThreadOptions,
   runThreadInContainer,
@@ -154,8 +155,16 @@ const doneSchema = z.object({
   record: z.custom<ThreadContainerRecord>((value) => isRecord(value)),
 })
 const failedSchema = z.object({ t: z.literal('failed'), error: z.string() })
-// Decoded from the guest's word by the host already (`run-control.ts`).
-const transcriptSchema = z.array(z.custom<SubagentMessage>((value) => isRecord(value)))
+// Bounded by the host already (`run-control.ts`); read with the transcript
+// file's own decoder, which keeps only the fields a card shows.
+const transcriptSchema = z.unknown().transform((value, ctx): SubagentMessage[] => {
+  const messages = decodeGuestTranscript(value)
+  if (messages === null) {
+    ctx.addIssue({ code: 'custom', message: 'not a transcript' })
+    return z.NEVER
+  }
+  return messages
+})
 
 export const runHostToAppSchema = z.discriminatedUnion('t', [
   z.object({

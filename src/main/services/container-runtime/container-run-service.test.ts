@@ -1,3 +1,4 @@
+import type { SubagentMessage } from '@shared/types'
 import type { ContainerRunRequest } from '@shared/types/container-run.ts'
 import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import { TaskSupervisor } from '../supervisor/task-supervisor.ts'
@@ -556,6 +557,50 @@ describe('ContainerRunService', () => {
     assert.equal(service.isActive(THREAD), false)
     // Stopping a run that is not live is a no-op that reports the state.
     assert.equal((await service.stop(THREAD))?.phase, 'failed')
+  })
+
+  it('shows what the turn has come to while it runs, and lets the record take over at the end', async () => {
+    const pending: { release: (() => void) | null } = { release: null }
+    let watch: ((messages: SubagentMessage[]) => void) | undefined
+    const service = new ContainerRunService({
+      sweep: noSweep,
+      adopt: adoptSpy().adopt,
+      loadCarryOut: noRecordOnDisk,
+      loadContinuation: noContinuationOnDisk,
+      resolveContext: checkoutAt(root),
+      ensureImage: (): Promise<void> => Promise.resolve(),
+      assertEngine: (): Promise<ThreadContainerEngine> => Promise.resolve('docker'),
+      run: (request, options): Promise<ThreadContainerRecord> =>
+        new Promise((resolve) => {
+          watch = options?.onTranscript
+          options?.onPhase?.('running')
+          pending.release = (): void => {
+            resolve({
+              ...fakeRecord(request.prompt),
+              transcript: [{ id: 'g1', role: 'assistant', content: 'Done.', toolCalls: [] }],
+            })
+          }
+        }),
+    })
+    await service.start({
+      projectId: PROJECT,
+      threadId: THREAD,
+      prompt: 'work',
+      model: 'claude-sonnet-4-6',
+      budgets: { wallClockMs: 60_000, tokenCeiling: 10_000 },
+    })
+    await waitFor(service, THREAD, (p) => p.phase === 'running')
+    assert.ok(watch)
+    const live = { id: 'guest-1', role: 'assistant' as const, content: 'Reading', toolCalls: [] }
+    watch([live])
+    assert.deepEqual(service.get(THREAD)?.transcript, [live])
+
+    pending.release?.()
+    const done = await waitFor(service, THREAD, (p) => p.phase === 'finished')
+    assert.ok((done.record?.transcript.length ?? 0) > 0)
+    assert.deepEqual(done.transcript, [], 'the record carries the turn now')
+    watch([{ ...live, content: 'late' }])
+    assert.deepEqual(service.get(THREAD)?.transcript, [], 'nothing is watched after the end')
   })
 
   it("answers a run's questions in the window only while the user says so, filed under its thread", async () => {
