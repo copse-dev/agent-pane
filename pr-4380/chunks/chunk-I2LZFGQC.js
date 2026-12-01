@@ -57128,6 +57128,110 @@ var init_security_section = __esm({
   }
 });
 
+// src/shared/sandbox-read-access.ts
+function keepForProjectReadLabel(folderCount) {
+  return `Keep ${folderCount === 1 ? "this folder" : "these folders"} readable in every chat in this project`;
+}
+var SANDBOX_READ_TOOLCHAINS_SETTING, SANDBOX_READ_CACHES_SETTING, SANDBOX_READ_APPROVED_FOLDERS_SETTING, SANDBOX_READ_WORKSPACE_ONLY_SETTING, SANDBOX_READ_TOOLCHAINS_DEFAULT, SANDBOX_READ_CACHES_DEFAULT, SANDBOX_READ_APPROVED_FOLDERS_DEFAULT, SANDBOX_READ_WORKSPACE_ONLY_DEFAULT, SANDBOX_READ_FIXED_DENIALS, KEEP_FOR_PROJECT_READ_FOOTER;
+var init_sandbox_read_access = __esm({
+  "src/shared/sandbox-read-access.ts"() {
+    SANDBOX_READ_TOOLCHAINS_SETTING = "sandboxReadToolchains";
+    SANDBOX_READ_CACHES_SETTING = "sandboxReadCaches";
+    SANDBOX_READ_APPROVED_FOLDERS_SETTING = "sandboxReadApprovedFolders";
+    SANDBOX_READ_WORKSPACE_ONLY_SETTING = "sandboxReadWorkspaceOnly";
+    SANDBOX_READ_TOOLCHAINS_DEFAULT = true;
+    SANDBOX_READ_CACHES_DEFAULT = true;
+    SANDBOX_READ_APPROVED_FOLDERS_DEFAULT = true;
+    SANDBOX_READ_WORKSPACE_ONLY_DEFAULT = false;
+    SANDBOX_READ_FIXED_DENIALS = [
+      "~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.docker and other credential folders in your home folder",
+      "Keychains (~/Library/Keychains)",
+      "Copse\u2019s own folder (~/.copse): no folder inside it can be approved",
+      "Inside an approved folder: .env files, private keys (.pem, .key, .p8, id_*), .npmrc, .netrc and similar names, in any letter case. Their names still show in a listing"
+    ];
+    KEEP_FOR_PROJECT_READ_FOOTER = "Approve grants reads of the listed folders for the rest of this thread. Other paths ask again. Tick the box to keep them readable in every chat in this project instead, whichever approve button you press, including after a restart; remove one in Settings \u2192 Permissions \u2192 Sandbox read access. In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. Writes, installs, and network access are not approved.";
+  }
+});
+
+// src/renderer/views/settings/sandbox-read-section.ts
+function folderName(path) {
+  const parts = path.split("/").filter(Boolean);
+  return parts.at(-1) ?? path;
+}
+function createSandboxReadSection(form, api) {
+  const host = qsRequired(form, "#sandbox-read-folders-host");
+  const lockdown = inputControl(form, SANDBOX_READ_WORKSPACE_ONLY_SETTING);
+  const groups = [...form.querySelectorAll("input[data-sandbox-read-group]")];
+  const syncLockdown = () => {
+    for (const input2 of groups) input2.disabled = lockdown.checked;
+  };
+  lockdown.addEventListener("change", syncLockdown);
+  const render = (folders) => {
+    clear(host);
+    const projects = Object.entries(folders).filter(([, paths]) => paths.length > 0);
+    if (projects.length === 0) {
+      host.append(el("p", { class: "field-hint" }, "No folders approved yet."));
+      return;
+    }
+    for (const [projectRoot, paths] of projects.sort(([a4], [b2]) => a4.localeCompare(b2))) {
+      const list = el("ul", { class: "sandbox-read-folder-list" });
+      for (const path of paths) {
+        const remove = el(
+          "button",
+          {
+            type: "button",
+            class: "ui-btn ui-btn-secondary ui-btn-compact",
+            "aria-label": `Remove ${path} from ${folderName(projectRoot)}`
+          },
+          "Remove"
+        );
+        remove.addEventListener("click", () => {
+          remove.disabled = true;
+          void api.settings.revokeSandboxReadFolder(projectRoot, path).then(async () => {
+            const snapshot = await api.settings.getSnapshot();
+            render(snapshot.sandboxReadProjectFolders ?? {});
+          }).catch(() => {
+            remove.disabled = false;
+          });
+        });
+        list.append(
+          el(
+            "li",
+            { class: "sandbox-read-folder-row", "data-folder": path },
+            el("code", { class: "sandbox-read-folder-path" }, path),
+            remove
+          )
+        );
+      }
+      host.append(
+        el(
+          "div",
+          { class: "sandbox-read-project", "data-project": projectRoot },
+          el(
+            "span",
+            { class: "sandbox-read-project-name", title: projectRoot },
+            folderName(projectRoot)
+          ),
+          list
+        )
+      );
+    }
+  };
+  return {
+    refresh(snapshot) {
+      render(snapshot.sandboxReadProjectFolders ?? {});
+      syncLockdown();
+    }
+  };
+}
+var init_sandbox_read_section = __esm({
+  "src/renderer/views/settings/sandbox-read-section.ts"() {
+    init_sandbox_read_access();
+    init_helpers();
+    init_fields();
+  }
+});
+
 // src/shared/file-bytes.ts
 function fileExtension(name) {
   const dot = name.lastIndexOf(".");
@@ -71002,6 +71106,7 @@ var init_permissions_markup = __esm({
   "src/renderer/views/settings/permissions-markup.ts"() {
     init_terminal_history();
     init_auto_approval();
+    init_sandbox_read_access();
     permissionsMarkup = `
           <section class="settings-section" data-section="permissions">
             <h3>Permissions</h3>
@@ -71138,6 +71243,58 @@ var init_permissions_markup = __esm({
                   asks first, reads included. Matches whole names only.
                 </span>
               </label>
+            </fieldset>
+
+            <fieldset id="sandbox-read-access-fieldset">
+              <legend>Sandbox read access</legend>
+              <p class="settings-fieldset-desc">
+                Folders outside the project that sandboxed commands can read without asking.
+                They can never write to them, and they still have no network.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_TOOLCHAINS_SETTING}" data-sandbox-read-group />
+                Toolchains and SDKs
+              </label>
+              <p class="field-hint">
+                Xcode and its Command Line Tools, Homebrew, and the Node, Rust, Python and Ruby
+                versions installed by nvm, fnm, Volta, asdf, mise, rustup, pyenv, uv and rbenv.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_CACHES_SETTING}" data-sandbox-read-group />
+                Package caches and build logs
+              </label>
+              <p class="field-hint">
+                Downloaded packages and logs from npm, pnpm, Yarn, pip, uv, Cargo, Go, Gradle, Maven
+                and CocoaPods.
+              </p>
+              <label class="checkbox-label">
+                <input
+                  type="checkbox"
+                  name="${SANDBOX_READ_APPROVED_FOLDERS_SETTING}"
+                  data-sandbox-read-group
+                />
+                Folders you approved for a project
+              </label>
+              <p class="field-hint">
+                When the agent asks to read a folder such as a sibling checkout, you can tick the box
+                to keep it readable in every chat in that project. Off: approvals last for one chat.
+              </p>
+              <div id="sandbox-read-folders-host" class="sandbox-read-folders"></div>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_WORKSPACE_ONLY_SETTING}" />
+                Workspace only
+              </label>
+              <p class="field-hint">
+                Turns off every group above, so a command that reads outside the project asks
+                first, except where a chat already approved that read for itself. System folders
+                such as <code>/usr</code> stay readable, as before.
+              </p>
+              <div class="sandbox-read-fixed">
+                <span class="field-hint">Always unreadable to sandboxed commands, whatever these settings say:</span>
+                <ul class="sandbox-read-fixed-list">
+                  ${SANDBOX_READ_FIXED_DENIALS.map((denial) => `<li>${denial}</li>`).join("")}
+                </ul>
+              </div>
             </fieldset>
 
             <fieldset>
@@ -71313,6 +71470,30 @@ var init_permissions_markup = __esm({
       { name: "acpAutoApproveNativeBridgeTools", kind: "checkbox", default: true, save: true },
       { name: "worktreeAutoApproveEdits", kind: "checkbox", default: true, save: true },
       { name: "backgroundDefaultBranchFetch", kind: "checkbox", default: true, save: true },
+      {
+        name: SANDBOX_READ_TOOLCHAINS_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_TOOLCHAINS_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_CACHES_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_CACHES_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_APPROVED_FOLDERS_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_APPROVED_FOLDERS_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_WORKSPACE_ONLY_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_WORKSPACE_ONLY_DEFAULT,
+        save: true
+      },
       { name: "guardedYoloContainFirst", kind: "checkbox", default: false, save: true },
       { name: "safetyClassifierEnabled", kind: "checkbox", default: true, save: false },
       { name: "autoRunSandboxCommands", kind: "checkbox", default: true, save: false },
@@ -72439,6 +72620,7 @@ function mountSettingsDialog(store, api) {
     () => modelsSection.readSecurity(),
     () => providersSection.getUrl()
   );
+  const sandboxRead = createSandboxReadSection(form, api);
   const nav = createSettingsNavigation(overlay, (ids) => {
     if (snapshot) void lifecycle.show(ids, snapshot);
   });
@@ -72522,7 +72704,10 @@ function mountSettingsDialog(store, api) {
         }
       },
       permissions: {
-        refresh: (_values, signal) => toolPermissionsPanel.refresh(signal)
+        refresh: (values, signal) => {
+          sandboxRead.refresh(values);
+          return toolPermissionsPanel.refresh(signal);
+        }
       },
       ssh: {
         refresh: async (_values, signal) => {
@@ -72777,6 +72962,7 @@ var init_settings_dialog = __esm({
     init_providers_section();
     init_appearance_section();
     init_security_section();
+    init_sandbox_read_section();
     init_sources_section();
     init_storage_section();
     init_mcp_section();
@@ -75719,6 +75905,9 @@ export {
   init_active_workspace,
   mountEnvironmentSetupOffer,
   init_environment_setup,
+  KEEP_FOR_PROJECT_READ_FOOTER,
+  keepForProjectReadLabel,
+  init_sandbox_read_access,
   fileExtension,
   formatByteSize,
   init_file_bytes,
