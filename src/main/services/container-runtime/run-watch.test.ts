@@ -11,6 +11,7 @@ import {
   LIVE_CHUNK_LIMIT,
   LIVE_INTERVAL_MS,
   LIVE_SNAPSHOT_LIMIT,
+  LIVE_TEXT_KEEP,
   liveTranscript,
   recentChunks,
   type Schedule,
@@ -215,6 +216,25 @@ describe('watching a container run', () => {
     const calls = last.flatMap((message) => message.toolCalls.map((call) => call.id))
     assert.equal(calls.at(-1), `c${String(LIVE_CHUNK_LIMIT - 1)}`, 'the recent end is kept')
     assert.ok(!calls.includes('c0'), 'the start is not')
+  })
+
+  it('keeps the recent end of one long reply, not all of it', () => {
+    let last: SubagentMessage[] = []
+    const watch = new GuestStreamWatch(
+      (messages) => {
+        last = messages
+      },
+      (): (() => void) => () => undefined,
+    )
+    for (let index = 0; index < 50; index += 1) {
+      watch.add({ type: 'text', text: `${String(index).padStart(2, '0')}${'x'.repeat(9_998)}` })
+    }
+    watch.close()
+    const content = last.at(-1)?.content ?? ''
+    assert.ok(content.length <= LIVE_TEXT_KEEP + 100, 'bounded however long the reply')
+    assert.match(content, /^… \(\d+ earlier characters not carried\)\n/)
+    assert.ok(content.includes('49x'), 'the newest text is shown')
+    assert.ok(!content.includes('00x'), 'the oldest is not')
   })
 
   it('shows arguments nested too deep as such, on both ends, and never throws into the link', () => {
