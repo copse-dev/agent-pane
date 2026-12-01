@@ -8,8 +8,10 @@ import {
   GuestStreamWatch,
   LIVE_MESSAGE_LIMIT,
   LIVE_RESULT_LIMIT,
+  LIVE_CHUNK_LIMIT,
   LIVE_SNAPSHOT_LIMIT,
   liveTranscript,
+  recentChunks,
   type Schedule,
 } from './run-watch.ts'
 
@@ -158,6 +160,65 @@ describe('watching a container run', () => {
     )
     assert.ok(JSON.stringify(huge).length <= LIVE_SNAPSHOT_LIMIT)
     assert.equal(huge.at(-1)?.content, 'done')
+  })
+
+  it('keeps only the recent end of a long stream, from a step boundary, without orphaned results', () => {
+    const stream: StreamChunk[] = Array.from({ length: LIVE_CHUNK_LIMIT }, (_, index) => [
+      {
+        type: 'tool_call' as const,
+        toolCall: { id: `c${String(index)}`, name: 'run', args: {} },
+      },
+      {
+        type: 'tool_result' as const,
+        toolCallId: `c${String(index)}`,
+        result: 'ok',
+        isError: false,
+      },
+    ]).flat()
+    const kept = recentChunks(stream, 3)
+    assert.deepEqual(
+      kept.map((chunk) => chunk.type),
+      ['tool_call', 'tool_result'],
+      'starts at a call, not at the result of one it dropped',
+    )
+
+    let sent = 0
+    const watch = new GuestStreamWatch(
+      () => {
+        sent += 1
+      },
+      (): (() => void) => () => undefined,
+    )
+    for (const chunk of stream) watch.add(chunk)
+    watch.close()
+    assert.equal(sent, 1)
+  })
+
+  it('shows arguments it cannot write as such, and the host drops what it cannot pass on', () => {
+    let deep: unknown = {}
+    for (let depth = 0; depth < 20_000; depth += 1) deep = { a: deep }
+    const stream: StreamChunk[] = [
+      { type: 'tool_call', toolCall: { id: 'c1', name: 'run', args: deep } },
+    ]
+    const shown = liveTranscript(oneTurn(stream))
+    assert.equal(shown.at(0)?.toolCalls.at(0)?.args, '(arguments nested too deep to show)')
+
+    const heard: SubagentMessage[][] = []
+    const log: string[] = []
+    const host = new HostRunControl(
+      () => undefined,
+      NOBODY_ATTENDS,
+      (line) => log.push(line),
+      (messages) => heard.push(messages),
+    )
+    // As decoded from the link: a payload JSON can read but not write back.
+    let nested = '{}'
+    for (let depth = 0; depth < 5_000; depth += 1) nested = `{"a":${nested}}`
+    const payload = `{"t":"transcript","messages":[{"id":"1","role":"assistant","content":"x","toolCalls":[{"id":"c1","name":"run","args":${nested},"status":"running","result":null}]}]}`
+    assert.doesNotThrow(() => {
+      host.receive(payload)
+    })
+    assert.equal(heard.length + log.length, 1, 'passed on whole, or dropped and noted')
   })
 
   it('reaches the host as a transcript it reads like the record, whoever attends', () => {

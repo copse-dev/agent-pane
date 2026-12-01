@@ -43,7 +43,7 @@ export function liveTranscript(turns: readonly GuestTurn[]): SubagentMessage[] {
       resultLimit: LIVE_RESULT_LIMIT + 100,
       live: true,
     })
-    if (JSON.stringify(messages).length <= LIVE_SNAPSHOT_LIMIT) return messages
+    if (fits(messages)) return messages
   }
   // The newest message alone is too large: show it cut rather than nothing.
   const newest = foldGuestTurns(turns, {
@@ -53,7 +53,45 @@ export function liveTranscript(turns: readonly GuestTurn[]): SubagentMessage[] {
   }).at(-1)
   if (newest === undefined) return []
   const cut = boundMessage(newest)
-  return JSON.stringify(cut).length <= LIVE_SNAPSHOT_LIMIT ? [cut] : []
+  return fits([cut]) ? [cut] : []
+}
+
+/**
+ * Whether a snapshot is small enough to send. Arguments nested too deep to
+ * serialise do not fit either: the snapshot is skipped, not the run.
+ */
+function fits(messages: SubagentMessage[]): boolean {
+  try {
+    return JSON.stringify(messages).length <= LIVE_SNAPSHOT_LIMIT
+  } catch {
+    return false
+  }
+}
+
+/** Most chunks kept for the live fold; older ones go, as the snapshot shows only the recent end. */
+export const LIVE_CHUNK_LIMIT = 2_000
+
+/**
+ * The recent end of a stream, about `keep` chunks long, starting where a
+ * message or a tool call starts, and without the results of calls it no
+ * longer holds.
+ */
+export function recentChunks(chunks: readonly StreamChunk[], keep: number): StreamChunk[] {
+  let start = Math.max(0, chunks.length - keep)
+  while (start < chunks.length) {
+    const type = chunks[start]?.type
+    if (type === 'text' || type === 'tool_call') break
+    start += 1
+  }
+  const kept = chunks.slice(start)
+  const calls = new Set(
+    kept.flatMap((chunk) => (chunk.type === 'tool_call' ? [chunk.toolCall.id] : [])),
+  )
+  return kept.filter(
+    (chunk) =>
+      (chunk.type !== 'tool_result' && chunk.type !== 'tool_call_update') ||
+      calls.has(chunk.toolCallId),
+  )
 }
 
 /** Longest prose, reasoning or tool arguments one message carries when it is too large whole. */
@@ -65,7 +103,12 @@ const LIVE_CALL_LIMIT = 20
 function boundMessage(message: SubagentMessage): SubagentMessage {
   const calls = message.toolCalls.slice(-LIVE_CALL_LIMIT).map((call) => {
     // A model's arguments are JSON; absent ones have nothing to cut.
-    const args = call.args === undefined ? '' : JSON.stringify(call.args)
+    let args: string
+    try {
+      args = call.args === undefined ? '' : JSON.stringify(call.args)
+    } catch {
+      return { ...call, args: '(arguments nested too deep to show)' }
+    }
     if (args.length <= LIVE_FIELD_LIMIT) return call
     return { ...call, args: cutText(args, LIVE_FIELD_LIMIT) }
   })
@@ -140,8 +183,9 @@ export class GuestStreamWatch {
    * far as a snapshot shows it.
    */
   private keep(chunk: StreamChunk): void {
-    const chunks = this.turns.at(-1)?.chunks
-    if (chunks === undefined) return
+    const turn = this.turns.at(-1)
+    if (turn === undefined) return
+    const { chunks } = turn
     const last = chunks.at(-1)
     // Whitespace alone is not merged either way: after a tool call the fold
     // decides from it whether the next text opens a new message.
@@ -159,11 +203,15 @@ export class GuestStreamWatch {
       chunks[chunks.length - 1] = { ...last, text: last.text + chunk.text }
       return
     }
-    if (chunk.type === 'tool_result' && chunk.result.length > LIVE_RESULT_LIMIT) {
-      chunks.push({ ...chunk, result: cutText(chunk.result, LIVE_RESULT_LIMIT) })
-      return
+    chunks.push(
+      chunk.type === 'tool_result' && chunk.result.length > LIVE_RESULT_LIMIT
+        ? { ...chunk, result: cutText(chunk.result, LIVE_RESULT_LIMIT) }
+        : chunk,
+    )
+    if (chunks.length > LIVE_CHUNK_LIMIT) {
+      // Bounded, so a long turn costs the same to keep and to fold.
+      turn.chunks = recentChunks(chunks, Math.floor((LIVE_CHUNK_LIMIT * 3) / 4))
     }
-    chunks.push(chunk)
   }
 }
 
