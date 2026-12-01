@@ -1,6 +1,10 @@
 import { browser } from '@wdio/globals'
 
-/** Anchor Activity ages to a fixed date while preserving elapsed-time behavior. */
+/**
+ * Anchor ages to the demo scenarios' FIXED_TIME (2026-07-17 09:00 UTC) while
+ * preserving elapsed-time behavior. Only for scenarios whose data is dated from
+ * FIXED_TIME; data stamped from the real clock would land in the future.
+ */
 export async function pinDemoClock(): Promise<void> {
   await browser.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
     source:

@@ -14,6 +14,7 @@ import { RELEASE_CHANNELS } from '@shared/release-channel.mts'
 import { GIT_ATTRIBUTION_SETTING } from '@shared/git/commit-attribution.ts'
 import { GIT_THREAD_LINK_SETTING } from '@shared/git/thread-link.ts'
 import { WEB_SEARCH_PROVIDERS } from '@shared/web-search.ts'
+import { agentProfilesSchema } from '@shared/agent-profiles.ts'
 
 // Empty string means "use the provider default"; any non-empty value must be a
 // safe base URL since it carries the Cursor API key as an Authorization header.
@@ -287,6 +288,9 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   openRouterFreeMode: z.boolean(),
   localSubagentsEnabled: z.boolean(),
   localTodoItemsEnabled: z.boolean(),
+  // On by default: a quit hands running turns and container runs to background
+  // processes (docs/plans/local-turn-worker.md). False stops them at quit.
+  continueTurnsAfterQuit: z.boolean(),
   // P5: the former top-level `postTurnReviewEnabled` boolean is retired —
   // the `copse.post-turn-review` first-party plugin toggle in Settings > Plugins
   // is the atomic master switch consulted by the trigger site in
@@ -410,6 +414,10 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // Defer eligible new threads across projects until their first write. Off by default.
   deferredWorktreesEnabled: z.boolean(),
   containerRunsEnabled: z.boolean(),
+  // Run each turn in the resident turn host, outside the app's main process, so
+  // a crash of the app does not interrupt it (docs/plans/local-turn-worker.md,
+  // "Every turn in a turn host"). Off by default while it is experimental.
+  turnsRunInHost: z.boolean(),
   // Experimental living-plan workflow: the composer's "Start planning" button
   // and dialog. Off by default — container, ACP, remote, and plugin-hosted
   // executors still fail closed while a plan is active, and completion is
@@ -435,6 +443,8 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // plugin's `devtools-shortcut` capability (Settings > Plugins), so the former
   // `devtoolsShortcutEnabled` top-level boolean is retired.
   customInstructions: z.string().max(8192),
+  // Named agent profiles a thread can start from (#1573; agent-profiles.ts).
+  agentProfiles: agentProfilesSchema,
   onboardingCompleted: z.boolean(),
   // Opt-in consent for scanning the shell environment / start-up files for
   // provider API keys (default off; see env-key-detection.ts).

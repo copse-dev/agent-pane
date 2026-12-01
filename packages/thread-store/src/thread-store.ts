@@ -16,9 +16,11 @@ import {
 import { promises as fsPromises } from 'node:fs'
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path'
 import type { LLMMessage } from '@copse/llm/wire-types.ts'
+import type { AcpToolCallContent } from '@copse/agent/wire-types.ts'
 import type {
   Message,
   OrphanProjectStore,
+  ToolCall,
   Thread,
   ThreadCatalogEntry,
   ThreadCatalogHit,
@@ -32,12 +34,19 @@ import {
   explodeThread,
   foldThread,
   refsOfLine,
+  slimToolContent,
   type FileToWrite,
   type RefResolver,
+  type StoredImageOnDisk,
 } from './fold.ts'
 import { parseOkfMessage } from './okf-message.ts'
 import type { TurnOutcome } from './turn-outcome.ts'
 import { withImmutableMessageFiles } from './immutable-message-files.ts'
+import {
+  isStoredToolImageUrl,
+  parseStoredToolImageUrl,
+  storedToolImageUrl,
+} from './stored-tool-image.ts'
 import { parseThreadMetaValue, parseThreadValue } from './thread-boundary.ts'
 import {
   parseSpine,
@@ -52,6 +61,7 @@ import {
   type SpineContextCompactionLine,
   type SpineDecisionLine,
   type SpineEntry,
+  type SpineLine,
   type SpineMessageLine,
   type SpinePermissionDecisionLine,
   type ThreadMeta,
@@ -100,6 +110,7 @@ import {
   threadStoreEnvironment,
 } from './environment.ts'
 import { runSerialized } from './write-queue.ts'
+import { isWriterLeasePath } from './writer-lease.ts'
 import { isNonNull } from '@copse/std/nullish.ts'
 import { SqliteThreadIndex, THREAD_INDEX_FILE } from './sqlite-thread-index.ts'
 import {
@@ -289,9 +300,10 @@ async function writeFileEnsuringDirAsync(fullPath: string, contents: string): Pr
 /**
  * Append one JSONL record without reading or rewriting the existing file.
  * App-written files already end in a newline; the one-byte read only repairs a
- * legacy/truncated final line before the new record is appended.
+ * legacy/truncated final line before the new record is appended. Resolves to
+ * the number of bytes appended, repair separator included.
  */
-async function appendJsonlLine(path: string, line: string): Promise<void> {
+async function appendJsonlLine(path: string, line: string): Promise<number> {
   assertStorePath(path)
   await fsPromises.mkdir(dirname(path), { recursive: true })
   assertStorePath(path)
@@ -308,7 +320,9 @@ async function appendJsonlLine(path: string, line: string): Promise<void> {
       const { bytesRead } = await handle.read(lastByte, 0, 1, size - 1)
       if (bytesRead === 1 && lastByte[0] !== 0x0a) prefix = '\n'
     }
-    await handle.appendFile(`${prefix}${line}\n`, 'utf8')
+    const appended = `${prefix}${line}\n`
+    await handle.appendFile(appended, 'utf8')
+    return Buffer.byteLength(appended)
   } finally {
     await handle.close()
   }
@@ -329,15 +343,21 @@ function atomicWriteFile(path: string, data: string, mode?: number): void {
   }
 }
 
-/** Async atomic replace with an operation-unique temp path, safe across yielded writes. */
-async function atomicWriteFileAsync(path: string, data: string, mode?: number): Promise<void> {
+/**
+ * Async atomic replace with an operation-unique temp path, safe across yielded
+ * writes. Resolves to the inode the file has once it is in place, so a caller
+ * can tell its own write from one another process renamed over it later.
+ */
+async function atomicWriteFileAsync(path: string, data: string, mode?: number): Promise<number> {
   assertStorePath(path)
   const tmp = `${path}.copse-${String(process.pid)}-${randomUUID()}.tmp`
   try {
     if (mode === undefined) await writeStoreFileAsync(tmp, data)
     else await writeStoreFileAsync(tmp, data, mode)
+    const { ino } = await fsPromises.stat(tmp)
     markIndexSourceWrite(path)
     await fsPromises.rename(tmp, path)
+    return ino
   } catch (error) {
     await fsPromises.rm(tmp, { force: true }).catch(() => undefined)
     throw error
@@ -366,6 +386,30 @@ const acpSessionBindingSchema = z
     agentConfigGeneration: z.number().int().nonnegative(),
     createdBy: z.enum(['copse', 'external']),
     lastAttachedAt: z.number().int().nonnegative(),
+    /**
+     * How much of the thread's provider history the linked session already
+     * holds, so a turn that resumes it sends only what came after.
+     */
+    transcriptCheckpoint: z
+      .object({
+        messageCount: z.number().int().nonnegative(),
+        prefixHash: z.string().min(1),
+      })
+      .strict()
+      .optional(),
+    /**
+     * A session file the agent shares with its own CLI (a Codex rollout in
+     * `~/.codex`), and when it was last written as of a Copse turn. Another
+     * write after that means the session went on outside Copse, so the thread's
+     * transcript no longer matches what resuming it would bring back.
+     */
+    sharedSessionFile: z
+      .object({
+        path: z.string().min(1),
+        modifiedAt: z.number().nonnegative(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
 
@@ -449,30 +493,132 @@ function listFilesRecursive(dir: string, base: string = dir): string[] {
  * process lifetime, this lets `appendMessage`'s common case (a brand-new
  * finalized message id) skip parsing and re-serializing the whole spine on
  * every call — see #1222. Anything that rewrites or removes the file outside
- * `appendMessage` must invalidate its entry so the next append reseeds.
+ * `appendMessage` must invalidate its entry so the next append reseeds. Other
+ * lines this process appends go through {@link appendOwnSpineLine}, which
+ * keeps the entry.
  */
-const knownMessageIdsByDir = new Map<string, Set<string>>()
+interface KnownMessageIds {
+  ids: Set<string>
+  /** The spine file as this process last saw it, or null when it was absent. */
+  stamp: EventsStamp | null
+}
+
+interface EventsStamp {
+  size: number
+  mtimeMs: number
+  /**
+   * Every writer that replaces the whole spine (this store, the SSH worker's
+   * copy back) writes a temporary file and renames it over, so a new inode
+   * means the file was replaced, whatever its size and mtime say.
+   */
+  ino: number
+}
+
+const knownMessageIdsByDir = new Map<string, KnownMessageIds>()
 
 function invalidateKnownMessageIds(dir: string): void {
   knownMessageIdsByDir.delete(dir)
 }
 
-/** Get (seeding from disk on first use) the known message ids for a thread. */
+async function eventsStamp(dir: string): Promise<EventsStamp | null> {
+  try {
+    const stat = await fsPromises.stat(join(dir, EVENTS_FILE))
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino }
+  } catch {
+    return null
+  }
+}
+
+/** A stamp no file has: the cache it is on is seeded again on next use. */
+const UNMATCHED_STAMP: EventsStamp = { size: -1, mtimeMs: -1, ino: -1 }
+
+const sameStamp = (a: EventsStamp | null, b: EventsStamp | null): boolean =>
+  a === null || b === null
+    ? a === b
+    : a.size === b.size && a.mtimeMs === b.mtimeMs && a.ino === b.ino
+
+/**
+ * This process just wrote the spine and expects it to be \`expectedSize\` bytes.
+ * Keep the cache only when it is, and, after an append, only when it is still
+ * the same file: any other size, or a file another process (a turn host, say)
+ * renamed over it in the meantime, and the next append reseeds. \`ino\` is the
+ * new file this process's own whole-spine rewrite put in place: the spine must
+ * still be that file, not one another process renamed over it since.
+ */
+async function noteOwnSpineWrite(
+  dir: string,
+  expectedSize: number,
+  { ino }: { ino?: number } = {},
+): Promise<void> {
+  const cached = knownMessageIdsByDir.get(dir)
+  if (!cached) return
+  const stamp = await eventsStamp(dir)
+  const sameFile =
+    ino === undefined
+      ? cached.stamp === null || cached.stamp.ino === stamp?.ino
+      : stamp?.ino === ino
+  if (stamp?.size === expectedSize && sameFile) cached.stamp = stamp
+  else knownMessageIdsByDir.delete(dir)
+}
+
+/**
+ * Append one non-message line (hook run, decision, plan, ...) to a thread's
+ * spine. It adds no message id, so the known-id cache stays right as long as
+ * its stamp moves past exactly these bytes. Without that, the next
+ * `appendMessage` would see a changed file and re-read the whole spine.
+ *
+ * The cache moves on only when the file is still the one it was seeded from:
+ * another process may have rewritten it since, even to the same length, and
+ * then the next append must reseed. A rewrite that lands between that check and
+ * the append replaces the file, which {@link noteOwnSpineWrite} sees.
+ */
+async function appendOwnSpineLine(
+  dir: string,
+  line: Exclude<SpineLine, SpineMessageLine>,
+): Promise<void> {
+  const cached = knownMessageIdsByDir.get(dir)
+  const current = cached ? await eventsStamp(dir) : null
+  const appended = await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+  if (!cached) return
+  if (!sameStamp(cached.stamp, current)) {
+    knownMessageIdsByDir.delete(dir)
+    return
+  }
+  await noteOwnSpineWrite(dir, (current?.size ?? 0) + appended)
+}
+
+/**
+ * Get (seeding from disk on first use) the known message ids for a thread.
+ * Another process can write the same thread (the app and its turn host), so
+ * a cache whose file changed since this process last saw it is seeded again.
+ */
 async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
   const cached = knownMessageIdsByDir.get(dir)
-  if (cached) return cached
+  if (cached && sameStamp(cached.stamp, await eventsStamp(dir))) return cached.ids
   const eventsPath = join(dir, EVENTS_FILE)
-  const raw = (await readOrNull(eventsPath)) ?? ''
+  // Taken before the read: a write that lands between the two leaves sizes
+  // that differ, and the cache is then seeded again on the next append.
+  const before = await eventsStamp(dir)
+  // Strict: seeding from a spine that failed to read would treat every
+  // message on it as new, and an append would then store one a second time.
+  const raw = (await readOrNull(eventsPath, true)) ?? ''
+  let stamp: EventsStamp | null =
+    before === null || before.size === Buffer.byteLength(raw) ? before : UNMATCHED_STAMP
   if (raw !== '' && !raw.endsWith('\n')) {
     // Normalize a legacy file with no trailing newline before switching to
     // true appends below, which assume one is already there.
-    await atomicWriteFileAsync(eventsPath, `${raw}\n`)
+    const ino = await atomicWriteFileAsync(eventsPath, `${raw}\n`)
+    const after = await eventsStamp(dir)
+    // Another process may have replaced the file since, or appended to it:
+    // then reseed next time.
+    stamp =
+      after?.ino === ino && after.size === Buffer.byteLength(raw) + 1 ? after : UNMATCHED_STAMP
   }
   const ids = new Set<string>()
   for (const entry of parseSpineEntries(raw)) {
     if (entry.line?.type === 'message') ids.add(entry.line.id)
   }
-  knownMessageIdsByDir.set(dir, ids)
+  knownMessageIdsByDir.set(dir, { ids, stamp })
   return ids
 }
 
@@ -496,7 +642,7 @@ function writeThread(projectId: string, thread: Thread): void {
   for (const contentDir of REF_DIRS) assertStorePath(join(dir, contentDir))
   mkdirSync(dir, { recursive: true })
 
-  const { spine, files } = explodeThread(thread.messages, sha256Hex)
+  const { spine, files } = explodeThread(thread.messages.map(withStoredImagesRead), sha256Hex)
   // Resolve every path before writing any, so a bad ref leaves nothing behind.
   const targets = files.map((file) => ({
     path: contentFilePathForWrite(dir, file.ref),
@@ -582,12 +728,34 @@ async function mapConcurrent<T, R>(
   return results
 }
 
+/**
+ * The size from which a stored tool image is left on disk when a thread is
+ * read: a screenshot or generated image, not an icon. Below it the image is
+ * inlined as before, which keeps small fixtures and thumbnails self-contained.
+ */
+export const STORED_IMAGE_MIN_BYTES = 64 * 1024
+
+/** How many ACP content blobs that repeat a stored image a read slims at once. */
+const SLIM_CONTENT_CONCURRENCY = 4
+
+async function fileSizeOrNull(path: string): Promise<number | null> {
+  try {
+    assertStorePath(path)
+    const stats = await fsPromises.lstat(path)
+    return stats.isFile() ? stats.size : null
+  } catch {
+    return null
+  }
+}
+
 async function readOrNull(path: string, strict = false): Promise<string | null> {
   try {
     assertStorePath(path)
     const handle = await fsPromises.open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {
-      return await handle.readFile('utf8')
+      // One buffer, decoded once. readFile('utf8') builds a large file as a rope
+      // of 512 KiB pieces, and the first hash of it flattens a second copy.
+      return (await handle.readFile()).toString('utf8')
     } finally {
       await handle.close()
     }
@@ -611,19 +779,37 @@ async function readOrNull(path: string, strict = false): Promise<string | null> 
  * then throws exactly the `Missing thread file` error the synchronous resolver
  * used to throw, so a corrupt thread is still skipped rather than half-loaded.
  */
-async function prefetchThreadFiles(dir: string, spineRaw: string): Promise<Map<string, string>> {
+async function prefetchThreadFiles(
+  dir: string,
+  spineRaw: string,
+  reference: (ref: ContentRef) => string,
+): Promise<{
+  contents: Map<string, string>
+  storedImageSizes: Map<string, number>
+  storedImageContent: Map<string, AcpToolCallContent[]>
+}> {
   const contents = new Map<string, string>()
+  // Large top-level tool images stay on disk (`stored-tool-image.ts`): sized,
+  // not read. The ACP content that repeats one is slimmed as it is read.
+  const storedImageSizes = new Map<string, number>()
+  const storedImageContent = new Map<string, AcpToolCallContent[]>()
   // Directory prefixes still to walk, paired with the spine already read for them.
   let frontier: Array<{ prefix: string; raw: string }> = [{ prefix: '', raw: spineRaw }]
 
   while (frontier.length > 0) {
     const fileRefs: string[] = []
     const nested: string[] = []
+    const imageCalls: Array<{ images: ContentRef[]; content: ContentRef | undefined }> = []
     for (const { prefix, raw } of frontier) {
       for (const line of parseSpine(raw)) {
         const { files, subagentDirs } = refsOfLine(line)
         for (const ref of files) fileRefs.push(prefix + ref)
         for (const sub of subagentDirs) nested.push(prefix + sub)
+        if (prefix !== '') continue
+        for (const call of line.toolCalls) {
+          const images = (call.images ?? []).map((image) => image.dataUrl)
+          if (images.length > 0) imageCalls.push({ images, content: call.content })
+        }
       }
     }
 
@@ -634,11 +820,45 @@ async function prefetchThreadFiles(dir: string, spineRaw: string): Promise<Map<s
       const path = contentFilePath(dir, prefix + EVENTS_FILE)
       return { prefix, raw: path === null ? null : await readOrNull(path) }
     })
-    await mapConcurrent(fileRefs, async (ref) => {
-      const path = contentFilePath(dir, ref)
-      const body = path === null ? null : await readOrNull(path)
-      if (body !== null) contents.set(ref, body)
-    })
+    await mapConcurrent(
+      imageCalls.flatMap((call) => call.images),
+      async (image) => {
+        const path = contentFilePath(dir, image.ref)
+        const size = path === null ? null : await fileSizeOrNull(path)
+        if (size !== null && size >= STORED_IMAGE_MIN_BYTES) storedImageSizes.set(image.ref, size)
+      },
+    )
+    const slimmed = new Map<string, { content: ContentRef; leftOnDisk: StoredImageOnDisk[] }>()
+    for (const call of imageCalls) {
+      const leftOnDisk = call.images.flatMap((ref) => {
+        const size = storedImageSizes.get(ref.ref)
+        return size === undefined ? [] : [{ ref, size, reference: reference(ref) }]
+      })
+      if (call.content !== undefined && leftOnDisk.length > 0)
+        slimmed.set(call.content.ref, { content: call.content, leftOnDisk })
+    }
+    await mapConcurrent(
+      fileRefs.filter((ref) => !storedImageSizes.has(ref) && !slimmed.has(ref)),
+      async (ref) => {
+        const path = contentFilePath(dir, ref)
+        const body = path === null ? null : await readOrNull(path)
+        if (body !== null) contents.set(ref, body)
+      },
+    )
+    // A few at a time: each of these holds a repeated image until it is slimmed.
+    await mapConcurrent(
+      [...slimmed.entries()],
+      async ([ref, { content, leftOnDisk }]) => {
+        const path = contentFilePath(dir, ref)
+        const body = path === null ? null : await readOrNull(path)
+        if (body === null) return
+        const slim = slimToolContent(body, content, leftOnDisk, sha256Hex)
+        // A blob that fails its hash goes to the fold as read, which reports it.
+        if (slim === null) contents.set(ref, body)
+        else storedImageContent.set(ref, slim)
+      },
+      SLIM_CONTENT_CONCURRENCY,
+    )
 
     frontier = []
     for (const { prefix, raw } of nestedSpines) {
@@ -647,7 +867,7 @@ async function prefetchThreadFiles(dir: string, spineRaw: string): Promise<Map<s
       frontier.push({ prefix, raw })
     }
   }
-  return contents
+  return { contents, storedImageSizes, storedImageContent }
 }
 
 /**
@@ -700,7 +920,13 @@ async function readThread(
     // threads a span each would swamp the trace, while the totals (calls, ms,
     // bytes) are what actually identify the cost.
     const prefetchStart = process.hrtime.bigint()
-    const contents = await prefetchThreadFiles(dir, raw)
+    const reference = (ref: ContentRef): string =>
+      storedToolImageUrl({ projectId, threadId, ref: ref.ref, sha256: ref.sha256 })
+    const { contents, storedImageSizes, storedImageContent } = await prefetchThreadFiles(
+      dir,
+      raw,
+      reference,
+    )
     let prefetchedBytes = 0
     for (const body of contents.values()) prefetchedBytes += body.length
     threadStoreEnvironment().perf.count(
@@ -716,6 +942,7 @@ async function readThread(
     try {
       const thread = foldThread(meta, spine, resolve, {
         hash: sha256Hex,
+        storedImages: { sizes: storedImageSizes, reference, content: storedImageContent },
         onIntegrityFailure: (ref) => {
           console.warn(
             `[thread-store] Thread ${threadId}: ${ref} failed its hash check; showing that tool call as unavailable`,
@@ -2318,7 +2545,7 @@ async function appendMessageUnqueued(
   const dir = threadDir(projectId, threadId)
   const knownIds = await knownMessageIdsFor(dir)
   await fsPromises.mkdir(dir, { recursive: true })
-  const exploded = explodeMessage(message, sha256Hex)
+  const exploded = explodeMessage(withStoredImagesRead(message), sha256Hex)
   const { line, files } = knownIds.has(message.id) ? withImmutableMessageFiles(exploded) : exploded
   const targets = files.map((file) => ({
     path: contentFilePathForWrite(dir, file.ref),
@@ -2350,14 +2577,19 @@ async function appendMessageUnqueued(
   if (!knownIds.has(message.id)) {
     assertStorePath(join(dir, EVENTS_FILE))
     markIndexSourceWrite(join(dir, EVENTS_FILE))
-    await fsPromises.appendFile(join(dir, EVENTS_FILE), `${raw}\n`, {
+    const sizeBefore = knownMessageIdsByDir.get(dir)?.stamp?.size ?? 0
+    const appended = `${raw}\n`
+    await fsPromises.appendFile(join(dir, EVENTS_FILE), appended, {
       flag: constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
     })
     // Do not teach the cache about an id until the append is durable enough
     // for Node to resolve it. A rejected append must take this path again.
     knownIds.add(message.id)
+    await noteOwnSpineWrite(dir, sizeBefore + Buffer.byteLength(appended))
   } else {
-    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE))) ?? '')
+    // Strict: rebuilding from a spine that failed to read would rename one
+    // holding only this message over the thread's whole history.
+    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE), true)) ?? '')
     // Replacing an existing spine line has one more await before its write.
     // Preserve a dispatch that became active while that file was read.
     if (canCommit && !canCommit()) return false
@@ -2371,7 +2603,18 @@ async function appendMessageUnqueued(
     const previous = existingIndex >= 0 ? entries[existingIndex]?.line : undefined
     if (existingIndex >= 0) entries[existingIndex] = { raw, line }
     else entries.push({ raw, line })
-    await atomicWriteFileAsync(join(dir, EVENTS_FILE), serializeSpineEntries(entries))
+    const spine = serializeSpineEntries(entries)
+    const ino = await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
+    // The spine just written was read again above, so it can hold a message
+    // another process appended after the cache was seeded. Its ids are now
+    // the true set.
+    const cached = knownMessageIdsByDir.get(dir)
+    if (cached) {
+      cached.ids = new Set(
+        entries.flatMap((entry) => (entry.line?.type === 'message' ? [entry.line.id] : [])),
+      )
+    }
+    await noteOwnSpineWrite(dir, Buffer.byteLength(spine), { ino })
     if (previous?.type === 'message') await removeSupersededProse(dir, previous, entries)
   }
   // The sidebar's PR chip is derived from links in message text, which a
@@ -2383,15 +2626,18 @@ async function appendMessageUnqueued(
 
 /**
  * After a replacement line has committed, remove the prose and reasoning files
- * the replaced line referenced and the committed spine no longer does,
- * `messages/<id>.md` included. Without this every re-finalisation of a growing
- * message left one more full copy behind until a whole-thread save pruned it.
+ * and the nested subagent directories the replaced line referenced and the
+ * committed spine no longer does, `messages/<id>.md` and `subagents/<id>/`
+ * included. Without this every re-finalisation of a growing message left one
+ * more full copy behind until a whole-thread save pruned it.
  *
  * Only files directly in `messages/` are removed. Their OKF header carries the
  * message id, so no other message shares them; the check against every
- * committed line still keeps one a duplicate line refers to. Blob revisions
- * (rich blocks, images, attachment snapshots) can be shared between messages
- * and wait for the whole-thread prune.
+ * committed line still keeps one a duplicate line refers to. A subagent
+ * directory is removed whole, and only when it sits directly in `subagents/`;
+ * its name covers the subagent id, so the same check keeps one another line
+ * shares. Blob revisions (rich blocks, images, attachment snapshots) can be
+ * shared between messages and wait for the whole-thread prune.
  *
  * A failed removal only leaves an orphan for that prune, so it is logged and
  * never fails the write. A reader holding the replaced line cannot be broken:
@@ -2408,9 +2654,27 @@ async function removeSupersededProse(
   committed: SpineEntry[],
 ): Promise<void> {
   const live = new Set<string>()
+  const liveSubagents = new Set<string>()
   for (const entry of committed) {
     if (entry.line?.type !== 'message') continue
-    for (const ref of refsOfLine(entry.line).files) live.add(ref)
+    const refs = refsOfLine(entry.line)
+    for (const ref of refs.files) live.add(ref)
+    for (const ref of refs.subagentDirs) liveSubagents.add(ref)
+  }
+  for (const ref of refsOfLine(replaced).subagentDirs) {
+    if (liveSubagents.has(ref)) continue
+    const path = contentFilePath(dir, ref)
+    const parts = path === null ? [] : relative(resolvePath(dir), path).split(sep)
+    if (path === null || parts.length !== 2 || parts[0] !== 'subagents') continue
+    try {
+      assertStorePath(path)
+      await fsPromises.rm(path, { recursive: true, force: true })
+    } catch (error) {
+      console.warn(
+        `[thread-store] Could not remove superseded ${ref}; the next whole-thread save prunes it:`,
+        error,
+      )
+    }
   }
   for (const ref of [replaced.content.ref, replaced.reasoning?.ref]) {
     if (ref === undefined || live.has(ref)) continue
@@ -2465,7 +2729,7 @@ export function appendHookRun(
         await writeFileEnsuringDirAsync(full, blob.contents)
       }
     }
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2529,6 +2793,122 @@ export function readHookRun(
   })
 }
 
+/**
+ * Where a stored-image reference's blob lives, or null for anything but a
+ * `.dataurl` file directly in that thread's own `blobs/`. A reference can come
+ * back from a window, so it is checked like a ref read off disk.
+ */
+const STORED_IMAGE_ID = /^[\w-]{1,128}$/
+
+function storedImagePath(projectId: string, threadId: string, ref: string): string | null {
+  if (!STORED_IMAGE_ID.test(projectId) || !STORED_IMAGE_ID.test(threadId)) return null
+  const [top, name, ...rest] = ref.split('/')
+  if (top !== 'blobs' || name === undefined || rest.length > 0 || !name.endsWith('.dataurl')) {
+    return null
+  }
+  try {
+    return contentFilePath(threadDir(projectId, threadId), ref)
+  } catch {
+    // An id that does not name a thread directory under its project.
+    return null
+  }
+}
+
+/** `body` when it is still the image the spine recorded, else null. */
+function storedImageBody(body: string | null, sha256: string): string | null {
+  return body !== null && body.startsWith('data:image/') && sha256Hex(body) === sha256 ? body : null
+}
+
+/**
+ * The image a `copse-stored-image:` reference names, or null when the reference
+ * is malformed or the blob is gone or no longer hashes to what it recorded. It
+ * reads off the project's write queue: a blob that is mid-rewrite fails the
+ * hash check, and a window shows it unavailable rather than wait behind a
+ * turn's writes.
+ */
+export async function readStoredToolImage(reference: string): Promise<string | null> {
+  const address = parseStoredToolImageUrl(reference)
+  if (address === null) return null
+  const path = storedImagePath(address.projectId, address.threadId, address.ref)
+  return path === null ? null : storedImageBody(await readOrNull(path), address.sha256)
+}
+
+function callHoldsReference(call: ToolCall): boolean {
+  return (
+    (call.images ?? []).some((image) => isStoredToolImageUrl(image.dataUrl)) ||
+    (call.content ?? []).some(
+      (item) =>
+        item.type === 'content' &&
+        item.content.type === 'image' &&
+        isStoredToolImageUrl(item.content.dataUrl),
+    )
+  )
+}
+
+/**
+ * `message` with each stored-image reference read back into the image it names,
+ * so a write stores bytes and never a reference. A message folded from this
+ * store, edited, or copied from another thread can carry them. An image whose
+ * blob is gone is dropped, as a fold drops one that fails its hash check.
+ */
+function withStoredImagesRead(message: Message): Message {
+  if (!message.toolCalls.some(callHoldsReference)) return message
+  const read = new Map<string, string | null>()
+  const image = (reference: string): string | null => {
+    if (!read.has(reference)) {
+      const address = parseStoredToolImageUrl(reference)
+      const path =
+        address === null ? null : storedImagePath(address.projectId, address.threadId, address.ref)
+      read.set(
+        reference,
+        address === null || path === null ? null : storedImageBody(safeRead(path), address.sha256),
+      )
+    }
+    return read.get(reference) ?? null
+  }
+  const toolCalls = message.toolCalls.map((call): ToolCall => {
+    if (!callHoldsReference(call)) return call
+    const images = (call.images ?? []).flatMap((entry) => {
+      if (!isStoredToolImageUrl(entry.dataUrl)) return [entry]
+      const dataUrl = image(entry.dataUrl)
+      return dataUrl === null ? [] : [{ ...entry, dataUrl }]
+    })
+    const content = call.content?.flatMap((item) => {
+      if (
+        item.type !== 'content' ||
+        item.content.type !== 'image' ||
+        !isStoredToolImageUrl(item.content.dataUrl)
+      ) {
+        return [item]
+      }
+      const dataUrl = image(item.content.dataUrl)
+      return dataUrl === null ? [] : [{ ...item, content: { ...item.content, dataUrl } }]
+    })
+    const { images: _images, content: _content, ...rest } = call
+    return {
+      ...rest,
+      ...(images.length > 0 ? { images } : {}),
+      ...(content !== undefined ? { content } : {}),
+    }
+  })
+  return { ...message, toolCalls }
+}
+
+/**
+ * `thread` with the stored-image references of each message outside `keep`
+ * read back into image bytes. A whole-thread write deletes the blobs of the
+ * messages it drops, so a copy kept to restore them later (a history edit's
+ * rollback and Undo) must hold their images, not references to those blobs.
+ */
+export function withDroppedImagesRead(thread: Thread, keep: ReadonlySet<string>): Thread {
+  return {
+    ...thread,
+    messages: thread.messages.map((message) =>
+      keep.has(message.id) ? message : withStoredImagesRead(message),
+    ),
+  }
+}
+
 /** Append one control-plane decision (and optional detail blob) to the thread spine. */
 export function appendSpineDecision(
   projectId: string,
@@ -2542,7 +2922,7 @@ export function appendSpineDecision(
     if (detailContents !== undefined && line.type === 'decision' && line.detail) {
       await writeFileEnsuringDirAsync(contentFilePathForWrite(dir, line.detail.ref), detailContents)
     }
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2554,7 +2934,7 @@ export function appendMachineContinuation(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2566,7 +2946,7 @@ export function appendContextCompaction(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
   })
 }
 
@@ -2578,7 +2958,7 @@ export function recordModelSelection(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
-    await appendJsonlLine(join(dir, EVENTS_FILE), serializeSpineLine(line))
+    await appendOwnSpineLine(dir, line)
 
     const current = readMeta(dir)
     if (current === null) return
@@ -2598,16 +2978,16 @@ export function recordModelSelection(
 
 /** Append one stream-cut observability record (project-level eval source). */
 export function appendStreamStat(projectId: string, line: unknown): Promise<void> {
-  return runStoreWrite(projectId, () =>
-    appendJsonlLine(streamStatsPath(projectId), JSON.stringify(line)),
-  )
+  return runStoreWrite(projectId, async () => {
+    await appendJsonlLine(streamStatsPath(projectId), JSON.stringify(line))
+  })
 }
 
 /** Append one reasoning-checkpoint decision (project-level eval source). */
 export function appendReasoningCheckpoint(projectId: string, line: unknown): Promise<void> {
-  return runStoreWrite(projectId, () =>
-    appendJsonlLine(reasoningCheckpointsPath(projectId), JSON.stringify(line)),
-  )
+  return runStoreWrite(projectId, async () => {
+    await appendJsonlLine(reasoningCheckpointsPath(projectId), JSON.stringify(line))
+  })
 }
 
 /** Preserve the legacy completion proxy before a metadata write changes updatedAt. */
@@ -2729,6 +3109,28 @@ export function clearThreadWorktree(projectId: string, threadId: string): Promis
     atomicWriteFile(join(dir, META_FILE), `${JSON.stringify({ ...rest, id: threadId })}\n`)
     refreshCatalogLine(projectId, threadId)
     return true
+  })
+}
+
+/**
+ * Replace a thread's files with a copy kept on another machine (an SSH host's
+ * worker runs the thread's turns there), in the project's write order, so no
+ * write here interleaves with it and every cache and index sees the copy.
+ */
+export function adoptThreadFiles(
+  projectId: string,
+  threadId: string,
+  write: (threadDir: string) => Promise<void>,
+): Promise<void> {
+  return runStoreWrite(projectId, async () => {
+    const dir = threadDir(projectId, threadId)
+    markIndexSourceWrite(join(dir, META_FILE))
+    try {
+      await write(dir)
+    } finally {
+      invalidateKnownMessageIds(dir)
+      refreshCatalogLine(projectId, threadId)
+    }
   })
 }
 
@@ -3155,24 +3557,21 @@ async function commitPlan(
   const stateRef = { ref: `plans/${meta.planId}/states/${id}.json`, sha256: sha256Hex(raw) }
   await writeFileEnsuringDirAsync(join(dir, stateRef.ref), raw)
   options.assertIdle?.()
-  await appendJsonlLine(
-    join(dir, EVENTS_FILE),
-    serializeSpineLine({
-      v: SPINE_SCHEMA_VERSION,
-      type: 'plan',
-      action,
-      id,
-      planId: meta.planId,
-      revision: meta.currentRevision,
-      createdAt: meta.updatedAt,
-      artifact,
-      state: stateRef,
-      ...(commentId ? { commentId } : {}),
-      ...(approval
-        ? { executionProfileId: approval.executionProfileId, contentHash: approval.contentHash }
-        : {}),
-    }),
-  )
+  await appendOwnSpineLine(dir, {
+    v: SPINE_SCHEMA_VERSION,
+    type: 'plan',
+    action,
+    id,
+    planId: meta.planId,
+    revision: meta.currentRevision,
+    createdAt: meta.updatedAt,
+    artifact,
+    state: stateRef,
+    ...(commentId ? { commentId } : {}),
+    ...(approval
+      ? { executionProfileId: approval.executionProfileId, contentHash: approval.contentHash }
+      : {}),
+  })
   // Convenience projections only. Recovery always reads the committed snapshot above.
   const projections: Array<readonly [string, unknown]> = [
     [planMetaPath(meta.planId), meta],
@@ -3441,6 +3840,8 @@ export function readThreadDirectory(
     const paths = dirents
       .filter((dirent) => dirent.isFile())
       .map((dirent) => relative(dir, join(dirent.parentPath, dirent.name)).split(sep).join('/'))
+      // The writer lease names this machine's process; an export must not carry it.
+      .filter((path) => !isWriterLeasePath(path))
       .sort()
     const files: ThreadDirectoryFile[] = []
     let total = 0
