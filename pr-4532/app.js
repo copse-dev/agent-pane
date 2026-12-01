@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-S4AXXXV5.js";
+} from "./chunks/chunk-CFTCREAX.js";
 import "./chunks/chunk-X6JZSFJR.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -6051,6 +6051,7 @@ function createDemoApi(scenario2, options = {}) {
         continuedFrom: request.continueFrom ?? null
       }),
       stopRun: () => resolved(null),
+      attendRun: () => resolved(null),
       adoptRun: () => resolved({
         applied: [
           "a1b2c3d fix(lint): remove unused imports across src/main",
@@ -6260,6 +6261,8 @@ function createDemoApi(scenario2, options = {}) {
       forgetCredentials: resolvedVoid,
       listHostKeyProviders: emptyArray,
       setHostKey: () => resolved(false),
+      hostUsesOwnKeys: () => resolved(false),
+      setHostUsesOwnKeys: () => resolved("missing"),
       forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
@@ -6406,6 +6409,8 @@ function createDemoApi(scenario2, options = {}) {
         incomplete: false
       }),
       cancelRequestSearch: () => resolvedVoid(),
+      // Demo transcripts carry their images inline; there is no thread store.
+      storedToolImage: () => Promise.resolve(null),
       loadMessages: (_projectId, threadId) => scenario2.holdThreadHydration === true ? new Promise(() => void 0) : scenario2.failThreadHydration === true ? Promise.reject(new Error("demo: transcript read failed")) : resolved(structuredClone(threads.find((t) => t.id === threadId)?.messages ?? [])),
       // Demo threads link no PRs, so a backfill answers each one with an empty ref set —
       // the settled "no PR" the sidebar waits for before it draws a row's changes glyph.
@@ -7571,7 +7576,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-XA65U5LT.js").then(async (main) => {
+    void import("./chunks/main-COEKMJ3A.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
