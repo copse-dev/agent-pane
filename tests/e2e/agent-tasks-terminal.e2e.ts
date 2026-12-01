@@ -7,29 +7,25 @@ import { saveAppScreenshot, saveElementScreenshot } from './helpers/screenshot.t
 import { waitForAgentIdle } from './helpers.ts'
 import { expectCleanSidebarCheckout } from './helpers/sidebar-readiness.ts'
 
-// Open the Terminal tab so the agent-tasks rail is visible. The titlebar button
-// toggles the tab, so only click it while the tab is closed; this lets each
-// test run on its own (burn-in isolates them) without closing an open tab.
-async function showTerminalTab(): Promise<void> {
-  const terminalBtn = await $('.titlebar-btn[aria-label="Open terminal"]').getElement()
-  await terminalBtn.waitForDisplayed({ timeout: 10_000 })
-  const classes = (await terminalBtn.getAttribute('class')) ?? ''
-  if (!classes.split(/\s+/).includes('active')) {
-    await terminalBtn.click()
-    // Opening the integrated terminal itself requires a separate approval on
-    // platforms without an OS sandbox. Resolve that prompt before submitting
-    // the agent's run_shell call, which has its own approval.
-    await approveUnsandboxedTerminalIfPrompted()
-  }
-  await $('#pane-files').waitForDisplayed({ timeout: 10_000 })
-}
-
 // Drives a real run_shell tool call through the mock LLM and asserts it surfaces
 // as an "Agent tasks" entry in the Terminal tab's left rail; selecting it shows
 // the command's output as a full panel on the right. Exercises the full path:
 // agent loop → tagged agent:shell-output IPC → renderer agent-tasks view.
 // Approval is required through the supported auto-run setting, so a missing
 // dialog fails on every platform instead of silently skipping that assertion.
+/**
+ * Select a rail row. A test run on its own (burn-in isolation) starts without
+ * the Terminal tab the first test opens, so the row exists but is hidden.
+ */
+async function selectTaskTab(taskTab: WebdriverIO.Element): Promise<void> {
+  if (!(await taskTab.isDisplayed())) {
+    await $('.titlebar-btn[aria-label="Open terminal"]').click()
+    await approveUnsandboxedTerminalIfPrompted()
+    await taskTab.waitForDisplayed({ timeout: 10_000 })
+  }
+  await taskTab.click()
+}
+
 describe('agent tasks in terminal tab', () => {
   before(async () => {
     resetUserData()
@@ -47,7 +43,15 @@ describe('agent tasks in terminal tab', () => {
   })
 
   it('lists the agent shell command and shows its output when selected', async () => {
-    await showTerminalTab()
+    // Open the Terminal tab so the agent-tasks pane is visible.
+    const terminalBtn = await $('.titlebar-btn[aria-label="Open terminal"]').getElement()
+    await terminalBtn.click()
+
+    // Opening the integrated terminal itself requires a separate approval on
+    // platforms without an OS sandbox. Resolve that prompt before submitting
+    // the agent's run_shell call, which has its own approval below.
+    await approveUnsandboxedTerminalIfPrompted()
+    await $('#pane-files').waitForDisplayed({ timeout: 10_000 })
 
     const scenario = await installMockScenario({
       title: 'Check terminal command output',
@@ -112,7 +116,6 @@ describe('agent tasks in terminal tab', () => {
   })
 
   it('shows arguments and responses delivered by later ACP tool updates', async () => {
-    await showTerminalTab()
     const threadId = await browser.execute(async (projectId) => {
       const host = window
       const threads = await host.api.threads.loadProject(projectId)
@@ -165,7 +168,7 @@ describe('agent tasks in terminal tab', () => {
     const taskTab = await $('.agent-task-tab*=mcp.copse.git_diff').getElement()
     await taskTab.waitForExist({ timeout: 10_000 })
     await expect(taskTab).toHaveAttribute('data-status', 'done')
-    await taskTab.click()
+    await selectTaskTab(taskTab)
 
     const panel = await $('.agent-task-output-panel[data-task-id="acp-e2e-task"]').getElement()
     await panel.waitForDisplayed({ timeout: 10_000 })
@@ -207,7 +210,6 @@ describe('agent tasks in terminal tab', () => {
     // run_shell cap, so the middle is dropped. The model-facing result must keep
     // the failure line and say how much was dropped; the live panel streams the
     // first part of the output verbatim and ends at the truncation marker.
-    await showTerminalTab()
     const command = "seq 1 15000; echo 'src/cap.ts:7:3 error: mid-stream failure'; seq 15001 30000"
     const scenario = await installMockScenario({
       title: 'Over-cap shell output',
@@ -241,7 +243,7 @@ describe('agent tasks in terminal tab', () => {
     const taskTab = await $('.agent-task-tab*=seq 1 15000').getElement()
     await taskTab.waitForExist({ timeout: 30_000 })
     await expect(taskTab).toHaveAttribute('data-status', 'done', { wait: 30_000 })
-    await taskTab.click()
+    await selectTaskTab(taskTab)
     // Earlier tasks keep their (hidden) panels; pick this command's.
     const panel = await $('.agent-task-output-panel*=seq 1 15000').getElement()
     await panel.waitForDisplayed({ timeout: 10_000 })

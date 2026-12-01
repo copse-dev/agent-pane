@@ -28,6 +28,8 @@ import {
   afterSandboxedCommand,
 } from './local-runtime.ts'
 import { withExecutionAudit } from '../services/execution-runtime/audit.ts'
+import { currentThreadExecutionContext } from '../services/thread-execution-context-store.ts'
+import { withWorkspaceIntegrity } from './workspace-integrity.ts'
 import type { ExecutionRuntime } from '../services/execution-runtime/runtime.ts'
 import { createSshExecutionRuntime } from '../services/ssh-workspace/ssh-runtime.ts'
 import {
@@ -58,7 +60,6 @@ import {
 } from '../services/ssh-workspace/execution-target.ts'
 import { buildRemotePtyLaunch } from '../services/ssh-workspace/ssh-spawn.ts'
 import { getSetting } from '../services/storage/settings.ts'
-import { currentThreadExecutionContext } from '../services/thread-execution-context-store.ts'
 
 export type { ExecutionTarget }
 
@@ -71,7 +72,24 @@ function sshRemoteWorkingDirectory(
 }
 
 const localRuntime = createLocalExecutionRuntime()
-const auditedLocalRuntime = withExecutionAudit(localRuntime)
+// Agent commands are checked for changes to host-run configuration (agent
+// settings, hooks, git config) that a contained run must not leave behind.
+const auditedLocalRuntime = withExecutionAudit(
+  withWorkspaceIntegrity(localRuntime, {
+    isContained: (request) => request.local?.sandbox === true && isProjectSandboxEnabled(),
+    // The command's own write rules decide what can be its change.
+    writePolicy: (request) => {
+      const filesystem = request.local?.plan().config.filesystem
+      return filesystem
+        ? { allowWrite: filesystem.allowWrite, denyWrite: filesystem.denyWrite }
+        : null
+    },
+    owner: () => {
+      const context = currentThreadExecutionContext()
+      return context ? { projectId: context.projectId, threadId: context.threadId } : null
+    },
+  }),
+)
 
 /**
  * The runtime that executes for a resolved target (R1 of

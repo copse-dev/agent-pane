@@ -323,6 +323,12 @@ import { setExecutionAuditSink } from './services/execution-runtime/audit.ts'
 import { recordExecutionObservation } from './services/execution-runtime/audit-recorder.ts'
 import { setLocalGitHubBroker } from './project-sandbox/local-runtime.ts'
 import { createLocalGitHubBroker } from './services/credential-broker/local-github-broker.ts'
+import {
+  setWorkspaceIntegrityRestorer,
+  setWorkspaceIntegritySink,
+} from './project-sandbox/workspace-integrity.ts'
+import { sandboxedRestore } from './project-sandbox/sandbox-fs-client.ts'
+import { recordWorkspaceIntegrityReport } from './services/security/workspace-integrity-recorder.ts'
 import { getBranchCiAutomationService } from './services/automations/branch-ci-automation-service.ts'
 import { getTaskSupervisor } from './services/supervisor/task-supervisor.ts'
 import { installLongTaskWakeConsumer } from './services/supervisor/long-task-wake.ts'
@@ -1063,6 +1069,9 @@ app
     )
     setExecutionAuditSink(recordExecutionObservation)
     setLocalGitHubBroker(createLocalGitHubBroker())
+    // Contained changes to host-run configuration that Copse reverted.
+    setWorkspaceIntegritySink(recordWorkspaceIntegrityReport)
+    setWorkspaceIntegrityRestorer(sandboxedRestore)
 
     const alertUser = createElectronUserAlertSender(win, app.dock, getFocusedMainWindow)
     setExplainerPreviewCapture(captureExplainerFrames)
