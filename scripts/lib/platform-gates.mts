@@ -14,6 +14,11 @@ import ts from 'typescript'
  *   `return`): they are never registered on that host, so the run reports
  *   `skipped 0`.
  *
+ * A third shape still runs on every host but checks something different on
+ * each: a host-platform read that selects which assertions run (`if`, `?:`,
+ * `&&`/`||` around them) or parameterises an assertion's arguments. A Linux
+ * run then never checks the other host's branch.
+ *
  * The preferred per-test `{ skip: cond && 'reason' }` is not ratcheted: it is
  * reported as a skip and counted in the printed inventory instead.
  *
@@ -25,7 +30,7 @@ export const HOST_PLATFORMS = ['darwin', 'linux', 'win32'] as const
 export type HostPlatform = (typeof HOST_PLATFORMS)[number]
 
 export interface PlatformGateSite {
-  rule: 'unit-platform-early-return' | 'unit-platform-suite-skip'
+  rule: 'unit-platform-early-return' | 'unit-platform-suite-skip' | 'unit-platform-branch-assert'
   node: ts.Node
   /** Replaces the node snippet in the report. */
   text?: string
@@ -441,6 +446,93 @@ function earlyReturns(body: ts.FunctionLikeDeclaration, ctx: Context): ts.IfStat
   return found
 }
 
+/** `assert(...)`, `assert.x(...)`, `t.assert.x(...)` or an `expect(...)` chain. */
+function isAssertion(node: ts.CallExpression, context: string | undefined): boolean {
+  let callee = strip(node.expression)
+  for (;;) {
+    if (ts.isIdentifier(callee)) return callee.text === 'assert' || callee.text === 'expect'
+    if (ts.isPropertyAccessExpression(callee)) {
+      const receiver = strip(callee.expression)
+      if (
+        callee.name.text === 'assert' &&
+        ts.isIdentifier(receiver) &&
+        context !== undefined &&
+        receiver.text === context
+      )
+        return true
+      callee = receiver
+    } else if (ts.isCallExpression(callee)) {
+      callee = strip(callee.expression)
+    } else {
+      return false
+    }
+  }
+}
+
+function containsAssertion(node: ts.Node, context: string | undefined): boolean {
+  if (ts.isFunctionLike(node)) return false
+  if (ts.isCallExpression(node) && isAssertion(node, context)) return true
+  return ts.forEachChild(node, (child) => containsAssertion(child, context) || undefined) ?? false
+}
+
+/**
+ * Host-platform reads in a test body that pick which assertions run, or feed
+ * an assertion's arguments, so each host checks something different. An
+ * early-return guard is the other rule's; a branch that only sets up input
+ * (no assertion inside it) is not counted.
+ */
+function branchAssertions(
+  body: ts.FunctionLikeDeclaration,
+  ctx: Context,
+  guards: ReadonlySet<ts.Node>,
+): ts.Node[] {
+  const found: ts.Node[] = []
+  const context = contextName(body)
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node)) return
+    if (ts.isIfStatement(node) && !guards.has(node) && readsPlatform(node.expression, ctx)) {
+      const branches = [node.thenStatement, node.elseStatement].filter((b) => b !== undefined)
+      if (branches.some((branch) => containsAssertion(branch, context))) {
+        found.push(node.expression)
+        return
+      }
+    }
+    if (ts.isConditionalExpression(node) && readsPlatform(node.condition, ctx)) {
+      if (containsAssertion(node.whenTrue, context) || containsAssertion(node.whenFalse, context)) {
+        found.push(node.condition)
+        return
+      }
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken) &&
+      readsPlatform(node.left, ctx) &&
+      containsAssertion(node.right, context)
+    ) {
+      found.push(node.left)
+      return
+    }
+    if (
+      ts.isCallExpression(node) &&
+      isAssertion(node, context) &&
+      node.arguments.some((argument) => {
+        // The platform picks the expected value: `!isLinux`, `mac ? a : b`, an
+        // alias of either. A platform-built input passed through a call
+        // (`join(sep)`) is setup, not a different check.
+        const value = strip(argument)
+        return ts.isCallExpression(value) ? isPlatformRead(value, ctx) : readsPlatform(value, ctx)
+      })
+    ) {
+      found.push(node)
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  if (body.body) ts.forEachChild(body.body, visit)
+  return found
+}
+
 /**
  * Conditions of `if (<host platform>) { t.skip(...); return }` guards at the
  * top level of a test body: a reported skip, so not ratcheted, but counted.
@@ -625,11 +717,14 @@ export function scanPlatformGates(file: ts.SourceFile): PlatformGateScan {
       const [only] = here
       if (here.size === 1 && only) inventory[only] = (inventory[only] ?? 0) + 1
       if (found.body) {
-        for (const statement of earlyReturns(found.body, ctx))
+        const returns = earlyReturns(found.body, ctx)
+        for (const statement of returns)
           sites.push({
             rule: 'unit-platform-early-return',
             node: statement.expression,
           })
+        for (const node of branchAssertions(found.body, ctx, new Set(returns)))
+          sites.push({ rule: 'unit-platform-branch-assert', node })
       }
     }
     ts.forEachChild(found.call, (child) => {
