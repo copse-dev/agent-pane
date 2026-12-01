@@ -277,7 +277,11 @@
         ],
         "state": [
           "log",
-          "phase"
+          "phase",
+          "transcript?"
+        ],
+        "transcript": [
+          "messages"
         ]
       }
     }

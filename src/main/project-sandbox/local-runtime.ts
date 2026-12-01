@@ -7,18 +7,24 @@
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { SandboxManager, type SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime'
+import { memberOf } from '@copse/std/member-of.ts'
 import {
   deriveRuntimeCapabilities,
+  type ExecutionRuntimeCapabilities,
   type LocalContainment,
   type RuntimeProfile,
 } from '@shared/threads/execution-runtime.ts'
 import type {
   ExecutionRuntime,
+  LocalSandboxPlan,
   RuntimeCommand,
   RuntimeExecRequest,
   RuntimeExecution,
 } from '../services/execution-runtime/runtime.ts'
-import { envForRendererChildProcess } from '../services/exec/child-process-env.ts'
+import {
+  envForContainedChildProcess,
+  envForRendererChildProcess,
+} from '../services/exec/child-process-env.ts'
 import { ensureWorkspaceTmpDir } from './config.ts'
 import { isProjectSandboxEnabled } from './enabled.ts'
 import {
@@ -31,12 +37,42 @@ import {
 import { isSpawnableWorkingDirectory } from './spawn-cwd.ts'
 import { sandboxTmpDirFor, withSandboxTmpEnv, withSandboxWrapTmpDir } from './tmp-env.ts'
 
+/**
+ * Issues a read-only GitHub grant to one contained execution in the current
+ * turn, or null when it cannot. It refuses any other profile.
+ */
+export type LocalGitHubBroker = (request: {
+  readonly profile: RuntimeProfile
+}) => Promise<BrokeredCredential | null>
+
+/** What the local adapter needs from an issued grant. */
+export interface BrokeredCredential {
+  readonly env: { readonly GH_TOKEN: string; readonly GH_CONFIG_DIR: string }
+  readonly socketPath: string
+  /** The grant's private directory, holding the socket and the gh config the child reads. */
+  readonly configDir: string
+  readonly release: () => Promise<void>
+}
+
 export interface LocalRuntimeDependencies {
   spawn: (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess
   wrapWithSandboxArgv: typeof SandboxManager.wrapWithSandboxArgv
   isSandboxEnabled: () => boolean
   isSpawnableWorkingDirectory: (cwd: string) => Promise<boolean>
   releaseSandboxLease: () => void
+  brokerGitHub: LocalGitHubBroker
+  platform: NodeJS.Platform
+}
+
+let registeredGitHubBroker: LocalGitHubBroker | null = null
+
+/**
+ * Register the main-process GitHub broker. Kept as a seam so the decision-log
+ * and GitHub graphs stay out of low-level spawn code; until it is registered,
+ * brokered executions still lose their raw tokens but get no grant.
+ */
+export function setLocalGitHubBroker(broker: LocalGitHubBroker | null): void {
+  registeredGitHubBroker = broker
 }
 
 const defaultDependencies: LocalRuntimeDependencies = {
@@ -47,8 +83,68 @@ const defaultDependencies: LocalRuntimeDependencies = {
       SandboxManager.wrapWithSandboxArgv(command, shell, overlay, signal, cwd, options),
     ),
   releaseSandboxLease: afterSandboxedCommand,
+  brokerGitHub: (request) => registeredGitHubBroker?.(request) ?? Promise.resolve(null),
+  platform: process.platform,
   isSandboxEnabled: isProjectSandboxEnabled,
   isSpawnableWorkingDirectory,
+}
+
+/** Env keys through which a raw GitHub token could reach a child. */
+export const GITHUB_TOKEN_ENV_KEYS = [
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
+] as const
+
+const isGitHubTokenEnvKey = memberOf(GITHUB_TOKEN_ENV_KEYS)
+
+function withoutGitHubTokens(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !isGitHubTokenEnvKey(key)))
+}
+
+/**
+ * Whether this execution gets a brokered grant: only a contained command the
+ * broker can reach. macOS Seatbelt admits one named socket; Linux bubblewrap's
+ * seccomp filter refuses every AF_UNIX socket, so a contained Linux command
+ * gets none (it has no network either). A command approved to run outside the
+ * sandbox is not brokered: it already runs with the account's normal GitHub
+ * access, so its gh uses its own on-disk login. A grant there would break gh's
+ * redirects to other GitHub hosts and `gh auth git-credential`. Either way the
+ * child still loses the raw token variables.
+ */
+function getsBrokeredGrant(containment: LocalContainment, platform: NodeJS.Platform): boolean {
+  return containment === 'contained' && platform === 'darwin'
+}
+
+/**
+ * Admit exactly the grant's socket to a contained process, and let it read the
+ * grant's gh config, keeping every other rule. The grant directory sits under
+ * the profile's home read deny, so without the read rule gh cannot open it.
+ */
+function withBrokerSocket(
+  config: LocalSandboxPlan['config'],
+  credential: BrokeredCredential,
+): LocalSandboxPlan['config'] {
+  const network = config.network
+  if (!network) throw new Error('a contained plan must define a network config')
+  const filesystem = config.filesystem
+  const grantRead = [credential.configDir, `${credential.configDir}/**`]
+  return {
+    ...config,
+    network: {
+      ...network,
+      allowUnixSockets: [...new Set([...(network.allowUnixSockets ?? []), credential.socketPath])],
+    },
+    ...(filesystem
+      ? {
+          filesystem: {
+            ...filesystem,
+            allowRead: [...new Set([...(filesystem.allowRead ?? []), ...grantRead])],
+          },
+        }
+      : {}),
+  }
 }
 
 function mergeSpawnEnv(base: NodeJS.ProcessEnv, override?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -115,11 +211,19 @@ export function createLocalExecutionRuntime(
 ): ExecutionRuntime {
   return {
     kind: 'local',
-    capabilities: (request) =>
-      deriveRuntimeCapabilities({
-        kind: 'local',
-        containment: containmentFor(request, dependencies),
-      }),
+    capabilities: (request): ExecutionRuntimeCapabilities => {
+      // `brokeredCredentials` is an upper bound for a contained macOS command:
+      // exec may still issue no grant (no turn context, an automation
+      // principal, gh_api_read asking or blocked, a hosted launch, a failed issue).
+      const containment = containmentFor(request, dependencies)
+      const brokered =
+        request.local?.brokerGitHubCredentials === true &&
+        getsBrokeredGrant(containment, dependencies.platform)
+      return deriveRuntimeCapabilities(
+        { kind: 'local', containment },
+        brokered ? { brokeredCredentials: ['github'] } : {},
+      )
+    },
     stop: () => Promise.resolve(),
     exec: async (request): Promise<RuntimeExecution> => {
       // Fail before the fork when the working directory is gone, naming it
@@ -130,32 +234,80 @@ export function createLocalExecutionRuntime(
       if (request.abortCheckpoints) request.signal?.throwIfAborted()
       const containment = containmentFor(request, dependencies)
       const profile: RuntimeProfile = { kind: 'local', containment }
-      const capabilities = deriveRuntimeCapabilities(profile)
+      const local = request.local
+      if (containment === 'host' && local?.requireSandbox !== undefined) {
+        throw new Error(local.requireSandbox)
+      }
+      const brokering = local?.brokerGitHubCredentials === true
+      const withoutRawTokens = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+        brokering ? withoutGitHubTokens(env) : env
 
       if (containment === 'host') {
-        if (request.local?.requireSandbox !== undefined) {
-          throw new Error(request.local.requireSandbox)
-        }
+        // Not brokered (getsBrokeredGrant): the child loses the raw token
+        // variables, and its gh keeps the account's own on-disk login.
         const launch = hostLaunch(request.command)
         const child = dependencies.spawn(launch.file, launch.args, {
           cwd: request.cwd,
-          env: mergeSpawnEnv(strippedBaseEnv(), request.env),
+          env: withoutRawTokens(mergeSpawnEnv(strippedBaseEnv(), request.env)),
           stdio: request.stdio,
           signal: request.signal,
           detached: detachForGroupKill,
         })
         request.local?.onChildCreated?.(child)
-        return { child, profile, capabilities }
+        return { child, profile, capabilities: deriveRuntimeCapabilities(profile) }
       }
 
-      const local = request.local
       if (!local) throw new Error('local containment request missing')
       const plan = local.plan()
       if (plan.hostedLaunch) {
+        // The dedicated host process owns its own wrap and gets no grant. It
+        // applies the same env filter as every other child, to its own env and
+        // to the command's, so no raw GitHub token reaches the task. The one
+        // exemption: a network-scoped command's own token, which the host
+        // re-adds after this filter from its separately parsed scopedGit.
         if (request.abortCheckpoints) request.signal?.throwIfAborted()
-        const child = plan.hostedLaunch()
+        const child = plan.hostedLaunch(envForContainedChildProcess)
         local.onChildCreated?.(child)
-        return { child, profile, capabilities }
+        return { child, profile, capabilities: deriveRuntimeCapabilities(profile) }
+      }
+
+      const credential =
+        brokering && getsBrokeredGrant(containment, dependencies.platform)
+          ? await dependencies.brokerGitHub({ profile })
+          : null
+      const capabilities = deriveRuntimeCapabilities(
+        profile,
+        credential ? { brokeredCredentials: ['github'] } : {},
+      )
+      // Sanitize the complete base/caller merge first. Only the broker-issued
+      // placeholder and private config directory are added afterwards; no
+      // inherited token or caller overlay can masquerade as that issued grant.
+      const childEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+        credential
+          ? {
+              ...envForContainedChildProcess(env),
+              GH_TOKEN: credential.env.GH_TOKEN,
+              GH_CONFIG_DIR: credential.configDir,
+            }
+          : envForContainedChildProcess(env)
+      const releaseCredential = (): void => {
+        void credential?.release()
+      }
+
+      if (
+        credential &&
+        (credential.env.GH_CONFIG_DIR !== credential.configDir ||
+          credential.env.GH_TOKEN.length === 0)
+      ) {
+        releaseCredential()
+        throw new Error('Invalid issued GitHub credential environment')
+      }
+      let config: LocalSandboxPlan['config']
+      try {
+        config = credential ? withBrokerSocket(plan.config, credential) : plan.config
+      } catch (err) {
+        releaseCredential()
+        throw err
       }
       let hasSandboxLease = false
       const releaseLease = (): void => {
@@ -165,11 +317,11 @@ export function createLocalExecutionRuntime(
       }
       let child: ChildProcess
       try {
-        const tmpDir = sandboxTmpDir(plan.config)
+        const tmpDir = sandboxTmpDir(config)
         const { argv, env } = await dependencies.wrapWithSandboxArgv(
           commandLine(request.command),
           shellForSandboxWrap(),
-          plan.config,
+          config,
           request.signal,
           plan.wrapCwd,
           plan.violationId ? { commandId: plan.violationId } : undefined,
@@ -185,8 +337,10 @@ export function createLocalExecutionRuntime(
           cwd: request.cwd,
           // The workspace tmp dir goes last: ASRT's baked-in TMPDIR beats the
           // spawn env, so a caller's TMP or TEMP could only disagree with it.
+          // Inherited tool and cloud credentials are dropped from the merged
+          // env, overlay included: callers pass a copy of `process.env` there.
           env: withSandboxShellPath(
-            withSandboxTmpEnv(mergeSpawnEnv(strippedBaseEnv(env), request.env), tmpDir),
+            withSandboxTmpEnv(childEnv(mergeSpawnEnv(strippedBaseEnv(env), request.env)), tmpDir),
           ),
           stdio: request.stdio,
           signal: request.signal,
@@ -194,14 +348,20 @@ export function createLocalExecutionRuntime(
         })
         child.once('close', () => {
           releaseLease()
+          releaseCredential()
         })
         child.once('error', () => {
           // A failed kill can emit an error while the wrapped process is still
-          // alive. Keep its deny-path mounts until close; a failed spawn has no PID.
-          if (child.pid === undefined) releaseLease()
+          // alive. Keep its deny-path mounts and its GitHub grant until close;
+          // a failed spawn has no PID. The grant's expiry and per-request
+          // policy check still bound a child that never closes.
+          if (child.pid !== undefined) return
+          releaseLease()
+          releaseCredential()
         })
       } catch (err) {
         releaseLease()
+        releaseCredential()
         throw err
       }
       // An observer failure must not release the live child's sandbox lease.
