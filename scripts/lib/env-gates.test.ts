@@ -180,6 +180,21 @@ describe('workflow matching', () => {
   })
 })
 
+describe('gate values', () => {
+  it('does not count an env key whose value leaves the gate off', () => {
+    for (const value of ['""', "''", "'0'", '0', 'false', "'false'"]) {
+      const job = `jobs:\n  t:\n    steps:\n      - env:\n          A_E2E: ${value}\n        run: npm test\n`
+      assert.ok(!workflowSetsVariable(job, 'A_E2E'), value)
+    }
+    assert.ok(
+      workflowSetsVariable(
+        `jobs:\n  t:\n    steps:\n      - env:\n          A_E2E: '1'\n        run: npm test\n`,
+        'A_E2E',
+      ),
+    )
+  })
+})
+
 describe('command wrappers', () => {
   it('counts a script run under xvfb-run', () => {
     const job = 'jobs:\n  live:\n    steps:\n      - run: xvfb-run -a npm run validate:x\n'

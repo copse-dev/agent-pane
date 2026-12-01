@@ -194,6 +194,12 @@ function propertyName(name: ts.PropertyName): string | undefined {
   return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined
 }
 
+/** A value that leaves an opt-in gate off: null, '', 0, '0', false or 'false'. */
+function isOffValue(value: unknown): boolean {
+  if (value === null || value === false || value === 0) return true
+  return typeof value === 'string' && /^\s*(?:|0|false)\s*$/.test(value)
+}
+
 /** `if: false`, `if: 'false'` or `if: ${{ false }}`. */
 function isLiteralFalse(condition: unknown): boolean {
   if (condition === false) return true
@@ -217,7 +223,10 @@ function workflowExecution(workflow: string): { runs: string[]; variables: Set<s
     // inputs or vars cannot be evaluated here, so only a literal false is dropped.
     if (isLiteralFalse(parsed.data['if'])) return
     const env = record.safeParse(parsed.data['env'])
-    if (env.success) for (const name of Object.keys(env.data)) variables.add(name)
+    // An empty, '0' or 'false' value does not opt a test in.
+    if (env.success)
+      for (const [name, value] of Object.entries(env.data))
+        if (!isOffValue(value)) variables.add(name)
     const run = parsed.data['run']
     if (typeof run === 'string') runs.push(run)
     for (const child of Object.values(parsed.data)) visit(child)
