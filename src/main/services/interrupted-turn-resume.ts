@@ -242,8 +242,10 @@ export async function resumeInterruptedTurns(
  * every checklist item is one the agent wrote with its checklist tool. Each
  * item's text must be one the agent wrote, and every other field that reaches
  * the resumed turn's prompt must be one the agent gave that same text (or one
- * the tool itself mints: a generated id, a known status), so a window that
- * keeps an item's text cannot smuggle its own id, check or assignment in.
+ * the tool itself mints: a generated id), so a window that keeps an item's
+ * text cannot smuggle its own id, status, check or assignment in. A status the
+ * interrupted run set after main last committed its history is not provable,
+ * so that restart asks a person first.
  */
 export function savedStateMatchesHistory(
   history: readonly LLMMessage[],
@@ -276,6 +278,18 @@ export function savedStateMatchesHistory(
     const items = written.get(todo.content)
     if (!items) return false
     if (!TODO_STATUSES.has(todo.status)) return false
+    // The status must be one the agent gave this item, or the `in_progress`
+    // main's acceptance check puts back on a checked item it marked completed.
+    if (
+      !items.some(
+        (item) =>
+          item['status'] === todo.status ||
+          (todo.status === 'in_progress' &&
+            item['status'] === 'completed' &&
+            item['check'] !== undefined),
+      )
+    )
+      return false
     if (todo.priority !== undefined) return false
     const idWritten = items.some((item) => item['id'] === todo.id)
     if (!idWritten && !GENERATED_TODO_ID.test(todo.id)) return false
