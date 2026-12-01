@@ -342,3 +342,36 @@ test('promoting an orphaned empty side chat just detaches it', async () => {
   assert.equal(thread(store, id).sideChat, undefined)
   assert.equal(await promoteSideChat(store, api, id), null)
 })
+
+test('promoting a side chat shows the thread Main stored, with its canonical prompts', async () => {
+  const { store, parentId } = seed()
+  const base = createFakeApi()
+  const api: ApiClient = {
+    ...base,
+    threads: {
+      ...base.threads,
+      fork: (_projectId: string, _source: string, target: Thread) => {
+        const messages = target.messages.map((m) =>
+          m.content === 'Why?' ? { ...m, content: 'Why? (canonical)' } : m,
+        )
+        return Promise.resolve({
+          source: 'rebuilt',
+          messageCount: 2,
+          thread: { ...target, messages },
+        })
+      },
+    },
+  }
+  const id = await startSideChat(store, api, parentId)
+  assert.ok(id)
+  addMessage(store, id, 'user', 'Why?')
+  addMessage(store, id, 'assistant', 'Because.')
+
+  const promotedId = await promoteSideChat(store, api, id)
+
+  assert.ok(promotedId)
+  assert.deepEqual(
+    thread(store, promotedId).messages.map((m) => m.content),
+    ['Why is it flaky?', 'A race.', 'Why? (canonical)', 'Because.'],
+  )
+})
