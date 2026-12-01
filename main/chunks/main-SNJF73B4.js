@@ -58425,6 +58425,30 @@ function mountContainerRunControl(api2, context, onStateChanged) {
         });
       });
       actions.push(stop);
+      const attended = run4.attended === true;
+      const attend = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary container-run-attend" },
+        attended ? "Stop answering here" : "Answer questions here"
+      );
+      attend.addEventListener("click", () => {
+        attend.disabled = true;
+        void api2.container.attendRun(run4.threadId, !attended).then((progress) => {
+          if (progress) update(progress);
+        }).catch((error) => {
+          showErrorToast("Could not change who answers the run", error);
+        }).finally(() => {
+          attend.disabled = false;
+        });
+      });
+      actions.push(attend);
+      sections.push(
+        el(
+          "p",
+          { class: "field-hint container-run-attend-hint" },
+          attended ? "The run asks you here before anything that would otherwise wait for review. Allowing it runs the command inside the container only." : "The run is unattended: anything it would ask about waits for your review."
+        )
+      );
       sections.push(
         el(
           "p",
