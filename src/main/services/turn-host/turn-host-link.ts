@@ -589,6 +589,10 @@ export class TurnHostLink {
         } catch (error) {
           this.deps.log?.(`[turn-host] could not save a ${message.store} write: ${String(error)}`)
         }
+        // A write the host kept for an app: it can forget it now. One that
+        // failed is not tried again; it would fail the same way.
+        if (message.seq !== undefined && this.deps.applyStoreWrite !== undefined)
+          this.send({ t: 'store-write-saved', seq: message.seq })
         return
       case 'approval-cancel':
         this.prompts.get(message.id)?.abort()

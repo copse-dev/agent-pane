@@ -84,6 +84,9 @@
         "stop-all": [
           "reason"
         ],
+        "store-write-saved": [
+          "seq"
+        ],
         "task-call-answer": [
           "id",
           "result"
@@ -203,6 +206,7 @@
         "stopped-all": [],
         "store-write": [
           "changes",
+          "seq?",
           "store"
         ],
         "taken": [

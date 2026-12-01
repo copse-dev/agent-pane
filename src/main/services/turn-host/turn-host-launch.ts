@@ -1,6 +1,8 @@
 import { spawn, type SpawnOptions } from 'node:child_process'
 import { mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   requestApproval,
@@ -12,8 +14,8 @@ import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
 import { canAskUser, requestUserAnswers, type AskUserResult } from '../ask-user.ts'
 import { reviewRemoteStagedDiff } from '../diff-queue.ts'
 import { requestSshPrompt } from '../ssh-workspace/ssh-prompt.ts'
-import { deleteSetting, setSetting } from '../storage/settings.ts'
-import { storageDelete, storageSet } from '../storage/storage.ts'
+import { deleteSetting, getDecodedSetting, setSetting } from '../storage/settings.ts'
+import { storageDelete, storageGet, storageSet } from '../storage/storage.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
 import { redactSecrets } from '@copse/llm/redact-secrets.ts'
 import { knownSecrets } from '../classifiers/classifier-service.ts'
@@ -164,8 +166,8 @@ export function createTurnHostLink(
     // The window's own SSH dialog. It has no cancel, so a host that stops
     // waiting leaves it to be dismissed; the answer is then dropped.
     askSsh: ({ request }) => requestSshPrompt(request),
-    applyStoreWrite: ({ store, changes }): void => {
-      applyHostStoreWrite(store, changes, deps.log)
+    applyStoreWrite: ({ store, changes, seq }): void => {
+      applyHostStoreWrite(store, changes, deps.log, { kept: seq !== undefined })
     },
     onThreadTaken: deps.onThreadTaken,
     // Only a worker without keys asks; the profile's own host has them.
@@ -241,14 +243,40 @@ export function askForHost(
  * here: a host only ever reads them, so a key change from one is refused, as is
  * any store the app does not keep for it.
  */
+/** Whether the key holds what it held when the host made `change`. */
+function stillHolds(store: string, change: ProfileStoreChange): boolean {
+  const prior = change.prior ?? {}
+  const now =
+    store === 'config'
+      ? storageGet(change.key)
+      : store === 'settings'
+        ? getDecodedSetting(change.key, z.unknown())
+        : undefined
+  const before = 'value' in prior ? prior.value : undefined
+  // A settings key reads null when absent.
+  if ((now === undefined || now === null) && before === undefined) return true
+  return isDeepStrictEqual(now, before)
+}
+
 export function applyHostStoreWrite(
   store: string,
   changes: readonly ProfileStoreChange[],
   log: (line: string) => void,
+  options: {
+    /**
+     * Kept by the host while no app was attached: saved only where the key
+     * still holds what the host saw, so a later change made here stands.
+     */
+    kept?: boolean
+  } = {},
 ): void {
   for (const change of changes) {
     if (change.key === 'apiKey' || change.key.startsWith('apiKey.')) {
       log(`[turn-host] refused a host write to ${store}.json "${change.key}"`)
+      continue
+    }
+    if (options.kept === true && change.prior !== undefined && !stillHolds(store, change)) {
+      log(`[turn-host] kept no older host write to ${store}.json "${change.key}": it changed since`)
       continue
     }
     const deleted = 'deleted' in change

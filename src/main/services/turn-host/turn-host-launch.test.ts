@@ -32,6 +32,33 @@ describe('applyHostStoreWrite', () => {
     assert.equal(getSetting('turnsRunInHost', false), true)
     assert.equal(log.length, 2, log.join('\n'))
   })
+
+  it('saves a kept write only where the key still holds what the host saw', () => {
+    const log: string[] = []
+    storageSet('kept-unchanged', 1)
+    storageSet('kept-changed', 'set here since')
+    applyHostStoreWrite(
+      'config',
+      [
+        { key: 'kept-unchanged', value: 2, prior: { value: 1 } },
+        { key: 'kept-changed', value: 'from the host', prior: { value: 'before' } },
+        { key: 'kept-new', value: 'added', prior: {} },
+      ],
+      (line) => log.push(line),
+      { kept: true },
+    )
+    assert.equal(storageGet('kept-unchanged'), 2)
+    assert.equal(storageGet('kept-changed'), 'set here since')
+    assert.equal(storageGet('kept-new'), 'added')
+    assert.equal(log.length, 1, log.join('\n'))
+    // A live write is the newest there is: saved as is.
+    applyHostStoreWrite(
+      'config',
+      [{ key: 'kept-changed', value: 'live', prior: { value: 'before' } }],
+      () => undefined,
+    )
+    assert.equal(storageGet('kept-changed'), 'live')
+  })
 })
 
 describe("a host turn's approval asked in the window", () => {

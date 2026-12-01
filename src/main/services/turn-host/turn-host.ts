@@ -110,7 +110,7 @@ export interface TurnHostDependencies {
    * app of this version to apply (R6 step 1). Without it, such a write is
    * kept in this process's memory only.
    */
-  pendingStoreWrites?: Pick<PendingStoreWrites, 'add' | 'take' | 'size'>
+  pendingStoreWrites?: Pick<PendingStoreWrites, 'add' | 'peek' | 'saved' | 'size'>
   /** The dispatcher's dependencies; the in-process defaults when absent. */
   dispatcher?: AgentDispatcherDependencies
   /**
@@ -395,6 +395,17 @@ export class TurnHost {
       case 'profile-changed':
         this.profileStale = true
         return
+      case 'store-write-saved': {
+        // Only an app this host hands its kept writes to can say it saved them.
+        const state = this.clients.get(client)
+        if (
+          state?.version === this.deps.version &&
+          !state.probe &&
+          this.attachedClients.has(client)
+        )
+          this.deps.pendingStoreWrites?.saved(message.seq)
+        return
+      }
       case 'test-scenario':
         client.send({ t: 'test-scenario-result', id: message.id, ...this.testScenario(message.op) })
         return
@@ -700,11 +711,12 @@ export class TurnHost {
       const state = this.clients.get(client)
       if (state?.version === this.deps.version && !state.probe) {
         this.deps.inferenceRelay?.attach(client)
-        // What turns wrote while no app was here: this app saves it now.
+        // What turns wrote while no app was here: this app saves it now, and
+        // says so; until then the writes stay kept for the next app.
         const pending = this.deps.pendingStoreWrites
         if (pending && pending.size > 0) {
-          for (const { store, changes } of pending.take()) {
-            client.send({ t: 'store-write', store, changes })
+          for (const { seq, store, changes } of pending.peek()) {
+            client.send({ t: 'store-write', store, changes, seq })
           }
         }
       }
