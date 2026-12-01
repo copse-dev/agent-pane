@@ -62,6 +62,28 @@ describe('shared-store writes kept for the next app', async () => {
     assert.deepEqual(pending.overlay(read).get('config'), read.get('config'))
   })
 
+  it('leave out of every read a write to a key the app has changed since', async () => {
+    const pending = await PendingStoreWrites.load(file(), () => undefined)
+    pending.add('settings', [{ key: 'trusted', value: ['ls', 'rm'], prior: { value: ['ls'] } }])
+    pending.add('settings', [
+      { key: 'trusted', value: ['ls', 'rm', 'cp'], prior: { value: ['ls', 'rm'] } },
+    ])
+    pending.add('settings', [{ key: 'model', value: 'b', prior: {} }])
+    // As the host saw it: both kept writes apply, in order.
+    assert.deepEqual(
+      pending.overlay(new Map([['settings', { trusted: ['ls'] }]])).get('settings'),
+      {
+        trusted: ['ls', 'rm', 'cp'],
+        model: 'b',
+      },
+    )
+    // The app changed both keys since: its values stand.
+    assert.deepEqual(
+      pending.overlay(new Map([['settings', { trusted: [], model: 'a' }]])).get('settings'),
+      { trusted: [], model: 'a' },
+    )
+  })
+
   it('keep the writes before a line a dying host cut short', async () => {
     const path = file()
     const logged: string[] = []

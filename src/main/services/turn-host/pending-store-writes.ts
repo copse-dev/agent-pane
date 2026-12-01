@@ -1,9 +1,11 @@
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
   deletePath,
+  getPath,
   setPath,
   type ProfileStoreChange,
 } from '../turn-worker/read-only-profile-store.ts'
@@ -106,7 +108,12 @@ export class PendingStoreWrites {
     }
   }
 
-  /** The profile's stores as they will be once the app has applied the kept writes. */
+  /**
+   * The profile's stores as they will be once the app has applied the kept
+   * writes. Like the app, it leaves out a write to a key that no longer holds
+   * what the host saw before it: the app changed it since, and its value
+   * stands (`applyHostStoreWrite`).
+   */
   overlay(
     stores: ReadonlyMap<string, Record<string, unknown>>,
   ): Map<string, Record<string, unknown>> {
@@ -114,6 +121,11 @@ export class PendingStoreWrites {
     for (const { store, changes } of this.writes) {
       const root = structuredClone(next.get(store) ?? {})
       for (const change of changes) {
+        if (
+          change.prior !== undefined &&
+          !isDeepStrictEqual(getPath(root, change.key), change.prior.value)
+        )
+          continue
         if ('deleted' in change) deletePath(root, change.key)
         else setPath(root, change.key, structuredClone(change.value))
       }
