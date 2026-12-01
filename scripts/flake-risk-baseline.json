@@ -371,6 +371,16 @@
       "src/main/project-sandbox/config.test.ts": 1,
       "src/main/services/thread-git-roots.test.ts": 1
     },
-    "unit-platform-suite-skip": {}
+    "unit-platform-suite-skip": {},
+    "unit-platform-branch-assert": {
+      "scripts/host-differences.test.ts": 1,
+      "src/main/project-sandbox/config.test.ts": 8,
+      "src/main/services/acp/acp-registry-discovery.test.ts": 1,
+      "src/main/services/apple-development/apple-development-tool-scope.test.ts": 1,
+      "src/main/services/mcp/mcp-user-config.test.ts": 1,
+      "src/main/services/ssh-workspace/askpass.test.ts": 1,
+      "src/main/services/thread-git-roots.test.ts": 1,
+      "src/main/services/worktree-manager.test.ts": 2
+    }
   }
 }
