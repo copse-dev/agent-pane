@@ -79,9 +79,9 @@ minimumReleaseAgeExclude:
   - ip-address
   - undici
   - source-map-js
-  - cross-spawn
   - body-parser
   - node-forge
+  - cross-spawn
 
 # adm-zip 0.6.1 fixes the declared-size allocation advisory and includes the
 # destination-symlink protections previously carried as a local patch. The
