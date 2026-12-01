@@ -711,7 +711,9 @@ describe('TurnHostLink', () => {
     const host = new FakeHost()
     const saved: unknown[] = []
     const { link: line } = link(host, {
-      applyStoreWrite: (message) => saved.push([message.store, message.changes]),
+      applyStoreWrite: (message) => {
+        saved.push([message.store, message.changes])
+      },
     })
     line.profileChanged()
     assert.equal(host.sent.length, 0, 'no host on the line yet')
@@ -727,6 +729,39 @@ describe('TurnHostLink', () => {
     const { link: line } = link(host, { applyStoreWrite: () => undefined })
     assert.ok(await line.ensureConnected())
     host.say({ t: 'store-write', store: 'config', changes: [{ key: 'k', value: 1 }], seq: 4 })
+    for (let tries = 0; tries < 50; tries++) {
+      if (host.sent.some((m) => m.t === 'store-write-saved')) break
+      await new Promise((resolve) => setTimeout(resolve, 2))
+    }
     assert.ok(host.sent.some((m) => m.t === 'store-write-saved' && m.seq === 4))
+  })
+
+  it('says nothing of a kept write that did not save, nor of any after it', async () => {
+    const host = new FakeHost()
+    let failNext = true
+    let finishLast: () => void = () => undefined
+    const { link: line } = link(host, {
+      applyStoreWrite: (message) => {
+        if (message.seq === 3) return new Promise<void>((resolve) => (finishLast = resolve))
+        if (failNext) {
+          failNext = false
+          return Promise.reject(new Error('disk full'))
+        }
+        return undefined
+      },
+    })
+    assert.ok(await line.ensureConnected())
+    const kept = (seq: number): void => {
+      host.say({ t: 'store-write', store: 'settings', changes: [{ key: 'k', value: seq }], seq })
+    }
+    kept(1)
+    kept(2)
+    kept(3)
+    finishLast()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.ok(
+      !host.sent.some((m) => m.t === 'store-write-saved'),
+      'the host keeps all three for the next app',
+    )
   })
 })

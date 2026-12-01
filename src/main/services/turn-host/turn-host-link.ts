@@ -110,7 +110,8 @@ export interface TurnHostLinkDependencies {
   /** A host turn activated nested instruction files. */
   onInstructionActivation?: (projectKey: string, threadId: string, names: string[]) => void
   /** Apply a host turn's change to a shared profile store, which the app owns. */
-  applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => void
+  /** Settles once the write is on disk; rejects when it could not be saved. */
+  applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => Promise<void> | void
   /** A host thread's lease is held: the follower should follow it now. */
   onThreadTaken?: (projectId: string, threadId: string) => void
   /**
@@ -171,6 +172,8 @@ export class TurnHostLink {
    */
   private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
   private helloWaiters: (() => void)[] = []
+  /** Whether every kept write this connection was handed so far is on disk. */
+  private keptWritesSaved: Promise<boolean> = Promise.resolve(true)
   private stoppedAllWaiters: (() => void)[] = []
   private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
@@ -583,17 +586,35 @@ export class TurnHostLink {
       case 'instruction-activation':
         this.deps.onInstructionActivation?.(message.projectKey, message.threadId, message.names)
         return
-      case 'store-write':
-        try {
-          this.deps.applyStoreWrite?.(message)
-        } catch (error) {
+      case 'store-write': {
+        const apply = this.deps.applyStoreWrite
+        if (apply === undefined) return
+        const applied = (async (): Promise<void> => {
+          await apply(message)
+        })()
+        const failed = (error: unknown): void => {
           this.deps.log?.(`[turn-host] could not save a ${message.store} write: ${String(error)}`)
         }
-        // A write the host kept for an app: it can forget it now. One that
-        // failed is not tried again; it would fail the same way.
-        if (message.seq !== undefined && this.deps.applyStoreWrite !== undefined)
-          this.send({ t: 'store-write-saved', seq: message.seq })
+        const seq = message.seq
+        if (seq === undefined) {
+          applied.catch(failed)
+          return
+        }
+        // A write the host kept for an app: it can forget it once it is on
+        // disk. The host forgets every write up to the one named, so say so in
+        // order, and say nothing more once one fails: the next app gets it.
+        this.keptWritesSaved = this.keptWritesSaved.then(async (allSaved) => {
+          try {
+            await applied
+          } catch (error) {
+            failed(error)
+            return false
+          }
+          if (allSaved) this.send({ t: 'store-write-saved', seq })
+          return allSaved
+        })
         return
+      }
       case 'approval-cancel':
         this.prompts.get(message.id)?.abort()
         this.prompts.delete(message.id)
@@ -755,6 +776,7 @@ export class TurnHostLink {
 
   /** The line dropped: settle every turn still waiting on it (decision 2). */
   private lost(): void {
+    this.keptWritesSaved = Promise.resolve(true)
     const host = this.host
     this.connection = null
     this.host = null

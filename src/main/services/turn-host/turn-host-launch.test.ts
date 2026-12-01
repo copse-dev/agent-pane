@@ -10,7 +10,7 @@ describe('applyHostStoreWrite', () => {
   it("saves a host turn's config and settings writes, and never a key", async () => {
     const log: string[] = []
     storageSet('host-write-old', 1)
-    applyHostStoreWrite(
+    void applyHostStoreWrite(
       'config',
       [
         { key: 'host-write-new', value: { a: 1 } },
@@ -23,12 +23,13 @@ describe('applyHostStoreWrite', () => {
     assert.equal(storageGet('host-write-old'), undefined)
     assert.equal(storageGet('apiKey'), undefined)
 
-    applyHostStoreWrite('settings', [{ key: 'turnsRunInHost', value: true }], (line) =>
+    await applyHostStoreWrite('settings', [{ key: 'turnsRunInHost', value: true }], (line) =>
       log.push(line),
     )
-    applyHostStoreWrite('ssh-credentials', [{ key: 'h', value: 'x' }], (line) => log.push(line))
-    // Settings save through their write queue.
-    await Promise.resolve()
+    await applyHostStoreWrite('ssh-credentials', [{ key: 'h', value: 'x' }], (line) =>
+      log.push(line),
+    )
+    // Settled once the settings write queue saved it.
     assert.equal(getSetting('turnsRunInHost', false), true)
     assert.equal(log.length, 2, log.join('\n'))
   })
@@ -37,7 +38,7 @@ describe('applyHostStoreWrite', () => {
     const log: string[] = []
     storageSet('kept-unchanged', 1)
     storageSet('kept-changed', 'set here since')
-    applyHostStoreWrite(
+    void applyHostStoreWrite(
       'config',
       [
         { key: 'kept-unchanged', value: 2, prior: { value: 1 } },
@@ -52,7 +53,7 @@ describe('applyHostStoreWrite', () => {
     assert.equal(storageGet('kept-new'), 'added')
     assert.equal(log.length, 1, log.join('\n'))
     // A live write is the newest there is: saved as is.
-    applyHostStoreWrite(
+    void applyHostStoreWrite(
       'config',
       [{ key: 'kept-changed', value: 'live', prior: { value: 'before' } }],
       () => undefined,
