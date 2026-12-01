@@ -4186,19 +4186,23 @@ async function forkThread(store2, api2, sourceThreadId, options = {}) {
       return null;
     }
   }
+  const created = history2?.thread ?? forked;
+  if (store2.getState().activeProjectId !== projectId) {
+    return { threadId: created.id, history: history2, droppedAttachments: false };
+  }
   store2.emit("composer_draft_flush");
   store2.setState({
-    threads: [forked, ...store2.getState().threads],
-    activeThreadId: forked.id,
+    threads: [created, ...store2.getState().threads],
+    activeThreadId: created.id,
     openFile: null,
     activeDiff: null,
     stagedDiffs: []
   });
   store2.emit("threads_changed");
   return {
-    threadId: forked.id,
+    threadId: created.id,
     history: history2,
-    droppedAttachments: history2?.source === "rebuilt" && hasAttachments(forked)
+    droppedAttachments: history2?.source === "rebuilt" && hasAttachments(created)
   };
 }
 var init_fork_thread3 = __esm({
@@ -4964,28 +4968,37 @@ async function promoteSideChat(store2, api2, sideThreadId) {
     ...side.model !== void 0 ? { model: side.model } : {}
   };
   const projectId = store2.getState().activeProjectId;
+  let created = promoted;
   if (projectId) {
     try {
-      if (own) await api2.threads.fork(projectId, sideThreadId, promoted);
+      let result;
+      if (own) result = await api2.threads.fork(projectId, sideThreadId, promoted);
       else if (parent) {
-        await api2.threads.fork(projectId, parent.id, promoted, side.sideChat.anchorMessageId);
+        result = await api2.threads.fork(
+          projectId,
+          parent.id,
+          promoted,
+          side.sideChat.anchorMessageId
+        );
       }
+      created = result?.thread ?? promoted;
     } catch (error) {
       console.error("[side-chat] failed to create the promoted thread history:", error);
       return null;
     }
+    if (store2.getState().activeProjectId !== projectId) return created.id;
   }
   store2.emit("composer_draft_flush");
   store2.setState({
-    threads: [promoted, ...store2.getState().threads],
-    activeThreadId: promoted.id,
+    threads: [created, ...store2.getState().threads],
+    activeThreadId: created.id,
     openFile: null,
     activeDiff: null,
     stagedDiffs: []
   });
   store2.emit("threads_changed");
   archiveThread(store2, sideThreadId);
-  return promoted.id;
+  return created.id;
 }
 function sideChatPromptOrigin(store2, threadIds) {
   const titles2 = [];
