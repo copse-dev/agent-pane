@@ -648,6 +648,11 @@ Cost-cutting must **not** close the local-model path. The self-hosted fleet is
 also where we can run real on-machine LLM evals against **LM Studio** — agent
 loops driven by an actual local model rather than the mock:
 
+- Without a model host, `.github/workflows/agent-eval-smoke.yml` (advisory, outside
+  `CI Passed`) drives the same harness with the scripted mock model
+  (`COPSE_EVAL_USE_MOCK=1`) and runs `validate:browser-tools` under Xvfb. It runs
+  nightly, on dispatch, and on PRs that touch the harness, the validator or the
+  built-in browser service, so a harness break shows up before the next real-model run.
 - `wdio.eval.conf.ts` / `npm run test:e2e:agent-eval` drive real local-model
   agent evals (`tests/e2e/agent-eval-drive.e2e.ts`), reading `LM_STUDIO_API_KEY`
   / `LM_API_TOKEN` and talking to a local OpenAI-compatible endpoint

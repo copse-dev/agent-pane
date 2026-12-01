@@ -19,6 +19,8 @@ on:
       - 'tests/e2e/helpers/agent-eval-*.ts'
       - 'scripts/run-e2e.mts'
       - 'scripts/validate-browser-tools.mts'
+      - 'scripts/main-externals.mts'
+      - 'tests/e2e/electron-shell/**'
       - 'src/main/services/browser/**'
       - 'src/main/windows/browser-web-contents.ts'
       - '.github/workflows/agent-eval-smoke.yml'
@@ -29,8 +31,9 @@ on:
 permissions:
   contents: read
 
+# A manual dispatch gets its own group, so it never cancels a running nightly.
 concurrency:
-  group: agent-eval-smoke-${{ github.event.pull_request.number || github.ref }}
+  group: agent-eval-smoke-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -68,6 +71,8 @@ jobs:
         continue-on-error: true
         with:
           name: agent-eval-smoke
-          path: tests/e2e/artifacts/
+          path: |
+            tests/e2e/artifacts/
+            tests/e2e/screenshots/browser-tools-live.png
           if-no-files-found: ignore
           retention-days: 7
