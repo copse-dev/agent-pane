@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { devNull, tmpdir } from 'node:os'
 import { envForContainedChildProcess, envForRendererChildProcess } from './child-process-env.ts'
 
 describe('envForRendererChildProcess', () => {
@@ -133,7 +133,7 @@ describe('envForContainedChildProcess', () => {
           PATH: process.env['PATH'],
           HOME: tmpdir(),
           GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+          GIT_CONFIG_GLOBAL: devNull,
           ...env,
         },
       })
@@ -167,7 +167,7 @@ describe('envForContainedChildProcess', () => {
           PATH: process.env['PATH'],
           HOME: tmpdir(),
           GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+          GIT_CONFIG_GLOBAL: devNull,
           ...env,
           // Model the scoped worker's validated, explicit injection afterwards.
           GIT_CONFIG_COUNT: '1',
