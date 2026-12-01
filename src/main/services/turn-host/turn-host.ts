@@ -449,6 +449,11 @@ export class TurnHost {
     return this.joined > 0
   }
 
+  /** Whether an app of another version came, so this host ends after its turns. */
+  get isRetiring(): boolean {
+    return this.retiring
+  }
+
   /** Whether a turn of this thread runs here. */
   runsThread(projectId: string, threadId: string): boolean {
     const turnKey = key(projectId, threadId)

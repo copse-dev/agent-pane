@@ -466,7 +466,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       },
     })
     const peer = app()
+    assert.equal(turnHost.isRetiring, false)
     turnHost.handle({ t: 'hello', version: '9.9.9', protocol: 2 }, peer.client)
+    assert.equal(turnHost.isRetiring, true, 'so it runs no more schedules')
     turnHost.handle(
       { t: 'dispatch', id: 'd3', projectId: 'p1', threadId: 'c', payload: 'Hello' },
       peer.client,

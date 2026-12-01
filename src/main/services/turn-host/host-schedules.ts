@@ -121,12 +121,20 @@ export function copseAppOpen(userDataPath: string, attached: () => boolean): () 
 
 /**
  * Whether a quit the user chose leaves the host running the schedules: the
- * setting is on, the Automations plugin is enabled, and a schedule is.
+ * setting is on, the Automations plugin is enabled, and a schedule is. Not on
+ * Windows, where no profile lock file shows the host an app that is open
+ * without attaching, so both could run the same minute.
  */
 export function schedulesRunAfterQuit(state: {
   setting: unknown
   pluginEnabled: boolean
   hasEnabledSchedules: boolean
+  platform?: NodeJS.Platform
 }): boolean {
-  return state.setting === true && state.pluginEnabled && state.hasEnabledSchedules
+  return (
+    (state.platform ?? process.platform) !== 'win32' &&
+    state.setting === true &&
+    state.pluginEnabled &&
+    state.hasEnabledSchedules
+  )
 }
