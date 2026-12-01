@@ -26,7 +26,7 @@ import { abortAgent, runAgent, type RunAgentOptions } from './agent-service.ts'
 import { claimThreadWriter, type ThreadWriterClaimResult } from './thread-writer-lease.ts'
 import { TranscriptSettlementTimeoutError, type TurnTranscript } from './turn-transcript-writer.ts'
 import { contextLossNotice, contextWasLost } from './context-loss-notice.ts'
-import { recoverAgentHistory } from './history-recovery.ts'
+import { recoverThreadHistory } from './history-recovery.ts'
 import {
   prepareThreadExecutionContext,
   releaseUpgradedThreadExecutionContext,
@@ -160,7 +160,7 @@ export interface AgentDispatcherDependencies {
   /**
    * Provider history rebuilt from the visible transcript, for a thread whose
    * sidecar is empty because an earlier run never committed one. See
-   * {@link recoverAgentHistory}.
+   * {@link recoverThreadHistory}.
    */
   recoverHistory: (projectId: string, threadId: string) => Promise<LLMMessage[]>
   loadEpoch: (projectId: string, threadId: string) => Promise<AgentTurnEpoch | null>
@@ -216,9 +216,10 @@ async function threadTranscriptLength(projectId: string, threadId: string): Prom
 }
 
 /**
- * Rebuild this thread's provider history from its own transcript. Reads the
- * thread only on the recovery path (an empty sidecar), and the result is cached
- * by {@link AgentDispatcher.history} like any other load.
+ * Rebuild this thread's provider history from its transcript (after its
+ * parent's, for a side chat). Reads the thread only on the recovery path (an
+ * empty sidecar), and the result is cached by {@link AgentDispatcher.history}
+ * like any other load.
  */
 async function recoverHistoryFromTranscript(
   projectId: string,
@@ -226,7 +227,7 @@ async function recoverHistoryFromTranscript(
 ): Promise<LLMMessage[]> {
   const thread = await getProjectThread(projectId, threadId)
   if (!thread) return []
-  return recoverAgentHistory(thread.messages)
+  return recoverThreadHistory(thread, (id) => getProjectThread(projectId, id))
 }
 
 export async function loadThreadSelection(
