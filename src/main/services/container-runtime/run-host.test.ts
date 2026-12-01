@@ -299,13 +299,16 @@ describe('container run host', () => {
 
   it('counts a follow-up as not taken when a host from an older build never answers it', async () => {
     const sent: unknown[] = []
-    const link: { send: ((text: string) => Promise<boolean>) | null } = { send: null }
+    let linked: (send: (text: string) => Promise<boolean>) => void = () => undefined
+    const linkUp = new Promise<(text: string) => Promise<boolean>>((resolve) => {
+      linked = resolve
+    })
     let closeLink: () => void = () => undefined
     const following = followHost(
       '/old-host.sock',
       {
         onFollowUps: (send) => {
-          link.send = send
+          if (send) linked(send)
         },
       },
       {
@@ -317,8 +320,8 @@ describe('container run host', () => {
         followUpWaitMs: 10,
       },
     )
-    while (link.send === null) await new Promise((resolve) => setTimeout(resolve, 1))
-    assert.equal(await link.send('Now add a test'), false, 'not left waiting')
+    const send = await linkUp
+    assert.equal(await send('Now add a test'), false, 'not left waiting')
     assert.ok(sent.some((message) => isRecord(message) && message['t'] === 'follow-up'))
     closeLink()
     await assert.rejects(following, RunHostLostError)
