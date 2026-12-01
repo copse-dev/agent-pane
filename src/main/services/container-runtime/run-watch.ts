@@ -158,6 +158,8 @@ function depthOver(value: unknown, limit: number): boolean {
  */
 export class GuestStreamWatch {
   private chunks: StreamChunk[] = []
+  /** Characters cut from the start of a long run of text, by the chunk that holds the rest. */
+  private readonly dropped = new WeakMap<StreamChunk, number>()
   private changed = false
   private cancel: (() => void) | null = null
   private closed = false
@@ -183,7 +185,7 @@ export class GuestStreamWatch {
   flush(): void {
     if (this.closed || !this.changed) return
     this.changed = false
-    this.send(liveTranscript(this.chunks))
+    this.send(liveTranscript(this.chunks.map((chunk) => this.withDropped(chunk))))
   }
 
   /** The turn is over: the record carries the rest. */
@@ -192,6 +194,32 @@ export class GuestStreamWatch {
     this.closed = true
     this.cancel?.()
     this.cancel = null
+  }
+
+  /**
+   * Add to the last chunk, keeping only the recent end of a long run of text,
+   * so one long reply costs the same to keep and to fold as a short one.
+   */
+  private merge(last: Extract<StreamChunk, { type: 'text' | 'reasoning' }>, more: string): void {
+    let text = last.text + more
+    let dropped = this.dropped.get(last) ?? 0
+    if (text.length > LIVE_TEXT_KEEP) {
+      dropped += text.length - LIVE_TEXT_KEEP
+      text = text.slice(-LIVE_TEXT_KEEP)
+    }
+    const next = { ...last, text }
+    if (dropped > 0) this.dropped.set(next, dropped)
+    this.chunks[this.chunks.length - 1] = next
+  }
+
+  /** A chunk as folded: one cut at its start says so. */
+  private withDropped(chunk: StreamChunk): StreamChunk {
+    const dropped = this.dropped.get(chunk)
+    if (dropped === undefined || (chunk.type !== 'text' && chunk.type !== 'reasoning')) return chunk
+    return {
+      ...chunk,
+      text: `… (${String(dropped)} earlier characters not carried)\n${chunk.text}`,
+    }
   }
 
   /**
@@ -210,11 +238,11 @@ export class GuestStreamWatch {
       chunk.text.trim() !== '' &&
       last.text.trim() !== ''
     ) {
-      this.chunks[this.chunks.length - 1] = { ...last, text: last.text + chunk.text }
+      this.merge(last, chunk.text)
       return
     }
     if (chunk.type === 'reasoning' && last?.type === 'reasoning') {
-      this.chunks[this.chunks.length - 1] = { ...last, text: last.text + chunk.text }
+      this.merge(last, chunk.text)
       return
     }
     this.chunks.push(
@@ -228,6 +256,9 @@ export class GuestStreamWatch {
     }
   }
 }
+
+/** Longest run of text or reasoning kept while it streams; the recent end is kept. */
+export const LIVE_TEXT_KEEP = LIVE_FIELD_LIMIT - 1_000
 
 function author(chunk: Extract<StreamChunk, { type: 'text' }>): string | undefined {
   return 'author' in chunk ? chunk.author : undefined
