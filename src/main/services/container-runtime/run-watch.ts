@@ -123,12 +123,19 @@ function boundMessage(message: SubagentMessage): SubagentMessage {
   })
   return {
     ...message,
-    content: cutText(message.content, LIVE_FIELD_LIMIT),
+    // A message still being written is watched at its end, not its start.
+    content: keepEnd(message.content, LIVE_FIELD_LIMIT),
     ...(message.reasoning !== undefined
-      ? { reasoning: cutText(message.reasoning, LIVE_FIELD_LIMIT) }
+      ? { reasoning: keepEnd(message.reasoning, LIVE_FIELD_LIMIT) }
       : {}),
     toolCalls: calls,
   }
+}
+
+/** The recent end of `text`, at most `limit` characters, saying how much was cut. */
+function keepEnd(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  return `… (${String(text.length - limit)} earlier characters not carried)\n${text.slice(-limit)}`
 }
 
 /** A call's arguments as the live view carries them: as they are, or as cut text. */

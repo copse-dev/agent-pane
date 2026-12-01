@@ -237,6 +237,27 @@ describe('watching a container run', () => {
     assert.ok(!content.includes('00x'), 'the oldest is not')
   })
 
+  it('keeps the newest paragraphs of one long message, however its text arrived', () => {
+    let last: SubagentMessage[] = []
+    const watch = new GuestStreamWatch(
+      (messages) => {
+        last = messages
+      },
+      (): (() => void) => () => undefined,
+    )
+    for (let index = 0; index < 30; index += 1) {
+      watch.add({ type: 'text', text: `${String(index).padStart(2, '0')}${'x'.repeat(9_998)}` })
+      // Whitespace alone is kept apart, so the fold joins these into one message.
+      watch.add({ type: 'text', text: '\n\n' })
+    }
+    watch.close()
+    assert.equal(last.length, 1)
+    const content = last.at(0)?.content ?? ''
+    assert.ok(content.length <= LIVE_TEXT_KEEP + 2_000, 'bounded')
+    assert.ok(content.includes('29x'), 'the newest paragraph is shown')
+    assert.ok(!content.includes('00x'), 'the oldest is not')
+  })
+
   it('shows arguments nested too deep as such, on both ends, and never throws into the link', () => {
     let deep: unknown = {}
     for (let depth = 0; depth < 20_000; depth += 1) deep = { a: deep }
@@ -321,7 +342,7 @@ describe('watching a container run', () => {
     host.close()
     const big = heard.at(-1)?.at(0)?.content ?? ''
     assert.ok(big.length < 200_000, 'a field is cut to what the live view carries')
-    assert.match(big, /more characters not carried/)
+    assert.match(big, /^… \(\d+ earlier characters not carried\)/)
   })
 
   it('reaches the host as a transcript it reads like the record, whoever attends', () => {
