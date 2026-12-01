@@ -733,6 +733,27 @@ describe('TurnHostLink', () => {
     assert.ok(host.sent.some((m) => m.t === 'store-write-saved' && m.seq === 4))
   })
 
+  it('saves kept writes one after another, in order', async () => {
+    const host = new FakeHost()
+    const started: number[] = []
+    let finishFirst: () => void = () => undefined
+    const { link: line } = link(host, {
+      applyStoreWrite: (message) => {
+        started.push(message.seq ?? 0)
+        if (message.seq === 1) return new Promise<void>((resolve) => (finishFirst = resolve))
+        return undefined
+      },
+    })
+    assert.ok(await line.ensureConnected())
+    host.say({ t: 'store-write', store: 'settings', changes: [{ key: 'k', value: 1 }], seq: 1 })
+    host.say({ t: 'store-write', store: 'settings', changes: [{ key: 'k', value: 2 }], seq: 2 })
+    await settle()
+    assert.deepEqual(started, [1], 'the second waits for the first')
+    finishFirst()
+    await settle()
+    assert.deepEqual(started, [1, 2])
+  })
+
   it('says nothing of a kept write that did not save, nor of any after it', async () => {
     const host = new FakeHost()
     let failNext = true

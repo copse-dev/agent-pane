@@ -62,6 +62,25 @@ describe('applyHostStoreWrite', () => {
   })
 })
 
+describe('kept host writes to one setting', () => {
+  it('save each in turn, so a later one finds the earlier one saved', async () => {
+    await applyHostStoreWrite('settings', [{ key: 'keptTwice', value: 'start' }], () => undefined)
+    const log: string[] = []
+    const first = applyHostStoreWrite(
+      'settings',
+      [
+        { key: 'keptTwice', value: 'first', prior: { value: 'start' } },
+        { key: 'keptTwice', value: 'second', prior: { value: 'first' } },
+      ],
+      (line) => log.push(line),
+      { kept: true },
+    )
+    await first
+    assert.equal(getSetting('keptTwice', ''), 'second')
+    assert.deepEqual(log, [])
+  })
+})
+
 describe("a host turn's approval asked in the window", () => {
   it('leaves logging the decision to the host, which logs it in the thread', async () => {
     const owner = { projectId: 'p1', threadId: 't1' }
