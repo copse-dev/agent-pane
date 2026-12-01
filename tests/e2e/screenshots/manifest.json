@@ -4918,8 +4918,8 @@
       "bytes": 306640
     },
     "settings-mcp-permission-group-blocked.png": {
-      "sha256": "bd8c796c9498d26aded090f6bbb077fffcc18fddb8b7e0f3a7ec3b286c47a4ba",
-      "bytes": 334246
+      "sha256": "d44976e442204cc5a1a9d2e86f83e9143f1e9dbb97e7e600b9939e8aeaaf4539",
+      "bytes": 337067
     },
     "settings-mcp-server-row.png": {
       "sha256": "7abb6896093b3dfa579f6fdfa949fa25c247769d7a1fe31637d02289946c2e85",
@@ -6516,6 +6516,10 @@
     "truncated-tool-call-inspector.png": {
       "sha256": "373d248344551aa86f3d2a2c2cce089a32ab708f81513e2481cc339021cd4596",
       "bytes": 373238
+    },
+    "turn-host-crash-recovery-complete.png": {
+      "sha256": "53917fb8c8de8dd8a44e53c5bb5cfa008f415a5a75afe4c23237aea36c587271",
+      "bytes": 262739
     },
     "turn-recovery-layout-360.png": {
       "sha256": "8636d0104618d0f9a4567539500f4cad2254f0b0ac9dc068266563e49232800c",

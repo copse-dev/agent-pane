@@ -184,6 +184,8 @@ export function createLocalExecutionRuntime(
           cwd: request.cwd,
           // The workspace tmp dir goes last: ASRT's baked-in TMPDIR beats the
           // spawn env, so a caller's TMP or TEMP could only disagree with it.
+          // Inherited tool and cloud credentials are dropped from the merged
+          // env, overlay included: callers pass a copy of `process.env` there.
           env: withSandboxShellPath(
             withSandboxTmpEnv(
               envForContainedChildProcess(strippedBaseEnv(env), request.env),
