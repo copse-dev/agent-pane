@@ -180,25 +180,28 @@ const SECRET_PATTERNS: readonly SecretRedactor[] = [
   // `password: getPassword()`, `password: Optional[str]`, `password: <yours>`,
   // `password: ********`, `password: options.password,`), a bare word
   // (`password: hashedPassword`, `password: required`), a dotted path
-  // (`password: process.env.DB_PASSWORD`) and a PascalCase type name
-  // (`password: Uint8Array`). An all-letter password is missed: we would rather
-  // miss it than rewrite auth code the agent is editing.
+  // (`password: process.env.DB_PASSWORD`) and a type name: all-letter PascalCase
+  // (`password: SecretStr`) or a bit-width type (`password: Uint8Array`). An
+  // all-letter password is missed: we would rather miss it than rewrite auth
+  // code the agent is editing. PascalCase with other digits (`ChangeMe123`) is
+  // still a password.
   {
     label: 'KUBECONFIG_CREDENTIAL',
     regex:
-      /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*["']?)(?![A-Za-z_]+["']?[ \t]*$)(?![A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+["']?[ \t]*$)(?!(?:[A-Z][a-z0-9]+){2,}["']?[ \t]*$)([^\s"'(){}$,;`<>[\]*]{8,})(?=["']?[ \t]*$)/gm,
+      /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*["']?)(?![A-Za-z_]+["']?[ \t]*$)(?![A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+["']?[ \t]*$)(?!(?:[A-Z][a-z]+){2,}["']?[ \t]*$)(?![A-Z][a-z]*(?:8|16|32|64|128)[A-Z][A-Za-z]*["']?[ \t]*$)([^\s"'(){}$,;`<>[\]*]{8,})(?=["']?[ \t]*$)/gm,
     replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
   },
   // A quoted `password:` value with spaces in it, such as a passphrase
   // (`password: "correct horse battery staple"`). The rule above stops at
   // whitespace; this one needs a matching closing quote at the end of the line,
-  // so prose and code with text after the string are left alone. The space
+  // so prose and code with text after the string are left alone, and so are
+  // templates (`password: "{{ vault_db_password }}"`, `"${DB_PASSWORD} x"`). The space
   // lookahead stops at the first blank, and the value cannot contain a quote,
   // so each line is read a bounded number of times and this stays linear.
   {
     label: 'KUBECONFIG_CREDENTIAL',
     regex:
-      /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*(["']))(?=[^ \t"'\r\n]*[ \t])([^"'\r\n]{8,})(?=\2[ \t]*$)/gm,
+      /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*(["']))(?=[^ \t"'\r\n]*[ \t])([^"'\r\n{}$`]{8,})(?=\2[ \t]*$)/gm,
     replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
   },
   // npm/pnpm/yarn registry auth in an `.npmrc`: `//registry/:_authToken=…`,

@@ -147,6 +147,9 @@ describe('redactSecrets — workspace credential files', () => {
       'password: "s3cr3tPassw0rd"',
       '    password: "correct horse battery staple"',
       "- password: 'two word secret'",
+      'password: ChangeMe123',
+      'password: AdminPass1',
+      'password: MyS3cretPass',
     ]) {
       assert.match(
         redactSecrets(line),
@@ -173,6 +176,9 @@ describe('redactSecrets — workspace credential files', () => {
       'password: ********',
       'password: "short x"',
       'password: "Enter your password" + suffix',
+      'password: "{{ vault_db_password }}"',
+      'password: "${DB_USER} ${DB_PASSWORD}"',
+      'password: Float64Array',
     ]) {
       assert.equal(redactSecrets(code), code, code)
     }
