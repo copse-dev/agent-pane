@@ -288,6 +288,50 @@ describe('createSshWorkspaceSection', () => {
     assert.deepEqual(forgotKeys, ['dev'])
   })
 
+  it('opts a host in to keep running with this computer closed', async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const other = { id: 'ci', label: 'CI Box', host: 'ci.example' }
+    const { api: base } = mockApi({ hosts: [host, other] })
+    let ownKeys = false
+    const toggles: boolean[] = []
+    const api: ApiClient = {
+      ...base,
+      sshWorkspace: {
+        ...base.sshWorkspace,
+        listHostKeyProviders: async (): Promise<string[]> => [],
+        hostUsesOwnKeys: async (): Promise<boolean> => ownKeys,
+        setHostUsesOwnKeys: async (
+          _hostId: string,
+          on: boolean,
+        ): Promise<'saved' | 'declined' | 'missing'> => {
+          toggles.push(on)
+          ownKeys = on
+          return 'saved'
+        },
+      },
+    }
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const summary = (): string =>
+      section.root.querySelector('.ssh-host-keys-summary')?.textContent ?? ''
+    assert.equal(summary(), 'Runs while this computer is closed: off')
+    const toggle = section.root.querySelector<HTMLInputElement>('.ssh-host-own-keys')
+    assert.ok(toggle && !toggle.checked)
+    toggle.click()
+    await drained(() => summary().endsWith('on, with your keys'))
+    assert.deepEqual(toggles, [true])
+    assert.equal(summary(), 'Runs while this computer is closed: on, with your keys')
+    // Two quick toggles re-render twice at once; each host is still listed once.
+    const toggles2 = section.root.querySelectorAll<HTMLInputElement>('.ssh-host-own-keys')
+    toggles2[0]?.click()
+    toggles2[1]?.click()
+    await drained(() => toggles.length === 3)
+    await drained(() => section.root.querySelectorAll('.ssh-host-row').length === 2)
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    assert.equal(section.root.querySelectorAll('.ssh-host-row').length, 2)
+  })
+
   it('imports colliding SSH aliases as separate hosts', async () => {
     const configAliases = [
       { id: 'build-prod-a1b2c3d4', label: 'build.prod', host: 'build.prod' },
