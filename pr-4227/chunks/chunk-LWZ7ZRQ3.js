@@ -32016,6 +32016,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'a-x-k2', fetched 2026-10-06",
           asOf: "2026-10-06"
+        },
+        {
+          value: 9,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'a-x-k2', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "agnes-2-5-pro-alpha": [
@@ -34696,6 +34702,38 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-11-17"
         }
       ],
+      "gemini-4-neon": [
+        {
+          value: 61.4,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gemini-4-neon-high": [
+        {
+          value: 59.6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gemini-4-neon-low": [
+        {
+          value: 44.1,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-low', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gemini-4-neon-medium": [
+        {
+          value: 54.9,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-medium', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
       "gemma-3-1b": [
         {
           value: 1,
@@ -36428,6 +36466,86 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-11-10"
         }
       ],
+      "gpt-6-2-astra": [
+        {
+          value: 62.1,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-astra-high": [
+        {
+          value: 60.1,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-astra-low": [
+        {
+          value: 45.7,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-low', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-astra-medium": [
+        {
+          value: 57,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-medium', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-astra-xhigh": [
+        {
+          value: 61.6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-sol": [
+        {
+          value: 57.3,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-sol-high": [
+        {
+          value: 54.9,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-sol-low": [
+        {
+          value: 40.6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-low', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-sol-medium": [
+        {
+          value: 52.7,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "gpt-6-2-sol-xhigh": [
+        {
+          value: 55.7,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
       "gpt-6-astra": [
         {
           value: 52.7,
@@ -36858,6 +36976,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'granite-4-2-30b', fetched 2026-10-13",
           asOf: "2026-10-13"
+        },
+        {
+          value: 5.5,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'granite-4-2-30b', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "granite-4-2-3b": [
@@ -37472,12 +37596,28 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-29"
         }
       ],
+      "inkling-2-mini": [
+        {
+          value: 20.1,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'inkling-2-mini', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
       "inkling-2-small": [
         {
           value: 30.6,
           indexVersion: "v5",
           source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-11-10",
           asOf: "2026-11-10"
+        }
+      ],
+      "inkling-high": [
+        {
+          value: 11,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'inkling-high', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "inkling-small": [
@@ -37498,6 +37638,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v5",
           source: "Artificial Analysis API (index v5), model 'inkling-small', fetched 2026-10-29",
           asOf: "2026-10-29"
+        }
+      ],
+      "inkling-small-high": [
+        {
+          value: 9.6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'inkling-small-high', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "intellect-3": [
@@ -37610,6 +37758,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'jamba-reasoning-3b', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "joyai-vl": [
+        {
+          value: 28,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "jt-35b-flash": [
@@ -37754,6 +37910,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'k2-horizon-0-9b', fetched 2026-09-22",
           asOf: "2026-09-22"
+        },
+        {
+          value: 2.7,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-0-9b', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "k2-horizon-3-7b": [
@@ -37762,6 +37924,20 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'k2-horizon-3-7b', fetched 2026-09-22",
           asOf: "2026-09-22"
+        },
+        {
+          value: 8,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-3-7b', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "k2-horizon-32b": [
+        {
+          value: 13.9,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-32b', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "k2-horizon-375b-a23b": [
@@ -37784,6 +37960,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'k2-horizon-7b', fetched 2026-09-22",
           asOf: "2026-09-22"
+        },
+        {
+          value: 10.6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-7b', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "k2-horizon-mova-36b-a4b": [
@@ -37792,6 +37974,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'k2-horizon-mova-36b-a4b', fetched 2026-09-22",
           asOf: "2026-09-22"
+        },
+        {
+          value: 13.8,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-mova-36b-a4b', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "k2-mova-36b-mid5": [
@@ -38180,6 +38368,22 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         }
       ],
+      "lfm3-1-7b": [
+        {
+          value: 6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'lfm3-1-7b', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
+      "lfm3-vl-2b": [
+        {
+          value: 1.7,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'lfm3-vl-2b', fetched 2026-11-24",
+          asOf: "2026-11-24"
+        }
+      ],
       "ling-1t": [
         {
           value: 12.7,
@@ -38292,6 +38496,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v5",
           source: "Artificial Analysis API (index v5), model 'ling-3-1-flash-1019', fetched 2026-11-10",
           asOf: "2026-11-10"
+        }
+      ],
+      "ling-3-2-air": [
+        {
+          value: 23.4,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'ling-3-2-air', fetched 2026-11-24",
+          asOf: "2026-11-24"
         }
       ],
       "ling-flash-2-0": [
@@ -56916,6 +57128,110 @@ var init_security_section = __esm({
   }
 });
 
+// src/shared/sandbox-read-access.ts
+function keepForProjectReadLabel(folderCount) {
+  return `Keep ${folderCount === 1 ? "this folder" : "these folders"} readable in every chat in this project`;
+}
+var SANDBOX_READ_TOOLCHAINS_SETTING, SANDBOX_READ_CACHES_SETTING, SANDBOX_READ_APPROVED_FOLDERS_SETTING, SANDBOX_READ_WORKSPACE_ONLY_SETTING, SANDBOX_READ_TOOLCHAINS_DEFAULT, SANDBOX_READ_CACHES_DEFAULT, SANDBOX_READ_APPROVED_FOLDERS_DEFAULT, SANDBOX_READ_WORKSPACE_ONLY_DEFAULT, SANDBOX_READ_FIXED_DENIALS, KEEP_FOR_PROJECT_READ_FOOTER;
+var init_sandbox_read_access = __esm({
+  "src/shared/sandbox-read-access.ts"() {
+    SANDBOX_READ_TOOLCHAINS_SETTING = "sandboxReadToolchains";
+    SANDBOX_READ_CACHES_SETTING = "sandboxReadCaches";
+    SANDBOX_READ_APPROVED_FOLDERS_SETTING = "sandboxReadApprovedFolders";
+    SANDBOX_READ_WORKSPACE_ONLY_SETTING = "sandboxReadWorkspaceOnly";
+    SANDBOX_READ_TOOLCHAINS_DEFAULT = true;
+    SANDBOX_READ_CACHES_DEFAULT = true;
+    SANDBOX_READ_APPROVED_FOLDERS_DEFAULT = true;
+    SANDBOX_READ_WORKSPACE_ONLY_DEFAULT = false;
+    SANDBOX_READ_FIXED_DENIALS = [
+      "~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.docker and other credential folders in your home folder",
+      "Keychains (~/Library/Keychains)",
+      "Copse\u2019s own folder (~/.copse): no folder inside it can be approved",
+      "Inside an approved folder: .env files, private keys (.pem, .key, .p8, id_*), .npmrc, .netrc and similar names, in any letter case. Their names still show in a listing"
+    ];
+    KEEP_FOR_PROJECT_READ_FOOTER = "Approve grants reads of the listed folders for the rest of this thread. Other paths ask again. Tick the box to keep them readable in every chat in this project instead, whichever approve button you press, including after a restart; remove one in Settings \u2192 Permissions \u2192 Sandbox read access. In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. Writes, installs, and network access are not approved.";
+  }
+});
+
+// src/renderer/views/settings/sandbox-read-section.ts
+function folderName(path) {
+  const parts = path.split("/").filter(Boolean);
+  return parts.at(-1) ?? path;
+}
+function createSandboxReadSection(form, api) {
+  const host = qsRequired(form, "#sandbox-read-folders-host");
+  const lockdown = inputControl(form, SANDBOX_READ_WORKSPACE_ONLY_SETTING);
+  const groups = [...form.querySelectorAll("input[data-sandbox-read-group]")];
+  const syncLockdown = () => {
+    for (const input2 of groups) input2.disabled = lockdown.checked;
+  };
+  lockdown.addEventListener("change", syncLockdown);
+  const render = (folders) => {
+    clear(host);
+    const projects = Object.entries(folders).filter(([, paths]) => paths.length > 0);
+    if (projects.length === 0) {
+      host.append(el("p", { class: "field-hint" }, "No folders approved yet."));
+      return;
+    }
+    for (const [projectRoot, paths] of projects.sort(([a4], [b2]) => a4.localeCompare(b2))) {
+      const list = el("ul", { class: "sandbox-read-folder-list" });
+      for (const path of paths) {
+        const remove = el(
+          "button",
+          {
+            type: "button",
+            class: "ui-btn ui-btn-secondary ui-btn-compact",
+            "aria-label": `Remove ${path} from ${folderName(projectRoot)}`
+          },
+          "Remove"
+        );
+        remove.addEventListener("click", () => {
+          remove.disabled = true;
+          void api.settings.revokeSandboxReadFolder(projectRoot, path).then(async () => {
+            const snapshot = await api.settings.getSnapshot();
+            render(snapshot.sandboxReadProjectFolders ?? {});
+          }).catch(() => {
+            remove.disabled = false;
+          });
+        });
+        list.append(
+          el(
+            "li",
+            { class: "sandbox-read-folder-row", "data-folder": path },
+            el("code", { class: "sandbox-read-folder-path" }, path),
+            remove
+          )
+        );
+      }
+      host.append(
+        el(
+          "div",
+          { class: "sandbox-read-project", "data-project": projectRoot },
+          el(
+            "span",
+            { class: "sandbox-read-project-name", title: projectRoot },
+            folderName(projectRoot)
+          ),
+          list
+        )
+      );
+    }
+  };
+  return {
+    refresh(snapshot) {
+      render(snapshot.sandboxReadProjectFolders ?? {});
+      syncLockdown();
+    }
+  };
+}
+var init_sandbox_read_section = __esm({
+  "src/renderer/views/settings/sandbox-read-section.ts"() {
+    init_sandbox_read_access();
+    init_helpers();
+    init_fields();
+  }
+});
+
 // src/shared/file-bytes.ts
 function fileExtension(name) {
   const dot = name.lastIndexOf(".");
@@ -70811,6 +71127,7 @@ var init_permissions_markup = __esm({
   "src/renderer/views/settings/permissions-markup.ts"() {
     init_terminal_history();
     init_auto_approval();
+    init_sandbox_read_access();
     permissionsMarkup = `
           <section class="settings-section" data-section="permissions">
             <h3>Permissions</h3>
@@ -70947,6 +71264,79 @@ var init_permissions_markup = __esm({
                   asks first, reads included. Matches whole names only.
                 </span>
               </label>
+            </fieldset>
+
+            <fieldset id="sandbox-read-access-fieldset">
+              <legend>Sandbox read access</legend>
+              <p class="settings-fieldset-desc">
+                Folders outside the project that sandboxed commands can read without asking.
+                They can never write to them, and they still have no network.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_TOOLCHAINS_SETTING}" data-sandbox-read-group />
+                Toolchains and SDKs
+              </label>
+              <p class="field-hint">
+                Xcode and its Command Line Tools, Homebrew, and the Node, Rust, Python and Ruby
+                versions installed by nvm, fnm, Volta, asdf, mise, rustup, pyenv, uv and rbenv.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_CACHES_SETTING}" data-sandbox-read-group />
+                Package caches and build logs
+              </label>
+              <p class="field-hint">
+                Downloaded packages and logs from npm, pnpm, Yarn, pip, uv, Cargo, Go, Gradle, Maven
+                and CocoaPods.
+              </p>
+              <label class="checkbox-label">
+                <input
+                  type="checkbox"
+                  name="${SANDBOX_READ_APPROVED_FOLDERS_SETTING}"
+                  data-sandbox-read-group
+                />
+                Folders you approved for a project
+              </label>
+              <p class="field-hint">
+                When the agent asks to read a folder such as a sibling checkout, you can tick the box
+                to keep it readable in every chat in that project. Off: approvals last for one chat.
+              </p>
+              <div id="sandbox-read-folders-host" class="sandbox-read-folders"></div>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_WORKSPACE_ONLY_SETTING}" />
+                Workspace only
+              </label>
+              <p class="field-hint">
+                Turns off every group above, so a command that reads outside the project asks
+                first, except where a chat already approved that read for itself. System folders
+                such as <code>/usr</code> stay readable, as before.
+              </p>
+              <div class="sandbox-read-fixed">
+                <span class="field-hint">Always unreadable to sandboxed commands, whatever these settings say:</span>
+                <ul class="sandbox-read-fixed-list">
+                  ${SANDBOX_READ_FIXED_DENIALS.map((denial) => `<li>${denial}</li>`).join("")}
+                </ul>
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend>Guarded YOLO</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="guardedYoloContainFirst" />
+                Keep commands in the project sandbox until you approve leaving
+              </label>
+              <p class="field-hint">
+                Off by default. Guarded YOLO runs any command its safety check passes, including
+                ones that go outside the project folder or onto the network, without asking. Turn
+                this on to run those inside the project sandbox first: a command the check wrongly
+                passed cannot reach the rest of your computer or the network unless you say so.
+                The cost is more prompts. When the sandbox blocks a command, Copse asks you before
+                running it outside, even for commands the low-risk setting above would allow, so
+                work that genuinely needs the network or other folders asks each time. Without the
+                project sandbox (on Windows, or if it fails to start), those commands ask before
+                they run instead. Commands on your trusted list still run outside without asking,
+                and coding agents you add from outside Copse run their own commands, so this does
+                not change them.
+              </p>
             </fieldset>
 
             <fieldset>
@@ -71101,6 +71491,31 @@ var init_permissions_markup = __esm({
       { name: "acpAutoApproveNativeBridgeTools", kind: "checkbox", default: true, save: true },
       { name: "worktreeAutoApproveEdits", kind: "checkbox", default: true, save: true },
       { name: "backgroundDefaultBranchFetch", kind: "checkbox", default: true, save: true },
+      {
+        name: SANDBOX_READ_TOOLCHAINS_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_TOOLCHAINS_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_CACHES_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_CACHES_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_APPROVED_FOLDERS_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_APPROVED_FOLDERS_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_WORKSPACE_ONLY_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_WORKSPACE_ONLY_DEFAULT,
+        save: true
+      },
+      { name: "guardedYoloContainFirst", kind: "checkbox", default: false, save: true },
       { name: "safetyClassifierEnabled", kind: "checkbox", default: true, save: false },
       { name: "autoRunSandboxCommands", kind: "checkbox", default: true, save: false },
       { name: "webAllowUserApproval", kind: "checkbox", default: true, save: false },
@@ -72208,6 +72623,7 @@ function mountSettingsDialog(store, api) {
     () => modelsSection.readSecurity(),
     () => providersSection.getUrl()
   );
+  const sandboxRead = createSandboxReadSection(form, api);
   const nav = createSettingsNavigation(overlay, (ids) => {
     if (snapshot) void lifecycle.show(ids, snapshot);
   });
@@ -72291,7 +72707,10 @@ function mountSettingsDialog(store, api) {
         }
       },
       permissions: {
-        refresh: (_values, signal) => toolPermissionsPanel.refresh(signal)
+        refresh: (values, signal) => {
+          sandboxRead.refresh(values);
+          return toolPermissionsPanel.refresh(signal);
+        }
       },
       ssh: {
         refresh: async (_values, signal) => {
@@ -72546,6 +72965,7 @@ var init_settings_dialog = __esm({
     init_providers_section();
     init_appearance_section();
     init_security_section();
+    init_sandbox_read_section();
     init_sources_section();
     init_storage_section();
     init_mcp_section();
@@ -75488,6 +75908,9 @@ export {
   init_active_workspace,
   mountEnvironmentSetupOffer,
   init_environment_setup,
+  KEEP_FOR_PROJECT_READ_FOOTER,
+  keepForProjectReadLabel,
+  init_sandbox_read_access,
   fileExtension,
   formatByteSize,
   init_file_bytes,
