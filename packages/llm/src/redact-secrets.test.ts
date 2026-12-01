@@ -141,11 +141,34 @@ describe('redactSecrets — workspace credential files', () => {
     assert.ok(!out.includes(password))
     assert.match(out, /^ {4}password: \[REDACTED_KUBECONFIG_CREDENTIAL\]$/m)
     assert.match(out, /^ {4}username: deployer$/m)
+    for (const line of [
+      `- password: ${password}`,
+      `password: '${password}'`,
+      'password: "s3cr3tPassw0rd"',
+    ]) {
+      assert.match(
+        redactSecrets(line),
+        /^(?:- )?password: ["']?\[REDACTED_KUBECONFIG_CREDENTIAL\]["']?$/,
+        line,
+      )
+    }
     for (const code of [
       '  password: options.password,',
+      '  password: options.password',
       '  password: ${DB_PASSWORD}',
       '  password: getPassword()',
       'password: short',
+      'password: preDefinedData',
+      'password: process.env.DB_PASSWORD',
+      'password: this.password',
+      'password: req.body.password',
+      'password: hashedPassword',
+      'password: SecretStr',
+      'password: Optional[str]',
+      'password: Uint8Array',
+      'password: required',
+      'password: <your-password>',
+      'password: ********',
     ]) {
       assert.equal(redactSecrets(code), code, code)
     }

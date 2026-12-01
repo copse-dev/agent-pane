@@ -102,8 +102,9 @@ function redactJwtSecrets(text: string): string {
   return parts.join('')
 }
 
-// Order matters only for readability; the patterns are mutually distinctive so
-// they do not overlap on the same span in practice.
+// Patterns run in order. They are mutually distinctive, except that the
+// `password:` rule below also covers a key or JWT that an earlier rule already
+// replaced on such a line; it then relabels it, which hides nothing less.
 const SECRET_PATTERNS: readonly SecretRedactor[] = [
   // GitHub fine-grained personal access tokens: `github_pat_` + 22 base62 + `_` +
   // 59 base62. Check this BEFORE the classic-token rule so the literal prefix is
@@ -173,12 +174,19 @@ const SECRET_PATTERNS: readonly SecretRedactor[] = [
   },
   // A kubeconfig (or other YAML) `password:` entry. Passwords are often short
   // and need not contain a digit, so this takes any 8+ character value that is
-  // the whole rest of the line, but not one that reads as code or a reference:
-  // `password: options.password,`, `password: ${DB_PASSWORD}` and
-  // `password: getPassword()` are left alone.
+  // the whole rest of the line, but not one that reads as code, a type, a
+  // reference or a placeholder. These are left alone: a value with `$ ( ) { }`,
+  // `[ ] < >` or `*` in it or a trailing `,` or `;` (`password: ${DB_PASSWORD}`,
+  // `password: getPassword()`, `password: Optional[str]`, `password: <yours>`,
+  // `password: ********`, `password: options.password,`), a bare word
+  // (`password: hashedPassword`, `password: required`), a dotted path
+  // (`password: process.env.DB_PASSWORD`) and a PascalCase type name
+  // (`password: Uint8Array`). An all-letter password is missed: we would rather
+  // miss it than rewrite auth code the agent is editing.
   {
     label: 'KUBECONFIG_CREDENTIAL',
-    regex: /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*["']?)([^\s"'(){}$,;`]{8,})(?=["']?[ \t]*$)/gm,
+    regex:
+      /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*["']?)(?![A-Za-z_]+["']?[ \t]*$)(?![A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+["']?[ \t]*$)(?!(?:[A-Z][a-z0-9]+){2,}["']?[ \t]*$)([^\s"'(){}$,;`<>[\]*]{8,})(?=["']?[ \t]*$)/gm,
     replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
   },
   // npm/pnpm/yarn registry auth in an `.npmrc`: `//registry/:_authToken=…`,
