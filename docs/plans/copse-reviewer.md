@@ -810,7 +810,7 @@ the app-side review service (`src/main/services/review/review-service.ts`, with
   `runAgent` leads the outbound prompt with it (after `beforeSubmitPrompt`, which sees only
   what the user typed). It rides the user's own message rather than the operator channel,
   because it records the user's action and must stay in history (decision 22 governs
-  turn-local steering, not this). The agent's own `review_changes` run is never re-sent: its
+  operator steering, not this). The agent's own `review_changes` run is never re-sent: its
   report is already the tool result.
 - **The findings card.** Ranked rows — severity, class, `path:line`, the claim, the
   verdict ("confirmed by reproducer", "survived challenge", "unverified") — each a
