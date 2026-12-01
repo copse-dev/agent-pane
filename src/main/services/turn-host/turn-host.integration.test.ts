@@ -168,8 +168,19 @@ describe('the bundled turn host', { skip: !E2E, timeout: 120_000 }, () => {
     assert.equal(hello.capabilities.pluginRuntimes, false)
     assert.ok(received.some((m) => m.t === 'chunk' && m.threadId === 'a'))
     assert.ok(received.some((m) => m.t === 'chunk' && m.threadId === 'b'))
-    for (const id of ['a', 'b']) {
-      assert.equal((await loadThreadMessages('p1', id)).length, 1, `one reply on ${id}`)
+    for (const [id, prompt] of [
+      ['a', 'One'],
+      ['b', 'Two'],
+    ] as const) {
+      // The host stores the prompt main reviewed, then the turn's one reply.
+      // The repeated dispatch of op-a adds neither again.
+      const messages = await loadThreadMessages('p1', id)
+      assert.deepEqual(
+        messages.map((message) => message.role),
+        ['user', 'assistant'],
+        `one prompt and one reply on ${id}`,
+      )
+      assert.equal(messages[0]?.content, prompt)
       assert.equal(existsSync(join(threadDirectoryPath('p1', id), WRITER_LEASE_FILE)), false)
     }
   })
