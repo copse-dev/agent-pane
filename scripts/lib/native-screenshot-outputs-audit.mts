@@ -130,7 +130,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['queued-actions-row-hover-dark.png', 'queued-actions-row-hover-light.png'],
   },
   'tests/e2e/scroll-to-bottom.e2e.ts': {
-    sourceSha256: '7c1dca21e36473ad58d2c7cede219c084dcca286ec47e836de9d3734a57036f9',
+    sourceSha256: '4e43aafa2dad5d4cd36d2d6ac797622a0c1e3d7cd9d09b806b92372a9d03f179',
     filenames: ['scroll-to-bottom-dark.png', 'scroll-to-bottom-light.png'],
   },
   'tests/e2e/settings-acp-agents-list.e2e.ts': {
