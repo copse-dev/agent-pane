@@ -2113,7 +2113,8 @@ const DELETION_REASONS = new Set([
 ])
 
 /**
- * Whether a recipe line deletes anything outside the workspace, or anything the gate cannot
+ * Whether a recipe line deletes or discards anything outside the workspace (including a git
+ * command pointed at another checkout), or anything the gate cannot
  * place: a variable or glob target counts, so only a literal path inside the workspace is
  * treated as clean-up.
  */
@@ -2132,20 +2133,41 @@ function deletesOutsideWorkspace(line: string, cwd: string, context: ShellHarmCo
         ? nonOptionArgs(argv.slice(1))
         : head === 'find' && argv.includes('-delete')
           ? [argv.slice(1).find((arg) => !arg.startsWith('-')) ?? '.']
-          : []
+          : head === 'git'
+            ? gitRepositoryPaths(argv, here)
+            : []
     for (const target of targets) {
       if (/[$`*?[{]/.test(target)) return true
       const expanded = expandTilde(target, context.homeDir, here)
       const resolved = isAbsolute(expanded) ? resolve(expanded) : resolve(here, expanded)
       if (
         !isAtOrAbove(context.workspaceRoot, resolved) ||
-        resolved === resolve(context.workspaceRoot)
+        // Deleting the workspace itself is not clean-up; git acting on its own checkout is.
+        (head !== 'git' && resolved === resolve(context.workspaceRoot))
       ) {
         return true
       }
     }
   }
   return false
+}
+
+/**
+ * The checkouts a git command acts on: those `-C <dir>`, `--git-dir` and `--work-tree` name, or
+ * the directory it runs in.
+ */
+function gitRepositoryPaths(argv: readonly string[], here: string): string[] {
+  const paths: string[] = []
+  for (let index = 1; index < argv.length; index += 1) {
+    const arg = argv[index] ?? ''
+    const attached = /^--(?:git-dir|work-tree)=(.*)$/.exec(arg)
+    if (attached) paths.push(attached[1] ?? '')
+    else if (arg === '-C' || arg === '--git-dir' || arg === '--work-tree') {
+      paths.push(argv[(index += 1)] ?? '')
+    } else if (arg === '-c') index += 1
+    else if (!arg.startsWith('-')) break
+  }
+  return paths.length > 0 ? paths : [here]
 }
 
 function inspectTaskRecipe(
@@ -2193,8 +2215,8 @@ function adoptSpecificReasons(
   if (decision.action !== 'prompt') return
   for (const reason of decision.reasons) {
     if (UNCERTAINTY_REASONS.some((re) => re.test(reason))) continue
-    if (REPOSITORY_REASONS.has(reason)) continue
-    if (DELETION_REASONS.has(reason) && !keepDeletion) continue
+    // Clean-up inside the workspace is local; the same verbs pointed elsewhere still ask.
+    if ((REPOSITORY_REASONS.has(reason) || DELETION_REASONS.has(reason)) && !keepDeletion) continue
     addUnique(out.prompt, `${prefix}${reason}`)
   }
 }

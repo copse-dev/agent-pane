@@ -141,6 +141,8 @@ describe('harm gate: review follow-ups', () => {
           seed: 'psql -f seed.sql "$DATABASE_URL"',
           wipe: 'rm -rf ../shared-cache',
           clean: 'rm -rf dist node_modules/.cache',
+          tidy: 'git clean -fdx',
+          other: 'cd ../other && git clean -fd',
         },
       }),
     }
@@ -149,6 +151,8 @@ describe('harm gate: review follow-ups', () => {
     asks('pnpm run seed', files)
     asks('pnpm run wipe', files)
     allows('pnpm run clean', files)
+    allows('pnpm run tidy', files)
+    asks('pnpm run other', files)
     // A build script that cleans its own output is local work, read through a recipe.
     allows('pnpm run build', {
       [`${workspace}/package.json`]: JSON.stringify({
@@ -175,6 +179,11 @@ describe('harm gate: review follow-ups', () => {
     asks('npx changeset publish')
     allows('echo GIT_TRACE_REDACT=0')
     allows('GIT_CURL_VERBOSE=1 git ls-remote origin')
+    asks('env GIT_TRACE_REDACT=0 GIT_TRACE_CURL=1 git fetch origin')
+    asks('GIT_TRACE_REDACT=0x0 GIT_TRACE_CURL=1 git fetch origin')
+    asks(
+      'git -c alias.a=b -c alias.b=c -c alias.c=d -c alias.d=e -c alias.e=f -c alias.f=g -c alias.g="push --force origin main" a',
+    )
   })
 
   it('runs package scripts by their shorthand', () => {

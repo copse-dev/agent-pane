@@ -1,4 +1,4 @@
-import { commandName, shellSegments, wrapperChain } from './shell-argv.ts'
+import { commandName, shellSegments, unwrapWrappers, wrapperChain } from './shell-argv.ts'
 import { secretFileName } from './secrets.ts'
 
 /**
@@ -144,8 +144,11 @@ export function releaseWorkReasons(argv: readonly string[]): string[] {
   return reasons
 }
 
-/** The values git's config parser reads as false: `0` in any width, `false`, `no`, `off`, empty. */
-const GIT_FALSE = /^(?:0+|false|no|off|)$/i
+/**
+ * The values git's config parser reads as false: zero in any base it accepts (`0`, `00`, `0x0`),
+ * `false`, `no`, `off`, empty.
+ */
+const GIT_FALSE = /^(?:[+-]?0+|[+-]?0x0+|false|no|off|)$/i
 
 /**
  * Command-line reasons no single argv shows, because assignments are stripped before argv rules:
@@ -154,8 +157,11 @@ const GIT_FALSE = /^(?:0+|false|no|off|)$/i
  */
 export function releaseWorkCommandReasons(command: string): string[] {
   for (const raw of shellSegments(command)) {
+    // Everything before the unwrapped command: leading assignments, and those `env` consumes.
+    const prefix = raw.slice(0, raw.length - unwrapWrappers(raw).length)
     const assignments = [
       ...wrapperChain(raw),
+      ...prefix,
       ...(commandName(raw[0]) === 'export' ? raw.slice(1) : []),
     ]
     for (const word of assignments) {
@@ -218,6 +224,10 @@ export function gitAliasExpansion(
     expanded = `git ${body} ${rest}`.trim()
     subcommand = next
     rest = `${more.join(' ')} ${rest}`.trim()
+  }
+  // Git follows longer chains; past the depth read here the command is not known.
+  if (subcommand !== undefined && aliases.has(subcommand.toLowerCase())) {
+    return { reason: `runs a git alias chain longer than ${String(MAX_ALIAS_DEPTH)} links` }
   }
   return expanded === null ? null : { command: expanded }
 }
