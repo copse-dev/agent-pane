@@ -54459,17 +54459,14 @@ function decodePickedText(bytes2) {
 }
 function recoverUtf16ReadAsUtf8(text) {
   if (!text.startsWith("\uFFFD\uFFFD")) return text;
-  const sample = text.slice(2, 514);
-  const pairs = Math.floor(sample.length / 2);
-  let nulAtEven = 0;
-  let nulAtOdd = 0;
-  for (let i2 = 0; i2 < sample.length; i2++) {
-    if (sample.charCodeAt(i2) !== 0) continue;
-    if (i2 % 2 === 0) nulAtEven += 1;
-    else nulAtOdd += 1;
+  const body = text.slice(2);
+  if (body.length % 2 !== 0) return text;
+  const nulOffset = body.charCodeAt(1) === 0 ? 1 : 0;
+  for (let i2 = 0; i2 < body.length; i2 += 2) {
+    const code2 = body.charCodeAt(i2 + 1 - nulOffset);
+    if (body.charCodeAt(i2 + nulOffset) !== 0 || code2 === 0 || code2 > 127) return text;
   }
-  if (pairs < 2 || Math.max(nulAtEven, nulAtOdd) < pairs * 0.6) return text;
-  return text.slice(2).replaceAll("\0", "");
+  return body.replaceAll("\0", "");
 }
 function refuseBinaryAttachment(name, inProject) {
   const instead = inProject ? "It's already in the project, so mention its path and the agent can open it with its tools." : "Attach it inside a .zip, or copy it into the project and mention its path so the agent can open it with its tools.";
