@@ -16,6 +16,7 @@
     "check:screenshots": "node scripts/check-screenshots.mts",
     "check:e2e-syntax": "node scripts/check-e2e-syntax.mts",
     "check:e2e-exclusions": "node scripts/check-e2e-exclusions.mts",
+    "check:env-gates": "node scripts/check-env-gates.mts",
     "check:a11y-baseline": "node scripts/check-a11y-baseline.mts",
     "check:flake-risks": "node scripts/check-flake-risks.mts",
     "filter:screenshots": "node scripts/filter-screenshots.mts",
