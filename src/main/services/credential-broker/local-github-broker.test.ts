@@ -20,6 +20,8 @@ import type { RecordDecisionInput } from '../security/decision-log-store.ts'
 import { GITHUB_BROKER_REQUEST_TIMEOUT_MS } from './github-broker.ts'
 import {
   createGitHubDotComTokenResolver,
+  GH_AUTH_TOKEN_CACHE_MS,
+  githubGrantStillPermitted,
   createLocalGitHubBroker,
   ghApiReadRunsUnprompted,
   githubGrantStateDir,
@@ -67,6 +69,7 @@ describe('local GitHub broker', () => {
       },
       context: () => context,
       readsRunUnprompted,
+      stillPermitted: () => true,
     })
   }
 
@@ -112,6 +115,7 @@ describe('local GitHub broker', () => {
     assert.equal(await issue(interactive, CONTAINED, () => false), null)
     assert.ok(await issue(interactive, CONTAINED, () => true))
     assert.equal(localGitHubBrokerDefaults().readsRunUnprompted, ghApiReadRunsUnprompted)
+    assert.equal(localGitHubBrokerDefaults().stillPermitted, githubGrantStillPermitted)
   })
 
   it('gives a command outside the sandbox no grant', async () => {
@@ -181,5 +185,23 @@ describe('github.com token resolver', () => {
     assert.equal(await fromGh(), 'gho_login')
     assert.equal(await fromGh(), 'gho_login')
     assert.equal(calls, 1)
+  })
+
+  it('asks gh again once the cache window passes, so a logout takes effect', async () => {
+    let clock = 0
+    let login: string | null = 'gho_first'
+    const resolve = createGitHubDotComTokenResolver(
+      {},
+      () => Promise.resolve(login ? { stdout: `${login}\n`, code: 0 } : { stdout: '', code: 1 }),
+      () => clock,
+    )
+    assert.equal(await resolve(), 'gho_first')
+    login = null // gh auth logout
+    clock += GH_AUTH_TOKEN_CACHE_MS - 1
+    assert.equal(await resolve(), 'gho_first')
+    clock += 1
+    assert.equal(await resolve(), null)
+    login = 'gho_second' // logged in as another account
+    assert.equal(await resolve(), 'gho_second')
   })
 })

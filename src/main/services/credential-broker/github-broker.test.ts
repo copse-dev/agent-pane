@@ -132,6 +132,7 @@ describe('GitHub credential broker', () => {
   let upstreamHeaders: [string, string][]
   let grants: IssuedGitHubGrant[]
   let requestTimeoutMs: number
+  let permitted: boolean
 
   const broker = (): ReturnType<typeof createGitHubCredentialBroker> =>
     createGitHubCredentialBroker({
@@ -158,6 +159,7 @@ describe('GitHub credential broker', () => {
       projectId: 'proj',
       threadId,
       profile: { kind: 'local', containment: 'contained' },
+      stillPermitted: () => permitted,
     })
     grants.push(grant)
     return grant
@@ -172,6 +174,7 @@ describe('GitHub credential broker', () => {
     upstreamHeaders = [['content-type', 'application/json']]
     grants = []
     requestTimeoutMs = 30_000
+    permitted = true
   })
 
   afterEach(async () => {
@@ -229,6 +232,7 @@ describe('GitHub credential broker', () => {
         projectId: 'proj',
         threadId: 'thread-a',
         profile,
+        stillPermitted: () => true,
       })
       // Release a grant that should not exist, so a failure cannot hang the run.
       await assert.rejects(
@@ -338,6 +342,32 @@ describe('GitHub credential broker', () => {
       403,
     )
     assert.equal(upstreamCalls.length, 0)
+  })
+
+  it('refuses dot segments, which the relay URL would resolve past the checks', async () => {
+    const grant = await issue()
+    // Each would normalise to GET /graphql (or another path) upstream.
+    for (const path of [
+      '/x/../graphql?query=mutation%7Bx%7D',
+      '/x/%2e%2e/graphql?query=mutation%7Bx%7D',
+      '/./user',
+      '/repos//x',
+      '/x\\..\\graphql',
+    ]) {
+      assert.equal((await call(grant, { method: 'GET', path })).status, 403, path)
+    }
+    assert.equal(upstreamCalls.length, 0)
+    assert.equal((await call(grant, { method: 'GET', path: '/user' })).status, 200)
+  })
+
+  it('withdraws a live grant once what allowed it is turned off', async () => {
+    const grant = await issue()
+    assert.equal((await call(grant, { method: 'GET', path: '/user' })).status, 200)
+    permitted = false
+    assert.equal((await call(grant, { method: 'GET', path: '/user' })).status, 401)
+    assert.equal(upstreamCalls.length, 1)
+    permitted = true
+    assert.equal((await call(grant, { method: 'GET', path: '/user' })).status, 200)
   })
 
   it('forwards neither a method override nor a body encoding', async () => {

@@ -16,6 +16,7 @@ import { recordDecision } from '../security/decision-log-store.ts'
 import { resolveToolPermission } from '../security/tool-permissions.ts'
 import { resolveExecutionPrincipal } from '../execution-runtime/principal.ts'
 import { copseDataRoot } from '../storage/copse-paths.ts'
+import { getSetting } from '../storage/settings.ts'
 import { planToolBlockReason } from '../thread-plan-context.ts'
 import {
   currentThreadExecutionContext,
@@ -35,32 +36,40 @@ export type GhAuthTokenRunner = (args: string[]) => Promise<{ stdout: string; co
 const runGhAuthToken: GhAuthTokenRunner = (args) =>
   runGh(args, { timeout_ms: 10_000, cwd: homedir() })
 
+/** How long a `gh auth token` lookup is reused before gh is asked again. */
+export const GH_AUTH_TOKEN_CACHE_MS = 30_000
+
 /**
  * The user's token for github.com, the only host the broker sends one to:
  * `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token` asked for github.com by
  * name. Never an Enterprise token: `GH_ENTERPRISE_TOKEN` and
  * `GITHUB_ENTERPRISE_TOKEN` belong to another host, and naming the host keeps
  * `GH_HOST` from choosing the Enterprise login. Only a successful lookup is
- * cached, so a locked keychain is retried on the next request.
+ * cached, and only briefly, so a locked keychain is retried on the next request.
  */
 export function createGitHubDotComTokenResolver(
   env: NodeJS.ProcessEnv = process.env,
   runAuthToken: GhAuthTokenRunner = runGhAuthToken,
+  now: () => number = Date.now,
 ): () => Promise<string | null> {
-  let cached: string | null = null
+  let cached: { token: string; at: number } | null = null
   return async () => {
     for (const key of ['GH_TOKEN', 'GITHUB_TOKEN'] as const) {
       const value = env[key]?.trim()
       if (value) return value
     }
-    if (cached) return cached
+    // Briefly cached, so a burst of requests asks gh once, but a `gh auth
+    // logout` or account switch takes effect within the window, as it does for
+    // `gh_api_read`, which runs gh on every call.
+    if (cached && now() - cached.at < GH_AUTH_TOKEN_CACHE_MS) return cached.token
+    cached = null
     try {
       const { stdout, code } = await runAuthToken(['auth', 'token', '--hostname', 'github.com'])
-      if (code === 0 && stdout.trim()) cached = stdout.trim()
+      if (code === 0 && stdout.trim()) cached = { token: stdout.trim(), at: now() }
     } catch {
       // Leave the cache empty so the next request retries.
     }
-    return cached
+    return cached?.token ?? null
   }
 }
 
@@ -72,11 +81,25 @@ export function createGitHubDotComTokenResolver(
  * process in the command, so it gets one only when the tool itself would.
  */
 export function ghApiReadRunsUnprompted(): boolean {
-  if (!isGhAvailable()) return false
-  const policy = resolveToolPermission('gh_api_read')?.policy
-  if (policy === 'ask' || policy === 'block') return false
+  if (!ghApiReadPolicyAllows()) return false
   if (planToolBlockReason('gh_api_read') !== null) return false
   return !isAgentRunReadonly() || getReadonlyToolBlockReason('gh_api_read') === null
+}
+
+/** The turn-independent part of {@link ghApiReadRunsUnprompted}. */
+function ghApiReadPolicyAllows(): boolean {
+  if (!isGhAvailable()) return false
+  const policy = resolveToolPermission('gh_api_read')?.policy
+  return policy !== 'ask' && policy !== 'block'
+}
+
+/**
+ * Whether a live grant may still be used. A request reaches the broker outside
+ * any turn, so only what holds app-wide is re-checked: the broker setting and
+ * `gh_api_read`'s own policy. Turning either off withdraws every grant at once.
+ */
+export function githubGrantStillPermitted(): boolean {
+  return getSetting<boolean>('githubCredentialBrokerEnabled', false) && ghApiReadPolicyAllows()
 }
 
 /**
@@ -98,6 +121,8 @@ export interface LocalGitHubBrokerDependencies {
   readonly broker: GitHubBrokerDependencies
   readonly context: () => ThreadExecutionContext | null
   readonly readsRunUnprompted: () => boolean
+  /** Re-checked on each request a grant serves; see {@link githubGrantStillPermitted}. */
+  readonly stillPermitted: () => boolean
 }
 
 /** What the desktop app runs the broker with. */
@@ -112,6 +137,7 @@ export const localGitHubBrokerDefaults = (): LocalGitHubBrokerDependencies => ({
   },
   context: currentThreadExecutionContext,
   readsRunUnprompted: ghApiReadRunsUnprompted,
+  stillPermitted: githubGrantStillPermitted,
 })
 
 export function createLocalGitHubBroker(
@@ -136,6 +162,7 @@ export function createLocalGitHubBroker(
         projectId: context.projectId,
         threadId: context.threadId,
         profile,
+        stillPermitted: dependencies.stillPermitted,
       })
     } catch (error) {
       // The child still loses its raw tokens; it just gets no grant.

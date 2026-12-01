@@ -31,7 +31,7 @@ import {
   type RuntimeProfile,
 } from '@shared/threads/execution-runtime.ts'
 import type { RecordDecisionInput } from '../security/decision-log-store.ts'
-import { parseGraphqlQuery } from '../github/gh-api-read.ts'
+import { parseGraphqlQuery, parseRestEndpoint } from '../github/gh-api-read.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 
 /** The only origin this broker attaches a GitHub credential for. */
@@ -141,6 +141,12 @@ export interface GitHubGrantRequest {
   readonly threadId: string
   /** Must be a contained local profile; the broker refuses any other. */
   readonly profile: RuntimeProfile
+  /**
+   * Re-checked on every request: false once the user has withdrawn what
+   * allowed the grant (the broker setting, or `gh_api_read` running
+   * unprompted), so a long-lived child loses access then, not at expiry.
+   */
+  readonly stillPermitted: () => boolean
 }
 
 export interface IssuedGitHubGrant {
@@ -315,6 +321,10 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
           block(res, 401, subject, 'grant expired or revoked')
           return
         }
+        if (!request.stillPermitted()) {
+          block(res, 401, subject, 'grant withdrawn: GitHub reads are no longer allowed unprompted')
+          return
+        }
         if (host !== GITHUB_API_HOST || !path.startsWith('/')) {
           block(res, 403, subject, `destination not in grant: ${host || '(none)'}`)
           return
@@ -326,6 +336,17 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
         if (path.split('?')[0] === '/graphql' && !graphqlBody) {
           block(res, 403, subject, 'read-only grant: GraphQL is read only as a POST query')
           return
+        }
+        // Every other path must be a plain REST path, checked as `gh_api_read`
+        // checks its endpoint. The relay URL is parsed, so a `.`/`..` segment
+        // (or its percent-encoding) would otherwise reach a path the checks
+        // above never saw, such as GraphQL over GET.
+        if (!graphqlBody) {
+          const endpoint = parseRestEndpoint(path)
+          if (!endpoint.ok) {
+            block(res, 403, subject, `not a plain GitHub API path: ${endpoint.error}`)
+            return
+          }
         }
         if (!allowed.includes(method) && !graphqlBody) {
           block(res, 403, subject, `read-only grant: ${method} is not a read`)

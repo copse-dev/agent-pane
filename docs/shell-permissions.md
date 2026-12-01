@@ -1022,7 +1022,11 @@ token) and replays the request to `https://api.github.com`.
   read-only run withholds it. Otherwise the contained command loses the raw tokens and gets no
   grant. The read authority is not limited to the agent's own `gh` call: every process the
   contained command starts (a test runner, a package script, a hook) can use the grant until the
-  command exits. An automation run's commands get no grant at all
+  command exits. Each request re-checks the setting and `gh_api_read`'s per-tool permission, so
+  turning the setting off or setting the tool to Ask or Block withdraws every live grant at once.
+  Requests must be plain REST paths, checked as `gh_api_read` checks its endpoint (no `.` or `..`
+  segments), and a `gh auth token` lookup is reused for at most 30 seconds, so a `gh auth logout`
+  reaches the broker too. An automation run's commands get no grant at all
   ([decision 11](plans/execution-runtime-security.md#binding-decisions)); they still lose the raw
   tokens. Neither does a contained background task that binds a port: it runs in its own host
   process, which drops the raw token variables from its own environment and the task's.

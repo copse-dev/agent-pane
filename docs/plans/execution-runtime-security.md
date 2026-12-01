@@ -358,7 +358,8 @@ observable from a test or a recorded thread spine. Unchecked items are open.
       off by default. A contained command gets a read-only grant, matching `gh_api_read`,
       and only while `gh_api_read` itself would run without a prompt in that turn (no
       per-tool Ask or Block). Every process the contained command starts holds that read
-      authority until it exits. A command approved to run outside the sandbox is not
+      authority until it exits, or until the setting is turned off or `gh_api_read` is set to
+      Ask or Block: each request re-checks both. A command approved to run outside the sandbox is not
       brokered: it runs with the account's normal GitHub access through gh's own on-disk
       login, and only loses the raw token variables. That is the explicit full-host escape
       R2 preserves, and a grant there broke gh's redirects to other GitHub hosts and
