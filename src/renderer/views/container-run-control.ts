@@ -97,6 +97,11 @@ const PHASE_LABEL: Record<ContainerRunProgress['phase'], string> = {
   failed: 'Failed',
 }
 
+/** A run the user stopped reads as stopped, not as a failure. */
+function phaseLabel(run: ContainerRunProgress): string {
+  return run.phase === 'failed' && run.stoppedByUser === true ? 'Stopped' : PHASE_LABEL[run.phase]
+}
+
 function isLive(progress: ContainerRunProgress | null): boolean {
   return progress !== null && progress.phase !== 'finished' && progress.phase !== 'failed'
 }
@@ -321,10 +326,13 @@ export function mountContainerRunControl(
     if (!run) {
       text.textContent = ''
       delete element.dataset['phase']
+      element.removeAttribute('data-stopped')
       onStateChanged()
       return
     }
     element.dataset['phase'] = run.phase
+    // A run the user stopped is not a failure, so it does not wear the danger hue.
+    element.toggleAttribute('data-stopped', run.phase === 'failed' && run.stoppedByUser === true)
     const result = run.record?.result
     const fetched = run.record?.carryOut.ref !== null && run.record?.carryOut.ref !== undefined
     const commits =
@@ -336,10 +344,12 @@ export function mountContainerRunControl(
     const summary =
       run.phase === 'finished' && result
         ? `${commits}, ${String(result.deferrals.length)} waiting for review.`
-        : run.phase === 'failed'
-          ? (run.error ?? 'The run did not complete.')
-          : `${run.model} · limited to the egress allowlist.`
-    text.textContent = `Container run: ${PHASE_LABEL[run.phase].toLowerCase()}. ${summary}`
+        : run.phase === 'failed' && run.stoppedByUser === true
+          ? 'Stopped by you.'
+          : run.phase === 'failed'
+            ? (run.error ?? 'The run did not complete.')
+            : `${run.model} · limited to the egress allowlist.`
+    text.textContent = `Container run: ${phaseLabel(run).toLowerCase()}. ${summary}`
     onStateChanged()
   }
 
@@ -716,7 +726,7 @@ export function mountContainerRunControl(
     const rows: HTMLElement[] = []
     const row = (label: string, value: string): HTMLElement =>
       el('div', { class: 'container-run-row' }, el('dt', {}, label), el('dd', {}, value))
-    rows.push(row('Phase', PHASE_LABEL[run.phase]))
+    rows.push(row('Phase', phaseLabel(run)))
     // What was asked. The dialog no longer holds the task while the run is in
     // flight, and reviewing what an unwatched run did means little without it.
     if (run.prompt) rows.push(row('Task', run.prompt))
@@ -960,6 +970,38 @@ export function mountContainerRunControl(
           })
       })
       actions.push(stop)
+      // Who answers the run's questions (R5): nobody by default, so they wait
+      // for review; here, on request, until it is turned off again.
+      const attended = run.attended === true
+      const attend = el(
+        'button',
+        { type: 'button', class: 'ui-btn ui-btn-secondary container-run-attend' },
+        attended ? 'Stop answering here' : 'Answer questions here',
+      )
+      attend.addEventListener('click', () => {
+        attend.disabled = true
+        void api.container
+          .attendRun(run.threadId, !attended)
+          .then((progress) => {
+            if (progress) update(progress)
+          })
+          .catch((error: unknown) => {
+            showErrorToast('Could not change who answers the run', error)
+          })
+          .finally(() => {
+            attend.disabled = false
+          })
+      })
+      actions.push(attend)
+      sections.push(
+        el(
+          'p',
+          { class: 'field-hint container-run-attend-hint' },
+          attended
+            ? 'The run asks you here before anything that would otherwise wait for review. Allowing it runs the command inside the container only.'
+            : 'The run is unattended: anything it would ask about waits for your review.',
+        ),
+      )
       sections.push(
         el(
           'p',
@@ -1164,6 +1206,8 @@ export function mountContainerRunControl(
           `Container run finished: ${String(result.commits.length)} commit(s) back, ${String(result.deferrals.length)} waiting for review.`,
           { variant: 'info', durationMs: 10_000 },
         )
+      } else if (progress.stoppedByUser === true) {
+        showToast('Container run stopped.', { variant: 'info', durationMs: 6_000 })
       } else {
         showToast(`Container run failed: ${progress.error ?? 'no result'}`, {
           variant: 'error',

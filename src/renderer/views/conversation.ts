@@ -16,6 +16,7 @@ import {
   wantedTranscriptRows,
 } from './transcript-rows.ts'
 import { createThreadArchiveReview } from './thread-archive-review.ts'
+import { importedSessionNotice } from './imported-session-notice.ts'
 import { createAgentAvatar, createAgentAvatarMotion } from '../dom/agent-avatar.ts'
 import {
   agentRouteModel,
@@ -202,6 +203,7 @@ import { createThreadProposalToolCard, isThreadProposalCall } from './thread-pro
 import { createReviewerInputToolCard } from './reviewer-input.ts'
 import { isReviewerInputCall } from '@shared/threads/reviewer-input.ts'
 import { renderSignature } from './render-signature.ts'
+import { setTranscriptImageSource } from './stored-tool-image-source.ts'
 import {
   cardStatus,
   createToolCardRefresher,
@@ -1650,10 +1652,10 @@ function createAcpContentBlock(
     if (context === 'tool' && previewImageDataUrls?.has(block.dataUrl)) {
       const img = el('img', {
         class: 'tool-result-preview-image',
-        src: block.dataUrl,
         alt: label,
         loading: 'lazy',
       })
+      setTranscriptImageSource(img, block.dataUrl)
       attachImageExpand(img, label)
       return el(
         'figure',
@@ -1664,10 +1666,10 @@ function createAcpContentBlock(
     }
     const img = el('img', {
       class: `message-image acp-content-image${context === 'tool' ? ' tool-result-image' : ''}`,
-      src: block.dataUrl,
       alt: label,
       loading: 'lazy',
     })
+    setTranscriptImageSource(img, block.dataUrl)
     attachImageExpand(img, label, imageGallery?.items, imageGallery?.index)
     return img
   }
@@ -2201,7 +2203,7 @@ function appendMessageContent(
     body.append(createMessageImages(msg.images))
   }
   // Reasoning usually sits above the answer. When this segment also has tools,
-  // it nests inside the tool rollup instead — collapsed view is just the italic
+  // it nests inside the tool rollup instead — collapsed view is just the rollup
   // summary heading. History renders as settled ("Reasoned").
   if (
     msg.role === 'assistant' &&
@@ -2493,7 +2495,7 @@ function syncReasoningEl(
 
 /**
  * Keep reasoning nested at the top of a turn rollup (and strip any leftover
- * body-level trail) so the collapsed chrome is only the italic summary.
+ * body-level trail) so the collapsed chrome is only the rollup summary.
  */
 function syncNestedRollupReasoning(
   card: HTMLElement,
@@ -2627,6 +2629,14 @@ const REOPENABLE_REASONING = '.msg-assistant:not(.msg-concise) .message-reasonin
 const BACKFILL_CHUNK_SIZE = 30
 /** Stands in for a row built without a signature, which matches no wanted row. */
 const UNSIGNED_ROW: TranscriptRowSignature = { patched: '', settled: '' }
+/**
+ * The id of a prompt's actions menu, for its trigger's `aria-controls`. It is
+ * derived from the thread and message so a reconciled row and a fresh rebuild
+ * of the same prompt produce identical markup; a counter made them differ.
+ */
+function userActionsMenuId(threadId: string, msgId: string): string {
+  return `msg-actions-menu-${threadId}-${msgId}`.replace(/[^A-Za-z0-9_-]/g, '_')
+}
 
 export function mountConversation(
   root: HTMLElement,
@@ -2637,6 +2647,7 @@ export function mountConversation(
   showAcpTransportNoiseDisclosure = (): boolean => store.getState().developerMode
   const scrollArea = el('div', { class: 'conversation-scroll' })
   const todoHost = el('div', { class: 'conversation-todos-host' })
+  const importedHost = el('div', { class: 'conversation-imported-host' })
   const desktop = options.host !== 'remote'
   const archiveReview = desktop ? createThreadArchiveReview(store, api) : null
   const appleDevelopmentHost = desktop
@@ -2680,7 +2691,7 @@ export function mountConversation(
   if (appleSuggestions) scrollArea.append(appleSuggestions.element)
   if (environmentSetupOffer) scrollArea.append(environmentSetupOffer.element)
   if (appleDevelopmentHost) scrollArea.append(appleDevelopmentHost)
-  scrollArea.append(todoHost, list, ...(archiveReview ? [archiveReview.element] : []))
+  scrollArea.append(importedHost, todoHost, list, ...(archiveReview ? [archiveReview.element] : []))
 
   // The concise turns the user opened to debug, by their prompts' ids. UI-only:
   // never persisted, and only those turns render in full (as with the setting
@@ -3776,8 +3787,7 @@ export function mountConversation(
   /**
    * Per-prompt actions. **Fork from here** branches the conversation as it stood
    * at that message into a new thread; **Resend** submits the prompt again as a
-   * fresh turn. Both are hover affordances on the user bubble, matching the
-   * assistant bubble's Copy.
+   * fresh turn. The actions follow the prompt text in the bubble footer.
    */
   function buildUserActions(threadId: string, msgId: string): HTMLElement {
     const fork = el(
@@ -3819,13 +3829,67 @@ export function mountConversation(
       runResend(threadId)
     })
     const sideChat = buildSideChatAction(threadId, msgId)
-    const actions = el(
+    const menuId = userActionsMenuId(threadId, msgId)
+    // A disclosure, not an ARIA menu: the revealed actions are ordinary buttons
+    // in the Tab order, so `aria-haspopup` would promise menu keys they lack.
+    const trigger = el(
+      'button',
+      {
+        class: 'msg-action msg-actions-trigger',
+        type: 'button',
+        title: 'Message actions',
+        'aria-label': 'Message actions',
+        'aria-expanded': 'false',
+        'aria-controls': menuId,
+      },
+      '⋯',
+    )
+    const menu = el(
       'div',
-      { class: 'msg-actions' },
+      { class: 'msg-actions-menu', id: menuId },
       fork,
       ...(sideChat ? [sideChat] : []),
       resend,
     )
+    // The trigger leads in the DOM so Tab goes from ⋯ into the actions it just
+    // revealed; CSS `order` keeps it at the end of the row.
+    const actions = el('div', { class: 'msg-actions' }, trigger, menu)
+    const closeActions = (): void => {
+      actions.classList.remove('is-open')
+      trigger.setAttribute('aria-expanded', 'false')
+      document.removeEventListener('click', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+    const closeOnOutsideClick = (event: MouseEvent): void => {
+      if (event.target instanceof Node && !actions.contains(event.target)) closeActions()
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      closeActions()
+      // Only an Escape pressed inside the row hands focus back to ⋯. One typed
+      // elsewhere, such as the composer's stop gesture, keeps its focus.
+      if (event.target instanceof Node && actions.contains(event.target)) trigger.focus()
+    }
+    actions.addEventListener('focusout', (event) => {
+      // Switching windows blurs too, but focus returns here; only a move
+      // elsewhere in the app dismisses the menu.
+      if (!document.hasFocus()) return
+      if (event.relatedTarget instanceof Node && actions.contains(event.relatedTarget)) return
+      closeActions()
+    })
+    trigger.addEventListener('click', () => {
+      if (actions.classList.contains('is-open')) {
+        closeActions()
+      } else {
+        actions.classList.add('is-open')
+        trigger.setAttribute('aria-expanded', 'true')
+        document.addEventListener('click', closeOnOutsideClick)
+        document.addEventListener('keydown', closeOnEscape)
+      }
+    })
+    actions.addEventListener('click', (event) => {
+      if (event.target !== trigger) closeActions()
+    })
     const message = getThreadById(store, threadId)?.messages.find((item) => item.id === msgId)
     if ((message?.images?.length ?? 0) > 0) {
       const imageCount = message?.images?.length ?? 0
@@ -3841,7 +3905,7 @@ export function mountConversation(
       resendWithoutImages.addEventListener('click', () => {
         runResend(threadId, false)
       })
-      actions.append(resendWithoutImages)
+      menu.append(resendWithoutImages)
     }
     return actions
   }
@@ -4129,6 +4193,12 @@ export function mountConversation(
     avatarMotion.setActive(header?.querySelector<HTMLImageElement>('.agent-avatar') ?? null)
   }
 
+  function syncImportedNotice(thread: Thread | null): void {
+    const notice = thread ? importedSessionNotice(thread) : null
+    if (notice) importedHost.replaceChildren(notice)
+    else importedHost.replaceChildren()
+  }
+
   function syncTodoPanel(): void {
     // P4: the plan panel is a level-2 declarative plugin contribution from
     // `copse.todos`. Historical rendering resolves from `thread.todos` (the
@@ -4398,6 +4468,7 @@ export function mountConversation(
    * and never again for the same rebuild (backfill only appends further up).
    */
   function finishThreadChrome(thread: Thread | null): void {
+    syncImportedNotice(thread)
     syncTodoPanel()
     appleDevelopmentHost?.dispatchEvent(new Event('apple-development-refresh'))
     // Inline review cards are rendered per message by appendMessageEl above.
