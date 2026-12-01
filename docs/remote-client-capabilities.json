@@ -127,6 +127,7 @@
       "client-actions:reply",
       "close-confirm:respond",
       "container:adopt-run",
+      "container:attend-run",
       "container:get-run",
       "container:model-availability",
       "container:run-thread",

@@ -57,6 +57,33 @@ const request = {
 }
 
 describe('deferral interception at the approval seam', () => {
+  it('defers a prompt nobody answered once the thread went unattended while it was open', async () => {
+    // A container run whose window stopped attending (R5): its open question
+    // comes back unavailable, and is queued as it would have been.
+    setApprovalHandler(async () => {
+      beginDeferralMode(THREAD)
+      return { approved: false, remember: false, resolution: 'unavailable' }
+    })
+    const error = await asRun(() =>
+      requestApproval(request).then(
+        () => null,
+        (err: unknown) => err,
+      ),
+    )
+    assert.equal(isDeferredApprovalError(error), true)
+    assert.equal((await readPendingDeferrals({ projectId: null, threadId: THREAD })).length, 1)
+  })
+
+  it('keeps an unavailable answer as it is on a thread that is still attended', async () => {
+    setApprovalHandler(async () => ({
+      approved: false,
+      remember: false,
+      resolution: 'unavailable',
+    }))
+    const response = await asRun(() => requestApproval(request))
+    assert.equal(response.resolution, 'unavailable')
+  })
+
   it('throws instead of prompting, and never opens the handler', async () => {
     let handlerCalls = 0
     setApprovalHandler(async () => {
