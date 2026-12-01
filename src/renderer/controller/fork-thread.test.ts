@@ -166,3 +166,48 @@ test('does not insert copied prompts when main cannot create the fork atomically
   assert.equal(store.getState().activeThreadId, threadId)
   assert.equal(store.getState().threads.length, 1)
 })
+
+test("shows the fork Main stored, with its canonical prompt, rather than the window's copy", async () => {
+  const store = createProjectStore()
+  const { threadId } = seedConversation(store)
+  const base = createFakeApi()
+  const api: ApiClient = {
+    ...base,
+    threads: {
+      ...base.threads,
+      fork: (_projectId: string, _source: string, target: Thread) => {
+        const [first, ...rest] = target.messages
+        if (!first) throw new Error('empty fork')
+        const thread = { ...target, messages: [{ ...first, content: 'Canonical' }, ...rest] }
+        return Promise.resolve({ source: 'copied', messageCount: 4, thread })
+      },
+    },
+  }
+
+  const result = await forkThread(store, api, threadId)
+
+  assert.ok(result)
+  assert.equal(getThread(store, result.threadId).messages[0]?.content, 'Canonical')
+})
+
+test('leaves a fork out of a project the user switched to while it was created', async () => {
+  const store = createProjectStore()
+  const { threadId } = seedConversation(store)
+  const base = createFakeApi()
+  const api: ApiClient = {
+    ...base,
+    threads: {
+      ...base.threads,
+      fork: () => {
+        store.setState({ activeProjectId: 'project-2', threads: [], activeThreadId: null })
+        return Promise.resolve({ source: 'copied', messageCount: 4 })
+      },
+    },
+  }
+
+  const result = await forkThread(store, api, threadId)
+
+  assert.ok(result)
+  assert.deepEqual(store.getState().threads, [])
+  assert.equal(store.getState().activeThreadId, null)
+})
