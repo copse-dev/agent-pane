@@ -414,6 +414,21 @@ describe('ACP inline visualization reference', () => {
       return { hidden: root?.hidden ?? false, marks: surface?.childElementCount ?? -1 }
     })
     expect(sentState).toEqual({ hidden: false, marks: 1 })
+    // The success notice expires after 2.5 seconds. Capture the settled page,
+    // rather than racing that timer between after-send and scrolled images.
+    // Observe the real toast lifecycle; errors remain covered by the guard.
+    await browser.waitUntil(
+      async () =>
+        browser.execute(
+          () =>
+            ![...document.querySelectorAll('.toast-info')].some(
+              (toast) =>
+                toast.textContent ===
+                'Added annotated screenshot of Tool rollup approaches to the thread.',
+            ),
+        ),
+      { timeout: 5_000, timeoutMsg: 'expected the annotation success notice to expire' },
+    )
     await saveAppViewportScreenshot('browser-canvas-annotation-after-send.png')
     await expect($('.attachment-chips .image-chip img')).toHaveAttribute(
       'src',
