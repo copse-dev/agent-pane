@@ -649,6 +649,10 @@
       "sha256": "22ace61d1ce5dc67fd5ab0a6fa2294395cbc7621c734ffb75bf541030423354b",
       "bytes": 21914
     },
+    "approval-read-outside-folder.png": {
+      "sha256": "2d2de456c476d97ef7a9fc40c5178d2b97755e9bb930b86227374bb9f0e74168",
+      "bytes": 43498
+    },
     "approval-reasons-list.png": {
       "sha256": "acc4ba546c86854fd1698bd1d90a633a6ab90b946f38f4c6bb0af5966c6fc1c0",
       "bytes": 70674
@@ -5116,6 +5120,14 @@
     "settings-read-terminal.png": {
       "sha256": "d6c76b0acf83976023b0782f787de48e25e0ebcc45634d1f2b4fe3fce21450aa",
       "bytes": 333333
+    },
+    "settings-sandbox-read-access.png": {
+      "sha256": "2869649c78e8df696c569bcb7058bda066a9373f45eb398ed4e477f667c7e875",
+      "bytes": 382120
+    },
+    "settings-sandbox-read-lockdown.png": {
+      "sha256": "5c8f24c234447533ec41b4d18f06fbea04b9ff66f8a7dcde689337adab3e786f",
+      "bytes": 250503
     },
     "settings-save-no-error.png": {
       "sha256": "7323e11028ead3a235d6135d4c7baa0f2a0a3f7f11baf54e497e86f8b7b34718",

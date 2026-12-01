@@ -24,6 +24,7 @@ import {
   webApprovalDetails,
   threadAccessApproval,
 } from './approval-copy.ts'
+import { KEEP_FOR_PROJECT_READ_FOOTER, keepForProjectReadLabel } from './sandbox-read-access.ts'
 
 const FIXED_TIME = Date.UTC(2026, 6, 17, 9, 0, 0)
 const SIDE_CHATS_MAIN_ID = '7b3e9a10-5c2d-4f6e-8a41-0d9c2b7e5f13'
@@ -154,6 +155,10 @@ export interface DemoScenario {
     approveLabel?: string
     collapseDetails?: boolean
     approveOnceLabel?: string
+    allowTurnTreeLease?: boolean
+    turnTreeLeaseLabel?: string
+    turnTreeLeaseDefault?: boolean
+    turnTreeLeaseSubject?: string
   }[]
   /** Seed `ask_user` questions so a browser spec can answer them from the Activity view. */
   askUserRequests?: readonly {
@@ -4089,6 +4094,24 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
       '/home/mira/harbor-board',
     ),
   },
+  // The read-outside prompt for a sibling checkout: the chat grant is the
+  // primary action, keeping the folder for the project an unticked box.
+  approvalRiskScenario('approval-read-outside-folder', {
+    id: 'read-outside-folder',
+    title: 'Allow read access outside of the project?',
+    body: 'rg --files ~/code/harbor-api',
+    bodyAdvice:
+      'The agent requests read access to this path for this thread:\n• ~/code/harbor-api\n\n⚠️ A listed directory can contain sensitive files. Approving it also covers files nested inside it.',
+    bodyFooter: KEEP_FOR_PROJECT_READ_FOOTER,
+    type: 'shell',
+    collapseDetails: true,
+    approveLabel: 'Allow reads for this chat',
+    approveOnceLabel: 'Approve this command',
+    allowTurnTreeLease: true,
+    turnTreeLeaseLabel: keepForProjectReadLabel(1),
+    turnTreeLeaseDefault: false,
+    turnTreeLeaseSubject: 'project-read:/home/mira/code/harbor-api',
+  }),
   approvalRiskScenario('approval-port-binding', {
     id: 'port-binding-pending',
     threadId: 'demo-approval-port-binding-thread',
