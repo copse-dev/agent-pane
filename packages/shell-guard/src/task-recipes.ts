@@ -529,7 +529,8 @@ function packageScript(
     if (dir) {
       const value = dir[1] ?? argv[(index += 1)]
       if (value === undefined || /[$`*?[{~]/.test(value)) return null
-      from = resolve(from, value)
+      // A repeated option replaces the earlier one, as npm's and pnpm's config does.
+      from = resolve(cwd, value)
     } else rest.push(arg)
   }
   const words = rest.filter((arg) => !arg.startsWith('-'))

@@ -179,6 +179,13 @@ describe('harm gate: review follow-ups', () => {
         scripts: { wipe: 'rm -rf ../../../outside' },
       }),
     })
+    // The last `--prefix` chooses the package.
+    asks('npm run wipe --prefix packages/app --prefix packages/other', {
+      [`${workspace}/packages/app/package.json`]: JSON.stringify({ scripts: { wipe: 'echo ok' } }),
+      [`${workspace}/packages/other/package.json`]: JSON.stringify({
+        scripts: { wipe: 'rm -rf ../../../outside' },
+      }),
+    })
     // npm does not read `--dir`, so the current package's script runs.
     asks('npm run wipe --dir packages/app', {
       [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'rm -rf ../outside' } }),
