@@ -18,6 +18,9 @@
  * `KEY_REQUEST`/`KEY` on stream 0 hand the run's provider key to the worker
  * (decision A17): it never enters the container's configuration or any
  * process's initial environment, and the host answers it once.
+ * `CONTROL` on stream 0 carries one JSON message either way about the run
+ * itself (`run-control.ts`): whether someone is answering its questions, and
+ * the questions and answers.
  *
  * Flow control is the byte stream's own: a frame that does not fit is held
  * until the pipe drains, and a stream whose reader is slow pauses the whole
@@ -39,6 +42,7 @@ export const FRAME = {
   PONG: 8,
   KEY_REQUEST: 9,
   KEY: 10,
+  CONTROL: 11,
 } as const
 
 export interface Frame {
@@ -48,6 +52,8 @@ export interface Frame {
 }
 
 const HEADER_BYTES = 9
+/** Control messages kept for a listener still to come; the newest win. */
+const MAX_UNHEARD_CONTROL = 32
 /** More than any client writes at once; a frame beyond it is a corrupt link. */
 const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 /** Split large writes so one stream cannot hold the pipe for long. */
@@ -226,6 +232,9 @@ export class EgressLink implements LinkCore {
   private readonly input: Readable
   private readonly output: EgressLinkOutput
   private readonly handlers: EgressLinkHandlers
+  private controlListener: ((payload: string) => void) | null = null
+  /** Control messages that arrived before anyone listened, oldest first. */
+  private readonly unheardControl: string[] = []
   private readonly reader = new FrameReader()
   private readonly streams = new Map<number, MuxStream>()
   private readonly opening = new Map<
@@ -372,6 +381,21 @@ export class EgressLink implements LinkCore {
 
   // -- both ----------------------------------------------------------------
 
+  /** Send one `CONTROL` message to the other end. */
+  control(payload: string): void {
+    this.send(0, FRAME.CONTROL, payload)
+  }
+
+  /**
+   * Take the other end's `CONTROL` messages, starting with any that arrived
+   * before this was called: the guest claims its link first and learns what
+   * to do with them later.
+   */
+  listenControl(listener: (payload: string) => void): void {
+    this.controlListener = listener
+    for (const payload of this.unheardControl.splice(0)) listener(payload)
+  }
+
   send(id: number, type: number, payload: Buffer | string, done?: (error?: Error) => void): void {
     if (this.closed) {
       done?.(new Error('egress link is closed'))
@@ -459,6 +483,13 @@ export class EgressLink implements LinkCore {
       case FRAME.KEY:
         this.keyRequests.shift()?.resolve(frame.payload.toString('utf8'))
         return
+      case FRAME.CONTROL: {
+        const payload = frame.payload.toString('utf8')
+        if (this.controlListener) this.controlListener(payload)
+        else if (this.unheardControl.push(payload) > MAX_UNHEARD_CONTROL)
+          this.unheardControl.shift()
+        return
+      }
       default:
         this.streams.get(frame.id)?.receive(frame)
     }

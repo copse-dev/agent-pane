@@ -60,6 +60,7 @@ import { safeJsonParse } from '@shared/safe-json.ts'
 import { z } from 'zod'
 import { decodeWorkerPhase, type WorkerPhase } from './worker-events.ts'
 import { EgressBroker, hostLocalAliasRefusal } from './egress-broker.ts'
+import { HostRunControl, type RunAttendance } from './run-control.ts'
 import { HostInference } from './host-inference.ts'
 import { HOST_INFERENCE_TARGET } from './host-inference-wire.ts'
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
@@ -1181,6 +1182,19 @@ export async function teardownRuntime(
   return engine === 'apple' ? teardownAppleRuntime(runtimeId) : teardownDockerRuntime(runtimeId)
 }
 
+/**
+ * Clean up after a run whose host process is gone (`run-host.ts`): what the
+ * runner's own `finally` would have removed, the staged copy of the user's
+ * sign-in, and the container, which the sweep leaves alone while it runs.
+ */
+export async function teardownLostRuntime(
+  runtimeId: string,
+  engine?: ThreadContainerEngine,
+): Promise<'removed' | 'already-gone' | 'failed'> {
+  removeStagedLogin(join(copseDataRoot(), 'runtimes', runtimeId))
+  return teardownRuntime(runtimeId, engine)
+}
+
 async function teardownDockerRuntime(
   runtimeId: string,
 ): Promise<'removed' | 'already-gone' | 'failed'> {
@@ -1341,7 +1355,7 @@ export async function listManagedVolumes(
 export interface OrphanSweep {
   /** Runtimes whose container and volume are gone now. */
   removed: string[]
-  /** Runtimes still running — another app instance's, or one this host lost and that is winding itself down. */
+  /** Runtimes still running — another app instance's or run host's, or one whose host is gone and that is winding itself down. */
   skipped: string[]
   /** Runtimes Docker would not let go of. */
   failed: string[]
@@ -1865,6 +1879,11 @@ export interface RunThreadOptions {
   signal?: AbortSignal
   /** Host-side canary value; defaults to a random marker exported to the child env. */
   canary?: string
+  /**
+   * Who answers the guest's questions while the run goes (R5). Without it, or
+   * while nobody attends, the guest defers them.
+   */
+  attendance?: RunAttendance
 }
 
 const STOPPED_BEFORE_START = 'Stopped by you before the container started'
@@ -2058,6 +2077,7 @@ async function runThreadInContainerLeased(
   let teardown: ThreadContainerRecord['teardown']
   let cleanupError: string | null = null
   let attached: ChildProcess | null = null
+  let control: HostRunControl | null = null
   try {
     if (options.signal?.aborted) throw new Error(STOPPED_BEFORE_START)
     options.onPhase?.('running')
@@ -2101,6 +2121,20 @@ async function runThreadInContainerLeased(
         log(`[guest] ${line}`)
       },
     })
+    // The link exists once the container is attached: say who answers.
+    if (options.attendance && broker.attached()) {
+      control = new HostRunControl(
+        (payload) => {
+          broker.control(payload)
+        },
+        options.attendance,
+        log,
+      )
+      const host = control
+      broker.listenControl((payload) => {
+        host.receive(payload)
+      })
+    }
     await untilStarted(engine, containerName(runtimeId), attached)
     const waited = await waitForContainer(
       containerName(runtimeId),
@@ -2112,6 +2146,7 @@ async function runThreadInContainerLeased(
     if (waited.timedOut) log('[thread-container] wall-clock budget reached; container stopped')
     if (cleanupError !== null) log(`[thread-container] cleanup problem: ${cleanupError}`)
   } finally {
+    control?.close()
     inference?.stop()
     broker.stop()
     try {

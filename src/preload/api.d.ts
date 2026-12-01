@@ -84,6 +84,8 @@ import type {
   GitCommittedChanges,
   GitFileDiff,
   GitStatusResult,
+  GitLineSelection,
+  GitStageResult,
   ThreadChangeSummary,
   GitBranchStatus,
   ThreadWorktreeAttachment,
@@ -132,6 +134,7 @@ import type { AcpAgentProbe, AcpAuthStatus, AcpAutoSetupResult } from '@shared/t
 import type { ExternalEditorList } from '@shared/types/editors.ts'
 import type {
   PreparedThreadCheckout,
+  ThreadBaseFallback,
   ThreadCheckoutPreview,
   ThreadWorktree,
   ThreadWorktreeChoice,
@@ -276,8 +279,17 @@ export interface ApiClient {
     get: () => Promise<string | null>
     set: (root: string, sshHost?: string) => Promise<string>
     isTrusted: () => Promise<boolean>
-    setTrusted: (trusted: boolean) => Promise<McpServerStatus[]>
-    unsandboxedProjectHooks: () => Promise<{ event: string; command: string }[]>
+    /** With `expectedRoot`, refuses unless that is still the window's workspace. */
+    setTrusted: (trusted: boolean, expectedRoot?: string) => Promise<McpServerStatus[]>
+    /** Trust the project an open shell prompt offered; leaves the prompt unanswered. */
+    trustFromApproval: (approvalId: string) => Promise<true>
+    /** The offered project's name and `sandbox: false` hooks, or null once the prompt is gone. */
+    trustOfferDetails: (approvalId: string) => Promise<{
+      name: string
+      unsandboxedHooks: { event: string; command: string }[]
+    } | null>
+    /** Hooks of `root` (default: the window's workspace) that declare `sandbox: false`. */
+    unsandboxedProjectHooks: (root?: string) => Promise<{ event: string; command: string }[]>
     createNewProject: (name: string, parentDir: string) => Promise<string>
     pickParentDirectory: () => Promise<string | null>
     getHomeDirectory: () => Promise<string>
@@ -349,6 +361,8 @@ export interface ApiClient {
     getRun: (threadId: string) => Promise<ContainerRunProgress | null>
     /** Stop a live run; closing the dialog does not. Resolves to the run's snapshot. */
     stopRun: (threadId: string) => Promise<ContainerRunProgress | null>
+    /** Answer the run's questions in this window, or stop answering them. */
+    attendRun: (threadId: string, on: boolean) => Promise<ContainerRunProgress | null>
     /**
      * Cherry-pick a finished run's commits onto the thread's checkout, so the
      * thread continues from them (decision A13). Resolves to what was applied
@@ -408,6 +422,8 @@ export interface ApiClient {
       model?: string,
       /** Branch the blank-thread footer picker selected to start from. */
       baseBranch?: string,
+      /** Where to start when `baseBranch` is absent; main defaults to `default-branch`. */
+      baseFallback?: ThreadBaseFallback,
     ) => Promise<PreparedThreadCheckout>
     renameCheckoutBranch: (
       projectId: string,
@@ -489,6 +505,8 @@ export interface ApiClient {
         turnTreeLeaseLabel?: string
         turnTreeLeaseDefault?: boolean
         turnTreeLeaseSubject?: string
+        /** Workspace trust is the only reason this shell prompt is asking. */
+        workspaceTrustOffer?: { root: string }
       }) => void,
     ) => () => void
     onApprovalCancelled: (handler: (req: { id: string }) => void) => () => void
@@ -620,7 +638,13 @@ export interface ApiClient {
   }
   closeConfirm: {
     respond: (id: string, confirmed: boolean) => Promise<void>
-    onRequest: (handler: (req: { id: string }) => void) => () => void
+    onRequest: (
+      handler: (req: {
+        id: string
+        continuesAfterQuit?: boolean
+        containerRunThreads?: string[]
+      }) => void,
+    ) => () => void
   }
   sshWorkspace: {
     listHosts: () => Promise<import('@shared/types/ssh-workspace.ts').SshWorkspaceHost[]>
@@ -628,6 +652,15 @@ export interface ApiClient {
     getStates: () => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
     listCredentialHostIds: () => Promise<string[]>
     forgetCredentials: (hostId: string) => Promise<void>
+    /** Providers this host has a key of its own for; the keys stay in main. */
+    listHostKeyProviders: (hostId: string) => Promise<string[]>
+    /** Keep a key made for this host alone, or forget it when empty; false when it cannot be encrypted. */
+    setHostKey: (hostId: string, provider: string, key: string) => Promise<boolean>
+    /** Whether this host's turns take this computer's own keys ("keep running while closed"). */
+    hostUsesOwnKeys: (hostId: string) => Promise<boolean>
+    /** Opt a host in to, or out of, taking this computer's own keys; false for a host not configured. */
+    setHostUsesOwnKeys: (hostId: string, on: boolean) => Promise<'saved' | 'declined' | 'missing'>
+    forgetHostKeys: (hostId: string) => Promise<void>
     connect: (
       hostId: string,
     ) => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
@@ -761,6 +794,11 @@ export interface ApiClient {
       projectId: string,
       threadId: string,
     ) => Promise<import('@shared/types').Message[]>
+    /**
+     * The image a `copse-stored-image:` reference names (see
+     * `@shared/threads/stored-tool-image.ts`), or null when it is gone.
+     */
+    storedToolImage: (url: string) => Promise<string | null>
     onPrRefs: (
       handler: (
         projectId: string,
@@ -865,6 +903,15 @@ export interface ApiClient {
     ) => Promise<import('@shared/types').ThreadCatalogHit[]>
     /** Store dirs with threads but no project entry — orphans to re-attach (#997). */
     listOrphans: () => Promise<import('@shared/types').OrphanProjectStore[]>
+    /** Saved Claude Code and Codex CLI sessions that ran in this project's folder. */
+    listExternalSessions: (
+      projectId: string,
+    ) => Promise<import('@shared/types').ExternalSessionList>
+    /** Import those sessions (by key) as threads; returns the threads it created. */
+    importExternalSessions: (
+      projectId: string,
+      keys: string[],
+    ) => Promise<import('@shared/types').ExternalSessionImportResult>
   }
   archive: {
     /**
@@ -1628,6 +1675,24 @@ export interface ApiClient {
     /** HEAD commit + dirty state snapshot for a prompt about to be sent. */
     promptState: (projectId: string, threadId: string) => Promise<GitPromptState>
     checkoutBranch: (projectId: string, threadId: string, branch: string) => Promise<void>
+    /** Stage (`staged: true`) or unstage a Changes pane row. Only the index changes. */
+    setPathStaged: (
+      projectId: string,
+      threadId: string,
+      path: string,
+      staged: boolean,
+    ) => Promise<GitStageResult>
+    /**
+     * Stage the unstaged changes (or unstage the staged ones) that a line
+     * selection in the diff touches. Only the index changes.
+     */
+    setLinesStaged: (
+      projectId: string,
+      threadId: string,
+      path: string,
+      staged: boolean,
+      selection: GitLineSelection,
+    ) => Promise<GitStageResult>
     listBranches: (projectId: string, threadId: string) => Promise<GitBranchInfo[]>
     getDefaultBranch: (projectId: string, threadId: string) => Promise<string | null>
     /** The pre-session worktree backup taken this session, or null when none. */
@@ -1681,6 +1746,22 @@ export interface ApiClient {
     rerunFailedRuns: (owner: string, repo: string, number: number) => Promise<PrActionResult>
     /** Approve the pull request. */
     approvePr: (owner: string, repo: string, number: number) => Promise<PrActionResult>
+    /** Reply to an inline review thread on the PR. Never retried automatically. */
+    replyToReviewThread: (
+      owner: string,
+      repo: string,
+      number: number,
+      threadId: string,
+      body: string,
+    ) => Promise<PrActionResult>
+    /** Resolve (`true`) or reopen (`false`) an inline review thread on the PR. */
+    setReviewThreadResolved: (
+      owner: string,
+      repo: string,
+      number: number,
+      threadId: string,
+      resolved: boolean,
+    ) => Promise<PrActionResult>
     /** Mark a draft pull request ready for review. */
     markPrReady: (owner: string, repo: string, number: number) => Promise<PrActionResult>
     /** Enable merge-when-ready (auto-merge) with the repo's preferred strategy. */
