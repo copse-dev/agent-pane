@@ -18,7 +18,10 @@ import {
   armGuardedYolo,
   disableGuardedYolo,
 } from '../services/security/guarded-yolo.ts'
-import { GUARDED_YOLO_CONTAIN_FIRST_SETTING } from '../services/security/command-routing-config.ts'
+import {
+  GUARDED_YOLO_CONTAIN_FIRST_SETTING,
+  shellReadGrantTargets,
+} from '../services/security/command-routing-config.ts'
 import { setWorkspaceTrusted } from '../services/security/workspace-trust.ts'
 import { setSetting } from '../services/storage/settings.ts'
 import { setWorkspaceRootForTest } from '../services/workspace.ts'
@@ -525,6 +528,42 @@ describe('run_shell under Guarded YOLO contain-first', () => {
     )
     return { prompts, outcome, wrapped, base }
   }
+
+  // Guarded YOLO answers no read-access question, so without contain-first an
+  // outside read widens the seatbelt to its path. With it on, only an explicit
+  // grant may; any other read meets the ordinary sandbox boundary.
+  it('widens reads only for explicitly granted paths when the setting is on', async () => {
+    const base = await realpath(await mkdtemp(join(tmpdir(), 'copse-contain-first-read-')))
+    const root = join(base, 'project')
+    await mkdir(root)
+    await writeFile(join(base, 'notes.md'), 'todo\n')
+    cleanups.push(async () => rm(base, { recursive: true, force: true }))
+    cleanups.push(setWorkspaceRootForTest(root))
+    const threadId = 'contain-first-read'
+    armGuardedYolo(threadId)
+    activateGuardedYoloForRun(threadId)
+    cleanups.push(() => {
+      disableGuardedYolo(threadId)
+    })
+    mock.method(SandboxManager, 'isSandboxingEnabled', () => true)
+    setProjectSandboxEnabled(true)
+    cleanups.push(() => {
+      setProjectSandboxEnabled(false)
+      mock.restoreAll()
+    })
+    const roots = { projectRoot: root, executionRoot: root }
+    const command = `cat ${join(base, 'notes.md')}`
+    const targets = (): string[] | null =>
+      runWithActiveRunIdentity(threadId, () => shellReadGrantTargets(command, roots, root))
+
+    await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
+    assert.ok(targets(), 'without contain-first the read widens the seatbelt')
+    await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, true)
+    cleanups.push(async () => {
+      await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
+    })
+    assert.equal(targets(), null)
+  })
 
   it('runs an external command outside the sandbox when the setting is off', async () => {
     const { outcome, wrapped, prompts, base } = await runGuarded('echo hi > ../outside.txt', {

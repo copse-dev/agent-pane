@@ -1744,7 +1744,10 @@ export async function ensureShellCommandPermitted(
   // harm gate's one-time confirmation, as every such command does in standard
   // mode without a sandbox. Trusted commands, a remote (SSH) workspace, where
   // the local sandbox never applies, and an ACP agent's own commands are left
-  // as they are, matching where contain-first applies with a sandbox.
+  // as they are, matching where contain-first applies with a sandbox. A scope
+  // verdict of `sandbox` alone is not containment here (`npm test` runs the
+  // repository's own scripts on the host), so only a structurally read-only
+  // command that stays in the project runs unasked.
   if (
     guardedYolo &&
     effectiveAction === 'allow' &&
@@ -1753,7 +1756,10 @@ export async function ensureShellCommandPermitted(
     !spawnRunsOnSshTarget(workspaceRoot) &&
     guardedYoloContainFirstRequested(runThread) &&
     routeShellCommand(command, currentAgentRoots(), routingTool).outcome !== 'allow' &&
-    analyzeShellCommand(command, workspaceRoot).verdict !== 'sandbox'
+    !(
+      isStructurallyReadOnlyShellCommand(command) &&
+      analyzeShellCommand(command, workspaceRoot).verdict === 'sandbox'
+    )
   ) {
     const reasons = [CONTAIN_FIRST_NO_SANDBOX_REASON]
     const approved = await promptGuardedYoloHarm(command, reasons, false, opts.signal)
