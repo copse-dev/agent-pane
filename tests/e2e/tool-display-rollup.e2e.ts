@@ -6,6 +6,7 @@ import {
   E2E_SCREENSHOT_DIR,
   saveAppScreenshot,
   saveElementScreenshot,
+  parkPointer,
 } from './helpers/screenshot.ts'
 
 describe('tool call turn rollup', () => {
@@ -125,7 +126,33 @@ describe('tool call turn rollup', () => {
       if (list) list.scrollTop = 0
     })
     await $('.context-wheel.has-breakdown').waitForDisplayed({ timeout: 15_000 })
-    await saveAppScreenshot('tool-display-rollup-collapsed.png')
+    await saveAppScreenshot('tool-display-rollup-collapsed.png', undefined, async () => {
+      // Capture resize can re-pin the transcript after the earlier scroll.
+      await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Tool rollup transcript is missing')
+        list.scrollTop = 0
+      })
+      await browser.waitUntil(
+        () => browser.execute(() => document.querySelector('.messages-list')?.scrollTop === 0),
+        { timeout: 5_000, timeoutMsg: 'Tool rollup capture must retain its opening prompt' },
+      )
+      const prompt = await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        const text = list?.querySelector('.msg-user .message-text')
+        if (!list || !text) throw new Error('Opening tool-rollup prompt is missing')
+        const bounds = text.getBoundingClientRect()
+        const viewport = list.getBoundingClientRect()
+        return {
+          text: text.textContent,
+          fullyVisible: bounds.top >= viewport.top && bounds.bottom <= viewport.bottom,
+        }
+      })
+      expect(prompt.fullyVisible).toBe(true)
+      expect(prompt.text).toBe(
+        'When I open settings the chat model select flickers away and takes a while to come back. Same for the usage graph buttons — they show the button with no text. If we need to delay, hide the whole button, not just the label.',
+      )
+    })
   })
 
   it('expands the run into one step per message, each with its own reasoning and tools', async () => {
@@ -258,6 +285,63 @@ describe('tool call turn rollup', () => {
     expect(iconColors.failure).toBeTruthy()
     expect(iconColors.success).not.toBe(iconColors.failure)
 
-    await saveAppScreenshot('tool-display-rollup-expanded.png')
+    await saveAppScreenshot('tool-display-rollup-expanded.png', undefined, async () => {
+      // Interaction scrolls the mixed step into view. Restore the overview
+      // after capture resize so the pinned user prompt cannot cover its header.
+      await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Tool rollup transcript is missing')
+        list.scrollTop = 0
+      })
+      await browser.waitUntil(
+        () => browser.execute(() => document.querySelector('.messages-list')?.scrollTop === 0),
+        { timeout: 5_000, timeoutMsg: 'Expanded tool rollup must retain its complete overview' },
+      )
+      await browser.execute(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                resolve()
+              })
+            }),
+          ),
+      )
+      await parkPointer()
+      const targets = await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Tool rollup transcript is missing')
+        const viewport = list.getBoundingClientRect()
+        return [
+          '.msg-user .message-text',
+          '.tool-card-rollup[data-rollup-key="run"] > .tool-card-header .tool-name',
+          '[data-step-message-id="msg-assistant-reads"] .message-reasoning[open]',
+          '.msg > .tool-card[data-status="error"]',
+        ].map((selector) => {
+          const element = list.querySelector(selector)
+          if (!element) throw new Error(`Missing expanded rollup capture target: ${selector}`)
+          const box = element.getBoundingClientRect()
+          const fullyVisible = box.top >= viewport.top && box.bottom <= viewport.bottom
+          const unobscured = [
+            [box.left + 4, box.top + 4],
+            [box.right - 4, box.top + 4],
+            [box.left + 4, box.bottom - 4],
+            [box.right - 4, box.bottom - 4],
+          ].every(([x, y]) => {
+            if (x == null || y == null) return false
+            const hit = document.elementFromPoint(x, y)
+            return hit === element || (hit != null && element.contains(hit))
+          })
+          return { selector, fullyVisible, unobscured }
+        })
+      })
+      for (const target of targets) {
+        expect(target).toEqual({
+          selector: target.selector,
+          fullyVisible: true,
+          unobscured: true,
+        })
+      }
+    })
   })
 })

@@ -317,6 +317,45 @@ describe('footer branch status', () => {
       assert.equal(document.querySelector('.toast-error'), null)
     })
 
+    it('keeps the base-branch warning when passive status names the current base', async () => {
+      const store = detachedStore()
+      const value = store.getState().threads[0]
+      assert.ok(value)
+      store.setState({
+        threads: [
+          {
+            ...value,
+            gitBranch: 'main',
+            worktreeChoice: 'worktree',
+            worktree: {
+              path: '/repo/thread-checkout',
+              branch: 'copse/thread-branch',
+              baseBranch: 'main',
+              baseCommit: 'a'.repeat(40),
+              createdAt: 1,
+              seededFromDirtyProject: false,
+            },
+          },
+        ],
+      })
+      const host = mountDetached(
+        {
+          branchStatus: async () => ({ currentBranch: 'main', pr: null }),
+          worktreeAttachment: async () => ({
+            state: 'on-base-branch',
+            branch: 'copse/thread-branch',
+            baseBranch: 'main',
+          }),
+        },
+        store,
+      )
+      await settle()
+      const trigger = qsRequired<HTMLButtonElement>(host, '.footer-branch-status')
+      assert.ok(trigger.classList.contains('is-detached'))
+      assert.match(trigger.title, /on main, its base branch, instead of copse\/thread-branch/)
+      assert.equal(qsRequired<HTMLButtonElement>(host, '.branch-reattach-button').hidden, true)
+    })
+
     it('offers a reattach that puts the checkout back on its branch', async () => {
       let attached = false
       const reattachCalls: string[] = []
