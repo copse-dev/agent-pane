@@ -145,6 +145,32 @@ describe('containerRunToolCall', () => {
     )
   })
 
+  it('keeps what was watched of a run that ended without a record, settled, with its log', () => {
+    const failed = containerRunToolCall(
+      progress({
+        phase: 'failed',
+        runtimeId: 'run-1',
+        finishedAt: 2_000,
+        error: 'The run host stopped before the run finished',
+        log: ['[worker] lost'],
+        transcript: [
+          {
+            id: 'guest-1',
+            role: 'assistant',
+            content: 'Running the lint',
+            toolCalls: [{ id: 'c1', name: 'run', args: {}, status: 'running', result: null }],
+          },
+        ],
+      }),
+    )
+    const messages = failed.subagent?.messages ?? []
+    assert.deepEqual(
+      messages.map((m) => m.content),
+      ['Running the lint', '```text\n[worker] lost\n```'],
+    )
+    assert.equal(messages[0]?.toolCalls[0]?.status, 'error', 'nothing is still running')
+  })
+
   it('settles into the record: transcript as the timeline, the review as the result', () => {
     const finished = progress({
       phase: 'finished',

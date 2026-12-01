@@ -226,6 +226,18 @@ function logMessage(progress: ContainerRunProgress): SubagentMessage | null {
   }
 }
 
+/** A watched turn whose run is over: a call it never saw finish did not. */
+function settleWatched(messages: readonly SubagentMessage[]): SubagentMessage[] {
+  return messages.map((message) => ({
+    ...message,
+    toolCalls: message.toolCalls.map((call) =>
+      call.status === 'running'
+        ? { ...call, status: 'error', result: 'no result: the run ended before this tool finished' }
+        : call,
+    ),
+  }))
+}
+
 /** The tool call the card is, rebuilt whole from one progress snapshot. */
 export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
   const id = containerRunToolCallId(progress)
@@ -241,9 +253,17 @@ export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
     report: progress.record?.result?.finalText ?? null,
   }
   // The record's transcript once the run ends; until then what the turn has
-  // come to so far (R5), which takes the log's place while the turn moves.
-  const transcript = progress.record ? progress.record.transcript : (progress.transcript ?? [])
-  const watching = progress.record === null && transcript.length > 0
+  // come to so far (R5), which takes the log's place while the turn moves. A
+  // run that ended without a record keeps what was watched, with nothing
+  // still running, and shows its log again for why it ended.
+  const ended = progress.phase === 'finished' || progress.phase === 'failed'
+  const watched = progress.transcript ?? []
+  const transcript = progress.record
+    ? progress.record.transcript
+    : ended
+      ? settleWatched(watched)
+      : watched
+  const watching = !ended && transcript.length > 0
   const log = watching ? null : logMessage(progress)
   const session: SubagentSession = {
     id: progress.runtimeId ?? id,

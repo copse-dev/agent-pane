@@ -45,7 +45,38 @@ export function liveTranscript(chunks: readonly StreamChunk[]): SubagentMessage[
     })
     if (JSON.stringify(messages).length <= LIVE_SNAPSHOT_LIMIT) return messages
   }
-  return []
+  // The newest message alone is too large: show it cut rather than nothing.
+  const newest = foldGuestTranscript(chunks, {
+    messageLimit: 1,
+    resultLimit: LIVE_RESULT_LIMIT + 100,
+    live: true,
+  }).at(-1)
+  if (newest === undefined) return []
+  const cut = boundMessage(newest)
+  return JSON.stringify(cut).length <= LIVE_SNAPSHOT_LIMIT ? [cut] : []
+}
+
+/** Longest prose, reasoning or tool arguments one message carries when it is too large whole. */
+const LIVE_FIELD_LIMIT = 100_000
+/** Most tool calls one message carries when it is too large whole; the latest are kept. */
+const LIVE_CALL_LIMIT = 20
+
+/** One message cut to fit a snapshot: long fields shortened, the latest calls kept. */
+function boundMessage(message: SubagentMessage): SubagentMessage {
+  const calls = message.toolCalls.slice(-LIVE_CALL_LIMIT).map((call) => {
+    // A model's arguments are JSON; absent ones have nothing to cut.
+    const args = call.args === undefined ? '' : JSON.stringify(call.args)
+    if (args.length <= LIVE_FIELD_LIMIT) return call
+    return { ...call, args: cutText(args, LIVE_FIELD_LIMIT) }
+  })
+  return {
+    ...message,
+    content: cutText(message.content, LIVE_FIELD_LIMIT),
+    ...(message.reasoning !== undefined
+      ? { reasoning: cutText(message.reasoning, LIVE_FIELD_LIMIT) }
+      : {}),
+    toolCalls: calls,
+  }
 }
 
 /**
@@ -97,7 +128,15 @@ export class GuestStreamWatch {
    */
   private keep(chunk: StreamChunk): void {
     const last = this.chunks.at(-1)
-    if (chunk.type === 'text' && last?.type === 'text' && author(last) === author(chunk)) {
+    // Whitespace alone is not merged either way: after a tool call the fold
+    // decides from it whether the next text opens a new message.
+    if (
+      chunk.type === 'text' &&
+      last?.type === 'text' &&
+      author(last) === author(chunk) &&
+      chunk.text.trim() !== '' &&
+      last.text.trim() !== ''
+    ) {
       this.chunks[this.chunks.length - 1] = { ...last, text: last.text + chunk.text }
       return
     }

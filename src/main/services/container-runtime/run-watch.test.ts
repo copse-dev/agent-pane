@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SubagentMessage } from '@shared/types'
+import type { StreamChunk } from '@shared/types'
+import { foldGuestTranscript } from './guest-transcript.ts'
 import { HostRunControl, NOBODY_ATTENDS } from './run-control.ts'
 import {
   GuestStreamWatch,
@@ -59,6 +61,46 @@ describe('watching a container run', () => {
     assert.match(result, /48000 more characters not carried/)
     watch.add({ type: 'text', text: 'after' })
     assert.equal(clock.due(), 0, 'nothing is said after the turn is over')
+  })
+
+  it('folds the kept stream as the record folds the whole one', () => {
+    const stream: StreamChunk[] = [
+      { type: 'text', text: 'Thinking' },
+      { type: 'tool_call', toolCall: { id: 'c1', name: 'run', args: {} } },
+      { type: 'tool_result', toolCallId: 'c1', result: 'ok', isError: false },
+      { type: 'text', text: ' ' },
+      { type: 'text', text: 'Done' },
+      { type: 'text', text: ' now.' },
+    ]
+    let kept: SubagentMessage[] = []
+    const watch = new GuestStreamWatch(
+      (messages) => {
+        kept = messages
+      },
+      (): (() => void) => () => undefined,
+    )
+    for (const chunk of stream) watch.add(chunk)
+    watch.close()
+    const whole = foldGuestTranscript(stream)
+    assert.deepEqual(
+      kept.map((message) => message.content),
+      whole.map((message) => message.content),
+    )
+    assert.equal(kept.length, 2, 'the reply after the tool is its own message')
+  })
+
+  it('cuts a newest message too large to send whole, rather than sending nothing', () => {
+    const cut = liveTranscript([
+      { type: 'text', text: 'writing' },
+      {
+        type: 'tool_call',
+        toolCall: { id: 'c1', name: 'write_file', args: { content: 'z'.repeat(2_000_000) } },
+      },
+    ])
+    assert.equal(cut.length, 1)
+    assert.equal(cut[0]?.content, 'writing')
+    assert.ok(JSON.stringify(cut).length <= LIVE_SNAPSHOT_LIMIT)
+    assert.equal(cut.at(0)?.toolCalls.at(0)?.status, 'running')
   })
 
   it('keeps a snapshot to the recent end of the run, and under the size it may cross in', () => {
