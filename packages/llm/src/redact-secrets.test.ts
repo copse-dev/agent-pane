@@ -145,10 +145,12 @@ describe('redactSecrets — workspace credential files', () => {
       `- password: ${password}`,
       `password: '${password}'`,
       'password: "s3cr3tPassw0rd"',
+      '    password: "correct horse battery staple"',
+      "- password: 'two word secret'",
     ]) {
       assert.match(
         redactSecrets(line),
-        /^(?:- )?password: ["']?\[REDACTED_KUBECONFIG_CREDENTIAL\]["']?$/,
+        /^(?: {4}|- )?password: ["']?\[REDACTED_KUBECONFIG_CREDENTIAL\]["']?$/,
         line,
       )
     }
@@ -169,6 +171,8 @@ describe('redactSecrets — workspace credential files', () => {
       'password: required',
       'password: <your-password>',
       'password: ********',
+      'password: "short x"',
+      'password: "Enter your password" + suffix',
     ]) {
       assert.equal(redactSecrets(code), code, code)
     }

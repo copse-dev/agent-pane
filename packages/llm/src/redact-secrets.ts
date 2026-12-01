@@ -189,6 +189,18 @@ const SECRET_PATTERNS: readonly SecretRedactor[] = [
       /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*["']?)(?![A-Za-z_]+["']?[ \t]*$)(?![A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+["']?[ \t]*$)(?!(?:[A-Z][a-z0-9]+){2,}["']?[ \t]*$)([^\s"'(){}$,;`<>[\]*]{8,})(?=["']?[ \t]*$)/gm,
     replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
   },
+  // A quoted `password:` value with spaces in it, such as a passphrase
+  // (`password: "correct horse battery staple"`). The rule above stops at
+  // whitespace; this one needs a matching closing quote at the end of the line,
+  // so prose and code with text after the string are left alone. The space
+  // lookahead stops at the first blank, and the value cannot contain a quote,
+  // so each line is read a bounded number of times and this stays linear.
+  {
+    label: 'KUBECONFIG_CREDENTIAL',
+    regex:
+      /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*(["']))(?=[^ \t"'\r\n]*[ \t])([^"'\r\n]{8,})(?=\2[ \t]*$)/gm,
+    replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
+  },
   // npm/pnpm/yarn registry auth in an `.npmrc`: `//registry/:_authToken=…`,
   // `_auth=…`, `_password=…`. The value must be the rest of the line and contain
   // a digit, so code like `_auth = createAuthClient(config)` is left alone. The
