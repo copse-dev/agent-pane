@@ -1887,6 +1887,12 @@ export interface RunThreadOptions {
   attendance?: RunAttendance
   /** What the guest's turn has come to so far, about once a second while it moves (R5). */
   onTranscript?: (messages: SubagentMessage[]) => void
+  /**
+   * Handed the way to send the running guest a follow-up once its link
+   * exists, and `null` once it is gone (R5 step 3). The sender resolves true
+   * when the guest took it for its next turn.
+   */
+  onFollowUps?: (send: ((text: string) => Promise<boolean>) | null) => void
 }
 
 const STOPPED_BEFORE_START = 'Stopped by you before the container started'
@@ -2139,6 +2145,7 @@ async function runThreadInContainerLeased(
       broker.listenControl((payload) => {
         host.receive(payload)
       })
+      options.onFollowUps?.((text) => host.followUp(text))
     }
     await untilStarted(engine, containerName(runtimeId), attached)
     const waited = await waitForContainer(
@@ -2151,6 +2158,7 @@ async function runThreadInContainerLeased(
     if (waited.timedOut) log('[thread-container] wall-clock budget reached; container stopped')
     if (cleanupError !== null) log(`[thread-container] cleanup problem: ${cleanupError}`)
   } finally {
+    if (control) options.onFollowUps?.(null)
     control?.close()
     inference?.stop()
     broker.stop()

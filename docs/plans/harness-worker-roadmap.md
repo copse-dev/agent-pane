@@ -431,6 +431,14 @@ Steps:
    until the record's transcript replaces it.
 3. **Steer and take over.** A follow-up from the window reaches the running guest, and
    Stop from the thread stops the run.
+   _As built:_ while a run goes, the composer's container target stays offered ("To the
+   running container"), and a follow-up crosses the link as `follow-up`. The guest takes
+   it for its next turn and says so (`follow-up-taken`); once its last turn is over it
+   stops taking them, so a late one is refused rather than lost, and the window offers a
+   continuation run instead once the run settles. Each follow-up runs as another turn in
+   the same container with the history so far, and shows in the run's card as the user's
+   message before that turn. A follow-up still queued when the run stops is reported in
+   the log. The live card carries Stop, which stops the run as the dialog's Stop does.
 
 ### R6. Automations run in the worker
 

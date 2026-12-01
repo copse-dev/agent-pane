@@ -115,10 +115,16 @@ export async function followHost(
   // The host's questions this window is answering, by the host's id (R5).
   const asked = new Map<number, AbortController>()
   let stopAttending = (): void => undefined
+  // Follow-ups this window sent the run, by id, waiting for the guest's word (R5).
+  const followUps = new Map<number, (taken: boolean) => void>()
+  let nextFollowUp = 1
   const finish = (outcome: ThreadContainerRecord | Error): void => {
     if (settled) return
     settled = true
     stopAttending()
+    for (const settle of followUps.values()) settle(false)
+    followUps.clear()
+    options.onFollowUps?.(null)
     for (const controller of asked.values()) controller.abort()
     asked.clear()
     connection?.close()
@@ -170,6 +176,12 @@ export async function followHost(
         })
         return
       }
+      case 'follow-up-taken': {
+        const settle = followUps.get(message.id)
+        followUps.delete(message.id)
+        settle?.(message.taken)
+        return
+      }
       case 'approval-cancel':
         asked.get(message.id)?.abort()
         asked.delete(message.id)
@@ -216,6 +228,19 @@ export async function followHost(
       live.send({ t: 'attend', on })
     })
   }
+  options.onFollowUps?.(
+    (text) =>
+      new Promise<boolean>((resolve) => {
+        if (settled) {
+          resolve(false)
+          return
+        }
+        const id = nextFollowUp
+        nextFollowUp += 1
+        followUps.set(id, resolve)
+        live.send({ t: 'follow-up', id, text })
+      }),
+  )
   const askStop = (): void => {
     live.send({ t: 'stop' })
   }

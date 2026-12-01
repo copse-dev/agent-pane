@@ -222,6 +222,7 @@ describe('container run host', () => {
     const dir = scratch()
     let finishRun: (record: ReturnType<typeof fakeRecord>) => void = () => undefined
     let say: (messages: SubagentMessage[]) => void = () => undefined
+    const guestFollowUps: string[] = []
     let stopped = false
     const wired = inProcess(dir, {
       resolve: () => Promise.resolve(plan()),
@@ -235,6 +236,10 @@ describe('container run host', () => {
           options?.onPhase?.('running')
           finishRun = resolve
           say = options?.onTranscript ?? say
+          options?.onFollowUps?.((text) => {
+            guestFollowUps.push(text)
+            return Promise.resolve(true)
+          })
         }),
     })
     const detach = new AbortController()
@@ -258,6 +263,8 @@ describe('container run host', () => {
       caughtUp = resolve
     })
     const watched: string[][] = []
+    // A holder: the follower assigns it, which narrowing cannot see.
+    const link: { send: ((text: string) => Promise<boolean>) | null } = { send: null }
     let heard: () => void = () => undefined
     const following = followHost(wired.client.socketPath('run-test-1'), {
       onLog: (line) => {
@@ -268,6 +275,9 @@ describe('container run host', () => {
         watched.push(messages.map((message) => message.content))
         heard()
       },
+      onFollowUps: (send) => {
+        link.send = send
+      },
     })
     await replayed
     assert.deepEqual(watched, [['Reading the tests']], 'and what the turn has said so far')
@@ -277,6 +287,10 @@ describe('container run host', () => {
     say([said('Reading the tests'), said('Fixing the import')])
     await moved
     assert.deepEqual(watched.at(-1), ['Reading the tests', 'Fixing the import'])
+    // A follow-up from the relaunched window reaches the run's guest (R5 step 3).
+    assert.ok(link.send, 'the window can send the run a follow-up')
+    assert.equal(await link.send('Now add a test'), true)
+    assert.deepEqual(guestFollowUps, ['Now add a test'])
     finishRun(fakeRecord('t1'))
     const record = await following
     assert.equal(record.result?.finalText, 'Done.')

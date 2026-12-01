@@ -34,10 +34,14 @@ export interface RunApprovalAnswer {
 export type HostToGuestControl =
   | { t: 'attend'; on: boolean }
   | { t: 'answer'; id: number; response: RunApprovalAnswer }
+  /** A follow-up from the window, run as the next turn once this one ends (R5 step 3). */
+  | { t: 'follow-up'; id: number; text: string }
 
 export type GuestToHostControl =
   | { t: 'approval'; id: number; request: ApprovalRequest }
   | { t: 'transcript'; messages: SubagentMessage[] }
+  /** Whether a follow-up will run: not once the guest has stopped taking them. */
+  | { t: 'follow-up-taken'; id: number; taken: boolean }
 
 const short = z.string().max(1_000)
 
@@ -72,7 +76,15 @@ const guestToHostSchema = z.discriminatedUnion('t', [
   }),
   // Read with the transcript file's own decoder, below.
   z.object({ t: z.literal('transcript'), messages: z.unknown() }),
+  z.object({
+    t: z.literal('follow-up-taken'),
+    id: z.number().int().nonnegative(),
+    taken: z.boolean(),
+  }),
 ])
+
+/** Longest follow-up a run takes, in characters. */
+export const FOLLOW_UP_LIMIT = 100_000
 
 export const runApprovalAnswerSchema = z.object({
   approved: z.boolean(),
@@ -87,6 +99,11 @@ const hostToGuestSchema = z.discriminatedUnion('t', [
     t: z.literal('answer'),
     id: z.number().int().nonnegative(),
     response: runApprovalAnswerSchema,
+  }),
+  z.object({
+    t: z.literal('follow-up'),
+    id: z.number().int().nonnegative(),
+    text: z.string().min(1).max(FOLLOW_UP_LIMIT),
   }),
 ])
 
@@ -159,6 +176,9 @@ export const NOBODY_ATTENDS: RunAttendance = {
  */
 export class HostRunControl {
   private readonly pending = new Map<number, AbortController>()
+  private readonly followUps = new Map<number, (taken: boolean) => void>()
+  private nextFollowUpId = 1
+  private closed = false
   private readonly unsubscribe: () => void
   private readonly send: (payload: string) => void
   private readonly attendance: RunAttendance
@@ -186,6 +206,12 @@ export class HostRunControl {
     const message = safeJsonParse(payload, decodeWithSchema(guestToHostSchema))
     if (message === null) {
       this.log('[run] dropped a control message from the guest it could not read')
+      return
+    }
+    if (message.t === 'follow-up-taken') {
+      const settle = this.followUps.get(message.id)
+      this.followUps.delete(message.id)
+      settle?.(message.taken)
       return
     }
     if (message.t === 'transcript') {
@@ -216,8 +242,28 @@ export class HostRunControl {
     )
   }
 
+  /**
+   * Send the running guest a follow-up for its next turn. True once the guest
+   * has taken it; false when it no longer takes them (its last turn is over)
+   * or the link went first.
+   */
+  followUp(text: string): Promise<boolean> {
+    if (this.closed || text.length === 0 || text.length > FOLLOW_UP_LIMIT) {
+      return Promise.resolve(false)
+    }
+    const id = this.nextFollowUpId
+    this.nextFollowUpId += 1
+    return new Promise((resolve) => {
+      this.followUps.set(id, resolve)
+      this.say({ t: 'follow-up', id, text })
+    })
+  }
+
   /** The run ended: questions still open get no answer from here. */
   close(): void {
+    this.closed = true
+    for (const settle of this.followUps.values()) settle(false)
+    this.followUps.clear()
     this.unsubscribe()
     for (const controller of this.pending.values()) controller.abort()
     this.pending.clear()
@@ -243,6 +289,8 @@ export class GuestRunControl {
   private on = false
   private nextId = 1
   private readonly waiting = new Map<number, (response: ApprovalResponse) => void>()
+  private readonly followUps: string[] = []
+  private takingFollowUps = true
   private readonly send: (payload: string) => void
   /** Turn the thread's deferral off while attended, and on again after. */
   private readonly setAttended: (attended: boolean) => void
@@ -277,7 +325,26 @@ export class GuestRunControl {
       if (!message.on) for (const id of [...this.waiting.keys()]) this.answer(id, UNAVAILABLE)
       return
     }
+    if (message.t === 'follow-up') {
+      const taken = this.takingFollowUps
+      if (taken) this.followUps.push(message.text)
+      const reply: GuestToHostControl = { t: 'follow-up-taken', id: message.id, taken }
+      this.send(JSON.stringify(reply))
+      return
+    }
     this.answer(message.id, receivedAnswer(message.response))
+  }
+
+  /**
+   * The next follow-up to run, once a turn is over. With none waiting the run
+   * is ending, so the guest stops taking them: a later one is refused rather
+   * than lost.
+   */
+  nextFollowUp(): string | null {
+    const next = this.followUps.shift()
+    if (next !== undefined) return next
+    this.takingFollowUps = false
+    return null
   }
 
   /** The approval handler: ask across while attended, else nobody can answer. */
@@ -292,8 +359,15 @@ export class GuestRunControl {
     })
   }
 
+  /** Follow-ups taken that will not run now, because the run stopped first; how many. */
+  dropFollowUps(): number {
+    this.takingFollowUps = false
+    return this.followUps.splice(0).length
+  }
+
   /** The link is gone: nobody will answer what is open. */
   close(): void {
+    this.takingFollowUps = false
     for (const id of [...this.waiting.keys()]) this.answer(id, UNAVAILABLE)
   }
 

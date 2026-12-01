@@ -1,5 +1,5 @@
 import type { StreamChunk, SubagentMessage } from '@shared/types'
-import { cutText, foldGuestTranscript } from './guest-transcript.ts'
+import { cutText, foldGuestTurns, type GuestTurn } from './guest-transcript.ts'
 
 /**
  * Watching a container run (`harness-worker-roadmap.md`, R5 step 2): the
@@ -34,10 +34,10 @@ const realSchedule: Schedule = (run, ms) => {
   }
 }
 
-/** The turn so far, as a bounded snapshot: fewer messages when the recent ones are large. */
-export function liveTranscript(chunks: readonly StreamChunk[]): SubagentMessage[] {
+/** The run so far, as a bounded snapshot: fewer messages when the recent ones are large. */
+export function liveTranscript(turns: readonly GuestTurn[]): SubagentMessage[] {
   for (let limit = LIVE_MESSAGE_LIMIT; limit >= 1; limit = Math.floor(limit / 2)) {
-    const messages = foldGuestTranscript(chunks, {
+    const messages = foldGuestTurns(turns, {
       messageLimit: limit,
       // Room for the note a result was already cut with when it was kept.
       resultLimit: LIVE_RESULT_LIMIT + 100,
@@ -46,7 +46,7 @@ export function liveTranscript(chunks: readonly StreamChunk[]): SubagentMessage[
     if (JSON.stringify(messages).length <= LIVE_SNAPSHOT_LIMIT) return messages
   }
   // The newest message alone is too large: show it cut rather than nothing.
-  const newest = foldGuestTranscript(chunks, {
+  const newest = foldGuestTurns(turns, {
     messageLimit: 1,
     resultLimit: LIVE_RESULT_LIMIT + 100,
     live: true,
@@ -84,7 +84,9 @@ function boundMessage(message: SubagentMessage): SubagentMessage {
  * at most once an interval while it moves.
  */
 export class GuestStreamWatch {
-  private readonly chunks: StreamChunk[] = []
+  private readonly turns: { followUp: string | null; chunks: StreamChunk[] }[] = [
+    { followUp: null, chunks: [] },
+  ]
   private changed = false
   private cancel: (() => void) | null = null
   private closed = false
@@ -99,6 +101,17 @@ export class GuestStreamWatch {
   add(chunk: StreamChunk): void {
     if (this.closed) return
     this.keep(chunk)
+    this.moved()
+  }
+
+  /** A follow-up from the window starts the next turn (R5 step 3). */
+  followUp(text: string): void {
+    if (this.closed) return
+    this.turns.push({ followUp: text, chunks: [] })
+    this.moved()
+  }
+
+  private moved(): void {
     this.changed = true
     this.cancel ??= this.schedule(() => {
       this.cancel = null
@@ -110,7 +123,7 @@ export class GuestStreamWatch {
   flush(): void {
     if (this.closed || !this.changed) return
     this.changed = false
-    this.send(liveTranscript(this.chunks))
+    this.send(liveTranscript(this.turns))
   }
 
   /** The turn is over: the record carries the rest. */
@@ -127,7 +140,9 @@ export class GuestStreamWatch {
    * far as a snapshot shows it.
    */
   private keep(chunk: StreamChunk): void {
-    const last = this.chunks.at(-1)
+    const chunks = this.turns.at(-1)?.chunks
+    if (chunks === undefined) return
+    const last = chunks.at(-1)
     // Whitespace alone is not merged either way: after a tool call the fold
     // decides from it whether the next text opens a new message.
     if (
@@ -137,18 +152,18 @@ export class GuestStreamWatch {
       chunk.text.trim() !== '' &&
       last.text.trim() !== ''
     ) {
-      this.chunks[this.chunks.length - 1] = { ...last, text: last.text + chunk.text }
+      chunks[chunks.length - 1] = { ...last, text: last.text + chunk.text }
       return
     }
     if (chunk.type === 'reasoning' && last?.type === 'reasoning') {
-      this.chunks[this.chunks.length - 1] = { ...last, text: last.text + chunk.text }
+      chunks[chunks.length - 1] = { ...last, text: last.text + chunk.text }
       return
     }
     if (chunk.type === 'tool_result' && chunk.result.length > LIVE_RESULT_LIMIT) {
-      this.chunks.push({ ...chunk, result: cutText(chunk.result, LIVE_RESULT_LIMIT) })
+      chunks.push({ ...chunk, result: cutText(chunk.result, LIVE_RESULT_LIMIT) })
       return
     }
-    this.chunks.push(chunk)
+    chunks.push(chunk)
   }
 }
 

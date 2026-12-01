@@ -506,6 +506,14 @@
   font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
+.tool-card-subagent .subagent-message-user.message-text {
+  align-self: flex-start;
+  max-width: min(100%, var(--chat-user-max));
+  padding: var(--spacing-xs) var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+  border-radius: var(--radius);
+}
 .tool-card-subagent .subagent-inner-tools {
   display: flex;
   flex-direction: column;

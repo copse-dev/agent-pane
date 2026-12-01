@@ -187,6 +187,39 @@ describe('who answers a container run', () => {
   })
 })
 
+describe('a follow-up for a running guest', () => {
+  it('is taken for the next turn while the run goes, and refused once it is ending', async () => {
+    const window = attendance(() => Promise.resolve(UNAVAILABLE))
+    const { guest, host } = joined(window)
+    assert.equal(await host.followUp('Now add a test'), true)
+    assert.equal(await host.followUp('And update the docs'), true)
+    assert.equal(guest.nextFollowUp(), 'Now add a test', 'in the order they came')
+    assert.equal(guest.nextFollowUp(), 'And update the docs')
+    assert.equal(guest.nextFollowUp(), null, 'none left: the run ends')
+    assert.equal(await host.followUp('Too late'), false, 'refused, not lost')
+  })
+
+  it('says what a stopped run never ran, and answers nothing once the link is gone', async () => {
+    const window = attendance(() => Promise.resolve(UNAVAILABLE))
+    const { guest, host } = joined(window)
+    assert.equal(await host.followUp('one'), true)
+    assert.equal(guest.dropFollowUps(), 1)
+    assert.equal(guest.nextFollowUp(), null)
+
+    const sent: string[] = []
+    const lone = new HostRunControl(
+      (payload) => sent.push(payload),
+      window,
+      () => undefined,
+    )
+    const open = lone.followUp('waiting')
+    lone.close()
+    assert.equal(await open, false, 'a follow-up the guest never answered is not taken')
+    assert.equal(await lone.followUp('after'), false)
+    assert.equal(await lone.followUp(''), false)
+  })
+})
+
 describe('the window that attends a hosted run', () => {
   function client(): LocalLineClient<RunHostToApp> & { sent: RunHostToApp[] } {
     const sent: RunHostToApp[] = []
