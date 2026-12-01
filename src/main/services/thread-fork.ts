@@ -10,6 +10,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { replayPromptText } from '@shared/threads/prompt-placeholders.ts'
 import { explicitAgentForMessage } from '@shared/threads/explicit-agent.ts'
 import { buildForkedThread } from '@shared/store/fork-thread.ts'
+import { collectThreadPrRefs } from '@shared/git/thread-pr-status.ts'
+import { collectThreadLinks } from '@shared/threads/thread-links.ts'
 import { isRecord } from '@copse/std/unknown-value.ts'
 import {
   assertAcceptedUserMessageIds,
@@ -144,11 +146,42 @@ function messageWithoutId(message: Message): Omit<Message, 'id'> {
   return rest
 }
 
-function assertFreshCopiedMessages(
+/**
+ * The display fields a live user bubble may hold in its optimistic form. After
+ * an unchanged protected review the renderer keeps a chip-bearing prompt as the
+ * composer showed it, while Main persists the reviewed provider content. A fork
+ * built from the window can therefore differ from Main only here, and only on
+ * chip-bearing user rows; Main's canonical copy replaces them.
+ */
+function withoutPromptDisplay(message: Message): Partial<Message> {
+  const rest = messageWithoutId(message)
+  if (message.role !== 'user') return rest
+  const {
+    content: _content,
+    images: _images,
+    attachments: _attachments,
+    promptRepresentation: _promptRepresentation,
+    ...structure
+  } = rest
+  return structure
+}
+
+function keepsOptimisticDisplay(message: Message, canonical: Message): boolean {
+  return (
+    message.role === 'user' && canonical.role === 'user' && (message.attachments?.length ?? 0) > 0
+  )
+}
+
+/**
+ * Check the window's fork target against the accepted source transcript and
+ * return Main's canonical copy of it under the target's fresh ids. The window
+ * chooses the ids; every message body comes from Main's own record.
+ */
+function canonicalCopiedMessages(
   target: Thread,
   expected: readonly Message[],
   sourceMessages: readonly Message[],
-): void {
+): Message[] {
   if (target.pendingMessages !== undefined) {
     throw new Error('A fork target cannot carry queued messages')
   }
@@ -160,9 +193,24 @@ function assertFreshCopiedMessages(
     }
     targetIds.add(message.id)
   }
-  if (!isDeepStrictEqual(target.messages.map(messageWithoutId), expected.map(messageWithoutId))) {
+  const matches =
+    target.messages.length === expected.length &&
+    target.messages.every((message, index) => {
+      const canonical = expected[index]
+      if (!canonical) return false
+      // Only a chip-bearing user bubble may still show its optimistic display
+      // form; every other row must be an exact copy.
+      return keepsOptimisticDisplay(message, canonical)
+        ? isDeepStrictEqual(withoutPromptDisplay(message), withoutPromptDisplay(canonical))
+        : isDeepStrictEqual(messageWithoutId(message), messageWithoutId(canonical))
+    })
+  if (!matches) {
     throw new Error('Fork target messages do not match the accepted source transcript')
   }
+  return expected.map((message, index) => ({
+    ...message,
+    id: target.messages[index]?.id ?? message.id,
+  }))
 }
 
 async function assertCanonicalForkTarget(
@@ -170,7 +218,7 @@ async function assertCanonicalForkTarget(
   source: Thread,
   target: Thread,
   throughMessageId?: string,
-): Promise<{ historySource: Message[]; sourceSnapshots: Thread[] }> {
+): Promise<{ historySource: Message[]; sourceSnapshots: Thread[]; messages: Message[] }> {
   if (target.automation !== undefined) {
     throw new Error('A fork target cannot claim automation provenance')
   }
@@ -190,7 +238,7 @@ async function assertCanonicalForkTarget(
       source.id,
       selected.filter((message) => message.role === 'user').map((message) => message.id),
     )
-    return { historySource: selected, sourceSnapshots: [source] }
+    return { historySource: selected, sourceSnapshots: [source], messages: [] }
   }
 
   if (source.sideChat !== undefined) {
@@ -208,7 +256,7 @@ async function assertCanonicalForkTarget(
     })
     const expected = [...(prefix?.messages ?? []), ...(own?.messages ?? [])]
     const selected = [...parentMessages, ...ownMessages]
-    assertFreshCopiedMessages(target, expected, selected)
+    const messages = canonicalCopiedMessages(target, expected, selected)
     await assertAcceptedUserMessageIds(
       projectId,
       parent.id,
@@ -219,7 +267,7 @@ async function assertCanonicalForkTarget(
       source.id,
       ownMessages.filter((message) => message.role === 'user').map((message) => message.id),
     )
-    return { historySource: ownMessages, sourceSnapshots: [parent, source] }
+    return { historySource: ownMessages, sourceSnapshots: [parent, source], messages }
   }
 
   const selected = selectedMessages(source, throughMessageId)
@@ -230,13 +278,13 @@ async function assertCanonicalForkTarget(
     excludeMessageIds: new Set((source.pendingMessages ?? []).map((item) => item.messageId)),
   })
   if (!expected) throw new Error('There is no accepted transcript to fork')
-  assertFreshCopiedMessages(target, expected.messages, selected)
+  const messages = canonicalCopiedMessages(target, expected.messages, selected)
   await assertAcceptedUserMessageIds(
     projectId,
     source.id,
     selected.filter((message) => message.role === 'user').map((message) => message.id),
   )
-  return { historySource: selected, sourceSnapshots: [source] }
+  return { historySource: selected, sourceSnapshots: [source], messages }
 }
 
 /**
@@ -252,7 +300,7 @@ export async function forkThreadHistory(
   sourceThreadId: string,
   target: Thread,
   throughMessageId?: string,
-): Promise<ForkedHistoryResult> {
+): Promise<ForkedHistoryResult & { thread: Thread }> {
   if (sourceThreadId === target.id) {
     throw new Error('Cannot fork a thread onto itself')
   }
@@ -286,12 +334,25 @@ export async function forkThreadHistory(
       messageCount: history.length,
     }
   }
+  const stored = canonicalForkThread(target, canonical.messages)
   await createThreadWithAgentHistory(
     projectId,
-    target,
+    stored,
     history,
     canonical.sourceSnapshots,
     result.source === 'copied' ? { threadId: sourceThreadId, history } : undefined,
   )
-  return result
+  return { ...result, thread: stored }
+}
+
+/** The fork as Main stores it: the window's thread around Main's canonical messages. */
+function canonicalForkThread(target: Thread, messages: Message[]): Thread {
+  const { links: _links, ...rest } = target
+  const links = collectThreadLinks({ id: target.id, messages })
+  return {
+    ...rest,
+    messages,
+    prRefs: collectThreadPrRefs({ messages }),
+    ...(links.length > 0 ? { links } : {}),
+  }
 }

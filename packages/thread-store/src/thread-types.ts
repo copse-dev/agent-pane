@@ -631,6 +631,12 @@ export interface Thread {
 export interface ForkedHistoryResult {
   source: 'copied' | 'rebuilt' | 'empty'
   messageCount: number
+  /**
+   * The fork as Main stored it. Its messages are Main's canonical copies, which
+   * can differ from a live window's optimistic chip-bearing prompt bubbles, so
+   * the window inserts this thread rather than the one it sent.
+   */
+  thread?: Thread
 }
 
 /**

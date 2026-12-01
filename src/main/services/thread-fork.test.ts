@@ -245,7 +245,10 @@ describe('forkThreadHistory', () => {
   it('copies the sidecar verbatim when the whole thread is forked', async () => {
     const result = await forkThreadHistory('proj', 'src', forkTarget('fork', sourceMessages))
 
-    assert.deepEqual(result, { source: 'copied', messageCount: sourceHistory.length })
+    assert.deepEqual(
+      { source: result.source, messageCount: result.messageCount },
+      { source: 'copied', messageCount: sourceHistory.length },
+    )
     assert.deepEqual(await loadAgentHistory('proj', 'fork'), sourceHistory)
   })
 
@@ -264,7 +267,10 @@ describe('forkThreadHistory', () => {
       'a1',
     )
 
-    assert.deepEqual(result, { source: 'rebuilt', messageCount: 2 })
+    assert.deepEqual(
+      { source: result.source, messageCount: result.messageCount },
+      { source: 'rebuilt', messageCount: 2 },
+    )
     assert.deepEqual(await loadAgentHistory('proj', 'fork'), [
       { role: 'user', content: 'First question' },
       { role: 'assistant', content: 'First answer' },
@@ -285,7 +291,10 @@ describe('forkThreadHistory', () => {
       forkTarget('fork', [userMsg('u1', 'Hi')]),
     )
 
-    assert.deepEqual(result, { source: 'rebuilt', messageCount: 1 })
+    assert.deepEqual(
+      { source: result.source, messageCount: result.messageCount },
+      { source: 'rebuilt', messageCount: 1 },
+    )
     assert.deepEqual(await loadAgentHistory('proj', 'fork'), [{ role: 'user', content: 'Hi' }])
   })
 
@@ -356,6 +365,46 @@ describe('forkThreadHistory', () => {
       /do not match the accepted source transcript/,
     )
     assert.deepEqual(await loadAgentHistory('proj', 'forged'), [])
+  })
+
+  it("stores Main's canonical prompt when a live chip-bearing bubble kept its display form", async () => {
+    const canonical = userMsg('c1', 'Look at this\n\n```notes.md\nthe file body\n```', undefined, [
+      { kind: 'file', label: 'notes.md', projection: 'canonical-block' },
+    ])
+    await saveProjectThread('proj', thread('chips', [canonical, assistantMsg('c2', 'Done')]))
+    const target = forkTarget('chips-fork', [
+      // The window still shows the prompt as the composer did, chip and all.
+      userMsg('c1', 'Look at this', undefined, [{ kind: 'file', label: 'notes.md' }]),
+      assistantMsg('c2', 'Done'),
+    ])
+
+    const result = await forkThreadHistory('proj', 'chips', target)
+
+    const stored = await getProjectThread('proj', 'chips-fork')
+    assert(stored)
+    assert.deepEqual(
+      stored.messages.map((message) => [message.id, message.content, message.attachments]),
+      [
+        ['chips-fork-c1', canonical.content, canonical.attachments],
+        ['chips-fork-c2', 'Done', undefined],
+      ],
+    )
+    assert.deepEqual(result.thread.messages, stored.messages)
+  })
+
+  it('still rejects a chip-bearing fork row whose structure differs from the source', async () => {
+    await saveProjectThread(
+      'proj',
+      thread('chips', [userMsg('c1', 'Look', undefined, [{ kind: 'file', label: 'a.md' }])]),
+    )
+    const target = forkTarget('chips-forged', [
+      { ...userMsg('c1', 'Look', undefined, [{ kind: 'file', label: 'a.md' }]), createdAt: 9 },
+    ])
+
+    await assert.rejects(
+      () => forkThreadHistory('proj', 'chips', target),
+      /do not match the accepted source transcript/,
+    )
   })
 
   it('does not copy an unaccepted renderer prompt into accepted fork history', async () => {

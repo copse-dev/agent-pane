@@ -184,29 +184,41 @@ export async function promoteSideChat(
   }
 
   const projectId = store.getState().activeProjectId
+  let created = promoted
   if (projectId) {
     try {
-      if (own) await api.threads.fork(projectId, sideThreadId, promoted)
+      let result: Awaited<ReturnType<ApiClient['threads']['fork']>> | undefined
+      if (own) result = await api.threads.fork(projectId, sideThreadId, promoted)
       else if (parent) {
-        await api.threads.fork(projectId, parent.id, promoted, side.sideChat.anchorMessageId)
+        result = await api.threads.fork(
+          projectId,
+          parent.id,
+          promoted,
+          side.sideChat.anchorMessageId,
+        )
       }
+      // Main stores its canonical copy of any live chip-bearing prompt.
+      created = result?.thread ?? promoted
     } catch (error) {
       console.error('[side-chat] failed to create the promoted thread history:', error)
       return null
     }
+    // A project switch during the copy leaves the promoted thread with the
+    // project it was made in, which reloads it from disk.
+    if (store.getState().activeProjectId !== projectId) return created.id
   }
 
   store.emit('composer_draft_flush')
   store.setState({
-    threads: [promoted, ...store.getState().threads],
-    activeThreadId: promoted.id,
+    threads: [created, ...store.getState().threads],
+    activeThreadId: created.id,
     openFile: null,
     activeDiff: null,
     stagedDiffs: [],
   })
   store.emit('threads_changed')
   archiveThread(store, sideThreadId)
-  return promoted.id
+  return created.id
 }
 
 /**
