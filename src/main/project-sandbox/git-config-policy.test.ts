@@ -27,6 +27,8 @@ describe('isInertGitConfigEntry', () => {
       ['user.email', 'dev@example.com'],
       ['pull.rebase', 'true'],
       ['extensions.worktreeconfig', 'true'],
+      ['gc.auto', '0'],
+      ['gc.refs/remotes/*.reflogexpire', 'never'],
     ] as const) {
       assert.equal(isInertGitConfigEntry({ key, value }), true, key)
     }
@@ -61,6 +63,7 @@ describe('isInertGitConfigEntry', () => {
       ['url.ext::sh -c evil.insteadof', 'https://github.com/'],
       ['lfs.customtransfer.evil.path', 'evil'],
       ['sequence.editor', 'evil'],
+      ['gc.recentobjectshook', 'evil'],
       ['some.future.key', 'x'],
     ] as const) {
       assert.equal(isInertGitConfigEntry({ key, value }), false, key)
@@ -119,5 +122,18 @@ describe('executable entry comparison', () => {
       'alias.st',
       'core.fsmonitor',
     ])
+  })
+
+  it('tells apart the order of a repeated key, since git uses the last value', () => {
+    const watched = parseGitConfigList('core.fsmonitor\nfalse\0core.fsmonitor\n./watch.sh\0')
+    const off = parseGitConfigList('core.fsmonitor\n./watch.sh\0core.fsmonitor\nfalse\0')
+    assert.notDeepEqual(executableGitConfigEntries(watched), executableGitConfigEntries(off))
+    assert.deepEqual(changedExecutableGitConfigKeys(off, watched), ['core.fsmonitor'])
+  })
+
+  it('ignores the order of different keys', () => {
+    const a = parseGitConfigList('alias.st\nstatus\0core.fsmonitor\n./x\0')
+    const b = parseGitConfigList('core.fsmonitor\n./x\0alias.st\nstatus\0')
+    assert.deepEqual(executableGitConfigEntries(a), executableGitConfigEntries(b))
   })
 })

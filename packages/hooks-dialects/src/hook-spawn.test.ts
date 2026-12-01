@@ -140,6 +140,49 @@ function processAlive(pid: number): boolean {
   }
 }
 
+describe('hook-spawn — workspace integrity', () => {
+  afterEach(() => {
+    setHookSandboxRuntimeForTest(null)
+  })
+
+  it('does not start an unsandboxed hook the host refuses to admit', async () => {
+    let admitted: string | null = null
+    setHookSandboxRuntimeForTest({
+      ...fakeSandbox({ enabled: true }),
+      admitUnsandboxed: (cwd) => {
+        admitted = cwd
+        return Promise.reject(new Error('a contained change could not be undone'))
+      },
+    })
+    const result = await spawnHookProcess(
+      "printf '%s' ran",
+      {},
+      { cwd: process.cwd(), sandbox: false },
+    )
+    assert.equal(admitted, process.cwd())
+    assert.equal(result.spawnError, true)
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, /could not be undone/)
+  })
+
+  it('settles a sandboxed hook only after the host check, with its note on stderr', async () => {
+    let checked = false
+    setHookSandboxRuntimeForTest({
+      ...fakeSandbox({ enabled: true }),
+      settled: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        checked = true
+        return '\n[Copse] reverted .git/config'
+      },
+    })
+    const result = await spawnHookProcess("printf '%s' '{}'", {}, { cwd: process.cwd() })
+    assert.equal(checked, true)
+    assert.equal(result.stdout, '{}')
+    assert.match(result.stderr, /reverted \.git\/config/)
+    assert.equal(result.timedOut, false)
+  })
+})
+
 describe('hook-spawn — timeout arming', () => {
   afterEach(() => {
     setHookSandboxRuntimeForTest(null)

@@ -42,6 +42,7 @@ import {
   readlink,
   realpath,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -57,6 +58,7 @@ import {
   changedExecutableGitConfigKeys,
   executableGitConfigEntries,
   parseGitConfigList,
+  remoteNames,
   type GitConfigEntry,
 } from './git-config-policy.ts'
 import { applyRestoreSteps, type RestoreStep } from './workspace-integrity-restore.ts'
@@ -681,6 +683,69 @@ async function guardTargets(
   return kept
 }
 
+/**
+ * The repository `root` belongs to, for guarding only. Beyond what
+ * `repositoryPaths` accepts, a `.git` file that points at a directory with no
+ * `commondir` (`git init --separate-git-dir`, `git clone --separate-git-dir`)
+ * is a repository whose administration is that directory: git reads its config
+ * and hooks, so they are guarded too. This never widens what a sandbox may write.
+ */
+async function integrityRepositoryPaths(
+  root: string,
+): Promise<{ checkout: string; gitDir: string; commonDir: string } | null> {
+  try {
+    return await repositoryPaths(root)
+  } catch {
+    // Fall through: maybe a separate git directory.
+  }
+  let checkout: string
+  try {
+    checkout = await realpath(root)
+  } catch {
+    return null
+  }
+  for (;;) {
+    const dotGit = join(checkout, '.git')
+    const stats = await lstatOrNull(dotGit)
+    if (stats?.isFile()) {
+      try {
+        const match = /^gitdir:\s*(.+?)\s*$/i.exec((await readFile(dotGit, 'utf8')).trim())
+        if (!match?.[1]) return null
+        const gitDir = await realpath(resolve(checkout, match[1]))
+        if (!(await lstat(gitDir)).isDirectory()) return null
+        if (await lstatOrNull(join(gitDir, 'commondir'))) return null
+        return { checkout, gitDir, commonDir: gitDir }
+      } catch {
+        return null
+      }
+    }
+    if (stats) return null
+    const parent = dirname(checkout)
+    if (parent === checkout) return null
+    checkout = parent
+  }
+}
+
+/**
+ * The files behind guarded paths that resolve through a symlink, such as a
+ * `.claude/settings.json` the user links to a dotfiles checkout. Comparing the
+ * link text alone would miss a command that edits the file it points at; the
+ * canonical file is guarded where the command could write it.
+ */
+async function symlinkedTargets(targets: readonly Target[]): Promise<Target[]> {
+  const out: Target[] = []
+  for (const target of targets) {
+    let canonical: string
+    try {
+      canonical = await realpath(target.path)
+    } catch {
+      continue
+    }
+    if (canonical !== target.path) out.push({ ...target, path: canonical })
+  }
+  return out
+}
+
 async function candidateTargets(root: string, derive: boolean): Promise<Target[]> {
   const targets: Target[] = [
     ...GUARDED_AGENT_CONFIG_FILES.map((path): Target => ({
@@ -695,7 +760,9 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
     })),
     ...(derive ? await direnvTargets(root) : []),
   ]
-  const repository = await repositoryPaths(root).catch(() => null)
+  // From the baseline only: a link the command made is itself the change.
+  if (derive) targets.push(...(await symlinkedTargets(targets)))
+  const repository = await integrityRepositoryPaths(root)
   if (!repository) {
     // No repository yet: a contained `git init` must not leave one with a
     // program-starting config behind either.
@@ -726,8 +793,46 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
       seeds.push({ path: target.path, checkout: repository.checkout })
     }
   }
+  // Global and system config apply to this checkout too: an include or
+  // `core.hooksPath` there can name a file in the workspace.
+  for (const path of await userGitConfigFiles()) {
+    seeds.push({ path, checkout: repository.checkout })
+  }
   targets.push(...(await derivedGitTargets(seeds)))
   return dedupeTargets(targets)
+}
+
+/** System git config locations git builds commonly use when none is set. */
+const SYSTEM_GIT_CONFIGS = [
+  '/etc/gitconfig',
+  '/usr/local/etc/gitconfig',
+  '/opt/homebrew/etc/gitconfig',
+]
+
+/**
+ * The global and system config files git reads for the user, as far as they
+ * exist as regular files. Only what they include or name as hooks is guarded,
+ * where the command could write it; the files themselves are outside the
+ * sandbox's reach.
+ */
+async function userGitConfigFiles(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  // Like git, an empty XDG_CONFIG_HOME counts as unset.
+  const configHome = env['XDG_CONFIG_HOME']
+  const xdg =
+    configHome !== undefined && configHome !== '' ? configHome : join(homedir(), '.config')
+  const global = env['GIT_CONFIG_GLOBAL']
+    ? [env['GIT_CONFIG_GLOBAL']]
+    : [join(xdg, 'git', 'config'), join(homedir(), '.gitconfig')]
+  const system = /^(1|true|yes|on)$/i.test(env['GIT_CONFIG_NOSYSTEM'] ?? '')
+    ? []
+    : env['GIT_CONFIG_SYSTEM']
+      ? [env['GIT_CONFIG_SYSTEM']]
+      : SYSTEM_GIT_CONFIGS
+  const files: string[] = []
+  for (const path of [...system, ...global]) {
+    if ((await stat(path).catch(() => null))?.isFile() === true) files.push(path)
+  }
+  return files
 }
 
 function dedupeTargets(targets: readonly Target[]): Target[] {
@@ -875,15 +980,30 @@ async function gitConfigChange(
   path: string,
   before: EntryState,
   after: EntryState,
+  existingRemotes: ReadonlySet<string>,
 ): Promise<readonly string[] | null> {
   const [a, b] = await Promise.all([gitConfigOf(path, before), gitConfigOf(path, after)])
   // Unreadable or rejected config on either side: treat as a change.
   if (a === null || b === null) return [UNPARSED]
-  const added = addedRemoteNames(a, b)
+  const added = addedRemoteNames(a, b, existingRemotes)
   const left = executableGitConfigEntries(a, added)
   const right = executableGitConfigEntries(b, added)
   if (JSON.stringify(left) === JSON.stringify(right)) return null
-  return changedExecutableGitConfigKeys(a, b)
+  return changedExecutableGitConfigKeys(a, b, added)
+}
+
+/**
+ * Remotes any guarded config named before the command, across the whole
+ * config graph: git merges `config`, `config.worktree` and includes, so a
+ * remote is only new when no file named it.
+ */
+async function baselineRemotes(baseline: Snapshot): Promise<Set<string>> {
+  const names = new Set<string>()
+  for (const [path, entry] of baseline.entries) {
+    if (entry.comparator !== 'git-config' || entry.state.kind !== 'file') continue
+    for (const name of remoteNames((await gitConfigOf(path, entry.state)) ?? [])) names.add(name)
+  }
+  return names
 }
 
 const UNPARSED = '(unparsed)'
@@ -896,6 +1016,7 @@ async function diffSnapshots(baseline: Snapshot, current: Snapshot): Promise<Cha
   const rebuilt = [...new Set([...baseline.overflowed, ...current.overflowed])]
   const paths = new Set([...baseline.entries.keys(), ...current.entries.keys()])
   const changes: Change[] = []
+  let existingRemotes: Set<string> | undefined
   for (const path of rebuilt) {
     const before = baseline.entries.get(path)
     const after = current.entries.get(path)
@@ -931,7 +1052,8 @@ async function diffSnapshots(baseline: Snapshot, current: Snapshot): Promise<Cha
       (before.state.kind === 'file' || before.state.kind === 'missing') &&
       (after.state.kind === 'file' || after.state.kind === 'missing')
     ) {
-      const keys = await gitConfigChange(path, before.state, after.state)
+      existingRemotes ??= await baselineRemotes(baseline)
+      const keys = await gitConfigChange(path, before.state, after.state, existingRemotes)
       if (keys === null) continue
       changes.push({ path, before, after, change: changeKind(before.state, after.state), keys })
       continue
@@ -1263,13 +1385,24 @@ async function checkGuard(root: string, guard: Guard): Promise<IntegrityReport> 
   const unrestored = changes
     .filter((change) => restored.get(change.path) !== true)
     .map((change) => change.path)
-  // While something is unresolved, keep the baseline's targets: a config that
-  // could not be reverted must not decide what is guarded.
-  const fresh =
-    unrestored.length === 0
-      ? await takeSnapshot(root, guard.policy)
-      : await takeSnapshot(root, guard.policy, guard.baseline.targets)
-  guard.baseline = keepUnrestored(fresh, guard.baseline, unrestored)
+  if (guard.leases > 1) {
+    // Another contained command is still running and may write after the
+    // restore, so a new snapshot could take its change as the baseline. Keep
+    // what this check read, with every changed path back at its baseline state.
+    guard.baseline = keepUnrestored(
+      current,
+      guard.baseline,
+      changes.map((change) => change.path),
+    )
+  } else {
+    // While something is unresolved, keep the baseline's targets: a config that
+    // could not be reverted must not decide what is guarded.
+    const fresh =
+      unrestored.length === 0
+        ? await takeSnapshot(root, guard.policy)
+        : await takeSnapshot(root, guard.policy, guard.baseline.targets)
+    guard.baseline = keepUnrestored(fresh, guard.baseline, unrestored)
+  }
   guard.unresolved = findings.filter((finding) => !finding.restored)
   return { workspace: root, findings }
 }
@@ -1424,6 +1557,25 @@ function overlaps(a: string, b: string): boolean {
   return isPathWithin(a, b) || isPathWithin(b, a)
 }
 
+/**
+ * The check before anything runs outside the sandbox in `cwd`, whatever
+ * launches it (a command, an unsandboxed hook): revert what still-running
+ * contained commands changed, and throw `UnresolvedWorkspaceIntegrityError`
+ * when a change there could not be undone.
+ */
+export async function admitUnsandboxedLaunch(
+  cwd: string,
+  owner: IntegrityOwner | null,
+): Promise<void> {
+  const reports = await checkRunningContainedWorkspaces(owner)
+  const root = await canonicalRoot(cwd)
+  const blocking = reports.find(
+    (result) =>
+      result.findings.some((finding) => !finding.restored) && overlaps(result.workspace, root),
+  )
+  if (blocking) throw new UnresolvedWorkspaceIntegrityError(blocking)
+}
+
 // ---------------------------------------------------------------------------
 // Runtime wrapper
 
@@ -1454,13 +1606,7 @@ export function withWorkspaceIntegrity(
     exec: async (request): Promise<RuntimeExecution> => {
       const owner = dependencies.owner()
       if (!dependencies.isContained(request)) {
-        const reports = await checkRunningContainedWorkspaces(owner)
-        const cwd = await canonicalRoot(request.cwd)
-        const blocking = reports.find(
-          (result) =>
-            result.findings.some((finding) => !finding.restored) && overlaps(result.workspace, cwd),
-        )
-        if (blocking) throw new UnresolvedWorkspaceIntegrityError(blocking)
+        await admitUnsandboxedLaunch(request.cwd, owner)
         return runtime.exec(request)
       }
       const lease = await beginContainedRun(

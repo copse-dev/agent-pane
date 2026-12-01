@@ -116,7 +116,6 @@ const INERT_SECTIONS = new Set([
   'color',
   'column',
   'feature',
-  'gc',
   'grep',
   'i18n',
   'index',
@@ -201,6 +200,8 @@ function splitKey(key: string): {
 export function isInertGitConfigEntry(entry: GitConfigEntry): boolean {
   const { section, subsection, name } = splitKey(entry.key)
   if (INERT_SECTIONS.has(section)) return true
+  // `gc.recentObjectsHook` runs a command during `git gc`; the rest of `gc` is inert.
+  if (section === 'gc') return name !== 'recentobjectshook'
   if (section === 'lfs') {
     // `lfs.url`, `lfs.<url>.access` and the like. Custom transfer agents and
     // extensions name programs.
@@ -229,25 +230,30 @@ function remoteDestination(entry: GitConfigEntry): string | null {
   return name === 'url' || name === 'pushurl' ? subsection : null
 }
 
+/** Every remote an entry of `entries` configures. */
+export function remoteNames(entries: readonly GitConfigEntry[]): Set<string> {
+  const names = new Set<string>()
+  for (const entry of entries) {
+    const { section, subsection } = splitKey(entry.key)
+    if (section === 'remote' && subsection !== null) names.add(subsection)
+  }
+  return names
+}
+
 /**
- * Remotes named in `after` that `before` does not name at all. Their URLs are
- * allowed, so `git remote add` keeps working inside the sandbox; changing,
- * removing or renaming an existing remote's URL is not.
+ * Remotes named in `after` that `before` does not name at all, nor any other
+ * config git reads with it (`existing`: a `config.worktree` or include that
+ * newly names `origin` overrides the remote `.git/config` already has). Their
+ * URLs are allowed, so `git remote add` keeps working inside the sandbox;
+ * changing, removing or renaming an existing remote's URL is not.
  */
 export function addedRemoteNames(
   before: readonly GitConfigEntry[],
   after: readonly GitConfigEntry[],
+  existing: ReadonlySet<string> = new Set(),
 ): Set<string> {
-  const remotes = (entries: readonly GitConfigEntry[]): Set<string> => {
-    const names = new Set<string>()
-    for (const entry of entries) {
-      const { section, subsection } = splitKey(entry.key)
-      if (section === 'remote' && subsection !== null) names.add(subsection)
-    }
-    return names
-  }
-  const existing = remotes(before)
-  return new Set([...remotes(after)].filter((name) => !existing.has(name)))
+  const known = remoteNames(before)
+  return new Set([...remoteNames(after)].filter((name) => !known.has(name) && !existing.has(name)))
 }
 
 function isGuardedEntry(entry: GitConfigEntry, addedRemotes: ReadonlySet<string>): boolean {
@@ -273,25 +279,31 @@ export function parseGitConfigList(stdout: string): GitConfigEntry[] {
 
 /**
  * The entries of `config` that could run a program or redirect a remote, as a
- * sorted multiset of `key=value` strings: two configs with equal results start
+ * list of `key=value` strings sorted by key, each key's values in config order: two configs with equal results start
  * the same programs and reach the same hosts. URLs of `addedRemotes` are left out.
  */
 export function executableGitConfigEntries(
   entries: readonly GitConfigEntry[],
   addedRemotes: ReadonlySet<string> = new Set(),
 ): string[] {
-  return entries
-    .filter((entry) => isGuardedEntry(entry, addedRemotes))
-    .map((entry) => (entry.value === null ? entry.key : `${entry.key}=${entry.value}`))
-    .sort()
+  // Sort by key only: git uses the last value of a single-valued key, so the
+  // order of a key's values decides which program runs.
+  const byKey = new Map<string, string[]>()
+  for (const entry of entries) {
+    if (!isGuardedEntry(entry, addedRemotes)) continue
+    const list = byKey.get(entry.key) ?? []
+    list.push(entry.value === null ? entry.key : `${entry.key}=${entry.value}`)
+    byKey.set(entry.key, list)
+  }
+  return [...byKey.keys()].sort().flatMap((key) => byKey.get(key) ?? [])
 }
 
 /** Keys whose executable entries differ between two parsed configs, for the audit trail. */
 export function changedExecutableGitConfigKeys(
   before: readonly GitConfigEntry[],
   after: readonly GitConfigEntry[],
+  added: ReadonlySet<string> = addedRemoteNames(before, after),
 ): string[] {
-  const added = addedRemoteNames(before, after)
   const values = (entries: readonly GitConfigEntry[]): Map<string, string[]> => {
     const map = new Map<string, string[]>()
     for (const entry of entries) {
