@@ -770,6 +770,9 @@ export class TurnHost {
         }
       }
     }
+    // After the kept writes: the app waits for this before it reads its
+    // schedules, so it never runs one again that ran here while it was closed.
+    client.send({ t: 'attached' })
     const byProject = new Map<string, string[]>()
     for (const turn of this.running.values()) {
       const threads = byProject.get(turn.projectId) ?? []

@@ -35,6 +35,8 @@ class FakeHost {
     sandbox: true,
   }
   respond: (message: AppToHost, reply: (message: HostToApp) => void) => void = () => undefined
+  /** Ends its answer to `attach` with `attached`, as a host does. */
+  answersAttach = true
   private current: { onClose: () => void; open: boolean } | null = null
   private listener: ((message: HostToApp) => void) | null = null
 
@@ -59,6 +61,11 @@ class FakeHost {
             })
           })
           return
+        }
+        if (message.t === 'attach' && this.answersAttach) {
+          queueMicrotask(() => {
+            if (line.open) onMessage({ t: 'attached' })
+          })
         }
         this.respond(message, (reply) => {
           queueMicrotask(() => {
@@ -309,6 +316,45 @@ describe('TurnHostLink', () => {
     drained()
     await quit
     assert.equal(stopped, true)
+  })
+
+  it('is connected once the host has handed over what it kept, not at hello', async () => {
+    const host = new FakeHost()
+    host.answersAttach = false
+    const applied: string[] = []
+    const kept = Promise.withResolvers<undefined>()
+    let sayAttached = (): void => undefined
+    host.respond = (message, reply): void => {
+      if (message.t !== 'attach') return
+      reply({ t: 'store-write', store: 'config', changes: [{ key: 'a', value: 1 }] })
+      sayAttached = (): void => {
+        reply({ t: 'attached' })
+      }
+    }
+    const { link: line } = link(host, {
+      applyStoreWrite: (message) => {
+        applied.push(message.store)
+        kept.resolve(undefined)
+      },
+    })
+    let connected = false
+    const connecting = line.ensureConnected().then((up) => {
+      connected = up
+    })
+    await kept.promise
+    assert.equal(connected, false, 'still waiting for the end of the handover')
+    sayAttached()
+    await connecting
+    assert.equal(connected, true)
+    assert.deepEqual(applied, ['config'])
+  })
+
+  it('stays connected to a host that never ends its handover', async () => {
+    const host = new FakeHost()
+    host.answersAttach = false
+    const { link: line } = link(host, { helloTimeoutMs: 5 })
+    assert.equal(await line.ensureConnected(), true)
+    assert.equal(line.ready, true)
   })
 
   it('gives up on a host that never says hello', async () => {

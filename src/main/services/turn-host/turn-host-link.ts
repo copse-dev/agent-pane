@@ -171,6 +171,7 @@ export class TurnHostLink {
    */
   private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
   private helloWaiters: (() => void)[] = []
+  private attachedWaiters: (() => void)[] = []
   private stoppedAllWaiters: (() => void)[] = []
   private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
@@ -224,6 +225,7 @@ export class TurnHostLink {
     if (connection === null) return false
     this.connection = connection
     const hello = new Promise<void>((resolve) => this.helloWaiters.push(resolve))
+    const attached = new Promise<void>((resolve) => this.attachedWaiters.push(resolve))
     connection.send({ t: 'hello', version: this.deps.version, protocol: TURN_HOST_PROTOCOL })
     connection.send({ t: 'attach' })
     // A peer that took the line but never says hello must not hold every later
@@ -236,12 +238,16 @@ export class TurnHostLink {
       timer.unref()
     })
     const outcome = await Promise.race([hello, silent])
-    clearTimeout(timer)
     if (outcome === 'silent' && this.connection === connection) {
+      clearTimeout(timer)
       this.deps.log?.('[turn-host] the host did not say hello; turns run in the app')
       connection.close()
       this.lost()
     }
+    // A host of this version ends its answer to `attach` with `attached`, after
+    // the writes it kept while no app was here: connected means they are saved.
+    if (this.ready) await Promise.race([attached, silent])
+    clearTimeout(timer)
     // The app may have written the profile after the host read it and before
     // this line was up, when no notice could reach it.
     if (this.ready) this.send({ t: 'profile-changed' })
@@ -496,6 +502,9 @@ export class TurnHostLink {
         for (const waiter of this.helloWaiters.splice(0)) waiter()
         return
       }
+      case 'attached':
+        for (const waiter of this.attachedWaiters.splice(0)) waiter()
+        return
       case 'accepted': {
         const turn = this.pending.get(message.id)
         if (!turn) return
@@ -755,6 +764,7 @@ export class TurnHostLink {
     this.connection = null
     this.host = null
     for (const waiter of this.helloWaiters.splice(0)) waiter()
+    for (const waiter of this.attachedWaiters.splice(0)) waiter()
     for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
     // The host may live on, but this app cannot know: it counts as busy.
     for (const waiter of [...this.releaseWaiters.values()]) waiter(false)

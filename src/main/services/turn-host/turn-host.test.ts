@@ -349,6 +349,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         },
       ],
     )
+    assert.equal(peer.sent.at(-1)?.t, 'attached', 'the handover ends after the kept writes')
     assert.equal(pending.size, 0)
     assert.ok(!existsSync(file), 'handed over once')
     assert.ok(!broadcast.some((m) => m.t === 'store-write'))

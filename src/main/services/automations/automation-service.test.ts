@@ -2252,6 +2252,26 @@ describe('AutomationService', () => {
       assert.equal((await getThreadMeta('project-a', threadId))?.status, 'idle')
     })
 
+    it('reads no schedule until the turn host has handed over its runs', async () => {
+      let reads = 0
+      const service = createAutomationService({
+        now: () => Date.now(),
+        isPluginEnabled: () => {
+          reads += 1
+          return false
+        },
+        supervisor: () => new FakeTaskSupervisor(),
+      })
+      const handover = Promise.withResolvers<undefined>()
+      service.holdTicksUntil(handover.promise)
+      const tick = service.tick(Date.now())
+      await Promise.resolve()
+      assert.equal(reads, 0)
+      handover.reject(new Error('no host answered'))
+      await tick
+      assert.equal(reads, 1, 'a host that never answers holds nothing for good')
+    })
+
     it('dispatches the first turn from main and lands the thread back on idle', async () => {
       const { service, dispatchCalls, events } = harness('project-b')
       const schedule = await service.upsert('project-a', {

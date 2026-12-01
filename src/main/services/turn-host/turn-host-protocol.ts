@@ -71,6 +71,9 @@ import {
  *   (settings, config) to the app, which owns those files and applies it.
  *   `profile-changed` tells the host the app wrote the profile, so it reads it
  *   again before its next turn starts.
+ * - `attached` ends the host's answer to `attach`: every write the host kept for
+ *   an app while none was attached came before it (R6 step 1), so an app that
+ *   has it holds the profile as the host left it.
  *
  * - `test-scenario` (e2e builds only) sets, releases, clears or reads a scripted
  *   model scenario in the host, where host turns claim their responses; the
@@ -305,6 +308,7 @@ export type HostToApp =
   | { t: 'release-agent'; id: string; threadId: string; projectId?: string | undefined }
   | { t: 'approval-cancel'; id: string }
   | { t: 'store-write'; store: string; changes: ProfileStoreChange[] }
+  | { t: 'attached' }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
   | { t: 'instruction-activation'; projectKey: string; threadId: string; names: string[] }
   | ({ t: 'test-scenario-result'; id: string } & TestScenarioResult)
@@ -694,6 +698,7 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
       ...(status === undefined ? {} : { status }),
       ...(error === undefined ? {} : { error }),
     })),
+  z.object({ t: z.literal('attached') }),
   z.object({
     t: z.literal('store-write'),
     store: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),

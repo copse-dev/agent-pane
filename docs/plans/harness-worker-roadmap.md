@@ -485,6 +485,13 @@ Steps (planned 1 December 2026):
 3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
    host, relaunches, and finds the run's thread with its deferred items in the Context
    panel's review list (`deferred-approvals.md` D2, read-only today).
+   _As built:_ `tests/e2e/turn-host-schedules.e2e.ts` closes the window two to three minutes
+   before a schedule's one daily minute, so only the host can run it, and finds the run's
+   shell request queued as not run. It found one double run, now fixed: an app reopened in
+   the minute the host had just run a schedule read the schedule before the host's run
+   records reached it, and ran it again. The host now ends its answer to `attach` with
+   `attached`, after the writes it kept; the app's link counts as connected only then, and
+   the app's schedules wait for that (at most 15 seconds) before reading anything.
 
 Background commands for a host turn with no app attached (the task supervisor, H7) still
 refuse, so a scheduled turn that sends a command to the background fails that call; moving

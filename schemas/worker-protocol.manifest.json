@@ -124,6 +124,7 @@
           "request",
           "threadId"
         ],
+        "attached": [],
         "chunk": [
           "chunk",
           "stamp?",
