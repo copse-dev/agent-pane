@@ -14,6 +14,17 @@ const PROJECT_ROOT = '/Users/dev/code/agent-pane'
 const SIBLING = '/Users/dev/code/agent-pane-risk'
 const OTHER = '/Users/dev/code/streaming-markdown'
 
+/** Opens Settings → Permissions unless an earlier test left it open, so each test runs alone. */
+async function openSandboxReadAccess(): Promise<void> {
+  const fieldset = $('#sandbox-read-access-fieldset')
+  if (!(await fieldset.isDisplayed())) {
+    await $('.prompt-input').waitForExist({ timeout: 15_000 })
+    await $('[aria-label="Settings"]').click()
+    await $('.settings-nav-btn[data-section="permissions"]').click()
+  }
+  await expect(fieldset).toBeDisplayed()
+}
+
 describe('Sandbox read access settings', () => {
   before(async () => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
@@ -32,11 +43,8 @@ describe('Sandbox read access settings', () => {
   })
 
   it('lists the groups on by default, the approved folders, and the fixed denials', async () => {
-    await $('.prompt-input').waitForExist({ timeout: 15_000 })
-    await $('[aria-label="Settings"]').click()
-    await $('.settings-nav-btn[data-section="permissions"]').click()
+    await openSandboxReadAccess()
     const fieldset = $('#sandbox-read-access-fieldset')
-    await expect(fieldset).toBeDisplayed()
 
     for (const name of [
       'sandboxReadToolchains',
@@ -85,8 +93,11 @@ describe('Sandbox read access settings', () => {
   })
 
   it('greys out the groups under workspace only, and removes a folder', async () => {
+    await openSandboxReadAccess()
     const fieldset = $('#sandbox-read-access-fieldset')
-    await fieldset.$('input[name="sandboxReadWorkspaceOnly"]').click()
+    const lockdown = fieldset.$('input[name="sandboxReadWorkspaceOnly"]')
+    await lockdown.scrollIntoView({ block: 'center' })
+    await lockdown.click()
     const toolchains = await fieldset.$('input[name="sandboxReadToolchains"]').getElement()
     assert.equal(await toolchains.isEnabled(), false)
 
