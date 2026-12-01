@@ -170,7 +170,9 @@ describe('hook-spawn — workspace integrity', () => {
     setHookSandboxRuntimeForTest({
       ...fakeSandbox({ enabled: true }),
       settled: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve)
+        })
         checked = true
         return '\n[Copse] reverted .git/config'
       },
