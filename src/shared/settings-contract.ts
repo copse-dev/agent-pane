@@ -171,6 +171,7 @@ export interface SettingsValues {
   containerRunsEnabled: boolean
   turnsRunInHost: boolean
   planModeEnabled: boolean
+  githubCredentialBrokerEnabled: boolean
   advisorModel: string
   orchestrationStrategyEnabled: boolean
   orchestrationWorkerModel: string
