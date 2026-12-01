@@ -346,6 +346,18 @@ export interface AutomationService {
     isRunActive?: AutomationRunLiveness,
     ownsAgentWork?: AutomationRunLiveness,
   ): void
+  /**
+   * Run schedules with no window and no task supervisor: in the turn host while
+   * the app is closed (`harness-worker-roadmap.md`, R6 step 2). Every run is
+   * headless, and the caller drives `tick` on its own minute clock.
+   */
+  startWithoutWindow(
+    dispatch: DispatchHeadlessTurn,
+    isRunActive?: AutomationRunLiveness,
+    ownsAgentWork?: AutomationRunLiveness,
+  ): void
+  /** Whether any project has an enabled schedule. */
+  hasEnabledSchedules(): boolean
   sync(): Promise<void>
   stop(): void
   /**
@@ -1260,6 +1272,16 @@ export function createAutomationService(
       void ensureSupervisorTask().catch((error: unknown) => {
         console.error('[automations] Scheduler registration failed:', error)
       })
+    },
+    startWithoutWindow(dispatch, runtimeIsActive, runtimeOwnsAgentWork) {
+      notify = null
+      notifiedWindowProjectId = null
+      dispatchHeadlessTurn = dispatch
+      isRunActive = runtimeIsActive
+      ownsAgentWork = runtimeOwnsAgentWork
+    },
+    hasEnabledSchedules() {
+      return readSchedules().some((schedule) => schedule.enabled)
     },
     sync() {
       return ensureSupervisorTask()

@@ -77,7 +77,8 @@ export function turnHostLogPath(userDataPath: string): string {
   return join(userDataPath, 'logs', 'turn-host.log')
 }
 
-function startHost(deps: TurnHostLaunchDependencies): void {
+/** Start the profile's host, detached; it outlives the app. */
+export function startTurnHost(deps: TurnHostLaunchDependencies): void {
   mkdirSync(join(deps.userDataPath, 'logs'), { recursive: true })
   const log = openSync(turnHostLogPath(deps.userDataPath), 'a', 0o600)
   const child = (deps.spawn ?? spawn)(
@@ -197,7 +198,7 @@ export async function connectOrStartTurnHost(
   deps: TurnHostLaunchDependencies,
 ): Promise<boolean> {
   if (await link.ensureConnected()) return true
-  startHost(deps)
+  startTurnHost(deps)
   const deadline = Date.now() + (deps.connectWithinMs ?? 60_000)
   while (Date.now() < deadline) {
     await delay(250)

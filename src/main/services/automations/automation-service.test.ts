@@ -2215,6 +2215,43 @@ describe('AutomationService', () => {
       return { service, dispatchCalls, events }
     }
 
+    it('runs a due schedule with no window and no task supervisor, as the turn host does', async () => {
+      const dispatchCalls: AgentDispatchRequest[] = []
+      const dispatched = Promise.withResolvers<string>()
+      const service = createAutomationService({
+        now: () => Date.now(),
+        isPluginEnabled: () => true,
+        createProjectThread: createThread,
+        loadProjectThreadMetas: () => Promise.resolve([]),
+        releasePreviousRun: () => Promise.resolve({ released: true }),
+        prepareCheckout: () =>
+          Promise.resolve({ checkoutMode: 'worktree', choice: 'worktree', branch: 'copse/test' }),
+        supervisor: () => {
+          throw new Error('the host has no task supervisor of its own')
+        },
+      })
+      service.startWithoutWindow((request, host) => {
+        dispatchCalls.push(request)
+        host.emit(request.threadId, { type: 'done' } satisfies StreamChunk)
+        dispatched.resolve(request.threadId)
+        return Promise.resolve()
+      })
+      assert.equal(service.hasEnabledSchedules(), false)
+      await service.upsert('project-a', {
+        name: 'Nightly',
+        cron: '* * * * *',
+        prompt: 'Tidy the changelog.',
+        model: 'gpt-5.4',
+        enabled: true,
+      })
+      assert.equal(service.hasEnabledSchedules(), true)
+      await service.tick(Date.now())
+      const threadId = await dispatched.promise
+      await waitForHeadlessTurn(dispatchCalls, 'project-a', threadId)
+      assert.equal(dispatchCalls[0]?.payload.automationRun, true)
+      assert.equal((await getThreadMeta('project-a', threadId))?.status, 'idle')
+    })
+
     it('dispatches the first turn from main and lands the thread back on idle', async () => {
       const { service, dispatchCalls, events } = harness('project-b')
       const schedule = await service.upsert('project-a', {

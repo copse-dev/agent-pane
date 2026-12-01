@@ -88,6 +88,7 @@ export interface SettingsValues {
   localSubagentsEnabled: boolean
   localTodoItemsEnabled: boolean
   continueTurnsAfterQuit: boolean
+  schedulesRunWhileClosed: boolean
   postTurnReviewMinChangedLines: number
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>

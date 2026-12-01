@@ -15,8 +15,15 @@ import {
 import {
   connectOrStartTurnHost,
   createTurnHostLink,
+  startTurnHost,
   turnHostPath,
+  type TurnHostLaunchDependencies,
 } from './services/turn-host/turn-host-launch.ts'
+import {
+  SCHEDULES_RUN_WHILE_CLOSED_SETTING,
+  schedulesRunAfterQuit,
+} from './services/turn-host/host-schedules.ts'
+import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type { TurnHostLink } from './services/turn-host/turn-host-link.ts'
 import { setTestScenarioForwarder } from './services/turn-host/turn-host-test-scenarios.ts'
 import { turnNeeds } from './services/turn-host/turn-needs.ts'
@@ -394,6 +401,8 @@ function hostRunningThreadIds(): string[] {
 let unattendedQuit = false
 /** This quit hands its turns to workers (set once the quit goes ahead). */
 let quitHandsOff = false
+/** The user chose this quit: not a signal, a fault, or a close nobody answered. */
+let quitAttended = false
 
 /** Tasks whose background command a turn host runs (H7), by project and task id. */
 const hostTaskIds = new Set<string>()
@@ -1031,6 +1040,7 @@ app
           link.profileChanged()
         })
       })
+      scheduleHostLaunch = launch
       // Never awaited: turns run in main until the host answers.
       const hostStarted = connectOrStartTurnHost(link, launch)
       // An e2e run's scripted scenarios are set in the host too, which claims
@@ -1041,6 +1051,33 @@ app
           return link.testScenario(op)
         })
       }
+    }
+    if (getSetting<unknown>('turnsRunInHost', false) !== true) {
+      // A host left running to fire schedules while the app was closed
+      // (docs/plans/harness-worker-roadmap.md, R6 step 2): attach, so it hands
+      // over what its runs wrote and leaves the schedules to this app. Turns
+      // still run here; nothing is started when no host answers.
+      const launch = {
+        execPath: process.execPath,
+        hostPath: turnHostPath(),
+        userDataPath: app.getPath('userData'),
+        appVersion: app.getVersion(),
+        packaged: app.isPackaged,
+        env: process.env,
+        log: (line: string): void => {
+          console.log(line)
+        },
+        // A scheduled run still going when the app opened: show it as it moves.
+        onThreadTaken: (projectId: string, threadId: string): void => {
+          void foreignTurns.follow({ projectId, threadId })
+        },
+      }
+      scheduleHostLaunch = launch
+      const link = createTurnHostLink(launch)
+      void link.ensureConnected().then((up) => {
+        if (up) scheduleHostLink = link
+        else link.close()
+      })
     }
     stopFollowingForeignTurns = (): void => {
       foreignTurns.stop()
@@ -1974,6 +2011,13 @@ let listActiveTurns: (() => HandOffTarget[]) | undefined
 let stopFollowingForeignTurns: (() => void) | undefined
 /** The line to the resident turn host, when `turnsRunInHost` is on. */
 let turnHostLink: TurnHostLink | undefined
+/**
+ * A line to a host left running for schedules (R6 step 2), when `turnsRunInHost`
+ * is off: it hands over what its runs wrote, and no turns are sent on it.
+ */
+let scheduleHostLink: TurnHostLink | undefined
+/** How to start the profile's host, for schedules after a quit the user chose. */
+let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
 /** SSH projects' turn hosts, when `turnsRunInHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
@@ -2040,6 +2084,23 @@ async function cleanupBeforeQuit(): Promise<void> {
   perfDumpCounters('quit')
   flushPerfTrace()
   getAutomationService().stop()
+  // After a quit the user chose, the profile's host fires the schedules until
+  // the app is back, if the user asked (R6 step 2). Its own minute clock
+  // waits for this process to be gone.
+  if (
+    quitAttended &&
+    !quitInstallsUpdate() &&
+    scheduleHostLaunch !== undefined &&
+    hostLink?.ready !== true &&
+    scheduleHostLink?.ready !== true &&
+    schedulesRunAfterQuit({
+      setting: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
+      pluginEnabled: getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
+      hasEnabledSchedules: getAutomationService().hasEnabledSchedules(),
+    })
+  ) {
+    startTurnHost(scheduleHostLaunch)
+  }
   getBranchCiAutomationService().stop()
   await stopMobileCompanion()
   await stopPluginClientApi()
@@ -2054,6 +2115,7 @@ async function cleanupBeforeQuit(): Promise<void> {
   await taskSupervisor.shutdown()
   // Open until here, so cancelling a host turn's background commands reached the host.
   hostLink?.close()
+  scheduleHostLink?.close()
   disposeContainerRunSupervisor?.()
   disposeContainerRunSupervisor = undefined
   disposeBackgroundProcessSupervisor?.()
@@ -2098,7 +2160,8 @@ app.on('before-quit', (event) => {
   // them, so the next launch does not continue them (unless the updater asked).
   // A signal, a fault, or a close nobody answered (the renderer went away or
   // the prompt timed out) has nobody at the keyboard, so it stops them too.
-  quitHandsOff = !unattendedQuit && !closeWentUnanswered() && continuesTurnsAfterQuit(getSetting)
+  quitAttended = !unattendedQuit && !closeWentUnanswered()
+  quitHandsOff = quitAttended && continuesTurnsAfterQuit(getSetting)
   const runEnded = recordRunEnd(quitHandsOff)
   beginMainWindowQuit()
   destroyAllTerminalSessions()

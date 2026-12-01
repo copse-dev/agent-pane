@@ -33,7 +33,13 @@ import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.
 import { installReadOnlyProfile } from '../turn-worker/worker-profile.ts'
 import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
-import type { TurnHostDependencies } from './turn-host.ts'
+import type { TurnHost, TurnHostDependencies } from './turn-host.ts'
+import {
+  copseAppOpen,
+  HostSchedules,
+  SCHEDULES_RUN_WHILE_CLOSED_SETTING,
+  schedulesRunAfterQuit,
+} from './host-schedules.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
 
@@ -177,6 +183,8 @@ async function main(): Promise<number> {
   }
 
   const done = Promise.withResolvers<undefined>()
+  // Schedules this host fires while the app is closed (R6 step 2); never on an SSH host.
+  let schedules: HostSchedules | null = null
   const host = new TurnHost({
     registry: runtime.registry,
     log,
@@ -200,6 +208,7 @@ async function main(): Promise<number> {
     ...(await testScenarioDependency()),
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
+    holdsUp: (): boolean => schedules?.holdsUp() === true,
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.
@@ -255,6 +264,7 @@ async function main(): Promise<number> {
     },
   )
   host.bindBroadcast(server.broadcast)
+  if (relay === undefined) schedules = await startSchedules(host, userDataPath)
   ready()
   log(`serving ${socketPath} (version ${version}, pid ${String(process.pid)})`)
 
@@ -263,10 +273,53 @@ async function main(): Promise<number> {
     log('no turns and no app attached: exiting')
     return 0
   } finally {
+    schedules?.stop()
     host.dispose()
     await server.close()
     await runtime.teardown()
   }
+}
+
+/**
+ * Fire the profile's schedules from here while no app is attached and the
+ * user asked for it (R6 step 2). Runs are headless, as the app runs one for a
+ * project no window shows, and each is a turn this host holds.
+ */
+async function startSchedules(host: TurnHost, userDataPath: string): Promise<HostSchedules> {
+  const [
+    { getAutomationService },
+    { getSetting },
+    { getPluginService },
+    { AUTOMATIONS_PLUGIN_ID },
+  ] = await Promise.all([
+    import('../automations/automation-service.ts'),
+    import('../storage/settings.ts'),
+    import('../plugins/plugin-service.ts'),
+    import('@copse/agent/plugins/automations-plugin.ts'),
+  ])
+  const automations = getAutomationService()
+  const runsHere = (projectId: string, threadId: string): boolean =>
+    host.runsThread(projectId, threadId)
+  automations.startWithoutWindow(
+    (request, sink): Promise<void> => host.runScheduledTurn(request, sink),
+    runsHere,
+    runsHere,
+  )
+  const schedules = new HostSchedules({
+    tick: (scheduledFor): Promise<void> => automations.tick(scheduledFor),
+    wanted: (): boolean =>
+      schedulesRunAfterQuit({
+        setting: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
+        pluginEnabled: getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
+        hasEnabledSchedules: automations.hasEnabledSchedules(),
+      }),
+    appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
+    // An app open without attaching may have changed the schedules: read them fresh.
+    refreshProfile: (): Promise<void> => host.refreshProfile(true),
+    log,
+  })
+  schedules.start()
+  return schedules
 }
 
 /**

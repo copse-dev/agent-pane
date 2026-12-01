@@ -473,6 +473,15 @@ Steps (planned 1 December 2026):
    the scheduled turns, headless and deferring, as the app does for a project with no
    window, and stays up while it holds a schedule. An app that attaches takes the clock
    back. The schedules' run records reach that app through step 1.
+   _As built:_ the switch is in Agent settings, under "When Copse closes"
+   (`schedulesRunWhileClosed`). `host-schedules.ts` is the host's minute clock. It skips
+   any minute an app is open, attached or not (the profile's `SingletonLock` names a live
+   app), and rereads the profile before each minute it runs. The automation service runs
+   there through `startWithoutWindow`, and each run is a turn the host holds
+   (`TurnHost.runScheduledTurn`). With `turnsRunInHost` off, an app at launch attaches to a
+   host it finds, sends it no turns, and gets the kept writes. A prompt a scheduled run's
+   later turns raise (a staged diff, say) waits for the next app, as other host prompts do.
+   SSH hosts run no schedules.
 3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
    host, relaunches, and finds the run's thread with its deferred items in the Context
    panel's review list (`deferred-approvals.md` D2, read-only today).

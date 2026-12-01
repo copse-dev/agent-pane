@@ -736,6 +736,55 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("runs a schedule's turn into the sink it was given, holding the thread meanwhile", async () => {
+    await saveProjectThread('p1', idleThread('sched'))
+    const { host: turnHost, broadcast } = host()
+    const chunks: string[] = []
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: (_threadId, chunk) => chunks.push(chunk.type) },
+    )
+    assert.equal(turnHost.runsThread('p1', 'sched'), true)
+    await assert.rejects(
+      turnHost.runScheduledTurn(
+        {
+          projectId: 'p1',
+          threadId: 'sched',
+          payload: { userContent: 'Again', invokedSkills: [], priorTodos: [] },
+        },
+        { emit: () => undefined },
+      ),
+      /busy|another/i,
+    )
+    await run
+    assert.equal(turnHost.runsThread('p1', 'sched'), false)
+    assert.ok(chunks.length > 0, 'the stream went to the sink')
+    assert.ok(broadcast.some((m) => m.t === 'taken' && m.threadId === 'sched'))
+    turnHost.dispose()
+  })
+
+  it('stays up for the schedules it runs with no app attached', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let holding = true
+    const { host: turnHost } = host({
+      idleMs: 1_000,
+      onIdle: () => (idle += 1),
+      holdsUp: () => holding,
+    })
+    turnHost.left()
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 0)
+    holding = false
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
   it('goes idle only with no turn and no app attached', (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0
