@@ -11,6 +11,12 @@ workspace, selected installed toolchains and limited supporting files and caches
 Writes stay within the permitted project and scratch paths; sensitive project
 configuration stays protected. The OS enforces this boundary.
 
+Sandboxed commands also don't get the tokens and passwords in your environment,
+such as `GITHUB_TOKEN`, `AWS_*` keys or a `DATABASE_URL` with a password. A
+sandboxed command has no use for them, and can't leak them. Commands you approve
+to run outside the sandbox, and your own terminal, still get them. Copse finds
+them by name, so an unusually named secret can still get through.
+
 Approval and containment are separate. A command can run without asking inside
 the sandbox, or run without asking outside it because you granted host access.
 [Permission tiers and trusted commands](auto-approval.md) explain those grants.

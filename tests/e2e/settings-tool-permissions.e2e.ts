@@ -3,13 +3,27 @@ import { mkdirSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
 import { assertBadgeRecipe, readBadgeStyles } from './helpers/badge-style.ts'
 import { E2E_SCREENSHOT_DIR, saveElementScreenshot } from './helpers/screenshot.ts'
-import { resetUserData, seedEmptyProject } from './helpers/seed-config.ts'
+import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
 import { tokenColour } from './helpers/theme.ts'
 
 const SERVER_NAME = 'copse-canvas'
 const TOOL_NAME = 'Render HTML artefact'
 
 async function openMcpSettings(): Promise<WebdriverIO.Element> {
+  // Startup registers read_skill after asynchronous project-skill discovery.
+  // Open Settings only after the seeded skill has reached the real catalog.
+  await browser.waitUntil(
+    async () =>
+      browser.execute(async () => {
+        const catalog = await window.api.toolPermissions.list()
+        return (
+          catalog.groups
+            .find((group) => group.id === 'copse')
+            ?.tools.some((tool) => tool.id === 'copse:read_skill') ?? false
+        )
+      }),
+    { timeout: 30_000, timeoutMsg: 'seeded skill must be registered before permission capture' },
+  )
   await $('[aria-label="Settings"]').click()
   const dialog = $('#settings-dialog')
   await expect(dialog).toBeDisplayed()
@@ -38,7 +52,15 @@ describe('settings tool permissions', () => {
     process.env['ANTHROPIC_API_KEY'] = ''
     process.env['OPENAI_API_KEY'] = ''
     resetUserData()
-    seedEmptyProject(process.cwd(), 'e2e-settings-tool-permissions')
+    seedEmptyProject(
+      seedStableWorkspace({
+        files: {
+          '.cursor/skills/permission-fixture/SKILL.md':
+            '---\nname: permission-fixture\ndescription: Deterministic permission catalog fixture\n---\n\nFixture only.',
+        },
+      }),
+      'e2e-settings-tool-permissions',
+    )
     await browser.reloadSession()
   })
 
@@ -181,6 +203,17 @@ describe('settings tool permissions', () => {
       await reopenedCopseGroup.$('summary').click()
     }
     await reopenedCanvasGroup.scrollIntoView({ block: 'center' })
-    await saveElementScreenshot('#settings-dialog', 'settings-mcp-permission-group-blocked.png')
+    await saveElementScreenshot('#settings-dialog', 'settings-mcp-permission-group-blocked.png', {
+      beforeCapture: async () => {
+        const catalog = await browser.execute(() => window.api.toolPermissions.list())
+        const native = catalog.groups.find((group) => group.id === 'copse')
+        assert.ok(native)
+        assert.ok(native.tools.some((tool) => tool.id === 'copse:read_skill'))
+        await expect(reopenedCopseGroup.$('.tool-permission-count')).toHaveText(
+          String(native.tools.length),
+        )
+        await expect(persistedBlock).toHaveAttribute('aria-checked', 'true')
+      },
+    })
   })
 })
