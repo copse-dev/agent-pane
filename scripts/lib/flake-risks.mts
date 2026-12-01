@@ -19,6 +19,7 @@ export const FLAKE_RULES = [
   'e2e-fixed-port',
   'unit-platform-early-return',
   'unit-platform-suite-skip',
+  'unit-platform-branch-assert',
 ] as const
 export type FlakeRule = (typeof FLAKE_RULES)[number]
 
@@ -35,6 +36,8 @@ export const FLAKE_RULE_ADVICE: Readonly<Record<FlakeRule, string>> = {
     "a per-test { skip: <platform condition> && 'reason' } (or t.skip('reason') before the return) so the run reports the skip, or inject the platform into the function under test (worktree-manager.test.ts does)",
   'unit-platform-suite-skip':
     "per-test { skip: process.platform !== 'darwin' && 'reason' } on each test (a shared const options object is fine), so the Linux run reports them skipped",
+  'unit-platform-branch-assert':
+    "split the test per platform with { skip: <platform condition> && 'reason' } so each host's assertions are reported where they run, or inject the platform into the function under test and assert both cases on every host",
 }
 
 export interface FlakeFinding {
@@ -55,6 +58,7 @@ export const flakeRiskBaselineSchema = z.strictObject({
     // Added after the first baseline: the base ref's baseline may predate them.
     'unit-platform-early-return': countsSchema.default({}),
     'unit-platform-suite-skip': countsSchema.default({}),
+    'unit-platform-branch-assert': countsSchema.default({}),
   }),
 })
 export type FlakeRiskBaseline = z.infer<typeof flakeRiskBaselineSchema>
@@ -675,6 +679,7 @@ function emptyCounts(): FlakeCounts {
     'e2e-fixed-port': new Map(),
     'unit-platform-early-return': new Map(),
     'unit-platform-suite-skip': new Map(),
+    'unit-platform-branch-assert': new Map(),
   }
 }
 
@@ -788,6 +793,7 @@ export function baselineFromFindings(findings: readonly FlakeFinding[]): FlakeRi
       'e2e-fixed-port': rule('e2e-fixed-port'),
       'unit-platform-early-return': rule('unit-platform-early-return'),
       'unit-platform-suite-skip': rule('unit-platform-suite-skip'),
+      'unit-platform-branch-assert': rule('unit-platform-branch-assert'),
     },
   }
 }
