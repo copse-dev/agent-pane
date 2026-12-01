@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
@@ -17,18 +17,35 @@ function file(): string {
 }
 
 describe('shared-store writes kept for the next app', async () => {
-  it('outlive the host that kept them, in order, and are handed over once', async () => {
+  it('outlive the host that kept them, in order, until an app says it saved them', async () => {
     const path = file()
     const first = await PendingStoreWrites.load(path, () => undefined)
-    first.add('config', [{ key: 'automations', value: { a: 1 } }])
-    first.add('settings', [{ key: 'model', value: 'mock' }])
-    first.add('config', [{ key: 'automations', deleted: true }])
+    first.add('config', [{ key: 'automations', value: { a: 1 }, prior: {} }])
+    first.add('settings', [{ key: 'model', value: 'mock', prior: { value: 'old' } }])
+    first.add('config', [{ key: 'automations', deleted: true, prior: { value: { a: 1 } } }])
     const next = await PendingStoreWrites.load(path, () => undefined)
-    assert.deepEqual(next.take(), [
-      { store: 'config', changes: [{ key: 'automations', value: { a: 1 } }] },
-      { store: 'settings', changes: [{ key: 'model', value: 'mock' }] },
-      { store: 'config', changes: [{ key: 'automations', deleted: true }] },
+    assert.deepEqual(next.peek(), [
+      { seq: 1, store: 'config', changes: [{ key: 'automations', value: { a: 1 }, prior: {} }] },
+      {
+        seq: 2,
+        store: 'settings',
+        changes: [{ key: 'model', value: 'mock', prior: { value: 'old' } }],
+      },
+      {
+        seq: 3,
+        store: 'config',
+        changes: [{ key: 'automations', deleted: true, prior: { value: { a: 1 } } }],
+      },
     ])
+    // An app that saved the first two and then exited leaves the third kept.
+    next.saved(2)
+    assert.deepEqual(
+      (await PendingStoreWrites.load(path, () => undefined)).peek().map((write) => write.seq),
+      [3],
+    )
+    next.saved(3)
+    assert.equal(next.size, 0)
+    assert.ok(!existsSync(path))
     assert.equal((await PendingStoreWrites.load(path, () => undefined)).size, 0)
   })
 
@@ -41,7 +58,7 @@ describe('shared-store writes kept for the next app', async () => {
       automations: { runs: 2, keep: 'x' },
     })
     assert.deepEqual(read.get('config'), { old: true, automations: { runs: 1, keep: 'x' } })
-    pending.take()
+    pending.saved(2)
     assert.deepEqual(pending.overlay(read).get('config'), read.get('config'))
   })
 
@@ -52,7 +69,9 @@ describe('shared-store writes kept for the next app', async () => {
     writer.add('config', [{ key: 'a', value: 1 }])
     appendFileSync(path, '{"store":"config","chan')
     const pending = await PendingStoreWrites.load(path, (line) => logged.push(line))
-    assert.deepEqual(pending.take(), [{ store: 'config', changes: [{ key: 'a', value: 1 }] }])
+    assert.deepEqual(pending.peek(), [
+      { seq: 1, store: 'config', changes: [{ key: 'a', value: 1 }] },
+    ])
     assert.equal(logged.length, 1)
   })
 })

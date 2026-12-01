@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { z } from 'zod'
@@ -15,22 +15,34 @@ import {
  * The app owns the profile's shared stores (`local-turn-worker.md`, "Every turn
  * in a turn host", decision 5), so a host never writes them. A write made with
  * no app to apply it is kept here instead: one JSON line per write, in a file
- * only the host writes. The next app to attach gets them, in order, and the
- * file is cleared. Until then the host reads the profile with them on top, so
- * a reread does not lose them, and a host that exits first leaves them for the
- * next host to hand over.
+ * only the host writes. The next app to attach gets them, in order, and says
+ * which it saved; only those leave the file, so an app that exits mid-handover
+ * gets them again next time. Until then the host reads the profile with them
+ * on top, so a reread does not lose them, and a host that exits first leaves
+ * them for the next host to hand over.
+ *
+ * Each change carries what the key held before it (`prior`). The app saves a
+ * kept change only if the key still holds that, so a change the user made in
+ * the meantime is never overwritten by an older one from here.
  */
 
 export interface PendingStoreWrite {
+  /** Its place in the order kept, for the app to say it saved it. */
+  seq: number
   store: string
   changes: ProfileStoreChange[]
 }
 
+const priorSchema = z.object({ value: z.unknown() }).partial()
 const changeSchema = z.union([
-  z.object({ key: z.string().min(1), deleted: z.literal(true) }),
-  z.object({ key: z.string().min(1), value: z.unknown() }),
+  z.object({ key: z.string().min(1), deleted: z.literal(true), prior: priorSchema.optional() }),
+  z.object({ key: z.string().min(1), value: z.unknown(), prior: priorSchema.optional() }),
 ])
-const lineSchema = z.object({ store: z.string().min(1), changes: z.array(changeSchema) })
+const lineSchema = z.object({
+  seq: z.number().int().nonnegative().optional(),
+  store: z.string().min(1),
+  changes: z.array(changeSchema),
+})
 
 export class PendingStoreWrites {
   private readonly file: string
@@ -55,7 +67,11 @@ export class PendingStoreWrites {
 
   /** Keep a write for the next app. */
   add(store: string, changes: readonly ProfileStoreChange[]): void {
-    const write: PendingStoreWrite = { store, changes: structuredClone([...changes]) }
+    const write: PendingStoreWrite = {
+      seq: (this.writes.at(-1)?.seq ?? 0) + 1,
+      store,
+      changes: structuredClone([...changes]),
+    }
     this.writes.push(write)
     try {
       mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
@@ -65,12 +81,29 @@ export class PendingStoreWrites {
     }
   }
 
-  /** Every write kept so far, oldest first, now handed to an app: none is kept after. */
-  take(): PendingStoreWrite[] {
-    const taken = this.writes
-    this.writes = []
-    rmSync(this.file, { force: true })
-    return taken
+  /** Every write kept so far, oldest first, to hand an app. They stay until it saves them. */
+  peek(): PendingStoreWrite[] {
+    return structuredClone(this.writes)
+  }
+
+  /** An app saved every write up to `seq`: keep only those after it. */
+  saved(seq: number): void {
+    const left = this.writes.filter((write) => write.seq > seq)
+    if (left.length === this.writes.length) return
+    this.writes = left
+    try {
+      if (left.length === 0) {
+        rmSync(this.file, { force: true })
+        return
+      }
+      const next = `${this.file}.next`
+      writeFileSync(next, left.map((write) => `${JSON.stringify(write)}\n`).join(''), {
+        mode: 0o600,
+      })
+      renameSync(next, this.file)
+    } catch (error) {
+      this.log(`could not drop saved writes from ${this.file}: ${String(error)}`)
+    }
   }
 
   /** The profile's stores as they will be once the app has applied the kept writes. */
@@ -106,11 +139,17 @@ async function readPending(
     try {
       const parsed = lineSchema.safeParse(JSON.parse(line))
       if (parsed.success) {
+        const last = writes.at(-1)?.seq ?? 0
         writes.push({
+          // Kept in order; a line without one (or out of order) follows the last.
+          seq: parsed.data.seq !== undefined && parsed.data.seq > last ? parsed.data.seq : last + 1,
           store: parsed.data.store,
-          changes: parsed.data.changes.map((change) =>
-            'deleted' in change ? { key: change.key, deleted: true } : change,
-          ),
+          changes: parsed.data.changes.map((change): ProfileStoreChange => {
+            const prior = change.prior === undefined ? {} : { prior: change.prior }
+            return 'deleted' in change
+              ? { key: change.key, deleted: true, ...prior }
+              : { key: change.key, value: change.value, ...prior }
+          }),
         })
         continue
       }

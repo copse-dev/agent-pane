@@ -346,11 +346,17 @@ describe('TurnHost', { timeout: 30_000 }, () => {
           t: 'store-write',
           store: 'config',
           changes: [{ key: 'automations', value: { runs: 1 } }],
+          seq: 1,
         },
       ],
     )
     await until(() => peer.sent.at(-1)?.t === 'attached', 'the end of the handover')
     assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
+    // Kept until the app says it saved them: one that exits first loses none.
+    assert.equal(pending.size, 1)
+    turnHost.handle({ t: 'store-write-saved', seq: 1 }, other.client)
+    assert.equal(pending.size, 1, 'only the app handed them can say so')
+    turnHost.handle({ t: 'store-write-saved', seq: 1 }, peer.client)
     assert.equal(pending.size, 0)
     assert.ok(!existsSync(file), 'handed over once')
     assert.ok(!broadcast.some((m) => m.t === 'store-write'))

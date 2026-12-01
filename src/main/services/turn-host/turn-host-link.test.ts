@@ -767,4 +767,12 @@ describe('TurnHostLink', () => {
     assert.deepEqual(saved, [['config', [{ key: 'k', deleted: true }]]])
     assert.ok(host.sent.some((m) => m.t === 'profile-changed'))
   })
+
+  it('tells the host it saved a write the host kept, so the host can forget it', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host, { applyStoreWrite: () => undefined })
+    assert.ok(await line.ensureConnected())
+    host.say({ t: 'store-write', store: 'config', changes: [{ key: 'k', value: 1 }], seq: 4 })
+    assert.ok(host.sent.some((m) => m.t === 'store-write-saved' && m.seq === 4))
+  })
 })

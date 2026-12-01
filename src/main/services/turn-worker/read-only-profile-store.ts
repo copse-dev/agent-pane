@@ -14,8 +14,24 @@ import { isRecord } from '@shared/unknown-value.ts'
  * memory for the rest of its run, and never writes them. `onWrite` hears each key it would have written, once, so the
  * log shows what a handed-off turn could not keep.
  */
+/**
+ * What a key held before a change: `{ value }`, or `{}` when it was absent.
+ * A write kept for a later app is saved there only if the key still holds this.
+ */
+export interface ProfileStorePrior {
+  value?: unknown
+}
+
 /** One key a process set or deleted in a store, as it would have written it. */
-export type ProfileStoreChange = { key: string; value: unknown } | { key: string; deleted: true }
+export type ProfileStoreChange =
+  | { key: string; value: unknown; prior?: ProfileStorePrior }
+  | { key: string; deleted: true; prior?: ProfileStorePrior }
+
+/** What `path` holds in `root` now, as a change's `prior`. */
+function priorOf(root: Record<string, unknown>, path: string): ProfileStorePrior {
+  const value = getPath(root, path)
+  return value === undefined ? {} : { value: structuredClone(value) }
+}
 
 export type ReloadableProfileStoreFactory = PersistentStoreFactory & {
   /**
@@ -49,34 +65,34 @@ export function readOnlyProfileStoreFactory(
       get: (key): unknown => getPath(root, key),
       set: (key, value): void => {
         noteWrite(key)
+        const prior = priorOf(root, key)
         setPath(root, key, structuredClone(value))
-        onChange(name, [{ key, value: structuredClone(value) }])
+        onChange(name, [{ key, value: structuredClone(value), prior }])
       },
       setMany: (patch): void => {
+        const changes: ProfileStoreChange[] = []
         for (const [key, value] of Object.entries(patch)) {
           noteWrite(key)
+          changes.push({ key, value: structuredClone(value), prior: priorOf(root, key) })
           root[key] = structuredClone(value)
         }
-        onChange(
-          name,
-          Object.entries(patch).map(([key, value]) => ({ key, value: structuredClone(value) })),
-        )
+        onChange(name, changes)
       },
       delete: (key): void => {
         noteWrite(key)
+        const prior = priorOf(root, key)
         deletePath(root, key)
-        onChange(name, [{ key, deleted: true }])
+        onChange(name, [{ key, deleted: true, prior }])
       },
       listKeys: (): string[] => Object.keys(root),
       deleteKeys: (keys): void => {
+        const changes: ProfileStoreChange[] = []
         for (const key of keys) {
           noteWrite(key)
+          changes.push({ key, deleted: true, prior: priorOf(root, key) })
           Reflect.deleteProperty(root, key)
         }
-        onChange(
-          name,
-          keys.map((key) => ({ key, deleted: true as const })),
-        )
+        onChange(name, changes)
       },
     }
     return backing
@@ -91,7 +107,8 @@ export function readOnlyProfileStoreFactory(
   })
 }
 
-function getPath(root: Record<string, unknown>, path: string): unknown {
+/** Read a dotted path, as the profile stores take one. */
+export function getPath(root: Record<string, unknown>, path: string): unknown {
   let node: unknown = root
   for (const part of path.split('.')) {
     if (!isRecord(node)) return undefined
