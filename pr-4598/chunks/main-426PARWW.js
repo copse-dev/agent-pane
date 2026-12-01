@@ -55832,7 +55832,7 @@ function mountFooterBranchStatus(host, store2, api2) {
       const nextStatus = await api2.git.branchStatus(owner.projectId, owner.threadId, threadBranch);
       if (token !== refreshToken) return;
       status = nextStatus;
-      if (nextStatus.currentBranch === null) {
+      if (nextStatus.currentBranch === null || getActiveThread2()?.worktree) {
         const attachment = await readDetachedAttachment(owner);
         if (token !== refreshToken) return;
         nextDetached = attachment ? { ...attachment, threadId: owner.threadId } : null;
