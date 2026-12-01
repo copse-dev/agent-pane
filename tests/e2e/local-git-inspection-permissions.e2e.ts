@@ -1,3 +1,5 @@
+import { expectSeededMainBranch } from './helpers/branch-readiness.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -36,6 +38,7 @@ describe('local Git inspection permission prompts', function () {
     )
     git('remote', 'add', 'origin', 'https://example.invalid/fixture.git')
     resetUserData()
+    writeE2eEnv({ COPSE_PANEL_MOCK_BRANCH: '' })
     seedEmptyProject(root, 'e2e-local-git-inspection', {
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
@@ -96,6 +99,7 @@ describe('local Git inspection permission prompts', function () {
     await expect(dialog).toHaveText('git remote update', { containing: true })
     await expect(dialog).not.toHaveText('git remote -v', { containing: true })
     await expect(dialog).not.toHaveText('/^tree', { containing: true })
+    await expectSeededMainBranch('e2e-local-git-inspection')
     await saveAppScreenshot('local-git-inspection-remote-update-approval.png')
     await dialog.$('.approval-reject').click()
     await scenario.waitForComplete()
@@ -105,6 +109,7 @@ describe('local Git inspection permission prompts', function () {
     await expect($('.messages-list')).toHaveText('The remote update was declined.', {
       containing: true,
     })
+    await expectSeededMainBranch('e2e-local-git-inspection')
     await saveAppScreenshot('local-git-inspection-complete.png')
   })
 })
