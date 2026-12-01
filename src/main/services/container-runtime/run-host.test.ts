@@ -25,6 +25,8 @@ import {
   type RunHostClientDependencies,
 } from './run-host-client.ts'
 import type { RunThreadOptions, ThreadContainerRequest } from './thread-container.ts'
+import { GuestRunControl, HostRunControl, type RunAttendance } from './run-control.ts'
+import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 
 const dirs: string[] = []
 after(() => {
@@ -401,5 +403,115 @@ describe('container run host', () => {
         /other than a run host/.test(error.message),
     )
     assert.deepEqual(sent, [{ t: 'hello', version: '1.2.3', protocol: 1 }, { t: 'attach' }])
+  })
+
+  it("puts the guest's questions to the window that attends, and to nobody once it stops", async () => {
+    const dir = scratch()
+    // The guest's end, as the worker wires it, joined to the host's end the
+    // runner makes once the container is attached.
+    const guestSaw: boolean[] = []
+    let sawChange: () => void = () => undefined
+    let guest: GuestRunControl | null = null
+    let finishRun: (record: ReturnType<typeof fakeRecord>) => void = () => undefined
+    // The window's side: off until the user turns it on.
+    const asked: ApprovalRequest[] = []
+    const listeners = new Set<(on: boolean) => void>()
+    let on = false
+    const window: RunAttendance = {
+      attended: () => on,
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      ask: (request): Promise<ApprovalResponse> => {
+        asked.push(request)
+        return Promise.resolve({ approved: true, remember: false, resolution: 'user' })
+      },
+    }
+    const setOn = async (next: boolean): Promise<void> => {
+      const changed = new Promise<void>((resolve) => {
+        sawChange = resolve
+      })
+      on = next
+      for (const listener of listeners) listener(next)
+      await changed
+    }
+    let following: Promise<unknown> = Promise.resolve()
+    const running = new Promise<void>((started) => {
+      const wired = inProcess(dir, {
+        resolve: () => Promise.resolve(plan()),
+        run: (_request, options?: RunThreadOptions) =>
+          new Promise((resolve) => {
+            assert.ok(options?.attendance, 'the host hands the runner who attends')
+            let host: HostRunControl | null = null
+            const inGuest = new GuestRunControl(
+              (payload) => {
+                host?.receive(payload)
+              },
+              (attended) => {
+                guestSaw.push(attended)
+                sawChange()
+              },
+              () => undefined,
+            )
+            guest = inGuest
+            host = new HostRunControl(
+              (payload) => {
+                inGuest.receive(payload)
+              },
+              options.attendance,
+              () => undefined,
+            )
+            finishRun = (record): void => {
+              host.close()
+              resolve(record)
+            }
+            options.onPhase?.('running')
+          }),
+      })
+      following = runThroughHost(
+        hostRequest(),
+        {
+          attendance: window,
+          onPhase: () => {
+            started()
+          },
+        },
+        wired.client,
+      )
+    })
+    await running
+    const inGuest = guest as GuestRunControl | null
+    assert.ok(inGuest)
+    const request: ApprovalRequest = {
+      title: 'Run git push',
+      body: 'git push origin main',
+      type: 'shell',
+      workspaceTrustOffer: { root: '/' },
+    }
+
+    // Unattended: the guest's question has nobody to go to.
+    assert.equal(inGuest.attended, false)
+    assert.deepEqual(await inGuest.approve(request), {
+      approved: false,
+      remember: false,
+      resolution: 'unavailable',
+    })
+
+    await setOn(true)
+    assert.equal(inGuest.attended, true)
+    assert.deepEqual(await inGuest.approve(request), {
+      approved: true,
+      remember: false,
+      resolution: 'user',
+    })
+    assert.equal(asked.length, 1)
+    assert.equal(asked[0]?.title, 'Run git push')
+    assert.equal(asked[0].workspaceTrustOffer, undefined, 'only what a dialog lays out crosses')
+
+    await setOn(false)
+    assert.deepEqual(guestSaw, [true, false])
+    finishRun(fakeRecord('t1'))
+    await following
   })
 })
