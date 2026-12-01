@@ -60,6 +60,9 @@ import {
 import type { ThreadContainerRecord } from '@shared/types/container-run.ts'
 import type { ThreadContainerEngine } from './container-engine.ts'
 import { errorMessage } from '@shared/errors.ts'
+import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
+import { askForHost } from '../turn-host/turn-host-launch.ts'
+import type { RunAttendance } from './run-control.ts'
 
 /**
  * One unattended container run per thread, driven from the UI
@@ -79,6 +82,15 @@ const LOG_TAIL = 60
 
 interface RunDependencies {
   run: typeof runThreadInContainer
+  /**
+   * Put one of a run's questions to the window, filed under its thread (R5):
+   * the same dialog a host turn's question gets.
+   */
+  askWindow: (
+    owner: { projectId: string; threadId: string },
+    request: ApprovalRequest,
+    signal: AbortSignal,
+  ) => Promise<ApprovalResponse>
   /**
    * Run in a host process of its own (`run-host.ts`), so the run does not
    * depend on the app's process. Null runs it here, through {@link run}.
@@ -167,6 +179,7 @@ const productionDependencies: RunDependencies = {
     await buildWorkerImage({ image: WORKER_IMAGE, engine })
   },
   resolveContext: resolveThreadExecutionContext,
+  askWindow: askForHost,
 }
 
 /**
@@ -231,6 +244,8 @@ export class ContainerRunService {
   private readonly hostedRuns = new Map<string, AbortController>()
   /** Runtimes this session let go of at quit; their supervisor tasks stay running. */
   private readonly detachedRuntimes = new Set<string>()
+  /** Who answers each live run's questions, by thread (R5). */
+  private readonly attendances = new Map<string, WindowAttendance>()
   private liveHosts: Promise<ListedRunHost[]> | null = null
   private supervisor: TaskSupervisor | null = null
   private readonly deps: RunDependencies
@@ -343,7 +358,8 @@ export class ContainerRunService {
         { projectId: host.projectId, threadId, runtimeId: host.runtimeId, taskId },
         progress,
         stopSignal,
-        () => this.endOf(host, this.runOptions(progress, stopSignal, detach.signal)),
+        () =>
+          this.endOf(host, this.runOptions(host.projectId, progress, stopSignal, detach.signal)),
       ).then(() => {
         // A run let go of again at this session's quit keeps its file.
         if (!this.detachedRuntimes.has(host.runtimeId)) return this.deps.forgetHost(host)
@@ -366,11 +382,21 @@ export class ContainerRunService {
   }
 
   private runOptions(
+    projectId: string,
     progress: ContainerRunProgress,
     stopSignal: AbortController,
     detach?: AbortSignal,
   ): FollowHostOptions {
+    const attendance = new WindowAttendance(
+      { projectId, threadId: progress.threadId },
+      this.deps.askWindow,
+      (attended) => {
+        this.update(progress, { attended })
+      },
+    )
+    this.attendances.set(progress.threadId, attendance)
     return {
+      attendance,
       ...(progress.runtimeId !== null ? { runtimeId: progress.runtimeId } : {}),
       onLog: (line): void => {
         this.update(progress, { log: [...progress.log, line].slice(-LOG_TAIL) })
@@ -399,7 +425,11 @@ export class ContainerRunService {
     const supervisor = this.supervisor
     const stoppedByUser = (): boolean => stopSignal.signal.aborted
     try {
-      const record = await runner()
+      const record = await runner().finally(() => {
+        // Nobody answers a run that is over.
+        this.attendances.get(run.threadId)?.set(false)
+        this.attendances.delete(run.threadId)
+      })
       const outcome = judgeRun(record)
       // A run the user stopped is not a guest failure; say what happened.
       const stopped = stoppedByUser()
@@ -548,6 +578,16 @@ export class ContainerRunService {
       return this.get(threadId)
     }
     return this.stopRuntime(threadId)
+  }
+
+  /**
+   * Answer the run's questions from the window, or stop answering them (R5
+   * step 1). A run starts unattended; while attended, its approvals open the
+   * usual dialog instead of waiting for review.
+   */
+  attend(threadId: string, on: boolean): ContainerRunProgress | null {
+    if (this.isActive(threadId)) this.attendances.get(threadId)?.set(on)
+    return this.get(threadId)
   }
 
   private async stopRuntime(threadId: string): Promise<ContainerRunProgress | null> {
@@ -923,10 +963,13 @@ export class ContainerRunService {
             useAgentLogin: request.useAgentLogin === true,
             base,
           },
-          this.runOptions(progress, stopSignal, detach.signal),
+          this.runOptions(request.projectId, progress, stopSignal, detach.signal),
         )
       }
-      return await this.deps.run(withProvider(base, plan), this.runOptions(progress, stopSignal))
+      return await this.deps.run(
+        withProvider(base, plan),
+        this.runOptions(request.projectId, progress, stopSignal),
+      )
     })
   }
 
@@ -1084,4 +1127,50 @@ export function getContainerRunService(): ContainerRunService {
     forgetHost: (host): Promise<void> => forgetRunHost(getElectronUserDataPath(), host.runtimeId),
   })
   return service
+}
+
+/**
+ * The window's side of who answers a run's questions: off until the user
+ * turns it on, and off again when the run settles.
+ */
+class WindowAttendance implements RunAttendance {
+  private on = false
+  private readonly listeners = new Set<(attended: boolean) => void>()
+  private readonly owner: { projectId: string; threadId: string }
+  private readonly askWindow: RunDependencies['askWindow']
+  private readonly changed: (attended: boolean) => void
+
+  constructor(
+    owner: { projectId: string; threadId: string },
+    askWindow: RunDependencies['askWindow'],
+    changed: (attended: boolean) => void,
+  ) {
+    this.owner = owner
+    this.askWindow = askWindow
+    this.changed = changed
+  }
+
+  attended(): boolean {
+    return this.on
+  }
+
+  set(on: boolean): void {
+    if (on === this.on) return
+    this.on = on
+    this.changed(on)
+    for (const listener of this.listeners) listener(on)
+  }
+
+  subscribe(listener: (attended: boolean) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  ask(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalResponse> {
+    if (!this.on)
+      return Promise.resolve({ approved: false, remember: false, resolution: 'unavailable' })
+    return this.askWindow(this.owner, request, signal)
+  }
 }
