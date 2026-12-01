@@ -37,9 +37,12 @@ export const MAX_TEXT_ATTACHMENT_BYTES = 4 * 1024 * 1024
  * Whether decoded file text is really binary: any NUL, or more than one
  * character in ten that did not decode as UTF-8. Latin-1 text with a few
  * accents stays text; a PDF-based design file (.ai) or an executable does not.
+ * When the bytes are known to be valid in their encoding, every U+FFFD is a
+ * character the file itself contains, so only a NUL counts.
  */
-function looksBinary(text: string): boolean {
+function looksBinary(text: string, validEncoding = false): boolean {
   if (text.includes('\u0000')) return true
+  if (validEncoding) return false
   let undecodable = 0
   for (let i = text.indexOf('\uFFFD'); i !== -1; i = text.indexOf('\uFFFD', i + 1)) {
     undecodable += 1
@@ -52,15 +55,25 @@ function looksBinary(text: string): boolean {
  * "Unicode Text" export and Windows Notepad write UTF-16 with one; read as
  * UTF-8, it would put a NUL beside every character and be refused as binary.
  * Without a mark the bytes are read as UTF-8, as `File.text()` reads them.
+ * `valid` says whether every byte decoded, so a U+FFFD the file really
+ * contains is not mistaken for an undecodable byte.
  */
-function decodePickedText(bytes: Uint8Array): string {
+function decodePickedText(bytes: Uint8Array): { text: string; valid: boolean } {
   const encoding =
     bytes[0] === 0xff && bytes[1] === 0xfe
       ? 'utf-16le'
       : bytes[0] === 0xfe && bytes[1] === 0xff
         ? 'utf-16be'
         : 'utf-8'
-  return new TextDecoder(encoding).decode(bytes)
+  let valid = true
+  try {
+    // Streaming holds back a character the binary check's slice cut in two
+    // rather than calling it invalid.
+    new TextDecoder(encoding, { fatal: true }).decode(bytes, { stream: true })
+  } catch {
+    valid = false
+  }
+  return { text: new TextDecoder(encoding).decode(bytes), valid }
 }
 
 /**
@@ -274,7 +287,7 @@ async function attachDroppedFile(
     const head = decodePickedText(
       new Uint8Array(await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).arrayBuffer()),
     )
-    if (looksBinary(head)) {
+    if (looksBinary(head.text, head.valid)) {
       refuseBinaryAttachment(file.name, false)
       return
     }
@@ -289,7 +302,7 @@ async function attachDroppedFile(
       return
     }
     // Within the cap, the slice is the whole file.
-    handlers.attachFile({ path: absPath ?? file.name, content: head })
+    handlers.attachFile({ path: absPath ?? file.name, content: head.text })
   } catch {
     /* ignore read errors */
   }

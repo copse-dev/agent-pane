@@ -227,6 +227,33 @@ describe('attaching dropped files', () => {
     assert.match(recorded.files[0]?.content ?? '', /^name,city\nRen\uFFFD,Paris/)
   })
 
+  it('attaches valid UTF-8 full of U+FFFD it really contains, but refuses the same undecodable bytes', async () => {
+    // A log of an earlier bad decode can hold U+FFFD as its own characters.
+    const text = `bad rows:\n${'\uFFFD,\n'.repeat(12)}`
+    const undecodable = new Uint8Array(
+      [...utf8(text)].flatMap((byte, i, all) =>
+        // Each EF BF BD (one U+FFFD) becomes a lone 0xFF, which cannot decode.
+        byte === 0xef && all[i + 1] === 0xbf && all[i + 2] === 0xbd
+          ? [0xff]
+          : (byte === 0xbf && all[i - 1] === 0xef) || (byte === 0xbd && all[i - 2] === 0xef)
+            ? []
+            : [byte],
+      ),
+    )
+    const { handlers, recorded } = recordingHandlers()
+    await attachFiles(
+      [
+        new File([new Uint8Array(utf8(text))], 'rows.log', { type: 'text/plain' }),
+        new File([undecodable], 'mangled.log', { type: 'text/plain' }),
+      ],
+      handlers,
+      api,
+      null,
+    )
+    assert.deepEqual(recorded.files, [{ path: 'rows.log', content: text }])
+    assert.match(takeToast(), /^Can't attach mangled\.log \u2014 it isn't a text file\./)
+  })
+
   it('attaches a picked UTF-16 text file, as Excel and Notepad save one, as its text', async () => {
     const csv = 'name,size\nCaf\u00E9,A3\n'
     const picks = [
