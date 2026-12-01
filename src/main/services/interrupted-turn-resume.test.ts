@@ -394,6 +394,43 @@ describe('resumeInterruptedTurns', () => {
     assert.deepEqual(dispatched[0]?.payload.priorTodos, todos)
   })
 
+  it('has a person recheck a checklist item a later full update removed', async () => {
+    const todosCall = (id: string, todos: unknown[], merge?: boolean): LLMMessage => ({
+      role: 'assistant',
+      content: [{ id, name: 'update_todos', args: { todos, ...(merge ? { merge } : {}) } }],
+    })
+    const old = { id: 'old', content: 'Obsolete action', status: 'pending' as const }
+    const done = { id: 'done', content: 'Finished action', status: 'completed' as const }
+    const current = { id: 'new', content: 'Current action', status: 'pending' as const }
+    const replaced = [todosCall('c1', [old, done]), todosCall('c2', [current])]
+    const merged = [todosCall('c1', [old]), todosCall('c2', [current], true)]
+    const { deps, dispatched, reviewed } = harness(
+      {
+        p: [
+          meta({ id: 'restored', todos: [old, current] }),
+          meta({ id: 'kept-completed', todos: [done, current] }),
+          meta({ id: 'merged', todos: [old, current] }),
+        ],
+      },
+      { restored: cutOff, 'kept-completed': cutOff, merged: cutOff },
+      { history: { restored: replaced, 'kept-completed': replaced, merged } },
+    )
+    await resumeInterruptedTurns(deps)
+    // A full replace drops the pending item but keeps the completed one, and a
+    // merge keeps what it does not name.
+    assert.deepEqual(
+      reviewed.map((request) => request.threadId),
+      ['restored'],
+    )
+    assert.deepEqual(
+      dispatched
+        .filter((request) => request.canonicalPrompt !== true)
+        .map((request) => request.threadId)
+        .sort(),
+      ['kept-completed', 'merged'],
+    )
+  })
+
   it('has a person recheck a turn main holds no provider history for', async () => {
     // The dispatcher would rebuild that history from the window-writable transcript.
     const { deps, dispatched, reviewed } = harness(
