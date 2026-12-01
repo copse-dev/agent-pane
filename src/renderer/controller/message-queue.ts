@@ -26,6 +26,8 @@ import {
 import { ensureThreadMessages } from './thread-hydration.ts'
 import { mark as perfMark } from '../perf.ts'
 import { isAgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { sshThreadRefusal } from '@shared/ssh-thread-refused.ts'
+import { showToast } from '../views/toast.ts'
 import { isSubthreadPromptHeldError } from '@shared/thread-prompt.ts'
 import { markSendNowAbort } from './send-now-aborts.ts'
 import { afterThreadWrites } from './persistence.ts'
@@ -195,6 +197,8 @@ export function refreshAgentRunPayload(
     // The composer's reasoning dial, read at dispatch time for the same reason:
     // turning it up while a message sits queued should apply to that message.
     ...(thread?.reasoning !== undefined ? { reasoning: thread.reasoning } : {}),
+    // The thread's named profile, so main adds its current instructions.
+    ...(thread?.profileId !== undefined ? { profileId: thread.profileId } : {}),
     // C3: thread the turn-tree epoch + the machine turns already spent so the
     // main-process continuation ledger keys and seeds the same counter this
     // renderer enforces at drain time (decision 5 / 16). Read at dispatch time so
@@ -285,14 +289,30 @@ export function dispatchAgentRun(
         if (!isSubthreadPromptHeldError(err)) throw err
       }
     }
-    holdRevokedSubthreadPrompt(store, threadId, queued)
+    holdQueuedPrompt(store, threadId, queued)
   })
+  // An SSH thread's host would not take it: no turn ran, so the thread is idle
+  // again, the reason shows, and a queued prompt waits for the user.
+  const refused = (err: unknown): boolean => {
+    const reason = sshThreadRefusal(err)
+    if (reason === null) return false
+    setThreadStatus(store, threadId, 'idle')
+    syncAgentActivity(store, threadId, false)
+    showToast(reason, { variant: 'error' })
+    return true
+  }
   if (!queued) {
-    void run
+    void run.catch((err: unknown) => {
+      if (!refused(err)) throw err
+    })
     return
   }
   void run
     .catch((err: unknown) => {
+      if (refused(err)) {
+        holdQueuedPrompt(store, threadId, queued)
+        return
+      }
       if (!isAgentTurnBusyError(err)) throw err
       requeueBusyMessage(store, api, threadId, queued)
     })
@@ -317,15 +337,11 @@ function subthreadParentOf(item: QueuedUserMessage): string | undefined {
 }
 
 /**
- * Put a delegated prompt whose parent lost orchestration back at the queue
- * front, held: it never auto-drains, and the budget unit its drain charged is
- * returned because no turn ran.
+ * Put a prompt that no turn ran back at the queue front, held: a delegated one
+ * whose parent lost orchestration, or one an SSH host would not take. It never
+ * auto-drains, and the budget unit its drain charged is returned.
  */
-function holdRevokedSubthreadPrompt(
-  store: AppStore,
-  threadId: string,
-  item: QueuedUserMessage,
-): void {
+function holdQueuedPrompt(store: AppStore, threadId: string, item: QueuedUserMessage): void {
   patchThreadAnywhere(store, threadId, (thread) => ({
     ...thread,
     status: 'idle',

@@ -1,4 +1,5 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
@@ -90,7 +91,8 @@ import {
   updateMeta,
 } from './thread-store.ts'
 import { createAgentChunkSink } from './agent-chunk-sink.ts'
-import { redactUserContent } from './security/pii-redactor.ts'
+import { isPiiRedactionEnabled, redactUserContent } from './security/pii-redactor.ts'
+import { localPromptCommitSpans } from './security/pii-git-references.ts'
 import { createHookRegistry, mergeBlockingOutcomes } from '@copse/agent/hooks/hook-registry.ts'
 import { appendOperatorInstruction } from '@copse/agent/hooks/inject-context.ts'
 import { operatorInstructionPlacement } from '@copse/llm/model-catalog.ts'
@@ -279,7 +281,7 @@ import {
   offerAcpClaudeFallback,
   type CloudAgentBlockReason,
 } from './providers/acp-billing-fallback.ts'
-import { parseAcpModelSelection } from '@shared/acp.ts'
+import { isAcpModel, parseAcpModelSelection } from '@shared/acp.ts'
 import { AcpTurnFailure, runAcpAgentFromSettings } from './acp/acp-agent-service.ts'
 import {
   cancelAgentInitiatedAcpTurn,
@@ -326,6 +328,12 @@ export {
   suggestToolTurnSummary,
 } from './title-generator.ts'
 import { isNonEmptyString } from '@shared/nullish.ts'
+import {
+  AGENT_PROFILES_SETTING,
+  agentProfilePromptBlock,
+  findAgentProfile,
+  type AgentProfile,
+} from '@shared/agent-profiles.ts'
 
 const abortMap = new Map<string, AbortController>()
 let shuttingDown = false
@@ -800,6 +808,11 @@ export interface RunAgentOptions {
    * the level saved on the model in Settings; absent means "use that level".
    */
   reasoning?: ReasoningLevel
+  /**
+   * Named agent profile the thread uses. Its instructions are read from
+   * Settings at turn start, so an edited profile applies from the next turn.
+   */
+  profileId?: string
   /** Turn-tree epoch this run belongs to (decision 16 / C3); keys the budget. */
   turnTreeId?: string
   /** Machine turns already spent in this turn tree (decision 5); seeds the budget. */
@@ -939,6 +952,14 @@ async function runAgentWithInlineCanvas(
     resolveAgentChatModel(previousPromptModel ?? requestedModel),
   )
   admission.signal.throwIfAborted()
+  // An external agent's turn is refused as busy while the turn host's copy
+  // of the thread's agent still works, before anything of it is recorded or
+  // any submit hook runs (`acp-session-owner.ts`).
+  if (isAcpModel(resolved.model)) {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    admission.signal.throwIfAborted()
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+  }
   let model = resolved.model
   recordThreadModel(threadId, model)
   // Persist the resolved model so a turn that fails before any usage (e.g. a
@@ -1132,10 +1153,13 @@ async function runAgentWithInlineCanvas(
   // the feature is off. When it is on but Rampart cannot run, the prompt goes out
   // unchanged and the user is told so through the same turn notice as a model
   // fallback.
-  const redaction = await redactUserContent(
-    threadId,
-    withReviewContext(userPrompt, options?.reviewContext),
-  )
+  const promptWithReviewContext = withReviewContext(userPrompt, options?.reviewContext)
+  const localCommitSpans = isPiiRedactionEnabled()
+    ? await localPromptCommitSpans(promptWithReviewContext, runContext?.root ?? null)
+    : []
+  const redaction = await redactUserContent(threadId, promptWithReviewContext, {
+    preserveSpans: localCommitSpans,
+  })
   admission.signal.throwIfAborted()
   onPreflightComplete()
   const outboundPrompt = redaction.content
@@ -1306,12 +1330,31 @@ async function runAgentWithInlineCanvas(
   // after the user accepted the offer to switch. Both need the identical run —
   // abort registration, advisor bridge, partial-transcript salvage — so it lives
   // in one closure rather than being duplicated down the remote-agent path.
+  // The thread's agent lives in one process (`acp-session-owner.ts`): while
+  // the turn host's copy still works, the turn is refused as busy before
+  // anything of it is recorded, a switch of the thread's model included.
+  // A Stop while it waits ends the turn as stopped, never as busy, which would
+  // be queued again: null then, the turn's result.
+  const acpAgentHere = async (): Promise<RunAgentResult | null> => {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    if (admission.signal.aborted) {
+      sendChunk({ type: 'done', stopReason: 'cancelled' })
+      return {
+        usage: { inputTokens: 0, outputTokens: 0 },
+        messages: [...priorMessages, { role: 'user', content: outboundPrompt }],
+      }
+    }
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+    return null
+  }
   const runAcpTurn = async (
     acpRunAgentId: string,
     acpRunModel: string | undefined,
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)
@@ -1437,7 +1480,7 @@ async function runAgentWithInlineCanvas(
       // Copse-managed ACP turns use the canonical turnStart assembly (decision
       // 20). Agent-managed turns leave the agent's own prompt behavior intact.
       // The ACP run calls this once it knows which Copse tools the agent has.
-      const turnGuidance =
+      const copseGuidance =
         options?.executionMode === 'agent'
           ? undefined
           : (bridgeToolNames: readonly string[]): Promise<string | undefined> =>
@@ -1456,6 +1499,11 @@ async function runAgentWithInlineCanvas(
                   recordHookRun: recordFunctionHookRun,
                 }),
               )
+      // The profile's instructions join Copse's guidance. An agent-managed turn
+      // gets neither: it keeps the agent's own prompt behavior (decision 20).
+      const turnGuidance = copseGuidance
+        ? withProfileGuidance(copseGuidance, await turnProfileInstructions(threadId, options))
+        : undefined
       let result = await runAcpAgentFromSettings({
         threadId,
         agentId: acpRunAgentId,
@@ -1725,6 +1773,8 @@ async function runAgentWithInlineCanvas(
       ...(resolved.blockedRemoteAgent.model ? { model: resolved.blockedRemoteAgent.model } : {}),
     })
     if (choice) {
+      const stopped = await acpAgentHere()
+      if (stopped !== null) return stopped
       const switched = parseAcpModelSelection(choice.modelValue)
       recordThreadModel(threadId, choice.modelValue)
       setActiveRunModel(choice.modelValue)
@@ -1854,6 +1904,8 @@ async function runAgentWithInlineCanvas(
       return resultWithOutcome(emptyTurn)
     }
 
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     const switched = parseAcpModelSelection(choice.modelValue)
     recordThreadModel(threadId, choice.modelValue)
     setActiveRunModel(choice.modelValue)
@@ -2049,6 +2101,7 @@ async function runAgentWithInlineCanvas(
       availableToolNames: parentLoopTools.map((tool) => tool.name),
       trackInstructionActivation: true,
       nestedInstructionTurn,
+      profileInstructions: await turnProfileInstructions(threadId, options),
     })
     const systemPrompt = systemPromptBuild.prompt + threadPlanInstructions()
     const parentProvider = withPromptCatalog(provider, systemPromptBuild.promptCatalog)
@@ -3428,5 +3481,39 @@ export async function runReviewForThread(
     clearActiveRunThread(threadId)
     abortMap.delete(threadId)
     sendChunk({ type: 'done' })
+  }
+}
+
+/**
+ * The instructions block of the thread's named profile, read from Settings now.
+ * The profile comes from the payload when the renderer dispatched the turn, and
+ * from the thread itself otherwise, so turns main starts on its own (CI and
+ * long-task wakes, background completions) keep the profile too.
+ */
+export async function turnProfileInstructions(
+  threadId: string,
+  options: RunAgentOptions | undefined,
+): Promise<string> {
+  const context = getThreadExecutionContext()
+  const profileId =
+    options?.profileId ??
+    (context
+      ? (await getThreadMeta(context.projectId, threadId).catch(() => null))?.profileId
+      : undefined)
+  if (profileId === undefined) return ''
+  return agentProfilePromptBlock(
+    findAgentProfile(getSetting<AgentProfile[]>(AGENT_PROFILES_SETTING, []), profileId),
+  )
+}
+
+/** A Copse-managed ACP turn's guidance with the profile's instructions after Copse's own. */
+export function withProfileGuidance(
+  copseGuidance: (bridgeToolNames: readonly string[]) => Promise<string | undefined>,
+  profileBlock: string,
+): (bridgeToolNames: readonly string[]) => Promise<string | undefined> {
+  if (!profileBlock) return copseGuidance
+  return async (bridgeToolNames) => {
+    const copse = await copseGuidance(bridgeToolNames)
+    return copse ? `${copse}\n\n${profileBlock}` : profileBlock
   }
 }
