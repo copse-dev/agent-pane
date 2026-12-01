@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { portBindingWorkerPath } from './spawn.ts'
 
@@ -14,6 +14,8 @@ import { portBindingWorkerPath } from './spawn.ts'
  */
 export async function acquireWorkerBundleLock(timeoutMs = 600_000): Promise<() => void> {
   const lock = `${portBindingWorkerPath()}.lock`
+  // A file run alone gets here before anything has created the bundle's directory.
+  mkdirSync(dirname(lock), { recursive: true })
   const deadline = Date.now() + timeoutMs
   for (;;) {
     try {

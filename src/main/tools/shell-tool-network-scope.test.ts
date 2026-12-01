@@ -32,7 +32,9 @@ import {
 import { runShellTool } from './shell-tool.ts'
 
 const REPO_ROOT = process.cwd()
-const TEST_OUTPUT_DIR = process.env['COPSE_TEST_OUTPUT_DIR'] ?? join(REPO_ROOT, 'dist-test')
+// Inside the checkout, not COPSE_TEST_OUTPUT_DIR: only where the checkout lives
+// decides whether these can run, so no environment variable gates them.
+const FIXTURE_DIR = join(REPO_ROOT, 'dist-test', 'network-scope-fixtures')
 
 // The isolated host's ASRT: records the network policy it was given, then runs
 // the command through the plain shell.
@@ -91,8 +93,7 @@ function bundleWorker(stub: string): void {
 // `git` there never gets a plan: a checkout under /tmp cannot run these.
 const OUTPUT_UNDER_TMP = ((): boolean => {
   const tmp = realpathSync.native(tmpdir())
-  const out = join(TEST_OUTPUT_DIR)
-  return out === tmp || out.startsWith(tmp + '/')
+  return FIXTURE_DIR === tmp || FIXTURE_DIR.startsWith(tmp + '/')
 })()
 
 describe('run_shell network scope', () => {
@@ -118,10 +119,8 @@ describe('run_shell network scope', () => {
     if (process.platform === 'win32') throw new Error('unreachable')
     // Outside the OS temp dir, which counts as writable: the stand-in `git`
     // must sit where a network scope accepts a program.
-    mkdirSync(join(TEST_OUTPUT_DIR, 'network-scope-fixtures'), { recursive: true })
-    const fixture = realpathSync.native(
-      mkdtempSync(join(TEST_OUTPUT_DIR, 'network-scope-fixtures', 'run-')),
-    )
+    mkdirSync(FIXTURE_DIR, { recursive: true })
+    const fixture = realpathSync.native(mkdtempSync(join(FIXTURE_DIR, 'run-')))
     cleanups.push(() => {
       rmSync(fixture, { recursive: true, force: true })
       rmSync(portBindingWorkerPath(), { force: true })
