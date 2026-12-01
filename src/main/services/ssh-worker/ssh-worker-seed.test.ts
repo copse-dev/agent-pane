@@ -19,7 +19,9 @@ import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
 import {
+  catchUpFromHost,
   isThreadHistoryPath,
+  keepRefusedPrompt,
   pullThreadMirror,
   seedSshWorker,
   workerStores,
@@ -123,6 +125,16 @@ describe('what the worker on an SSH host is given', () => {
       activeProjectId: 'p1',
       workspaceRoot: '/srv/site',
     })
+  })
+
+  it('gets the one agent a turn there runs, as it was let go, in place of the registry', () => {
+    const agent = { id: 'claude', title: 'Claude', command: 'claude-agent-acp', enabled: true }
+    const stores = workerStores(
+      { registeredAcpAgents: [{ ...agent, env: { TOKEN: 'x' } }, { id: 'other' }] },
+      PROJECT,
+      [agent],
+    )
+    assert.deepEqual(stores.settings, { registeredAcpAgents: [agent] })
   })
 
   it("copies a thread's history, not its leases or indexes", () => {
@@ -376,6 +388,86 @@ describe('what the worker on an SSH host is given', () => {
     await assert.rejects(seedSshWorker(connection, host, input), /went on both/)
   })
 
+  it("puts prompts still queued here after the host's turn at the copy back", async () => {
+    const host = node('home-queued')
+    const synced = '{"n":1}\n'
+    const line = (id: string): string => `${JSON.stringify(userLine(id))}\n`
+    const local = localThread('t13', { 'meta.json': meta('t13'), 'events.jsonl': synced })
+    const remote = remoteThreadDir(host, 'p1', 't13')
+    const { connection } = localHost()
+    await seedSshWorker(connection, host, { settings: {}, project: PROJECT, threadId: 't13' })
+
+    // Two prompts typed while the host's turn ran, both still queued here.
+    writeFileSync(join(remote, 'events.jsonl'), `${synced}{"n":"turn"}\n`)
+    writeFileSync(join(local, 'events.jsonl'), synced + line('q1') + line('q2'))
+    writeFileSync(
+      join(local, 'meta.json'),
+      meta('t13', {
+        pendingMessages: ['q1', 'q2'].map((messageId) => ({
+          messageId,
+          payload: { content: messageId },
+          createdAt: 1,
+        })),
+      }),
+    )
+    await catchUpFromHost(connection, host, 'p1', 't13')
+    assert.equal(
+      readFileSync(join(local, 'events.jsonl'), 'utf8'),
+      `${synced}{"n":"turn"}\n${line('q1')}${line('q2')}`,
+    )
+  })
+
+  it('keeps every prompt sent while the host held the thread as refused', async () => {
+    const host = node('home-drain')
+    const synced = '{"n":1}\n'
+    const line = (id: string): string => `${JSON.stringify(userLine(id))}\n`
+    const local = localThread('t15', { 'meta.json': meta('t15'), 'events.jsonl': synced })
+    const remote = remoteThreadDir(host, 'p1', 't15')
+    const { connection } = localHost()
+    await seedSshWorker(connection, host, { settings: {}, project: PROJECT, threadId: 't15' })
+
+    // Two prompts queued during the host's turn; the first is being sent (so
+    // no longer queued) when the app refuses it.
+    writeFileSync(join(remote, 'events.jsonl'), `${synced}{"n":"turn"}\n`)
+    writeFileSync(join(local, 'events.jsonl'), synced + line('q1') + line('q2'))
+    writeFileSync(
+      join(local, 'meta.json'),
+      meta('t15', { pendingMessages: [{ messageId: 'q2', payload: {}, createdAt: 1 }] }),
+    )
+    await keepRefusedPrompt('p1', 't15')
+    await catchUpFromHost(connection, host, 'p1', 't15')
+    assert.equal(
+      readFileSync(join(local, 'events.jsonl'), 'utf8'),
+      `${synced}{"n":"turn"}\n${line('q1')}${line('q2')}`,
+    )
+  })
+
+  it("keeps a prompt written here while the host's copy is on its way", async () => {
+    const host = node('home-race')
+    const synced = '{"n":1}\n'
+    const line = (id: string): string => `${JSON.stringify(userLine(id))}\n`
+    const local = localThread('t14', { 'meta.json': meta('t14'), 'events.jsonl': synced })
+    const remote = remoteThreadDir(host, 'p1', 't14')
+    const { connection: base } = localHost()
+    await seedSshWorker(base, host, { settings: {}, project: PROJECT, threadId: 't14' })
+    writeFileSync(join(remote, 'events.jsonl'), `${synced}{"n":"turn"}\n`)
+
+    // The prompt lands here between the choice of the host's copy and its write.
+    const connection: SshConnection = {
+      ...base,
+      execArgv: (argv, options) => {
+        if ((argv[2] ?? '').includes("process.stdout.write(text + '"))
+          writeFileSync(join(local, 'events.jsonl'), synced + line('typed'))
+        return base.execArgv(argv, options)
+      },
+    }
+    await catchUpFromHost(connection, host, 'p1', 't14')
+    assert.equal(
+      readFileSync(join(local, 'events.jsonl'), 'utf8'),
+      `${synced}{"n":"turn"}\n${line('typed')}`,
+    )
+  })
+
   it('reads a sync mark from before its length was kept', async () => {
     const host = node('home-old-mark')
     const synced = '{"n":1}\n{"n":2}\n'
@@ -442,6 +534,33 @@ describe('what the worker on an SSH host is given', () => {
     // A meta the store could not read is not taken.
     writeFileSync(join(remote, 'meta.json'), JSON.stringify({ id: 't8' }))
     await assert.rejects(pullThreadMirror(localHost().connection, host, 'p1', 't8'), /cannot read/)
+  })
+
+  it("brings back the host's meta after a turn that wrote no events there", async () => {
+    const host = node('home-meta-only')
+    const remote = remoteThreadDir(host, 'p1', 't9')
+    mkdirSync(remote, { recursive: true })
+    writeFileSync(join(remote, 'events.jsonl'), '{"n":1}\n')
+    writeFileSync(join(remote, 'meta.json'), meta('t9', { title: 'Set there', updatedAt: 5 }))
+    const read = (): unknown => JSON.parse(readFileSync(join(local, 'meta.json'), 'utf8'))
+    const local = localThread('t9', {
+      'events.jsonl': '{"n":1}\n',
+      'meta.json': meta('t9', { title: 'Before', updatedAt: 1 }),
+    })
+    // Before a turn, the same events are nothing to copy.
+    await catchUpFromHost(localHost().connection, host, 'p1', 't9', undefined, { title: 'Before' })
+    assert.partialDeepStrictEqual(read(), { updatedAt: 1 })
+    // After one, what the host kept of it comes back.
+    await catchUpFromHost(
+      localHost().connection,
+      host,
+      'p1',
+      't9',
+      undefined,
+      { title: 'Before' },
+      true,
+    )
+    assert.partialDeepStrictEqual(read(), { title: 'Set there', updatedAt: 5 })
   })
 
   it('refuses a copy cut short on its way back', async () => {

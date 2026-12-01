@@ -205,6 +205,11 @@
 .ssh-host-keys .field-hint {
   margin: 0;
 }
+.ssh-host-keys-advanced {
+  margin: var(--spacing-sm) 0 0;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
 .ssh-host-key,
 .ssh-host-key-add {
   display: flex;
