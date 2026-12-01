@@ -189,6 +189,11 @@ describe('harm gate: review follow-ups', () => {
         scripts: { wipe: `node -e "require('fs').rmSync('../shared', {recursive:true})"` },
       }),
     })
+    asks('pnpm run wipe', {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'node wipe.mjs' } }),
+      [`${workspace}/wipe.mjs`]:
+        "import { rmSync } from 'node:fs'\nrmSync(path.resolve('/srv/data'), { recursive: true })\n",
+    })
     // A build script that cleans its own output is local work, read through a recipe.
     allows('pnpm run build', {
       [`${workspace}/package.json`]: JSON.stringify({

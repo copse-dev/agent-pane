@@ -931,6 +931,16 @@ function inspectLanguageDeletion(
       literal?.[2],
       'recursive deletion from interpreter code with an unresolved target requires confirmation',
     )
+    // `rmSync(path.resolve('/srv/data'))`: a literal inside a helper call is not the target as
+    // written, but one that names a path outside the workspace keeps the deletion from reading
+    // as the project's own clean-up.
+    if (literal === null && match[1] !== undefined) {
+      for (const nested of (match[2] ?? '').matchAll(/(['"])([^'"]+)\1/g)) {
+        if (namesPathOutsideWorkspace(nested[2] ?? '', context)) {
+          addUnique(out.prompt, 'recursive deletion from interpreter code outside the workspace')
+        }
+      }
+    }
   }
 
   // `pathlib.Path('/etc/hosts').unlink()` carries its target in the constructor,

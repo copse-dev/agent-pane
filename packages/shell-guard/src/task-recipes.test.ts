@@ -60,6 +60,17 @@ describe('task recipes', () => {
     assert.match(taskRecipe(['task', 'test'], '/w', read)?.reasons[0] ?? '', /\.env\.production/)
   })
 
+  it('says when a recipe runs more commands than it reads', () => {
+    const cmds = Array.from({ length: 201 }, (_, i) => `      - echo ${String(i)}`)
+    const read = reader({
+      '/w/Taskfile.yml': ["version: '3'", 'tasks:', '  work:', '    cmds:', ...cmds].join('\n'),
+    })
+    const recipe = taskRecipe(['task', 'work'], '/w', read)
+    assert.ok(recipe)
+    assert.equal(recipe.lines.length, 200)
+    assert.match(recipe.reasons[0] ?? '', /more than 200 commands/)
+  })
+
   it('runs pre and post scripts with the named one', () => {
     const read = reader({
       '/w/package.json': JSON.stringify({

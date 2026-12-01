@@ -521,11 +521,25 @@ function expand(
   const lines: string[] = []
   for (const dep of recipe.deps) lines.push(...expand(dep, lookup, seen))
   lines.push(...recipe.body)
-  return lines.slice(0, MAX_RECIPE_LINES)
+  return lines
 }
 
 /** The recipe one unwrapped argv runs, read relative to `cwd`; null when it names none. */
 export function taskRecipe(argv: readonly string[], cwd: string, read: Read): TaskRecipe | null {
+  const recipe = unboundedRecipe(argv, cwd, read)
+  if (recipe === null || recipe.lines.length <= MAX_RECIPE_LINES) return recipe
+  // The lines past the cap are not read, so the recipe cannot be allowed on what was.
+  return {
+    ...recipe,
+    lines: recipe.lines.slice(0, MAX_RECIPE_LINES),
+    reasons: [
+      ...recipe.reasons,
+      `${recipe.label} runs more than ${String(MAX_RECIPE_LINES)} commands, which are not all read`,
+    ],
+  }
+}
+
+function unboundedRecipe(argv: readonly string[], cwd: string, read: Read): TaskRecipe | null {
   const head = commandName(argv[0])
   if (head === 'just') return justRecipe(argv, cwd, read)
   if (head === 'task' || head === 'go-task') return goTaskRecipe(argv, cwd, read)
