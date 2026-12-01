@@ -157,6 +157,11 @@ export interface SettingsValues {
   acpAutoApproveNativeBridgeTools: boolean
   worktreeAutoApproveEdits: boolean
   backgroundDefaultBranchFetch: boolean
+  sandboxReadToolchains: boolean
+  sandboxReadCaches: boolean
+  sandboxReadApprovedFolders: boolean
+  sandboxReadWorkspaceOnly: boolean
+  sandboxReadProjectFolders: Record<string, Array<string>>
   guardedYoloContainFirst: boolean
   autoArchiveAfterDays: number
   modelClassifierEnabled: boolean
@@ -298,6 +303,7 @@ type DedicatedSettingKey =
   | 'extraProviders'
   | 'openRouterPricing'
   | 'modelCardProbeCache'
+  | 'sandboxReadProjectFolders'
 
 /** Ordinary preferences only. Role assignments merge with the latest saved role map. */
 export type SettingsUpdate = {
