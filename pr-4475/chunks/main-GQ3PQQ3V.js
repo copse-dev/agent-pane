@@ -54457,8 +54457,9 @@ var init_archive_media = __esm({
 });
 
 // src/renderer/attachments/handle-file-drop.ts
-function looksBinary(text) {
+function looksBinary(text, validEncoding = false) {
   if (text.includes("\0")) return true;
+  if (validEncoding) return false;
   let undecodable = 0;
   for (let i2 = text.indexOf("\uFFFD"); i2 !== -1; i2 = text.indexOf("\uFFFD", i2 + 1)) {
     undecodable += 1;
@@ -54467,7 +54468,13 @@ function looksBinary(text) {
 }
 function decodePickedText(bytes2) {
   const encoding = bytes2[0] === 255 && bytes2[1] === 254 ? "utf-16le" : bytes2[0] === 254 && bytes2[1] === 255 ? "utf-16be" : "utf-8";
-  return new TextDecoder(encoding).decode(bytes2);
+  let valid = true;
+  try {
+    new TextDecoder(encoding, { fatal: true }).decode(bytes2, { stream: true });
+  } catch {
+    valid = false;
+  }
+  return { text: new TextDecoder(encoding).decode(bytes2), valid };
 }
 function recoverUtf16ReadAsUtf8(text) {
   if (!text.startsWith("\uFFFD\uFFFD")) return text;
@@ -54585,7 +54592,7 @@ async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = n
     const head = decodePickedText(
       new Uint8Array(await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).arrayBuffer())
     );
-    if (looksBinary(head)) {
+    if (looksBinary(head.text, head.valid)) {
       refuseBinaryAttachment(file.name, false);
       return;
     }
@@ -54596,7 +54603,7 @@ async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = n
       refuseOversizedPick(file.name, file.size);
       return;
     }
-    handlers3.attachFile({ path: absPath ?? file.name, content: head });
+    handlers3.attachFile({ path: absPath ?? file.name, content: head.text });
   } catch {
   }
 }
