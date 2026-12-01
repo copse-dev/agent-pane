@@ -162,6 +162,7 @@ export interface SettingsValues {
   sandboxReadApprovedFolders: boolean
   sandboxReadWorkspaceOnly: boolean
   sandboxReadProjectFolders: Record<string, Array<string>>
+  guardedYoloContainFirst: boolean
   autoArchiveAfterDays: number
   modelClassifierEnabled: boolean
   nextStepSuggestionEnabled: boolean
