@@ -5618,16 +5618,16 @@
       "bytes": 280318
     },
     "sidebar-other-projects-1600.png": {
-      "sha256": "a9ed2454dcefb01a932cdda5f018644b68fd25c19aab0b654dba0dc0791947db",
-      "bytes": 119301
+      "sha256": "cf42b3d8c046da181f0726052bbaae1b6a8c1976751a9b16b01acb9c8078bd21",
+      "bytes": 119045
     },
     "sidebar-other-projects-800.png": {
-      "sha256": "9ca0f1c0251e757af9894a2625f444649183995a4005aac254637fd47f03c7b2",
-      "bytes": 90818
+      "sha256": "8cc5981fd76f75340a2ee721a9e0abfead7d1359efacd145ce6ac5a75a560fc8",
+      "bytes": 90577
     },
     "sidebar-other-projects.png": {
-      "sha256": "57b47b1e34ea394b406faef9afbc8ef616f016df294700905777ffca92b65c18",
-      "bytes": 117615
+      "sha256": "eae04c2cd0daabd01bae45bde7863024824ec171d014ee8253aabcc9823cf216",
+      "bytes": 117373
     },
     "sidebar-project-menu.png": {
       "sha256": "a7ffc7671d2603d4da9e0e7435b41683c77f7b42ffe9d7fbac87fdf908e5b342",
@@ -5702,12 +5702,12 @@
       "bytes": 100069
     },
     "sidebar-thread-group-status-wide.png": {
-      "sha256": "cd73b25ad6797f6396d061e89365fd1376814883986b5f744a86ede18d84efc5",
-      "bytes": 99259
+      "sha256": "70cadc9588c059d903a63a10841f6ba1f51614539f8ac6c76c201d96015db267",
+      "bytes": 98971
     },
     "sidebar-thread-group-status.png": {
-      "sha256": "b866b2c9394260261fc00941f423c6f687ff037608fe77ec674ed700b5e1d106",
-      "bytes": 105475
+      "sha256": "decbd9a67111e36cbb4488c6f94543150515c1c47cb19ab0b50b8d2b64e8f9eb",
+      "bytes": 105190
     },
     "sidebar-thread-sort-by-name.png": {
       "sha256": "5bde4e28d7ff2022e86a92dd30e6288be13a7999e4e4e72f55e48f0b6338f0c7",
