@@ -519,6 +519,34 @@ describe('workspace integrity: what is guarded', () => {
     assert.equal(existsSync(join(root, '.git/hooks/pre-commit')), true)
   })
 
+  it('reverts a linked worktree commondir that points git at other administration', async () => {
+    writeFileSync(join(root, 'README.md'), 'x\n')
+    git(root, 'add', 'README.md')
+    git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'init')
+    const worktree = join(base, 'wt')
+    git(root, 'worktree', 'add', '-q', '-b', 'thread', worktree)
+    const gitDir = join(root, '.git/worktrees/wt')
+    const original = readFileSync(join(gitDir, 'commondir'), 'utf8')
+    const elsewhere = join(base, 'elsewhere.git')
+    git(base, 'init', '-q', '--bare', elsewhere)
+    const policy: WritePolicy = {
+      allowWrite: [worktree, `${worktree}/**`, gitDir, `${gitDir}/**`],
+      denyWrite: [join(root, '.git/config'), join(root, '.git/hooks'), '**/.git/hooks/**'],
+    }
+    const report = await contained(
+      () => {
+        writeFileSync(join(gitDir, 'commondir'), `${elsewhere}\n`)
+      },
+      policy,
+      worktree,
+    )
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.change, finding.restored]),
+      [['modified', true]],
+    )
+    assert.equal(readFileSync(join(gitDir, 'commondir'), 'utf8'), original)
+  })
+
   it('removes a symlinked submodule directory without following it', async () => {
     const outside = join(base, 'outside')
     mkdirSync(join(outside, 'hooks'), { recursive: true })

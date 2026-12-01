@@ -401,6 +401,8 @@ async function gitAdminTargets(adminDir: string, depth: number): Promise<Target[
     { path: join(adminDir, 'config'), comparator: 'git-config', tree: false },
     { path: join(adminDir, 'config.worktree'), comparator: 'git-config', tree: false },
     { path: join(adminDir, 'hooks'), comparator: 'bytes', tree: true, ignoreSamples: true },
+    // Git reads config and hooks from wherever `commondir` points.
+    { path: join(adminDir, 'commondir'), comparator: 'bytes', tree: false },
   ]
   for (const child of ['worktrees', 'modules']) {
     const childDir = join(adminDir, child)
@@ -425,11 +427,10 @@ async function gitAdminTargets(adminDir: string, depth: number): Promise<Target[
       }
       if (!stats?.isDirectory()) continue
       if (child === 'worktrees') {
-        targets.push({
-          path: join(entry, 'config.worktree'),
-          comparator: 'git-config',
-          tree: false,
-        })
+        targets.push(
+          { path: join(entry, 'config.worktree'), comparator: 'git-config', tree: false },
+          { path: join(entry, 'commondir'), comparator: 'bytes', tree: false },
+        )
       } else if (depth < MAX_MODULE_DEPTH) {
         targets.push(...(await gitAdminTargets(entry, depth + 1)))
       }
