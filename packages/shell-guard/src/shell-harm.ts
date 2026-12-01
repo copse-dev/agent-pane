@@ -918,9 +918,15 @@ function inspectLanguageDeletion(
     } else addUnique(out.prompt, 'recursive deletion from interpreter code requires confirmation')
   }
 
-  const call = new RegExp(String.raw`\b(?:${LANGUAGE_DELETION_VERBS})\b[\s(]*([^)]*)`, 'gi')
+  // Only a call's own arguments name its target, with or without parentheses (Ruby's
+  // `FileUtils.rm_rf '/x'`): `import { rmSync } from 'node:fs'` is not a deletion of `node:fs`.
+  // A bare mention (`const f = rmSync`) has no target to read.
+  const call = new RegExp(
+    String.raw`\b(?:${LANGUAGE_DELETION_VERBS})\b(?:(\s*\(|\s+(?=['"]))([^)]*))?`,
+    'gi',
+  )
   for (const match of source.matchAll(call)) {
-    const literal = /(['"])([^'"]+)\1/.exec((match[1] ?? '').trim())
+    const literal = match[1] === undefined ? null : /^\s*(['"])([^'"]+)\1/.exec(match[2] ?? '')
     flagTarget(
       literal?.[2],
       'recursive deletion from interpreter code with an unresolved target requires confirmation',

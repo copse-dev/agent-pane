@@ -180,6 +180,11 @@ describe('harm gate: review follow-ups', () => {
         "const { rmSync } = require('node:fs')\nrmSync('/srv/data', { recursive: true })\n",
     })
     asks('pnpm run wipe', {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'node scripts/wipe.mjs' } }),
+      [`${workspace}/scripts/wipe.mjs`]:
+        "import { rmSync } from 'node:fs'\nrmSync('/srv/data', { recursive: true })\n",
+    })
+    asks('pnpm run wipe', {
       [`${workspace}/package.json`]: JSON.stringify({
         scripts: { wipe: `node -e "require('fs').rmSync('../shared', {recursive:true})"` },
       }),
