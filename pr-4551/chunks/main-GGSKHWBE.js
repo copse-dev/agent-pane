@@ -488,7 +488,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-EXV3OJ4B.js";
+} from "./chunk-I2LZFGQC.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -79895,7 +79895,9 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
       result.append(emptyNote(accessStatus));
       return result;
     }
-    const decisions = accessGrants.decisions.filter((decision) => decision.verdict !== "observed");
+    const decisions = accessGrants.decisions.filter(
+      (decision) => decision.verdict !== "observed" && !isBrokerEffectKind(decision.kind)
+    );
     const recent = decisions.slice(-4).reverse();
     if (!recent.length) {
       result.append(emptyNote("No recorded decisions for this thread."));
@@ -80363,10 +80365,11 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
     for (const off of offs) off();
   };
 }
-var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN;
+var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN, BROKER_EFFECT_KINDS, isBrokerEffectKind;
 var init_thread_context_panel = __esm({
   "src/renderer/views/thread-context-panel.ts"() {
     init_file_bytes();
+    init_member_of2();
     init_helpers();
     init_icons();
     init_store();
@@ -80395,6 +80398,8 @@ var init_thread_context_panel = __esm({
     };
     titlesKeys = /* @__PURE__ */ new WeakMap();
     CONTEXT_PANEL_HIDDEN = { thread: void 0, related: [] };
+    BROKER_EFFECT_KINDS = ["execution-grant", "credential-use", "network-access"];
+    isBrokerEffectKind = memberOf(BROKER_EFFECT_KINDS);
   }
 });
 
