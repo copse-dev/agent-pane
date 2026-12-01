@@ -166,9 +166,8 @@ export function createTurnHostLink(
     // The window's own SSH dialog. It has no cancel, so a host that stops
     // waiting leaves it to be dismissed; the answer is then dropped.
     askSsh: ({ request }) => requestSshPrompt(request),
-    applyStoreWrite: ({ store, changes, seq }): void => {
-      applyHostStoreWrite(store, changes, deps.log, { kept: seq !== undefined })
-    },
+    applyStoreWrite: ({ store, changes, seq }): Promise<void> =>
+      applyHostStoreWrite(store, changes, deps.log, { kept: seq !== undefined }),
     onThreadTaken: deps.onThreadTaken,
     // Only a worker without keys asks; the profile's own host has them.
     infer: appInference,
@@ -269,7 +268,8 @@ export function applyHostStoreWrite(
      */
     kept?: boolean
   } = {},
-): void {
+): Promise<void> {
+  const saving: Promise<void>[] = []
   for (const change of changes) {
     if (change.key === 'apiKey' || change.key.startsWith('apiKey.')) {
       log(`[turn-host] refused a host write to ${store}.json "${change.key}"`)
@@ -281,15 +281,27 @@ export function applyHostStoreWrite(
     }
     const deleted = 'deleted' in change
     if (store === 'config') {
-      if (deleted) storageDelete(change.key)
-      else storageSet(change.key, change.value)
+      try {
+        if (deleted) storageDelete(change.key)
+        else storageSet(change.key, change.value)
+      } catch (error) {
+        saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
+      }
     } else if (store === 'settings') {
       const saved = deleted ? deleteSetting(change.key) : setSetting(change.key, change.value)
-      saved.catch((error: unknown) => {
-        log(`[turn-host] could not save setting "${change.key}": ${String(error)}`)
-      })
+      saving.push(
+        saved.then(
+          () => undefined,
+          (error: unknown) => {
+            log(`[turn-host] could not save setting "${change.key}": ${String(error)}`)
+            throw error
+          },
+        ),
+      )
     } else {
       log(`[turn-host] kept no host write to ${store}.json "${change.key}"`)
     }
   }
+  // Settled once every change is on disk; rejects when one is not.
+  return Promise.all(saving).then(() => undefined)
 }
