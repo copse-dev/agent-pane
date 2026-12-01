@@ -87,20 +87,24 @@ export interface TurnNeeds {
  */
 export function turnCannotRunOn(capabilities: WorkerCapabilities, needs: TurnNeeds): string | null {
   if (!capabilities.roles.includes('turns')) return 'the worker does not run turns'
-  const { model } = needs
-  if (model !== undefined) {
-    if (isChatGptPlanModel(model) && !capabilities.models.chatgptPlan)
-      return 'its model signs in with ChatGPT, whose tokens the worker cannot save'
-    if (isAcpModel(model) && !capabilities.models.externalAgents)
-      return 'it runs on an external coding agent, which the worker does not host'
-    if (isRemoteAgentModel(model) && !capabilities.models.remoteAgents)
-      return 'it runs on a remote agent, which the worker does not connect to'
-    if (parsePluginModelSelection(model) !== null && !capabilities.pluginRuntimes)
-      return "its model is a plugin's, and the worker runs no plugin runtimes"
-  }
+  const cannot = needs.model === undefined ? null : modelCannotRunOn(capabilities, needs.model)
+  if (cannot !== null) return cannot
   if (needs.pluginRuntimes && !capabilities.pluginRuntimes)
     return 'a plugin with its own tools is on, and the worker runs no plugin runtimes'
   if (needs.sandbox && !capabilities.sandbox)
     return 'the app confines project commands, and the worker cannot'
+  return null
+}
+
+/** Why a worker cannot run a turn on this model, in words for the log, or null when it can. */
+export function modelCannotRunOn(capabilities: WorkerCapabilities, model: string): string | null {
+  if (isChatGptPlanModel(model) && !capabilities.models.chatgptPlan)
+    return 'its model signs in with ChatGPT, whose tokens the worker cannot save'
+  if (isAcpModel(model) && !capabilities.models.externalAgents)
+    return 'it runs on an external coding agent, which the worker does not host'
+  if (isRemoteAgentModel(model) && !capabilities.models.remoteAgents)
+    return 'it runs on a remote agent, which the worker does not connect to'
+  if (parsePluginModelSelection(model) !== null && !capabilities.pluginRuntimes)
+    return "its model is a plugin's, and the worker runs no plugin runtimes"
   return null
 }
