@@ -144,6 +144,14 @@ describe('external file tool approval', () => {
     assert.equal(calls.length, 0)
     assert.equal(hasReadOutsideProjectGrant('reader', [file]), false)
   })
+  it('refuses a file read of a directory before prompting or granting it', async () => {
+    const directory = join(base, 'not-a-file')
+    await mkdir(directory)
+    await assert.rejects(read('reader', directory), /regular file/)
+    assert.equal(prompts, 0)
+    assert.equal(calls.length, 0)
+    assert.equal(hasReadOutsideProjectGrant('reader', [directory]), false)
+  })
   it('does not reuse a parent grant for a symlink to an unapproved sibling', async () => {
     const directory = join(base, 'approved-directory')
     await mkdir(directory)

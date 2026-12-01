@@ -94,6 +94,10 @@ async function readExternalTool(
   const before = await stat(canonical, { bigint: true })
   if (!before.isFile() && !before.isDirectory())
     throw new Error('External reads require a regular file or directory.')
+  // A file read of a directory cannot succeed, so refuse it before the prompt:
+  // a remembered approval would otherwise grant the whole directory.
+  if (action.kind === 'read' && !before.isFile())
+    throw new Error('External file reads require a regular file.')
   const policy = resolveToolPermission(toolName)?.policy
   if (policy === 'block') throw new Error('This tool is blocked.')
   let remember = false
