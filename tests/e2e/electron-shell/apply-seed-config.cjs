@@ -21,6 +21,14 @@ function applyPendingSeedConfig(profileRoot, workspaceRoot = path.join(profileRo
   // old one (and the old app's environment), so this app must start its own.
   // A relaunch with no new fixture keeps it, as a crash relaunch does.
   if (seeded) stopProfileTurnHosts(profileRoot)
+  // Empty-project fixtures must reset after shutdown: an outgoing app can
+  // otherwise recreate its old thread store after the test deletes it.
+  const workspaceReset = path.join(profileRoot, '.e2e-reset-workspace')
+  if (fs.existsSync(workspaceReset)) {
+    stopProfileTurnHosts(profileRoot)
+    fs.rmSync(workspaceRoot, { recursive: true, force: true })
+    fs.unlinkSync(workspaceReset)
+  }
   // Only fixtures that directly rewrote thread files request this one-shot reset.
   // Ordinary relaunches preserve the projection, just like production startup.
   let projects

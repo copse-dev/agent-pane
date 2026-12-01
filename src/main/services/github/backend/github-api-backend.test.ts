@@ -59,6 +59,78 @@ function variablesOf(body: unknown): Record<string, unknown> {
 }
 
 describe('githubApiBackend', () => {
+  it('returns merge support from repository settings without failing PR reads when settings are unavailable', async () => {
+    for (const supported of [true, false]) {
+      resetGitHubHttpCacheForTest()
+      router = (_method, url): RouteResult => {
+        if (url.endsWith('/repos/octo/demo'))
+          return supported
+            ? {
+                body: {
+                  allow_squash_merge: true,
+                  allow_auto_merge: false,
+                  permissions: { push: true },
+                },
+              }
+            : { status: 403, body: { message: 'Forbidden' } }
+        if (url.endsWith('/pulls/7'))
+          return {
+            body: {
+              number: 7,
+              html_url: 'https://github.com/octo/demo/pull/7',
+              state: 'open',
+              head: { sha: 'a'.repeat(40) },
+            },
+          }
+        return { body: [] }
+      }
+      const details = await githubApiBackend.getPrDetails(null, REF)
+      assert.ok(details)
+      assert.deepEqual(details.mergeSupport, { merge: supported, autoMerge: false })
+    }
+  })
+
+  it('merges the displayed SHA immediately using an allowed method without auto-merge', async () => {
+    router = (_method, url): RouteResult => ({
+      body: url.endsWith('/merge')
+        ? { merged: true }
+        : { allow_merge_commit: true, allow_auto_merge: false, permissions: { push: true } },
+    })
+    const result = await githubApiBackend.mergePr(null, REF, 'a'.repeat(40))
+    assert.equal(result.ok, true)
+    assert.equal(result.strategy, 'merge')
+    assert.deepEqual(calls.at(-1), {
+      method: 'PUT',
+      url: 'https://api.github.com/repos/octo/demo/pulls/7/merge',
+      body: { sha: 'a'.repeat(40), merge_method: 'merge' },
+      authorization: 'Bearer test-token',
+    })
+    assert.ok(!calls.some((call) => call.url.includes('graphql')))
+  })
+
+  it('refuses unsupported merges before writing and rejects invalid heads', async () => {
+    router = (): RouteResult => ({
+      body: { allow_squash_merge: true, permissions: { push: false } },
+    })
+    assert.equal((await githubApiBackend.mergePr(null, REF, 'a'.repeat(40))).ok, false)
+    assert.ok(calls.every((call) => call.method === 'GET'))
+    calls.length = 0
+    assert.equal((await githubApiBackend.mergePr(null, REF, 'short')).ok, false)
+    assert.equal(calls.length, 0)
+  })
+
+  for (const status of [200, 405, 409]) {
+    it(`does not report a merge when GitHub refuses it (${String(status)})`, async () => {
+      router = (_method, url): RouteResult =>
+        url.endsWith('/merge')
+          ? { status, body: { merged: false, message: 'Head changed or requirements not met.' } }
+          : { body: { allow_squash_merge: true, permissions: { push: true } } }
+      const result = await githubApiBackend.mergePr(null, REF, 'b'.repeat(40))
+      assert.equal(result.ok, false)
+      assert.match(result.message, /Head changed or requirements not met/)
+    })
+  }
+
   it('sends the request to the /user endpoint for status', async () => {
     router = (): RouteResult => ({ body: { login: 'octo' } })
     const status = await githubApiBackend.getStatus(null)

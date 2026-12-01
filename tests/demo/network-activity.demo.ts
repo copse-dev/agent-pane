@@ -4,7 +4,7 @@ import { saveAppScreenshot } from '../e2e/helpers/screenshot.ts'
 
 describe('Process Manager network activity', () => {
   it('shows live commands and connections, filters them, and updates completed activity', async () => {
-    await browser.url('/')
+    await browser.url('/?autoplay=0')
     await $('.prompt-input').waitForExist()
     await browser.execute(() => {
       const now = 1_800_000_000_000

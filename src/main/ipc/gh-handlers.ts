@@ -9,6 +9,7 @@ import {
   ghPrRefArgs,
   ghReviewThreadReplyArgs,
   ghReviewThreadResolveArgs,
+  ghPrMergeArgs,
 } from './gh-handler-args.ts'
 import { assertMainFrameSender, parseIpcArgs } from './ipc-guards.ts'
 import {
@@ -29,6 +30,7 @@ import {
   approvePr,
   replyToPrReviewThread,
   setPrReviewThreadResolved,
+  mergePr,
   enablePrAutoMerge,
   markPrReady,
   rerunFailedPrRuns,
@@ -142,6 +144,13 @@ export function registerGhHandlers(win: BrowserWindow): void {
   )
   // PR lifecycle write actions. They mutate GitHub state, so each asserts a
   // main-frame sender (the `defineHandler` default) before acting.
+  defineSenderRootHandler(
+    win,
+    'gh:merge-pr',
+    ghPrMergeArgs,
+    (root, owner, repo, number, headSha) => mergePr(root, { owner, repo, number }, headSha),
+    { errors: 'per-argument' },
+  )
   //
   // The "Create PR" chip's second half. Runs the same `createPrForThread` the
   // `gh_pr_create` tool does — trailer, target resolution and thread linking

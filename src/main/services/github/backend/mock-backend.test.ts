@@ -25,6 +25,16 @@ afterEach(() => {
 })
 
 describe('mockGitHubBackend', () => {
+  it('merges only the displayed head and then refreshes to merged', async () => {
+    await mockGitHubBackend.enableAutoMerge(null, REF)
+    const before = await mockGitHubBackend.getPrDetails(null, REF)
+    assert.ok(before?.headRefOid)
+    assert.equal((await mockGitHubBackend.mergePr(null, REF, 'b'.repeat(40))).ok, false)
+    assert.equal((await mockGitHubBackend.getPrDetails(null, REF))?.state, 'OPEN')
+    assert.equal((await mockGitHubBackend.mergePr(null, REF, before.headRefOid)).ok, true)
+    assert.equal((await mockGitHubBackend.getPrDetails(null, REF))?.state, 'MERGED')
+    assert.equal((await mockGitHubBackend.getPrDetails(null, REF))?.autoMergeEnabled, false)
+  })
   it('returns a SAML authorization failure for the linked PR fixture', async () => {
     await assert.rejects(
       mockGitHubBackend.getPrDetails(null, {

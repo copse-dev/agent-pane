@@ -1018,6 +1018,13 @@
           3
         ]
       },
+      "gh:merge-pr": {
+        "api": "gh.mergePr",
+        "args": [
+          4,
+          4
+        ]
+      },
       "gh:pr-checks": {
         "api": "gh.prChecks",
         "args": [

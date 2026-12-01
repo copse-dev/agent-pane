@@ -1762,6 +1762,13 @@ export interface ApiClient {
       threadId: string,
       resolved: boolean,
     ) => Promise<PrActionResult>
+    /** Merge the displayed head immediately, using a repository-supported method. */
+    mergePr: (
+      owner: string,
+      repo: string,
+      number: number,
+      headSha: string,
+    ) => Promise<PrActionResult>
     /** Mark a draft pull request ready for review. */
     markPrReady: (owner: string, repo: string, number: number) => Promise<PrActionResult>
     /** Enable merge-when-ready (auto-merge) with the repo's preferred strategy. */

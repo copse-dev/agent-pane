@@ -919,19 +919,67 @@ export function mountPrPane(
     label: string,
     confirmMessage: string,
     run: (ref: PrRef) => Promise<PrActionResult>,
+    confirmation: 'dialog' | 'inline' = 'dialog',
   ): HTMLButtonElement {
     const btn = el(
       'button',
       { type: 'button', class: 'ui-btn ui-btn-secondary ui-btn-compact pr-action-btn' },
       label,
     )
+    let armedRef: PrRef | null = null
+    let cancel: HTMLButtonElement | null = null
+    const resetInline = (): void => {
+      armedRef = null
+      cancel?.remove()
+      cancel = null
+      btn.textContent = label
+      btn.removeAttribute('aria-label')
+      btn.removeAttribute('data-tooltip')
+    }
+    const cancelOnEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || !armedRef) return
+      event.preventDefault()
+      event.stopPropagation()
+      resetInline()
+      btn.focus()
+    }
+    btn.addEventListener('keydown', cancelOnEscape)
     btn.addEventListener('click', () => {
       const ref = selectedPr
       if (!ref) return
+      if (confirmation === 'inline') {
+        if (!armedRef) {
+          armedRef = ref
+          btn.textContent = `Confirm ${label.toLowerCase()}`
+          btn.setAttribute('aria-label', confirmMessage)
+          btn.setAttribute('data-tooltip', confirmMessage)
+          cancel = el(
+            'button',
+            { type: 'button', class: 'ui-btn ui-btn-ghost ui-btn-compact pr-action-cancel' },
+            'Cancel',
+          )
+          cancel.addEventListener('click', () => {
+            resetInline()
+            btn.focus()
+          })
+          cancel.addEventListener('keydown', cancelOnEscape)
+          btn.after(cancel)
+          return
+        }
+        if (!isStillSelected(armedRef)) {
+          resetInline()
+          return
+        }
+        resetInline()
+      }
       const menu = btn.closest('details')
       if (menu) menu.open = false
       void (async (): Promise<void> => {
-        if (!(await showConfirmDialog({ message: confirmMessage, confirmLabel: label }))) return
+        if (
+          confirmation === 'dialog' &&
+          !(await showConfirmDialog({ message: confirmMessage, confirmLabel: label }))
+        )
+          return
         for (const other of metaHost.querySelectorAll<HTMLButtonElement>('.pr-action-btn')) {
           other.disabled = true
         }
@@ -1109,10 +1157,45 @@ export function mountPrPane(
     const actions = el('div', { class: 'pr-viewer-actions' }, newThreadBtn)
     if (prDetails.state === 'OPEN') {
       const ref = { owner: prDetails.owner, repo: prDetails.repo, number: prDetails.number }
-      const approve = actionButton('Approve', `Approve pull request #${String(ref.number)}?`, (r) =>
-        api.gh.approvePr(r.owner, r.repo, r.number),
-      )
-      actions.append(approve)
+      const isAuthor =
+        !!ghStatus?.username &&
+        prDetails.authorLogin?.toLowerCase() === ghStatus.username.toLowerCase()
+      if (!isAuthor) {
+        actions.append(
+          actionButton('Approve', `Approve pull request #${String(ref.number)}?`, (r) =>
+            api.gh.approvePr(r.owner, r.repo, r.number),
+          ),
+        )
+      }
+      const headSha = prDetails.headRefOid
+      if (
+        !prDetails.isDraft &&
+        prDetails.mergeSupport?.merge &&
+        headSha &&
+        prDetails.mergeable === 'MERGEABLE' &&
+        !['BLOCKED', 'BEHIND', 'UNKNOWN'].includes(
+          prDetails.mergeStateStatus?.toUpperCase() ?? '',
+        ) &&
+        !prHasMergeConflicts(prDetails)
+      ) {
+        actions.append(
+          actionButton(
+            'Merge',
+            `Merge pull request #${String(ref.number)} now?`,
+            (r) => api.gh.mergePr(r.owner, r.repo, r.number, headSha),
+            'inline',
+          ),
+        )
+      }
+      if (!prDetails.isDraft && !prDetails.autoMergeEnabled && prDetails.mergeSupport?.autoMerge) {
+        actions.append(
+          actionButton(
+            'Merge when ready',
+            `Merge #${String(ref.number)} when its requirements pass? This may merge immediately if it is ready.`,
+            (r) => api.gh.enableAutoMerge(r.owner, r.repo, r.number),
+          ),
+        )
+      }
       menu.append(
         actionButton('Rerun CI', `Re-run the failed CI runs for #${String(ref.number)}?`, (r) =>
           api.gh.rerunFailedRuns(r.owner, r.repo, r.number).then((result) => {
@@ -1125,14 +1208,6 @@ export function mountPrPane(
         menu.append(
           actionButton('Mark ready', `Mark #${String(ref.number)} ready for review?`, (r) =>
             api.gh.markPrReady(r.owner, r.repo, r.number),
-          ),
-        )
-      if (!prDetails.autoMergeEnabled)
-        menu.append(
-          actionButton(
-            'Enable auto-merge',
-            `Enable merge-when-ready for #${String(ref.number)}?`,
-            (r) => api.gh.enableAutoMerge(r.owner, r.repo, r.number),
           ),
         )
     }

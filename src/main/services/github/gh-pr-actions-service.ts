@@ -24,6 +24,14 @@ export async function approvePr(root: string | null, ref: PrRef): Promise<PrActi
   return resolveGitHubBackend().approvePr(root, ref)
 }
 
+export async function mergePr(
+  root: string | null,
+  ref: PrRef,
+  headSha: string,
+): Promise<PrActionResult> {
+  return resolveGitHubBackend().mergePr(root, ref, headSha)
+}
+
 export async function markPrReady(root: string | null, ref: PrRef): Promise<PrActionResult> {
   return resolveGitHubBackend().markPrReady(root, ref)
 }

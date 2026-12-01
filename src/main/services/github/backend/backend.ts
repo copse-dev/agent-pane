@@ -96,6 +96,7 @@ export interface GitHubBackend {
   createPr: (root: string | null, input: PrCreateInput) => Promise<PrCreateResult>
   rerunFailedRuns: (root: string | null, ref: PrRef) => Promise<PrActionResult>
   approvePr: (root: string | null, ref: PrRef) => Promise<PrActionResult>
+  mergePr: (root: string | null, ref: PrRef, headSha: string) => Promise<PrActionResult>
   markPrReady: (root: string | null, ref: PrRef) => Promise<PrActionResult>
   enableAutoMerge: (root: string | null, ref: PrRef) => Promise<PrActionResult>
   /** Reply to an inline review thread on `ref`; the thread must belong to that PR. */

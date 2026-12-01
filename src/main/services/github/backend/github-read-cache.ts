@@ -197,6 +197,13 @@ export function cachingGitHubBackend(inner: GitHubBackend): GitHubBackend {
       return result
     },
 
+    async mergePr(root, ref, headSha) {
+      const result = await inner.mergePr(root, ref, headSha)
+      if (result.ok) invalidateBranchPrCaches()
+      invalidatePr()
+      return result
+    },
+
     async markPrReady(root, ref) {
       const result = await inner.markPrReady(root, ref)
       if (result.ok) invalidateBranchPrCaches()

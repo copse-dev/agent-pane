@@ -143,4 +143,81 @@ describe('Unified local and GitHub review surface', () => {
     await $('.review-local-choice').click()
     await expect($('.diff-accept-btn')).toBeDisplayed()
   })
+
+  it('PR actions hide self-approval and expose merge with confirmation', async () => {
+    await browser.url('/unified-review-fixture.html?own-pr')
+    await choosePr()
+    await expect($('.pr-viewer-actions').$('button=Approve')).not.toExist()
+    await expect($('.pr-viewer-actions').$('button=Merge when ready')).toBeDisplayed()
+    await saveElementScreenshot('#pane-files', 'pr-actions-own-pr.png')
+    await $('.pr-viewer-actions').$('button=Merge when ready').click()
+    await expect($('.confirm-dialog-message')).toHaveText(
+      expect.stringContaining('may merge immediately'),
+    )
+    await $('.confirm-dialog-cancel').click()
+    await expect($('.pr-viewer-actions').$('button=Merge when ready')).toBeDisplayed()
+    await $('.pr-viewer-actions').$('button=Merge when ready').click()
+    await $('#confirm-dialog .ui-btn-primary').click()
+    await expect($('.pr-viewer-actions').$('button=Merge when ready')).not.toExist()
+    await expect($('.pr-badge-automerge')).toBeDisplayed()
+  })
+
+  it('PR actions keep approval for other authors and hide unavailable merge actions', async () => {
+    await choosePr()
+    await expect($('.pr-viewer-actions').$('button=Approve')).toBeDisplayed()
+    await expect($('.pr-viewer-actions').$('button=Merge when ready')).toBeDisplayed()
+    await saveElementScreenshot('#pane-files', 'pr-actions-other-author.png')
+    for (const state of ['draft', 'auto-merge', 'closed']) {
+      await browser.url(`/unified-review-fixture.html?${state}`)
+      await choosePr()
+      await expect($('.pr-viewer-actions').$('button=Merge when ready')).not.toExist()
+    }
+    await expect($('.pr-viewer-actions').$('button=Approve')).not.toExist()
+  })
+
+  it('PR actions merge immediately when auto-merge is unsupported', async () => {
+    await browser.url('/unified-review-fixture.html?own-pr&no-auto')
+    await choosePr()
+    await expect($('.pr-viewer-actions').$('button=Approve')).not.toExist()
+    await expect($('.pr-viewer-actions').$('button=Merge when ready')).not.toExist()
+    await expect($('.pr-viewer-actions').$('button=Merge')).toBeDisplayed()
+    await browser.execute(() => {
+      const pane = document.getElementById('pane-files')
+      if (pane) pane.style.width = '340px'
+    })
+    await saveElementScreenshot('#pane-files', 'pr-actions-direct-merge.png')
+    await $('.pr-viewer-actions').$('button=Merge').click()
+    await expect($('#confirm-dialog')).not.toBeDisplayed()
+    await expect($('.pr-viewer-actions').$('button=Confirm merge')).toBeDisplayed()
+    await saveElementScreenshot('#pane-files', 'pr-actions-confirm-merge.png')
+    await browser.keys('Escape')
+    await expect($('.pr-viewer-actions').$('button=Merge')).toBeFocused()
+    await $('.pr-viewer-actions').$('button=Merge').click()
+    await $('.pr-viewer-actions').$('button=Cancel').click()
+    await expect($('.pr-viewer-actions').$('button=Merge')).toBeDisplayed()
+    await expect($('.pr-lifecycle')).toHaveText('Open')
+    await $('.pr-viewer-actions').$('button=Merge').click()
+    await $('.pr-viewer-actions').$('button=Confirm merge').click()
+    await expect($('.pr-lifecycle')).toHaveText('Merged')
+    await expect($('.pr-viewer-actions').$('button=Merge')).not.toExist()
+    await expect($('.pr-action-status')).toHaveText('Merged PR #42 (squash).')
+  })
+
+  it('PR actions hide merge options without repository support or write access', async () => {
+    for (const state of ['read-only', 'no-methods', 'unknown-support', 'draft', 'closed']) {
+      await browser.url(`/unified-review-fixture.html?own-pr&${state}`)
+      await choosePr()
+      await expect($('.pr-viewer-actions').$('button=Merge')).not.toExist()
+      await expect($('.pr-viewer-actions').$('button=Merge when ready')).not.toExist()
+    }
+    await browser.url('/unified-review-fixture.html?own-pr&read-only')
+    await choosePr()
+    await saveElementScreenshot('#pane-files', 'pr-actions-unsupported.png')
+    for (const state of ['conflict', 'blocked']) {
+      await browser.url(`/unified-review-fixture.html?${state}`)
+      await choosePr()
+      await expect($('.pr-viewer-actions').$('button=Merge')).not.toExist()
+      await expect($('.pr-viewer-actions').$('button=Merge when ready')).toBeDisplayed()
+    }
+  })
 })

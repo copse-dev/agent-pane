@@ -1821,6 +1821,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       setReviewThreadResolved: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
+      mergePr: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       markPrReady: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       enableAutoMerge: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),

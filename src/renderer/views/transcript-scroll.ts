@@ -326,6 +326,9 @@ export function createTranscriptScroll(host: TranscriptScrollHost): TranscriptSc
   }
 
   list.addEventListener('scroll', handleUserScroll, { passive: true })
+  // Native details toggles change scrollHeight without moving the scrollport.
+  // The event does not bubble, so observe it during capture.
+  list.addEventListener('toggle', updateScrollButton, true)
   // A wheel-up that a nested scroller (a long code block, tool output) takes
   // for itself leaves the transcript where it is; unpinning on it would stop
   // autoscroll with the view still at the bottom and no jump button to resume.

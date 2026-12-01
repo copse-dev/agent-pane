@@ -117,6 +117,25 @@ afterEach(() => {
 })
 
 describe('transcript scroll (component)', () => {
+  it('refreshes live-end navigation when a disclosure changes height without scrolling', () => {
+    const f = mount([200])
+    const row = f.rows[0]
+    assert.ok(row)
+    const details = document.createElement('details')
+    row.append(details)
+    f.scroll.updateScrollButton()
+    assert.equal(f.button.hidden, true)
+    row.dataset['h'] = '800'
+    details.open = true
+    details.dispatchEvent(new Event('toggle'))
+    assert.equal(f.button.hidden, false, 'expanded content must expose Back to latest')
+    row.dataset['h'] = '200'
+    details.open = false
+    details.dispatchEvent(new Event('toggle'))
+    assert.equal(f.button.hidden, true, 'collapsed content fits in the viewport again')
+    assert.equal(f.list.scrollTop, 0, 'a disclosure must not move the reader')
+  })
+
   it('reads its own scroll echo as its own, and the reader’s next scroll-up as the reader’s', () => {
     const f = mount([200, 200, 200])
     f.scroll.scrollToBottom(true)

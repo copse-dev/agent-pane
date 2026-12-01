@@ -21,7 +21,11 @@ import type {
 } from '@shared/types/git.ts'
 import { extractGithubPrUrls } from '@shared/git/github-pr-url.ts'
 import type { GitHubBackend, PrCreateInput, PrRef } from './backend.ts'
-import { chooseAutoMergeStrategy, type RepoMergeConfig } from './merge-strategy.ts'
+import {
+  chooseAutoMergeStrategy,
+  repositoryMergeSupport,
+  type RepoMergeConfig,
+} from './merge-strategy.ts'
 import {
   decodeGitHubFileContent,
   emptyGitHubFileContent,
@@ -330,6 +334,16 @@ async function repoMergeConfig(root: string | null, ref: PrRef): Promise<RepoMer
   return safeJsonParse(stdout.trim(), decodeWithSchema(repoMergeConfigSchema)) ?? {}
 }
 
+async function repoMergeSupport(
+  root: string | null,
+  ref: PrRef,
+): Promise<ReturnType<typeof repositoryMergeSupport>> {
+  const result = await gh(root, ['api', `repos/${ref.owner}/${ref.repo}`])
+  return repositoryMergeSupport(
+    result.code === 0 ? safeJsonParse(result.stdout, decodeWithSchema(z.unknown())) : null,
+  )
+}
+
 /**
  * The `gh` CLI backend: every operation shells out through {@link runGh}, which
  * inherits the app's sandbox/auth/token handling. This is the default backend
@@ -577,6 +591,8 @@ export const ghCliBackend: GitHubBackend = {
     if (!pr || typeof pr.number !== 'number' || !pr.url) return null
     const files = await listPrFiles(root, ref, pr)
     const details = toGhPrDetails(ref, { ...pr, number: pr.number, url: pr.url }, files)
+    const support = await repoMergeSupport(root, ref).catch(() => repositoryMergeSupport(null))
+    details.mergeSupport = { merge: support.merge, autoMerge: support.autoMerge }
     try {
       const activity = await gh(root, [
         'api',
@@ -784,6 +800,42 @@ export const ghCliBackend: GitHubBackend = {
     const { stderr, code } = await gh(root, ['pr', 'review', ...prRefToArgs(ref), '--approve'])
     if (code !== 0) return { ok: false, backend: 'cli', message: formatGhError(stderr, code) }
     return { ok: true, backend: 'cli', message: `Approved PR #${String(ref.number)}.` }
+  },
+
+  async mergePr(root: string | null, ref: PrRef, headSha: string): Promise<PrActionResult> {
+    if (!/^[a-f0-9]{40}$/i.test(headSha))
+      return { ok: false, backend: 'cli', message: 'Refresh the pull request before merging.' }
+    const support = await repoMergeSupport(root, ref)
+    if (!support.merge || !support.strategy)
+      return {
+        ok: false,
+        backend: 'cli',
+        message: 'Merging is not available for this repository and account.',
+      }
+    const result = await gh(root, [
+      'api',
+      '--method',
+      'PUT',
+      `repos/${ref.owner}/${ref.repo}/pulls/${String(ref.number)}/merge`,
+      '-f',
+      `sha=${headSha}`,
+      '-f',
+      `merge_method=${support.strategy}`,
+    ])
+    if (result.code !== 0)
+      return { ok: false, backend: 'cli', message: formatGhError(result.stderr, result.code) }
+    const reply = safeJsonParse(
+      result.stdout,
+      decodeWithSchema(z.object({ merged: z.boolean(), message: z.string().optional() })),
+    )
+    return {
+      ok: reply?.merged === true,
+      backend: 'cli',
+      strategy: support.strategy,
+      message: reply?.merged
+        ? `Merged PR #${String(ref.number)} (${support.strategy}).`
+        : (reply?.message ?? 'GitHub did not confirm the merge.'),
+    }
   },
 
   async markPrReady(root: string | null, ref: PrRef): Promise<PrActionResult> {

@@ -166,6 +166,7 @@
       "gh:list-my-open-prs",
       "gh:list-workspace-open-prs",
       "gh:mark-pr-ready",
+      "gh:merge-pr",
       "gh:pr-checks",
       "gh:pr-details",
       "gh:pr-file-diff",

@@ -4,7 +4,12 @@ import { z } from 'zod'
 import { classifierProfileSchema } from '@copse/llm/classifiers/schemas.ts'
 import { TOOL_PERMISSION_POLICIES } from '@shared/types/tool-permissions.ts'
 import { prRefSchema } from '@shared/git/thread-pr-relations.ts'
-import { ghCreatePrForThreadArgs, ghPrFileDiffArgs, ghPrRefArgs } from './gh-handler-args.ts'
+import {
+  ghCreatePrForThreadArgs,
+  ghPrFileDiffArgs,
+  ghPrRefArgs,
+  ghPrMergeArgs,
+} from './gh-handler-args.ts'
 import {
   IpcValidationError,
   parseIpcArgs,
@@ -14,6 +19,7 @@ import {
   zProjectId,
   zThreadId,
 } from './ipc-guards.ts'
+
 import {
   argumentListIpcHandler,
   parsePositionalIpcArgs,
@@ -50,6 +56,16 @@ import {
 import { browserPaneSessionSchema } from '../windows/main-window-state.ts'
 import { mainWindowNavigationSchema } from './ipc-guards.ts'
 
+it('merge IPC requires a full head SHA and a valid PR reference', () => {
+  assert.equal(ghPrMergeArgs.safeParse(['octo', 'demo', 7, 'a'.repeat(40)]).success, true)
+  for (const args of [
+    ['octo', 'demo', 7],
+    ['octo', 'demo', 7, 'short'],
+    ['octo', 'demo', -1, 'a'.repeat(40)],
+  ]) {
+    assert.equal(ghPrMergeArgs.safeParse(args).success, false)
+  }
+})
 /** A sender check that accepts only the event `'app'`, standing in for `assertMainFrameSender`. */
 function appOnly(event: string): void {
   if (event !== 'app')
