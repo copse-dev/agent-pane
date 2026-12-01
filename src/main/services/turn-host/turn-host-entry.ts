@@ -35,6 +35,7 @@ import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
 import type { TurnHostDependencies } from './turn-host.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
+import { PendingStoreWrites } from './pending-store-writes.ts'
 
 function log(line: string): void {
   process.stderr.write(`[turn-host ${new Date().toISOString()}] ${line}\n`)
@@ -82,8 +83,13 @@ async function main(): Promise<number> {
   // The profile has to be in place before any module that opens a store loads,
   // so everything past this point is imported dynamically.
   // A turn's writes to shared stores go to the app once the host is up (decision 5).
-  let forward: (store: string, changes: ProfileStoreChange[]) => void = (store) => {
-    log(`kept a boot-time write to ${store}.json in memory only`)
+  // With no app attached, a write waits on disk for the next one (R6 step 1).
+  const pending = new PendingStoreWrites(
+    join(userDataPath, 'turn-host', 'pending-store-writes.jsonl'),
+    log,
+  )
+  let forward: (store: string, changes: ProfileStoreChange[]) => void = (store, changes) => {
+    pending.add(store, changes)
   }
   const profile = await installReadOnlyProfile({
     userDataPath,
@@ -93,6 +99,7 @@ async function main(): Promise<number> {
     onChange: (store, changes) => {
       forward(store, changes)
     },
+    overlay: (stores) => pending.overlay(stores),
   })
   const [{ bootWorkerRuntime }, { TurnHost }, { serveTurnHost }, { initSshAskpassServer }] =
     await Promise.all([
@@ -182,6 +189,7 @@ async function main(): Promise<number> {
     onIdle: (): void => {
       done.resolve(undefined)
     },
+    pendingStoreWrites: pending,
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()

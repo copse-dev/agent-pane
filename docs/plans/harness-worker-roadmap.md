@@ -456,6 +456,32 @@ lands here, because unattended runs become common at this point.
 _Exit gate:_ a scheduled automation fires and finishes while the app is closed, and its
 deferred items are reviewable on the next launch.
 
+Steps (planned 1 December 2026):
+
+1. **Writes kept for the next app.** A host turn's write to a shared store (settings,
+   projects, a schedule's run records) with no app attached used to stay in the host's
+   memory only. It now waits in a file only the host writes
+   (`<profile>/turn-host/pending-store-writes.jsonl`). The host reads the profile with
+   those writes on top, so a reread keeps them, and the next app of its version to attach
+   is sent them in order and saves them. A host that exits first leaves the file for the
+   next host to hand over.
+   _As built:_ `pending-store-writes.ts`; `TurnHost.storeWrite` and `attach`.
+2. **Schedules fire from the host while the app is away.** One switch in Automations
+   settings, "Keep running schedules after Copse closes", off by default (the same shape as
+   the SSH host switch). With it on, a confirmed quit with an enabled schedule starts the
+   profile's host if needed and hands it the schedules. The host runs the minute clock and
+   the scheduled turns, headless and deferring, as the app does for a project with no
+   window, and stays up while it holds a schedule. An app that attaches takes the clock
+   back. The schedules' run records reach that app through step 1.
+3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
+   host, relaunches, and finds the run's thread with its deferred items in the Context
+   panel's review list (`deferred-approvals.md` D2, read-only today).
+
+Background commands for a host turn with no app attached (the task supervisor, H7) still
+refuse, so a scheduled turn that sends a command to the background fails that call; moving
+the supervisor into the host is later work, as is approving and replaying deferred items
+from D2's list.
+
 ### R7. The phone attaches to the worker
 
 _Unlocks:_ watch and answer threads from the phone with the desktop app closed. _Owner:_

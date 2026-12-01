@@ -118,13 +118,15 @@ function parentOf(
   return node
 }
 
-function setPath(root: Record<string, unknown>, path: string, value: unknown): void {
+/** Set a dotted path, as the profile stores take one. */
+export function setPath(root: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split('.')
   const last = parts.pop() ?? path
   parentOf(root, parts)[last] = value
 }
 
-function deletePath(root: Record<string, unknown>, path: string): void {
+/** Delete a dotted path, as the profile stores take one. */
+export function deletePath(root: Record<string, unknown>, path: string): void {
   const parts = path.split('.')
   const last = parts.pop() ?? path
   const parent = getPath(root, parts.join('.'))

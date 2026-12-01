@@ -24,6 +24,7 @@ import type { HostToApp, TurnHostClient } from './turn-host-protocol.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { AGENT_BUSY_LIMIT_MS, TurnHost } from './turn-host.ts'
+import { PendingStoreWrites } from './pending-store-writes.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 
 let root = ''
@@ -320,6 +321,37 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     )
     await until(() => ended(broadcast, 'd12'), 'the second turn')
     assert.equal(reloads, 1, 'nothing changed since')
+    turnHost.dispose()
+  })
+
+  it('keeps a write made with no app attached for the next app of its version', () => {
+    const file = join(root, 'pending', 'writes.jsonl')
+    const pending = new PendingStoreWrites(file, silent)
+    const { host: turnHost, broadcast } = host({ pendingStoreWrites: pending })
+    turnHost.storeWrite('config', [{ key: 'automations', value: { runs: 1 } }])
+    assert.ok(existsSync(file), 'kept on disk, for a host that exits before an app comes')
+    // An app of another version, or one only asking, is not handed them.
+    const other = app()
+    turnHost.handle({ t: 'hello', version: '0.0.0-other', protocol: 2 }, other.client)
+    turnHost.handle({ t: 'attach' }, other.client)
+    assert.ok(!other.sent.some((m) => m.t === 'store-write'))
+    turnHost.left(other.client)
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    assert.deepEqual(
+      peer.sent.filter((m) => m.t === 'store-write'),
+      [
+        {
+          t: 'store-write',
+          store: 'config',
+          changes: [{ key: 'automations', value: { runs: 1 } }],
+        },
+      ],
+    )
+    assert.equal(pending.size, 0)
+    assert.ok(!existsSync(file), 'handed over once')
+    assert.ok(!broadcast.some((m) => m.t === 'store-write'))
     turnHost.dispose()
   })
 
