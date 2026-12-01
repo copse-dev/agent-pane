@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:os'
 import {
   afterSandboxedCommand,
+  integrityNoteForCommand,
   isProjectSandboxEnabled,
   sandboxViolationCountForCommand,
   sandboxViolationsAreNetworkOnlyForCommand,
   settledSandboxViolationCount,
   spawnShellInProjectSandbox,
+  workspaceIntegrityOutcome,
 } from '../../project-sandbox/index.ts'
 import {
   CappedOutputAccumulator,
@@ -381,17 +383,21 @@ export async function runShellOnce(
         const exitCode = exitCodeFor(code, closeSignal)
         // A denial can reach the store a few ms after the close: give a failed
         // attempt that long before judging whether the sandbox blocked it.
-        void (
+        // A contained run's result also waits for its integrity check, so the
+        // model learns about a reverted change before it acts on the next step.
+        const integrity = unsandboxed ? null : workspaceIntegrityOutcome(proc)
+        void Promise.all([
           violationId && exitCode !== 0
             ? settledSandboxViolationCount(violationId)
-            : Promise.resolve(sandboxViolationCount())
-        ).then((violationCount) => {
+            : Promise.resolve(sandboxViolationCount()),
+          integrity ? integrity.catch(() => null) : Promise.resolve(null),
+        ]).then(([violationCount, report]) => {
           if (settled) return
           settled = true
           if (stopped) reportPhase('cancelled')
           else reportPhase('exited', { exitCode })
           resolve({
-            output: outputAcc.toString(),
+            output: outputAcc.toString() + integrityNoteForCommand(report),
             exitCode,
             sandboxViolationCount: violationCount,
             // Read after the settle above, so a late denial counted there is
