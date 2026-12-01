@@ -259,6 +259,48 @@ describe('attaching dropped files', () => {
     )
   })
 
+  it('lets main decide whether an oversized pick outside the textual project root is a project file', async () => {
+    // On a case-insensitive macOS volume the picker can report a project file
+    // with different case from the stored root, or through a symlinked root.
+    const log = 'a'.repeat(MAX_TEXT_ATTACHMENT_BYTES + 1)
+    const picked = new Map<File, string>()
+    const recased = new File([log], 'server.log', { type: 'text/plain' })
+    const outside = new File([log], 'other.log', { type: 'text/plain' })
+    picked.set(recased, '/Users/me/project/logs/server.log')
+    picked.set(outside, '/Users/me/Downloads/other.log')
+    window.copseFiles = { pathForFile: (file): string => picked.get(file) ?? '' }
+    try {
+      const reads: string[] = []
+      const readApi: FileDropApi = {
+        fs: {
+          readFile: (_projectId, _threadId, path): Promise<string> => {
+            reads.push(path)
+            return path.includes('/project/')
+              ? Promise.resolve(log)
+              : Promise.reject(new Error('Path outside workspace'))
+          },
+          readImage: (): Promise<string> => Promise.resolve(''),
+        },
+      }
+      const { handlers, recorded } = recordingHandlers()
+      const owner = { projectId: 'p', threadId: 't' }
+      await attachFiles([recased], handlers, readApi, '/Users/me/Project', owner)
+      assert.equal(takeToast(), '')
+      assert.deepEqual(recorded.files, [
+        { path: '/Users/me/project/logs/server.log', content: log },
+      ])
+      await attachFiles([outside], handlers, readApi, '/Users/me/Project', owner)
+      assert.equal(recorded.files.length, 1)
+      assert.match(takeToast(), /^Can't attach other\.log — at 4\.0 MB it's too large to save/)
+      assert.deepEqual(reads, [
+        '/Users/me/project/logs/server.log',
+        '/Users/me/Downloads/other.log',
+      ])
+    } finally {
+      delete window.copseFiles
+    }
+  })
+
   it('refuses a large picked Illustrator file as binary, not as too large', async () => {
     // A real .ai opens with tens of KB of XMP metadata (text) before its first
     // binary stream, so a small head sniff would still call it text.

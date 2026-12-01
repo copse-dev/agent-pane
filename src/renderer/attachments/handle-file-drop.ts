@@ -173,24 +173,46 @@ async function attachWorkspacePath(
       handlers.attachImage(dataUrl, imageMime)
       return
     }
-    const content = recoverUtf16ReadAsUtf8(
-      await api.fs.readFile(owner.projectId, owner.threadId, path),
-    )
-    // No size cap here (see MAX_TEXT_ATTACHMENT_BYTES): a large project file
-    // still attaches, and the prompt keeps its head and tail.
-    if (looksBinary(content)) {
-      refuseBinaryAttachment(name, true)
-      return
-    }
-    const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null
-    // The root itself is '' — keep the absolute path rather than an empty one.
-    handlers.attachFile({
-      path: relativePath === null || relativePath === '' ? path : relativePath,
-      content,
-    })
+    await attachProjectText(path, name, handlers, api, workspaceRoot, owner)
   } catch {
     /* ignore read errors */
   }
+}
+
+/**
+ * Attach a project file's text through main's guarded read, which resolves
+ * symlinks and the volume's case before deciding the path is in the project.
+ * False, with nothing attached or refused, when main refuses the path or the
+ * read fails.
+ */
+async function attachProjectText(
+  path: string,
+  name: string,
+  handlers: PromptAttachmentHandlers,
+  api: FileDropApi,
+  workspaceRoot: string | null,
+  owner: ActiveThreadOwner,
+): Promise<boolean> {
+  let read: string
+  try {
+    read = await api.fs.readFile(owner.projectId, owner.threadId, path)
+  } catch {
+    return false
+  }
+  const content = recoverUtf16ReadAsUtf8(read)
+  // No size cap here (see MAX_TEXT_ATTACHMENT_BYTES): a large project file
+  // still attaches, and the prompt keeps its head and tail.
+  if (looksBinary(content)) {
+    refuseBinaryAttachment(name, true)
+    return true
+  }
+  const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null
+  // The root itself is '' — keep the absolute path rather than an empty one.
+  handlers.attachFile({
+    path: relativePath === null || relativePath === '' ? path : relativePath,
+    content,
+  })
+  return true
 }
 
 async function attachDroppedFile(
@@ -257,6 +279,12 @@ async function attachDroppedFile(
       return
     }
     if (file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+      // The project check above compares text, so a project file picked
+      // through a symlink or a differently cased path on macOS lands here.
+      // Main's guarded read settles it, and a project file has no cap.
+      if (absPath && owner) {
+        if (await attachProjectText(absPath, file.name, handlers, api, workspaceRoot, owner)) return
+      }
       refuseOversizedPick(file.name, file.size)
       return
     }
