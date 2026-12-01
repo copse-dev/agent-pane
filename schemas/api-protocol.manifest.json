@@ -745,6 +745,13 @@
           3
         ]
       },
+      "container:attend-run": {
+        "api": "container.attendRun",
+        "args": [
+          2,
+          2
+        ]
+      },
       "container:get-run": {
         "api": "container.getRun",
         "args": [
@@ -2710,6 +2717,13 @@
         "args": [
           2,
           2
+        ]
+      },
+      "threads:stored-tool-image": {
+        "api": "threads.storedToolImage",
+        "args": [
+          1,
+          1
         ]
       },
       "threads:undo-history-edit": {

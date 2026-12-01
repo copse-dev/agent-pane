@@ -13,6 +13,8 @@ import type { ThreadExecutionContext } from '../thread-execution-context.ts'
 import { deleteApiKey, setApiKey, setSetting } from '../storage/settings.ts'
 import { storageSet } from '../storage/storage.ts'
 import { RunHostLostError } from './run-host-client.ts'
+import type { ApprovalResponse } from '../approval.ts'
+import type { RunAttendance } from './run-control.ts'
 import { ContainerRunService, judgeRun } from './container-run-service.ts'
 import type { loadRunForContinuation } from './thread-container.ts'
 import type { OrphanSweep } from './thread-container.ts'
@@ -554,6 +556,58 @@ describe('ContainerRunService', () => {
     assert.equal(service.isActive(THREAD), false)
     // Stopping a run that is not live is a no-op that reports the state.
     assert.equal((await service.stop(THREAD))?.phase, 'failed')
+  })
+
+  it("answers a run's questions in the window only while the user says so, filed under its thread", async () => {
+    const pending: { release: (() => void) | null } = { release: null }
+    const asked: Array<{ projectId: string; threadId: string; title: string }> = []
+    let attendance: RunAttendance | undefined
+    const service = new ContainerRunService({
+      sweep: noSweep,
+      adopt: adoptSpy().adopt,
+      loadCarryOut: noRecordOnDisk,
+      loadContinuation: noContinuationOnDisk,
+      resolveContext: checkoutAt(root),
+      ensureImage: (): Promise<void> => Promise.resolve(),
+      assertEngine: (): Promise<ThreadContainerEngine> => Promise.resolve('docker'),
+      askWindow: (owner, request): Promise<ApprovalResponse> => {
+        asked.push({ ...owner, title: request.title })
+        return Promise.resolve({ approved: true, remember: false, resolution: 'user' })
+      },
+      run: (request, options): Promise<ThreadContainerRecord> =>
+        new Promise((resolve) => {
+          attendance = options?.attendance
+          options?.onPhase?.('running')
+          pending.release = (): void => {
+            resolve(fakeRecord(request.prompt))
+          }
+        }),
+    })
+    await service.start({
+      projectId: PROJECT,
+      threadId: THREAD,
+      prompt: 'work',
+      model: 'claude-sonnet-4-6',
+      budgets: { wallClockMs: 60_000, tokenCeiling: 10_000 },
+    })
+    await waitFor(service, THREAD, (p) => p.phase === 'running')
+    assert.ok(attendance)
+    const seen: boolean[] = []
+    attendance.subscribe((on) => seen.push(on))
+    const request = { title: 'Run git push', body: 'git push', type: 'shell' as const }
+    const signal = new AbortController().signal
+
+    assert.equal(attendance.attended(), false, 'a run starts unattended')
+    assert.equal((await attendance.ask(request, signal)).resolution, 'unavailable')
+    assert.equal(service.attend(THREAD, true)?.attended, true)
+    assert.equal((await attendance.ask(request, signal)).approved, true)
+    assert.deepEqual(asked, [{ projectId: PROJECT, threadId: THREAD, title: 'Run git push' }])
+
+    pending.release?.()
+    const done = await waitFor(service, THREAD, (p) => p.phase === 'finished')
+    assert.equal(done.attended, false, 'nobody answers a run that is over')
+    assert.deepEqual(seen, [true, false])
+    assert.equal(service.attend(THREAD, true)?.attended, false)
   })
 
   it("hands the runner the guest-facing name for a server on the desktop's loopback", async () => {
