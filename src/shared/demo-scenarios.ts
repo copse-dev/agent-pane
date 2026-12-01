@@ -1180,6 +1180,94 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
     },
   },
   {
+    id: 'container-run-live',
+    label: 'Watching a container run as it goes',
+    project: project('demo-container-project'),
+    settings: {
+      onboardingCompleted: true,
+      theme: 'dark',
+      uiTintStrength: 'off',
+      model: 'claude-sonnet-4-6',
+      containerRunsEnabled: true,
+    },
+    threads: [
+      {
+        id: 'demo-container-thread',
+        title: 'Clear the lint backlog',
+        status: 'idle',
+        gitBranch: 'demo/lint-backlog',
+        messages: [
+          {
+            id: 'demo-container-user',
+            role: 'user',
+            content: 'Clear the lint backlog and open a PR.',
+            toolCalls: [],
+            createdAt: FIXED_TIME,
+          },
+        ],
+        usage: { inputTokens: 120_400, outputTokens: 9_800 },
+        createdAt: FIXED_TIME,
+        updatedAt: FIXED_TIME,
+      },
+    ],
+    // A run still going: the card shows what the turn has come to so far
+    // (R5 step 2), not the log, with the call it is in the middle of running.
+    containerRun: {
+      threadId: 'demo-container-thread',
+      runtimeId: 'run-demo-live',
+      phase: 'running',
+      startedAt: FIXED_TIME,
+      finishedAt: null,
+      prompt: 'Clear the lint suppression backlog in the renderer views',
+      model: 'claude-sonnet-4-6',
+      egressAllowlist: ['inference.copse.internal:443'],
+      credential: 'host',
+      warnings: [],
+      checkout: null,
+      log: [
+        '[thread-container] starting copse-run-demo-live from copse-worker:local',
+        '[guest] [worker] egress proxy on 127.0.0.1:3128, token-gated',
+      ],
+      transcript: [
+        {
+          id: 'guest-1',
+          role: 'assistant',
+          reasoning:
+            'The report lists suppressions by rule; start with the ones that no longer fire.',
+          content: 'Reading the lint report to see which suppressions are still needed.',
+          toolCalls: [
+            {
+              id: 'guest-t1',
+              name: 'run_shell',
+              args: { command: 'pnpm run lint -- --format json' },
+              status: 'done',
+              result: '14 suppressions, 11 of them for rules that no longer fire',
+            },
+          ],
+          createdAt: FIXED_TIME + 60_000,
+        },
+        {
+          id: 'guest-2',
+          role: 'assistant',
+          content: 'Removing the eleven stale suppressions, then running the lint again.',
+          toolCalls: [
+            {
+              id: 'guest-t2',
+              name: 'run_shell',
+              args: { command: 'pnpm run lint' },
+              status: 'running',
+              result: null,
+            },
+          ],
+          createdAt: FIXED_TIME + 4 * 60_000,
+        },
+      ],
+      record: null,
+      error: null,
+      continuedFrom: null,
+    },
+  },
+  {
     id: 'balanced-model-label',
     label: 'Balanced model rule label',
     trace: {

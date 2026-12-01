@@ -5,6 +5,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isRecord } from '@shared/unknown-value.ts'
+import type { SubagentMessage } from '@shared/types'
 import {
   appleContainerAvailable,
   buildWorkerImage,
@@ -149,6 +150,7 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
     const repo = await seedRepo()
     const runtimesDir = mkdtempSync(join(tmpdir(), 'copse-tc-attend-'))
     const logs: string[] = []
+    const watched: SubagentMessage[][] = []
     const asked: string[] = []
     const listeners = new Set<(on: boolean) => void>()
     let on = false
@@ -203,11 +205,24 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
           runtimesDir,
           maxSteps: 6,
         },
-        { attendance: window, onLog: (line) => logs.push(line) },
+        {
+          attendance: window,
+          onLog: (line) => logs.push(line),
+          onTranscript: (messages) => watched.push(messages),
+        },
       )
       const result = record.result
       assert.ok(result, logs.join('\n'))
       assert.equal(result.stopReason, 'completed', `${result.error ?? ''}\n${logs.join('\n')}`)
+      // R5 step 2: the window watched the turn as it went, not only its log.
+      const calls = watched.flatMap((messages) =>
+        messages.flatMap((message) => message.toolCalls.map((call) => JSON.stringify(call.args))),
+      )
+      assert.ok(
+        calls.some((args) => args.includes('npm publish')),
+        `watched: ${JSON.stringify(watched)}`,
+      )
+      assert.match(watched.at(-1)?.at(-1)?.content ?? '', /Done/)
       assert.equal(asked.length, 1, logs.join('\n'))
       assert.match(asked[0] ?? '', /Outward effect/)
       assert.equal(result.promptsAttempted, 0, 'nothing reached a handler unanswered')

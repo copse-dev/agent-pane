@@ -26,7 +26,8 @@ export const TRANSCRIPT_RESULT_LIMIT = 8_000
 /** Most messages carried; earlier ones are dropped and counted in a marker. */
 export const TRANSCRIPT_MESSAGE_LIMIT = 400
 
-function cut(text: string, limit: number): string {
+/** `text` cut to `limit` characters, saying how much was left out. */
+export function cutText(text: string, limit: number): string {
   if (text.length <= limit) return text
   return `${text.slice(0, limit)}\n… (${String(text.length - limit)} more characters not carried)`
 }
@@ -37,7 +38,12 @@ function cut(text: string, limit: number): string {
  */
 export function foldGuestTranscript(
   chunks: readonly StreamChunk[],
-  options: { messageLimit?: number; resultLimit?: number } = {},
+  options: {
+    messageLimit?: number
+    resultLimit?: number
+    /** The run is still going: a call without its result yet is still running. */
+    live?: boolean
+  } = {},
 ): SubagentMessage[] {
   const messageLimit = options.messageLimit ?? TRANSCRIPT_MESSAGE_LIMIT
   const resultLimit = options.resultLimit ?? TRANSCRIPT_RESULT_LIMIT
@@ -97,10 +103,12 @@ export function foldGuestTranscript(
   }
   // A call the stream never answered — the run was stopped mid-tool — is not
   // still running now that the guest is gone.
-  reducer.finishPending('no result: the run ended before this tool finished')
+  if (options.live !== true) {
+    reducer.finishPending('no result: the run ended before this tool finished')
+  }
   for (const message of messages) {
     for (const call of message.toolCalls) {
-      if (call.result !== null) call.result = cut(call.result, resultLimit)
+      if (call.result !== null) call.result = cutText(call.result, resultLimit)
     }
   }
   const kept = messages.filter(
