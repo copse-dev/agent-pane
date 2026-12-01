@@ -16,7 +16,7 @@ import {
   type SpineMachineContinuationLine,
 } from '@shared/threads/spine-schema.ts'
 import { randomUUID } from 'node:crypto'
-import type { ReasoningLevel } from '@copse/llm/model-parameters.ts'
+import { isReasoningLevel, type ReasoningLevel } from '@copse/llm/model-parameters.ts'
 import type { TodoItem } from '@shared/types/todo.ts'
 import type { TurnOutcome } from '@shared/types/turn-outcome.ts'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
@@ -38,6 +38,7 @@ import {
   appendMachineContinuation,
   getLatestThreadPlan,
   getProjectThread,
+  getThreadMeta,
   loadAgentHistory,
   loadAgentTurnEpoch,
   saveAgentHistory,
@@ -92,12 +93,31 @@ export interface MachineAgentDispatchRequest extends AgentDispatchRequest {
    * this wake would report, so it is recorded without a turn or budget charge.
    */
   alreadyObserved?: () => boolean
+  /**
+   * Set when the payload already carries the chat's live selection: the
+   * renderer's own machine run reads model, reasoning and execution mode from
+   * the chat, so a field it leaves out means the chat has none. Main sends such
+   * a payload as it is. A wake main starts on its own goes through
+   * {@link mainStartedTurnPayload} instead.
+   */
+  payloadCarriesSelection?: true
 }
 
 type MachineOperationRef = Pick<
   MachineAgentDispatchRequest,
   'projectId' | 'threadId' | 'operationId' | 'turnTreeId'
 >
+
+/**
+ * The model and reasoning dial a renderer dispatch reads from the chat and puts
+ * in its payload. A turn main starts on its own has no renderer to ask, so it
+ * reads them from the thread's saved metadata instead. The execution mode is
+ * deliberately not here: see {@link mainStartedTurnPayload}.
+ */
+export interface ThreadTurnSelection {
+  model?: string
+  reasoning?: ReasoningLevel
+}
 
 /** Set once another process takes a running turn's writer lease over. */
 interface WriterFence {
@@ -142,6 +162,12 @@ export interface AgentDispatcherDependencies {
    * can see but the model cannot — see {@link contextWasLost}.
    */
   transcriptLength: (projectId: string, threadId: string) => Promise<number>
+  /**
+   * The thread's own model and reasoning dial, for a machine turn whose
+   * payload does not name them. Null when there is no saved thread to read,
+   * which leaves those two as the payload has them.
+   */
+  loadThreadSelection: (projectId: string, threadId: string) => Promise<ThreadTurnSelection | null>
   run: (
     threadId: string,
     userContent: UserContent,
@@ -182,7 +208,57 @@ async function recoverHistoryFromTranscript(
   return recoverAgentHistory(thread.messages)
 }
 
-const defaultDependencies: AgentDispatcherDependencies = {
+export async function loadThreadSelection(
+  projectId: string,
+  threadId: string,
+): Promise<ThreadTurnSelection | null> {
+  const meta = await getThreadMeta(projectId, threadId)
+  if (!meta) return null
+  // `meta.json` passes these two through unchecked; read them as the values
+  // the renderer would have sent, or not at all.
+  const model: unknown = meta.model
+  const reasoning: unknown = meta.reasoning
+  return {
+    ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+    ...(isReasoningLevel(reasoning) ? { reasoning } : {}),
+  }
+}
+
+/**
+ * The payload a turn main dispatches on its own runs with: a wake, a restart
+ * continuation, a turn host's wake. This is the one rule for all of them. Queue
+ * drains the renderer sends itself (`agent:run`) are not machine dispatches and
+ * keep the chat's mode.
+ *
+ * The model and reasoning level a payload leaves out are filled from the
+ * thread's own selection, so the turn runs on the model the user picked for the
+ * chat rather than falling through to the global default. A payload that names
+ * either keeps it.
+ *
+ * The execution mode is never carried, whoever built the payload. The only
+ * record of a thread's mode is `meta.json`, which the renderer writes
+ * (`threads:update-meta`), and main holds no choice of its own that the user
+ * confirmed. Agent managed drops an external agent's process sandbox and
+ * Copse's approvals, so a turn nobody sent runs Copse managed instead. A turn
+ * the user sends still carries the mode the chat shows.
+ */
+function mainStartedTurnPayload(
+  { executionMode: _unconfirmed, ...payload }: AgentDispatchPayload,
+  selection: ThreadTurnSelection | null,
+): AgentDispatchPayload {
+  if (!selection) return payload
+  return {
+    ...payload,
+    ...(payload.model === undefined && selection.model !== undefined
+      ? { model: selection.model }
+      : {}),
+    ...(payload.reasoning === undefined && selection.reasoning !== undefined
+      ? { reasoning: selection.reasoning }
+      : {}),
+  }
+}
+
+export const defaultAgentDispatcherDependencies: AgentDispatcherDependencies = {
   loadPlan: getLatestThreadPlan,
   loadHistory: loadAgentHistory,
   saveHistory: saveAgentHistory,
@@ -197,6 +273,7 @@ const defaultDependencies: AgentDispatcherDependencies = {
     context.automation !== undefined &&
     getAutomationService().ownsRunThread(context.projectId, context.threadId, context.automation),
   transcriptLength: threadTranscriptLength,
+  loadThreadSelection,
   run: runAgent,
   claimWriter: (projectId, threadId, onLost) => claimThreadWriter(projectId, threadId, { onLost }),
 }
@@ -305,7 +382,7 @@ export class AgentDispatcher {
   constructor(
     host: AgentHost<StreamChunk>,
     registry: ToolRegistry,
-    dependencies: AgentDispatcherDependencies = defaultDependencies,
+    dependencies: AgentDispatcherDependencies = defaultAgentDispatcherDependencies,
     transcripts?: TurnTranscriptSink,
   ) {
     this.host = host
@@ -430,6 +507,14 @@ export class AgentDispatcher {
 
   isActive(projectId: string, threadId: string): boolean {
     return this.active.has(dispatchKey(projectId, threadId))
+  }
+
+  /** Every thread with a turn in this process's slots. */
+  activeTurns(): { projectId: string; threadId: string }[] {
+    return [...this.active.keys()].map((key) => {
+      const [projectId = '', threadId = ''] = key.split('\0')
+      return { projectId, threadId }
+    })
   }
 
   /** Retained dedupe records do not prove whether a completion wake has settled. */
@@ -617,6 +702,15 @@ export class AgentDispatcher {
     try {
       await this.dependencies.saveEpoch(request.projectId, request.threadId, nextEpoch)
       this.epochs.set(key, nextEpoch)
+      // Read at dispatch time, like a renderer send: a model the user picked
+      // while this wake waited applies to it. A renderer-built payload is the
+      // fresher source, so saved metadata never overrides what it left out.
+      const payload = request.payloadCarriesSelection
+        ? request.payload
+        : mainStartedTurnPayload(
+            request.payload,
+            await this.dependencies.loadThreadSelection(request.projectId, request.threadId),
+          )
       const hidden = request.display === 'hidden'
       const display = request.display === 'hidden' ? undefined : request.display
       host.emit(request.threadId, {
@@ -634,7 +728,7 @@ export class AgentDispatcher {
         {
           ...request,
           payload: {
-            ...request.payload,
+            ...payload,
             turnTreeId: request.turnTreeId,
             continuationBudgetUsed: nextEpoch.continuationUsed,
           },
