@@ -478,12 +478,12 @@
       "bytes": 108650
     },
     "agent-eval-existing-branch.png": {
-      "sha256": "8075ad27f7f6a7a3ddf40c22cfa0974081b8315fce96e4a37bed25da6d54b435",
-      "bytes": 277865
+      "sha256": "4f87670653e3d71f14cbe9cf502f48e04f3cb2bf98e2aa3444ef20761c8abae7",
+      "bytes": 265952
     },
     "agent-eval-proposals-applied.png": {
-      "sha256": "892ab1e4273a876d15931a27c24222c9adf66ee50956528b75cf9e9030edbe47",
-      "bytes": 360182
+      "sha256": "ef7c69156793ff4e3955804a1111b77806b1378df76d75bccff58962125f6364",
+      "bytes": 362727
     },
     "agent-execution-mode-active.png": {
       "sha256": "fa2fb2b7af7e414ce99942977e4fab4a9b7b4c5a074f1ff6b5d0ec8c1aa8fcfd",
@@ -1114,12 +1114,12 @@
       "bytes": 268885
     },
     "browser-form-entry-unconfirmed.png": {
-      "sha256": "0fc027524a4ee566476b596e893b32d1d54e198b506b2b8700904283abcf30c2",
-      "bytes": 1195921
+      "sha256": "37d756c9482ea9f8927d253a6bd1267ea5d6daf206aa0f331c9b6524ada274ea",
+      "bytes": 1161057
     },
     "browser-form-fields-entered.png": {
-      "sha256": "dc56d39471a8ed146ee5e9abd7e4785681ef6b80e46507e526d1bbcd1335700f",
-      "bytes": 223349
+      "sha256": "2f9decbe511666ad010f5ba7c818a9154119293c11b68e557a403b1f83f8b190",
+      "bytes": 214387
     },
     "browser-link-chat-local-page.png": {
       "sha256": "cf3f9e4c77dda246a316dc94240f0df58be4cc1e328246c86561ab1f731fd997",
@@ -4374,8 +4374,8 @@
       "bytes": 4566
     },
     "scroll-to-bottom-at-bottom.png": {
-      "sha256": "5128ca35679d9cc1e23537b74fe1f16c93a8c3113888d048a8c96336955d78dd",
-      "bytes": 400743
+      "sha256": "5b86e8fc4efcb2fbb56ac001c63dce9152325bde8d75cb685ff92cd8d5659f5f",
+      "bytes": 401138
     },
     "scroll-to-bottom-dark.png": {
       "sha256": "7d16aa5eaef19f61f5b929e21ff42941df5ac67b8bca825785a5e61004499f84",
@@ -4386,12 +4386,12 @@
       "bytes": 417813
     },
     "scroll-to-bottom-scrolled-up.png": {
-      "sha256": "7d16aa5eaef19f61f5b929e21ff42941df5ac67b8bca825785a5e61004499f84",
-      "bytes": 413704
+      "sha256": "ec407ef7e5d9f774b2e13f35813da83e6060839c39b65138fc7ae389a9c12339",
+      "bytes": 394762
     },
     "scroll-to-bottom-streaming-scrolled-up.png": {
-      "sha256": "e8c2abb33e4bfb08c20bf4d998f977d4075d0ceb79faac8fef08fdef919026e8",
-      "bytes": 454172
+      "sha256": "9d92c91f4d24c2078af5a9acaf86ed1c63cab08f5af48420a68e546a02e93373",
+      "bytes": 393653
     },
     "search-code-empty-glob.png": {
       "sha256": "04c7253679f1ac45d90f8fac7f8903d675734ef6090286c71e99e99213196deb",
@@ -6378,12 +6378,12 @@
       "bytes": 225328
     },
     "tool-activity-icon-alignment.png": {
-      "sha256": "58d01568bb125e3993ef42543f16c0faf0e9d341c8e5fcf34b70d31f7357ee0e",
-      "bytes": 254831
+      "sha256": "7d6677c35146e0e0aa8538e9eea45aa91d00afa87cc4e69901a51e09ac881aa3",
+      "bytes": 242776
     },
     "tool-activity-icon-nested-row-running.png": {
-      "sha256": "5a7f17fe01f83927163da95afbb196e60265184ff56242f46e66f13a3faeb198",
-      "bytes": 284186
+      "sha256": "503a564ca7ba79f2e1526e2b7932c44fdb4c495722c3b6059c2be418601138e0",
+      "bytes": 274640
     },
     "tool-argument-clamp-guidance.png": {
       "sha256": "bcaae741c497efba08cf40ccb2c9d2b8e8543f1f018c2380c20e820546349dae",
