@@ -175,9 +175,28 @@ export const NOBODY_ATTENDS: RunAttendance = {
  * questions to the attendant. A question with nobody to answer it is answered
  * `unavailable`, which the guest defers.
  */
+/**
+ * A guest's transcript with a message shown as the user's only when it is a
+ * follow-up the user sent and the guest took. The guest writes the
+ * transcript, so any other "user" message is its own text and is shown as
+ * such, never as words the user said.
+ */
+export function attributeUserMessages(
+  messages: readonly SubagentMessage[],
+  sent: ReadonlySet<string>,
+): SubagentMessage[] {
+  return messages.map((message) =>
+    message.role === 'user' && !sent.has(message.content)
+      ? { ...message, role: 'assistant' }
+      : message,
+  )
+}
+
 export class HostRunControl {
   private readonly pending = new Map<number, AbortController>()
-  private readonly followUps = new Map<number, (taken: boolean) => void>()
+  private readonly followUps = new Map<number, { text: string; settle: (taken: boolean) => void }>()
+  /** What the user sent that the guest took: the only text a transcript may show as theirs. */
+  private readonly taken = new Set<string>()
   private nextFollowUpId = 1
   private closed = false
   private readonly unsubscribe: () => void
@@ -216,9 +235,10 @@ export class HostRunControl {
       return
     }
     if (message.t === 'follow-up-taken') {
-      const settle = this.followUps.get(message.id)
+      const followUp = this.followUps.get(message.id)
       this.followUps.delete(message.id)
-      settle?.(message.taken)
+      if (followUp !== undefined && message.taken) this.taken.add(followUp.text)
+      followUp?.settle(message.taken)
       return
     }
     if (message.t === 'transcript') {
@@ -228,7 +248,7 @@ export class HostRunControl {
         return
       }
       // The guest's bounds, applied again here: it is the side to distrust.
-      this.paceTranscript(boundSnapshot(relocateTranscript(messages)))
+      this.paceTranscript(boundSnapshot(relocateTranscript(this.attribute(messages))))
       return
     }
     if (this.pending.has(message.id)) return
@@ -262,15 +282,25 @@ export class HostRunControl {
     const id = this.nextFollowUpId
     this.nextFollowUpId += 1
     return new Promise((resolve) => {
-      this.followUps.set(id, resolve)
+      this.followUps.set(id, { text, settle: resolve })
       this.say({ t: 'follow-up', id, text })
     })
+  }
+
+  /** `messages` with only what the user sent shown as theirs (`attributeUserMessages`). */
+  attribute(messages: readonly SubagentMessage[]): SubagentMessage[] {
+    return attributeUserMessages(messages, this.taken)
+  }
+
+  /** The follow-ups the guest took, for reading its record by. */
+  takenFollowUps(): ReadonlySet<string> {
+    return this.taken
   }
 
   /** The run ended: questions still open get no answer from here. */
   close(): void {
     this.closed = true
-    for (const settle of this.followUps.values()) settle(false)
+    for (const followUp of this.followUps.values()) followUp.settle(false)
     this.followUps.clear()
     this.unsubscribe()
     for (const controller of this.pending.values()) controller.abort()

@@ -61,7 +61,12 @@ import { safeJsonParse } from '@shared/safe-json.ts'
 import { z } from 'zod'
 import { decodeWorkerPhase, type WorkerPhase } from './worker-events.ts'
 import { EgressBroker, hostLocalAliasRefusal } from './egress-broker.ts'
-import { HostRunControl, NOBODY_ATTENDS, type RunAttendance } from './run-control.ts'
+import {
+  attributeUserMessages,
+  HostRunControl,
+  NOBODY_ATTENDS,
+  type RunAttendance,
+} from './run-control.ts'
 import { HostInference } from './host-inference.ts'
 import { HOST_INFERENCE_TARGET } from './host-inference-wire.ts'
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
@@ -2201,6 +2206,8 @@ async function runThreadInContainerLeased(
       log(`[thread-container] carry-out fetch FAILED: ${carryOut.error}`)
     }
   }
+  // The guest writes its transcript: only follow-ups it took show as the user's.
+  const followUpsTaken: ReadonlySet<string> = control?.takenFollowUps() ?? new Set()
   const record: ThreadContainerRecord = {
     runtimeId,
     threadId: request.threadId ?? guestThreadId,
@@ -2212,7 +2219,10 @@ async function runThreadInContainerLeased(
     egress: broker.log(),
     result,
     transcript: relocateTranscript(
-      readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript) ?? [],
+      attributeUserMessages(
+        readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript) ?? [],
+        followUpsTaken,
+      ),
     ),
     carryIn: { sha: carryIn.sha, dirty: carryIn.dirty },
     carryOut,
