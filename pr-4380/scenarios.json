@@ -20,6 +20,10 @@
     "label": "Unattended container run"
   },
   {
+    "id": "container-run-live",
+    "label": "Watching a container run as it goes"
+  },
+  {
     "id": "balanced-model-label",
     "label": "Balanced model rule label"
   },
