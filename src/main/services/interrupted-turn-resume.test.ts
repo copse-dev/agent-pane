@@ -431,6 +431,46 @@ describe('resumeInterruptedTurns', () => {
     )
   })
 
+  it('has a person recheck a checklist item whose status a later update changed', async () => {
+    const todosCall = (id: string, todos: unknown[], merge?: boolean): LLMMessage => ({
+      role: 'assistant',
+      content: [{ id, name: 'update_todos', args: { todos, ...(merge ? { merge } : {}) } }],
+    })
+    const check = { kind: 'typecheck' as const }
+    const pending = { id: 'x', content: 'Deploy', status: 'pending' as const }
+    const completed = { ...pending, status: 'completed' as const }
+    const checkedDone = { id: 'y', content: 'Verify', status: 'completed' as const, check }
+    const reopened = { id: 'y', content: 'Verify', status: 'pending' as const }
+    const history = [
+      todosCall('c1', [pending, checkedDone]),
+      todosCall('c2', [completed, reopened], true),
+    ]
+    const { deps, dispatched, reviewed } = harness(
+      {
+        p: [
+          meta({ id: 'stale-pending', todos: [pending, { ...reopened, check }] }),
+          meta({ id: 'stale-held', todos: [completed, { ...checkedDone, status: 'in_progress' }] }),
+          meta({ id: 'latest', todos: [completed, { ...reopened, check }] }),
+        ],
+      },
+      { 'stale-pending': cutOff, 'stale-held': cutOff, latest: cutOff },
+      { history: { 'stale-pending': history, 'stale-held': history, latest: history } },
+    )
+    await resumeInterruptedTurns(deps)
+    // The merge moved Deploy to completed and reopened Verify (keeping its
+    // check), so only those latest states continue unattended.
+    assert.deepEqual(reviewed.map((request) => request.threadId).sort(), [
+      'stale-held',
+      'stale-pending',
+    ])
+    assert.deepEqual(
+      dispatched
+        .filter((request) => request.canonicalPrompt !== true)
+        .map((request) => request.threadId),
+      ['latest'],
+    )
+  })
+
   it('has a person recheck a turn main holds no provider history for', async () => {
     // The dispatcher would rebuild that history from the window-writable transcript.
     const { deps, dispatched, reviewed } = harness(
