@@ -180,6 +180,16 @@ describe('workflow matching', () => {
   })
 })
 
+describe('command wrappers', () => {
+  it('counts a script run under xvfb-run', () => {
+    const job = 'jobs:\n  live:\n    steps:\n      - run: xvfb-run -a npm run validate:x\n'
+    assert.ok(workflowRunsScript(job, 'validate:x', 'node x.mts'))
+    const printed =
+      'jobs:\n  live:\n    steps:\n      - run: echo "xvfb-run -a npm run validate:x"\n'
+    assert.ok(!workflowRunsScript(printed, 'validate:x', 'node x.mts'))
+  })
+})
+
 describe('disabled jobs and steps', () => {
   it('does not count a job or step behind a literal false condition', () => {
     for (const condition of ['false', "'false'", '${{ false }}']) {

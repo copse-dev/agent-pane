@@ -226,10 +226,7 @@
     },
     {
       "script": "validate:browser-tools",
-      "manual": {
-        "reason": "Electron validation of the built-in browser tools under a display; not yet run by a workflow.",
-        "ownerRole": "Browser tools maintainer (person assignment pending in #2719)"
-      }
+      "workflows": [".github/workflows/agent-eval-smoke.yml"]
     },
     {
       "script": "eval:autonomy",

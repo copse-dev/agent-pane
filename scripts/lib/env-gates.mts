@@ -352,7 +352,11 @@ export function workflowSetsVariable(workflow: string, variable: string): boolea
 export function workflowRunsScript(workflow: string, script: string, command: string): boolean {
   const byName = `(?:npm run|pnpm run|pnpm) ${escapeRegExp(script)}(?![\\w:-])`
   const byCommand = `${escapeRegExp(command)}(?![\\w./-])`
-  return workflowExecution(workflow).runs.some((run) => runsCommand(run, `${byName}|${byCommand}`))
+  // A display wrapper still runs the script: `xvfb-run -a npm run validate:browser-tools`.
+  const wrapper = String.raw`(?:xvfb-run(?:[\t ]+-\S+)*[\t ]+)?`
+  return workflowExecution(workflow).runs.some((run) =>
+    runsCommand(run, `${wrapper}(?:${byName}|${byCommand})`),
+  )
 }
 
 export interface EnvGateInputs {
