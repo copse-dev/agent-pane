@@ -165,6 +165,17 @@ describe('harm gate: review follow-ups', () => {
     asks('pnpm run inline', files)
     asks('pnpm run piped', files)
     asks('pnpm run script', files)
+    // Interpreter code that deletes a literal path outside the workspace is not clean-up.
+    asks('pnpm run wipe', {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'node scripts/wipe.js' } }),
+      [`${workspace}/scripts/wipe.js`]:
+        "const { rmSync } = require('node:fs')\nrmSync('/srv/data', { recursive: true })\n",
+    })
+    asks('pnpm run wipe', {
+      [`${workspace}/package.json`]: JSON.stringify({
+        scripts: { wipe: `node -e "require('fs').rmSync('../shared', {recursive:true})"` },
+      }),
+    })
     // A build script that cleans its own output is local work, read through a recipe.
     allows('pnpm run build', {
       [`${workspace}/package.json`]: JSON.stringify({

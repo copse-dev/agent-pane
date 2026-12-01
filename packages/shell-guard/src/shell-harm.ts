@@ -883,6 +883,22 @@ function unwrapModuleRequires(command: string): string {
   return command.replace(/\b(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g, '$1')
 }
 
+/**
+ * Whether a literal path in interpreter code names somewhere outside the workspace: an
+ * absolute or home path outside it, or a relative one that climbs out with `..`. Relative
+ * paths resolve against the code's own directory, which the gate does not track, so a plain
+ * relative name counts as inside.
+ */
+function namesPathOutsideWorkspace(target: string, context: ShellHarmContext): boolean {
+  if (context.workspaceRoot === null) return false
+  const root = resolve(context.workspaceRoot)
+  if (target === '~' || target.startsWith('~/') || isAbsolute(target)) {
+    const expanded = expandTilde(target, context.homeDir, root)
+    return !isAtOrAbove(root, resolve(expanded))
+  }
+  return target.split(/[\\/]/).includes('..')
+}
+
 function inspectLanguageDeletion(
   command: string,
   context: ShellHarmContext,
@@ -896,7 +912,10 @@ function inspectLanguageDeletion(
     }
     const hit = catastrophicTarget(target, context)
     if (hit) addUnique(out.deny, catastrophicReason('broad deletion', hit))
-    else addUnique(out.prompt, 'recursive deletion from interpreter code requires confirmation')
+    else if (namesPathOutsideWorkspace(target, context)) {
+      // Kept through a recipe: only computed targets are read as the project's own clean-up.
+      addUnique(out.prompt, 'recursive deletion from interpreter code outside the workspace')
+    } else addUnique(out.prompt, 'recursive deletion from interpreter code requires confirmation')
   }
 
   const call = new RegExp(String.raw`\b(?:${LANGUAGE_DELETION_VERBS})\b[\s(]*([^)]*)`, 'gi')
