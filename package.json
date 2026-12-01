@@ -389,7 +389,7 @@
     "undici": "6.29.1",
     "vscode-material-icons": "^0.1.1",
     "webdriverio": "^10.0.0",
-    "ws": "^8.22.0",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "packageManager": "pnpm@10.34.5",
