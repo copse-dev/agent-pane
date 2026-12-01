@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { parseClaudeOAuthCredential } from '@copse/plan-usage'
+import { expandScratchPath } from '@shared/acp-scratch-paths.ts'
 import type { AcpAgentConfig, AcpAgentSandboxConfig } from '@shared/types/acp.ts'
 import { readClaudeKeychainCredentialsJson } from '../plan-usage-bridge.ts'
 import { envForRendererChildProcess } from '../exec/child-process-env.ts'
@@ -151,6 +152,7 @@ export async function claudeLoginRenewalTarget(
   const roots = [
     ...input.writableRoots,
     ...(sandbox.homeDirs ?? []).map((rel) => join(home, rel)),
+    ...(sandbox.scratchPaths ?? []).flatMap(expandScratchPath).map(scratchRoot),
     tmpdir(),
     '/tmp',
   ]
@@ -164,6 +166,17 @@ export async function claudeLoginRenewalTarget(
   ]
   if (runs.some((path) => writable.some((root) => isWithin(path, root)))) return null
   return { binary, args: [...(input.agent.args ?? []), ...CLAUDE_RENEWAL_CLI_ARGS] }
+}
+
+/**
+ * The directory a scratch entry lets the agent write under. A glob entry
+ * (`/opt/scratch/claude-*`) is widened to the directory above its first `*`,
+ * which over-approximates what the sandbox allows: refusing a renewal there
+ * costs a sign-in prompt, running a replaceable adapter would be an escape.
+ */
+function scratchRoot(entry: string): string {
+  const star = entry.indexOf('*')
+  return star === -1 ? entry : entry.slice(0, entry.lastIndexOf('/', star)) || '/'
 }
 
 /** Claude would renew this token now: it has expired or is inside its window. */
@@ -182,6 +195,11 @@ async function keychainTokenExpiry(
   return raw === null ? null : (parseClaudeOAuthCredential(raw)?.expiresAt ?? null)
 }
 
+/**
+ * Module-wide rather than per target: every sandboxed Claude preset renews the
+ * same Keychain item, so a second preset with another adapter can share the
+ * first one's run.
+ */
 let inFlight: Promise<boolean> | null = null
 
 /**

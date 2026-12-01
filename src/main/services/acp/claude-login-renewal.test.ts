@@ -134,6 +134,26 @@ describe('claudeLoginRenewalTarget', () => {
       assert.equal(await claudeLoginRenewalTarget(input(), d), null, `${bin} / ${dir}`)
     }
   })
+
+  it('refuses an adapter under a scratch path the sandbox lets the agent write', async () => {
+    const sandbox = {
+      allowedDomains: ['anthropic.com'],
+      homeDirs: ['.claude'],
+      allowMacOsKeychain: true,
+      scratchPaths: ['/opt/agent-scratch/claude-${uid}', '/srv/scratch/claude-*'],
+    }
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 0
+    for (const bin of [
+      `/opt/agent-scratch/claude-${String(uid)}/bin/claude-agent-acp`,
+      '/srv/scratch/claude-x/claude-agent-acp',
+    ]) {
+      const { deps: d } = deps({ resolveBinary: () => Promise.resolve(bin) })
+      assert.equal(await claudeLoginRenewalTarget(input({ sandbox }), d), null, bin)
+    }
+    // A scratch path elsewhere leaves the installed adapter runnable.
+    const { deps: d } = deps()
+    assert.ok(await claudeLoginRenewalTarget(input({ sandbox }), d))
+  })
 })
 
 describe('renewClaudeLoginIfDue', () => {
