@@ -362,6 +362,8 @@ export interface ApiClient {
     getRun: (threadId: string) => Promise<ContainerRunProgress | null>
     /** Stop a live run; closing the dialog does not. Resolves to the run's snapshot. */
     stopRun: (threadId: string) => Promise<ContainerRunProgress | null>
+    /** Answer the run's questions in this window, or stop answering them. */
+    attendRun: (threadId: string, on: boolean) => Promise<ContainerRunProgress | null>
     /**
      * Cherry-pick a finished run's commits onto the thread's checkout, so the
      * thread continues from them (decision A13). Resolves to what was applied

@@ -738,6 +738,13 @@
           3
         ]
       },
+      "container:attend-run": {
+        "api": "container.attendRun",
+        "args": [
+          2,
+          2
+        ]
+      },
       "container:get-run": {
         "api": "container.getRun",
         "args": [

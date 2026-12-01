@@ -407,6 +407,24 @@ the thread's lease. Attended runs ask the attached client. Unattended runs defer
 _Exit gate:_ start a container run unattended, attach, answer one approval in the window,
 detach, and see the run finish with its commits on the ref.
 
+Steps:
+
+1. **Attended approvals.** The stdio link gains a control frame. The run host tells the
+   guest whether someone is answering, and the guest's approvals cross to the app while
+   someone is. A run starts unattended. The window's run view offers "Answer questions
+   here", which attends the run from that window until it is switched off or the window
+   goes away. Attending only changes who answers a prompt the gate would raise (decision 6
+   of `deferred-approvals.md` is a mode, not a policy): the contained-effect rules still
+   allow what they allow, and an answer lets the command run inside the container and
+   nowhere else. The app shows the guest's request as it shows a host turn's, and never
+   saves a grant of its own from it. A question still open when the run goes unattended
+   again is deferred, as an unattended one would have been.
+2. **Watch.** The guest sends its turn's stream over the link, and the run host relays it
+   (with what the turn has said so far on attach), so the window shows the running turn in
+   the thread rather than log lines. This is R2's open item for the run host.
+3. **Steer and take over.** A follow-up from the window reaches the running guest, and
+   Stop from the thread stops the run.
+
 ### R6. Automations run in the worker
 
 _Unlocks:_ schedules and event triggers fire with the app closed. _Owner:_ `automations.md`

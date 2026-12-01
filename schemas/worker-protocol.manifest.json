@@ -232,7 +232,14 @@
     "container-run": {
       "protocol": 1,
       "clientToWorker": {
+        "approval-answer": [
+          "id",
+          "response"
+        ],
         "attach": [],
+        "attend": [
+          "on"
+        ],
         "hello": [
           "protocol",
           "version"
@@ -240,6 +247,16 @@
         "stop": []
       },
       "workerToClient": {
+        "approval": [
+          "id",
+          "request"
+        ],
+        "approval-cancel": [
+          "id"
+        ],
+        "attendance": [
+          "on"
+        ],
         "done": [
           "record"
         ],
