@@ -562,6 +562,12 @@ describe('tier screening through the safety-screening classifier', () => {
       )
       assert.equal(local, true)
       assert.equal(prompts, 1, 'a command that stays in the project does not ask')
+      // Scoped `sandbox` but runs the repository's own scripts on the host.
+      const build = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: 'npm test' } }),
+      )
+      assert.equal(build, true, 'the user approved the prompt')
+      assert.equal(prompts, 2, 'a project script with no sandbox asks')
     } finally {
       await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
     }

@@ -179,6 +179,11 @@ export function shellReadGrantTargets(
   // One-command approvals have no pinned identity and keep the conservative
   // link refusal in readAllowedSandboxOverlay.
   const threadId = getActiveRunThread()
+  // Contain-first: only a read the user explicitly granted widens the seatbelt.
+  // Any other read meets the ordinary sandbox boundary, and leaving it asks.
+  if (guardedYoloContainFirstRequested(threadId)) {
+    return standingCanonicalReadTargets(threadId, targets)
+  }
   return targets.map((target) => {
     const standing = standingCanonicalReadTargets(threadId, [target])?.[0]
     if (standing !== undefined) return standing
