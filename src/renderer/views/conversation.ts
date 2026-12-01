@@ -1088,12 +1088,11 @@ function syncSubagentTimeline(
       const key = `msg:${msg.id}`
       let node = existing.get(key)
       if (!node) {
-        node = createSubagentMessageEl(
-          msg.content,
-          streaming && msg.role === 'assistant',
-          api,
-          msg.role,
-        )
+        // A container card saved before the app decided the roles has the
+        // guest's own: none of it is drawn as the user's.
+        const role =
+          session.kind === 'container' && session.userAttributed !== true ? 'assistant' : msg.role
+        node = createSubagentMessageEl(msg.content, streaming && role === 'assistant', api, role)
         node.dataset['timelineKey'] = key
         if (!streaming) subagentMessageCommitted.set(node, msg.content)
       } else if (streaming) {

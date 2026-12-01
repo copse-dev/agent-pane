@@ -126,6 +126,7 @@ export interface SpineSubagentRef {
   /** Name of the user-authored definition, for `kind: 'custom'`. */
   agentName?: string
   agentColor?: string
+  userAttributed?: true
 }
 
 /** One line of `events.jsonl`: a single finalized message. */

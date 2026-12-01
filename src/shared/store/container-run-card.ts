@@ -240,6 +240,13 @@ function settleWatched(messages: readonly SubagentMessage[]): SubagentMessage[] 
   }))
 }
 
+/** A transcript whose roles the guest wrote: none of it is the user's. */
+function asTheAgent(messages: readonly SubagentMessage[]): SubagentMessage[] {
+  return messages.map((message) =>
+    message.role === 'user' ? { ...message, role: 'assistant' } : message,
+  )
+}
+
 /** The tool call the card is, rebuilt whole from one progress snapshot. */
 export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
   const id = containerRunToolCallId(progress)
@@ -262,7 +269,11 @@ export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
   const watched = progress.transcript ?? []
   // A run stopped by force writes no transcript of its own: what was watched
   // is the only account of the turn, so it stays.
-  const recorded = progress.record?.transcript ?? []
+  // A record from a build before the host attributed roles keeps the guest's.
+  const recorded =
+    progress.record?.userAttributed === true
+      ? progress.record.transcript
+      : asTheAgent(progress.record?.transcript ?? [])
   const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched
   const watching = !ended && transcript.length > 0
   const log = watching ? null : logMessage(progress)
@@ -274,6 +285,7 @@ export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
     summary: containerRunSummary(progress),
     messages: log ? [...transcript, log] : transcript,
     model: progress.model,
+    userAttributed: true,
   }
   if (progress.record?.result) {
     session.usage = {
