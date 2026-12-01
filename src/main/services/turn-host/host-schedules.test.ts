@@ -91,11 +91,18 @@ describe('schedules the host fires while the app is closed', () => {
   })
 
   it('only after a quit with the setting on, the plugin on and a schedule enabled', () => {
-    const on = { setting: true, pluginEnabled: true, hasEnabledSchedules: true }
+    const on = {
+      setting: true,
+      pluginEnabled: true,
+      hasEnabledSchedules: true,
+      platform: 'linux' as const,
+    }
     assert.equal(schedulesRunAfterQuit(on), true)
     assert.equal(schedulesRunAfterQuit({ ...on, setting: 'yes' }), false)
     assert.equal(schedulesRunAfterQuit({ ...on, pluginEnabled: false }), false)
     assert.equal(schedulesRunAfterQuit({ ...on, hasEnabledSchedules: false }), false)
+    assert.equal(schedulesRunAfterQuit({ ...on, platform: 'win32' }), false)
+    assert.equal(schedulesRunAfterQuit({ ...on, platform: 'darwin' }), true)
   })
 })
 

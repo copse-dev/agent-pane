@@ -307,7 +307,9 @@ async function startSchedules(host: TurnHost, userDataPath: string): Promise<Hos
   )
   const schedules = new HostSchedules({
     tick: (scheduledFor): Promise<void> => automations.tick(scheduledFor),
+    // A retiring host starts no run: the newer app it makes way for owns them.
     wanted: (): boolean =>
+      !host.isRetiring &&
       schedulesRunAfterQuit({
         setting: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
         pluginEnabled: getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
