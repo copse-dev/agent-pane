@@ -38,6 +38,7 @@ export const CHECK_LOCAL_GATES: readonly string[] = [
   'check:dead-code',
   'check:oracle',
   'check:e2e-exclusions',
+  'check:env-gates',
   'check:a11y-baseline',
   'check:flake-risks',
 ]
