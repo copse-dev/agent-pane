@@ -197,6 +197,36 @@ describe('local runtime GitHub brokering', () => {
     assert.equal(execution.capabilities.brokeredCredentials, undefined)
   })
 
+  it("keeps a network-scoped push's own GitHub token, added after the filter, on the hosted path", async () => {
+    // The scoped-network host re-adds the turn's scoped token after this
+    // filter (port-binding-worker's scopedGit), so brokering must strip only
+    // inherited and caller tokens, never that separately issued one.
+    const scoped = 'scoped-github-token-for-this-push'
+    const hosted: RuntimeExecRequest = {
+      ...request(true, true),
+      local: {
+        sandbox: true,
+        brokerGitHubCredentials: true,
+        plan: () => ({
+          config: CONTAINED_CONFIG,
+          hostedLaunch: (childEnv): ChildProcess =>
+            spawn('/bin/sh', ['-c', PRINT_GITHUB_ENV], {
+              env: {
+                ...childEnv({ ...process.env, GH_TOKEN: CANARY, GITHUB_TOKEN: CANARY }),
+                GH_TOKEN: scoped,
+              },
+              stdio: 'pipe',
+            }),
+        }),
+      },
+    }
+    const execution = await runtime({ platform: 'darwin' }).exec(hosted)
+    const env = await output(execution.child)
+    assert.equal(env.includes(CANARY), false)
+    assert.ok(env.includes(`GH_TOKEN=${scoped}`))
+    assert.deepEqual(issued, [])
+  })
+
   it('refuses an issued environment whose private config directory does not match the grant', async () => {
     await assert.rejects(
       runtime({

@@ -261,7 +261,9 @@ export function createLocalExecutionRuntime(
       if (plan.hostedLaunch) {
         // The dedicated host process owns its own wrap and gets no grant. It
         // applies the same env filter as every other child, to its own env and
-        // to the command's, so no raw GitHub token reaches the task.
+        // to the command's, so no raw GitHub token reaches the task. The one
+        // exemption: a network-scoped command's own token, which the host
+        // re-adds after this filter from its separately parsed scopedGit.
         if (request.abortCheckpoints) request.signal?.throwIfAborted()
         return {
           child: plan.hostedLaunch(envForContainedChildProcess),
