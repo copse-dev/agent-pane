@@ -7,7 +7,7 @@ import { isChatGptPlanModel } from '@copse/llm/chatgpt-plan.ts'
 import type { ContainerRunProgress, ThreadContainerRecord } from '@shared/types/container-run.ts'
 import { errorMessage } from '@shared/errors.ts'
 import { isRecord } from '@shared/unknown-value.ts'
-import { localSocketPath, serveLocalLine } from '../local-socket.ts'
+import { localSocketPath, serveLocalLine, type LocalLineClient } from '../local-socket.ts'
 import type {
   ContainerProviderPlan,
   resolveContainerProvider,
@@ -19,6 +19,14 @@ import type {
   ThreadContainerRequest,
 } from './thread-container.ts'
 import type { WorkerPhase } from './worker-events.ts'
+import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
+import {
+  guestApprovalRequest,
+  receivedAnswer,
+  runApprovalAnswerSchema,
+  type RunApprovalAnswer,
+  type RunAttendance,
+} from './run-control.ts'
 import {
   workerCapabilitiesSchema,
   type WorkerCapabilities,
@@ -81,6 +89,9 @@ export type AppToRunHost =
   | { t: 'hello'; version: string; protocol: number }
   | { t: 'attach' }
   | { t: 'stop' }
+  /** This window answers the run's questions, or stops answering them (R5). */
+  | { t: 'attend'; on: boolean }
+  | { t: 'approval-answer'; id: number; response: RunApprovalAnswer }
 
 export type RunHostToApp =
   | {
@@ -95,11 +106,24 @@ export type RunHostToApp =
   | { t: 'phase'; phase: WorkerPhase }
   | { t: 'done'; record: ThreadContainerRecord }
   | { t: 'failed'; error: string }
+  /** Whether a window answers the run's questions; sent to every attached app. */
+  | { t: 'attendance'; on: boolean }
+  /** A question from the guest, to the attending window only, already cut to what it may show. */
+  | { t: 'approval'; id: number; request: ApprovalRequest }
+  | { t: 'approval-cancel'; id: number }
+
+const approvalId = z.number().int().nonnegative()
 
 export const appToRunHostSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('hello'), version: z.string().max(128), protocol: z.number().int() }),
   z.object({ t: z.literal('attach') }),
   z.object({ t: z.literal('stop') }),
+  z.object({ t: z.literal('attend'), on: z.boolean() }),
+  z.object({
+    t: z.literal('approval-answer'),
+    id: approvalId,
+    response: runApprovalAnswerSchema,
+  }),
 ])
 
 const phaseSchema = z.enum(['installing', 'running', 'collecting'])
@@ -125,6 +149,21 @@ export const runHostToAppSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('phase'), phase: phaseSchema }),
   doneSchema,
   failedSchema,
+  z.object({ t: z.literal('attendance'), on: z.boolean() }),
+  z.object({
+    t: z.literal('approval'),
+    id: approvalId,
+    // The host already cut it to what a window shows (`guestApprovalRequest`).
+    request: z.unknown().transform((value, ctx) => {
+      const request = guestApprovalRequest(value)
+      if (request === null) {
+        ctx.addIssue({ code: 'custom', message: 'not an approval request' })
+        return z.NEVER
+      }
+      return request
+    }),
+  }),
+  z.object({ t: z.literal('approval-cancel'), id: approvalId }),
 ])
 
 const runHostEndSchema = z.discriminatedUnion('t', [doneSchema, failedSchema])
@@ -330,11 +369,22 @@ export async function hostContainerRun(
   const app = { attached: false }
   // Whether an attached app was sent how the run ended.
   let delivered = false
+  const attendance = new RunHostAttendance((message) => {
+    server.broadcast(message)
+  })
 
   const server = await serveLocalLine<AppToRunHost, RunHostToApp>(
     deps.socketPath,
     appToRunHostSchema,
     (message, client) => {
+      if (message.t === 'attend') {
+        attendance.attend(client, message.on)
+        return
+      }
+      if (message.t === 'approval-answer') {
+        attendance.answer(client, message.id, receivedAnswer(message.response))
+        return
+      }
       if (message.t === 'hello') {
         client.send({
           t: 'hello',
@@ -353,11 +403,16 @@ export async function hostContainerRun(
       // Join before the reply, so the state and the lines after it arrive in order.
       app.attached = true
       client.join()
+      attendance.joined(client)
       client.send({ t: 'state', phase, log })
+      client.send({ t: 'attendance', on: attendance.attended() })
       if (final !== null) {
         client.send(final)
         delivered = true
       }
+    },
+    (client) => {
+      attendance.left(client)
     },
   )
   // An app that leaves, or never attaches, is not a stop: a relaunched app
@@ -404,6 +459,7 @@ export async function hostContainerRun(
         server.broadcast({ t: 'phase', phase: next })
       },
       signal: stop.signal,
+      attendance,
     } satisfies RunThreadOptions)
     outcome = { status: 'done', record }
     final = { t: 'done', record }
@@ -411,6 +467,7 @@ export async function hostContainerRun(
     outcome = { status: 'failed', error: errorMessage(error) }
     final = { t: 'failed', error: outcome.error }
   }
+  attendance.close()
   deps.signal?.removeEventListener('abort', onSignal)
   deps.log(
     outcome.status === 'failed'
@@ -433,4 +490,110 @@ export async function hostContainerRun(
     await writeFile(deps.hostFile, JSON.stringify(ended), { mode: 0o600 })
   }
   return outcome
+}
+
+/**
+ * Which attached window answers the run's questions (R5 step 1): the last one
+ * that said it would, until it says otherwise or goes away. Its questions go
+ * to that window alone; every window hears whether one is answering.
+ */
+export class RunHostAttendance implements RunAttendance {
+  private attendant: LocalLineClient<RunHostToApp> | null = null
+  private readonly members = new Set<LocalLineClient<RunHostToApp>>()
+  private readonly listeners = new Set<(attended: boolean) => void>()
+  private readonly asked = new Map<
+    number,
+    { client: LocalLineClient<RunHostToApp>; resolve: (response: ApprovalResponse) => void }
+  >()
+  private nextId = 1
+  private readonly broadcast: (message: RunHostToApp) => void
+
+  constructor(broadcast: (message: RunHostToApp) => void) {
+    this.broadcast = broadcast
+  }
+
+  attended(): boolean {
+    return this.attendant !== null
+  }
+
+  subscribe(listener: (attended: boolean) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** A window attached; only an attached window can attend. */
+  joined(client: LocalLineClient<RunHostToApp>): void {
+    this.members.add(client)
+  }
+
+  left(client: LocalLineClient<RunHostToApp>): void {
+    this.members.delete(client)
+    if (this.attendant === client) this.change(null)
+  }
+
+  attend(client: LocalLineClient<RunHostToApp>, on: boolean): void {
+    if (!this.members.has(client)) return
+    if (on) {
+      if (this.attendant !== client) this.change(client)
+    } else if (this.attendant === client) this.change(null)
+  }
+
+  ask(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalResponse> {
+    const client = this.attendant
+    if (client === null || signal.aborted) {
+      return Promise.resolve({ approved: false, remember: false, resolution: 'unavailable' })
+    }
+    const id = this.nextId
+    this.nextId += 1
+    return new Promise((resolve) => {
+      this.asked.set(id, { client, resolve })
+      signal.addEventListener(
+        'abort',
+        () => {
+          if (!this.asked.delete(id)) return
+          client.send({ t: 'approval-cancel', id })
+          resolve({ approved: false, remember: false, resolution: 'unavailable' })
+        },
+        { once: true },
+      )
+      client.send({ t: 'approval', id, request })
+    })
+  }
+
+  /** An answer counts only from the window that was asked. */
+  answer(client: LocalLineClient<RunHostToApp>, id: number, response: ApprovalResponse): void {
+    const entry = this.asked.get(id)
+    if (entry?.client !== client) return
+    this.asked.delete(id)
+    entry.resolve(response)
+  }
+
+  /** The run ended: nobody attends it any more. */
+  close(): void {
+    this.listeners.clear()
+    for (const [id, entry] of this.asked) {
+      entry.client.send({ t: 'approval-cancel', id })
+      entry.resolve({ approved: false, remember: false, resolution: 'unavailable' })
+    }
+    this.asked.clear()
+    this.attendant = null
+  }
+
+  private change(next: LocalLineClient<RunHostToApp> | null): void {
+    const was = this.attendant !== null
+    const previous = this.attendant
+    this.attendant = next
+    // A window that stops attending takes its open questions down; whoever
+    // attends next is asked again as the guest asks again.
+    for (const [id, entry] of this.asked) {
+      if (entry.client !== previous) continue
+      this.asked.delete(id)
+      entry.client.send({ t: 'approval-cancel', id })
+      entry.resolve({ approved: false, remember: false, resolution: 'unavailable' })
+    }
+    this.broadcast({ t: 'attendance', on: next !== null })
+    if (was !== (next !== null)) for (const listener of this.listeners) listener(next !== null)
+  }
 }
