@@ -348,8 +348,11 @@ export function createLocalExecutionRuntime(
         })
         child.once('error', () => {
           // A failed kill can emit an error while the wrapped process is still
-          // alive. Keep its deny-path mounts until close; a failed spawn has no PID.
-          if (child.pid === undefined) releaseLease()
+          // alive. Keep its deny-path mounts and its GitHub grant until close;
+          // a failed spawn has no PID. The grant's expiry and per-request
+          // policy check still bound a child that never closes.
+          if (child.pid !== undefined) return
+          releaseLease()
           releaseCredential()
         })
         return { child, profile, capabilities }

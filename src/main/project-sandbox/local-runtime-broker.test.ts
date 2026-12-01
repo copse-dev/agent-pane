@@ -212,6 +212,25 @@ describe('local runtime GitHub brokering', () => {
     assert.equal(released, 1)
   })
 
+  it("keeps a live child's grant through a failed-kill error until it closes", async () => {
+    const execution = await runtime({ platform: 'darwin' }).exec({
+      ...request(true, true),
+      command: { kind: 'shell', commandLine: 'sleep 30' },
+    })
+    const closed = new Promise<void>((resolve) => {
+      execution.child.once('close', () => {
+        resolve()
+      })
+    })
+    assert.ok(execution.child.pid !== undefined)
+    // What Node emits when a kill fails while the process is still alive.
+    execution.child.emit('error', new Error('kill EPERM'))
+    assert.equal(released, 0, 'a still-running command keeps its GitHub reads')
+    execution.child.kill('SIGKILL')
+    await closed
+    assert.equal(released, 1)
+  })
+
   it('releases the grant when the spawn fails', async () => {
     await assert.rejects(
       runtime({
