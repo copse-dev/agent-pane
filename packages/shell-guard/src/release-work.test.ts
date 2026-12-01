@@ -179,6 +179,11 @@ describe('harm gate: review follow-ups', () => {
         scripts: { wipe: 'rm -rf ../../../outside' },
       }),
     })
+    // npm does not read `--dir`, so the current package's script runs.
+    asks('npm run wipe --dir packages/app', {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'rm -rf ../outside' } }),
+      [`${workspace}/packages/app/package.json`]: JSON.stringify({ scripts: { wipe: 'echo ok' } }),
+    })
     // Deletion behind a wrapper, a shell or a script is placed only by the command itself.
     asks('pnpm run awake', files)
     allows('pnpm run awakeLocal', files)

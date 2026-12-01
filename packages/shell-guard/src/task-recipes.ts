@@ -94,6 +94,13 @@ const JUST_VALUE_OPTIONS = new Set([
   '--color',
 ])
 
+const DIRECTORY_OPTION: Partial<Record<string, RegExp>> = {
+  npm: /^(?:-C|--prefix)(?:=(.*))?$/,
+  pnpm: /^(?:-C|--dir)(?:=(.*))?$/,
+  yarn: /^--cwd(?:=(.*))?$/,
+  bun: /^--cwd(?:=(.*))?$/,
+}
+
 const UNPLACED = (runner: string): string =>
   `${runner} reads a project file named by a value the gate cannot place`
 
@@ -510,6 +517,7 @@ function packageScript(
     return null
   }
   // `pnpm -C dir`, `npm --prefix dir` and `yarn --cwd dir` run the script of another package.
+  // Each reads only its own spelling: npm warns about `--dir` and runs the current package.
   const rest: string[] = []
   let from = cwd
   // pnpm, yarn and bun pass options after the script's name to the script; npm reads its own
@@ -517,7 +525,7 @@ function packageScript(
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index] ?? ''
     const chooses = !rest.includes('--') && (head === 'npm' || !scriptNamed(rest))
-    const dir = chooses ? /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/.exec(arg) : null
+    const dir = chooses ? DIRECTORY_OPTION[head]?.exec(arg) : null
     if (dir) {
       const value = dir[1] ?? argv[(index += 1)]
       if (value === undefined || /[$`*?[{~]/.test(value)) return null
