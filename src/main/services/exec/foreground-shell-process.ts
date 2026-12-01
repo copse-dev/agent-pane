@@ -6,10 +6,11 @@ import {
   afterSandboxedCommand,
   integrityNoteForCommand,
   isProjectSandboxEnabled,
-  sandboxViolationCountForCommand,
+  sandboxViolationCountForBackgroundProcess,
   sandboxViolationsAreNetworkOnlyForCommand,
   settledSandboxViolationCount,
   spawnShellInProjectSandbox,
+  type ScopedSpawnNetwork,
   workspaceIntegrityOutcome,
 } from '../../project-sandbox/index.ts'
 import {
@@ -113,6 +114,7 @@ export async function runShellOnce(
   onDetach?: () => () => Promise<void>,
   readonlyCheckout = false,
   yieldOptions?: ShellYieldOptions,
+  scopedNetwork?: ScopedSpawnNetwork,
 ): Promise<ShellRunResult> {
   signal.throwIfAborted()
   if (closing) throw new Error('Copse is closing; the command was not started.')
@@ -153,6 +155,7 @@ export async function runShellOnce(
           unsandboxed,
           readGrantTargets,
           ...(readonlyCheckout ? { readonlyCheckout } : {}),
+          ...(scopedNetwork ? { scopedNetwork } : {}),
           ...(violationId ? { violationId } : {}),
           signal: spawnController.signal,
         })
@@ -332,7 +335,7 @@ export async function runShellOnce(
       if (yieldOptions) yieldTimer = setTimeout(detach, yieldOptions.yieldAfterMs)
 
       const sandboxViolationCount = (): number =>
-        violationId ? sandboxViolationCountForCommand(violationId) : 0
+        violationId ? sandboxViolationCountForBackgroundProcess(proc, violationId) : 0
       const sandboxViolationsNetworkOnly = (): boolean =>
         violationId ? sandboxViolationsAreNetworkOnlyForCommand(violationId) : false
 
