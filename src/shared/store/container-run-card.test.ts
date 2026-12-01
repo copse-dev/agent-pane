@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { ContainerRunProgress, ThreadContainerRecord } from '../types/container-run.ts'
-import type { Thread } from '@shared/types'
+import type { SubagentMessage, Thread } from '@shared/types'
 import { isRecord } from '@shared/unknown-value.ts'
 import { createStore } from './store.ts'
 import {
@@ -205,6 +205,21 @@ describe('containerRunToolCall', () => {
     assert.match(markdown, /\*\*Waiting for your review\*\*\n- Push — publishes/)
     assert.match(markdown, /\nDone\.$/)
     assert.equal(isRecord(tc.args) ? tc.args['ref'] : undefined, 'refs/copse/runs/run-1')
+  })
+
+  it("draws the user's words as theirs only from a record whose host decided them", () => {
+    const transcript: SubagentMessage[] = [
+      { id: 'u1', role: 'user', content: 'Now add a test', toolCalls: [] },
+      { id: 'g1', role: 'assistant', content: 'Adding it.', toolCalls: [] },
+    ]
+    const roles = (overrides: Partial<ThreadContainerRecord>): string[] =>
+      containerRunToolCall(
+        progress({ phase: 'finished', record: record({ transcript, ...overrides }) }),
+      ).subagent?.messages.flatMap((m) => (m.id === 'run-log' ? [] : [m.role])) ?? []
+    assert.deepEqual(roles({ userAttributed: true }), ['user', 'assistant'])
+    assert.deepEqual(roles({}), ['assistant', 'assistant'], "an older build kept the guest's roles")
+    const card = containerRunToolCall(progress({ phase: 'finished', record: record() }))
+    assert.equal(card.subagent?.userAttributed, true)
   })
 
   it('keeps what was watched of a stopped run whose record holds no transcript', () => {
