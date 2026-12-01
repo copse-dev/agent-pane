@@ -15990,6 +15990,14 @@ ${progress.log.join("\n")}
     createdAt: progress.startedAt
   };
 }
+function settleWatched(messages) {
+  return messages.map((message2) => ({
+    ...message2,
+    toolCalls: message2.toolCalls.map(
+      (call) => call.status === "running" ? { ...call, status: "error", result: "no result: the run ended before this tool finished" } : call
+    )
+  }));
+}
 function containerRunToolCall(progress) {
   const id = containerRunToolCallId(progress);
   const status = cardStatus2(progress);
@@ -16003,8 +16011,12 @@ function containerRunToolCall(progress) {
     continuedFrom: progress.continuedFrom,
     report: progress.record?.result?.finalText ?? null
   };
-  const transcript = progress.record?.transcript ?? [];
-  const log = logMessage(progress);
+  const ended = progress.phase === "finished" || progress.phase === "failed";
+  const watched = progress.transcript ?? [];
+  const recorded = progress.record?.transcript ?? [];
+  const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched;
+  const watching = !ended && transcript.length > 0;
+  const log = watching ? null : logMessage(progress);
   const session = {
     id: progress.runtimeId ?? id,
     kind: "container",
