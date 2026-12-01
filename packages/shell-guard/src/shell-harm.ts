@@ -871,7 +871,7 @@ function inspectPermissionBypass(command: string, normalized: string, out: Mutab
  * bare word in an import list or a string does not.
  */
 const LANGUAGE_DELETION_VERBS =
-  'rmSync|rmdirSync|removeSync|rmtree|rm_rf|remove_entry|removedirs|unlinkSync|unlink|promises\\s*\\.\\s*rm|rm(?=\\s*\\()|rimraf\\s*\\.\\s*sync|rimraf'
+  'rmSync|rmdirSync|removeSync|rmtree|rm_rf|remove_entry|removedirs|unlinkSync|unlink|promises\\s*\\.\\s*rm|rm(?=\\s*(?:\\(|\\.\\s*(?:call|apply|bind)\\b))|rimraf\\s*\\.\\s*sync|rimraf'
 
 /**
  * `require('fs').promises.rm(…)` and `require('rimraf').sync(…)` put a quoted
@@ -899,6 +899,17 @@ function namesPathOutsideWorkspace(target: string, context: ShellHarmContext): b
   return target.split(/[\\/]/).includes('..')
 }
 
+/**
+ * Whether a bare verb at `end` names a binding in an import list rather than a use of it:
+ * `import { rmSync } from`, `const { rmSync } = require(…)`, `import rimraf from 'rimraf'`,
+ * `from shutil import rmtree`.
+ */
+function namesInImport(source: string, start: number, end: number): boolean {
+  if (/^\s*(?:[,}]|as\b|from\b)/.test(source.slice(end, end + 16))) return true
+  // Python's `from shutil import rmtree, copytree`.
+  return /\bimport\b[^\n;]*$/.test(source.slice(Math.max(0, start - 120), start))
+}
+
 function inspectLanguageDeletion(
   command: string,
   context: ShellHarmContext,
@@ -922,19 +933,29 @@ function inspectLanguageDeletion(
   // `FileUtils.rm_rf '/x'`): `import { rmSync } from 'node:fs'` is not a deletion of `node:fs`.
   // A bare mention (`const f = rmSync`) has no target to read.
   const call = new RegExp(
-    String.raw`\b(?:${LANGUAGE_DELETION_VERBS})\b(?:(\s*\(|\s+(?=['"]))([^)]*))?`,
+    String.raw`\b(?:${LANGUAGE_DELETION_VERBS})\b(?:(\s*\(|\s*\.\s*(?:call|apply|bind)\s*\(|\s+(?=['"]))([^)]*))?`,
     'gi',
   )
   for (const match of source.matchAll(call)) {
-    const literal = match[1] === undefined ? null : /^\s*(['"])([^'"]+)\1/.exec(match[2] ?? '')
+    if (
+      match[1] === undefined &&
+      !namesInImport(source, match.index, match.index + match[0].length)
+    ) {
+      // `const del = rimraf`, `promisify(rmSync)`: the verb runs somewhere the gate cannot
+      // follow, so no target can be read, and the prompt is not one a recipe drops.
+      addUnique(out.prompt, 'recursive deletion from interpreter code the gate cannot follow')
+      continue
+    }
+    const literal = /^\s*(['"])([^'"]+)\1/.exec(match[2] ?? '')
+    const viaCall = /\.\s*(?:call|apply|bind)/.test(match[1] ?? '')
     flagTarget(
-      literal?.[2],
+      viaCall ? undefined : literal?.[2],
       'recursive deletion from interpreter code with an unresolved target requires confirmation',
     )
     // `rmSync(path.resolve('/srv/data'))`: a literal inside a helper call is not the target as
     // written, but one that names a path outside the workspace keeps the deletion from reading
     // as the project's own clean-up.
-    if (literal === null && match[1] !== undefined) {
+    if (literal === null || viaCall) {
       for (const nested of (match[2] ?? '').matchAll(/(['"])([^'"]+)\1/g)) {
         const path = nested[2] ?? ''
         // An absolute or home literal is a path whatever wraps it: `/` or the home root denies.

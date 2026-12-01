@@ -204,6 +204,28 @@ describe('harm gate: review follow-ups', () => {
       const code = `require('fs').rmSync(require('path').resolve('${target}'), {recursive:true})`
       assert.equal(decide(`node -e "${code}"`).action, 'deny', target)
     }
+    // `.call` reads its arguments, and a verb passed around as a value cannot be followed.
+    const script = (code: string): Record<string, string> => ({
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'node wipe.js' } }),
+      [`${workspace}/wipe.js`]: code,
+    })
+    assert.equal(
+      decide(
+        'pnpm run wipe',
+        script(
+          "import { rmSync } from 'node:fs'\nrmSync.call(null, resolve('/'), {recursive:true})",
+        ),
+      ).action,
+      'deny',
+    )
+    asks(
+      'pnpm run wipe',
+      script("import { rmSync } from 'node:fs'\nconst del = rmSync\ndel(target, {recursive:true})"),
+    )
+    allows('pnpm run clean', {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { clean: 'python3 clean.py' } }),
+      [`${workspace}/clean.py`]: 'from shutil import rmtree\nrmtree(build_dir)\n',
+    })
     // A build script that cleans its own output is local work, read through a recipe.
     allows('pnpm run build', {
       [`${workspace}/package.json`]: JSON.stringify({
