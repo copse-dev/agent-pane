@@ -228,26 +228,25 @@ describe('resumeInterruptedTurns', () => {
     assert.equal(dispatched[1]?.payload.workingBrief, 'Ship the fix')
   })
 
-  it("continues on the thread's own model, reasoning and execution mode", async () => {
-    const { deps, dispatched } = harness(
-      {
-        p: [
-          meta({
-            id: 'acp',
-            model: 'acp:codex-acp',
-            reasoning: 'high',
-            executionMode: 'agent',
-          }),
-        ],
-      },
-      { acp: cutOff },
-    )
+  it('leaves the selection to the dispatcher, and never sends the saved execution mode', async () => {
+    // The metadata store hands back the whole saved thread, these fields included.
+    const saved = {
+      ...meta({ id: 'acp' }),
+      model: 'acp:codex-acp',
+      reasoning: 'high',
+      executionMode: 'agent',
+    }
+    const { deps, dispatched } = harness({ p: [saved] }, { acp: cutOff })
     await resumeInterruptedTurns(deps)
     const [request] = dispatched
     assert.ok(request)
-    assert.equal(request.payload.model, 'acp:codex-acp')
-    assert.equal(request.payload.reasoning, 'high')
-    assert.equal(request.payload.executionMode, 'agent')
+    // The dispatcher fills the model and reasoning from the thread's metadata
+    // for every turn main starts, and runs it Copse managed.
+    assert.deepEqual(request.payload, {
+      userContent: INTERRUPTED_TURN_CONTINUATION,
+      invokedSkills: [],
+      priorTodos: [],
+    })
   })
 
   it('continues nothing after a quit the user chose', async () => {
