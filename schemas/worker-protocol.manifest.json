@@ -229,7 +229,7 @@
       }
     },
     "container-run": {
-      "protocol": 1,
+      "protocol": 2,
       "clientToWorker": {
         "approval-answer": [
           "id",
@@ -238,6 +238,10 @@
         "attach": [],
         "attend": [
           "on"
+        ],
+        "follow-up": [
+          "id",
+          "text"
         ],
         "hello": [
           "protocol",
@@ -261,6 +265,10 @@
         ],
         "failed": [
           "error"
+        ],
+        "follow-up-taken": [
+          "id",
+          "taken"
         ],
         "hello": [
           "capabilities",

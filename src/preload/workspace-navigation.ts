@@ -9,6 +9,7 @@ const ADDRESSED_CONTROLS: ReadonlySet<string> = new Set([
   'agent:abort',
   'container:stop-run',
   'container:attend-run',
+  'container:follow-up-run',
   'terminal:write',
   'terminal:resize',
   'terminal:destroy',
