@@ -194,7 +194,16 @@ export class HostRunControl {
         this.log('[run] dropped a transcript from the guest it could not read')
         return
       }
-      this.onTranscript?.(relocateTranscript(messages))
+      const relocated = relocateTranscript(messages)
+      // Passed on as JSON to the app: one that cannot be written (arguments
+      // nested past what JSON.stringify reaches) is dropped here, not thrown
+      // into the link's reader.
+      try {
+        JSON.stringify(relocated)
+        this.onTranscript?.(relocated)
+      } catch {
+        this.log('[run] dropped a transcript from the guest it could not pass on')
+      }
       return
     }
     if (this.pending.has(message.id)) return
