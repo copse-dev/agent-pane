@@ -228,6 +228,7 @@ function unquotedOffsets(code: string): Set<number> {
   let wordStarted = false
   const continuedLineStarts = new Set<number>()
   const heredocs: { delimiter: string; stripTabs: boolean }[] = []
+  let arithmetic = 0
   for (let index = 0; index < code.length; index++) {
     const char = code.charAt(index)
     if (comment) {
@@ -254,6 +255,29 @@ function unquotedOffsets(code: string): Set<number> {
         if (!closed) return new Set()
       }
       heredocs.length = 0
+      wordStarted = false
+      continue
+    }
+    if (quote === null && code.startsWith('$((', index)) {
+      arithmetic++
+      offsets.add(index)
+      index += 2
+      wordStarted = true
+      continue
+    }
+    if (quote === null && arithmetic > 0 && code.startsWith('))', index)) {
+      arithmetic--
+      index++
+      wordStarted = true
+      continue
+    }
+    // A here-string (`<<<`) and a shift inside `$(( ))` are not heredocs.
+    if (
+      quote === null &&
+      (code.startsWith('<<<', index) || (arithmetic > 0 && code.startsWith('<<', index)))
+    ) {
+      offsets.add(index)
+      index += code.startsWith('<<<', index) ? 2 : 1
       wordStarted = false
       continue
     }

@@ -219,7 +219,10 @@
     },
     {
       "script": "bench:swe-tasks",
-      "workflows": [".github/workflows/ci.yml"]
+      "manual": {
+        "reason": "Its only workflow call is ci.yml's bench-agent-model job, which runs only when vars.LM_EVAL_RUNNER is set, and it is not set. Move it back to workflows once the LM_EVAL_RUNNER lane decision in #4387 lands.",
+        "ownerRole": "Eval harness maintainer (LM_EVAL_RUNNER decision pending in #4387)"
+      }
     },
     {
       "script": "validate:browser-tools",

@@ -100,6 +100,30 @@ describe('workflow matching', () => {
     )
   })
 
+  it('keeps commands that share a block with a here-string or an arithmetic shift', () => {
+    const workflow = (code: string): string =>
+      `run: |\n${code
+        .split('\n')
+        .map((line) => `  ${line}`)
+        .join('\n')}\n`
+    for (const line of ['read -r a b <<< "$x"', 'n=$((1<<2))', 'n=$(( (1 << 2) + 1 ))']) {
+      assert.equal(
+        workflowRunsScript(workflow(`${line}\nnpm run bench:x`), 'bench:x', 'node b.mts'),
+        true,
+        line,
+      )
+    }
+    // A real heredoc after a here-string still hides its body.
+    assert.equal(
+      workflowRunsScript(
+        workflow(`read -r a <<< "$x"\ncat <<EOF\nnpm run bench:x\nEOF`),
+        'bench:x',
+        'node b.mts',
+      ),
+      false,
+    )
+  })
+
   it('excludes heredoc bodies while retaining commands after their delimiters', () => {
     const workflow = (code: string): string =>
       `run: |\n${code
