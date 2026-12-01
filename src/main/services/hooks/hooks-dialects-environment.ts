@@ -17,18 +17,27 @@ import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { configureHooksDialects } from '@copse/hooks-dialects/environment.ts'
 import {
+  admitUnsandboxedLaunch,
   afterSandboxedCommand,
+  integrityNoteForCommand,
   isProjectSandboxEnabled,
   sandboxViolationCountForCommand,
   spawnShellInProjectSandbox,
+  workspaceIntegrityOutcome,
 } from '../../project-sandbox/index.ts'
 import { envForRendererChildProcess } from '../exec/child-process-env.ts'
 import { getAgentExecutionRoot } from '../execution-root.ts'
 import { copseDataRoot } from '../storage/copse-paths.ts'
+import { currentThreadExecutionContext } from '../thread-execution-context-store.ts'
 
 // A hook runs the same command text every time, so its violations are keyed by
 // a per-spawn id: keyed by the text, every earlier run's denials would count.
 const hookViolationIds = new WeakMap<ChildProcess, string>()
+
+function currentIntegrityOwner(): { projectId: string; threadId: string } | null {
+  const context = currentThreadExecutionContext()
+  return context ? { projectId: context.projectId, threadId: context.threadId } : null
+}
 
 configureHooksDialects({
   sandbox: {
@@ -52,6 +61,12 @@ configureHooksDialects({
     },
     afterCommand: () => {
       afterSandboxedCommand()
+    },
+    // An unsandboxed hook passes the same check as an unsandboxed command.
+    admitUnsandboxed: (cwd) => admitUnsandboxedLaunch(cwd, currentIntegrityOwner()),
+    settled: async (child) => {
+      const outcome = workspaceIntegrityOutcome(child)
+      return outcome ? integrityNoteForCommand(await outcome.catch(() => null)) : ''
     },
   },
   childEnv: (base) => envForRendererChildProcess(base),

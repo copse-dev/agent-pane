@@ -3,7 +3,7 @@
 // pointer was on, or that WebDriver had just found, was replaced underneath it.
 import { $, $$, browser, expect } from '@wdio/globals'
 import type { Thread } from '@shared/types'
-import { resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
+import { resetUserData, seedStableWorkspace, writeSeedConfig } from './helpers/seed-config.ts'
 import { waitForAgentIdle } from './helpers.ts'
 import { submitComposer } from './helpers/composer.ts'
 import { expectAssistantReply, prepareMockTurn } from './helpers/mock-scenario.ts'
@@ -20,6 +20,9 @@ function thread(id: string, title: string, at: number): Thread {
     id,
     title,
     status: 'idle',
+    // These seeded prompts contain no PR links. Avoid legacy PR discovery
+    // replacing every row while this test isolates one status transition.
+    prRefs: [],
     messages: [
       {
         id: `${id}-message`,
@@ -30,9 +33,6 @@ function thread(id: string, title: string, at: number): Thread {
       },
     ],
     usage: { inputTokens: 0, outputTokens: 0 },
-    // Known PR refs, so no visible-row PR backfill lands after the rows are
-    // tagged and replaces every thread object (and so every row) with it.
-    prRefs: [],
     lastPromptAt: at,
     createdAt: at,
     updatedAt: at,
@@ -100,9 +100,10 @@ describe('sidebar rows update in place', () => {
     process.env['OPENAI_API_KEY'] = ''
     resetUserData()
 
+    const root = seedStableWorkspace()
     const now = Date.now()
     writeSeedConfig({
-      projects: [{ id: PROJECT_ID, path: process.cwd(), name: 'workspace' }],
+      projects: [{ id: PROJECT_ID, path: root, name: 'workspace' }],
       activeProjectId: PROJECT_ID,
       expandedProjectId: PROJECT_ID,
       activeThreadId: 'working',

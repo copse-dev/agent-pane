@@ -1,3 +1,5 @@
+import { expectSeededMainBranch } from './helpers/branch-readiness.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { prepareMockToolTurn } from './helpers/mock-scenario.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -44,6 +46,7 @@ describe('workspace trust offer on a shell prompt', () => {
     git('remote', 'add', 'origin', 'https://example.invalid/trust-offer.git')
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
+    writeE2eEnv({ COPSE_PANEL_MOCK_BRANCH: '' })
     seedEmptyProject(root, PROJECT_ID, { subagentsEnabled: false, model: 'claude-sonnet-4-6' })
     writeSettings({
       ...readSeededSettings(),
@@ -75,6 +78,7 @@ describe('workspace trust offer on a shell prompt', () => {
     const offer = dialog.$('.approval-trust-offer')
     await expect(offer).toBeDisplayed()
     await expect(offer).toHaveText(expect.stringContaining("this project isn't trusted"))
+    await expectSeededMainBranch('e2e-workspace-trust-offer')
     await saveAppScreenshot('workspace-trust-offer-prompt.png')
 
     await offer.$('.approval-trust-offer-btn').click()
@@ -84,6 +88,7 @@ describe('workspace trust offer on a shell prompt', () => {
     await expect(confirm.$('.confirm-dialog-detail')).toHaveText(
       expect.stringContaining('run without asking'),
     )
+    await expectSeededMainBranch('e2e-workspace-trust-offer')
     await saveAppScreenshot('workspace-trust-offer-confirm.png')
     await confirm.$('.confirm-dialog-confirm').click()
 
@@ -92,6 +97,7 @@ describe('workspace trust offer on a shell prompt', () => {
     // Trusting is not an answer: the command still waits for the user.
     await expect(dialog).toBeDisplayed()
     assert.equal(await browser.execute(() => window.api.workspace.isTrusted()), true)
+    await expectSeededMainBranch('e2e-workspace-trust-offer')
     await saveAppScreenshot('workspace-trust-offer-trusted.png')
 
     await dialog.$('.approval-reject').click()
