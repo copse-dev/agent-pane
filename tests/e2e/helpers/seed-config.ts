@@ -115,13 +115,13 @@ export function removeProjectStoreOnRelaunch(projectId: string): void {
 
 /** {@link removeProjectStoreOnRelaunch} for every project store currently on disk. */
 export function removeAllProjectStoresOnRelaunch(): void {
-  let entries
-  try {
-    entries = readdirSync(e2eWorkspaceDir(), { withFileTypes: true })
-  } catch {
-    return
+  // No workspace yet means no stores. Any other read failure throws, so a case
+  // never launches on stores it failed to mark.
+  const root = e2eWorkspaceDir()
+  if (!existsSync(root)) return
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory()) removeProjectStoreOnRelaunch(entry.name)
   }
-  for (const entry of entries) if (entry.isDirectory()) removeProjectStoreOnRelaunch(entry.name)
 }
 
 /** A reseed of a project marked for removal starts from no old threads. */
