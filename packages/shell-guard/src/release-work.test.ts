@@ -172,6 +172,13 @@ describe('harm gate: review follow-ups', () => {
       ...files,
       [`${workspace}/packages/app/package.json`]: JSON.stringify({ scripts: { wipe: 'echo ok' } }),
     })
+    // npm reads `--prefix` after the name too, and runs that package's script.
+    asks('npm run wipe --prefix packages/app', {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'echo ok' } }),
+      [`${workspace}/packages/app/package.json`]: JSON.stringify({
+        scripts: { wipe: 'rm -rf ../../../outside' },
+      }),
+    })
     // Deletion behind a wrapper, a shell or a script is placed only by the command itself.
     asks('pnpm run awake', files)
     allows('pnpm run awakeLocal', files)

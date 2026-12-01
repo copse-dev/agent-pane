@@ -472,10 +472,12 @@ function packageScript(
   // `pnpm -C dir`, `npm --prefix dir` and `yarn --cwd dir` run the script of another package.
   const rest: string[] = []
   let from = cwd
-  // Only options before the script's name choose the package; later ones go to the script.
+  // pnpm, yarn and bun pass options after the script's name to the script; npm reads its own
+  // options anywhere before `--`, so `npm run wipe --prefix dir` runs `dir`'s script.
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index] ?? ''
-    const dir = scriptNamed(rest) ? null : /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/.exec(arg)
+    const chooses = !rest.includes('--') && (head === 'npm' || !scriptNamed(rest))
+    const dir = chooses ? /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/.exec(arg) : null
     if (dir) {
       const value = dir[1] ?? argv[(index += 1)]
       if (value === undefined || /[$`*?[{~]/.test(value)) return null
