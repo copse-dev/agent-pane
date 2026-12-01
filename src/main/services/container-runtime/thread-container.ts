@@ -2207,7 +2207,7 @@ async function runThreadInContainerLeased(
     }
   }
   // The guest writes its transcript: only follow-ups it took show as the user's.
-  const followUpsTaken: ReadonlySet<string> = control?.takenFollowUps() ?? new Set()
+  const followUpsTaken: readonly string[] = control?.takenFollowUps() ?? []
   const record: ThreadContainerRecord = {
     runtimeId,
     threadId: request.threadId ?? guestThreadId,

@@ -183,20 +183,26 @@ export const NOBODY_ATTENDS: RunAttendance = {
  */
 export function attributeUserMessages(
   messages: readonly SubagentMessage[],
-  sent: ReadonlySet<string>,
+  sent: readonly string[],
 ): SubagentMessage[] {
-  return messages.map((message) =>
-    message.role === 'user' && !sent.has(message.content)
-      ? { ...message, role: 'assistant' }
-      : message,
-  )
+  // Each follow-up sent shows as the user's once: a guest repeating its
+  // text does not make the repeat the user's.
+  const left = new Map<string, number>()
+  for (const text of sent) left.set(text, (left.get(text) ?? 0) + 1)
+  return messages.map((message) => {
+    if (message.role !== 'user') return message
+    const count = left.get(message.content) ?? 0
+    if (count === 0) return { ...message, role: 'assistant' }
+    left.set(message.content, count - 1)
+    return message
+  })
 }
 
 export class HostRunControl {
   private readonly pending = new Map<number, AbortController>()
   private readonly followUps = new Map<number, { text: string; settle: (taken: boolean) => void }>()
   /** What the user sent that the guest took: the only text a transcript may show as theirs. */
-  private readonly taken = new Set<string>()
+  private readonly taken: string[] = []
   private nextFollowUpId = 1
   private closed = false
   private readonly unsubscribe: () => void
@@ -237,7 +243,7 @@ export class HostRunControl {
     if (message.t === 'follow-up-taken') {
       const followUp = this.followUps.get(message.id)
       this.followUps.delete(message.id)
-      if (followUp !== undefined && message.taken) this.taken.add(followUp.text)
+      if (followUp !== undefined && message.taken) this.taken.push(followUp.text)
       followUp?.settle(message.taken)
       return
     }
@@ -293,7 +299,7 @@ export class HostRunControl {
   }
 
   /** The follow-ups the guest took, for reading its record by. */
-  takenFollowUps(): ReadonlySet<string> {
+  takenFollowUps(): readonly string[] {
     return this.taken
   }
 
