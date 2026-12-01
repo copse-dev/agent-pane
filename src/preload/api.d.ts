@@ -361,6 +361,8 @@ export interface ApiClient {
     getRun: (threadId: string) => Promise<ContainerRunProgress | null>
     /** Stop a live run; closing the dialog does not. Resolves to the run's snapshot. */
     stopRun: (threadId: string) => Promise<ContainerRunProgress | null>
+    /** Answer the run's questions in this window, or stop answering them. */
+    attendRun: (threadId: string, on: boolean) => Promise<ContainerRunProgress | null>
     /**
      * Cherry-pick a finished run's commits onto the thread's checkout, so the
      * thread continues from them (decision A13). Resolves to what was applied
@@ -650,6 +652,15 @@ export interface ApiClient {
     getStates: () => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
     listCredentialHostIds: () => Promise<string[]>
     forgetCredentials: (hostId: string) => Promise<void>
+    /** Providers this host has a key of its own for; the keys stay in main. */
+    listHostKeyProviders: (hostId: string) => Promise<string[]>
+    /** Keep a key made for this host alone, or forget it when empty; false when it cannot be encrypted. */
+    setHostKey: (hostId: string, provider: string, key: string) => Promise<boolean>
+    /** Whether this host's turns take this computer's own keys ("keep running while closed"). */
+    hostUsesOwnKeys: (hostId: string) => Promise<boolean>
+    /** Opt a host in to, or out of, taking this computer's own keys; false for a host not configured. */
+    setHostUsesOwnKeys: (hostId: string, on: boolean) => Promise<'saved' | 'declined' | 'missing'>
+    forgetHostKeys: (hostId: string) => Promise<void>
     connect: (
       hostId: string,
     ) => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
@@ -783,6 +794,11 @@ export interface ApiClient {
       projectId: string,
       threadId: string,
     ) => Promise<import('@shared/types').Message[]>
+    /**
+     * The image a `copse-stored-image:` reference names (see
+     * `@shared/threads/stored-tool-image.ts`), or null when it is gone.
+     */
+    storedToolImage: (url: string) => Promise<string | null>
     onPrRefs: (
       handler: (
         projectId: string,

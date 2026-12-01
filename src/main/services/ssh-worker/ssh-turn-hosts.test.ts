@@ -4,12 +4,19 @@ import type { SshExecResult } from '@shared/types/ssh-workspace.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import type { TurnPlacement } from '../turn-host/turn-host-link.ts'
-import type { HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import type { HostKeyLease, HostInferRequest } from '../turn-host/turn-host-protocol.ts'
+import type { HostAgentChoice } from './ssh-host-agent.ts'
 import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 
 const TURNS: WorkerCapabilities = { ...NO_CAPABILITIES, roles: ['turns'] }
+import { setSetting } from '../storage/settings.ts'
+import { getThreadMeta, saveProjectThread } from '../thread-store.ts'
+import { readSshHostTurnNote } from './ssh-host-turn-note.ts'
 import {
   SshTurnHosts,
+  hostMayReleaseAgent,
+  noteHostTurn,
+  sshHostAgentFor,
   sshProjectOf,
   type SshTurnHostDependencies,
   type SshTurnHostLink,
@@ -84,22 +91,25 @@ function hosts(
     smallTasksModel: 'small',
   }),
   capabilities: WorkerCapabilities = TURNS,
-): { hosts: SshTurnHosts; events: string[] } {
+): { hosts: SshTurnHosts; events: string[]; deps: SshTurnHostDependencies } {
   const events: string[] = []
   const link: SshTurnHostLink = {
-    stop: (threadId): void => {
+    stop: (threadId): boolean => {
       events.push(`stop ${threadId}`)
+      return true
     },
     stopAllForQuit: (): Promise<void> => {
       events.push('stop-all')
       return Promise.resolve()
     },
     ensureConnected: (): Promise<boolean> => Promise.resolve(true),
+    ready: true,
     profileChanged: (): void => {
       events.push('profile-changed')
     },
-    run: async (): Promise<TurnPlacement> => {
+    run: async (_projectId, _threadId, _payload, _needs, keys): Promise<TurnPlacement> => {
       events.push('run')
+      if (keys !== undefined) events.push(`keys ${JSON.stringify(keys)}`)
       onRun?.()
       return placement
     },
@@ -107,6 +117,10 @@ function hosts(
       events.push('close')
     },
     subscribe: (): null => null,
+    releaseAgent: (threadId): Promise<boolean> => {
+      events.push(`release ${threadId}`)
+      return Promise.resolve(true)
+    },
   }
   const deps: SshTurnHostDependencies = {
     start: () =>
@@ -139,7 +153,7 @@ function hosts(
     now: () => clock.now,
     log: () => undefined,
   }
-  return { hosts: new SshTurnHosts(deps), events }
+  return { hosts: new SshTurnHosts(deps), events, deps }
 }
 
 describe("an SSH thread's turns on its host", () => {
@@ -149,8 +163,47 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
     assert.deepEqual(events, ['profile-changed', 'follow', 'run', 'settle t1', 'unfollow'])
     // Stores, what the host has of the thread, whether the turn still holds
-    // it there, then the copy back.
-    assert.deepEqual(ran, ['stores', 'state', 'state', 'mirror'])
+    // it there, then what the copy back finds there (here: nothing ahead).
+    assert.deepEqual(ran, ['stores', 'state', 'state', 'state'])
+  })
+
+  it('leases the turn the keys the user gave its host, for its models and time limit', async () => {
+    const { deps, events } = hosts(connection().connection, 'host')
+    const asked: string[] = []
+    const logs: string[] = []
+    const turnHosts = new SshTurnHosts({
+      ...deps,
+      log: (line): void => {
+        logs.push(line)
+      },
+      keys: (hostId, models, expiresAt): Promise<HostKeyLease> => {
+        asked.push(`${hostId} ${models.join(',')} ${String(expiresAt - clock.now)}`)
+        return Promise.resolve({
+          expiresAt,
+          routes: [
+            {
+              model: 'm',
+              description: { kind: 'anthropic', model: 'm', apiKeySlug: 'anthropic', params: {} },
+              apiKey: 'sk-host',
+            },
+          ],
+        })
+      },
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.deepEqual(asked, [`dev m,small ${String(4 * 60 * 60_000)}`])
+    // The turn takes the routes, and the app's log names the provider, never the key.
+    const sent = events.find((event) => event.startsWith('keys '))
+    assert.match(sent ?? '', /"model":"m".*"apiKey":"sk-host"/)
+    assert.ok(logs.some((line) => line.includes("t1 took its host's anthropic key to dev")))
+    assert.ok(!logs.some((line) => line.includes('sk-host')))
+
+    // Keys that cannot be read leave the turn to relay its calls.
+    const failing = new SshTurnHosts({
+      ...deps,
+      keys: (): Promise<HostKeyLease> => Promise.reject(new Error('locked')),
+    })
+    assert.equal(await failing.run('dev', PROJECT, 't2', '{}', NEEDS), 'host')
   })
 
   it('refuses a prompt for a thread still running there, and stops it there', async () => {
@@ -221,6 +274,46 @@ describe("an SSH thread's turns on its host", () => {
     assert.ok(!unable.events.includes('run'))
   })
 
+  it("runs a coding agent's turn there only with what the agent may take there", async () => {
+    const AGENT_NEEDS = { ...NEEDS, model: 'acp:claude' }
+    const { connection: conn, ran } = connection()
+    const agents = { ...TURNS, models: { ...TURNS.models, externalAgents: true } }
+    const {
+      hosts: turnHosts,
+      events,
+      deps,
+    } = hosts(conn, 'host', true, undefined, undefined, agents)
+    deps.hostAgent = (): HostAgentChoice => ({
+      cannot: 'coding agents on the remote machine are off',
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'app')
+    assert.ok(!events.includes('run'))
+    assert.deepEqual(ran, [])
+    deps.hostAgent = (): HostAgentChoice => ({
+      agent: { id: 'claude', title: 'Claude', command: 'c', enabled: true },
+    })
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', AGENT_NEEDS), 'host')
+    assert.ok(events.includes('run'))
+  })
+
+  it("stops an agent's own turn on each worker this app opened", async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
+    turnHosts.stopAgent('t1')
+    assert.ok(!events.includes('stop t1'), 'no worker opened yet')
+    assert.equal(await turnHosts.run('dev', PROJECT, 't2', '{}', NEEDS), 'host')
+    turnHosts.stopAgent('t1')
+    assert.ok(events.includes('stop t1'))
+  })
+
+  it("has a host's worker let a thread's agent go, and asks no host it never started", async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
+    assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
+    assert.ok(!events.includes('release t1'))
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.equal(await turnHosts.releaseAgent('dev', 't1'), true)
+    assert.ok(events.includes('release t1'))
+  })
+
   it('runs nothing on the host for a turn stopped while it was given the thread', async () => {
     const { connection: conn } = connection()
     const gate = Promise.withResolvers<Record<string, unknown>>()
@@ -228,6 +321,26 @@ describe("an SSH thread's turns on its host", () => {
     const run = turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS)
     assert.equal(turnHosts.stop('t1'), true)
     gate.resolve({})
+    assert.equal(await run, 'host')
+    assert.ok(!events.includes('run'))
+    assert.ok(events.includes('settle t1'))
+  })
+
+  it('runs nothing on the host for a turn stopped while its keys were read', async () => {
+    const { deps, events } = hosts(connection().connection, 'host')
+    const reading = Promise.withResolvers<undefined>()
+    const gate = Promise.withResolvers<HostKeyLease | undefined>()
+    const turnHosts = new SshTurnHosts({
+      ...deps,
+      keys: (): Promise<HostKeyLease | undefined> => {
+        reading.resolve(undefined)
+        return gate.promise
+      },
+    })
+    const run = turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS)
+    await reading.promise
+    assert.equal(turnHosts.stop('t1'), true)
+    gate.resolve(undefined)
     assert.equal(await run, 'host')
     assert.ok(!events.includes('run'))
     assert.ok(events.includes('settle t1'))
@@ -269,6 +382,478 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(events.at(-1), 'stop-all')
   })
 
+  it('keeps a note of a turn given to a host until its copy back', async () => {
+    const { hosts: turnHosts, events, deps } = hosts(connection().connection, 'host')
+    deps.notes = {
+      write: (_projectId, threadId, note): Promise<void> => {
+        events.push(`note ${threadId} ${JSON.stringify(note)}`)
+        return Promise.resolve()
+      },
+      clear: (_projectId, threadId): Promise<void> => {
+        events.push(`clear ${threadId}`)
+        return Promise.resolve()
+      },
+    }
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.deepEqual(events, [
+      'profile-changed',
+      `note t1 ${JSON.stringify({ hostId: 'dev', startedAt: clock.now, models: ['m', 'small'] })}`,
+      'follow',
+      'run',
+      'settle t1',
+      'clear t1',
+      'unfollow',
+    ])
+
+    // A turn the worker turned down runs here: no note is left of it.
+    const app = hosts(connection().connection, 'app')
+    const cleared: string[] = []
+    app.deps.notes = {
+      write: (): Promise<void> => Promise.resolve(),
+      clear: (_projectId, threadId): Promise<void> => {
+        cleared.push(threadId)
+        return Promise.resolve()
+      },
+    }
+    assert.equal(await app.hosts.run('dev', PROJECT, 't2', '{}', NEEDS), 'app')
+    assert.deepEqual(cleared, ['t2'])
+  })
+
+  it('follows, after a relaunch, a turn its note says a host still runs', async () => {
+    const looks = { held: true }
+    const {
+      hosts: turnHosts,
+      events,
+      deps,
+    } = hosts(connection(false, () => looks.held).connection, 'host')
+    const cleared: string[] = []
+    deps.notes = {
+      write: (): Promise<void> => Promise.resolve(),
+      clear: (_projectId, threadId): Promise<void> => {
+        cleared.push(threadId)
+        return Promise.resolve()
+      },
+    }
+    deps.repaint = (_projectId, threadId): Promise<void> => {
+      events.push(`repaint ${threadId}`)
+      return Promise.resolve()
+    }
+    // Waiting for the host: running as far as the window knows, but nothing
+    // the host asks for this thread is answered yet.
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+    const refused: string[] = []
+    deps.refused = (_projectId, threadId): Promise<void> => {
+      refused.push(threadId)
+      return Promise.resolve()
+    }
+    await assert.rejects(turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), /still running/)
+    // Kept as refused, so the copy back puts it after the host's turn.
+    assert.deepEqual(refused, ['t1'])
+
+    // The host is reached: the turn is followed, and its calls answered for
+    // the models it was given, and no other.
+    const waits: Array<() => void> = []
+    deps.wait = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        waits.push(resolve)
+      })
+    turnHosts.resumeWaiting('dev')
+    while (waits.length === 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(events.includes('follow'))
+    assert.equal(turnHosts.admits('dev', 't1', PROJECT.id), true)
+    assert.equal(turnHosts.refuseCall('dev', call('t1', 'm')), null)
+    assert.match(turnHosts.refuseCall('dev', call('t1', 'other')) ?? '', /does not use other/)
+
+    // Once the host lets go, the thread comes back and the note goes.
+    looks.held = false
+    waits.shift()?.()
+    while (turnHosts.runningThreadIds().length > 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(events.slice(-3), ['settle t1', 'repaint t1', 'unfollow'])
+    assert.deepEqual(cleared, ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+  })
+
+  it('runs a prompt sent once the window saw a followed turn end, not waiting for the next look', async () => {
+    const looks = { held: true }
+    const { connection: conn } = connection(false, () => looks.held)
+    const { hosts: turnHosts, deps } = hosts(conn, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    // The next look is a long way off.
+    let looked = 0
+    deps.wait = (): Promise<void> => {
+      looked++
+      return new Promise<void>(() => undefined)
+    }
+    turnHosts.resumeWaiting('dev')
+    while (looked === 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    // The host let go: the prompt has the app look now, and runs.
+    looks.held = false
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+  })
+
+  it('reaches the host with a Stop made while it was being reached after a relaunch', async () => {
+    const { hosts: turnHosts, events, deps } = hosts(connection().connection, 'host')
+    const started = deps.start
+    // The worker starts only once the test lets it.
+    const asked = Promise.withResolvers<() => void>()
+    deps.start = (hostId): ReturnType<typeof started> =>
+      new Promise((resolve) => {
+        asked.resolve(() => {
+          resolve(started(hostId))
+        })
+      })
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('dev')
+    const reach = await asked.promise
+    assert.equal(turnHosts.stop('t1'), true)
+    reach()
+    while (turnHosts.runningThreadIds().length > 0)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(
+      events.indexOf('stop t1') >= 0 && events.indexOf('stop t1') < events.indexOf('follow'),
+    )
+  })
+
+  it('drops the notes of the turns a quit stopped, so the next launch continues them', async () => {
+    // The turn is under way on the host once the link runs it.
+    const running = Promise.withResolvers<undefined>()
+    const { hosts: turnHosts, deps } = hosts(
+      connection().connection,
+      new Promise<TurnPlacement>(() => undefined),
+      true,
+      () => {
+        running.resolve(undefined)
+      },
+    )
+    const cleared: string[] = []
+    deps.notes = {
+      write: (): Promise<void> => Promise.resolve(),
+      clear: (_projectId, threadId): Promise<void> => {
+        cleared.push(threadId)
+        return Promise.resolve()
+      },
+    }
+    void turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS)
+    await running.promise
+    await turnHosts.stopAllForQuit(10)
+    assert.deepEqual(cleared, ['t1'])
+  })
+
+  it('follows a turn again when its host comes back after the line was lost', async () => {
+    // The host cannot be read until the app stops looking (twenty reads).
+    const looks = { unreadable: true }
+    const base = connection(false, () => true)
+    const conn: SshConnection = {
+      ...base.connection,
+      execArgv: (argv, options) =>
+        looks.unreadable && (argv[2] ?? '').includes('prefixHash')
+          ? Promise.resolve({ code: 1, stdout: '', stderr: 'gone' })
+          : base.connection.execArgv(argv, options),
+    }
+    const { hosts: turnHosts, events } = hosts(conn, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('dev')
+    while (!events.includes('unfollow'))
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+
+    // Back: followed again.
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && events.filter((event) => event === 'follow').length < 2; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(events.filter((event) => event === 'follow').length, 2)
+    assert.equal(turnHosts.admits('dev', 't1'), true)
+  })
+
+  it('keeps a noted turn waiting while its host cannot be reached', async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host', false)
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('elsewhere')
+    turnHosts.resumeWaiting('dev')
+    // The failed start, then back to waiting for the next connection.
+    for (let i = 0; i < 20; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+    assert.ok(!events.includes('follow'))
+  })
+
+  it('follows a first run whose line was lost within what the turn was given', async () => {
+    // The host holds the thread from the turn on, and cannot be read until
+    // the app stops looking (twenty reads).
+    const looks = { held: false, unreadable: false }
+    const base = connection(false, () => looks.held)
+    const conn: SshConnection = {
+      ...base.connection,
+      execArgv: (argv, options) =>
+        looks.unreadable && (argv[2] ?? '').includes('prefixHash')
+          ? Promise.resolve({ code: 1, stdout: '', stderr: 'gone' })
+          : base.connection.execArgv(argv, options),
+    }
+    const spent: { turnHosts?: SshTurnHosts; refused?: string | null | undefined } = {}
+    const {
+      hosts: turnHosts,
+      events,
+      deps,
+    } = hosts(conn, 'host', true, () => {
+      // Most of the turn's budget goes on its first call.
+      spent.refused = spent.turnHosts?.refuseCall('dev', call('t1', 'm', 'hi', 39_000_000))
+      looks.held = true
+      looks.unreadable = true
+    })
+    spent.turnHosts = turnHosts
+    const startedAt = clock.now
+    assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    assert.equal(spent.refused, null)
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+    assert.equal(turnHosts.admits('dev', 't1'), false)
+
+    // Back: followed again, with what the turn already spent, its models and its start.
+    looks.unreadable = false
+    const waits: Array<() => void> = []
+    deps.wait = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        waits.push(resolve)
+      })
+    clock.now += 60_000
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && waits.length === 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(events.filter((event) => event === 'follow').length, 2)
+    assert.equal(turnHosts.admits('dev', 't1'), true)
+    assert.match(
+      turnHosts.refuseCall('dev', call('t1', 'm', 'hi', 2_000_000)) ?? '',
+      /token budget/,
+    )
+    assert.equal(turnHosts.refuseCall('dev', call('t1', 'small')), null)
+    assert.match(turnHosts.refuseCall('dev', call('t1', 'other')) ?? '', /does not use other/)
+    const now = clock.now
+    clock.now = startedAt + 4 * 60 * 60_000 + 1
+    assert.match(turnHosts.refuseCall('dev', call('t1', 'm')) ?? '', /time limit/)
+    clock.now = now
+  })
+
+  it('sends a Stop made while the host was out of reach once it is back', async () => {
+    const { hosts: turnHosts, events, deps } = hosts(connection().connection, 'host')
+    const started = deps.start
+    const reach = { ok: false }
+    deps.start = (hostId): ReturnType<typeof started> =>
+      reach.ok
+        ? started(hostId)
+        : Promise.resolve({ ok: false, reason: 'the host is out of reach' })
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    assert.equal(turnHosts.stop('t1'), true)
+    for (let i = 0; i < 50; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(!events.includes('stop t1'))
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+
+    reach.ok = true
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && turnHosts.runningThreadIds().length > 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(
+      events.indexOf('stop t1') >= 0 && events.indexOf('stop t1') < events.indexOf('follow'),
+    )
+  })
+
+  it('sends a Stop again when the line was lost just after it was sent', async () => {
+    const looks = { unreadable: true }
+    const base = connection(false, () => true)
+    const conn: SshConnection = {
+      ...base.connection,
+      execArgv: (argv, options) =>
+        looks.unreadable && (argv[2] ?? '').includes('prefixHash')
+          ? Promise.resolve({ code: 1, stdout: '', stderr: 'gone' })
+          : base.connection.execArgv(argv, options),
+    }
+    const { hosts: turnHosts, events, deps } = hosts(conn, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+    })
+    // Sent, then the host cannot be read until the app stops looking.
+    assert.equal(turnHosts.stop('t1'), true)
+    for (let i = 0; i < 1_000 && !events.includes('stop t1'); i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    for (let i = 0; i < 200; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(turnHosts.runningThreadIds(), ['t1'])
+
+    // Back: the Stop goes again before the turn is followed.
+    looks.unreadable = false
+    deps.wait = (): Promise<void> => new Promise<void>(() => undefined)
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && !events.includes('follow'); i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(events.filter((event) => event === 'stop t1').length, 2)
+    assert.ok(events.lastIndexOf('stop t1') < events.indexOf('follow'))
+  })
+
+  it('notes what a followed turn spends, and a relaunch goes on from it', async () => {
+    const { hosts: turnHosts, deps } = hosts(connection(false, () => true).connection, 'host')
+    const written: unknown[] = []
+    deps.notes = {
+      write: (_projectId, _threadId, note): Promise<void> => {
+        written.push(note.spent)
+        return Promise.resolve()
+      },
+      clear: (): Promise<void> => Promise.resolve(),
+    }
+    const waits: Array<() => void> = []
+    deps.wait = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        waits.push(resolve)
+      })
+    // The last launch had spent most of the budget.
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now,
+      models: ['m'],
+      spent: 37_000_000,
+    })
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && waits.length === 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(turnHosts.admits('dev', 't1'), true)
+    // Past the next step of the budget, the note is written again.
+    assert.equal(turnHosts.refuseCall('dev', call('t1', 'm', 'hi', 2_000_000)), null)
+    for (let i = 0; i < 20 && written.length === 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.equal(written.length, 1)
+    assert.ok(typeof written[0] === 'number' && written[0] > 39_000_000)
+    assert.match(
+      turnHosts.refuseCall('dev', call('t1', 'm', 'hi', 2_000_000)) ?? '',
+      /token budget/,
+    )
+  })
+
+  it('keeps looking at a turn its host holds past its time limit, answering nothing', async () => {
+    const looks = { held: false }
+    const now = clock.now
+    const admitted: boolean[] = []
+    const run = hosts(connection(false, () => looks.held).connection, 'host', true, () => {
+      looks.held = true
+    })
+    let waits = 0
+    run.deps.wait = (): Promise<void> => {
+      waits++
+      // The turn goes past its four hours while the host still holds it.
+      if (waits === 1) clock.now += 5 * 60 * 60_000
+      admitted.push(run.hosts.admits('dev', 't1'))
+      if (waits === 3) looks.held = false
+      return Promise.resolve()
+    }
+    try {
+      assert.equal(await run.hosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    } finally {
+      clock.now = now
+    }
+    assert.deepEqual(admitted, [false, false, false])
+    assert.ok(run.events.includes('settle t1'))
+    assert.deepEqual(run.hosts.runningThreadIds(), [])
+  })
+
+  it('stops looking, in the end, at a host that never lets go', async () => {
+    const now = clock.now
+    const looks = { held: false, n: 0 }
+    const run = hosts(connection(false, () => looks.held).connection, 'host', true, () => {
+      looks.held = true
+    })
+    run.deps.wait = (): Promise<void> => {
+      looks.n++
+      clock.now += 60 * 60_000
+      return Promise.resolve()
+    }
+    try {
+      assert.equal(await run.hosts.run('dev', PROJECT, 't1', '{}', NEEDS), 'host')
+    } finally {
+      clock.now = now
+    }
+    // Looked at until past eight hours, then held for the next connection, not settled.
+    assert.equal(looks.n, 9)
+    assert.ok(!run.events.includes('settle t1'))
+    assert.deepEqual(run.hosts.runningThreadIds(), ['t1'])
+  })
+
+  it('only looks, past its time limit, whether the host let go of a turn', async () => {
+    const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      startedAt: clock.now - 5 * 60 * 60_000,
+      models: ['m'],
+    })
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 50; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(!events.includes('follow'))
+    assert.ok(events.includes('settle t1'))
+    assert.deepEqual(turnHosts.runningThreadIds(), [])
+  })
+
   it('finds the SSH host of a project, and none for a local or missing one', () => {
     const projects = [
       { id: 'p1', name: 'Site', path: '/srv/site', sshHost: 'dev', worktreeMode: 'never' },
@@ -283,5 +868,57 @@ describe("an SSH thread's turns on its host", () => {
     assert.equal(sshProjectOf(projects, 'p2'), null)
     assert.equal(sshProjectOf(projects, 'p3'), null)
     assert.equal(sshProjectOf('not a list', 'p1'), null)
+  })
+})
+
+describe("what an SSH host's worker is let do with coding agents", () => {
+  const projects = [
+    { id: 'on-dev', name: 'a', path: '/a', sshHost: 'dev' },
+    { id: 'on-other', name: 'b', path: '/b', sshHost: 'other' },
+    { id: 'here', name: 'c', path: '/c' },
+  ]
+  const read = {
+    projects: (): unknown => projects,
+    threads: (projectId: string): Promise<{ id: string }[]> =>
+      Promise.resolve(projectId === 'on-dev' ? [{ id: 't1' }] : [{ id: 't9' }]),
+  }
+
+  it('keeps a thread given to its host as running here, with the note of its turn', async () => {
+    const at = Date.now()
+    await saveProjectThread('p-noted', {
+      id: 't-noted',
+      title: 't',
+      status: 'idle',
+      model: 'm',
+      messages: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: at,
+      updatedAt: at,
+    })
+    await noteHostTurn('p-noted', 't-noted', { hostId: 'dev', startedAt: at, models: ['m'] })
+    assert.equal((await getThreadMeta('p-noted', 't-noted'))?.status, 'running')
+    assert.equal((await readSshHostTurnNote('p-noted', 't-noted'))?.hostId, 'dev')
+  })
+
+  it("has the app let go only an agent of its own project's thread", async () => {
+    assert.equal(await hostMayReleaseAgent('dev', 't1', 'on-dev', read), true)
+    // A thread that is not that project's, another host's project, a project here, or none.
+    assert.equal(await hostMayReleaseAgent('dev', 't9', 'on-dev', read), false)
+    assert.equal(await hostMayReleaseAgent('dev', 't9', 'on-other', read), false)
+    assert.equal(await hostMayReleaseAgent('dev', 't9', 'here', read), false)
+    assert.equal(await hostMayReleaseAgent('dev', 't1', undefined, read), false)
+  })
+
+  it('is given an agent only with coding agents on the remote machine turned on', async () => {
+    await setSetting('registeredAcpAgents', [
+      { id: 'host-agent', title: 'Agent', command: 'agent-acp', enabled: true },
+    ])
+    await setSetting('acpOverSshEnabled', false)
+    assert.ok('cannot' in (sshHostAgentFor('acp:host-agent') ?? {}))
+    await setSetting('acpOverSshEnabled', true)
+    assert.deepEqual(sshHostAgentFor('acp:host-agent'), {
+      agent: { id: 'host-agent', title: 'Agent', command: 'agent-acp', enabled: true },
+    })
+    await setSetting('acpOverSshEnabled', false)
   })
 })

@@ -23,7 +23,7 @@ import {
 import type { HostToApp, TurnHostClient } from './turn-host-protocol.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import { TurnHost } from './turn-host.ts'
+import { AGENT_BUSY_LIMIT_MS, TurnHost } from './turn-host.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 
 let root = ''
@@ -155,6 +155,42 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(silentApp.joined(), false)
     assert.equal(prober.joined(), false)
     assert.deepEqual(attached, [current.client])
+  })
+
+  it("gives a turn's leased keys to the relay, and takes them back when it ends", async () => {
+    await saveProjectThread('p1', idleThread('k'))
+    const relay = new HostInferenceRelay()
+    const placed: string[] = []
+    relay.placed = (threadId, client, keys): void => {
+      placed.push(
+        `${threadId} ${client === null ? 'none' : 'app'} ${keys?.routes[0]?.apiKey ?? '-'}`,
+      )
+    }
+    const { host: turnHost, broadcast } = host({ inferenceRelay: relay })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 5 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const keys = {
+      expiresAt: Date.now() + 60_000,
+      routes: [
+        {
+          model: 'm',
+          description: {
+            kind: 'anthropic' as const,
+            model: 'm',
+            apiKeySlug: 'anthropic',
+            params: {},
+          },
+          apiKey: 'sk-host',
+        },
+      ],
+    }
+    turnHost.handle(
+      { t: 'dispatch', id: 'dk', projectId: 'p1', threadId: 'k', payload: 'Hello', keys },
+      peer.client,
+    )
+    await until(() => ended([...peer.sent, ...broadcast], 'dk'), 'the turn')
+    assert.deepEqual(placed, ['k app sk-host', 'k none -'])
   })
 
   it('runs turns on two threads and lets each thread go', async () => {
@@ -467,6 +503,204 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       'a refused turn leaves no record, so the app may run it',
     )
     assert.equal((await loadThreadMessages('p1', 'f')).length, 0)
+    turnHost.dispose()
+  })
+
+  it("wakes a turn on the thread's model and reasoning, Copse managed whatever its metadata says", async () => {
+    // The renderer writes a thread's execution mode into its saved metadata.
+    await saveProjectThread('p1', idleThread('w', { reasoning: 'high', executionMode: 'agent' }))
+    const seen: Array<Parameters<typeof defaultAgentDispatcherDependencies.run>[5]> = []
+    const { host: turnHost } = host({
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: (...args) => {
+          seen.push(args[5])
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+    })
+    const result = await turnHost.runWake({
+      operationId: 'wake-w',
+      owner: { projectId: 'p1', threadId: 'w' },
+      // A thread with no saved epoch keys its turn tree by its id.
+      turnTreeId: 'w',
+      exitCode: 0,
+      timedOut: false,
+    })
+    assert.equal(result, 'completed')
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0]?.model, 'claude-sonnet-4-6')
+    assert.equal(seen[0].reasoning, 'high')
+    assert.equal(seen[0].executionMode, undefined)
+    turnHost.dispose()
+  })
+
+  it("waits for the app to let the thread's agent go before it claims a wake", async () => {
+    await saveProjectThread('p1', idleThread('wait'))
+    let runs = 0
+    const { host: turnHost } = host({
+      releaseRetryMs: 1,
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: (...args) => {
+          runs += 1
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const woken = turnHost.runWake({
+      operationId: 'wake-wait',
+      owner: { projectId: 'p1', threadId: 'wait' },
+      turnTreeId: 'wait',
+      exitCode: 0,
+      timedOut: false,
+    })
+    // The app's copy is still busy: no turn yet, and it asks again.
+    const asks = (): Extract<(typeof peer.sent)[number], { t: 'release-agent' }>[] =>
+      peer.sent.filter((m) => m.t === 'release-agent')
+    await until(() => asks().length === 1, 'first ask')
+    turnHost.handle({ t: 'agent-released', id: asks()[0]?.id ?? '', released: false }, peer.client)
+    await until(() => asks().length === 2, 'second ask')
+    assert.equal(runs, 0)
+    // Meanwhile the app's own turn of the thread is told the host keeps the agent.
+    turnHost.handle({ t: 'release-agent', id: 'app-ask', threadId: 'wait' }, peer.client)
+    assert.ok(peer.sent.some((m) => m.t === 'agent-released' && m.id === 'app-ask' && !m.released))
+    turnHost.handle({ t: 'agent-released', id: asks()[1]?.id ?? '', released: true }, peer.client)
+    assert.equal(await woken, 'completed')
+    assert.equal(runs, 1)
+    turnHost.dispose()
+  })
+
+  it("lets a thread's agent go when the app asks, and says whether it did", async () => {
+    const asked: string[] = []
+    const { host: turnHost } = host({
+      releaseAgent: (threadId) => {
+        asked.push(threadId)
+        return threadId === 'busy'
+          ? Promise.resolve(false)
+          : Promise.reject(new Error('gone wrong'))
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'release-agent', id: 'r1', threadId: 'busy' }, peer.client)
+    turnHost.handle({ t: 'release-agent', id: 'r2', threadId: 'broken' }, peer.client)
+    await until(() => peer.sent.filter((m) => m.t === 'agent-released').length === 2, 'answers')
+    const answers = peer.sent.filter((m) => m.t === 'agent-released')
+    assert.deepEqual(answers, [
+      { t: 'agent-released', id: 'r1', released: false },
+      { t: 'agent-released', id: 'r2', released: false },
+    ])
+    assert.deepEqual(asked, ['busy', 'broken'])
+    turnHost.dispose()
+  })
+
+  it("stops the agents' own turns for a quit, and says so only once they stopped", async () => {
+    const agentsStopped = Promise.withResolvers<undefined>()
+    let asked = 0
+    const stoppedHere: string[] = []
+    const { host: turnHost } = host({
+      stopAgentTurns: () => {
+        asked += 1
+        return agentsStopped.promise
+      },
+      stopAgent: (threadId) => stoppedHere.push(threadId),
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
+    await Promise.resolve()
+    assert.equal(asked, 1)
+    assert.ok(!peer.sent.some((m) => m.t === 'stopped-all'), 'not before the agents stopped')
+    agentsStopped.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'stopped-all'), 'stopped-all')
+    // A Stop for a thread with no turn of ours reaches its agent's own turn; a quit's does not.
+    turnHost.handle({ t: 'stop', threadId: 'self-started' }, peer.client)
+    turnHost.handle({ t: 'stop', threadId: 'quitting', reason: 'quit' }, peer.client)
+    assert.deepEqual(stoppedHere, ['self-started'])
+    // After a quit an agent here starts no turn of its own until an app is back.
+    const claim = (): Promise<{ status: string }> =>
+      turnHost.agentInitiatedTurns.claimAgentInitiatedTurn('p1', 't1', { override: false })
+    assert.deepEqual(await claim(), { status: 'refused' })
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2, probe: true }, app().client)
+    assert.deepEqual(await claim(), { status: 'refused' }, 'a probe is no app back')
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, app().client)
+    assert.notEqual((await claim()).status, 'refused')
+    turnHost.dispose()
+  })
+
+  it('has the attached app let a thread agent go before a turn it started itself', async (context) => {
+    const { host: turnHost } = host({ releaseTimeoutMs: 1_000 })
+    // No app attached: none holds the agent.
+    assert.equal(await turnHost.releaseInApp('t1'), true)
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const asked = turnHost.releaseInApp('t1')
+    const ask = peer.sent.find((m) => m.t === 'release-agent')
+    assert.ok(ask?.t === 'release-agent' && ask.threadId === 't1')
+    turnHost.handle({ t: 'agent-released', id: ask.id, released: true }, peer.client)
+    assert.equal(await asked, true)
+    // An app that does not answer counts as still holding it.
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const silent = turnHost.releaseInApp('t1')
+    context.mock.timers.tick(1_000)
+    assert.equal(await silent, false)
+    // Once the app has gone, nothing is asked.
+    turnHost.left(peer.client)
+    assert.equal(await turnHost.releaseInApp('t1'), true)
+    turnHost.dispose()
+  })
+
+  it('stays up while an agent works on a turn it started itself', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let busy = true
+    const { host: turnHost } = host({
+      idleMs: 1_000,
+      onIdle: () => (idle += 1),
+      agentsBusy: () => busy,
+    })
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 0, 'a working agent keeps the host up')
+    busy = false
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
+  it('retires only once its agents are done with turns they started themselves', (context) => {
+    let idle = 0
+    let busy = true
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), agentsBusy: () => busy })
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    turnHost.retire()
+    context.mock.timers.tick(60_000)
+    assert.equal(idle, 0, 'a working agent keeps a retiring host up')
+    busy = false
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
+  it('stops waiting on an agent that stays busy past the limit', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let now = 0
+    const { host: turnHost } = host({
+      idleMs: 1_000,
+      onIdle: () => (idle += 1),
+      agentsBusy: () => true,
+      now: () => now,
+    })
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 0)
+    now = AGENT_BUSY_LIMIT_MS
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1, 'a tool call the agent never settled does not hold the host for good')
     turnHost.dispose()
   })
 

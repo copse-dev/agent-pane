@@ -745,6 +745,13 @@
           3
         ]
       },
+      "container:attend-run": {
+        "api": "container.attendRun",
+        "args": [
+          2,
+          2
+        ]
+      },
       "container:get-run": {
         "api": "container.getRun",
         "args": [
@@ -2313,11 +2320,25 @@
           1
         ]
       },
+      "ssh-workspace:forget-host-keys": {
+        "api": "sshWorkspace.forgetHostKeys",
+        "args": [
+          1,
+          1
+        ]
+      },
       "ssh-workspace:get-states": {
         "api": "sshWorkspace.getStates",
         "args": [
           0,
           0
+        ]
+      },
+      "ssh-workspace:host-uses-own-keys": {
+        "api": "sshWorkspace.hostUsesOwnKeys",
+        "args": [
+          1,
+          1
         ]
       },
       "ssh-workspace:list-config-aliases": {
@@ -2341,6 +2362,13 @@
           2
         ]
       },
+      "ssh-workspace:list-host-key-providers": {
+        "api": "sshWorkspace.listHostKeyProviders",
+        "args": [
+          1,
+          1
+        ]
+      },
       "ssh-workspace:list-hosts": {
         "api": "sshWorkspace.listHosts",
         "args": [
@@ -2357,6 +2385,20 @@
       },
       "ssh-workspace:register-root": {
         "api": "sshWorkspace.registerRoot",
+        "args": [
+          2,
+          2
+        ]
+      },
+      "ssh-workspace:set-host-key": {
+        "api": "sshWorkspace.setHostKey",
+        "args": [
+          3,
+          3
+        ]
+      },
+      "ssh-workspace:set-host-uses-own-keys": {
+        "api": "sshWorkspace.setHostUsesOwnKeys",
         "args": [
           2,
           2
@@ -2675,6 +2717,13 @@
         "args": [
           2,
           2
+        ]
+      },
+      "threads:stored-tool-image": {
+        "api": "threads.storedToolImage",
+        "args": [
+          1,
+          1
         ]
       },
       "threads:undo-history-edit": {

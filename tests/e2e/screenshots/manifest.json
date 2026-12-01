@@ -1153,6 +1153,10 @@
       "sha256": "fc5cfca5a7d5b69f8545827c96f4e8739702986ec6f56ef698b2a294f237796a",
       "bytes": 58806
     },
+    "browser-permissions-denied.png": {
+      "sha256": "21ba8827518ac7565bcf3ce8c37bbc16b4004371eebe255836e72020d63e03f2",
+      "bytes": 119962
+    },
     "browser-preview-missing-entry.png": {
       "sha256": "e12ddfef2c7a3e0dd7d1297374910f687f79cc9e1729e2c9707a661b1f654f6f",
       "bytes": 2105607
@@ -2841,21 +2845,37 @@
       "sha256": "c78a1e21ef9504b34c832c5eea727c16bca6f8e3963e1e25b869ae8b1ae42a1e",
       "bytes": 42679
     },
+    "mermaid-preview-attacker-guest.png": {
+      "sha256": "cd4fd699ac1c94db0eaa70c48a398c6c96f153bd885d66ae79ba8f86935eb7df",
+      "bytes": 23879
+    },
+    "mermaid-preview-combined-isolation.png": {
+      "sha256": "62c23ba57cebc79b24b0bd6533a3c9a45568aefc813a4762debd11f543992153",
+      "bytes": 264101
+    },
     "message-fork-resend-actions.png": {
-      "sha256": "2f232861b3b416c6cfe782268844e64a3105484aca45caaa1cde456966edf409",
-      "bytes": 273935
+      "sha256": "3b226e68b208cf8a3992135c0ab49f5e7a770497aaaf1165bd6502a874afbf1a",
+      "bytes": 290401
+    },
+    "message-fork-resend-collapsed.png": {
+      "sha256": "6a23a902a00d264f963c602ab8e74fa98b18be4e649c8598811c4babaf6c415d",
+      "bytes": 284375
     },
     "message-fork-resend-forked-thread.png": {
       "sha256": "4fdea20bed485c12e0b62888f76e52904f879731710b9774335fb10af8a6be0e",
       "bytes": 258948
     },
+    "message-fork-resend-keyboard-focus.png": {
+      "sha256": "ce878bfe6938a9f28303141cac42c54d3a5a97647407fdc4d0b5fda9760e0716",
+      "bytes": 17466
+    },
     "message-fork-resend-resent.png": {
-      "sha256": "b5901f45f65bdbffb6bf90f47e2557bf2a57c9f945bf3bdf52895699f03e817f",
-      "bytes": 301060
+      "sha256": "c4818a2e1568d5c02b52492933e354375ed43ef492b4e4cdfc1d48f214c19d62",
+      "bytes": 284226
     },
     "message-fork-resend-whole-thread-context.png": {
-      "sha256": "fcfebecf9666c566e1b1cdb8dc435be93db587bc3f3dd3f65e5fe95587702e47",
-      "bytes": 165220
+      "sha256": "7db1f52c07abb5bef5e4bc64b4c9b4e53c6f6e9315da1a60aea1e1b5eea70c58",
+      "bytes": 155692
     },
     "mobile-auth-pairing-stopped.png": {
       "sha256": "9e436e721072cc0becb7587206c2be0a6ca575fd8630810b947fbc5d3cc4eb4e",
@@ -3362,36 +3382,36 @@
       "bytes": 306724
     },
     "paste-attachment-composer-preview.png": {
-      "sha256": "e4cd62816e89df5681f9e6fc9cef4f92b9c93d96eb0baca365bb3cef981db420",
-      "bytes": 284874
+      "sha256": "eba4460f3e3f039caf43ff317ea98dac663b3943b923aa68e6aac87b6b1eca2e",
+      "bytes": 279002
     },
     "paste-attachment-raw-resend-expanded-app.png": {
-      "sha256": "d3c36e9dd9b4fb5999103a99b4e6679895d968a89d175d7b7e342673bad3854b",
-      "bytes": 305733
+      "sha256": "b8290522bf2c24ae16f51ee225864916b8c6c36f40e0735c02922e24221ca378",
+      "bytes": 290163
     },
     "paste-attachment-raw-resend-expanded.png": {
-      "sha256": "996131330175f8fe6333e13b0020eaa775a267cd16f53c807e652752e1f349e9",
-      "bytes": 82306
+      "sha256": "917322cc1f889b95d7ff62932fc7927425d787622195af8dfc56fd487e689b39",
+      "bytes": 78759
     },
     "paste-attachment-raw-resend-folded-app.png": {
-      "sha256": "fe72d70849b95dbfed73a0aad0f82d9c58356d1e5a01b30b8e3feb7f87204372",
-      "bytes": 265162
+      "sha256": "de440637c8a301419fbd1e5463e0213bbed068fdf324af9aa0d954314bea7d3f",
+      "bytes": 259960
     },
     "paste-attachment-raw-resend-folded.png": {
-      "sha256": "455fb35112d307a9d347ee7c7144864d7530af3970ef238bd3d5c31fd80c27bb",
-      "bytes": 24563
+      "sha256": "4af646dce4124b79bb5e4d7e1a47abb82796aeb23dc611b7f3535caeccf05c60",
+      "bytes": 22343
     },
     "paste-attachment-raw-resend-reloaded-app.png": {
-      "sha256": "fe72d70849b95dbfed73a0aad0f82d9c58356d1e5a01b30b8e3feb7f87204372",
-      "bytes": 265162
+      "sha256": "de440637c8a301419fbd1e5463e0213bbed068fdf324af9aa0d954314bea7d3f",
+      "bytes": 259960
     },
     "paste-attachment-transcript-preview.png": {
-      "sha256": "78143e6d8d4fa9df20f27a11c061a303cebccc68ef7549f431181a3617fd32fa",
-      "bytes": 273389
+      "sha256": "ca494d15df5d439b18121041271cf2ec5e44220d47708ab3705132693ce9babe",
+      "bytes": 267979
     },
     "paste-attachment-transcript.png": {
-      "sha256": "a6b0d67ff633863c2b82c0c9330d4089c834c3f8543cd2e4210454fc6a63db70",
-      "bytes": 288493
+      "sha256": "81d047cf9f5febba2132094282ac1b14a7431c0a92359f4e79f30d9cf8dec903",
+      "bytes": 274698
     },
     "paste-unsupported-image-toast.png": {
       "sha256": "a0243452eaf508ace1ad17adbf55edae9b146c558f957a2895427be0e48ba358",
@@ -5197,6 +5217,10 @@
       "sha256": "64c74d63f5b1494cde4fd53fcd4f62c73886c0c15addbbe5e19f6b20a91abd53",
       "bytes": 45659
     },
+    "settings-ssh-host-key.png": {
+      "sha256": "8913360cf73359197d3d277c3b341464b2279cdf6628ed2982c1a19a100597e4",
+      "bytes": 162254
+    },
     "settings-ssh-invalid-port.png": {
       "sha256": "1c49dd379e36c9b741242d81f8e04de1f9d13d4fea01d59bd6ceddf5f0033b3b",
       "bytes": 179936
@@ -5210,8 +5234,8 @@
       "bytes": 20359
     },
     "settings-ssh-workspace.png": {
-      "sha256": "692b73269f4e4f8643a8a825aa9eae493b43036d12eb70334585c447ea553ef6",
-      "bytes": 174520
+      "sha256": "cede9501164ac1511129711403ca8d587c5d1d84fb73422068ac2a13d3f05cb4",
+      "bytes": 179295
     },
     "settings-storage-maintenance-cleaned.png": {
       "sha256": "9d9a0463f1a34846857d9fe80309b9a67138c0f97caee7f604fe412db2d583d3",
@@ -5794,8 +5818,8 @@
       "bytes": 24786
     },
     "ssh-config-alias-collision.png": {
-      "sha256": "e3765ac2f04ed5b83b63a362e19f44be447c330cbd17111141e1758d1171ef70",
-      "bytes": 265237
+      "sha256": "2f30d23930b58624bb67958adfb62dfb71dc21d058571a4e9f699984f908ec10",
+      "bytes": 271083
     },
     "ssh-project-add-menu.png": {
       "sha256": "55edda2ae8d24f8068ddfb0d2dabc2c004e1df8329c16396acc5006f5891145e",
@@ -6602,20 +6626,20 @@
       "bytes": 4489
     },
     "user-prompt-fold-collapsed-app.png": {
-      "sha256": "5e9fbc9954f11bcaefe13e24927d70a92a405cde2421f07e066c62a7b6184cc6",
-      "bytes": 262348
+      "sha256": "c4bfe42cabb89af3416d29b806eac0ed4642d976331f43c5360a818ce81e9526",
+      "bytes": 253061
     },
     "user-prompt-fold-collapsed.png": {
-      "sha256": "9d19f5ffff28a34edd08bae733b67ac0dacd7758ff812474676ab82fc2236b4f",
-      "bytes": 43722
+      "sha256": "b2b35bb33423608e847a319a35a962456e9ab9c954ee2594f8c97c28b391d585",
+      "bytes": 44488
     },
     "user-prompt-fold-expanded-app.png": {
-      "sha256": "96a9783539b092f0c19dd9227c8d3e27e9b65f807a8a96b38074c14228dc62e7",
-      "bytes": 312557
+      "sha256": "d341bc97e48b181f32550a40fcdcbe37a2229624c1dbc09a3f74e9fa6987e6ec",
+      "bytes": 312680
     },
     "user-prompt-fold-expanded.png": {
-      "sha256": "a584cf8fad2c373471dce81d85a33ac045cb655a7c9514d983262bf9f870d19b",
-      "bytes": 129842
+      "sha256": "5f81e7171edab9dc62af60c6aa9d217a18e0fe8d746c7858f75f51550a639fda",
+      "bytes": 130182
     },
     "user-prompt-list-fence-app.png": {
       "sha256": "6037a313606d00144c25f118dde04752bb011a4d8a4a167dbfc37e01940a7dbe",

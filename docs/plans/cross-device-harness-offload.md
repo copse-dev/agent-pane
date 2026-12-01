@@ -132,6 +132,17 @@ turn. A desktop that must be reachable for the run to proceed has not offloaded 
    with the desktop closed. This departs from the "keys never leave the desktop" line held by
    `ssh-remote-repo.md` and `unattended-runs.md` only for hosts the user chose (decided 27
    November 2026, `harness-worker-roadmap.md`).
+   **As built for SSH hosts (R3 step 4, 28 November 2026)** this is narrower than written:
+   no provider offers Copse a short-lived key to mint. Each host has a switch, off by
+   default, that lends its turns the desktop's own keys (decided 29 November 2026); as the
+   advanced option the user saves a long-lived key made at the provider for that host
+   alone, which is used instead. The worker uses either only in memory and only for a
+   turn's models until the turn ends or four hours pass, but the key itself lives until the
+   user revokes it at the provider, and anyone with that account on the host can read it
+   while a turn runs. The app logs which providers' keys went to
+   which host for which thread, not the keys. Leased calls are held to the same per-turn
+   token budget as relayed ones (decision 6), by the worker; only the provider's own spend
+   limit binds a host that ignores it, which the settings copy tells the user to set.
 9. **The worker runs under a non-human principal.** It must not inherit the ambient
    credentials or remembered approvals of whoever last opened the project
    (`execution-runtime-security.md` Decision 11). Takeover is an explicit lease transition.

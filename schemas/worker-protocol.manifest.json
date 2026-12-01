@@ -10,8 +10,12 @@
   ],
   "roles": {
     "turns": {
-      "protocol": 4,
+      "protocol": 5,
       "clientToWorker": {
+        "agent-released": [
+          "id",
+          "released"
+        ],
         "approval-answer": [
           "id",
           "response"
@@ -23,6 +27,7 @@
         "attach": [],
         "dispatch": [
           "id",
+          "keys?",
           "payload",
           "projectId",
           "threadId"
@@ -57,6 +62,10 @@
           "id"
         ],
         "profile-changed": [],
+        "release-agent": [
+          "id",
+          "threadId"
+        ],
         "review-diff-answer": [
           "approved",
           "id"
@@ -95,6 +104,10 @@
         "accepted": [
           "id",
           "threadId"
+        ],
+        "agent-released": [
+          "id",
+          "released"
         ],
         "approval": [
           "id",
@@ -159,6 +172,11 @@
           "reason",
           "threadId"
         ],
+        "release-agent": [
+          "id",
+          "projectId?",
+          "threadId"
+        ],
         "review-diff": [
           "entry",
           "id",
@@ -213,7 +231,14 @@
     "container-run": {
       "protocol": 1,
       "clientToWorker": {
+        "approval-answer": [
+          "id",
+          "response"
+        ],
         "attach": [],
+        "attend": [
+          "on"
+        ],
         "hello": [
           "protocol",
           "version"
@@ -221,6 +246,16 @@
         "stop": []
       },
       "workerToClient": {
+        "approval": [
+          "id",
+          "request"
+        ],
+        "approval-cancel": [
+          "id"
+        ],
+        "attendance": [
+          "on"
+        ],
         "done": [
           "record"
         ],

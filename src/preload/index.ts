@@ -356,6 +356,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('container:run-thread', request),
     getRun: (threadId: string) => ipcRenderer.invoke('container:get-run', threadId),
     stopRun: (threadId: string) => ipcRenderer.invoke('container:stop-run', threadId),
+    attendRun: (threadId: string, on: boolean) =>
+      ipcRenderer.invoke('container:attend-run', threadId, on),
     adoptRun: (projectId: string, threadId: string, runtimeId: string) =>
       ipcRenderer.invoke('container:adopt-run', projectId, threadId, runtimeId),
     modelAvailability: (models: string[]) =>
@@ -882,6 +884,16 @@ const api: ApiClient = {
     listCredentialHostIds: () => ipcRenderer.invoke('ssh-workspace:list-credential-host-ids'),
     forgetCredentials: (hostId: string) =>
       ipcRenderer.invoke('ssh-workspace:forget-credentials', hostId),
+    listHostKeyProviders: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:list-host-key-providers', hostId),
+    setHostKey: (hostId: string, provider: string, key: string) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-key', hostId, provider, key),
+    hostUsesOwnKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:host-uses-own-keys', hostId),
+    setHostUsesOwnKeys: (hostId: string, on: boolean) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-uses-own-keys', hostId, on),
+    forgetHostKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:forget-host-keys', hostId),
     connect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:connect', hostId),
     disconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:disconnect', hostId),
     reconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:reconnect', hostId),
@@ -1037,6 +1049,7 @@ const api: ApiClient = {
     cancelRequestSearch: () => ipcRenderer.invoke('threads:cancel-request-search'),
     loadMessages: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('threads:load-messages', projectId, threadId),
+    storedToolImage: (url: string) => ipcRenderer.invoke('threads:stored-tool-image', url),
     onPrRefs: (
       handler: (
         projectId: string,
