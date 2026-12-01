@@ -6031,6 +6031,7 @@ function createDemoApi(scenario2, options = {}) {
         continuedFrom: request.continueFrom ?? null
       }),
       stopRun: () => resolved(null),
+      attendRun: () => resolved(null),
       adoptRun: () => resolved({
         applied: [
           "a1b2c3d fix(lint): remove unused imports across src/main",
@@ -7552,7 +7553,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-ZO74KXDV.js").then(async (main) => {
+    void import("./chunks/main-OWN45HY6.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
