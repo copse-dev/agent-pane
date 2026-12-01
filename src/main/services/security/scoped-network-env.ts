@@ -33,7 +33,12 @@ const SCOPED_GIT_OVERRIDES: ReadonlyArray<[string, string]> = [
   ['push.recurseSubmodules', 'no'],
 ]
 
-/** The empty tree: attributes read from it name no filter driver. */
+/**
+ * The empty tree: attributes read from it name no filter driver, so a checkout
+ * (a scoped clone, or git run by gh) never starts one. `GIT_ATTR_SOURCE` needs
+ * git 2.40; on older git the dropped global and system config below still
+ * leaves no driver defined.
+ */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 /**
@@ -52,8 +57,9 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
  *    answers from `GH_TOKEN` replaces every configured one for github.com.
  *  - gh is given a fresh config directory by the spawn (`freshGhConfig`): the
  *    contained process cannot read `~/.config/gh`, and gh fails rather than
- *    starting empty when that read is denied. Its own `git` calls read
- *    attributes from the empty tree, so no filter driver can run.
+ *    starting empty when that read is denied.
+ *  - Attributes come from the empty tree, and every shape but push drops the
+ *    global and system config, so a checkout runs no filter driver.
  */
 export function scopedNetworkEnv(
   plan: ScopedGitEnvironmentPlan,
@@ -71,6 +77,16 @@ export function scopedNetworkEnv(
     GIT_SSH_COMMAND: '/usr/bin/ssh',
     GIT_ASKPASS: '/usr/bin/false',
     SSH_ASKPASS: '/usr/bin/false',
+    GIT_ATTR_SOURCE: EMPTY_TREE,
+  }
+  if (plan.disableGitHooks) {
+    // Every shape but push. A clone checks files out, and a filter driver in
+    // the user's global or system config (`filter.<name>.smudge`) would run
+    // for any path the cloned repository's `.gitattributes` assigns to that
+    // name, with this run's egress and token. Without those files no driver
+    // is defined. A push checks nothing out and keeps them (push.default).
+    env['GIT_CONFIG_NOSYSTEM'] = '1'
+    env['GIT_CONFIG_GLOBAL'] = '/dev/null'
   }
   // An empty helper resets the list collected from every config file. The
   // user's helpers (osxkeychain, store) cannot reach their stores from inside
@@ -91,7 +107,6 @@ export function scopedNetworkEnv(
     // GH_CONFIG_DIR is set by the spawn, inside the command's own temp directory.
     env['GH_PROMPT_DISABLED'] = '1'
     env['GH_NO_UPDATE_NOTIFIER'] = '1'
-    env['GIT_ATTR_SOURCE'] = EMPTY_TREE
   }
   env['GIT_CONFIG_COUNT'] = String(config.length)
   config.forEach(([key, value], index) => {

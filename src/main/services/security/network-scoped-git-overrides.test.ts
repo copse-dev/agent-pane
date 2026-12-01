@@ -122,6 +122,45 @@ describe('scoped git env against planted config', () => {
     }
   })
 
+  it('runs no filter driver from global or system config when a clone checks out', () => {
+    const { dir, remote, marker } = fixture()
+    try {
+      // The cloned repository names a filter; the user's own config defines it.
+      const seed = join(dir, 'seed')
+      writeFileSync(join(seed, '.gitattributes'), 'a.txt filter=evil\n')
+      run(seed, ['add', '.'])
+      run(seed, ['commit', '-q', '-m', 'attributes'])
+      run(seed, ['push', '-q', remote, 'HEAD:refs/heads/main'])
+      const driver = `[filter "evil"]\n\tsmudge = touch ${marker}; cat\n\tclean = cat\n`
+      const global = join(dir, 'global.gitconfig')
+      const system = join(dir, 'system.gitconfig')
+      writeFileSync(global, driver)
+      writeFileSync(system, driver)
+      const clone = (target: string, env: Record<string, string>): void => {
+        run(dir, ['clone', '-q', '-b', 'main', remote, target], env)
+      }
+      const scoped = scopedEnv('git clone https://github.com/acme/lib', join(dir, 'local'))
+      const { GIT_ATTR_SOURCE: _attrSource, ...withoutAttrSource } = scoped
+
+      for (const planted of [{ GIT_CONFIG_GLOBAL: global }, { GIT_CONFIG_SYSTEM: system }]) {
+        clone(join(dir, 'control'), planted)
+        assert.ok(existsSync(marker), 'control: the driver runs during a plain clone')
+        rmSync(marker)
+        rmSync(join(dir, 'control'), { recursive: true, force: true })
+
+        clone(join(dir, 'scoped'), { ...planted, ...scoped })
+        assert.equal(existsSync(marker), false)
+        rmSync(join(dir, 'scoped'), { recursive: true, force: true })
+        // Git before 2.40 ignores GIT_ATTR_SOURCE; the dropped config still holds.
+        clone(join(dir, 'old-git'), { ...planted, ...withoutAttrSource })
+        assert.equal(existsSync(marker), false)
+        rmSync(join(dir, 'old-git'), { recursive: true, force: true })
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('runs a push with the hooks directory the gate pinned, not a planted one', () => {
     const { dir, local, marker } = fixture()
     try {

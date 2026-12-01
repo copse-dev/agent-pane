@@ -568,9 +568,14 @@ internal git also switches off (`INTERNAL_GIT_CONFIG`: `core.fsmonitor`,
 shape but a push, which gets the repository's own `.git/hooks`, passed back so a later
 `core.hooksPath` edit cannot move it. `core.alternateRefsCommand` is the shell builtin `true`,
 which lists no alternate refs. `gh` finds its repository by running `git`,
-which must therefore resolve outside the writable roots as well, and those `git` calls read
-attributes from the empty tree (`GIT_ATTR_SOURCE`), so no filter driver applies. Fetch, ls-remote
-and push read no working-tree content, so the filter drivers an override cannot name never run.
+which must therefore resolve outside the writable roots as well. Every scoped run reads attributes
+from the empty tree (`GIT_ATTR_SOURCE`), and every shape but a push also drops the global and
+system config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`). A clone checks files out,
+and a `filter.<name>.smudge` in the user's own config would otherwise run for any path the cloned
+repository's `.gitattributes` assigns to that name; dropping the config also covers git before
+2.40, which ignores `GIT_ATTR_SOURCE`. A scoped clone therefore leaves Git LFS files as pointers
+and applies no `eol` attributes. Fetch, ls-remote and push read no working-tree content, so the
+filter drivers in the repository's own config never run.
 
 A remote's host only counts while its URLs match the ones Copse recorded outside the sandbox
 (`remote-pins.ts`). Contained commands may write the primary checkout's `.git/config` (`git push
