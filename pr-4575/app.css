@@ -5899,20 +5899,32 @@ label {
   opacity: 1;
 }
 .msg-actions {
-  position: absolute;
-  right: 0;
-  bottom: calc(-1 * var(--spacing-xs));
   display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--spacing-xs);
-  opacity: 0;
-  transition: opacity 0.1s;
+  margin-top: var(--spacing-xs);
 }
-.message-body:hover .msg-actions,
-.msg-actions:focus-within {
-  opacity: 1;
+.msg-actions-menu {
+  display: contents;
 }
-.msg-user:not(:has(~ .msg-user)):has(~ .msg-image-input-unsupported) .msg-actions {
-  opacity: 1;
+.msg-actions .msg-action {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  line-height: 1.25;
+}
+.msg-actions .msg-action:not(.msg-actions-trigger) {
+  display: none;
+}
+.msg-actions.is-open .msg-action:not(.msg-actions-trigger, [hidden]),
+.msg-user:not(:has(~ .msg-user)):has(~ .msg-image-input-unsupported) .msg-actions .msg-action:not(.msg-actions-trigger, [hidden]) {
+  display: inline-block;
+}
+.msg-actions-trigger {
+  order: 1;
+  min-width: 24px;
+  font-size: var(--font-size-sm);
 }
 .msg-action {
   font-size: var(--font-size-xs);
@@ -18326,8 +18338,43 @@ dialog.activity-panel-overlay {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--spacing-md);
   padding: var(--spacing-sm) 0;
+}
+.ssh-host-keys {
+  flex: 1 0 100%;
+  display: grid;
+  gap: var(--spacing-sm);
+}
+.ssh-host-keys-summary {
+  width: fit-content;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.ssh-host-keys .field-hint {
+  margin: 0;
+}
+.ssh-host-keys-advanced {
+  margin: var(--spacing-sm) 0 0;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+.ssh-host-key,
+.ssh-host-key-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+.ssh-host-key {
+  font-size: var(--font-size-sm);
+}
+.ssh-host-key-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 480px;
 }
 .ssh-host-summary {
   flex: 1 1 auto;

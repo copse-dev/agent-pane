@@ -24237,6 +24237,120 @@ var init_runtime_transcript = __esm({
   }
 });
 
+// packages/thread-store/src/blob-names.ts
+function fnv1a32(bytes, seed) {
+  let h3 = seed;
+  for (const byte of bytes) h3 = Math.imul(h3 ^ byte, 16777619);
+  return (h3 >>> 0).toString(16).padStart(8, "0");
+}
+function idBytes(id) {
+  const encoder = new TextEncoder();
+  if (!/[\uD800-\uDFFF]/u.test(id)) return encoder.encode(id);
+  const bytes = [];
+  for (const character of id) {
+    const unit = character.charCodeAt(0);
+    if (character.length === 1 && unit >= 55296 && unit <= 57343) {
+      bytes.push(224 | unit >> 12, 128 | unit >> 6 & 63, 128 | unit & 63);
+    } else {
+      bytes.push(...encoder.encode(character));
+    }
+  }
+  return new Uint8Array(bytes);
+}
+function idPathSegment(id) {
+  if (PLAIN_ID_SEGMENT.test(id)) return id;
+  const bytes = idBytes(id);
+  let escaped = "~";
+  for (const byte of bytes) {
+    const char = String.fromCharCode(byte);
+    escaped += SEGMENT_SAFE_BYTE.test(char) ? char : `~${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  if (escaped.length <= MAX_ESCAPED_SEGMENT) return escaped;
+  return `~h${fnv1a32(bytes, 2166136261)}${fnv1a32(bytes, 84696351)}`;
+}
+function toolCallBlobBase(messageId, toolIndex) {
+  return `blobs/${idPathSegment(messageId)}.tool-${String(toolIndex)}`;
+}
+function toolImageBlobRef(messageId, toolIndex, imageIndex) {
+  return `${toolCallBlobBase(messageId, toolIndex)}-img-${String(imageIndex)}.dataurl`;
+}
+var PLAIN_ID_SEGMENT, SEGMENT_SAFE_BYTE, MAX_ESCAPED_SEGMENT;
+var init_blob_names = __esm({
+  "packages/thread-store/src/blob-names.ts"() {
+    PLAIN_ID_SEGMENT = /^[A-Za-z0-9_-]{1,128}$/;
+    SEGMENT_SAFE_BYTE = /^[A-Za-z0-9_-]$/;
+    MAX_ESCAPED_SEGMENT = 160;
+  }
+});
+
+// packages/thread-store/src/stored-tool-image.ts
+function storedToolImageUrl(address) {
+  const parts = [address.projectId, address.threadId, address.ref, address.sha256];
+  return STORED_TOOL_IMAGE_SCHEME + parts.map((part) => encodeURIComponent(part)).join("/");
+}
+function isStoredToolImageUrl(value) {
+  return value.startsWith(STORED_TOOL_IMAGE_SCHEME);
+}
+function parseStoredToolImageUrl(value) {
+  if (!isStoredToolImageUrl(value)) return null;
+  const parts = value.slice(STORED_TOOL_IMAGE_SCHEME.length).split("/");
+  if (parts.length !== 4) return null;
+  let decoded;
+  try {
+    decoded = parts.map((part) => decodeURIComponent(part));
+  } catch {
+    return null;
+  }
+  const [projectId, threadId, ref, sha256] = decoded;
+  if (!projectId || !threadId || !ref || sha256 === void 0 || !SHA256_HEX.test(sha256)) {
+    return null;
+  }
+  return { projectId, threadId, ref, sha256 };
+}
+function withStoredImagesOwnedBy(message, owner) {
+  const toolCalls = message.toolCalls.map((call, toolIndex) => {
+    if (call.images === void 0) return call;
+    const moved = /* @__PURE__ */ new Map();
+    const images = call.images.map((image, imageIndex) => {
+      const address = parseStoredToolImageUrl(image.dataUrl);
+      if (address === null || address.projectId === owner.projectId && address.threadId === owner.threadId) {
+        return image;
+      }
+      const dataUrl = storedToolImageUrl({
+        projectId: owner.projectId,
+        threadId: owner.threadId,
+        ref: toolImageBlobRef(message.id, toolIndex, imageIndex),
+        sha256: address.sha256
+      });
+      moved.set(image.dataUrl, dataUrl);
+      return { ...image, dataUrl };
+    });
+    if (moved.size === 0) return call;
+    const content = call.content?.map((item) => {
+      if (item.type !== "content" || item.content.type !== "image") return item;
+      const dataUrl = moved.get(item.content.dataUrl);
+      return dataUrl === void 0 ? item : { ...item, content: { ...item.content, dataUrl } };
+    });
+    return { ...call, images, ...content !== void 0 ? { content } : {} };
+  });
+  return toolCalls.some((call, index) => call !== message.toolCalls[index]) ? { ...message, toolCalls } : message;
+}
+var STORED_TOOL_IMAGE_SCHEME, SHA256_HEX;
+var init_stored_tool_image = __esm({
+  "packages/thread-store/src/stored-tool-image.ts"() {
+    init_blob_names();
+    STORED_TOOL_IMAGE_SCHEME = "copse-stored-image:";
+    SHA256_HEX = /^[0-9a-f]{64}$/;
+  }
+});
+
+// src/shared/threads/stored-tool-image.ts
+var init_stored_tool_image2 = __esm({
+  "src/shared/threads/stored-tool-image.ts"() {
+    init_stored_tool_image();
+  }
+});
+
 // src/renderer/controller/persistence.ts
 function serializedSet(api, key, value) {
   const prev = writeChains.get(key) ?? Promise.resolve();
@@ -24424,6 +24538,7 @@ function queueThreadWrite(api, projectId, threadId, target) {
           const creation = creations2.get(threadId) ?? { meta: previous ?? target.meta };
           creations2.set(threadId, creation);
           await api.threads.create(projectId, { ...target.thread, ...target.meta });
+          threadCreated?.(projectId, threadId);
           submittedPatch = retryMetaPatch(creation.meta, target.meta, uncertain);
         } else {
           submittedPatch = retryMetaPatch(previous, target.meta, uncertain);
@@ -24730,6 +24845,22 @@ function attachAutosave(store, api) {
   let projectsDirty = false;
   let inflightFlush = Promise.resolve();
   const reconcile = (projectId) => reconcileThreads(api, projectId, store.getState().threads);
+  const adoptStoredImages = (projectId, threadId) => {
+    const state = store.getState();
+    if (state.activeProjectId !== projectId) return;
+    const thread = state.threads.find((candidate) => candidate.id === threadId);
+    if (!thread) return;
+    const owner = { projectId, threadId };
+    const messages = thread.messages.map((message) => withStoredImagesOwnedBy(message, owner));
+    if (messages.every((message, index) => message === thread.messages[index])) return;
+    store.setState({
+      threads: state.threads.map(
+        (candidate) => candidate.id === threadId ? { ...candidate, messages } : candidate
+      )
+    });
+    store.emit("threads_changed");
+  };
+  threadCreated = adoptStoredImages;
   const persistMessage = (projectId, threadId, messageId) => {
     const thread = store.getState().threads.find((t2) => t2.id === threadId);
     const message = thread?.messages.find((m2) => m2.id === messageId);
@@ -24923,13 +25054,14 @@ function attachAutosave(store, api) {
         u2();
       });
       window.removeEventListener("pagehide", onPagehide);
+      if (threadCreated === adoptStoredImages) threadCreated = null;
       if (activeAutosave === autosave) activeAutosave = null;
     }
   };
   activeAutosave = autosave;
   return autosave;
 }
-var KEY_PROJECTS, KEY_PROJECT_GROUPS, writeChains, persistedProjectsJson, ownsNavigation, navigationRestored, lastNavigation, navigationHeldFor, threadWriteKey, persistedMeta, pendingThreadWrites, unconfirmedCreates, uncertainThreadWrites, activeMetadataLoads, metadataLoadGeneration, appliedProjectLoads, appliedThreadLoads, threadLoadRevisions, AUTOSAVE_DEBOUNCE_MS, activeAutosave;
+var KEY_PROJECTS, KEY_PROJECT_GROUPS, writeChains, persistedProjectsJson, ownsNavigation, navigationRestored, lastNavigation, navigationHeldFor, threadWriteKey, threadCreated, persistedMeta, pendingThreadWrites, unconfirmedCreates, uncertainThreadWrites, activeMetadataLoads, metadataLoadGeneration, appliedProjectLoads, appliedThreadLoads, threadLoadRevisions, AUTOSAVE_DEBOUNCE_MS, activeAutosave;
 var init_persistence = __esm({
   "src/renderer/controller/persistence.ts"() {
     init_thread_helpers();
@@ -24937,6 +25069,7 @@ var init_persistence = __esm({
     init_background_threads();
     init_runtime_transcript();
     init_unknown_value3();
+    init_stored_tool_image2();
     KEY_PROJECTS = "projects";
     KEY_PROJECT_GROUPS = "projectGroups";
     writeChains = /* @__PURE__ */ new Map();
@@ -24946,6 +25079,7 @@ var init_persistence = __esm({
     lastNavigation = null;
     navigationHeldFor = null;
     threadWriteKey = (projectId, threadId) => `thread:${projectId}:${threadId}`;
+    threadCreated = null;
     persistedMeta = /* @__PURE__ */ new Map();
     pendingThreadWrites = /* @__PURE__ */ new Map();
     unconfirmedCreates = /* @__PURE__ */ new Map();
@@ -46507,6 +46641,12 @@ var init_web_search_section = __esm({
 });
 
 // src/renderer/views/setup/ssh-workspace-section.ts
+function providerLabel(provider) {
+  if (provider === "anthropic") return "Anthropic";
+  if (provider === "openai") return "OpenAI";
+  if (provider === "openrouter") return "OpenRouter";
+  return provider;
+}
 function createSshWorkspaceSection(api, opts = {}) {
   const hostList = el("div", { class: "ssh-host-list" });
   const status = el("span", { class: "ssh-host-status" });
@@ -46536,15 +46676,174 @@ function createSshWorkspaceSection(api, opts = {}) {
   function clearDraft() {
     hostFields.reset();
   }
+  const openKeyBoxes = /* @__PURE__ */ new Set();
+  function keysTitle(ownKeys, providers) {
+    const prefix = "Runs while this computer is closed";
+    const hostKeys2 = providers.length === 0 ? "" : `keys just for this host (${providers.map(providerLabel).join(", ")})`;
+    if (ownKeys && hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2} and your keys`;
+    if (ownKeys) return `${prefix}: on, with your keys`;
+    if (hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2}`;
+    return `${prefix}: off`;
+  }
+  function hostKeys(host, providers, ownKeys) {
+    const ownToggle = el("input", { type: "checkbox", class: "ssh-host-own-keys" });
+    ownToggle.checked = ownKeys;
+    ownToggle.addEventListener("change", () => {
+      const on2 = ownToggle.checked;
+      ownToggle.disabled = true;
+      void api.sshWorkspace.setHostUsesOwnKeys(host.id, on2).then((result) => {
+        ownToggle.disabled = false;
+        if (result === "declined") {
+          ownToggle.checked = !on2;
+          return;
+        }
+        if (result === "missing") {
+          ownToggle.checked = !on2;
+          setInlineStatus(status, "error", `\u201C${host.label}\u201D was removed.`);
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          on2 ? `Turns on \u201C${host.label}\u201D now keep running while this computer is closed.` : `Turns on \u201C${host.label}\u201D now wait for this computer while it is closed.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        ownToggle.disabled = false;
+        ownToggle.checked = !on2;
+        setInlineStatus(status, "error", `The setting was not saved: ${String(error62)}`);
+      });
+    });
+    const box = el(
+      "details",
+      { class: "ssh-host-keys" },
+      el("summary", { class: "ssh-host-keys-summary" }, keysTitle(ownKeys, providers)),
+      el(
+        "label",
+        { class: "checkbox-label" },
+        ownToggle,
+        " Keep running while this computer is closed"
+      ),
+      el(
+        "p",
+        { class: "field-hint" },
+        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can copy your keys while a turn runs and keep using them until you revoke them at the provider. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
+      ),
+      ...providers.length > 0 && !ownKeys ? [
+        el(
+          "p",
+          { class: "field-hint ssh-host-keys-in-use" },
+          `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(", ")}. The switch adds your own keys for other providers.`
+        )
+      ] : [],
+      el("p", { class: "ssh-host-keys-advanced" }, "Advanced: a key just for this host"),
+      el(
+        "p",
+        { class: "field-hint" },
+        "Safer than your own keys: make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. A key saved here is used instead of yours, even with the switch off, and Copse\u2019s limit on each turn cannot bind a host that ignores it."
+      )
+    );
+    for (const provider of providers) {
+      const remove = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-remove" },
+        "Remove"
+      );
+      remove.addEventListener("click", () => {
+        void api.sshWorkspace.setHostKey(host.id, provider, "").then(() => {
+          setInlineStatus(
+            status,
+            "ok",
+            `Removed the ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+          );
+          return renderHosts();
+        }).catch((error62) => {
+          setInlineStatus(status, "error", `The key was not removed: ${String(error62)}`);
+        });
+      });
+      box.append(
+        el(
+          "div",
+          { class: "ssh-host-key" },
+          el("span", {}, `${providerLabel(provider)} key saved`),
+          remove
+        )
+      );
+    }
+    const providerSelect = el("select", {
+      class: "ssh-host-key-provider",
+      "aria-label": "Provider"
+    });
+    for (const provider of HOST_KEY_PROVIDERS)
+      providerSelect.append(el("option", { value: provider }, providerLabel(provider)));
+    const keyInput = el("input", {
+      type: "password",
+      class: "ssh-host-key-input",
+      autocomplete: "off",
+      // The longest key a turn can carry to its host.
+      maxlength: "4096",
+      "aria-label": `Key for ${host.label}`,
+      placeholder: "Key for this host"
+    });
+    const save = el(
+      "button",
+      { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-save" },
+      "Save key"
+    );
+    save.addEventListener("click", () => {
+      const key = keyInput.value.trim();
+      if (key === "") return;
+      const provider = providerSelect.value;
+      void api.sshWorkspace.setHostKey(host.id, provider, key).then((saved) => {
+        keyInput.value = "";
+        if (!saved) {
+          setInlineStatus(
+            status,
+            "error",
+            "The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile."
+          );
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          `Saved a ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        setInlineStatus(status, "error", `The key was not saved: ${String(error62)}`);
+      });
+    });
+    box.append(el("div", { class: "ssh-host-key-add" }, providerSelect, keyInput, save));
+    box.open = openKeyBoxes.has(host.id);
+    box.addEventListener("toggle", () => {
+      if (box.open) openKeyBoxes.add(host.id);
+      else openKeyBoxes.delete(host.id);
+    });
+    return box;
+  }
+  let renderGeneration = 0;
   async function renderHosts(signal) {
     if (signal?.aborted) return;
+    const generation = ++renderGeneration;
     clear(hostList);
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get("sshWorkspaceHosts"),
       api.sshWorkspace.listCredentialHostIds()
     ]);
-    if (signal?.aborted) return;
     const list = parseSshWorkspaceHosts(rawHosts);
+    const keyState = new Map(
+      await Promise.all(
+        list.map(async (host) => [
+          host.id,
+          {
+            providers: await api.sshWorkspace.listHostKeyProviders(host.id),
+            ownKeys: await api.sshWorkspace.hostUsesOwnKeys(host.id)
+          }
+        ])
+      )
+    );
+    if (signal?.aborted || generation !== renderGeneration) return;
     const credentialHosts = new Set(credentialHostIds);
     if (list.length === 0) {
       hostList.append(el("p", { class: "field-hint" }, "No SSH hosts configured yet."));
@@ -46586,12 +46885,13 @@ function createSshWorkspaceSection(api, opts = {}) {
         actions.append(forget);
       }
       actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
-      row.append(summary, actions);
+      const keys = keyState.get(host.id);
+      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false));
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
       row.querySelector(".ssh-host-delete")?.addEventListener("click", () => {
-        void api.sshWorkspace.forgetCredentials(host.id).then(() => persistHosts(removeHost(list, host.id)));
+        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(() => persistHosts(removeHost(list, host.id)));
       });
       hostList.append(row);
     }
@@ -46696,6 +46996,7 @@ function createSshWorkspaceSection(api, opts = {}) {
     })
   };
 }
+var HOST_KEY_PROVIDERS;
 var init_ssh_workspace_section = __esm({
   "src/renderer/views/setup/ssh-workspace-section.ts"() {
     init_helpers();
@@ -46703,6 +47004,7 @@ var init_ssh_workspace_section = __esm({
     init_ssh_host_helpers();
     init_ssh_host_fields();
     init_ssh_host_helpers();
+    HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
   }
 });
 
@@ -75295,6 +75597,8 @@ export {
   applyRuntimeOwnedChunk,
   isRuntimeOwnedMessage,
   init_runtime_transcript,
+  isStoredToolImageUrl,
+  init_stored_tool_image2 as init_stored_tool_image,
   setNavigationOwnership,
   ownsWindowSession,
   suspendNavigationWrites,
