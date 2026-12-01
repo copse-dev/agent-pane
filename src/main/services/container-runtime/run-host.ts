@@ -86,7 +86,14 @@ export interface ContainerRunHostRequest {
  * host from before `hello` drops it unread, so an app still follows a run
  * that an older version started; `attach` and `stop` need no hello first.
  */
-export const CONTAINER_RUN_HOST_PROTOCOL = 1
+export const CONTAINER_RUN_HOST_PROTOCOL = 2
+
+/**
+ * From this protocol on, a host takes follow-ups and decides which of a
+ * transcript's messages are the user's (R5 step 3). An older host relays the
+ * guest's roles as the guest wrote them.
+ */
+export const RUN_HOST_FOLLOW_UPS_PROTOCOL = 2
 
 export type AppToRunHost =
   | { t: 'hello'; version: string; protocol: number }

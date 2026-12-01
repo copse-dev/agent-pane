@@ -1902,6 +1902,18 @@ export interface RunThreadOptions {
 
 const STOPPED_BEFORE_START = 'Stopped by you before the container started'
 
+/**
+ * The transcript the guest wrote for a finished run. The guest writes it, so
+ * only the follow-ups the host sent and the guest took show as the user's.
+ */
+export function guestRunTranscript(
+  runDir: string,
+  followUpsTaken: readonly string[],
+): SubagentMessage[] {
+  const written = readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript)
+  return relocateTranscript(attributeUserMessages(written ?? [], followUpsTaken))
+}
+
 /** Provision → carry in → run → carry out → record → tear down. */
 export async function runThreadInContainer(
   request: ThreadContainerRequest,
@@ -2206,7 +2218,6 @@ async function runThreadInContainerLeased(
       log(`[thread-container] carry-out fetch FAILED: ${carryOut.error}`)
     }
   }
-  // The guest writes its transcript: only follow-ups it took show as the user's.
   const followUpsTaken: readonly string[] = control?.takenFollowUps() ?? []
   const record: ThreadContainerRecord = {
     runtimeId,
@@ -2218,12 +2229,7 @@ async function runThreadInContainerLeased(
     attestation,
     egress: broker.log(),
     result,
-    transcript: relocateTranscript(
-      attributeUserMessages(
-        readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript) ?? [],
-        followUpsTaken,
-      ),
-    ),
+    transcript: guestRunTranscript(runDir, followUpsTaken),
     carryIn: { sha: carryIn.sha, dirty: carryIn.dirty },
     carryOut,
     containerExit,

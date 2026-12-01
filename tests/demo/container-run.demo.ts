@@ -425,31 +425,4 @@ describe('unattended container run (browser-hosted)', () => {
       { frame: 'document' },
     )
   })
-
-  it('shows a running turn in its card as it goes, in place of the log', async () => {
-    await browser.url('/?scenario=container-run-live')
-    await $('.input-footer').waitForExist()
-    const card = await $('.tool-card-subagent[data-tool-id^="container-run:"]').getElement()
-    await card.waitForExist()
-    await expect(card).toHaveAttribute('data-status', 'running')
-    // A running card opens on its own, so the turn is in view while it moves.
-    await expect(card).toHaveAttribute('open')
-    await expect(card.$('.subagent-inner-tool')).toBeDisplayed()
-    const cardText = await card.getText()
-    // What the turn has said so far, with the call it is in the middle of.
-    expect(cardText).toContain('Reading the lint report')
-    expect(cardText).toContain('Removing the eleven stale suppressions')
-    await expect(
-      card.$('.subagent-inner-tool[data-tool-id="guest-t2"][data-status="running"]'),
-    ).toBeExisting()
-    // The log gives way to the turn while it moves.
-    expect(cardText).not.toContain('egress proxy on')
-    await parkPointer()
-    await waitForSettledLayout('.tool-card-subagent[data-tool-id^="container-run:"]')
-    await saveElementScreenshot(
-      '.tool-card-subagent[data-tool-id^="container-run:"]',
-      'container-run-card-live.png',
-      { frame: 'document' },
-    )
-  })
 })

@@ -2,10 +2,12 @@ import { spawn } from 'node:child_process'
 import { mkdir, open, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { SubagentMessage } from '@shared/types'
 import type { ThreadContainerRecord } from '@shared/types/container-run.ts'
 import { connectLocalLine, type LocalLineConnection } from '../local-socket.ts'
 import {
   CONTAINER_RUN_HOST_PROTOCOL,
+  RUN_HOST_FOLLOW_UPS_PROTOCOL,
   runHostSocketPath,
   runHostToAppSchema,
   type AppToRunHost,
@@ -14,7 +16,7 @@ import {
 } from './run-host.ts'
 import type { RunThreadOptions } from './thread-container.ts'
 import type { ApprovalResponse } from '../approval.ts'
-import { crossingAnswer } from './run-control.ts'
+import { attributeUserMessages, crossingAnswer } from './run-control.ts'
 
 /**
  * The app's end of a container run whose host side runs in its own process
@@ -87,9 +89,6 @@ export async function runThroughHost(
   }
 }
 
-/** How long a follow-up waits for the guest to say it took it. */
-const FOLLOW_UP_WAIT_MS = 30_000
-
 /**
  * Attach to a host that is serving a run, and settle as the in-process runner
  * would: with the record, or with the run's failure. A relaunched app follows
@@ -106,8 +105,6 @@ export async function followHost(
     gone?: () => boolean
     /** This app's version, said in its hello. */
     version?: string
-    /** How long a follow-up waits for the guest's word before it counts as not taken. */
-    followUpWaitMs?: number
   } = {},
 ): Promise<ThreadContainerRecord> {
   const connect = deps.connect ?? connectLocalLine<RunHostToApp, AppToRunHost>
@@ -123,6 +120,23 @@ export async function followHost(
   // Follow-ups this window sent the run, by id, waiting for the guest's word (R5).
   const followUps = new Map<number, (taken: boolean) => void>()
   let nextFollowUp = 1
+  // What the host's hello said it speaks: 0 for a host from before hello.
+  let hostProtocol = 0
+  // An older host relays the guest's roles unchecked, so nothing it relays
+  // shows as the user's words.
+  const shown = (messages: SubagentMessage[]): SubagentMessage[] =>
+    hostProtocol >= RUN_HOST_FOLLOW_UPS_PROTOCOL ? messages : attributeUserMessages(messages, [])
+  const sendFollowUp = (text: string): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      if (settled || connection === null) {
+        resolve(false)
+        return
+      }
+      const id = nextFollowUp
+      nextFollowUp += 1
+      followUps.set(id, resolve)
+      connection.send({ t: 'follow-up', id, text })
+    })
   const finish = (outcome: ThreadContainerRecord | Error): void => {
     if (settled) return
     settled = true
@@ -143,16 +157,21 @@ export async function followHost(
         // host: the run's container is not this answer's to clean up.
         if (!message.capabilities.roles.includes('container-run'))
           finish(new Error('Something other than a run host answered on its socket'))
+        else {
+          hostProtocol = message.protocol
+          // Only a host that says it takes follow-ups is sent one; it answers each.
+          if (hostProtocol >= RUN_HOST_FOLLOW_UPS_PROTOCOL) options.onFollowUps?.(sendFollowUp)
+        }
         return
       case 'state':
         for (const line of message.log) options.onLog?.(line)
         if (message.phase !== null) options.onPhase?.(message.phase)
         if (message.transcript && message.transcript.length > 0) {
-          options.onTranscript?.(message.transcript)
+          options.onTranscript?.(shown(message.transcript))
         }
         return
       case 'transcript':
-        options.onTranscript?.(message.messages)
+        options.onTranscript?.(shown(message.messages))
         return
       case 'log':
         options.onLog?.(message.line)
@@ -192,7 +211,7 @@ export async function followHost(
         asked.delete(message.id)
         return
       case 'done':
-        finish(message.record)
+        finish({ ...message.record, transcript: shown(message.record.transcript) })
         return
       case 'failed':
         finish(new Error(message.error))
@@ -233,28 +252,6 @@ export async function followHost(
       live.send({ t: 'attend', on })
     })
   }
-  options.onFollowUps?.(
-    (text) =>
-      new Promise<boolean>((resolve) => {
-        if (settled) {
-          resolve(false)
-          return
-        }
-        const id = nextFollowUp
-        nextFollowUp += 1
-        // The guest answers as soon as it queues a follow-up. A host from an
-        // older build drops a message it cannot read and never answers, so
-        // one with no word in time is not taken, rather than left waiting.
-        const timer = setTimeout(() => {
-          if (followUps.delete(id)) resolve(false)
-        }, deps.followUpWaitMs ?? FOLLOW_UP_WAIT_MS)
-        followUps.set(id, (taken) => {
-          clearTimeout(timer)
-          resolve(taken)
-        })
-        live.send({ t: 'follow-up', id, text })
-      }),
-  )
   const askStop = (): void => {
     live.send({ t: 'stop' })
   }

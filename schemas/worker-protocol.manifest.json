@@ -229,7 +229,7 @@
       }
     },
     "container-run": {
-      "protocol": 1,
+      "protocol": 2,
       "clientToWorker": {
         "approval-answer": [
           "id",

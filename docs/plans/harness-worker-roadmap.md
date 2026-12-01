@@ -439,6 +439,10 @@ Steps:
    the same container with the history so far, and shows in the run's card as the user's
    message before that turn. A follow-up still queued when the run stops is reported in
    the log. The live card carries Stop, which stops the run as the dialog's Stop does.
+   Only text the host sent and the guest took shows as the user's; the guest's own
+   `user` messages show as the agent's. A run host says protocol 2 in its hello when it
+   does this; the app sends no follow-ups to an older host, and shows none of what it
+   relays as the user's.
 
 ### R6. Automations run in the worker
 

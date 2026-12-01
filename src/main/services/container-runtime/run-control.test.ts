@@ -260,6 +260,26 @@ describe("the user's words in a guest's transcript", () => {
     )
   })
 
+  it('leave out a follow-up the guest refused', async () => {
+    const { guest, host } = joined(attendance(() => Promise.resolve(UNAVAILABLE)))
+    assert.equal(guest.nextFollowUp(), null, 'the last turn is over')
+    assert.equal(await host.followUp('Now add a test'), false)
+    assert.deepEqual(host.takenFollowUps(), [])
+    assert.equal(
+      host.attribute([{ id: 'r', role: 'user', content: 'Now add a test', toolCalls: [] }])[0]
+        ?.role,
+      'assistant',
+    )
+  })
+
+  it('stop at a run that stopped: what was waiting is dropped, and nothing more is taken', async () => {
+    const { guest, host } = joined(attendance(() => Promise.resolve(UNAVAILABLE)))
+    assert.equal(await host.followUp('Now add a test'), true)
+    assert.equal(guest.dropFollowUps(), 1)
+    assert.equal(await host.followUp('And a changelog entry'), false)
+    assert.equal(guest.nextFollowUp(), null)
+  })
+
   it('reach the window from a live snapshot as the host attributes them', () => {
     const heard: SubagentMessage[][] = []
     const host = new HostRunControl(
