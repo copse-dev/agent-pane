@@ -8,9 +8,221 @@ import {
   BrowserSessionManager,
   capturePreviewDataUrl,
   captureBrowserScreenshotDataUrl,
+  resizeBrowserViewport,
   setBrowserSessionPlatform,
 } from './session-manager.ts'
 import { getStaticPreviewServer, shutdownStaticPreviewServers } from './static-preview-server.ts'
+
+interface ViewportFixture {
+  window: Parameters<typeof resizeBrowserViewport>[0]
+  size: () => number[]
+  rendererSize: () => number[]
+  polls: () => number
+}
+
+function viewportFixture(
+  capture?: () => Promise<unknown>,
+  maxWidth = 2560,
+  maxHeight = 1600,
+): ViewportFixture {
+  let width = 1280
+  let height = 800
+  let rendererWidth = width
+  let rendererHeight = height
+  let rendererZoom = 1
+  let polls = 0
+  const tab = contents(capture)
+  tab.executeJavaScript = async (code): Promise<unknown> => {
+    const result: unknown = runInNewContext(code, {
+      window: {
+        get innerWidth(): number {
+          return Math.round(rendererWidth / rendererZoom)
+        },
+        get innerHeight(): number {
+          return Math.round(rendererHeight / rendererZoom)
+        },
+      },
+      performance: { now: () => 0 },
+      setTimeout: (callback: () => void) => {
+        polls += 1
+        queueMicrotask(() => {
+          rendererWidth = width
+          rendererHeight = height
+          rendererZoom = tab.zoom()
+          callback()
+        })
+      },
+    })
+    return await result
+  }
+  const window: ViewportFixture['window'] = {
+    setContentSize: (w, h) => {
+      width = Math.min(w, maxWidth)
+      height = Math.min(h, maxHeight)
+    },
+    getContentSize: () => [width, height],
+    webContents: tab,
+  }
+  return {
+    window,
+    size: window.getContentSize,
+    rendererSize: () => [
+      Math.round(rendererWidth / rendererZoom),
+      Math.round(rendererHeight / rendererZoom),
+    ],
+    polls: () => polls,
+  }
+}
+
+describe('browser viewport validation', () => {
+  it('rejects invalid sizes before creating a native window', async () => {
+    const manager = new BrowserSessionManager()
+    await assert.rejects(manager.resize({ width: 0, height: 844 }, 'tab-1'), /240/)
+    assert.deepEqual(manager.listTabs(), [])
+  })
+
+  it('refuses an unknown tab instead of resizing another one', async () => {
+    const manager = new BrowserSessionManager()
+    await assert.rejects(
+      manager.resize({ width: 390, height: 844 }, 'missing'),
+      /unknown browser tab/,
+    )
+    assert.deepEqual(manager.listTabs(), [])
+  })
+
+  it('refuses an empty tab id before resolving or creating a tab', async () => {
+    const manager = new BrowserSessionManager()
+    await assert.rejects(manager.resize({ width: 390, height: 844 }, ''), /explicit tab id/)
+    assert.deepEqual(manager.listTabs(), [])
+  })
+
+  it('waits for renderer acknowledgement and restores desktop bounds', async () => {
+    const fixture = viewportFixture()
+    assert.deepEqual(await resizeBrowserViewport(fixture.window, { width: 390, height: 844 }), {
+      width: 390,
+      height: 844,
+    })
+    assert.equal(fixture.polls(), 1)
+    assert.deepEqual(await resizeBrowserViewport(fixture.window, { width: 1280, height: 800 }), {
+      width: 1280,
+      height: 800,
+    })
+  })
+
+  it('reports measured dimensions when native bounds are clamped', async () => {
+    const fixture = viewportFixture(undefined, 1000, 700)
+    assert.deepEqual(await resizeBrowserViewport(fixture.window, { width: 2560, height: 1600 }), {
+      width: 1000,
+      height: 700,
+    })
+    assert.equal(fixture.polls(), 1)
+  })
+
+  it('keeps canvas previews at the normal reading layout after an agent phone resize', async () => {
+    const layouts: number[][] = []
+    const fixture = viewportFixture(() => {
+      layouts.push(fixture.rendererSize())
+      return Promise.resolve({ data: String(fixture.size()[0]) })
+    })
+    await resizeBrowserViewport(fixture.window, { width: 390, height: 844 })
+    const preview = await capturePreviewDataUrl(fixture.window, decodeImage, 1280)
+    assert.equal(preview, 'data:image/png;base64,1280')
+    assert.deepEqual(layouts, [[640, 400]])
+    assert.deepEqual(fixture.size(), [390, 844])
+    assert.equal(fixture.window.webContents.getZoomFactor(), 1)
+    assert.equal(await captureBrowserScreenshotDataUrl(fixture.window), 'data:image/png;base64,390')
+    assert.deepEqual(layouts.at(-1), [390, 844])
+  })
+
+  it('serializes normal canvas previews around a responsive resize', async () => {
+    const captured = Promise.withResolvers<undefined>()
+    const deliver = Promise.withResolvers<unknown>()
+    const widths: number[] = []
+    const fixture = viewportFixture(() => {
+      const width = fixture.size()[0] ?? 0
+      widths.push(width / fixture.window.webContents.getZoomFactor())
+      if (widths.length === 1) {
+        captured.resolve(undefined)
+        return deliver.promise
+      }
+      return Promise.resolve({ data: String(width) })
+    })
+    const wc = fixture.window.webContents
+    const first = capturePreviewDataUrl(fixture.window, decodeImage, 1280)
+    await captured.promise
+    const resize = resizeBrowserViewport(fixture.window, { width: 390, height: 844 })
+    const second = capturePreviewDataUrl(fixture.window, decodeImage, 1280)
+    assert.deepEqual(fixture.size(), [1280, 800])
+    assert.equal(wc.getZoomFactor(), 2)
+    deliver.resolve({ data: '1280' })
+    assert.equal(await first, 'data:image/png;base64,1280')
+    assert.deepEqual(await resize, { width: 390, height: 844 })
+    assert.equal(await second, 'data:image/png;base64,1280')
+    assert.deepEqual(widths, [640, 640])
+    assert.equal(wc.getZoomFactor(), 1)
+    assert.equal(wc.debugger.isAttached(), false)
+  })
+
+  it('serializes two resizes until each renderer acknowledgement completes', async () => {
+    const fixture = viewportFixture()
+    const wc = fixture.window.webContents
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const execute = wc.executeJavaScript.bind(wc)
+    let calls = 0
+    wc.executeJavaScript = async (code): Promise<unknown> => {
+      if (++calls === 1) {
+        entered.resolve(undefined)
+        await release.promise
+      }
+      return execute(code)
+    }
+    const first = resizeBrowserViewport(fixture.window, { width: 390, height: 844 })
+    await entered.promise
+    const second = resizeBrowserViewport(fixture.window, { width: 1280, height: 800 })
+    assert.deepEqual(fixture.size(), [390, 844])
+    release.resolve(undefined)
+    assert.deepEqual(await first, { width: 390, height: 844 })
+    assert.deepEqual(await second, { width: 1280, height: 800 })
+  })
+
+  it('releases the queue after a timed-out resize so the next preview can complete', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const fixture = viewportFixture()
+    const wc = fixture.window.webContents
+    const execute = wc.executeJavaScript.bind(wc)
+    const entered = Promise.withResolvers<undefined>()
+    wc.executeJavaScript = (): Promise<unknown> => {
+      entered.resolve(undefined)
+      return new Promise(() => {})
+    }
+    const resize = resizeBrowserViewport(fixture.window, { width: 390, height: 844 })
+    const rejected = assert.rejects(resize, /Browser resize timed out/)
+    await entered.promise
+    wc.executeJavaScript = execute
+    const capture = capturePreviewDataUrl(fixture.window, decodeImage, 1280)
+    t.mock.timers.tick(5000)
+    await rejected
+    assert.equal(await capture, 'data:image/png;base64,1280')
+    assert.equal(wc.getZoomFactor(), 1)
+    assert.equal(wc.debugger.isAttached(), false)
+  })
+})
+
+/** A native window boundary for the canvas preview helper. */
+function previewWindow(
+  webContents: Parameters<typeof capturePreviewDataUrl>[0]['webContents'],
+  maxWidth = 1280,
+): Parameters<typeof capturePreviewDataUrl>[0] {
+  let size = [maxWidth, 800]
+  return {
+    webContents,
+    getContentSize: () => size,
+    setContentSize: (width, height): void => {
+      size = [Math.min(width, maxWidth), height]
+    },
+  }
+}
 
 interface FakeImage {
   isEmpty(): boolean
@@ -85,6 +297,41 @@ function contents(
 }
 
 describe('captureBrowserScreenshotDataUrl', () => {
+  it('serializes preview, screenshot, resize and screenshot with acknowledged renderer bounds', async () => {
+    const started = Promise.withResolvers<undefined>()
+    const deliver = Promise.withResolvers<unknown>()
+    const capturedSizes: number[][] = []
+    const fixture = viewportFixture(() => {
+      capturedSizes.push(fixture.rendererSize())
+      if (capturedSizes.length === 1) {
+        started.resolve(undefined)
+        return deliver.promise
+      }
+      return Promise.resolve({ data: String(capturedSizes.length) })
+    })
+    const wc = fixture.window.webContents
+    const preview = capturePreviewDataUrl(fixture.window, decodeImage)
+    await started.promise
+    const desktop = captureBrowserScreenshotDataUrl(fixture.window)
+    const resize = resizeBrowserViewport(fixture.window, { width: 390, height: 844 })
+    const mobile = captureBrowserScreenshotDataUrl(fixture.window)
+    assert.deepEqual(capturedSizes, [[640, 400]])
+    assert.deepEqual(fixture.size(), [1280, 800])
+    deliver.resolve({ data: '1280' })
+    assert.equal(await preview, 'data:image/png;base64,1280')
+    assert.equal(await desktop, 'data:image/png;base64,2')
+    assert.deepEqual(await resize, { width: 390, height: 844 })
+    assert.equal(await mobile, 'data:image/png;base64,3')
+    assert.deepEqual(capturedSizes, [
+      [640, 400],
+      [1280, 800],
+      [390, 844],
+    ])
+    assert.equal(fixture.polls(), 3, 'screenshot must wait for preview zoom restoration')
+    assert.equal(wc.getZoomFactor(), 1)
+    assert.equal(wc.debugger.isAttached(), false)
+  })
+
   it('waits for current renderer bounds and requests a fresh frame instead of the cached copy', async () => {
     const tab = contents()
     const viewport = { innerWidth: 640, innerHeight: 400 }
@@ -128,7 +375,7 @@ describe('captureBrowserScreenshotDataUrl', () => {
       }
       return Promise.resolve({ data: '1280' })
     })
-    const preview = capturePreviewDataUrl(tab, decodeImage)
+    const preview = capturePreviewDataUrl(previewWindow(tab), decodeImage)
     await started.promise
     const screenshot = captureBrowserScreenshotDataUrl({
       webContents: tab,
@@ -185,6 +432,53 @@ describe('captureBrowserScreenshotDataUrl', () => {
       assert.equal(tab.debugger.isAttached(), false)
     }
   })
+
+  for (const stalledStage of ['layout', 'capture'] as const) {
+    it(`bounds stalled ${stalledStage}, ignores late completion and lets the next resize and capture run`, async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const started = Promise.withResolvers<undefined>()
+      const late = Promise.withResolvers<unknown>()
+      let captures = 0
+      const fixture = viewportFixture(() => {
+        captures += 1
+        if (stalledStage === 'capture' && captures === 1) {
+          started.resolve(undefined)
+          return late.promise
+        }
+        return Promise.resolve({ data: '390' })
+      })
+      const wc = fixture.window.webContents
+      const execute = wc.executeJavaScript.bind(wc)
+      if (stalledStage === 'layout') {
+        wc.executeJavaScript = (): Promise<unknown> => {
+          started.resolve(undefined)
+          return late.promise
+        }
+      }
+      const screenshot = captureBrowserScreenshotDataUrl(fixture.window)
+      const rejected = assert.rejects(
+        screenshot,
+        stalledStage === 'layout'
+          ? /Browser screenshot layout timed out/
+          : /Browser screenshot timed out/,
+      )
+      await started.promise
+      wc.executeJavaScript = execute
+      const resize = resizeBrowserViewport(fixture.window, { width: 390, height: 844 })
+      const next = captureBrowserScreenshotDataUrl(fixture.window)
+      t.mock.timers.tick(5000)
+      await rejected
+      assert.deepEqual(await resize, { width: 390, height: 844 })
+      assert.equal(await next, 'data:image/png;base64,390')
+      const expectedCaptures = stalledStage === 'capture' ? 2 : 1
+      assert.equal(captures, expectedCaptures)
+      late.resolve({ data: 'stale' })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.equal(captures, expectedCaptures)
+      assert.equal(wc.getZoomFactor(), 1)
+      assert.equal(wc.debugger.isAttached(), false)
+    })
+  }
 })
 
 describe('scoped preview promotion', () => {
@@ -241,43 +535,33 @@ describe('scoped preview promotion', () => {
 describe('capturePreviewDataUrl', () => {
   it('requests a fresh screenshot rather than copying a cached frame twice', async () => {
     const tab = contents()
-    assert.equal(await capturePreviewDataUrl(tab, decodeImage), 'data:image/png;base64,1280')
+    assert.equal(
+      await capturePreviewDataUrl(previewWindow(tab), decodeImage),
+      'data:image/png;base64,1280',
+    )
     assert.deepEqual(tab.events, ['attach', 'zoom 2', 'layout', 'capture at 2', 'zoom 1', 'detach'])
     assert.equal(tab.debugger.isAttached(), false)
   })
 
   for (const viewportWidth of [1280, 1000]) {
     it(`waits for renderer zoom acknowledgement for a ${String(viewportWidth)}px window`, async () => {
-      let viewport = viewportWidth
-      let polls = 0
-      const tab = contents(() => {
-        assert.equal(viewport, viewportWidth / 2, 'captured the stale desktop layout')
+      const fixture = viewportFixture(() => {
+        assert.equal(
+          fixture.rendererSize()[0],
+          viewportWidth / 2,
+          'captured the stale desktop layout',
+        )
         return Promise.resolve({ data: '1280' })
-      })
-      tab.executeJavaScript = async (code): Promise<unknown> => {
-        const result: unknown = runInNewContext(code, {
-          window: {
-            get innerWidth(): number {
-              return viewport
-            },
-          },
-          performance: { now: () => 0 },
-          setTimeout: (callback: () => void) => {
-            polls += 1
-            queueMicrotask(() => {
-              viewport = viewportWidth / 2
-              callback()
-            })
-          },
-        })
-        return await result
+      }, viewportWidth)
+      if (viewportWidth !== 1280) {
+        await resizeBrowserViewport(fixture.window, { width: viewportWidth, height: 800 })
       }
       assert.equal(
-        await capturePreviewDataUrl(tab, decodeImage, 1280, () => viewportWidth),
+        await capturePreviewDataUrl(fixture.window, decodeImage, 1280),
         'data:image/png;base64,1280',
       )
-      assert.equal(polls, 1)
-      assert.equal(tab.zoom(), 1)
+      assert.equal(fixture.polls(), viewportWidth === 1280 ? 1 : 3)
+      assert.equal(fixture.window.webContents.getZoomFactor(), 1)
     })
   }
 
@@ -299,7 +583,7 @@ describe('capturePreviewDataUrl', () => {
       })
       return await result
     }
-    assert.equal(await capturePreviewDataUrl(tab, decodeImage), null)
+    assert.equal(await capturePreviewDataUrl(previewWindow(tab), decodeImage), null)
     assert.deepEqual(tab.events, ['attach', 'zoom 2', 'zoom 1.25', 'detach'])
   })
 
@@ -316,7 +600,7 @@ describe('capturePreviewDataUrl', () => {
       captureStarted?.()
       return frame
     })
-    const capture = capturePreviewDataUrl(tab, decodeImage)
+    const capture = capturePreviewDataUrl(previewWindow(tab), decodeImage)
     await started
     assert.equal(tab.zoom(), 2)
     deliver?.({ data: '1280' })
@@ -334,7 +618,7 @@ describe('capturePreviewDataUrl', () => {
       captureStarted?.()
       return new Promise<unknown>(() => {})
     })
-    const capture = capturePreviewDataUrl(tab, decodeImage)
+    const capture = capturePreviewDataUrl(previewWindow(tab), decodeImage)
     await started
     t.mock.timers.tick(5000)
     assert.equal(await capture, null)
@@ -358,7 +642,7 @@ describe('capturePreviewDataUrl', () => {
       })
     }
     let outcome: string | null | undefined
-    const capture = capturePreviewDataUrl(tab, decodeImage)
+    const capture = capturePreviewDataUrl(previewWindow(tab), decodeImage)
     void capture.then((value) => {
       outcome = value
     })
@@ -375,7 +659,10 @@ describe('capturePreviewDataUrl', () => {
       false,
     )
     tab.executeJavaScript = (): Promise<unknown> => Promise.resolve()
-    assert.equal(await capturePreviewDataUrl(tab, decodeImage), 'data:image/png;base64,1280')
+    assert.equal(
+      await capturePreviewDataUrl(previewWindow(tab), decodeImage),
+      'data:image/png;base64,1280',
+    )
     assert.equal(tab.zoom(), 1.25)
     assert.equal(tab.events.filter((event) => event.startsWith('capture at')).length, 1)
   })
@@ -403,7 +690,7 @@ describe('capturePreviewDataUrl', () => {
       })
     }
     let settled = false
-    const capture = capturePreviewDataUrl(tab, decodeImage)
+    const capture = capturePreviewDataUrl(previewWindow(tab), decodeImage)
     void capture.then(() => {
       settled = true
     })
@@ -421,7 +708,10 @@ describe('capturePreviewDataUrl', () => {
 
   it('does not detach a debugger that was already attached', async () => {
     const tab = contents(undefined, 1, true)
-    assert.equal(await capturePreviewDataUrl(tab, decodeImage), 'data:image/png;base64,1280')
+    assert.equal(
+      await capturePreviewDataUrl(previewWindow(tab), decodeImage),
+      'data:image/png;base64,1280',
+    )
     assert.equal(tab.debugger.isAttached(), true)
     assert.deepEqual(tab.events, ['zoom 2', 'layout', 'capture at 2', 'zoom 1'])
   })
@@ -429,8 +719,8 @@ describe('capturePreviewDataUrl', () => {
   it('serializes concurrent captures of one tab', async () => {
     const tab = contents()
     await Promise.all([
-      capturePreviewDataUrl(tab, decodeImage),
-      capturePreviewDataUrl(tab, decodeImage),
+      capturePreviewDataUrl(previewWindow(tab), decodeImage),
+      capturePreviewDataUrl(previewWindow(tab), decodeImage),
     ])
     assert.deepEqual(tab.events, [
       'attach',
@@ -450,19 +740,22 @@ describe('capturePreviewDataUrl', () => {
 
   it('restores a non-default zoom and downsizes a high-density bitmap', async () => {
     const tab = contents(() => Promise.resolve({ data: '2560' }), 1.25)
-    assert.equal(await capturePreviewDataUrl(tab, decodeImage, 1280), 'data:image/png;base64,1280')
+    assert.equal(
+      await capturePreviewDataUrl(previewWindow(tab), decodeImage, 1280),
+      'data:image/png;base64,1280',
+    )
     assert.equal(tab.zoom(), 1.25)
   })
 
   it('rejects malformed screenshot responses, empty images and failed commands', async () => {
     for (const result of [{}, { data: 3 }, { data: '0' }]) {
       const tab = contents(() => Promise.resolve(result))
-      assert.equal(await capturePreviewDataUrl(tab, decodeImage), null)
+      assert.equal(await capturePreviewDataUrl(previewWindow(tab), decodeImage), null)
       assert.equal(tab.zoom(), 1)
       assert.equal(tab.debugger.isAttached(), false)
     }
     const tab = contents(() => Promise.reject(new Error('window closed')))
-    assert.equal(await capturePreviewDataUrl(tab, decodeImage), null)
+    assert.equal(await capturePreviewDataUrl(previewWindow(tab), decodeImage), null)
     assert.equal(tab.zoom(), 1)
     assert.equal(tab.debugger.isAttached(), false)
   })
@@ -476,6 +769,6 @@ describe('capturePreviewDataUrl', () => {
     tab.debugger.detach = (): void => {
       throw new Error('Object has been destroyed')
     }
-    assert.equal(await capturePreviewDataUrl(tab, decodeImage), null)
+    assert.equal(await capturePreviewDataUrl(previewWindow(tab), decodeImage), null)
   })
 })

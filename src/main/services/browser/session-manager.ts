@@ -10,7 +10,7 @@ import { DOM_SNAPSHOT_SCRIPT, parsePageSnapshot, renderSnapshot } from './snapsh
 import { expectBoolean, expectRecord, expectString } from '@shared/unknown-value.ts'
 import type { CanvasArtefactIdentity } from '@shared/types/canvas.ts'
 import { CANVAS_TRANSPARENT_ROOT_PROBE, canvasGuestTextCss } from '@shared/canvas/guest-surface.ts'
-import { browserViewportSchema } from '@shared/browser-viewport.ts'
+import { browserViewportSchema, type BrowserViewport } from '@shared/browser-viewport.ts'
 import { previewCapabilityForUrl } from './static-preview-server.ts'
 import { fillBrowserForm, type BrowserFormField } from './browser-form.ts'
 import { withTimeout } from '@copse/std/with-timeout.ts'
@@ -87,19 +87,56 @@ function queueTabOperation<T>(wc: PreviewContents, operation: () => Promise<T>):
 }
 
 /**
- * Capture `wc` as a preview laid out at the preview zoom, then put the tab's
- * zoom back so the agent's own screenshots and snapshots keep the desktop
- * viewport. Returns null instead of throwing, like `capturePreview`.
+ * Capture the normal canvas reading layout, independently of any responsive
+ * viewport the agent selected. Restore both bounds and zoom before releasing
+ * the tab, so later screenshots and snapshots keep that selected viewport.
+ * Returns null instead of throwing, like `capturePreview`.
  */
 export function capturePreviewDataUrl(
-  wc: PreviewContents,
+  window: ViewportWindow,
   decodeImage: (dataUrl: string) => PreviewImage,
   maxWidth = PREVIEW_WIDTH,
-  getViewportWidth: () => number = () => DEFAULT_WIDTH,
 ): Promise<string | null> {
-  return queueTabOperation(wc, () =>
-    captureAtPreviewZoom(wc, decodeImage, maxWidth, getViewportWidth()),
-  )
+  const wc = window.webContents
+  return queueTabOperation(wc, async () => {
+    const [width = DEFAULT_WIDTH, height = DEFAULT_HEIGHT] = window.getContentSize()
+    const zoom = wc.getZoomFactor()
+    const changedBounds = width !== DEFAULT_WIDTH || height !== DEFAULT_HEIGHT
+    try {
+      if (changedBounds) window.setContentSize(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+      return await captureAtPreviewZoom(
+        wc,
+        decodeImage,
+        maxWidth,
+        window.getContentSize()[0] ?? DEFAULT_WIDTH,
+      )
+    } catch {
+      return null
+    } finally {
+      try {
+        if (changedBounds) {
+          window.setContentSize(width, height)
+          // Bounds and zoom setters return before Chromium reflows. Do not let a
+          // following snapshot observe the canvas's temporary reading layout.
+          await waitForBrowserOperation(
+            wc.executeJavaScript(
+              `(async () => {
+              const deadline = performance.now() + 5000;
+              while (Math.abs(window.innerWidth - ${String(width / zoom)}) > 1 || Math.abs(window.innerHeight - ${String(height / zoom)}) > 1) {
+                if (performance.now() >= deadline) throw new Error('Preview viewport restoration did not reach the renderer');
+                await new Promise(resolve => setTimeout(resolve, 0));
+              }
+            })()`,
+              false,
+            ),
+            'Preview viewport restoration timed out',
+          )
+        }
+      } catch {
+        // A missing preview must not fail the canvas render; the tab may have closed.
+      }
+    }
+  })
 }
 
 interface ViewportWindow {
@@ -164,6 +201,39 @@ export function captureBrowserScreenshotDataUrl(
         }
       }
     }
+  })
+}
+
+/** Apply and measure native viewport bounds without racing preview zoom. */
+export async function resizeBrowserViewport(
+  window: ViewportWindow,
+  viewport: BrowserViewport,
+): Promise<BrowserViewport> {
+  const { width, height } = browserViewportSchema.parse(viewport)
+  const wc = window.webContents
+  return queueTabOperation(wc, async () => {
+    wc.setZoomFactor(1)
+    window.setContentSize(width, height)
+    const [contentWidth, contentHeight] = window.getContentSize()
+    const applied = browserViewportSchema.parse({ width: contentWidth, height: contentHeight })
+    // The OS can clamp a native window. Wait for the renderer to acknowledge
+    // the applied content bounds and restored zoom, then report what it sees.
+    return browserViewportSchema.parse(
+      await waitForBrowserOperation(
+        wc.executeJavaScript(
+          `(async () => {
+            const deadline = performance.now() + 5000;
+            while (window.innerWidth !== ${String(applied.width)} || window.innerHeight !== ${String(applied.height)}) {
+              if (performance.now() >= deadline) throw new Error('Browser viewport did not reach the renderer');
+              await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            return { width: window.innerWidth, height: window.innerHeight };
+          })()`,
+          false,
+        ),
+        'Browser resize timed out',
+      ),
+    )
   })
 }
 
@@ -424,6 +494,14 @@ export class BrowserSessionManager {
     return renderSnapshot(parsePageSnapshot(raw))
   }
 
+  async resize(viewport: BrowserViewport, viewId: string): Promise<string> {
+    browserViewportSchema.parse(viewport)
+    if (!viewId) throw new Error('browser_resize requires an explicit tab id')
+    const tab = this.resolveTab(viewId)
+    const measured = await resizeBrowserViewport(tab.window, viewport)
+    return `Resized ${tab.id} to ${String(measured.width)}×${String(measured.height)} CSS pixels. Take a fresh browser_snapshot before interacting.`
+  }
+
   async screenshot(viewId?: string): Promise<BrowserScreenshot> {
     const tab = this.resolveTab(viewId)
     const dataUrl = await captureBrowserScreenshotDataUrl(tab.window)
@@ -454,11 +532,10 @@ export class BrowserSessionManager {
     const tab = this.tabs.find((t) => t.id === viewId)
     if (!tab) return null
     return await capturePreviewDataUrl(
-      tab.window.webContents,
+      tab.window,
       // Resolved inside the capture's try, so a missing platform degrades to null too.
       (dataUrl) => requirePlatform().decodeImage(dataUrl),
       maxWidth,
-      () => tab.window.getContentSize()[0] ?? DEFAULT_WIDTH,
     )
   }
 
