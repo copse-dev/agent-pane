@@ -494,7 +494,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-YD744M45.js";
+} from "./chunk-D2Q5ULK5.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -16222,6 +16222,14 @@ ${progress.log.join("\n")}
     createdAt: progress.startedAt
   };
 }
+function settleWatched(messages) {
+  return messages.map((message2) => ({
+    ...message2,
+    toolCalls: message2.toolCalls.map(
+      (call) => call.status === "running" ? { ...call, status: "error", result: "no result: the run ended before this tool finished" } : call
+    )
+  }));
+}
 function containerRunToolCall(progress) {
   const id = containerRunToolCallId(progress);
   const status = cardStatus2(progress);
@@ -16235,8 +16243,12 @@ function containerRunToolCall(progress) {
     continuedFrom: progress.continuedFrom,
     report: progress.record?.result?.finalText ?? null
   };
-  const transcript = progress.record?.transcript ?? [];
-  const log = logMessage(progress);
+  const ended = progress.phase === "finished" || progress.phase === "failed";
+  const watched = progress.transcript ?? [];
+  const recorded = progress.record?.transcript ?? [];
+  const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched;
+  const watching = !ended && transcript.length > 0;
+  const log = watching ? null : logMessage(progress);
   const session = {
     id: progress.runtimeId ?? id,
     kind: "container",
@@ -80118,7 +80130,9 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
       result.append(emptyNote(accessStatus));
       return result;
     }
-    const decisions = accessGrants.decisions.filter((decision) => decision.verdict !== "observed");
+    const decisions = accessGrants.decisions.filter(
+      (decision) => decision.verdict !== "observed" && !isBrokerEffectKind(decision.kind)
+    );
     const recent = decisions.slice(-4).reverse();
     if (!recent.length) {
       result.append(emptyNote("No recorded decisions for this thread."));
@@ -80586,10 +80600,11 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
     for (const off of offs) off();
   };
 }
-var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN;
+var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN, BROKER_EFFECT_KINDS, isBrokerEffectKind;
 var init_thread_context_panel = __esm({
   "src/renderer/views/thread-context-panel.ts"() {
     init_file_bytes();
+    init_member_of2();
     init_helpers();
     init_icons();
     init_store();
@@ -80618,6 +80633,8 @@ var init_thread_context_panel = __esm({
     };
     titlesKeys = /* @__PURE__ */ new WeakMap();
     CONTEXT_PANEL_HIDDEN = { thread: void 0, related: [] };
+    BROKER_EFFECT_KINDS = ["execution-grant", "credential-use", "network-access"];
+    isBrokerEffectKind = memberOf(BROKER_EFFECT_KINDS);
   }
 });
 
