@@ -1165,14 +1165,6 @@ jobs:
             exit 0
           fi
           npm run coverage:ci
-      # Bundles the turn host as `npm run build` does and runs two turns
-      # against the mock provider (about 5 s). Opt-in so the default unit run
-      # skips the bundle; recorded in tests/env-gates.json.
-      - name: Turn host integration test
-        if: needs.precheck.outputs.unit_mode != 'skip'
-        env:
-          COPSE_TURN_HOST_E2E: '1'
-        run: npm test -- src/main/services/turn-host/turn-host.integration.test.ts
       # The console gets the `dot` reporter (see scripts/run-tests.mts) so a
       # failure is reachable through the job-log API's ~5000-line tail. This is
       # the full TAP for the same run, for when you want the passing detail too.
@@ -1188,6 +1180,15 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+      # Bundles the turn host as `npm run build` does and runs two turns
+      # against the mock provider (about 5 s). Opt-in so the default unit run
+      # skips the bundle; recorded in tests/env-gates.json. It runs after the
+      # TAP upload, because it rewrites the root unit-tests.tap.
+      - name: Turn host integration test
+        if: needs.precheck.outputs.unit_mode != 'skip'
+        env:
+          COPSE_TURN_HOST_E2E: '1'
+        run: npm test -- src/main/services/turn-host/turn-host.integration.test.ts
       # Diagnostic HTML only — coverage:ci / coverage-gate already decided pass/fail.
       # Org artifact-storage quota must not fail the merge gate after a green suite
       # (seen on #1074: CreateArtifact quota error after 0 unit failures).
