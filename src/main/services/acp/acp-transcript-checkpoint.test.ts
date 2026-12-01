@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import type { LLMMessage } from '@copse/llm/wire-types.ts'
 import {
+  type AcpTranscriptCheckpoint,
   checkpointAcpHistory,
   checkpointAcpTranscript,
   unseenAcpTranscript,
@@ -151,4 +155,36 @@ test('hashing a large history lets other work run between slices', async () => {
   ticking = false
   assert.equal(checkpoint.prefixHash, storedHash(large))
   assert.ok(turns >= 4, `expected the event loop to turn while hashing, saw ${String(turns)}`)
+})
+
+test('a remembered prefix does not keep a history its caller has dropped', async () => {
+  setFlagsFromString('--expose-gc')
+  const exposed: unknown = runInNewContext('gc')
+  assert.ok(typeof exposed === 'function')
+  const gc = (): void => {
+    Reflect.apply(exposed, undefined, [])
+  }
+  const histories: Array<WeakRef<LLMMessage>> = []
+  const checkpoint = await (async (): Promise<AcpTranscriptCheckpoint> => {
+    const history = reloaded(varied)
+    const last = history.at(-1)
+    assert.ok(last)
+    histories.push(new WeakRef(last))
+    const stored = await checkpointAcpTranscript(history, 'continue')
+    // The next turn's check finds it by identity while the caller holds it.
+    assert.deepEqual(
+      await unseenAcpTranscript([...history, { role: 'user', content: 'continue' }], stored),
+      [],
+    )
+    return stored
+  })()
+  // Forgetting the thread drops every reference outside the cache.
+  for (let attempt = 0; attempt < 5 && histories[0]?.deref(); attempt++) {
+    await nextTurn()
+    gc()
+  }
+  assert.equal(histories[0]?.deref(), undefined, 'the cache kept a dropped history alive')
+  // A reload from disk still matches the stored checkpoint by content.
+  const afterReload: LLMMessage[] = [...reloaded(varied), { role: 'user', content: 'continue' }]
+  assert.deepEqual(await unseenAcpTranscript(afterReload, checkpoint), [])
 })

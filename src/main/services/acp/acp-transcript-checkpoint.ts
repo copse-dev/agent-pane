@@ -18,15 +18,23 @@ interface PrefixHashState {
 }
 
 /**
- * Recent prefix states, newest first. A thread's history only grows between
- * turns, so the next check usually extends one of these by a message or two
- * instead of rehashing every message (tens of megabytes when the history holds
- * prompt images). Matching is by message identity: history messages are built
- * once and never edited in place, and an edit or reload makes new objects, so
- * an identical object always serializes to the bytes it was hashed with.
+ * Prefix states, keyed by the prefix's last message. A thread's history only
+ * grows between turns, so the next check usually extends one of these by a
+ * message or two instead of rehashing every message (tens of megabytes when
+ * the history holds prompt images).
+ *
+ * Matching is by message identity. History messages are built once, and an
+ * edit or reload makes new objects, so an identical object serializes to the
+ * bytes it was hashed with. The one in-place edit is
+ * `repairToolUseToolResultPairing`, which adds a synthetic result to a tool
+ * message; a prefix hashed before that repair then still matches, so the agent
+ * is sent only the tail it would otherwise have had resent in full.
+ *
+ * The map is weak: an entry, and the messages its snapshot holds, stays only
+ * while the caller still holds the prefix's last message. Once the dispatcher
+ * forgets or reloads a thread's history, its entries go with it.
  */
-const recentPrefixes: PrefixHashState[] = []
-const MAX_RECENT_PREFIXES = 8
+const knownPrefixes = new WeakMap<LLMMessage, PrefixHashState>()
 /** Serialized messages hashed between turns of the event loop. */
 const HASH_SLICE_CHARS = 4 << 20
 
@@ -39,27 +47,28 @@ function sharesPrefix(messages: readonly LLMMessage[], prefix: readonly LLMMessa
 }
 
 function longestKnownPrefix(messages: readonly LLMMessage[]): PrefixHashState | undefined {
-  let best: PrefixHashState | undefined
-  for (const state of recentPrefixes) {
-    if (
-      state.messages.length > (best?.messages.length ?? -1) &&
-      sharesPrefix(messages, state.messages)
-    ) {
-      best = state
+  for (let end = messages.length; end > 0; end--) {
+    const last = messages[end - 1]
+    const state = last && knownPrefixes.get(last)
+    if (state && state.messages.length === end && sharesPrefix(messages, state.messages)) {
+      return state
     }
   }
-  return best
+  return undefined
 }
 
-function rememberPrefix(state: PrefixHashState): void {
-  const existing = recentPrefixes.findIndex(
-    (known) =>
-      known.messages.length === state.messages.length &&
-      sharesPrefix(state.messages, known.messages),
-  )
-  if (existing >= 0) recentPrefixes.splice(existing, 1)
-  recentPrefixes.unshift(state)
-  recentPrefixes.length = Math.min(recentPrefixes.length, MAX_RECENT_PREFIXES)
+function rememberPrefix(state: PrefixHashState, extended: PrefixHashState | undefined): void {
+  const last = state.messages.at(-1)
+  if (!last) return
+  // A thread's checks alternate between the checkpointed slice and the prior
+  // history, each extending the one before. Dropping the prefix this one grew
+  // from keeps one snapshot per thread instead of one per turn; a later check
+  // of exactly that shorter slice just hashes it again.
+  const extendedLast = extended?.messages.at(-1)
+  if (extendedLast && extendedLast !== last && knownPrefixes.get(extendedLast) === extended) {
+    knownPrefixes.delete(extendedLast)
+  }
+  knownPrefixes.set(last, state)
 }
 
 /** Feed one message, comma first unless it opens the array. */
@@ -87,7 +96,7 @@ async function prefixState(messages: readonly LLMMessage[]): Promise<Hash> {
       await yieldToEventLoop()
     }
   }
-  rememberPrefix({ messages: snapshot, hash: hash.copy() })
+  rememberPrefix({ messages: snapshot, hash: hash.copy() }, known)
   return hash
 }
 
