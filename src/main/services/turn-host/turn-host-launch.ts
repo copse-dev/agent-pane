@@ -257,7 +257,7 @@ function stillHolds(store: string, change: ProfileStoreChange): boolean {
   return isDeepStrictEqual(now, before)
 }
 
-export function applyHostStoreWrite(
+export async function applyHostStoreWrite(
   store: string,
   changes: readonly ProfileStoreChange[],
   log: (line: string) => void,
@@ -288,20 +288,27 @@ export function applyHostStoreWrite(
         saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
       }
     } else if (store === 'settings') {
-      const saved = deleted ? deleteSetting(change.key) : setSetting(change.key, change.value)
-      saving.push(
-        saved.then(
-          () => undefined,
-          (error: unknown) => {
-            log(`[turn-host] could not save setting "${change.key}": ${String(error)}`)
-            throw error
-          },
-        ),
+      const saved = (
+        deleted ? deleteSetting(change.key) : setSetting(change.key, change.value)
+      ).then(
+        () => undefined,
+        (error: unknown) => {
+          log(`[turn-host] could not save setting "${change.key}": ${String(error)}`)
+          throw error
+        },
       )
+      // A setting is saved through a queue, and reads as saved only once it
+      // is: a later kept change checks the key against this one's value, so
+      // it waits for this one first.
+      if (options.kept === true)
+        await saved.catch((error: unknown) => {
+          saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
+        })
+      else saving.push(saved)
     } else {
       log(`[turn-host] kept no host write to ${store}.json "${change.key}"`)
     }
   }
   // Settled once every change is on disk; rejects when one is not.
-  return Promise.all(saving).then(() => undefined)
+  await Promise.all(saving)
 }

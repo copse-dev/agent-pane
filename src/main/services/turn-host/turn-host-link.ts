@@ -589,23 +589,25 @@ export class TurnHostLink {
       case 'store-write': {
         const apply = this.deps.applyStoreWrite
         if (apply === undefined) return
-        const applied = (async (): Promise<void> => {
+        const applying = async (): Promise<void> => {
           await apply(message)
-        })()
+        }
         const failed = (error: unknown): void => {
           this.deps.log?.(`[turn-host] could not save a ${message.store} write: ${String(error)}`)
         }
         const seq = message.seq
         if (seq === undefined) {
-          applied.catch(failed)
+          applying().catch(failed)
           return
         }
-        // A write the host kept for an app: it can forget it once it is on
-        // disk. The host forgets every write up to the one named, so say so in
-        // order, and say nothing more once one fails: the next app gets it.
+        // A write the host kept for an app is saved once the one before it is,
+        // since each checks its key against what the one before left. The host
+        // can forget it once it is on disk, and forgets every write up to the
+        // one named, so say so in order, and say nothing more once one fails:
+        // the next app gets it.
         this.keptWritesSaved = this.keptWritesSaved.then(async (allSaved) => {
           try {
-            await applied
+            await applying()
           } catch (error) {
             failed(error)
             return false
