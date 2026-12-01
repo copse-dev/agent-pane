@@ -18,6 +18,7 @@ import {
   createGitHubCredentialBroker,
   GITHUB_CREDENTIAL_REF,
   GITHUB_GRANT_AUDIT_LINES_PER_KIND,
+  GITHUB_BROKER_MAX_CONCURRENT_REQUESTS,
   GITHUB_GRANT_MAX_CONCURRENT_REQUESTS,
   GITHUB_GRANT_TTL_MS,
   readCappedBody,
@@ -333,6 +334,36 @@ describe('GitHub credential broker', () => {
       upstreamCalls.map((c) => `${c.method} ${c.url}`),
       ['GET https://api.github.com/user'],
     )
+  })
+
+  it('caps requests in flight across every grant, not only per grant', async () => {
+    requestTimeoutMs = 300
+    // One broker issues every grant, so they share its cap.
+    const shared = broker()
+    const issueFrom = async (threadId: string): Promise<IssuedGitHubGrant> => {
+      const grant = await shared.issue({
+        principal: humanPrincipal('proj'),
+        projectId: 'proj',
+        threadId,
+        profile: { kind: 'local', containment: 'contained' },
+        stillPermitted: () => permitted,
+      })
+      grants.push(grant)
+      return grant
+    }
+    const busy = await issueFrom('thread-a')
+    const other = await issueFrom('thread-b')
+    const stalled = Array.from({ length: GITHUB_BROKER_MAX_CONCURRENT_REQUESTS }, () =>
+      stalledRequest(busy, 'POST', '/graphql'),
+    )
+    await Promise.all(stalled.map((pending) => pending.waitFor(/100 Continue/, 2_000)))
+    // A second command's grant is under its own cap but not the broker's.
+    assert.equal((await call(other)).status, 429)
+    for (const pending of stalled) {
+      await pending.waitFor(/HTTP\/1\.1 408/, 5_000)
+      await pending.closed
+    }
+    assert.equal((await call(other)).status, 200)
   })
 
   it('reads GraphQL only as a checked POST body', async () => {

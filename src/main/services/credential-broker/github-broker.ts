@@ -58,8 +58,9 @@ export const GITHUB_GRANT_TTL_MS = 60 * 60_000
 const MAX_REQUEST_BYTES = 1024 * 1024
 /**
  * Largest decoded upstream response the main process will hold for one
- * request. With {@link GITHUB_GRANT_MAX_CONCURRENT_REQUESTS} in flight that
- * bounds one grant's buffering at 256 MiB; ordinary API JSON is far smaller.
+ * request. With {@link GITHUB_BROKER_MAX_CONCURRENT_REQUESTS} in flight across
+ * all grants that bounds the broker's buffering at 256 MiB; ordinary API JSON
+ * is far smaller.
  */
 export const MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -76,6 +77,15 @@ export class UpstreamResponseTooLargeError extends Error {
  * hold more than this many megabytes; a request beyond the cap gets a 429.
  */
 export const GITHUB_GRANT_MAX_CONCURRENT_REQUESTS = 16
+
+/**
+ * Requests the broker serves at once across every live grant. Grants are
+ * issued per execution, so without this the main process's buffering would
+ * grow with the number of concurrent contained commands; with it the whole
+ * broker holds at most this many requests, each bounded by
+ * {@link MAX_UPSTREAM_RESPONSE_BYTES}.
+ */
+export const GITHUB_BROKER_MAX_CONCURRENT_REQUESTS = 16
 
 /** How long a client has to send a request's headers and body before a 408. */
 export const GITHUB_BROKER_REQUEST_TIMEOUT_MS = 30_000
@@ -251,6 +261,8 @@ function refuse(response: ServerResponse, status: number, message: string): void
 export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependencies): {
   issue: (request: GitHubGrantRequest) => Promise<IssuedGitHubGrant>
 } {
+  // Shared by every grant this broker issues; see GITHUB_BROKER_MAX_CONCURRENT_REQUESTS.
+  let brokerInFlight = 0
   return {
     issue: async (request): Promise<IssuedGitHubGrant> => {
       // A command outside the sandbox is not brokered; refuse here as well as
@@ -388,11 +400,17 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
           block(res, 429, subject, 'too many requests at once for this grant')
           return
         }
+        if (brokerInFlight >= GITHUB_BROKER_MAX_CONCURRENT_REQUESTS) {
+          block(res, 429, subject, 'too many GitHub requests at once across commands')
+          return
+        }
         inFlight += 1
+        brokerInFlight += 1
         try {
           await relay(req, res, method, path, subject, graphqlBody)
         } finally {
           inFlight -= 1
+          brokerInFlight -= 1
         }
       }
 
