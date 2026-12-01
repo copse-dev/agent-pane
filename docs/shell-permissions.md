@@ -1120,10 +1120,12 @@ copy names the origin/host and whether approval covers one request, the chat's b
 or a persistent Settings grant. Provider-host approval always persists, so its action is labeled
 “Always allow host”. Browser origin grants cover the chat's browser session even without remembering.
 
-Static sandbox escapes, agent-expected escapes, and retries after a sandbox failure all list
-what approving changes, one property per line: files (this project only → everything the
-account can open), network (only hosts the sandbox already allows → any host) and isolation
-(the project sandbox → none). The list is derived from the same runtime capability snapshot the
+Static sandbox escapes, agent-expected escapes, retries after a sandbox failure, and package
+installs or `npx` runs that leave the sandbox all list what approving changes, one property per
+line: files (this project only → everything the account can open), network (none, except hosts
+another approved command has opened → any host) and isolation (the project sandbox → none). An
+install or `npx` prompt with no project sandbox to leave keeps the general account-access
+sentence instead. The list is derived from the same runtime capability snapshot the
 execution audit records (`runtime-prompt.ts`), so the prompt cannot promise a property the
 runtime does not report. An ordinary shell prompt for an SSH workspace opens by naming the host
 (its label and `user@address`) and saying Copse adds no sandbox there: the command can read and

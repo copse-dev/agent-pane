@@ -93,7 +93,9 @@ describe('outside-sandbox approval copy', () => {
     expect(advice).toContain(
       'Files: this project only → everything your account can open on this computer',
     )
-    expect(advice).toContain('Network: only hosts the sandbox already allows → any host')
+    expect(advice).toContain(
+      'Network: none, except hosts another approved command has opened → any host',
+    )
     expect(advice).toContain('Isolation: the project sandbox → none')
 
     await saveElementScreenshot('#approval-dialog', 'outside-sandbox-runtime-change-approval.png')

@@ -1872,6 +1872,7 @@ export async function ensureShellCommandPermitted(
             ...shellPromptToApprovalFields(
               formatEphemeralRunnerPromptParts(command, {
                 outsideSandbox: outsideSandbox || !sandboxEnabled,
+                leavesSandbox: sandboxEnabled && outsideSandbox,
               }),
             ),
             subject: SHELL_DECISION_SUBJECT,
@@ -1884,6 +1885,7 @@ export async function ensureShellCommandPermitted(
             ...shellPromptToApprovalFields(
               formatInstallPromptParts(command, {
                 outsideSandbox: outsideSandbox || !sandboxEnabled,
+                leavesSandbox: sandboxEnabled && outsideSandbox,
                 safeInstall,
                 jsManager: install.jsManager,
               }),
@@ -1907,9 +1909,14 @@ export async function ensureShellCommandPermitted(
         title: 'Run shell command?',
         type: 'shell',
         ...shellPromptToApprovalFields(
-          outsideSandbox || !sandboxEnabled
+          outsideSandbox
             ? formatExternalSandboxPromptParts(command, effectiveReasons)
-            : formatShellPromptParts(command, effectiveReasons),
+            : !sandboxEnabled
+              ? // Nothing contains this command (no local sandbox, or an SSH
+                // host): name where it runs rather than describe leaving a
+                // sandbox it was never in.
+                formatShellPromptParts(command, effectiveReasons, false, shellPromptRuntime(false))
+              : formatShellPromptParts(command, effectiveReasons),
         ),
         subject: SHELL_DECISION_SUBJECT,
         scope: outsideSandbox || !sandboxEnabled ? 'external' : 'sandbox',

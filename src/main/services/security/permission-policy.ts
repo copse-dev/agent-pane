@@ -666,6 +666,17 @@ export function formatGuardedYoloHarmPromptAdvice(reasons: string[]): string {
 }
 
 /**
+ * The closing section of an install or package-runner prompt that runs
+ * unsandboxed. Leaving an active project sandbox lists what widens, as the other
+ * escape prompts do; with no sandbox to leave, the general account-access
+ * sentence is the accurate one.
+ */
+function outsideSandboxWarning(opts: { outsideSandbox: boolean; leavesSandbox: boolean }): string {
+  if (opts.leavesSandbox) return `\n\n${sandboxEscapeChangeSection()}`
+  return opts.outsideSandbox ? `\n\n${UNSANDBOXED_ACCESS_WARNING}` : ''
+}
+
+/**
  * Approval body for a detected package install. Installs always need the network,
  * so the generic "external command" reason list (and its nested parentheticals)
  * just adds noise — this states plainly that it's an install, where it runs, and
@@ -674,7 +685,13 @@ export function formatGuardedYoloHarmPromptAdvice(reasons: string[]): string {
  */
 export function formatInstallPromptParts(
   command: string,
-  opts: { outsideSandbox: boolean; safeInstall: boolean; jsManager: boolean },
+  opts: {
+    outsideSandbox: boolean
+    /** True when the project sandbox is on and this command leaves it (not merely absent). */
+    leavesSandbox: boolean
+    safeInstall: boolean
+    jsManager: boolean
+  },
 ): ShellPromptParts {
   const access = opts.outsideSandbox
     ? 'It runs once outside the project sandbox with network access.'
@@ -683,9 +700,7 @@ export function formatInstallPromptParts(
     opts.safeInstall && opts.jsManager ? '\n\nInstall lifecycle scripts are disabled.' : ''
   return {
     command: command.trim(),
-    bodyAdvice:
-      `This installs packages. ${access}${scripts}` +
-      (opts.outsideSandbox ? `\n\n${UNSANDBOXED_ACCESS_WARNING}` : ''),
+    bodyAdvice: `This installs packages. ${access}${scripts}${outsideSandboxWarning(opts)}`,
     bodyFooter: 'Allow this install?',
   }
 }
@@ -697,16 +712,18 @@ export function formatInstallPromptParts(
  */
 export function formatEphemeralRunnerPromptParts(
   command: string,
-  opts: { outsideSandbox: boolean },
+  opts: {
+    outsideSandbox: boolean
+    /** True when the project sandbox is on and this command leaves it (not merely absent). */
+    leavesSandbox: boolean
+  },
 ): ShellPromptParts {
   const access = opts.outsideSandbox
     ? 'It runs once outside the project sandbox with network access.'
     : 'It may reach the network.'
   return {
     command: command.trim(),
-    bodyAdvice:
-      `This may download and run code from the network. ${access}` +
-      (opts.outsideSandbox ? `\n\n${UNSANDBOXED_ACCESS_WARNING}` : ''),
+    bodyAdvice: `This may download and run code from the network. ${access}${outsideSandboxWarning(opts)}`,
     bodyFooter: 'Allow this command?',
   }
 }

@@ -21,6 +21,8 @@ import {
   WEB_ALLOW_USER_APPROVAL_SETTING,
 } from './web-origin-policy.ts'
 import { detectSandboxFailure } from './sandbox-failure.ts'
+import { sandboxEscapeChangeSection } from './runtime-prompt.ts'
+import { UNSANDBOXED_ACCESS_WARNING } from '@shared/approval-copy.ts'
 import { REASON_RECURSIVE_DELETE } from './shell-scope.ts'
 import {
   clearMcpToolPermissionTargets,
@@ -1863,6 +1865,34 @@ describe('ensureShellCommandPermitted — SSH workspace execution target', () =>
     assert.match(advice, /reach any network that host can\./)
     assert.match(advice, /SSH keys in your local agent, which Copse forwards to this host\./)
   })
+  it('names the SSH host, not a local sandbox escape, for a dangerous SSH command', async () => {
+    // Auto-run's harm prompt used the sandbox-escape copy whenever nothing
+    // contained the command, so an SSH command was told it was leaving this
+    // computer's sandbox for this computer's files.
+    setPermissionGateForTests(null)
+    await setSetting('safetyClassifierEnabled', false)
+    const restore = await useSshProject()
+    await setSetting('sshWorkspaceHosts', [
+      { id: 'dev', label: 'Dev', host: 'dev.example.com', user: 'alice', forwardAgent: true },
+    ])
+    let advice = ''
+    setApprovalHandler((request) => {
+      advice = request.bodyAdvice ?? ''
+      return Promise.resolve({ approved: false, remember: false })
+    })
+    try {
+      await ensureShellCommandPermitted('rm -rf build', { sandboxEnabled: true, autoRun: true })
+    } finally {
+      setApprovalHandler(null)
+      restore()
+      await setSetting('sshWorkspaceEnabled', false)
+      await setSetting('sshWorkspaceHosts', [])
+    }
+    assert.match(advice, /^This runs on Dev \(alice@dev\.example\.com\) over SSH/)
+    assert.match(advice, /SSH keys in your local agent/)
+    assert.doesNotMatch(advice, /on this computer|Approving changes how it runs/)
+  })
+
   it("keeps a turn on its own project's target when the window switches projects", async () => {
     // A turn in a local project, with the user switching the window to an SSH
     // project between the gate's decision and the spawn. Both must still see
@@ -3662,6 +3692,7 @@ describe('formatInstallPromptParts', () => {
   it('keeps the command isolated from nested external reason list copy', () => {
     const parts = formatInstallPromptParts('npm install', {
       outsideSandbox: false,
+      leavesSandbox: false,
       safeInstall: true,
       jsManager: true,
     })
@@ -3675,6 +3706,7 @@ describe('formatInstallPromptParts', () => {
   it('states that JS install scripts are disabled and makes no scanning claim', () => {
     const parts = formatInstallPromptParts('npm install', {
       outsideSandbox: false,
+      leavesSandbox: false,
       safeInstall: true,
       jsManager: true,
     })
@@ -3685,6 +3717,7 @@ describe('formatInstallPromptParts', () => {
   it('omits the scripts note for non-JS managers', () => {
     const parts = formatInstallPromptParts('pip install requests', {
       outsideSandbox: false,
+      leavesSandbox: false,
       safeInstall: true,
       jsManager: false,
     })
@@ -3694,6 +3727,7 @@ describe('formatInstallPromptParts', () => {
   it('explains the sandbox exit only when running outside it', () => {
     const outside = formatInstallPromptParts('npm install', {
       outsideSandbox: true,
+      leavesSandbox: true,
       safeInstall: true,
       jsManager: true,
     })
@@ -3702,15 +3736,39 @@ describe('formatInstallPromptParts', () => {
     assert.doesNotMatch(outside.bodyAdvice ?? '', /macOS|Linux/)
     const inside = formatInstallPromptParts('npm install', {
       outsideSandbox: false,
+      leavesSandbox: false,
       safeInstall: true,
       jsManager: true,
     })
     assert.ok(!inside.bodyAdvice?.includes('project sandbox'))
   })
 
+  it('lists what widens when the install leaves an active sandbox', () => {
+    const leaving = formatInstallPromptParts('npm install', {
+      outsideSandbox: true,
+      leavesSandbox: true,
+      safeInstall: true,
+      jsManager: true,
+    })
+    assert.ok(leaving.bodyAdvice?.includes(sandboxEscapeChangeSection()))
+    assert.ok(!leaving.bodyAdvice?.includes(UNSANDBOXED_ACCESS_WARNING))
+  })
+
+  it('keeps the account-access sentence when there is no sandbox to leave', () => {
+    const unsandboxed = formatInstallPromptParts('npm install', {
+      outsideSandbox: true,
+      leavesSandbox: false,
+      safeInstall: true,
+      jsManager: true,
+    })
+    assert.ok(unsandboxed.bodyAdvice?.includes(UNSANDBOXED_ACCESS_WARNING))
+    assert.ok(!unsandboxed.bodyAdvice?.includes('Approving changes how it runs'))
+  })
+
   it('drops the scripts note when safe install is off in Settings', () => {
     const parts = formatInstallPromptParts('npm install', {
       outsideSandbox: false,
+      leavesSandbox: false,
       safeInstall: false,
       jsManager: true,
     })
@@ -3765,6 +3823,7 @@ describe('formatEphemeralRunnerPromptParts', () => {
   it('describes fetch-and-run rather than installing project dependencies', () => {
     const parts = formatEphemeralRunnerPromptParts('npx tsc --noEmit', {
       outsideSandbox: true,
+      leavesSandbox: true,
     })
     assert.equal(parts.command, 'npx tsc --noEmit')
     assert.ok(parts.bodyAdvice?.includes('download and run code from the network'))
@@ -3773,8 +3832,26 @@ describe('formatEphemeralRunnerPromptParts', () => {
     assert.ok(!parts.bodyFooter.includes('Allow this install?'))
   })
 
+  it('lists what widens only when it leaves an active sandbox', () => {
+    const leaving = formatEphemeralRunnerPromptParts('npx tsc', {
+      outsideSandbox: true,
+      leavesSandbox: true,
+    })
+    assert.ok(leaving.bodyAdvice?.includes(sandboxEscapeChangeSection()))
+    assert.ok(!leaving.bodyAdvice?.includes(UNSANDBOXED_ACCESS_WARNING))
+    const unsandboxed = formatEphemeralRunnerPromptParts('npx tsc', {
+      outsideSandbox: true,
+      leavesSandbox: false,
+    })
+    assert.ok(unsandboxed.bodyAdvice?.includes(UNSANDBOXED_ACCESS_WARNING))
+    assert.ok(!unsandboxed.bodyAdvice?.includes('Approving changes how it runs'))
+  })
+
   it('makes no scanning claim', () => {
-    const parts = formatEphemeralRunnerPromptParts('npx eslint .', { outsideSandbox: false })
+    const parts = formatEphemeralRunnerPromptParts('npx eslint .', {
+      outsideSandbox: false,
+      leavesSandbox: false,
+    })
     assert.doesNotMatch(parts.bodyAdvice ?? '', /firewall|malware|advisor|scan|lifecycle/i)
   })
 })

@@ -19,7 +19,7 @@ describe('runtime prompt copy', () => {
       ),
       [
         'Files: this project only → everything your account can open on this computer',
-        'Network: only hosts the sandbox already allows → any host',
+        'Network: none, except hosts another approved command has opened → any host',
         'Isolation: the project sandbox → none',
       ],
     )

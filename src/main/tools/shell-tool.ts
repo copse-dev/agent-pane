@@ -481,7 +481,9 @@ export const runShellTool = defineTool({
       !outsideSandbox &&
       (expects_sandbox_block === true || cachedAdvice !== null)
     ) {
-      const escalation = shellExpectedBlockEscalation(command, cwd, sandboxEnabled)
+      // An SSH command has no local sandbox to leave, so it is never offered the
+      // up-front escape (whose copy describes this computer's sandbox).
+      const escalation = shellExpectedBlockEscalation(command, cwd, sandboxEnabled && !isRemote)
       if (escalation.eligible) {
         const reasons =
           cachedAdvice === null ? escalation.reasons : [cachedAdvice, ...escalation.reasons]

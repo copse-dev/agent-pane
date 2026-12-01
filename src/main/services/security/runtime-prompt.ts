@@ -26,7 +26,9 @@ const FILESYSTEM: Labels<'filesystem'> = {
 
 const NETWORK: Labels<'network'> = {
   none: 'none',
-  'global-allowlist': 'only hosts the sandbox already allows',
+  // A contained command starts with no allowed domains; it reaches a host only
+  // while another approved command has widened the sandbox's shared scope.
+  'global-allowlist': 'none, except hosts another approved command has opened',
   'per-execution-broker': 'only hosts approved for this command',
   unrestricted: 'any host',
 }
