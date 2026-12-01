@@ -245,7 +245,8 @@ export async function resumeInterruptedTurns(
  * the tool itself mints: a generated id), so a window that keeps an item's
  * text cannot smuggle its own id, status, check or assignment in. A status the
  * interrupted run set after main last committed its history is not provable,
- * so that restart asks a person first.
+ * so that restart asks a person first. An item a later checklist call removed
+ * does not count, whatever an earlier call wrote.
  */
 export function savedStateMatchesHistory(
   history: readonly LLMMessage[],
@@ -260,23 +261,38 @@ export function savedStateMatchesHistory(
   }
   if (todos.length === 0) return true
   const written = new Map<string, Record<string, unknown>[]>()
+  // The plan as the agent's calls leave it, replayed the way the checklist
+  // tool applies them: a full replace keeps completed items and drops the
+  // rest, a merge patches by id. An item a later call removed is not one the
+  // agent still means, so a window cannot restore it.
+  let plan = new Map<string, { content: string; status: unknown }>()
+  let unnamed = 0
   for (const message of history) {
     if (message.role !== 'assistant' || typeof message.content === 'string') continue
     for (const call of message.content) {
       if (call.name !== TODOS_TOOL_NAME || !isRecord(call.args)) continue
       const items = call.args['todos']
       if (!Array.isArray(items)) continue
+      if (call.args['merge'] !== true) {
+        plan = new Map([...plan].filter(([, item]) => item.status === 'completed'))
+      }
       for (const item of items) {
         if (!isRecord(item) || typeof item['content'] !== 'string') continue
         const same = written.get(item['content'])
         if (same) same.push(item)
         else written.set(item['content'], [item])
+        const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
+        plan.set(id === '' ? `\0unnamed:${String(unnamed++)}` : id, {
+          content: item['content'],
+          status: item['status'],
+        })
       }
     }
   }
+  const planned = new Set([...plan.values()].map((item) => item.content))
   return todos.every((todo) => {
     const items = written.get(todo.content)
-    if (!items) return false
+    if (!items || !planned.has(todo.content)) return false
     if (!TODO_STATUSES.has(todo.status)) return false
     // The status must be one the agent gave this item, or the `in_progress`
     // main's acceptance check puts back on a checked item it marked completed.
