@@ -168,6 +168,7 @@ describe('productive run budget and explicit checkpoint continuation', function 
     resetUserData()
     seedEmptyProject(root, PROJECT)
     writeSettings({
+      windowBounds: { width: 1280, height: 900 },
       model: MODEL,
       smallTasksModel: 'budget-fixture:titles',
       nextStepSuggestionEnabled: false,
@@ -366,56 +367,66 @@ describe('productive run budget and explicit checkpoint continuation', function 
     )
     await parkPointer()
     await saveAppScreenshot('run-budget-exhausted-plan-summary.png')
-    await saveAppScreenshot('run-budget-exhausted-plan-recovery.png', undefined, async () => {
-      const frame = await frameInTranscript(['[data-turn-recovery-card]'])
-      assert.ok(frame.fits, `the recovery card must fit the transcript: ${JSON.stringify(frame)}`)
-      const bounds = await browser.execute(() => {
-        const recovery = document.querySelector('[data-turn-recovery-card]')
-        const list = document.querySelector('.messages-list')
-        const app = document.getElementById('app')
-        const composer = document.getElementById('input-bar')
-        const button = recovery?.querySelector('button')
-        if (!recovery || !list || !app || !composer || !button)
-          throw new Error('The recovery view is missing')
-        const cardRect = recovery.getBoundingClientRect()
-        const listRect = list.getBoundingClientRect()
-        const appRect = app.getBoundingClientRect()
-        const composerRect = composer.getBoundingClientRect()
-        const buttonRect = button.getBoundingClientRect()
-        return {
-          top: cardRect.top,
-          bottom: cardRect.bottom,
-          cardHeight: cardRect.height,
-          cardClientHeight: recovery.clientHeight,
-          cardScrollHeight: recovery.scrollHeight,
-          visibleTop: Math.max(listRect.top, appRect.top),
-          visibleBottom: Math.min(listRect.bottom, appRect.bottom, composerRect.top),
-          listTop: listRect.top,
-          listBottom: listRect.bottom,
-          listClientHeight: list.clientHeight,
-          listScrollHeight: list.scrollHeight,
-          listScrollTop: list.scrollTop,
-          listOverflow: getComputedStyle(list).overflowY,
-          appTop: appRect.top,
-          appBottom: appRect.bottom,
-          appWidth: appRect.width,
-          appHeight: appRect.height,
-          composerTop: composerRect.top,
-          buttonTop: buttonRect.top,
-          buttonBottom: buttonRect.bottom,
-          windowWidth: window.innerWidth,
-          windowHeight: window.innerHeight,
-        }
-      })
-      // Match frameInTranscript's one-pixel allowance for fractional scroll rounding.
-      assert.ok(
-        bounds.top >= bounds.visibleTop - 1 && bounds.bottom <= bounds.visibleBottom + 1,
-        `the complete recovery card must fit the captured scrollport after resize: ${JSON.stringify(bounds)}`,
-      )
-      assert.ok(
-        bounds.buttonTop >= bounds.visibleTop && bounds.buttonBottom <= bounds.visibleBottom,
-        `Continue task must be fully visible: ${JSON.stringify(bounds)}`,
-      )
-    })
+    await saveAppScreenshot(
+      'run-budget-exhausted-plan-recovery.png',
+      { width: 1280, height: 900 },
+      async () => {
+        const frame = await frameInTranscript([
+          '.msg-assistant .message-text',
+          '[data-turn-recovery-card]',
+        ])
+        assert.ok(
+          frame.fits,
+          `the full limit explanation and recovery card must fit the transcript: ${JSON.stringify(frame)}`,
+        )
+        const bounds = await browser.execute(() => {
+          const recovery = document.querySelector('[data-turn-recovery-card]')
+          const list = document.querySelector('.messages-list')
+          const app = document.getElementById('app')
+          const composer = document.getElementById('input-bar')
+          const button = recovery?.querySelector('button')
+          if (!recovery || !list || !app || !composer || !button)
+            throw new Error('The recovery view is missing')
+          const cardRect = recovery.getBoundingClientRect()
+          const listRect = list.getBoundingClientRect()
+          const appRect = app.getBoundingClientRect()
+          const composerRect = composer.getBoundingClientRect()
+          const buttonRect = button.getBoundingClientRect()
+          return {
+            top: cardRect.top,
+            bottom: cardRect.bottom,
+            cardHeight: cardRect.height,
+            cardClientHeight: recovery.clientHeight,
+            cardScrollHeight: recovery.scrollHeight,
+            visibleTop: Math.max(listRect.top, appRect.top),
+            visibleBottom: Math.min(listRect.bottom, appRect.bottom, composerRect.top),
+            listTop: listRect.top,
+            listBottom: listRect.bottom,
+            listClientHeight: list.clientHeight,
+            listScrollHeight: list.scrollHeight,
+            listScrollTop: list.scrollTop,
+            listOverflow: getComputedStyle(list).overflowY,
+            appTop: appRect.top,
+            appBottom: appRect.bottom,
+            appWidth: appRect.width,
+            appHeight: appRect.height,
+            composerTop: composerRect.top,
+            buttonTop: buttonRect.top,
+            buttonBottom: buttonRect.bottom,
+            windowWidth: window.innerWidth,
+            windowHeight: window.innerHeight,
+          }
+        })
+        // Match frameInTranscript's one-pixel allowance for fractional scroll rounding.
+        assert.ok(
+          bounds.top >= bounds.visibleTop - 1 && bounds.bottom <= bounds.visibleBottom + 1,
+          `the complete recovery card must fit the captured scrollport after resize: ${JSON.stringify(bounds)}`,
+        )
+        assert.ok(
+          bounds.buttonTop >= bounds.visibleTop && bounds.buttonBottom <= bounds.visibleBottom,
+          `Continue task must be fully visible: ${JSON.stringify(bounds)}`,
+        )
+      },
+    )
   })
 })
