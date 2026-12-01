@@ -144,4 +144,6 @@ export interface ContainerRunProgress {
   continuedFrom: string | null
   /** Set on a run that ended because the user stopped it, not because it failed. */
   stoppedByUser?: boolean
+  /** The window answers the run's questions while it runs, instead of their waiting for review. */
+  attended?: boolean
 }

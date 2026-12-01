@@ -846,7 +846,18 @@ function requestApprovalUnobserved(
       ),
     )
   }
-  return answered(requestApprovalInteractive(req, signal))
+  return answered(
+    requestApprovalInteractive(req, signal).then((response) =>
+      // Nobody answered, and the thread has gone unattended while the prompt
+      // was open (a container run nobody attends any more, R5): defer it, as
+      // it would have been had the run been unattended when it asked.
+      response.resolution === 'unavailable' &&
+      deferringThread !== null &&
+      isDeferralModeActive(deferringThread)
+        ? deferInsteadOfPrompting(req, deferringThread, projectId, () => Promise.resolve(response))
+        : response,
+    ),
+  )
 }
 
 function requestApprovalInteractive(

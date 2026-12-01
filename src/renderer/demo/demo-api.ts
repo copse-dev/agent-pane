@@ -752,6 +752,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           continuedFrom: request.continueFrom ?? null,
         }),
       stopRun: () => resolved(null),
+      attendRun: () => resolved(null),
       adoptRun: () =>
         resolved({
           applied: [
@@ -1148,6 +1149,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           incomplete: false,
         }),
       cancelRequestSearch: () => resolvedVoid(),
+      // Demo transcripts carry their images inline; there is no thread store.
+      storedToolImage: () => Promise.resolve(null),
       loadMessages: (_projectId: string, threadId: string) =>
         scenario.holdThreadHydration === true
           ? new Promise<never>(() => undefined)
