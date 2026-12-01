@@ -64,6 +64,14 @@ const MAX_REQUEST_BYTES = 1024 * 1024
  */
 export const MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024
 
+/** The upstream request outlived its deadline and was aborted. */
+export class UpstreamTimeoutError extends Error {
+  constructor() {
+    super('upstream request timed out')
+    this.name = 'UpstreamTimeoutError'
+  }
+}
+
 /** The upstream response exceeded {@link MAX_UPSTREAM_RESPONSE_BYTES}. */
 export class UpstreamResponseTooLargeError extends Error {
   constructor() {
@@ -89,6 +97,13 @@ export const GITHUB_BROKER_MAX_CONCURRENT_REQUESTS = 16
 
 /** How long a client has to send a request's headers and body before a 408. */
 export const GITHUB_BROKER_REQUEST_TIMEOUT_MS = 30_000
+
+/**
+ * How long one upstream request, body included, may take before the broker
+ * aborts it and answers 504. Without it a stalled upstream would hold its
+ * slot in {@link GITHUB_BROKER_MAX_CONCURRENT_REQUESTS} for good.
+ */
+export const GITHUB_BROKER_UPSTREAM_TIMEOUT_MS = 60_000
 
 /**
  * Audit lines of each kind (`credential-use`, `network-access`) one grant
@@ -132,6 +147,8 @@ export interface UpstreamRequest {
   readonly method: string
   readonly headers: Readonly<Record<string, string>>
   readonly body?: Buffer
+  /** Aborted at the request's deadline or when its grant is released. */
+  readonly signal: AbortSignal
 }
 
 export interface UpstreamResponse {
@@ -155,6 +172,8 @@ export interface GitHubBrokerDependencies {
   stateDir: () => string
   /** Deadline for a request's headers and body ({@link GITHUB_BROKER_REQUEST_TIMEOUT_MS}). */
   requestTimeoutMs: number
+  /** Deadline for one upstream request ({@link GITHUB_BROKER_UPSTREAM_TIMEOUT_MS}). */
+  upstreamTimeoutMs: number
 }
 
 /** A read-only grant for one contained local execution, matching `gh_api_read`. */
@@ -190,6 +209,7 @@ export async function fetchUpstream(request: UpstreamRequest): Promise<UpstreamR
     headers: request.headers,
     ...(request.body && request.body.length > 0 ? { body: new Uint8Array(request.body) } : {}),
     redirect: 'manual',
+    signal: request.signal,
   })
   return {
     status: response.status,
@@ -296,6 +316,8 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
       } satisfies Partial<RecordDecisionInput>
       let revoked = false
       let inFlight = 0
+      // Aborted when the grant is released, so a stalled request ends with it.
+      const upstreamControllers = new Set<AbortController>()
 
       // A contained loop can make requests for the grant's whole hour, so the
       // spine gets the first few lines of each kind and then one count.
@@ -443,23 +465,45 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
         }
         headers['authorization'] = `token ${token}`
         let upstream: UpstreamResponse
+        const controller = new AbortController()
+        upstreamControllers.add(controller)
+        let timer: NodeJS.Timeout | undefined
+        // Race the deadline rather than trust the upstream to honour the
+        // signal, so the request's slot is freed on time either way.
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            controller.abort()
+            reject(new UpstreamTimeoutError())
+          }, dependencies.upstreamTimeoutMs)
+        })
         try {
-          upstream = await dependencies.upstream({
-            url: `${GITHUB_API_ORIGIN}${path}`,
-            method,
-            headers,
-            ...(body.length > 0 ? { body } : {}),
-          })
+          upstream = await Promise.race([
+            dependencies.upstream({
+              url: `${GITHUB_API_ORIGIN}${path}`,
+              method,
+              headers,
+              ...(body.length > 0 ? { body } : {}),
+              signal: controller.signal,
+            }),
+            deadline,
+          ])
         } catch (error) {
-          block(
-            res,
-            502,
-            subject,
-            error instanceof UpstreamResponseTooLargeError
-              ? 'upstream response too large to relay'
-              : 'upstream request failed',
-          )
+          if (error instanceof UpstreamTimeoutError) {
+            block(res, 504, subject, 'upstream request timed out')
+          } else {
+            block(
+              res,
+              502,
+              subject,
+              error instanceof UpstreamResponseTooLargeError
+                ? 'upstream response too large to relay'
+                : 'upstream request failed',
+            )
+          }
           return
+        } finally {
+          clearTimeout(timer)
+          upstreamControllers.delete(controller)
         }
         for (const [name, value] of upstream.headers) {
           if (!DROPPED_RESPONSE_HEADERS.has(name.toLowerCase())) res.appendHeader(name, value)
@@ -538,6 +582,7 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
         release: (): Promise<void> => {
           released ??= (async (): Promise<void> => {
             revoked = true
+            for (const controller of upstreamControllers) controller.abort()
             recordUnrecordedCounts()
             await new Promise<void>((resolve) => {
               server.close(() => {

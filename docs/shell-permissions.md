@@ -1040,7 +1040,7 @@ token) and replays the request to `https://api.github.com`.
   Requests must be plain REST paths, checked as `gh_api_read` checks its endpoint (no `.` or `..`
   segments), and a `gh auth token` lookup is reused for at most 30 seconds, so a `gh auth logout`
   reaches the broker too. The broker relays at most 16 MiB of decoded response per request and
-  answers 502 above that, and serves at most 16 requests at once across all grants (429 beyond). An automation run's commands get no grant at all
+  answers 502 above that, and serves at most 16 requests at once across all grants (429 beyond). It aborts an upstream request that takes longer than 60 seconds (504), and releasing a grant aborts that grant's requests still in flight, so a stalled upstream cannot hold a slot. An automation run's commands get no grant at all
   ([decision 11](plans/execution-runtime-security.md#binding-decisions)); they still lose the raw
   tokens. Neither does a contained background task that binds a port: it runs in its own host
   process, which drops the raw token variables from its own environment and the task's.

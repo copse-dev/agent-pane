@@ -17,7 +17,10 @@ import { setSetting } from '../storage/settings.ts'
 import type { ThreadExecutionContext } from '../thread-execution-context-store.ts'
 import { runWithToolAvailability } from '../tool-availability.ts'
 import type { RecordDecisionInput } from '../security/decision-log-store.ts'
-import { GITHUB_BROKER_REQUEST_TIMEOUT_MS } from './github-broker.ts'
+import {
+  GITHUB_BROKER_REQUEST_TIMEOUT_MS,
+  GITHUB_BROKER_UPSTREAM_TIMEOUT_MS,
+} from './github-broker.ts'
 import {
   createGitHubDotComTokenResolver,
   GH_AUTH_TOKEN_CACHE_MS,
@@ -66,6 +69,7 @@ describe('local GitHub broker', () => {
         now: Date.now,
         stateDir: githubGrantStateDir,
         requestTimeoutMs: GITHUB_BROKER_REQUEST_TIMEOUT_MS,
+        upstreamTimeoutMs: GITHUB_BROKER_UPSTREAM_TIMEOUT_MS,
       },
       context: () => context,
       readsRunUnprompted,

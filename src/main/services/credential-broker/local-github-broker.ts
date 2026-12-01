@@ -27,6 +27,7 @@ import {
   createGitHubCredentialBroker,
   fetchUpstream,
   GITHUB_BROKER_REQUEST_TIMEOUT_MS,
+  GITHUB_BROKER_UPSTREAM_TIMEOUT_MS,
   type GitHubBrokerDependencies,
 } from './github-broker.ts'
 
@@ -134,6 +135,7 @@ export const localGitHubBrokerDefaults = (): LocalGitHubBrokerDependencies => ({
     now: Date.now,
     stateDir: githubGrantStateDir,
     requestTimeoutMs: GITHUB_BROKER_REQUEST_TIMEOUT_MS,
+    upstreamTimeoutMs: GITHUB_BROKER_UPSTREAM_TIMEOUT_MS,
   },
   context: currentThreadExecutionContext,
   readsRunUnprompted: ghApiReadRunsUnprompted,

@@ -137,13 +137,19 @@ describe('GitHub credential broker', () => {
   let requestTimeoutMs: number
   let permitted: boolean
   let upstreamError: Error | null
+  let upstreamTimeoutMs: number
+  let upstreamHangs: boolean
+  let onUpstream: () => void
 
   const broker = (): ReturnType<typeof createGitHubCredentialBroker> =>
     createGitHubCredentialBroker({
       resolveToken: () => Promise.resolve(CANARY),
       upstream: (request) => {
         upstreamCalls.push(request)
+        onUpstream()
         if (upstreamError) return Promise.reject(upstreamError)
+        // Never settles and ignores its signal: only the broker's own deadline ends it.
+        if (upstreamHangs) return new Promise<never>(() => undefined)
         return Promise.resolve({
           status: upstreamStatus,
           headers: upstreamHeaders,
@@ -156,6 +162,15 @@ describe('GitHub credential broker', () => {
       now: () => now,
       stateDir: () => stateDir,
       requestTimeoutMs,
+      upstreamTimeoutMs,
+    })
+
+  /** Resolves once the fake upstream has received `count` requests. */
+  const upstreamReached = (count: number): Promise<void> =>
+    new Promise((resolve) => {
+      onUpstream = (): void => {
+        if (upstreamCalls.length >= count) resolve()
+      }
     })
 
   async function issue(threadId = 'thread-a'): Promise<IssuedGitHubGrant> {
@@ -181,6 +196,9 @@ describe('GitHub credential broker', () => {
     requestTimeoutMs = 30_000
     permitted = true
     upstreamError = null
+    upstreamTimeoutMs = 30_000
+    upstreamHangs = false
+    onUpstream = (): void => undefined
   })
 
   afterEach(async () => {
@@ -364,6 +382,50 @@ describe('GitHub credential broker', () => {
       await pending.closed
     }
     assert.equal((await call(other)).status, 200)
+  })
+
+  it('frees the slots of upstream requests that never settle', async () => {
+    upstreamTimeoutMs = 300
+    upstreamHangs = true
+    const shared = broker()
+    const issueFrom = async (threadId: string): Promise<IssuedGitHubGrant> => {
+      const grant = await shared.issue({
+        principal: humanPrincipal('proj'),
+        projectId: 'proj',
+        threadId,
+        profile: { kind: 'local', containment: 'contained' },
+        stillPermitted: () => permitted,
+      })
+      grants.push(grant)
+      return grant
+    }
+    const busy = await issueFrom('thread-a')
+    const other = await issueFrom('thread-b')
+    const allReached = upstreamReached(GITHUB_BROKER_MAX_CONCURRENT_REQUESTS)
+    const stuck = Array.from({ length: GITHUB_BROKER_MAX_CONCURRENT_REQUESTS }, () => call(busy))
+    await allReached
+    // While they hang, they hold every broker-wide slot.
+    assert.equal((await call(other)).status, 429)
+    for (const reply of await Promise.all(stuck)) assert.equal(reply.status, 504)
+    assert.ok(upstreamCalls.every((sent) => sent.signal.aborted))
+    assert.ok(
+      records.some(
+        (r) => r.kind === 'network-access' && r.reasons?.includes('upstream request timed out'),
+      ),
+    )
+    upstreamHangs = false
+    assert.equal((await call(other)).status, 200)
+  })
+
+  it('aborts its upstream requests when a grant is released', async () => {
+    upstreamHangs = true
+    const grant = await issue()
+    const reached = upstreamReached(1)
+    const pending = call(grant).catch(() => null)
+    await reached
+    await grant.release()
+    assert.equal(upstreamCalls[0]?.signal.aborted, true)
+    await pending
   })
 
   it('reads GraphQL only as a checked POST body', async () => {
