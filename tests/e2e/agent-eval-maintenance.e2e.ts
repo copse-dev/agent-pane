@@ -13,7 +13,11 @@ import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
-import { e2eWorkspaceDir, resetUserData, seedEmptyProject } from './helpers/seed-config.ts'
+import {
+  removeProjectStoreOnRelaunch,
+  resetUserData,
+  seedEmptyProject,
+} from './helpers/seed-config.ts'
 
 const PROJECT_ID = 'agent-eval-maintenance-project'
 const BRANCH_PROJECT_ID = `${PROJECT_ID}-branch`
@@ -22,11 +26,12 @@ const BRANCH_PROJECT_ID = `${PROJECT_ID}-branch`
  * Start a test from no projects and no saved threads. `resetUserData` clears
  * the config, but each project's thread store survives it; the next test's
  * sidebar then lists the earlier test's thread under Recoverable threads.
+ * The app may still hold those stores open, so they are removed on relaunch.
  */
 function resetEvalState(): void {
   resetUserData()
   for (const projectId of [PROJECT_ID, BRANCH_PROJECT_ID]) {
-    removeE2eTree(join(e2eWorkspaceDir(), projectId))
+    removeProjectStoreOnRelaunch(projectId)
   }
 }
 
