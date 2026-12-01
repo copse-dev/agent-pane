@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { commandName } from './shell-argv.ts'
 import { secretFileName } from './secrets.ts'
 
@@ -454,16 +454,27 @@ function packageScript(
   cwd: string,
   read: Read,
 ): TaskRecipe | null {
+  // Scripts across several packages are not one recipe. `--if-present` still runs the script.
   if (
     argv.some((arg) =>
-      /^(?:--filter|-F|-r|--recursive|-C|--dir|--prefix|--cwd|--workspace|-w|-ws|--workspaces|--if-present|--help|-h)(?:=|$)/.test(
-        arg,
-      ),
+      /^(?:--filter|-F|-r|--recursive|--workspace|-w|-ws|--workspaces|--help|-h)(?:=|$)/.test(arg),
     )
   ) {
     return null
   }
-  const words = argv.slice(1).filter((arg) => !arg.startsWith('-'))
+  // `pnpm -C dir`, `npm --prefix dir` and `yarn --cwd dir` run the script of another package.
+  const rest: string[] = []
+  let from = cwd
+  for (let index = 1; index < argv.length; index += 1) {
+    const arg = argv[index] ?? ''
+    const dir = /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/.exec(arg)
+    if (dir) {
+      const value = dir[1] ?? argv[(index += 1)]
+      if (value === undefined || /[$`*?[{~]/.test(value)) return null
+      from = resolve(from, value)
+    } else rest.push(arg)
+  }
+  const words = rest.filter((arg) => !arg.startsWith('-'))
   let name: string | undefined
   // `pnpm <script>` and `bun <script>` run a script of that name when no command has it.
   const shorthand =
@@ -474,7 +485,7 @@ function packageScript(
   else if (words[0] && shorthand) name = words[0]
   else if (/^(?:test|start)$/.test(words[0] ?? '') && head !== 'bun') name = words[0]
   if (!name) return null
-  const found = findUp(['package.json'], cwd, read)
+  const found = findUp(['package.json'], from, read)
   if (!found) return null
   const text = found.text
   let scripts: Record<string, unknown>

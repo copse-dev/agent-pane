@@ -159,6 +159,14 @@ describe('harm gate: review follow-ups', () => {
     allows('pnpm run clean', files)
     allows('pnpm run tidy', files)
     asks('pnpm run other', files)
+    // `--if-present` still runs the script, and `-C` runs another package's.
+    asks('pnpm run --if-present wipe', files)
+    allows('pnpm run --if-present clean', files)
+    asks('pnpm -C packages/app run wipe', {
+      [`${workspace}/packages/app/package.json`]: JSON.stringify({
+        scripts: { wipe: 'rm -rf ../../../outside' },
+      }),
+    })
     // Deletion behind a wrapper, a shell or a script is placed only by the command itself.
     asks('pnpm run awake', files)
     allows('pnpm run awakeLocal', files)
