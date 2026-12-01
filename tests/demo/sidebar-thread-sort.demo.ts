@@ -1,5 +1,6 @@
 import { $, $$, browser, expect } from '@wdio/globals'
 import { saveAppScreenshot } from '../e2e/helpers/screenshot.ts'
+import { pinDemoClock } from './helpers/fixed-clock.ts'
 
 // The sort menu beside the sidebar's thread filter: it lists the sorts, marks the
 // current one, and re-orders a project's threads. The same menu's Group by choice
@@ -63,6 +64,9 @@ async function expectChangesGlyphsAligned(): Promise<void> {
 
 describe('sidebar thread sort', () => {
   before(async () => {
+    // The scenario's threads are dated FIXED_TIME; without a pinned clock their
+    // row ages ("129d") grow every day and the references drift nightly.
+    await pinDemoClock()
     await browser.url('about:blank')
     await browser.url('/?scenario=sidebar-thread-sort')
     await $('.projects-sort-btn').waitForExist({ timeout: 30_000 })
