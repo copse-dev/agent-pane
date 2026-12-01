@@ -486,6 +486,10 @@ export async function startBackgroundProcess(
     // completion and retry evidence both read that output. Finish on 'close';
     // fall back after a grace when a surviving descendant holds the pipes open.
     const exited = (code: number | null): void => {
+      // Cancelled, timed-out or signalled work releases its writer lease on
+      // exit, as before: a stop awaits only the exit, and nothing of its
+      // output is attributed.
+      if (entry.cancelled || entry.timedOut || code === null) releaseWriter()
       if (stdioClosed(proc)) finish(code)
       else
         closeGrace ??= setTimeout(() => {

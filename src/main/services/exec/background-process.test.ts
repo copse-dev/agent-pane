@@ -482,6 +482,32 @@ describe('background process manager', () => {
     stopBackgroundProcess(second.id, OTHER_OWNER)
   })
 
+  it("releases a stopped task's writer lease while a descendant still holds its pipes", async () => {
+    // A stop awaits only the child's exit. A detached grandchild that inherits
+    // stdout keeps the pipes open past it, so the lease must not wait for them.
+    const cwd = await mkdtemp(join(tmpdir(), 'copse-background-writer-'))
+    const holder = JSON.stringify(
+      "require('node:child_process').spawn('sleep', ['5'], { detached: true, stdio: 'inherit' }).unref()",
+    )
+    try {
+      const running = await startBackgroundProcess({
+        command: `${JSON.stringify(process.execPath)} -e ${holder}; sleep 30`,
+        cwd,
+        waitMs: 500,
+        owner: OWNER,
+      })
+      assert.equal(running.running, true)
+      await stopBackgroundProcessesForThread(OWNER)
+      assert.equal(
+        hasLiveWorktreeWriter(cwd),
+        false,
+        'the lease ends with the child, not its pipes',
+      )
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('holds a worktree writer lease on its cwd until the task exits (#1700)', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'copse-background-writer-'))
     try {
