@@ -4,17 +4,24 @@ import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { el, clear } from '../../dom/helpers.ts'
 import { setInlineStatus } from '../../dom/inline-status.ts'
 import {
-  emptySshHostDraft,
   importSshConfigHosts,
-  parseSshHostDraft,
   parseSshWorkspaceHosts,
   removeHost,
-  slugifyHostId,
   upsertHost,
-  type SshHostDraft,
 } from './ssh-host-helpers.ts'
+import { createSshHostFields } from './ssh-host-fields.ts'
 
 export { slugifyHostId, upsertHost, removeHost } from './ssh-host-helpers.ts'
+
+/** Providers a host can be given a key of its own for. */
+const HOST_KEY_PROVIDERS = ['anthropic', 'openai', 'openrouter'] as const
+
+function providerLabel(provider: string): string {
+  if (provider === 'anthropic') return 'Anthropic'
+  if (provider === 'openai') return 'OpenAI'
+  if (provider === 'openrouter') return 'OpenRouter'
+  return provider
+}
 
 export interface SshWorkspaceSection {
   root: HTMLFieldSetElement
@@ -42,64 +49,12 @@ export function createSshWorkspaceSection(
     el('option', { value: 'strict' }, 'Strict: reject unknown host keys'),
   )
 
-  const draft: SshHostDraft = emptySshHostDraft()
-  let idTouched = false
-
-  // Every field names its type so it takes the Settings field recipe (width cap,
-  // target height), which is keyed on `input[type=…]`. Port stays `text` with a
-  // numeric keypad hint: `type="number"` would hand back '' for "22garbage" and
-  // the parser could no longer tell a typo from an empty field.
-  const idInput = el('input', { type: 'text', name: 'sshHostId', placeholder: 'my-server' })
-  const labelInput = el('input', { type: 'text', name: 'sshHostLabel', placeholder: 'Production' })
-  const hostInput = el('input', {
-    type: 'text',
-    name: 'sshHostHost',
-    placeholder: 'example.com or ~/.ssh/config alias',
-  })
-  const userInput = el('input', { type: 'text', name: 'sshHostUser', placeholder: 'ubuntu' })
-  const portInput = el('input', {
-    type: 'text',
-    name: 'sshHostPort',
-    placeholder: '22',
-    inputmode: 'numeric',
-  })
-  const identityInput = el('input', {
-    type: 'text',
-    name: 'sshHostIdentity',
-    placeholder: '~/.ssh/id_ed25519',
-  })
-  const draftInputs: Partial<Record<keyof SshHostDraft, HTMLInputElement>> = {
-    id: idInput,
-    label: labelInput,
-    host: hostInput,
-    user: userInput,
-    port: portInput,
-    identityFile: identityInput,
-  }
-  /** Mark exactly the fields a failed save was about; editing one clears its mark. */
-  function markInvalid(fields: readonly (keyof SshHostDraft)[]): void {
-    for (const [field, input] of Object.entries(draftInputs)) {
-      if (fields.some((name) => name === field)) input.setAttribute('aria-invalid', 'true')
-      else input.removeAttribute('aria-invalid')
-    }
-  }
-  for (const input of Object.values(draftInputs)) {
-    input.addEventListener('input', () => {
-      input.removeAttribute('aria-invalid')
-    })
-  }
-  const forwardInput = el('input', { type: 'checkbox', name: 'sshHostForwardAgent' })
+  const hostFields = createSshHostFields()
 
   const form = el(
     'div',
     { class: 'ssh-host-form' },
-    el('label', {}, 'Id ', idInput),
-    el('label', {}, 'Label ', labelInput),
-    el('label', {}, 'Host ', hostInput),
-    el('label', {}, 'User ', userInput),
-    el('label', {}, 'Port ', portInput),
-    el('label', {}, 'Identity file ', identityInput),
-    el('label', { class: 'checkbox-label' }, forwardInput, ' Forward SSH agent'),
+    ...hostFields.fields,
     el(
       'div',
       { class: 'provider-actions' },
@@ -115,48 +70,212 @@ export function createSshWorkspaceSection(
   }
 
   function clearDraft(): void {
-    Object.assign(draft, emptySshHostDraft())
-    markInvalid([])
-    idTouched = false
-    idInput.value = ''
-    labelInput.value = ''
-    hostInput.value = ''
-    userInput.value = ''
-    portInput.value = ''
-    identityInput.value = ''
-    forwardInput.checked = false
-    idInput.disabled = false
+    hostFields.reset()
   }
 
-  function fillDraft(host: SshWorkspaceHost): void {
-    markInvalid([])
-    draft.id = host.id
-    draft.label = host.label
-    draft.host = host.host
-    draft.user = host.user ?? ''
-    draft.port = host.port !== undefined ? String(host.port) : ''
-    draft.identityFile = host.identityFile ?? ''
-    draft.forwardAgent = host.forwardAgent === true
-    idTouched = true
-    idInput.value = host.id
-    labelInput.value = host.label
-    hostInput.value = host.host
-    userInput.value = draft.user
-    portInput.value = draft.port
-    identityInput.value = draft.identityFile
-    forwardInput.checked = draft.forwardAgent
-    idInput.disabled = true
+  /**
+   * Whether this host's turns carry on with this computer closed, and the keys
+   * they take to do it: this computer's own once the user opts the host in, or
+   * keys made for this host alone, the advanced route, which win where saved.
+   */
+  const openKeyBoxes = new Set<string>()
+
+  function keysTitle(ownKeys: boolean, providers: readonly string[]): string {
+    // Says what turns here do, not what the switch says: a key saved for the
+    // host keeps them running with the switch off.
+    const prefix = 'Runs while this computer is closed'
+    const hostKeys =
+      providers.length === 0
+        ? ''
+        : `keys just for this host (${providers.map(providerLabel).join(', ')})`
+    if (ownKeys && hostKeys !== '') return `${prefix}: on, with ${hostKeys} and your keys`
+    if (ownKeys) return `${prefix}: on, with your keys`
+    if (hostKeys !== '') return `${prefix}: on, with ${hostKeys}`
+    return `${prefix}: off`
   }
+
+  function hostKeys(
+    host: SshWorkspaceHost,
+    providers: readonly string[],
+    ownKeys: boolean,
+  ): HTMLDetailsElement {
+    // Folded by default, so the host list stays one line a host; it stays
+    // open across a re-render once the user opened it.
+    const ownToggle = el('input', { type: 'checkbox', class: 'ssh-host-own-keys' })
+    ownToggle.checked = ownKeys
+    ownToggle.addEventListener('change', () => {
+      const on = ownToggle.checked
+      ownToggle.disabled = true
+      void api.sshWorkspace
+        .setHostUsesOwnKeys(host.id, on)
+        .then((result) => {
+          ownToggle.disabled = false
+          if (result === 'declined') {
+            ownToggle.checked = !on
+            return
+          }
+          if (result === 'missing') {
+            ownToggle.checked = !on
+            setInlineStatus(status, 'error', `“${host.label}” was removed.`)
+            return
+          }
+          setInlineStatus(
+            status,
+            'ok',
+            on
+              ? `Turns on “${host.label}” now keep running while this computer is closed.`
+              : `Turns on “${host.label}” now wait for this computer while it is closed.`,
+          )
+          return renderHosts()
+        })
+        .catch((error: unknown) => {
+          ownToggle.disabled = false
+          ownToggle.checked = !on
+          setInlineStatus(status, 'error', `The setting was not saved: ${String(error)}`)
+        })
+    })
+    const box = el(
+      'details',
+      { class: 'ssh-host-keys' },
+      el('summary', { class: 'ssh-host-keys-summary' }, keysTitle(ownKeys, providers)),
+      el(
+        'label',
+        { class: 'checkbox-label' },
+        ownToggle,
+        ' Keep running while this computer is closed',
+      ),
+      el(
+        'p',
+        { class: 'field-hint' },
+        'With “Run each turn in a background process” on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can copy your keys while a turn runs and keep using them until you revoke them at the provider. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running.',
+      ),
+      ...(providers.length > 0 && !ownKeys
+        ? [
+            el(
+              'p',
+              { class: 'field-hint ssh-host-keys-in-use' },
+              `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(', ')}. The switch adds your own keys for other providers.`,
+            ),
+          ]
+        : []),
+      el('p', { class: 'ssh-host-keys-advanced' }, 'Advanced: a key just for this host'),
+      el(
+        'p',
+        { class: 'field-hint' },
+        'Safer than your own keys: make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. A key saved here is used instead of yours, even with the switch off, and Copse’s limit on each turn cannot bind a host that ignores it.',
+      ),
+    )
+    for (const provider of providers) {
+      const remove = el(
+        'button',
+        { type: 'button', class: 'ui-btn ui-btn-secondary ssh-host-key-remove' },
+        'Remove',
+      )
+      remove.addEventListener('click', () => {
+        void api.sshWorkspace
+          .setHostKey(host.id, provider, '')
+          .then(() => {
+            setInlineStatus(
+              status,
+              'ok',
+              `Removed the ${providerLabel(provider)} key for “${host.label}”.`,
+            )
+            return renderHosts()
+          })
+          .catch((error: unknown) => {
+            setInlineStatus(status, 'error', `The key was not removed: ${String(error)}`)
+          })
+      })
+      box.append(
+        el(
+          'div',
+          { class: 'ssh-host-key' },
+          el('span', {}, `${providerLabel(provider)} key saved`),
+          remove,
+        ),
+      )
+    }
+    const providerSelect = el('select', {
+      class: 'ssh-host-key-provider',
+      'aria-label': 'Provider',
+    })
+    for (const provider of HOST_KEY_PROVIDERS)
+      providerSelect.append(el('option', { value: provider }, providerLabel(provider)))
+    const keyInput = el('input', {
+      type: 'password',
+      class: 'ssh-host-key-input',
+      autocomplete: 'off',
+      // The longest key a turn can carry to its host.
+      maxlength: '4096',
+      'aria-label': `Key for ${host.label}`,
+      placeholder: 'Key for this host',
+    })
+    const save = el(
+      'button',
+      { type: 'button', class: 'ui-btn ui-btn-secondary ssh-host-key-save' },
+      'Save key',
+    )
+    save.addEventListener('click', () => {
+      const key = keyInput.value.trim()
+      if (key === '') return
+      const provider = providerSelect.value
+      void api.sshWorkspace
+        .setHostKey(host.id, provider, key)
+        .then((saved) => {
+          keyInput.value = ''
+          if (!saved) {
+            setInlineStatus(
+              status,
+              'error',
+              'The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile.',
+            )
+            return
+          }
+          setInlineStatus(
+            status,
+            'ok',
+            `Saved a ${providerLabel(provider)} key for “${host.label}”.`,
+          )
+          return renderHosts()
+        })
+        .catch((error: unknown) => {
+          setInlineStatus(status, 'error', `The key was not saved: ${String(error)}`)
+        })
+    })
+    box.append(el('div', { class: 'ssh-host-key-add' }, providerSelect, keyInput, save))
+    box.open = openKeyBoxes.has(host.id)
+    box.addEventListener('toggle', () => {
+      if (box.open) openKeyBoxes.add(host.id)
+      else openKeyBoxes.delete(host.id)
+    })
+    return box
+  }
+
+  // Each render's number; one overtaken by a later render while it waits on
+  // the main process adds nothing, so quick toggles cannot list a host twice.
+  let renderGeneration = 0
 
   async function renderHosts(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return
+    const generation = ++renderGeneration
     clear(hostList)
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get('sshWorkspaceHosts'),
       api.sshWorkspace.listCredentialHostIds(),
     ])
-    if (signal?.aborted) return
     const list = parseSshWorkspaceHosts(rawHosts)
+    const keyState = new Map(
+      await Promise.all(
+        list.map(async (host): Promise<[string, { providers: string[]; ownKeys: boolean }]> => [
+          host.id,
+          {
+            providers: await api.sshWorkspace.listHostKeyProviders(host.id),
+            ownKeys: await api.sshWorkspace.hostUsesOwnKeys(host.id),
+          },
+        ]),
+      ),
+    )
+    if (signal?.aborted || generation !== renderGeneration) return
     const credentialHosts = new Set(credentialHostIds)
     if (list.length === 0) {
       hostList.append(el('p', { class: 'field-hint' }, 'No SSH hosts configured yet.'))
@@ -200,55 +319,29 @@ export function createSshWorkspaceSection(
         actions.append(forget)
       }
       actions.append(el('button', { type: 'button', class: 'ssh-host-delete' }, 'Remove'))
-      row.append(summary, actions)
+      const keys = keyState.get(host.id)
+      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false))
       row.querySelector('.ssh-host-edit')?.addEventListener('click', () => {
-        fillDraft(host)
+        hostFields.edit(host)
       })
       row.querySelector('.ssh-host-delete')?.addEventListener('click', () => {
         void api.sshWorkspace
           .forgetCredentials(host.id)
+          .then(() => api.sshWorkspace.forgetHostKeys(host.id))
           .then(() => persistHosts(removeHost(list, host.id)))
       })
       hostList.append(row)
     }
   }
 
-  idInput.addEventListener('input', () => {
-    idTouched = true
-    draft.id = idInput.value
-  })
-  labelInput.addEventListener('input', () => {
-    draft.label = labelInput.value
-    if (!idTouched && !idInput.disabled) idInput.value = slugifyHostId(draft.label)
-    draft.id = idInput.value
-  })
-  hostInput.addEventListener('input', () => {
-    draft.host = hostInput.value
-  })
-  userInput.addEventListener('input', () => {
-    draft.user = userInput.value
-  })
-  portInput.addEventListener('input', () => {
-    draft.port = portInput.value
-  })
-  identityInput.addEventListener('input', () => {
-    draft.identityFile = identityInput.value
-  })
-  forwardInput.addEventListener('change', () => {
-    draft.forwardAgent = forwardInput.checked
-  })
-
   form.querySelector('.ssh-host-save')?.addEventListener('click', () => {
     void (async (): Promise<void> => {
-      const parsed = parseSshHostDraft(draft)
+      const existing = parseSshWorkspaceHosts(await api.settings.get('sshWorkspaceHosts'))
+      const parsed = hostFields.parse(existing)
       if (!parsed.ok) {
-        markInvalid(parsed.fields)
         setInlineStatus(status, 'error', parsed.error)
         return
       }
-      markInvalid([])
-      const raw = await api.settings.get('sshWorkspaceHosts')
-      const existing = parseSshWorkspaceHosts(raw)
       await persistHosts(upsertHost(existing, parsed.host))
       setInlineStatus(status, 'ok', `Saved host “${parsed.host.label}”.`)
       clearDraft()

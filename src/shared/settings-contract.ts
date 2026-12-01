@@ -1,4 +1,5 @@
 import type { ClassifierProfile } from '@copse/llm/classifiers/types.ts'
+import type { AgentProfile } from './agent-profiles.ts'
 import type { MachineSharing, SharedMachineModel } from './machines.ts'
 import type { ReleaseChannel } from './release-channel.mts'
 import type { ThreadSortMode } from './types/state.ts'
@@ -86,6 +87,7 @@ export interface SettingsValues {
   openRouterFreeMode: boolean
   localSubagentsEnabled: boolean
   localTodoItemsEnabled: boolean
+  continueTurnsAfterQuit: boolean
   postTurnReviewMinChangedLines: number
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>
@@ -161,6 +163,7 @@ export interface SettingsValues {
   conciseThreadsEnabled: boolean
   deferredWorktreesEnabled: boolean
   containerRunsEnabled: boolean
+  turnsRunInHost: boolean
   planModeEnabled: boolean
   advisorModel: string
   orchestrationStrategyEnabled: boolean
@@ -169,6 +172,7 @@ export interface SettingsValues {
   shareTerminalHistoryEnabled: boolean
   developerMode: boolean
   customInstructions: string
+  agentProfiles: AgentProfile[]
   onboardingCompleted: boolean
   envKeyAutoDetectEnabled: boolean
   sshStrictHostKeys: 'accept-new' | 'strict'
