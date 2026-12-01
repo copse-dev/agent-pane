@@ -2230,6 +2230,7 @@ async function runThreadInContainerLeased(
     egress: broker.log(),
     result,
     transcript: guestRunTranscript(runDir, followUpsTaken),
+    userAttributed: true,
     carryIn: { sha: carryIn.sha, dirty: carryIn.dirty },
     carryOut,
     containerExit,
