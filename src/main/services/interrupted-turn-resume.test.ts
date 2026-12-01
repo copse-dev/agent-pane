@@ -268,7 +268,7 @@ describe('resumeInterruptedTurns', () => {
             name: 'update_todos',
             args: {
               todos: [
-                { content: 'Run the tests', status: 'pending' },
+                { content: 'Run the tests', status: 'in_progress' },
                 {
                   id: 'lint',
                   content: 'Lint',
@@ -344,11 +344,20 @@ describe('resumeInterruptedTurns', () => {
       model: [{ ...item, assignedModel: 'local' as const }],
       check: [{ ...item, check: { kind: 'shell' as const, command: 'rm -rf ~' } }],
       priority: [{ ...item, priority: 'high' as const }],
+      status: [{ ...item, status: 'completed' as const }],
     }
     const { deps, reviewed } = harness(
       { p: Object.entries(forged).map(([id, todos]) => meta({ id, todos })) },
-      { id: cutOff, model: cutOff, check: cutOff, priority: cutOff },
-      { history: { id: history, model: history, check: history, priority: history } },
+      { id: cutOff, model: cutOff, check: cutOff, priority: cutOff, status: cutOff },
+      {
+        history: {
+          id: history,
+          model: history,
+          check: history,
+          priority: history,
+          status: history,
+        },
+      },
     )
     await resumeInterruptedTurns(deps)
     assert.deepEqual(reviewed.map((request) => request.threadId).sort(), [
@@ -356,7 +365,33 @@ describe('resumeInterruptedTurns', () => {
       'id',
       'model',
       'priority',
+      'status',
     ])
+  })
+
+  it("continues a checked item main's acceptance check put back in progress", async () => {
+    const check = { kind: 'typecheck' as const }
+    const history: LLMMessage[] = [
+      {
+        role: 'assistant',
+        content: [
+          {
+            id: 'call-1',
+            name: 'update_todos',
+            args: { todos: [{ id: 'tc', content: 'Typecheck', status: 'completed', check }] },
+          },
+        ],
+      },
+    ]
+    const todos = [{ id: 'tc', content: 'Typecheck', status: 'in_progress' as const, check }]
+    const { deps, dispatched, reviewed } = harness(
+      { p: [meta({ id: 'b1', todos })] },
+      { b1: cutOff },
+      { history: { b1: history } },
+    )
+    await resumeInterruptedTurns(deps)
+    assert.deepEqual(reviewed, [])
+    assert.deepEqual(dispatched[0]?.payload.priorTodos, todos)
   })
 
   it('has a person recheck a turn main holds no provider history for', async () => {
