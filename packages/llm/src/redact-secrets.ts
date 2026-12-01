@@ -171,6 +171,16 @@ const SECRET_PATTERNS: readonly SecretRedactor[] = [
       /^([ \t]*(?:-[ \t]+)?(?:client-key-data|token|id-token|refresh-token|access-token)[ \t]*:[ \t]*["']?)((?=[A-Za-z._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,})(?=["']?[ \t]*$)/gm,
     replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
   },
+  // A kubeconfig (or other YAML) `password:` entry. Passwords are often short
+  // and need not contain a digit, so this takes any 8+ character value that is
+  // the whole rest of the line, but not one that reads as code or a reference:
+  // `password: options.password,`, `password: ${DB_PASSWORD}` and
+  // `password: getPassword()` are left alone.
+  {
+    label: 'KUBECONFIG_CREDENTIAL',
+    regex: /^([ \t]*(?:-[ \t]+)?password[ \t]*:[ \t]*["']?)([^\s"'(){}$,;`]{8,})(?=["']?[ \t]*$)/gm,
+    replace: (_match, prefix: string): string => `${prefix}${placeholder('KUBECONFIG_CREDENTIAL')}`,
+  },
   // npm/pnpm/yarn registry auth in an `.npmrc`: `//registry/:_authToken=…`,
   // `_auth=…`, `_password=…`. The value must be the rest of the line and contain
   // a digit, so code like `_auth = createAuthClient(config)` is left alone. The

@@ -128,6 +128,29 @@ describe('redactSecrets — workspace credential files', () => {
     assert.match(out, /^- name: deployer$/m)
   })
 
+  it('redacts a kubeconfig user password but leaves code that names a password', () => {
+    const password = 'letmein-abcdefgh'
+    const raw = [
+      'users:',
+      '- name: deployer',
+      '  user:',
+      '    username: deployer',
+      `    password: ${password}`,
+    ].join('\n')
+    const out = redactSecrets(raw)
+    assert.ok(!out.includes(password))
+    assert.match(out, /^ {4}password: \[REDACTED_KUBECONFIG_CREDENTIAL\]$/m)
+    assert.match(out, /^ {4}username: deployer$/m)
+    for (const code of [
+      '  password: options.password,',
+      '  password: ${DB_PASSWORD}',
+      '  password: getPassword()',
+      'password: short',
+    ]) {
+      assert.equal(redactSecrets(code), code, code)
+    }
+  })
+
   it('redacts a JWT such as a service-account token', () => {
     const jwt = `eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2EifQ.${'s'.repeat(40)}`
     assert.equal(redactSecrets(`Bearer ${jwt}`), 'Bearer [REDACTED_JWT]')
