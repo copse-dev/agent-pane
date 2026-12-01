@@ -29,31 +29,34 @@ Approval, containment, network authority and credential access are separate prop
 the [auto-approval guide](user/auto-approval.md) explains the user-facing controls.
 
 Every agent-driven child loses Copse's own LLM provider keys. A command **contained** in the
-project sandbox through the local runtime also loses inherited tool and cloud credentials,
-including caller environment overlays. This general sanitation applies whether **Brokered GitHub
-credentials** is on or off. It is shared with #4562 and #4536.
+project sandbox through the local runtime also loses the user's inherited tool and cloud
+credentials (`envForContainedChildProcess`): `GITHUB_TOKEN`, `GH_TOKEN`, `AWS_*` keys, registry
+tokens, names ending in `_TOKEN`, `_SECRET`, `_PASSWORD`, `_PASS`, `_PWD`, `_API_KEY`, `_PAT`,
+`_MASTER_KEY` and similar, prefix families such as `OP_SESSION_*` and `TF_TOKEN_*`, URLs carrying a
+password, and credential-bearing Git configuration. Numbered Git configuration is removed as whole
+key/value pairs and retained pairs are reindexed; opaque inherited `GIT_CONFIG_PARAMETERS` is
+discarded. It is a best-effort name list, not an allowlist, because contained builds need most of
+the environment.
 
-The filter removes known credential names and families (GitHub, cloud and registry tokens,
-passwords, API keys and similar), URLs carrying a password, and numbered Git configuration
-key/value pairs for credentials or auth headers. Remaining numbered Git pairs are reindexed.
-Opaque inherited `GIT_CONFIG_PARAMETERS` is removed entirely because it can override scoped
-configuration. This is a best-effort name/value filter, not a credential allowlist or a guarantee
-that unusually named secrets are detected.
-
-- **Covered:** local contained `run_shell`, plain and loopback-hosted `run_background`, todo
-  checks, hooks, and Copse's contained sandbox spawn callers. Both the base environment and the
-  caller overlay are filtered before any explicitly issued scoped credential is injected.
-- **Not covered by this general filter:** ACP agents and their own shells, worktree preparation,
-  commands outside the project sandbox, a machine without an active sandbox, and user terminals.
-  The broker setting separately strips raw GitHub tokens from its in-turn local host commands.
+- **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
+  Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
+  fs server). It applies to the caller's env overlay too.
+- **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
+  outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
+  environment they had.
 - **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
   private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
   configuration at its own boundary. Arbitrary caller credentials have no exemption.
 
-Contained loopback tasks can still reach localhost. A development server that relied on an
-inherited database password or Vault token can therefore fail after this change; it needs a
-separately authorized credential path. Sanitizing the environment does not hide secrets stored
-in workspace files.
+Contained commands have no general network; loopback-hosted tasks can still reach `localhost`, so
+a dev server that logs in to a local database or Vault with a stripped `*_PASSWORD` or
+`VAULT_TOKEN` now fails there. Removing the credentials means a command the harm gate wrongly passed
+cannot print them, write them into the workspace or pass them to a later approved step. A future
+contained run that genuinely needs a credential must receive a narrowly validated, Main-issued
+credential on its authorized execution path, after inherited and caller credentials are sanitized.
+There is no general `GH_TOKEN` exemption. Outbound requests to remote models also redact JWTs, kubeconfig
+credential fields and `.npmrc` auth (`redact-secrets.ts`): containment cannot stop a contained
+command from showing a workspace file to the model, and the file tools read the same files.
 
 | Control                          | Scope and restriction                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

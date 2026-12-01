@@ -191,8 +191,8 @@ const FLAG_VALUE = /^(?:|0|1|true|false|yes|no|on|off)$/i
  */
 export function isCredentialEnvKey(key: string, value: string): boolean {
   if (hasPasswordUrl(value)) return true
-  // A named credential or password is one whatever its value: `PGPASSWORD=1`
-  // and `DB_PASSWORD=1` are passwords.
+  // A named credential or password is one whatever its value: `GITHUB_TOKEN=false`,
+  // `PGPASSWORD=1` and `DB_PASSWORD=true` are still stripped.
   if (CREDENTIAL_ENV_KEYS.has(key.toUpperCase()) || SECRET_VALUE_NAME_PATTERN.test(key)) return true
   // Only the token and key name heuristics yield to a flag-shaped value, so
   // switches such as `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` survive.

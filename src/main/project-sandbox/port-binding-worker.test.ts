@@ -497,6 +497,56 @@ describe('port-binding background host', () => {
     assert.equal(existsSync(join(fixture, 'overlay.json')), false)
     assert.equal(existsSync(join(fixture, 'spawned')), false)
   })
+
+  it(
+    'gives the hosted task no inherited credentials from its own env or the overlay',
+    { skip: process.platform === 'win32' && 'the port-binding worker is POSIX-only' },
+    () => {
+      mkdirSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures'), { recursive: true })
+      fixture = mkdtempSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures', 'credentials-'))
+      previousCopseDir = process.env['COPSE_DIR']
+      const stub = join(fixture, 'sandbox-runtime.mjs')
+      writeFileSync(stub, SANDBOX_RUNTIME_STUB)
+      bundleWorker(stub)
+
+      const request = {
+        command: 'env > hosted-env.txt',
+        cwd: fixture,
+        tmpDir: fixture,
+        env: { GITHUB_TOKEN: 'canary-overlay-github-token', HOSTED_PLAIN: 'kept' },
+        overlay: {
+          network: {
+            allowedDomains: ['localhost', '127.0.0.1', '::1'],
+            deniedDomains: [],
+            allowLocalBinding: true,
+          },
+          filesystem: {
+            denyRead: [],
+            allowRead: [],
+            allowWrite: [],
+            denyWrite: [],
+            allowGitConfig: true,
+          },
+        },
+      }
+      const result = spawnSync(process.execPath, [portBindingWorkerPath()], {
+        cwd: fixture,
+        env: {
+          ...process.env,
+          COPSE_DIR: fixture,
+          AWS_SECRET_ACCESS_KEY: 'canary-worker-aws-secret',
+          [PORT_BINDING_REQUEST_ENV]: JSON.stringify(request),
+        },
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+      assert.equal(result.status, 0, result.stderr)
+      const dump = readFileSync(join(fixture, 'hosted-env.txt'), 'utf8')
+      assert.ok(!dump.includes('canary-overlay-github-token'), 'overlay token reached the task')
+      assert.ok(!dump.includes('canary-worker-aws-secret'), 'worker env token reached the task')
+      assert.match(dump, /^HOSTED_PLAIN=kept$/m)
+    },
+  )
 })
 
 describe('port-binding host protocol', () => {

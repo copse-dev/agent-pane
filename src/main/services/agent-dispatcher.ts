@@ -23,7 +23,7 @@ import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import type { AgentInitiatedTurnClaim } from './acp/agent-initiated-turn.ts'
 import { abortAgent, runAgent, type RunAgentOptions } from './agent-service.ts'
 import { claimThreadWriter, type ThreadWriterClaimResult } from './thread-writer-lease.ts'
-import type { TurnTranscript } from './turn-transcript-writer.ts'
+import { TranscriptSettlementTimeoutError, type TurnTranscript } from './turn-transcript-writer.ts'
 import { contextLossNotice, contextWasLost } from './context-loss-notice.ts'
 import { recoverAgentHistory } from './history-recovery.ts'
 import {
@@ -368,6 +368,8 @@ export class AgentDispatcher {
    */
   private readonly historyLoads = new Map<string, Promise<LLMMessage[]>>()
   private readonly active = new Map<string, Promise<unknown>>()
+  /** Issued writes retain ownership even after the caller's saving deadline. */
+  private readonly pendingPersistence = new Map<string, TranscriptSettlementTimeoutError>()
   private readonly deleting = new Set<string>()
   private readonly editingHistory = new Set<string>()
   private readonly epochs = new Map<string, { turnTreeId: string; continuationUsed: number }>()
@@ -512,12 +514,13 @@ export class AgentDispatcher {
   }
 
   isActive(projectId: string, threadId: string): boolean {
-    return this.active.has(dispatchKey(projectId, threadId))
+    const key = dispatchKey(projectId, threadId)
+    return this.active.has(key) || this.pendingPersistence.has(key)
   }
 
   /** Every thread with a turn in this process's slots. */
   activeTurns(): { projectId: string; threadId: string }[] {
-    return [...this.active.keys()].map((key) => {
+    return [...new Set([...this.active.keys(), ...this.pendingPersistence.keys()])].map((key) => {
       const [projectId = '', threadId = ''] = key.split('\0')
       return { projectId, threadId }
     })
@@ -544,6 +547,8 @@ export class AgentDispatcher {
   ): Promise<T> {
     const key = dispatchKey(projectId, threadId)
     for (;;) {
+      const failure = this.pendingPersistence.get(key)
+      if (failure) throw failure
       const active = this.active.get(key)
       if (!active) break
       try {
@@ -577,7 +582,13 @@ export class AgentDispatcher {
    */
   beginThreadHistoryEdit(projectId: string, threadId: string): boolean {
     const key = dispatchKey(projectId, threadId)
-    if (this.active.has(key) || this.deleting.has(key) || this.editingHistory.has(key)) return false
+    if (
+      this.active.has(key) ||
+      this.pendingPersistence.has(key) ||
+      this.deleting.has(key) ||
+      this.editingHistory.has(key)
+    )
+      return false
     this.editingHistory.add(key)
     return true
   }
@@ -589,6 +600,8 @@ export class AgentDispatcher {
   /** Resolve once the thread no longer owns a dispatch slot, regardless of run outcome. */
   async waitForIdle(projectId: string, threadId: string): Promise<void> {
     const key = dispatchKey(projectId, threadId)
+    const failure = this.pendingPersistence.get(key)
+    if (failure) throw failure
     const operationPrefix = `${key}\0`
     const pending = [...this.machineOperations]
       .filter(([operationKey]) => operationKey.startsWith(operationPrefix))
@@ -596,6 +609,8 @@ export class AgentDispatcher {
     const running = this.active.get(key)
     if (running) pending.push(running.then(() => 'completed'))
     await Promise.allSettled(pending)
+    const unsettled = this.pendingPersistence.get(key)
+    if (unsettled) throw unsettled
   }
 
   history(projectId: string, threadId: string): Promise<LLMMessage[]> {
@@ -809,10 +824,10 @@ export class AgentDispatcher {
   }
 
   /**
-   * Keep a turn's ownership through the final history commit, but publish its
-   * terminal outcome and `done` only after that ownership releases. The renderer
-   * treats `done` as permission to submit the next turn; publishing it while the
-   * active map still owns the thread turns an immediate follow-up into a false
+   * Keep a turn's ownership through its final history and transcript writes,
+   * but publish its terminal outcome and `done` only after ownership releases.
+   * The renderer treats `done` as permission to submit the next turn; publishing
+   * it while the active map still owns the thread turns a follow-up into a false
    * "already running" rejection. Deferring those terminal records does not defer
    * post-turn work: `execute` has already awaited it and persisted history.
    */
@@ -864,6 +879,27 @@ export class AgentDispatcher {
         deliver(threadId, chunk)
       },
     }
+    let publishTranscript: (() => void) | undefined
+    const runOwned = async (): Promise<T> => {
+      let committed = false
+      try {
+        const result = await run(terminalDeferringHost)
+        committed = true
+        return result
+      } finally {
+        // Reduce the terminal records before releasing the cross-process
+        // lease. A follower treats that release as permission to read the
+        // settled transcript; another writer may immediately claim the thread.
+        // Delivery waits until the in-process slot is free as well.
+        const closing: StreamChunk[] = []
+        if (committed && terminalDone !== undefined) {
+          if (terminalOutcome !== undefined) closing.push(terminalOutcome)
+          closing.push(terminalDone)
+          open()
+        }
+        if (transcript) publishTranscript = await transcript.seal(closing)
+      }
+    }
     const claimWriter = this.dependencies.claimWriter
     const running = claimWriter
       ? (async (): Promise<T> => {
@@ -886,15 +922,26 @@ export class AgentDispatcher {
             )
           }
           this.fences.set(key, fence)
+          let releaseDeferred = false
           try {
             if (openTranscript === 'at-dispatch') open()
-            return await run(terminalDeferringHost)
+            return await runOwned()
+          } catch (error) {
+            if (error instanceof TranscriptSettlementTimeoutError) {
+              releaseDeferred = true
+              this.retainPendingPersistence(key, error, () => claimed.claim.release())
+            }
+            throw error
           } finally {
             if (this.fences.get(key) === fence) this.fences.delete(key)
-            await claimed.claim.release()
+            if (!releaseDeferred) await claimed.claim.release()
           }
         })()
-      : run(terminalDeferringHost)
+      : runOwned().catch((error: unknown) => {
+          if (error instanceof TranscriptSettlementTimeoutError)
+            this.retainPendingPersistence(key, error)
+          throw error
+        })
     this.active.set(key, running)
     onAdmitted?.()
     let committed = false
@@ -908,16 +955,40 @@ export class AgentDispatcher {
       // reached disk. Do not tell the renderer the turn succeeded when the
       // final commit failed; a retry must start from the still-authoritative
       // persisted history instead.
-      if (committed && terminalDone !== undefined) {
+      if (committed && publishTranscript) {
+        publishTranscript()
+      } else if (committed && terminalDone !== undefined) {
         if (terminalOutcome !== undefined) deliver(request.threadId, terminalOutcome)
         deliver(request.threadId, terminalDone)
       }
+      // A failed finalization must still detach its session. end() is
+      // idempotent, including when seal() already settled it.
       transcript?.end()
     }
   }
 
+  private retainPendingPersistence(
+    key: string,
+    error: TranscriptSettlementTimeoutError,
+    release?: () => Promise<void>,
+  ): void {
+    this.pendingPersistence.set(key, error)
+    // A deadline cannot revoke issued filesystem writes. Fail callers promptly,
+    // but keep the real lease and exclusion until those writes actually settle.
+    const cleanup = async (): Promise<void> => {
+      await error.settled
+      await release?.()
+      if (this.pendingPersistence.get(key) === error) this.pendingPersistence.delete(key)
+    }
+    void cleanup().catch((failure: unknown) => {
+      console.error('[dispatch] could not release pending transcript ownership', failure)
+    })
+  }
+
   private assertDispatchable(projectId: string, threadId: string): void {
     const key = dispatchKey(projectId, threadId)
+    const failure = this.pendingPersistence.get(key)
+    if (failure) throw failure
     if (this.deleting.has(key)) {
       throw new Error(`Thread "${threadId}" is being deleted`)
     }
