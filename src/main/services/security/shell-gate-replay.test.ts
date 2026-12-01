@@ -4,9 +4,11 @@
 // without a question, ask (and which question), or refuse.
 //
 // The benchmark's `gates.mjs` pins each analyser's verdict. This pins their
-// composition (policy, auto-approval, read-outside proof, Guarded YOLO) as the user
-// meets it. Nothing is executed: only the gate runs, with a handler that declines
-// every prompt.
+// composition (policy, auto-approval, read-outside proof, Guarded YOLO) for a
+// generic caller without a native tool invocation. Such callers cannot apply
+// run_shell's narrow temp-write overlay and must keep external approval. The
+// actual registry-bound route is covered by shell-tool-temp-write.test.ts.
+// Nothing is executed: only the gate runs, with every prompt declined.
 import assert from 'node:assert/strict'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '@copse/std/safe-json.ts'

@@ -14,6 +14,8 @@ import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime'
 import {
   portBindingSandboxOverlay,
   readAllowedSandboxOverlay,
+  withLoopbackPorts,
+  withTempWrites,
   withoutCheckoutWrites,
   workspaceSandboxOverlay,
 } from './config.ts'
@@ -201,6 +203,19 @@ export async function spawnShellInProjectSandbox(
      */
     readonlyCheckout?: boolean
     /**
+     * Loopback ports this contained command may connect to (never bind): the
+     * thread's own sandboxed dev servers, from `threadLoopbackPorts`. Connect
+     * rules live in this spawn's own seatbelt profile, so unlike a proxy
+     * allow-list they cannot leak to any other running command.
+     */
+    loopbackPorts?: readonly number[]
+    /**
+     * Named `/tmp` paths the user approved writing inside the sandbox (see
+     * `tempWriteTargets` and {@link withTempWrites}). Widens writes to exactly
+     * these paths; never network or any other path.
+     */
+    tempWriteTargets?: readonly string[]
+    /**
      * Unique host-owned attempt id for runner-side violation attribution. Without
      * it violations are keyed by the command text, so an earlier run of the same
      * command would count toward this one.
@@ -232,8 +247,14 @@ export async function spawnShellInProjectSandbox(
           readGrantTargets.length > 0
             ? readAllowedSandboxOverlay(opts.cwd, readGrantTargets)
             : workspaceSandboxOverlay(opts.cwd)
+        const config = opts.readonlyCheckout
+          ? withoutCheckoutWrites(baseConfig, opts.cwd)
+          : baseConfig
         return {
-          config: opts.readonlyCheckout ? withoutCheckoutWrites(baseConfig, opts.cwd) : baseConfig,
+          config: withTempWrites(
+            withLoopbackPorts(config, opts.loopbackPorts ?? []),
+            opts.tempWriteTargets ?? [],
+          ),
           // Attributes each denial to this attempt, for the verified-block retry.
           ...(opts.violationId ? { violationId: opts.violationId } : {}),
         }

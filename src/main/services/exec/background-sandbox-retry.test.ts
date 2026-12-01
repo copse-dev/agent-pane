@@ -23,6 +23,7 @@ import { FileSupervisedTaskStore } from '../supervisor/task-store.ts'
 import { installBackgroundProcessSupervisor } from './supervised-background-process.ts'
 import {
   backgroundSandboxRetryReasons,
+  getBackgroundProcessLogs,
   listBackgroundProcesses,
   startBackgroundProcess,
   stopAllBackgroundProcesses,
@@ -268,13 +269,81 @@ describe('explicit background sandbox escalation', () => {
     assert.equal(prompts.length, 0)
   })
 
-  it('lets bounded output signatures request consent without authorizing a retry', async () => {
+  it('keeps an exited attempt ineligible until its denial output arrives', async (t) => {
+    violations = 0
+    // Keep inherited stdout open after the command exits. An explicit file
+    // barrier releases the diagnostic, with no timing-dependent writer sleep.
+    await writeFile(
+      join(root, 'scripts/denial-writer.cjs'),
+      `const fs = require('node:fs')
+const path = require('node:path')
+const release = path.join(process.cwd(), 'release-denial')
+fs.watchFile(release, { interval: 10 }, () => {
+  if (!fs.existsSync(release)) return
+  fs.unwatchFile(release)
+  process.stdout.write('fatal: unable to access remote: CONNECT tunnel failed, response 403')
+})
+process.send('ready')
+process.disconnect()
+`,
+    )
+    await writeFile(
+      join(root, 'scripts/denial-parent.cjs'),
+      `const { spawn } = require('node:child_process')
+const child = spawn(process.execPath, ['scripts/denial-writer.cjs'], {
+  stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+})
+child.once('message', () => process.exit(1))
+`,
+    )
+    wrappedCommand = 'exec node scripts/denial-parent.cjs'
+    const command = 'git fetch origin main'
+    let id: string
+    try {
+      id = await failed(command)
+      assert.equal(
+        inOwner(() => backgroundSandboxRetryReasons(id, command, root)),
+        null,
+      )
+      assert.match(await call({ action: 'start', command, retry_of: id }), /No eligible failed/)
+      assert.equal(prompts.length, 0)
+    } finally {
+      // Also release the owned writer when a pre-completion assertion fails.
+      await writeFile(join(root, 'release-denial'), '')
+    }
+    await t.waitFor(
+      () => {
+        assert.ok(
+          inOwner(() => backgroundSandboxRetryReasons(id, command, root)),
+          inOwner(() => getBackgroundProcessLogs(id)) ?? 'no output',
+        )
+      },
+      { timeout: 5_000 },
+    )
+    approve = false
+    assert.match(await call({ action: 'start', command, retry_of: id }), /declined/)
+    assert.equal(prompts.at(-1)?.title, 'Run outside sandbox?')
+    assert.equal(
+      inOwner(() => listBackgroundProcesses().length),
+      1,
+    )
+  })
+
+  it('lets bounded output signatures request consent without authorizing a retry', async (t) => {
     violations = 0
     wrappedCommand =
       'printf "fatal: unable to access remote: CONNECT tunnel failed, response 403"; exit 1'
     const command = 'git fetch origin main'
     const id = await failed(command)
-    assert.ok(inOwner(() => backgroundSandboxRetryReasons(id, command, root)))
+    await t.waitFor(
+      () => {
+        assert.ok(
+          inOwner(() => backgroundSandboxRetryReasons(id, command, root)),
+          inOwner(() => getBackgroundProcessLogs(id)) ?? 'no output',
+        )
+      },
+      { timeout: 5_000 },
+    )
     approve = false
     assert.match(await call({ action: 'start', command, retry_of: id }), /declined/)
     assert.equal(prompts.at(-1)?.title, 'Run outside sandbox?')
@@ -287,7 +356,7 @@ describe('explicit background sandbox escalation', () => {
   // A failing command can print a denial signature itself. Approving the
   // retry it earns must authorize that one attempt, never a standing grant
   // that would let a later `git push` leave the sandbox unprompted.
-  it('offers only a one-shot escape when retrying a forgeable denial', async () => {
+  it('offers only a one-shot escape when retrying a forgeable denial', async (t) => {
     violations = 0
     wrappedCommand =
       'printf "fatal: unable to access remote: CONNECT tunnel failed, response 403"; exit 1'
@@ -296,6 +365,17 @@ describe('explicit background sandbox escalation', () => {
     // it fails locally instead of reaching any network or enclosing checkout.
     execFileSync('git', ['init', '-q', root])
     const id = await failed(command)
+    // Child exit does not imply stdout has drained. Wait for the evidence this
+    // test needs, rather than racing the fail-closed retry eligibility check.
+    await t.waitFor(
+      () => {
+        assert.ok(
+          inOwner(() => backgroundSandboxRetryReasons(id, command, root)),
+          inOwner(() => getBackgroundProcessLogs(id)) ?? 'no output',
+        )
+      },
+      { timeout: 5_000 },
+    )
     remember = true
     assert.match(await call({ action: 'start', command, retry_of: id }), /unsandboxed/)
     const prompt = prompts.at(-1)

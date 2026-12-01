@@ -137,7 +137,20 @@ describe('a thread checkout accidentally on its base branch', () => {
       '/workspace/thread-checkout',
     )
     try {
-      await saveAppScreenshot('thread-worktree-base-branch.png')
+      await saveAppScreenshot('thread-worktree-base-branch.png', undefined, async () => {
+        const attachment = await browser.execute(
+          async ({ project, thread }) => window.api.git.worktreeAttachment(project, thread),
+          { project: PROJECT, thread: THREAD },
+        )
+        expect(attachment).toEqual({ state: 'on-base-branch', branch: BRANCH, baseBranch: 'main' })
+        const trigger = $('#input-bar .footer-branch-status')
+        await expect(trigger).toHaveElementClass('is-detached')
+        await expect(trigger.$('.footer-branch-label')).toHaveText('main')
+        await expect(trigger).toHaveAttribute(
+          'title',
+          `This checkout is on main, its base branch, instead of ${BRANCH}. Copse will not run in it, so no edit lands on main. Your files are preserved. Check out ${BRANCH} in this checkout to continue.`,
+        )
+      })
     } finally {
       await restore()
     }
