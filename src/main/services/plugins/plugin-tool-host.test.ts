@@ -205,9 +205,13 @@ describe('plugin tool host', () => {
         ...fakeDependencies,
         spawn: () =>
           Promise.resolve(
-            spawn(process.execPath, ['-e', "process.stdout.write('not-json\\n')"], {
-              stdio: 'pipe',
-            }),
+            // Stay alive reading stdin: a worker that exits at once races the
+            // initialize write, which can fail with EPIPE before stdout is read.
+            spawn(
+              process.execPath,
+              ['-e', "process.stdin.resume(); process.stdout.write('not-json\\n')"],
+              { stdio: 'pipe' },
+            ),
           ),
       }),
       /invalid JSON/i,

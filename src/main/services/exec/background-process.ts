@@ -46,6 +46,15 @@ const BACKGROUND_OUTPUT_MAX_BYTES = Math.floor(COMMAND_OUTPUT_MAX_BYTES / 2)
 const DEFAULT_URL_WAIT_MS = 4000
 /** A plain task only needs a brief window to catch an immediate crash. */
 const DEFAULT_SETTLE_MS = 1500
+/**
+ * How long an exited task waits for its pipes to close. A descendant that
+ * outlives the shell can hold them open, so this bounds the wait.
+ */
+const STDIO_CLOSE_GRACE_MS = 1000
+
+function stdioClosed(proc: ChildProcess): boolean {
+  return [proc.stdout, proc.stderr].every((stream) => !stream || stream.closed)
+}
 
 interface BackgroundProcess {
   id: string
@@ -449,7 +458,12 @@ export async function startBackgroundProcess(
       onOutput(entry, d)
       if (entry.url !== null) done()
     })
+    let finished = false
+    let closeGrace: ReturnType<typeof setTimeout> | undefined
     const finish = (code: number | null): void => {
+      if (finished) return
+      finished = true
+      clearTimeout(closeGrace)
       if (entry.violationId) {
         entry.violationCount = Math.max(
           entry.violationCount,
@@ -468,11 +482,24 @@ export async function startBackgroundProcess(
         notifyThreadResourceFinished(entry.owner.threadId)
       })
     }
-    proc.once('exit', finish)
+    // 'exit' can arrive before the last output is read from the pipes, and
+    // completion and retry evidence both read that output. Finish on 'close';
+    // fall back after a grace when a surviving descendant holds the pipes open.
+    const exited = (code: number | null): void => {
+      if (stdioClosed(proc)) finish(code)
+      else
+        closeGrace ??= setTimeout(() => {
+          finish(code)
+        }, STDIO_CLOSE_GRACE_MS)
+    }
+    proc.once('close', (code: number | null) => {
+      finish(code)
+    })
+    proc.once('exit', exited)
     proc.once('error', () => {
       finish(null)
     })
-    if (proc.exitCode !== null || proc.signalCode !== null) finish(proc.exitCode)
+    if (proc.exitCode !== null || proc.signalCode !== null) exited(proc.exitCode)
   })
 
   return toInfo(entry)

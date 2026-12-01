@@ -97,7 +97,6 @@
       "src/main/services/agent-shutdown.test.ts": 1,
       "src/main/services/android-desktop/android-desktop.test.ts": 1,
       "src/main/services/app-run/app-run-service.test.ts": 4,
-      "src/main/services/apple-development/apple-development-service.test.ts": 1,
       "src/main/services/automations/automation-scheduler.integration.test.ts": 7,
       "src/main/services/automations/automation-service.test.ts": 10,
       "src/main/services/ci-investigator-runner.test.ts": 2,

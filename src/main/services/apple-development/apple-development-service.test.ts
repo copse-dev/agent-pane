@@ -899,7 +899,7 @@ describe('AppleDevelopmentService build output', () => {
     ])
   })
 
-  it('deletes the output of an operation that falls off the end of a thread list', async () => {
+  it('deletes the output of an operation that falls off the end of a thread list', async (t) => {
     const ids = Array.from({ length: 50 }, (_, index) => `old-${String(index)}`)
     const service = newService('fresh output', () => 'operation-new')
     const configured = await configure(service)
@@ -920,12 +920,23 @@ describe('AppleDevelopmentService build output', () => {
     })
     for (const id of ids) await storageWriteFile(logFile(id), `output of ${id}`)
 
-    await service.execute(invocation, {
+    const queued = await service.execute(invocation, {
       action: 'build',
       expectedRevision: configured.revision,
       requestId: 'build-new',
     })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    // The new operation's file is written before its status flips to finished.
+    await t.waitFor(
+      async () => {
+        const { operation } = await service.operation(invocation, queued.id)
+        assert.equal(
+          operation.status,
+          'succeeded',
+          operation.outcome?.reason ?? 'Apple operation has not finished successfully',
+        )
+      },
+      { timeout: 5000 },
+    )
 
     const files = await storageListFiles(LOG_DIR)
     assert.equal(files.includes('old-0.log'), false, 'the evicted operation loses its file')
