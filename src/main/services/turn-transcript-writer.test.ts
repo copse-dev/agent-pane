@@ -531,6 +531,7 @@ describe('TurnTranscriptWriter', () => {
       },
       loadThread: getProjectThread,
       appendMessage,
+      placeMessageAfter,
       updateMeta: async (projectId, threadId, patch): Promise<void> => {
         if (patch.status === 'idle') {
           closingStarted.resolve(undefined)
