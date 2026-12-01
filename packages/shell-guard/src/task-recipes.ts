@@ -96,7 +96,7 @@ const JUST_VALUE_OPTIONS = new Set([
 
 const DIRECTORY_OPTION: Partial<Record<string, RegExp>> = {
   npm: /^(?:-C|--prefix)(?:=(.*))?$/,
-  pnpm: /^(?:-C|--dir)(?:=(.*))?$/,
+  pnpm: /^(?:-C|--dir|--prefix)(?:=(.*))?$/,
   yarn: /^--cwd(?:=(.*))?$/,
   bun: /^--cwd(?:=(.*))?$/,
 }

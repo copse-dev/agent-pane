@@ -179,6 +179,13 @@ describe('harm gate: review follow-ups', () => {
         scripts: { wipe: 'rm -rf ../../../outside' },
       }),
     })
+    // pnpm reads `--prefix` before the script's name.
+    asks('pnpm --prefix packages/app run wipe', {
+      [`${workspace}/package.json`]: JSON.stringify({ scripts: { wipe: 'echo ok' } }),
+      [`${workspace}/packages/app/package.json`]: JSON.stringify({
+        scripts: { wipe: 'rm -rf ../../../outside' },
+      }),
+    })
     // The last `--prefix` chooses the package.
     asks('npm run wipe --prefix packages/app --prefix packages/other', {
       [`${workspace}/packages/app/package.json`]: JSON.stringify({ scripts: { wipe: 'echo ok' } }),
