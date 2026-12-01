@@ -16013,7 +16013,8 @@ function containerRunToolCall(progress) {
   };
   const ended = progress.phase === "finished" || progress.phase === "failed";
   const watched = progress.transcript ?? [];
-  const transcript = progress.record ? progress.record.transcript : ended ? settleWatched(watched) : watched;
+  const recorded = progress.record?.transcript ?? [];
+  const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched;
   const watching = !ended && transcript.length > 0;
   const log = watching ? null : logMessage(progress);
   const session = {
