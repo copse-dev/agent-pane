@@ -170,7 +170,7 @@ import {
   shellReplayLeaseStore,
   type ShellReplayLeaseIdentity,
 } from './capability-lease.ts'
-import { commandName, shellSegments } from './shell-argv.ts'
+import { commandName, parsedShellSegments, shellSegments } from './shell-argv.ts'
 import {
   analyzeShellCommand,
   dangerousInSandboxReasons,
@@ -1528,6 +1528,21 @@ function refuseCheckoutDetachingCommand(
   throw new Error(`Command blocked: ${reason}. ${found.advice}`)
 }
 
+/**
+ * Contain-first with no project sandbox: whether `command` may still run unasked.
+ * Only a structurally read-only command that stays in the project qualifies, and
+ * never one that runs `git`: a repository's own config (`core.fsmonitor`,
+ * `core.pager`, hooks, diff drivers) can make even `git status` run a program on
+ * the host. A line the parser cannot read faithfully asks.
+ */
+function runsUnaskedWithoutSandbox(command: string, workspaceRoot: string | null): boolean {
+  if (!isStructurallyReadOnlyShellCommand(command)) return false
+  const segments = parsedShellSegments(command)
+  if (segments === null) return false
+  if (segments.some((segment) => commandName(segment.argv[0]) === 'git')) return false
+  return analyzeShellCommand(command, workspaceRoot).verdict === 'sandbox'
+}
+
 /** Why contain-first asks when there is no project sandbox to keep a command in. */
 export const CONTAIN_FIRST_NO_SANDBOX_REASON =
   'Keep commands in the project sandbox is on, but the project sandbox is not running, so this command could reach outside the project'
@@ -1756,10 +1771,7 @@ export async function ensureShellCommandPermitted(
     !spawnRunsOnSshTarget(workspaceRoot) &&
     guardedYoloContainFirstRequested(runThread) &&
     routeShellCommand(command, currentAgentRoots(), routingTool).outcome !== 'allow' &&
-    !(
-      isStructurallyReadOnlyShellCommand(command) &&
-      analyzeShellCommand(command, workspaceRoot).verdict === 'sandbox'
-    )
+    !runsUnaskedWithoutSandbox(command, workspaceRoot)
   ) {
     const reasons = [CONTAIN_FIRST_NO_SANDBOX_REASON]
     const approved = await promptGuardedYoloHarm(command, reasons, false, opts.signal)
