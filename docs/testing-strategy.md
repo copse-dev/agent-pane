@@ -16,7 +16,10 @@ Default to the cheapest layer that can actually fail on the bug:
    `data-*` attrs, store wiring, markdown output. The renderer is vanilla
    DOM/TS over a store, so most "does the UI do X" questions answer here without
    a browser engine. See `src/renderer/views/new-thread-keeps-panel.test.ts` for
-   the canonical shape.
+   the canonical shape. Call the unmount a `mount*` function returns once the
+   test is done: a view left mounted keeps its timers, and one pending timer
+   holds the test file's process open (a mounted conversation kept eleven files
+   alive 30 s each after their last test).
 3. **Browser geometry** (`tests/demo/*.demo.ts`, WebdriverIO + plain Chrome) — real layout and
    computed styles over deterministic in-memory state, without Electron lifecycle cost.
 4. **E2E** (`tests/e2e/*.e2e.ts`, WebdriverIO + real Electron) — only the
@@ -64,27 +67,50 @@ The loop, cheapest first:
 
 `.copse/hooks.json`, `.cursor/hooks.json` and `.claude/settings.json` wire
 `scripts/hook-file-check.mts` to the post-edit hook, so **every file you edit is
-already reformatted and lint-checked** before you read the tool result. Don't
-spend a turn running the formatter on a file you just touched — and if the hook said
-nothing at all, it is clean.
+reformatted, then lint-checked**. Don't spend a turn running the formatter on a
+file you just touched. What reaches you, and when, depends on the harness:
 
-**Formatting is auto-applied; ESLint is not.** Formatting is deterministic and
+- **Claude Code:** one hook formats and lints before you read the tool result.
+  Its report, a rewrite included, comes back with that result; silence means clean.
+- **Copse:** the awaited entry only formats (`--no-lint`), so the formatter lands
+  before you continue. Copse reads a hook's `queueMessage` only from an `async`
+  hook, so that entry's rewrite notice never reaches you: re-read a file before
+  an exact-match edit if formatting may have changed it. Lint findings come
+  from the `async` entry, as a queued message shortly after the edit.
+- **Cursor:** the hook only formats (`--no-lint`). Cursor's `afterFileEdit`
+  cannot return data to the agent, and Copse also discovers `.cursor/hooks.json`
+  and runs its hooks as blocking, where a lint would only make the agent wait.
+
+**Formatting is auto-applied; lint fixes are not.** Formatting is deterministic and
 semantically neutral, so fixing it costs an agent turn and buys nothing —
 `afterFileEdit` is the formatter event, and `after-file-edit.ts` awaits blocking
-hooks precisely so a formatter lands before the agent proceeds. `eslint --fix`
+hooks precisely so a formatter lands before the agent proceeds. `oxlint --fix`
 is a different animal: it makes real code changes (`prefer-const`, import
 rewrites), so those are reported with the command to run rather than applied
 behind you.
 
-A rewrite is **always** reported, even when there is nothing else to say, because
-it makes your copy of the file stale — a later edit matching against remembered
-text would fail against content you never saw. Re-read the file when you see it.
+Where a report reaches you, a rewrite is **always** in it, even when there is
+nothing else to say, because it makes your copy of the file stale — a later edit
+matching against remembered text would fail against content you never saw.
+Re-read the file when you see it. A lint that could not run (oxlint not
+installed yet, a crash, a config it rejects) is reported too, as
+`[oxlint] skipped — …` with the fix, rather than left silent.
 
-Coverage is a fast subset by construction: oxfmt plus the **type-unaware**
-ESLint rules (`eslint.hook.config.mjs`). Type-aware rules and `tsc` need the whole
-TypeScript program — ~10s for a single file — which is too slow to run per edit,
-so they stay in `npm run check:local` (and therefore `npm run check`). The hook says so in its own output; treat a
-silent hook as "no cheap problems", never as "verified".
+Coverage is a fast subset by construction: oxfmt plus **oxlint**, type-aware
+rules included, with `.oxlintrc.json` (a port of `eslint.config.mjs`, held to
+it by `scripts/oxlint-config-parity.test.ts`). Typed ESLint needs ~10s per file
+to build the TypeScript program; oxlint's tsgo-based pass does it in ~1–2s, so
+unsafe assertions, floating promises and `??` misses surface per edit. Each run
+still builds the whole program (~0.7–1 GB), so the hook allows one type-aware
+run per checkout at a time; a burst of edits — approving many staged diffs at
+once — lints them in turn. `tsc` still waits for `npm run check:local`, and
+**ESLint stays the lint gate**: the two rule sets are separate implementations,
+so a file the hook passes can still fail `npm run lint`, or the reverse. Two known
+false positives follow a code pattern rather than a file: `no-misused-promises` on
+`.finally(() => promise)` (which does wait for the promise), and, until oxlint
+1.95, `explicit-function-return-type` on an arrow function used as a default
+parameter value. The hook says so in its own output; treat a silent hook as "no
+cheap problems", never as "verified".
 
 ### While iterating: `npm test -- <filter>`
 
@@ -188,6 +214,11 @@ A focused subset is evidence for behavior, not a static/type-safety gate. Every 
 runs at least `npm run check:local`, which covers typecheck, lint, formatting, generated-site
 consistency, dead-code detection, oracle liveness, and e2e syntax/exclusion checks. The full
 `npm run check` composes that gate with the complete unit/component suite.
+
+`check:local` (`scripts/check-local.mts`) runs those gates side by side, splitting the slow ones
+(each `tsc` project, each type-coverage pass, each lint shard) into parts. It runs as many parts as
+the host has cores, up to eight, and as many type-aware parts as its free memory holds. Every gate still runs and must pass; it reports every failing part at the
+end with each part's time. `node scripts/check-local.mts --jobs=1` runs one part at a time.
 
 The local fast path is deliberately conjunctive: use `check:local` plus focused tests instead of a
 full local `check` only for a PR-bound change whose oracle result is **HIGH**, whose diff is localized
@@ -351,16 +382,24 @@ to raise it). The committed baseline may not grow against the base ref; a git re
 count. It is an AST scan of `*.test.ts` and `tests/e2e/**/*.ts`, not an ESLint rule, because
 `eslint-suppressions.json` stays empty. Rules (tracking [#2719](https://github.com/copse-dev/agent-pane/issues/2719)):
 
-| Rule                    | Counts                                                                                                                                                                                                                                       | Prefer                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `e2e-fixed-pause`       | `browser.pause(...)` (import aliases, local aliases, destructured `pause`) and any wall-clock sleep counted by the rule below, when not inside a loop in the same function that compares `Date.now()`/`performance.now()` against a deadline | `browser.waitUntil`, element `waitFor*`, or a poll interval in such a loop |
-| `unit-wall-clock-sleep` | awaited `new Promise((r) => setTimeout(r, ms))`, `node:timers/promises` `setTimeout` (any alias), and each call of a local helper that returns or (as its last step) awaits one; a missing or literal `0` delay is a yield, not counted      | `node:test` `mock.timers`, or await the event itself                       |
-| `e2e-checkout-seed`     | a `seed*` helper from `helpers/seed-config.ts` called with `process.cwd()` (or a `const` holding it)                                                                                                                                         | `seedStableWorkspace()` or a temp repo                                     |
-| `e2e-fixed-port`        | `listen(<port>)`, `{ port: <n> }` passed to a `listen`/`serve`/`start*`/`create*` call, and `*_PORT`/`*Port` constants with a non-zero literal                                                                                               | `listen(0)` and read `server.address().port`                               |
+| Rule                         | Counts                                                                                                                                                                                                                                                                           | Prefer                                                                                                                                            |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-fixed-pause`            | `browser.pause(...)` (import aliases, local aliases, destructured `pause`) and any wall-clock sleep counted by the rule below, when not inside a loop in the same function that compares `Date.now()`/`performance.now()` against a deadline                                     | `browser.waitUntil`, element `waitFor*`, or a poll interval in such a loop                                                                        |
+| `unit-wall-clock-sleep`      | awaited `new Promise((r) => setTimeout(r, ms))`, `node:timers/promises` `setTimeout` (any alias), and each call of a local helper that returns or (as its last step) awaits one; a missing or literal `0` delay is a yield, not counted                                          | `node:test` `mock.timers`, or await the event itself                                                                                              |
+| `e2e-checkout-seed`          | a `seed*` helper from `helpers/seed-config.ts` called with `process.cwd()` (or a `const` holding it)                                                                                                                                                                             | `seedStableWorkspace()` or a temp repo                                                                                                            |
+| `e2e-fixed-port`             | `listen(<port>)`, `{ port: <n> }` passed to a `listen`/`serve`/`start*`/`create*` call, and `*_PORT`/`*Port` constants with a non-zero literal                                                                                                                                   | `listen(0)` and read `server.address().port`                                                                                                      |
+| `unit-platform-early-return` | in a unit test body, `if (<host platform>) { … return }` with no `t.skip()` in that branch, so the test passes on the other host instead of reporting a skip                                                                                                                     | a per-test `{ skip: <platform condition> && 'reason' }`, or inject the platform into the function under test (as `worktree-manager.test.ts` does) |
+| `unit-platform-suite-skip`   | a `describe` skipped on a darwin or linux condition, tests registered inside a platform `if`/`?:`/`&&`, or tests after an `if (<platform>) return` in a suite: they are never registered on that host, so the run reports `skipped 0` (the finding says how many tests it hides) | per-test `{ skip: … && 'reason' }`, through a shared `const` options object if every test needs it                                                |
+
+A host-platform read is `process.platform`, `os.platform()` or an imported `platform()`, directly or through a local `const`. A gate behind an imported predicate (`darwinUserTempDir() === null`) or a capability probe is invisible to the scan.
 
 An attempt-count loop is not a deadline, so a pause inside one still counts. The scan is per file: a sleep helper imported from another module is not followed to its call sites, so an exported helper's own sleep is counted once at its definition instead. A port the product
 itself probes (a well-known local-server port) is still a shared-machine risk and stays in the
 baseline until the probe can be pointed elsewhere.
+
+#### Unit-tier platform inventory
+
+Every required unit job runs on Linux, so a darwin-gated unit test is verified only by the nightly macOS lane ([#4386](https://github.com/copse-dev/agent-pane/issues/4386)). The same check prints, on every run, how many unit tests run on exactly one host (darwin-only, Linux-only, Windows-only) with per-file counts. It counts `{ skip }` options on `it`/`test`/`describe` (including a shared `const` options object) and top-of-body `if (<host platform>) { t.skip(…); return }` guards. The inventory is not ratcheted: more real-Seatbelt tests are welcome, as long as Linux reports them as skipped ([#4404](https://github.com/copse-dev/agent-pane/issues/4404)).
 
 ### Quarantine and admission
 
@@ -486,6 +525,12 @@ new tests should keep that trend:
   - **`subset` skips the coverage ratchet**, because a partial run's coverage
     number isn't comparable to `coverage-baseline.json`. The trunk-targeted run
     is where the ratchet applies.
+  - **The ratchet has per-area floors.** Besides the global line figure,
+    `coverage-baseline.json` holds `areas`, a floor for each layer in
+    `FLOORED_AREAS` (`scripts/lib/coverage-areas.mts`), so a drop in
+    `src/main/ipc` cannot hide behind a rise in `src/main/services`. Every run
+    prints the areas with the most uncovered lines in the job summary, and
+    `npm run coverage:update` resets the floors with the global baseline.
 - **Remote e2e for the local loop** (`npm run e2e:remote`) runs the same
   oracle-selected / CI-shaped suite on a cloud container from the working tree
   so agents and humans can keep iterating. Prefer it over local `test:e2e`
