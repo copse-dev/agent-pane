@@ -502,19 +502,23 @@ revisiting this document, not silently diverging in an implementation PR.
     one when absent). OpenAI-compatible transport is not evidence of role support:
     LM Studio / MLX selections always take the conservative path even when their id
     resembles GPT or Claude. There is no `<system-reminder>` user-message fallback.
-    A trailing `developer` message is **persisted in place** in provider history, so
+    (Amended 1 December 2026, #4457:) A trailing `developer` message is
+    **persisted in place** in provider history, so
     each GPT request is a strict prefix-extension of the previous one across turn
     boundaries; stripping it after the turn made the next turn diverge right after
     the prior user message and resend that turn's tool work uncached (measured
     ~40% cached input on a long ChatGPT-plan thread). It is never moved or
     rewritten later, so superseded copies (an earlier `## Current plan` snapshot)
     stay in place until the next server-side compaction. Ahead of a compaction item
-    only the newest copy is replayed, and none when newer steering follows the item
-    (`instructionsAheadOfCompaction`), so steering does not pile up across
-    compactions. When the thread continues on a model whose placement is not
-    `trailing-developer`, the run drops prior developer messages from the replayed
-    history (Anthropic rejects the role, and the model switch has already broken
-    the cache). Trailing `system` messages remain turn-local and are excluded from
+    only the newest copy is replayed (`instructionsAheadOfCompaction`), so steering
+    does not pile up across compactions. That copy stays when newer steering follows
+    the item, so the first turn after a compaction still extends the previous
+    request's prefix; the newer copy after the item is the one the model reads last
+    When the thread continues on a model whose placement
+    is not `trailing-developer`, the run's first request drops every prior developer
+    message from the replayed history, and the turn's persisted history is saved
+    without them, so they are gone from `agent-history.json` too (Anthropic rejects
+    the role, and the model switch has already broken the cache). Trailing `system` messages remain turn-local and are excluded from
     persisted history. Leading-system fallback deliberately trades away prefix-cache stability
     when steering changes in exchange for validity and system authority on strict
     templates.

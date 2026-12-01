@@ -231,7 +231,8 @@ describe('compaction replay', () => {
     ])
   })
 
-  it('keeps no steering ahead of the item when newer steering follows it', () => {
+  it('keeps the newest steering ahead of the item when newer steering follows it', () => {
+    // Dropping it would change the prefix at the first turn after the compaction.
     const input = toResponsesInput(
       [
         { role: 'system', content: 'sys' },
@@ -247,6 +248,7 @@ describe('compaction replay', () => {
 
     assert.deepEqual(input, [
       { role: 'system', content: 'sys' },
+      { role: 'developer', content: 'plan: [~] step 1' },
       { type: 'compaction', id: 'cmp_1', encrypted_content: 'opaque-1' },
       { role: 'user', content: 'turn 2' },
       { role: 'developer', content: 'plan: [x] step 1' },

@@ -505,12 +505,13 @@ describe('server-side compaction awareness', () => {
       { role: 'developer', content: 'plan two' },
       { role: 'assistant', content: 'reply' },
     ])
-    // Steering after the item supersedes every copy before it.
+    // Steering after the item does not drop the copy before it, so the
+    // request keeps its prefix across the turn boundary.
     assert.deepEqual(
       replayWindow([...messages, { role: 'developer', content: 'plan three' }], IDENTITY).map(
         (m) => m.role,
       ),
-      ['system', 'assistant', 'developer'],
+      ['system', 'developer', 'assistant', 'developer'],
     )
   })
 
