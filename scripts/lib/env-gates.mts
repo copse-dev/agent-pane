@@ -194,6 +194,13 @@ function propertyName(name: ts.PropertyName): string | undefined {
   return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined
 }
 
+/** `if: false`, `if: 'false'` or `if: ${{ false }}`. */
+function isLiteralFalse(condition: unknown): boolean {
+  if (condition === false) return true
+  if (typeof condition !== 'string') return false
+  return /^\s*(?:\$\{\{\s*)?false(?:\s*\}\})?\s*$/.test(condition)
+}
+
 /** Inspect YAML run/env fields rather than workflow descriptions or comments. */
 function workflowExecution(workflow: string): { runs: string[]; variables: Set<string> } {
   const runs: string[] = []
@@ -206,6 +213,9 @@ function workflowExecution(workflow: string): { runs: string[]; variables: Set<s
     }
     const parsed = record.safeParse(value)
     if (!parsed.success) return
+    // A job or step that can never run establishes no coverage. Conditions on
+    // inputs or vars cannot be evaluated here, so only a literal false is dropped.
+    if (isLiteralFalse(parsed.data['if'])) return
     const env = record.safeParse(parsed.data['env'])
     if (env.success) for (const name of Object.keys(env.data)) variables.add(name)
     const run = parsed.data['run']

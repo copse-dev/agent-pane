@@ -180,6 +180,22 @@ describe('workflow matching', () => {
   })
 })
 
+describe('disabled jobs and steps', () => {
+  it('does not count a job or step behind a literal false condition', () => {
+    for (const condition of ['false', "'false'", '${{ false }}']) {
+      const job = `jobs:\n  dark:\n    if: ${condition}\n    steps:\n      - env:\n          A_E2E: 1\n        run: npm run bench:x\n`
+      assert.ok(!workflowSetsVariable(job, 'A_E2E'), condition)
+      assert.ok(!workflowRunsScript(job, 'bench:x', 'node x.mts'), condition)
+    }
+    const step = `jobs:\n  live:\n    steps:\n      - if: false\n        env:\n          A_E2E: 1\n        run: npm run bench:x\n`
+    assert.ok(!workflowSetsVariable(step, 'A_E2E'))
+    assert.ok(!workflowRunsScript(step, 'bench:x', 'node x.mts'))
+    const conditional = `jobs:\n  live:\n    if: github.event_name == 'push'\n    steps:\n      - env:\n          A_E2E: 1\n        run: npm run bench:x\n`
+    assert.ok(workflowSetsVariable(conditional, 'A_E2E'))
+    assert.ok(workflowRunsScript(conditional, 'bench:x', 'node x.mts'))
+  })
+})
+
 describe('validateEnvGateRegistry', () => {
   const inputs = (overrides: Partial<EnvGateInputs> = {}): EnvGateInputs => ({
     sources: new Map([[file, `it('x', { skip: process.env.A_E2E !== '1' }, () => {})`]]),
