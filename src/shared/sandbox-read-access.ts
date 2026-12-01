@@ -68,7 +68,7 @@ export const SANDBOX_READ_FIXED_DENIALS: readonly string[] = [
 
 /** The read prompt's footer when every target is a folder the project may keep. */
 export const KEEP_FOR_PROJECT_READ_FOOTER =
-  'Approve grants reads of the listed folders for the rest of this thread. ' +
+  'Approve grants reads of the listed folders for the rest of this thread. Other paths ask again. ' +
   'Tick the box to keep them readable in every chat in this project instead, whichever approve button you press, including after a restart; ' +
   'remove one in Settings → Permissions → Sandbox read access. ' +
   'In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. ' +
