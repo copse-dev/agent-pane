@@ -13,6 +13,7 @@ import {
   saveProjectThread,
 } from './thread-store.ts'
 import { forkThreadHistory, rebuildAgentHistory } from './thread-fork.ts'
+import { recoverAgentHistory } from './history-recovery.ts'
 
 function userMsg(
   id: string,
@@ -271,7 +272,11 @@ describe('forkThreadHistory', () => {
       { source: result.source, messageCount: result.messageCount },
       { source: 'rebuilt', messageCount: 2 },
     )
-    assert.deepEqual(await loadAgentHistory('proj', 'fork'), [
+    // The transcript is window-writable: the fork's first turn rebuilds this
+    // history, and nothing stores it as main's own provider history.
+    assert.deepEqual(await loadAgentHistory('proj', 'fork'), [])
+    const fork = await getProjectThread('proj', 'fork')
+    assert.deepEqual(recoverAgentHistory(fork?.messages ?? []), [
       { role: 'user', content: 'First question' },
       { role: 'assistant', content: 'First answer' },
     ])
@@ -295,7 +300,7 @@ describe('forkThreadHistory', () => {
       { source: result.source, messageCount: result.messageCount },
       { source: 'rebuilt', messageCount: 1 },
     )
-    assert.deepEqual(await loadAgentHistory('proj', 'fork'), [{ role: 'user', content: 'Hi' }])
+    assert.deepEqual(await loadAgentHistory('proj', 'fork'), [])
   })
 
   it('rejects a fork when there is no accepted transcript to copy', async () => {
