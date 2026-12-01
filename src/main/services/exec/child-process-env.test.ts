@@ -232,12 +232,15 @@ describe('envForContainedChildProcess', () => {
     assert.equal(Object.keys(env).length, 7)
   })
 
-  it('drops a named credential even when its value looks like a flag', () => {
+  it('drops a named credential or password even when its value looks like a flag', () => {
     const env = envForContainedChildProcess({
       PATH: '/usr/bin',
       PGPASSWORD: '1',
       MYSQL_PWD: 'false',
       TWINE_PASSWORD: 'yes',
+      DB_PASSWORD: '1',
+      SMTP_PASS: 'false',
+      APP_SECRET: '0',
       HF_HUB_DISABLE_IMPLICIT_TOKEN: '1',
     })
     assert.deepEqual(env, { PATH: '/usr/bin', HF_HUB_DISABLE_IMPLICIT_TOKEN: '1' })

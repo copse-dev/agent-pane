@@ -131,6 +131,14 @@ const CREDENTIAL_NAME_PATTERN =
   /(?:^|_)(?:TOKEN|SECRET|SECRET_KEY|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_KEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|MASTER_KEY|SIGNING_KEY|ENCRYPTION_KEY|PAT|CREDENTIALS?)$|_(?:PASS|PWD)$/i
 
 /**
+ * Names whose value is the secret itself, so a flag-shaped value such as
+ * `DB_PASSWORD=1` is still a password. Token and key names can be switches
+ * (`HF_HUB_DISABLE_IMPLICIT_TOKEN=1`); these cannot.
+ */
+const SECRET_VALUE_NAME_PATTERN =
+  /(?:^|_)(?:SECRET|SECRET_KEY|PASSWORD|PASSWD|PASSPHRASE|PRIVATE_KEY|MASTER_KEY|SIGNING_KEY|ENCRYPTION_KEY)$|_(?:PASS|PWD)$/i
+
+/**
  * Families named by prefix: 1Password CLI sessions (`OP_SESSION_<account>`),
  * Terraform host tokens (`TF_TOKEN_<host>`) and npm's own config spelling of
  * registry auth (`npm_config__authToken`, `npm_config_//host/:_auth`).
@@ -183,10 +191,11 @@ const FLAG_VALUE = /^(?:|0|1|true|false|yes|no|on|off)$/i
  */
 export function isCredentialEnvKey(key: string, value: string): boolean {
   if (hasPasswordUrl(value)) return true
-  // A named credential is one whatever its value: `PGPASSWORD=1` is a password.
-  if (CREDENTIAL_ENV_KEYS.has(key.toUpperCase())) return true
-  // Only the name heuristics yield to a flag-shaped value, so switches such as
-  // `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` survive.
+  // A named credential or password is one whatever its value: `PGPASSWORD=1`
+  // and `DB_PASSWORD=1` are passwords.
+  if (CREDENTIAL_ENV_KEYS.has(key.toUpperCase()) || SECRET_VALUE_NAME_PATTERN.test(key)) return true
+  // Only the token and key name heuristics yield to a flag-shaped value, so
+  // switches such as `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` survive.
   if (FLAG_VALUE.test(value.trim())) return false
   return CREDENTIAL_NAME_PATTERN.test(key) || CREDENTIAL_PREFIX_PATTERN.test(key)
 }
