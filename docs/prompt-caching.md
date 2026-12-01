@@ -78,7 +78,9 @@ Anything that changes the rendered bytes ahead of a breakpoint:
   avoids that cost where the model has a documented operator channel: routed
   GPT models receive a trailing `developer` message, while the explicit
   `supportsMidConversationSystem` allowlist receives a trailing `system`
-  message. Every other selection merges the instruction into `messages[0]`.
+  message. The GPT `developer` message is persisted where it lands, so the next
+  turn's request extends this one's prefix; a trailing `system` message is
+  turn-local. Every other selection merges the instruction into `messages[0]`.
   That conservative fallback intentionally loses the prefix cache when steering
   changes, but it works with strict single-system templates such as Qwen under
   LM Studio / MLX and does not weaken the instruction into a pseudo-role user
