@@ -15998,6 +15998,11 @@ function settleWatched(messages) {
     )
   }));
 }
+function asTheAgent(messages) {
+  return messages.map(
+    (message2) => message2.role === "user" ? { ...message2, role: "assistant" } : message2
+  );
+}
 function containerRunToolCall(progress) {
   const id = containerRunToolCallId(progress);
   const status = cardStatus2(progress);
@@ -16013,7 +16018,7 @@ function containerRunToolCall(progress) {
   };
   const ended = progress.phase === "finished" || progress.phase === "failed";
   const watched = progress.transcript ?? [];
-  const recorded = progress.record?.transcript ?? [];
+  const recorded = progress.record?.userAttributed === true ? progress.record.transcript : asTheAgent(progress.record?.transcript ?? []);
   const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched;
   const watching = !ended && transcript.length > 0;
   const log = watching ? null : logMessage(progress);
@@ -16024,7 +16029,8 @@ function containerRunToolCall(progress) {
     prompt: progress.prompt,
     summary: containerRunSummary(progress),
     messages: log ? [...transcript, log] : transcript,
-    model: progress.model
+    model: progress.model,
+    userAttributed: true
   };
   if (progress.record?.result) {
     session.usage = {
@@ -21122,12 +21128,8 @@ function syncSubagentTimeline(timeline, session, status, api2) {
       const key = `msg:${msg.id}`;
       let node = existing.get(key);
       if (!node) {
-        node = createSubagentMessageEl(
-          msg.content,
-          streaming && msg.role === "assistant",
-          api2,
-          msg.role
-        );
+        const role = session.kind === "container" && session.userAttributed !== true ? "assistant" : msg.role;
+        node = createSubagentMessageEl(msg.content, streaming && role === "assistant", api2, role);
         node.dataset["timelineKey"] = key;
         if (!streaming) subagentMessageCommitted.set(node, msg.content);
       } else if (streaming) {
