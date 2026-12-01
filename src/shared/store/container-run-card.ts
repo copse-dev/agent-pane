@@ -35,6 +35,8 @@ export const CONTAINER_RUN_TOOL = 'container_run'
  * does the work, so the card needs neither the API nor the store.
  */
 export const CONTAINER_RUN_ADOPT_EVENT = 'container-run-adopt'
+/** Asks the run control to stop the live run a card shows (R5 step 3). */
+export const CONTAINER_RUN_STOP_EVENT = 'container-run-stop'
 
 /** What the card carries as the call's arguments: the ask, and the run it became. */
 export interface ContainerRunToolArgs {

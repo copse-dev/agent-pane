@@ -655,6 +655,51 @@ describe('ContainerRunService', () => {
     assert.equal(service.attend(THREAD, true)?.attended, false)
   })
 
+  it('sends a live run a follow-up while its link is up, and refuses one otherwise', async () => {
+    const pending: { release: (() => void) | null } = { release: null }
+    const followUps: string[] = []
+    let link: ((send: ((text: string) => Promise<boolean>) | null) => void) | undefined
+    const service = new ContainerRunService({
+      sweep: noSweep,
+      adopt: adoptSpy().adopt,
+      loadCarryOut: noRecordOnDisk,
+      loadContinuation: noContinuationOnDisk,
+      resolveContext: checkoutAt(root),
+      ensureImage: (): Promise<void> => Promise.resolve(),
+      assertEngine: (): Promise<ThreadContainerEngine> => Promise.resolve('docker'),
+      run: (request, options): Promise<ThreadContainerRecord> =>
+        new Promise((resolve) => {
+          link = options?.onFollowUps
+          options?.onPhase?.('running')
+          pending.release = (): void => {
+            link?.(null)
+            resolve(fakeRecord(request.prompt))
+          }
+        }),
+    })
+    await service.start({
+      projectId: PROJECT,
+      threadId: THREAD,
+      prompt: 'work',
+      model: 'claude-sonnet-4-6',
+      budgets: { wallClockMs: 60_000, tokenCeiling: 10_000 },
+    })
+    await waitFor(service, THREAD, (p) => p.phase === 'running')
+    assert.equal(await service.followUp(THREAD, 'before the link'), false)
+    link?.((text) => {
+      followUps.push(text)
+      return Promise.resolve(true)
+    })
+    assert.equal(await service.followUp(THREAD, 'Now add a test'), true)
+    assert.deepEqual(followUps, ['Now add a test'])
+    assert.match(service.get(THREAD)?.log.at(-1) ?? '', /follow-up from the window queued/)
+
+    pending.release?.()
+    await waitFor(service, THREAD, (p) => p.phase === 'finished')
+    assert.equal(await service.followUp(THREAD, 'after the run'), false)
+    assert.deepEqual(followUps, ['Now add a test'])
+  })
+
   it("hands the runner the guest-facing name for a server on the desktop's loopback", async () => {
     await setSetting('localServerUrl', 'http://127.0.0.1:1234/v1')
     const seen: ThreadContainerRequest[] = []
