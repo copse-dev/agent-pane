@@ -54526,20 +54526,28 @@ async function attachWorkspacePath(path, handlers3, api2, workspaceRoot, owner) 
       handlers3.attachImage(dataUrl, imageMime);
       return;
     }
-    const content = recoverUtf16ReadAsUtf8(
-      await api2.fs.readFile(owner.projectId, owner.threadId, path)
-    );
-    if (looksBinary(content)) {
-      refuseBinaryAttachment(name, true);
-      return;
-    }
-    const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null;
-    handlers3.attachFile({
-      path: relativePath === null || relativePath === "" ? path : relativePath,
-      content
-    });
+    await attachProjectText(path, name, handlers3, api2, workspaceRoot, owner);
   } catch {
   }
+}
+async function attachProjectText(path, name, handlers3, api2, workspaceRoot, owner) {
+  let read;
+  try {
+    read = await api2.fs.readFile(owner.projectId, owner.threadId, path);
+  } catch {
+    return false;
+  }
+  const content = recoverUtf16ReadAsUtf8(read);
+  if (looksBinary(content)) {
+    refuseBinaryAttachment(name, true);
+    return true;
+  }
+  const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null;
+  handlers3.attachFile({
+    path: relativePath === null || relativePath === "" ? path : relativePath,
+    content
+  });
+  return true;
 }
 async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = null) {
   const imageMime = file.type.startsWith("image/") ? file.type : imageMimeType(file.name);
@@ -54582,6 +54590,9 @@ async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = n
       return;
     }
     if (file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+      if (absPath && owner) {
+        if (await attachProjectText(absPath, file.name, handlers3, api2, workspaceRoot, owner)) return;
+      }
       refuseOversizedPick(file.name, file.size);
       return;
     }
