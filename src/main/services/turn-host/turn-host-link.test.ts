@@ -729,10 +729,7 @@ describe('TurnHostLink', () => {
     const { link: line } = link(host, { applyStoreWrite: () => undefined })
     assert.ok(await line.ensureConnected())
     host.say({ t: 'store-write', store: 'config', changes: [{ key: 'k', value: 1 }], seq: 4 })
-    for (let tries = 0; tries < 50; tries++) {
-      if (host.sent.some((m) => m.t === 'store-write-saved')) break
-      await new Promise((resolve) => setTimeout(resolve, 2))
-    }
+    await settle()
     assert.ok(host.sent.some((m) => m.t === 'store-write-saved' && m.seq === 4))
   })
 
@@ -758,10 +755,15 @@ describe('TurnHostLink', () => {
     kept(2)
     kept(3)
     finishLast()
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await settle()
     assert.ok(
       !host.sent.some((m) => m.t === 'store-write-saved'),
       'the host keeps all three for the next app',
     )
   })
 })
+
+/** Lets the link's saves and acknowledgements run to the end. */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn++) await new Promise((resolve) => setImmediate(resolve))
+}
