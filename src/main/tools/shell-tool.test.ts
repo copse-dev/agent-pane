@@ -287,8 +287,10 @@ describe('run_shell unsandboxed retry of a piped command (pipefail)', () => {
   }
 
   it('asks before retrying a read-tier shape outside after a file write denial', async () => {
+    // Not `git fetch`: a recognised network command runs network-scoped in its
+    // own host (`network-scoped-shell.ts`), which this mocked wrapper never sees.
     const { prompts, outcome } = await runFailingSandboxedPipeline(
-      'git fetch origin 2>&1 | tail -5',
+      'git status 2>&1 | tail -5',
       'git(2) deny(1) file-write-create /tmp/project/.git/hooks/x',
     )
     assert.equal(outcome, 'User declined to run outside the sandbox.')
