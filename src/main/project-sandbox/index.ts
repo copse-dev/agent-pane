@@ -18,6 +18,7 @@ export {
   sandboxViolationsAreNetworkOnlyForCommand,
   settledSandboxViolationCount,
   sandboxViolationCountForBackgroundProcess,
+  type ScopedSpawnNetwork,
 } from './spawn.ts'
 export {
   admitUnsandboxedLaunch,
