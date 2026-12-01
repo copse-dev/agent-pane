@@ -33,6 +33,9 @@ function runtimeWithWrapEnv(wrapEnv: NodeJS.ProcessEnv, sandboxEnabled = true): 
     isSandboxEnabled: () => sandboxEnabled,
     isSpawnableWorkingDirectory: () => Promise.resolve(true),
     releaseSandboxLease: () => {},
+    // No grant: this suite covers the general filter, not the GitHub broker.
+    brokerGitHub: () => Promise.resolve(null),
+    platform: process.platform,
   })
 }
 

@@ -4810,8 +4810,8 @@
       "bytes": 61532
     },
     "settings-experimental-plugins.png": {
-      "sha256": "23a37e930c49d7d085bfdd5ef60a90f51f74bc5f59c07a0382d26c450cfe2051",
-      "bytes": 111608
+      "sha256": "29571de4aeb9e6737c9752b61b4356331c212f847d419905361fe742875cf9d5",
+      "bytes": 111449
     },
     "settings-experimental.png": {
       "sha256": "ed684aa7729d47dbe84838a8214b7e26214584959b156d40cc9766d8574d18e4",
@@ -4852,6 +4852,14 @@
     "settings-git-thread-links.png": {
       "sha256": "721fdff51250713e3bd8df26812d6ce77b4ff29a57afeff7635cbc0709ceac9a",
       "bytes": 278257
+    },
+    "settings-github-credential-broker-off.png": {
+      "sha256": "49e4da568966bf9d1b6cd053110d2584bfb3e253c7d03ab8c8bb8380c749d0b4",
+      "bytes": 75025
+    },
+    "settings-github-credential-broker-on.png": {
+      "sha256": "b035a99aeae01e6efb614446c296dee554543c43434ae965c1edb3434f2c2e60",
+      "bytes": 75280
     },
     "settings-guarded-yolo-contain-first.png": {
       "sha256": "74a836914cb034a23eb5c08dd6a81e1de38c0fac397c9f15b64f6ac91726baf0",
