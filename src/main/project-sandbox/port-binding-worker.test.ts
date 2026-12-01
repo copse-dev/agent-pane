@@ -306,80 +306,83 @@ describe('port-binding background host', () => {
     },
   )
 
-  it('runs a network-scoped command in its own host with only its hosts open', async () => {
-    if (process.platform === 'win32') return
-    mkdirSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures'), { recursive: true })
-    fixture = mkdtempSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures', 'scoped-'))
-    previousCopseDir = process.env['COPSE_DIR']
-    process.env['COPSE_DIR'] = fixture
-    const stub = join(fixture, 'sandbox-runtime-stub.mjs')
-    writeFileSync(stub, SANDBOX_RUNTIME_STUB)
-    bundleWorker(stub)
+  it(
+    'runs a network-scoped command in its own host with only its hosts open',
+    { skip: process.platform === 'win32' && 'the port-binding worker is POSIX-only' },
+    async () => {
+      mkdirSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures'), { recursive: true })
+      fixture = mkdtempSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures', 'scoped-'))
+      previousCopseDir = process.env['COPSE_DIR']
+      process.env['COPSE_DIR'] = fixture
+      const stub = join(fixture, 'sandbox-runtime-stub.mjs')
+      writeFileSync(stub, SANDBOX_RUNTIME_STUB)
+      bundleWorker(stub)
 
-    const mainConfig = baseSandboxConfig()
-    let mainUpdates = 0
-    mock.method(SandboxManager, 'isSandboxingEnabled', () => true)
-    mock.method(SandboxManager, 'getConfig', () => mainConfig)
-    mock.method(SandboxManager, 'updateConfig', () => {
-      mainUpdates += 1
-    })
-    mock.method(SandboxManager, 'cleanupAfterCommand', () => {})
-    setProjectSandboxEnabled(true)
+      const mainConfig = baseSandboxConfig()
+      let mainUpdates = 0
+      mock.method(SandboxManager, 'isSandboxingEnabled', () => true)
+      mock.method(SandboxManager, 'getConfig', () => mainConfig)
+      mock.method(SandboxManager, 'updateConfig', () => {
+        mainUpdates += 1
+      })
+      mock.method(SandboxManager, 'cleanupAfterCommand', () => {})
+      setProjectSandboxEnabled(true)
 
-    const script =
-      "let input = ''; process.stdin.on('data', (d) => { input += d }); process.stdin.on('end', () => process.stdout.write('scoped env:' + String(process.env.SCOPED === 'yes' && !process.env.COPSE_PORT_BINDING_REQUEST && process.env.GH_TOKEN === 'scoped-github-canary' && !process.env.AWS_SECRET_ACCESS_KEY && !process.env.NPM_TOKEN) + ' gh:' + String((process.env.GH_CONFIG_DIR ?? '').includes('/gh-')) + ' helper:' + String(require('node:child_process').execFileSync('/usr/bin/git', ['credential', 'fill'], {input: 'protocol=https\\nhost=github.com\\n\\n', encoding: 'utf8'}).includes('password=scoped-github-canary')) + ' hooks:' + String(require('node:child_process').execFileSync('/usr/bin/git', ['config', '--get', 'core.hooksPath'], {encoding: 'utf8'}).trim() === '/dev/null') + ' stdin-closed net:' + require('node:fs').readFileSync(process.env.NET_MARKER, 'utf8') + '\\n'))"
-    const denialMarker = networkDenialMarker()
-    const proc = await spawnShellInProjectSandbox(
-      formatArgvForShell(process.execPath, ['-e', script]),
-      {
-        cwd: fixture,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
-          NET_MARKER: join(fixture, 'network.json'),
-          SCOPED: 'yes',
-          GH_TOKEN: 'caller-github-canary',
-          AWS_SECRET_ACCESS_KEY: 'caller-cloud-canary',
-          NPM_TOKEN: 'caller-registry-canary',
-          GIT_CONFIG_PARAMETERS: "'core.hooksPath=/synthetic-hooks'",
-        },
-        scopedNetwork: {
-          domains: ['github.com', 'api.github.com'],
-          git: {
-            githubToken: 'scoped-github-canary',
-            disableGitHooks: true,
-            hooksPath: null,
-            usesGh: true,
+      const script =
+        "let input = ''; process.stdin.on('data', (d) => { input += d }); process.stdin.on('end', () => process.stdout.write('scoped env:' + String(process.env.SCOPED === 'yes' && !process.env.COPSE_PORT_BINDING_REQUEST && process.env.GH_TOKEN === 'scoped-github-canary' && !process.env.AWS_SECRET_ACCESS_KEY && !process.env.NPM_TOKEN) + ' gh:' + String((process.env.GH_CONFIG_DIR ?? '').includes('/gh-')) + ' helper:' + String(require('node:child_process').execFileSync('/usr/bin/git', ['credential', 'fill'], {input: 'protocol=https\\nhost=github.com\\n\\n', encoding: 'utf8'}).includes('password=scoped-github-canary')) + ' hooks:' + String(require('node:child_process').execFileSync('/usr/bin/git', ['config', '--get', 'core.hooksPath'], {encoding: 'utf8'}).trim() === '/dev/null') + ' stdin-closed net:' + require('node:fs').readFileSync(process.env.NET_MARKER, 'utf8') + '\\n'))"
+      const denialMarker = networkDenialMarker()
+      const proc = await spawnShellInProjectSandbox(
+        formatArgvForShell(process.execPath, ['-e', script]),
+        {
+          cwd: fixture,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: {
+            NET_MARKER: join(fixture, 'network.json'),
+            SCOPED: 'yes',
+            GH_TOKEN: 'caller-github-canary',
+            AWS_SECRET_ACCESS_KEY: 'caller-cloud-canary',
+            NPM_TOKEN: 'caller-registry-canary',
+            GIT_CONFIG_PARAMETERS: "'core.hooksPath=/synthetic-hooks'",
           },
-          freshGhConfig: true,
+          scopedNetwork: {
+            domains: ['github.com', 'api.github.com'],
+            git: {
+              githubToken: 'scoped-github-canary',
+              disableGitHooks: true,
+              hooksPath: null,
+              usesGh: true,
+            },
+            freshGhConfig: true,
+          },
         },
-      },
-    )
-    let output = ''
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      output += chunk.toString()
-    })
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      output += chunk.toString()
-    })
-    await once(proc, 'close')
-    assert.match(output, /scoped env:true gh:true helper:true hooks:true stdin-closed/)
-    // The host's allowlist while the command ran.
-    assert.deepEqual(JSON.parse(/net:(.*)$/m.exec(output)?.[1] ?? 'null'), {
-      allowedDomains: ['github.com', 'api.github.com'],
-      deniedDomains: [],
-      allowLocalBinding: false,
-    })
-    // Main's own allowlist never moved, so no other contained command saw it.
-    assert.deepEqual(mainConfig.network.allowedDomains, [])
-    assert.equal(mainUpdates, 0)
-    assert.deepEqual(activeSandboxNetworkScopeLabels(), [])
-    assert.deepEqual(
-      networkDenialsSince(denialMarker).map((denial) => denial.host),
-      ['blocked.example'],
-    )
-    // Violations reported by the host plus its one proxy denial.
-    assert.equal(sandboxViolationCountForBackgroundProcess(proc, 'unrelated'), 3)
-  })
+      )
+      let output = ''
+      proc.stdout?.on('data', (chunk: Buffer) => {
+        output += chunk.toString()
+      })
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        output += chunk.toString()
+      })
+      await once(proc, 'close')
+      assert.match(output, /scoped env:true gh:true helper:true hooks:true stdin-closed/)
+      // The host's allowlist while the command ran.
+      assert.deepEqual(JSON.parse(/net:(.*)$/m.exec(output)?.[1] ?? 'null'), {
+        allowedDomains: ['github.com', 'api.github.com'],
+        deniedDomains: [],
+        allowLocalBinding: false,
+      })
+      // Main's own allowlist never moved, so no other contained command saw it.
+      assert.deepEqual(mainConfig.network.allowedDomains, [])
+      assert.equal(mainUpdates, 0)
+      assert.deepEqual(activeSandboxNetworkScopeLabels(), [])
+      assert.deepEqual(
+        networkDenialsSince(denialMarker).map((denial) => denial.host),
+        ['blocked.example'],
+      )
+      // Violations reported by the host plus its one proxy denial.
+      assert.equal(sandboxViolationCountForBackgroundProcess(proc, 'unrelated'), 3)
+    },
+  )
 
   it('does not wrap or spawn a command when ASRT initialization leaves protection disabled', () => {
     mkdirSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures'), { recursive: true })
