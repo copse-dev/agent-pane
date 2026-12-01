@@ -27,7 +27,6 @@ type Read = (path: string) => string | null
 const LISTING =
   /^(?:--list|-l|--summary|--show|-s|--dry-run|-n|--help|-h|--version|--evaluate|--dump|--choose|--edit|--init|--fmt)$/
 const MAX_RECIPE_LINES = 200
-const MAX_PARENT_LEVELS = 8
 
 /**
  * The first of `names` in `cwd` or a parent directory, as `just`, `task` and npm search for
@@ -38,17 +37,31 @@ function findUp(
   cwd: string,
   read: Read,
 ): { text: string; dir: string } | null {
-  let dir = cwd
-  for (let level = 0; level <= MAX_PARENT_LEVELS; level += 1) {
+  // Up to the filesystem root, as the runners do: a limit would miss a file the runner finds.
+  for (let dir = cwd; ; dir = dirname(dir)) {
     for (const name of names) {
       const text = read(join(dir, name))
       if (text !== null) return { text, dir }
     }
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
+    if (dirname(dir) === dir) return null
   }
-  return null
+}
+
+/**
+ * The value of the last of `flags` in `argv` (`-f FILE`, `--justfile FILE`, `--justfile=FILE`):
+ * undefined when absent, null when present but not a literal path this reader can place.
+ */
+function optionValue(argv: readonly string[], flags: readonly string[]): string | null | undefined {
+  let value: string | null | undefined
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i] ?? ''
+    if (arg === '--') break
+    const flag = flags.find((name) => arg === name || arg.startsWith(`${name}=`))
+    if (flag === undefined) continue
+    const raw = arg === flag ? argv[(i += 1)] : arg.slice(flag.length + 1)
+    value = raw === undefined || raw === '' || /[$`*?[{~]|:\/\//.test(raw) ? null : raw
+  }
+  return value
 }
 
 function firstOperand(
@@ -81,6 +94,9 @@ const JUST_VALUE_OPTIONS = new Set([
   '--color',
 ])
 
+const UNPLACED = (runner: string): string =>
+  `${runner} reads a project file named by a value the gate cannot place`
+
 function justRecipe(argv: readonly string[], cwd: string, read: Read): TaskRecipe | null {
   if (argv.slice(1).some((arg) => LISTING.test(arg))) return null
   const reasons: string[] = []
@@ -92,11 +108,23 @@ function justRecipe(argv: readonly string[], cwd: string, read: Read): TaskRecip
       reasons.push(`loads a secret file into the recipe's environment (just: ${file})`)
     }
   }
-  // `--justfile` and `--working-directory` choose a file this reader does not look for.
-  if (argv.some((arg) => /^(?:-f|--justfile|-d|--working-directory)(?:=|$)/.test(arg))) {
-    return reasons.length > 0 ? { label: 'just', lines: [], reasons, dir: cwd } : null
+  // `--justfile` names the file, and recipes run beside it or in `--working-directory`.
+  const file = optionValue(argv, ['-f', '--justfile'])
+  const workdir = optionValue(argv, ['-d', '--working-directory'])
+  if (file === null || workdir === null) {
+    return { label: 'just', lines: [], reasons: [...reasons, UNPLACED('just')], dir: cwd }
   }
-  const found = findUp(['justfile', 'Justfile', '.justfile'], cwd, read)
+  const named = file === undefined ? null : resolve(cwd, file)
+  const text = named === null ? null : read(named)
+  const located =
+    named === null
+      ? // just refuses `-d` without `--justfile`; reading from there asks no less.
+        findUp(['justfile', 'Justfile', '.justfile'], resolve(cwd, workdir ?? '.'), read)
+      : text === null
+        ? null
+        : { text, dir: dirname(named) }
+  const found =
+    located && workdir !== undefined ? { ...located, dir: resolve(cwd, workdir) } : located
   if (!found) return reasons.length > 0 ? { label: 'just', lines: [], reasons, dir: cwd } : null
   // A trailing backslash continues a recipe line.
   const lines = found.text.replace(/[ \t]*\\\r?\n[ \t]*/g, ' ').split(/\r?\n/)
@@ -181,12 +209,24 @@ function goTaskRecipe(argv: readonly string[], cwd: string, read: Read): TaskRec
       )
   )
     return null
-  if (argv.some((arg) => ['-t', '--taskfile', '-d', '--dir'].includes(arg))) return null
-  const found = findUp(
-    ['Taskfile.yml', 'Taskfile.yaml', 'taskfile.yml', 'taskfile.yaml'],
-    cwd,
-    read,
-  )
+  // `--dir` moves where Task runs and searches; `--taskfile` names a file or its directory.
+  const names = ['Taskfile.yml', 'Taskfile.yaml', 'taskfile.yml', 'taskfile.yaml']
+  const file = optionValue(argv, ['-t', '--taskfile'])
+  const workdir = optionValue(argv, ['-d', '--dir'])
+  if (file === null || workdir === null) {
+    return { label: 'task', lines: [], reasons: [UNPLACED('task')], dir: cwd }
+  }
+  const base = workdir === undefined ? cwd : resolve(cwd, workdir)
+  let found = file === undefined ? findUp(names, base, read) : null
+  if (file !== undefined) {
+    const path = resolve(base, file)
+    const text = read(path)
+    const inside = text === null ? names.map((name) => join(path, name)) : []
+    const hit = inside.find((candidate) => read(candidate) !== null)
+    if (text !== null) found = { text, dir: workdir === undefined ? dirname(path) : base }
+    else if (hit !== undefined)
+      found = { text: read(hit) ?? '', dir: workdir === undefined ? path : base }
+  }
   if (!found) return null
   const text = found.text
   const tasks = new Map<string, { deps: string[]; body: string[]; reasons: string[] }>()

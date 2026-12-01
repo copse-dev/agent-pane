@@ -80,6 +80,37 @@ describe('task recipes', () => {
     assert.deepEqual(taskRecipe(['npm', 'run', 'release'], '/w/src', read)?.lines, ['a', 'b', 'c'])
   })
 
+  it('searches every parent directory for the project file', () => {
+    const read = reader({ '/w/Taskfile.yml': 'tasks:\n  work:\n    cmds: [gh pr merge 12]\n' })
+    const deep = `/w/${Array.from({ length: 12 }, () => 'd').join('/')}`
+    assert.deepEqual(taskRecipe(['task', 'work'], deep, read)?.lines, ['gh pr merge 12'])
+  })
+
+  it('reads the file or directory that --justfile, --taskfile and --dir choose', () => {
+    const read = reader({
+      '/w/justfile': 'work:\n    echo safe\n',
+      '/w/sub/justfile': 'work:\n    gh pr merge 12\n',
+      '/w/Taskfile.yml': 'tasks:\n  work:\n    cmds: [echo safe]\n',
+      '/w/custom.yml': 'tasks:\n  work:\n    cmds: [gh pr merge 12]\n',
+      '/w/sub/Taskfile.yml': 'tasks:\n  work:\n    cmds: [gh pr merge 13]\n',
+    })
+    const just = taskRecipe(['just', '-f', 'sub/justfile', 'work'], '/w', read)
+    assert.deepEqual(just?.lines, ['gh pr merge 12'])
+    assert.equal(just.dir, '/w/sub')
+    const workdir = taskRecipe(['just', '--justfile=sub/justfile', '-d', 'x', 'work'], '/w', read)
+    assert.equal(workdir?.dir, '/w/x')
+    const custom = taskRecipe(['task', '--taskfile=custom.yml', 'work'], '/w', read)
+    assert.deepEqual(custom?.lines, ['gh pr merge 12'])
+    assert.deepEqual(taskRecipe(['task', '-t', 'sub', 'work'], '/w', read)?.lines, [
+      'gh pr merge 13',
+    ])
+    assert.deepEqual(taskRecipe(['task', '--dir', 'sub', 'work'], '/w', read)?.lines, [
+      'gh pr merge 13',
+    ])
+    const unplaced = taskRecipe(['task', '--taskfile', '$FILE', 'work'], '/w', read)
+    assert.match(unplaced?.reasons[0] ?? '', /cannot place/)
+  })
+
   it('reads nothing for listings and dry runs', () => {
     const read = reader({
       '/w/justfile': 'a:\n    echo a\n',
