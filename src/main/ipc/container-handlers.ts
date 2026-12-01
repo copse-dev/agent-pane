@@ -75,6 +75,12 @@ export function registerContainerHandlers(
     const id = parseIpcArgs(zGuardedYoloThreadId, [threadId])
     return getContainerRunService().stop(id)
   })
+  // Answer the run's questions from this window, or stop answering them (R5).
+  ipcMain.handle('container:attend-run', (event, threadId: unknown, on: unknown) => {
+    assertMainFrameSender(event, win)
+    const [id, attend] = parseIpcArgs(z.tuple([zGuardedYoloThreadId, z.boolean()]), [threadId, on])
+    return getContainerRunService().attend(id, attend)
+  })
   // Follow up on a finished run: its commits, cherry-picked onto the thread's
   // checkout. The runtime id names the record on disk, so it works for a run
   // an earlier app session made; the thread must be the one that ran it.

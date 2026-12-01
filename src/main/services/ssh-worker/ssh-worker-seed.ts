@@ -5,6 +5,7 @@ import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { z } from 'zod'
+import type { AcpAgentConfig } from '@shared/types/acp.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import {
   isRendererWritableSettingKey,
@@ -80,6 +81,7 @@ const SECURITY_KEYS = securitySettingsSchema.shape
 export function workerStores(
   settings: Record<string, unknown>,
   project: SeededProject,
+  agents: readonly AcpAgentConfig[] = [],
 ): { config: Record<string, unknown>; settings: Record<string, unknown> } {
   const shared: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(settings)) {
@@ -88,6 +90,8 @@ export function workerStores(
     if (key.startsWith('mcpOAuth.') || KEPT_HERE.has(key)) continue
     shared[key] = value
   }
+  // Only the agent a turn there runs, as `ssh-host-agent.ts` let it go.
+  if (agents.length > 0) shared['registeredAcpAgents'] = agents
   return {
     config: {
       projects: [{ id: project.id, name: project.name, path: project.path }],
@@ -233,11 +237,17 @@ function promptIds(events: Buffer, from: number): string[] {
     .flatMap((line) => (line?.type === 'message' && line.role === 'user' ? [line.id] : []))
 }
 
-/** {@link markRefused}, whose failure must not stop the refusal it goes with. */
-async function markRefusedOrLog(dir: string, threadId: string): Promise<void> {
-  await markRefused(dir, threadId).catch((error: unknown) => {
-    console.warn(`[ssh-worker] could not keep ${threadId}'s refused prompt: ${String(error)}`)
-  })
+/**
+ * {@link markRefused}, through the thread store's write queue so it never
+ * interleaves with a copy back; its failure must not stop the refusal it goes
+ * with.
+ */
+async function markRefusedOrLog(projectId: string, threadId: string, every = false): Promise<void> {
+  await adoptThreadFiles(projectId, threadId, (dir) => markRefused(dir, threadId, every)).catch(
+    (error: unknown) => {
+      console.warn(`[ssh-worker] could not keep ${threadId}'s refused prompt: ${String(error)}`)
+    },
+  )
 }
 
 /**
@@ -245,26 +255,34 @@ async function markRefusedOrLog(dir: string, threadId: string): Promise<void> {
  * added here since the sync are kept as refused, so once that turn ends they
  * go after it rather than forking the thread.
  */
-async function markRefused(dir: string, threadId: string): Promise<void> {
+async function markRefused(dir: string, threadId: string, every: boolean): Promise<void> {
   const mark = await readSyncMark(dir, threadId)
   const events = await readFile(join(dir, 'events.jsonl')).catch(() => null)
   if (mark === null || events === null) return
   const shared = sharedLength(events, mark)
   if (shared === null) return
   // The prompt being sent now, which the store wrote before asking for the
-  // turn; an earlier one may have run here.
-  const refusedNow = promptIds(events, shared).at(-1)
-  if (refusedNow === undefined) return
-  const refused = [...new Set([...mark.refused, refusedNow])]
+  // turn; an earlier one may have run here. With `every`, the host has held
+  // the thread since the sync, so none of them ran here.
+  const added = promptIds(events, shared)
+  const refusedNow = every ? added : added.slice(-1)
+  if (refusedNow.length === 0) return
+  const refused = [...new Set([...mark.refused, ...refusedNow])]
   await writeMark(dir, threadId, { hash: mark.hash, size: shared, refused })
 }
 
 /**
  * What this computer added to a thread's events since the sync, when that is
  * only prompts no turn ran: a prompt refused while the host ran a turn of its
- * own, kept here. Null when the copy here changed in any other way.
+ * own, or one still queued here (`queued`), kept here. Null when the copy here
+ * changed in any other way.
  */
-function unrunPrompts(events: Buffer, mark: SyncMark, shared: number): Buffer | null {
+function unrunPrompts(
+  events: Buffer,
+  mark: SyncMark,
+  shared: number,
+  queued: ReadonlySet<string>,
+): Buffer | null {
   const tail = events.subarray(shared)
   const lines = tail
     .toString('utf8')
@@ -280,12 +298,32 @@ function unrunPrompts(events: Buffer, mark: SyncMark, shared: number): Buffer | 
   // A mark from before refusals were kept cannot tell: a thread stuck as
   // forked before then takes every prompt it holds.
   const unrun = (id: string): boolean =>
-    id === last || mark.refused.includes(id) || mark.size === undefined
+    id === last || mark.refused.includes(id) || queued.has(id) || mark.size === undefined
   for (const line of lines) {
     const prompt = line?.type === 'message' && line.role === 'user' && unrun(line.id)
     if (!prompt && line?.type !== 'model_selected') return null
   }
   return prompts.length > 0 ? tail : null
+}
+
+/** The prompts this computer's meta still holds queued, which no turn ran. */
+function queuedIds(meta: Record<string, unknown> | null): Set<string> {
+  const queued = meta?.['pendingMessages']
+  if (!Array.isArray(queued)) return new Set()
+  return new Set(
+    queued.flatMap((entry) =>
+      isRecord(entry) && typeof entry['messageId'] === 'string' ? [entry['messageId']] : [],
+    ),
+  )
+}
+
+/**
+ * A prompt the app refused for a thread its host still runs: kept as refused,
+ * so it goes after the host's turn at the copy back rather than forking it.
+ */
+export async function keepRefusedPrompt(projectId: string, threadId: string): Promise<void> {
+  // This app gave the host the thread at the sync, so nothing ran here since.
+  await markRefusedOrLog(projectId, threadId, true)
 }
 
 /** The events with their last line ended, so more can follow. */
@@ -326,6 +364,53 @@ export async function hostThreadState(
   return state
 }
 
+/**
+ * Bring this computer's copy of a thread up to the host's when the host's
+ * moved on since they last matched and this one did not, or moved only by
+ * prompts no turn ran. Throws `SshThreadRefused` when both went on.
+ * `afterTurn` for the copy back of a turn the host ran: with no new events
+ * there, the meta it kept (usage, a title it set) still comes back.
+ */
+export async function catchUpFromHost(
+  connection: SshConnection,
+  node: RemoteNode,
+  projectId: string,
+  threadId: string,
+  known?: z.infer<typeof threadStateSchema>,
+  seeded: SeededThread = {},
+  afterTurn = false,
+): Promise<void> {
+  const local = threadDirectoryPath(projectId, threadId)
+  const there = known ?? (await hostThreadState(connection, node, projectId, threadId, WHOLE))
+  if (there.size >= 0) {
+    const here = await localEvents(local, WHOLE)
+    const synced = await readSyncMark(local, threadId)
+    if (there.prefixHash !== here.prefixHash) {
+      if (synced === null) {
+        // No sync yet to tell which side moved: the shorter copy must be
+        // where the longer one began.
+        const shared = Math.min(there.size, Math.max(here.size, 0))
+        const head = await hostThreadState(connection, node, projectId, threadId, shared)
+        if (here.size >= 0 && head.prefixHash !== (await localEvents(local, shared)).prefixHash)
+          throw new SshThreadRefused(SSH_THREAD_FORKED)
+        if (there.size > here.size)
+          await pullThreadMirror(connection, node, projectId, threadId, seeded, undefined, here)
+      } else {
+        // Only the side that moved since the last sync wins; both is a fork.
+        const hostMoved = there.prefixHash !== synced.hash
+        const laptopMoved = here.prefixHash !== synced.hash
+        // Prompts here that no turn ran go after the host's turn rather than
+        // forking the thread; anything else here is a fork.
+        if (hostMoved && laptopMoved)
+          await pullThreadMirror(connection, node, projectId, threadId, seeded, synced)
+        else if (hostMoved)
+          await pullThreadMirror(connection, node, projectId, threadId, seeded, undefined, here)
+      }
+    } else if (afterTurn)
+      await pullThreadMirror(connection, node, projectId, threadId, seeded, undefined, here)
+  }
+}
+
 /** The laptop's meta, as far as the seed and the mirror compare it. */
 async function readLocalMeta(dir: string): Promise<Record<string, unknown> | null> {
   const text = await readFile(join(dir, 'meta.json'), 'utf8').catch(() => null)
@@ -349,9 +434,14 @@ export interface SeededThread {
 export async function seedSshWorker(
   connection: SshConnection,
   node: RemoteNode,
-  input: { settings: Record<string, unknown>; project: SeededProject; threadId: string },
+  input: {
+    settings: Record<string, unknown>
+    project: SeededProject
+    threadId: string
+    agents?: readonly AcpAgentConfig[]
+  },
 ): Promise<SeededThread> {
-  const stores = workerStores(input.settings, input.project)
+  const stores = workerStores(input.settings, input.project, input.agents)
   const storeFiles = packageFromArchive(
     packArchive(
       Object.entries(stores).map(([name, value]) => ({
@@ -377,33 +467,10 @@ export async function seedSshWorker(
   const local = threadDirectoryPath(projectId, threadId)
   const there = await hostThreadState(connection, node, projectId, threadId, WHOLE)
   if (there.held) {
-    await markRefusedOrLog(local, threadId)
+    await markRefusedOrLog(projectId, threadId)
     throw new SshThreadRefused(SSH_THREAD_BUSY)
   }
-  if (there.size >= 0) {
-    const here = await localEvents(local, WHOLE)
-    const synced = await readSyncMark(local, threadId)
-    if (there.prefixHash !== here.prefixHash) {
-      if (synced === null) {
-        // No sync yet to tell which side moved: the shorter copy must be
-        // where the longer one began.
-        const shared = Math.min(there.size, Math.max(here.size, 0))
-        const head = await hostThreadState(connection, node, projectId, threadId, shared)
-        if (here.size >= 0 && head.prefixHash !== (await localEvents(local, shared)).prefixHash)
-          throw new SshThreadRefused(SSH_THREAD_FORKED)
-        if (there.size > here.size) await pullThreadMirror(connection, node, projectId, threadId)
-      } else {
-        // Only the side that moved since the last sync wins; both is a fork.
-        const hostMoved = there.prefixHash !== synced.hash
-        const laptopMoved = here.prefixHash !== synced.hash
-        // Prompts here that no turn ran go after the host's turn rather than
-        // forking the thread; anything else here is a fork.
-        if (hostMoved && laptopMoved)
-          await pullThreadMirror(connection, node, projectId, threadId, {}, synced)
-        else if (hostMoved) await pullThreadMirror(connection, node, projectId, threadId)
-      }
-    }
-  }
+  await catchUpFromHost(connection, node, projectId, threadId, there)
   const seeded = await readLocalMeta(local)
 
   const entries: ArchiveEntry[] = []
@@ -420,7 +487,7 @@ export async function seedSshWorker(
     timeoutMs: 600_000,
   })
   if (copied.code === THREAD_HELD_EXIT) {
-    await markRefusedOrLog(local, threadId)
+    await markRefusedOrLog(projectId, threadId)
     throw new SshThreadRefused(SSH_THREAD_BUSY)
   }
   if (copied.code !== 0)
@@ -447,6 +514,12 @@ export async function pullThreadMirror(
   threadId: string,
   seeded: SeededThread = {},
   keepPrompts?: SyncMark,
+  /**
+   * This computer's events as the caller saw them when it chose the host's
+   * copy: if they changed before the copy lands (a prompt written meanwhile),
+   * the copy is merged as with `keepPrompts` rather than written over them.
+   */
+  expectLocal?: { size: number; prefixHash: string },
 ): Promise<boolean> {
   const packed = await connection.execArgv(
     packThreadArgv(node, remoteThreadDir(node, projectId, threadId)),
@@ -467,18 +540,31 @@ export async function pullThreadMirror(
     throw new Error(`the host's copy of the thread holds a file it should not: ${stray.path}`)
   const hostEvents = entries.find((entry) => entry.path === 'events.jsonl')
   await adoptThreadFiles(projectId, threadId, async (dir) => {
+    let keep = keepPrompts
+    if (keep === undefined && expectLocal !== undefined) {
+      const now = await localEvents(dir, WHOLE)
+      if (now.size !== expectLocal.size || now.prefixHash !== expectLocal.prefixHash) {
+        // Written here while the host's copy was read: merged, never written over.
+        keep = (await readSyncMark(dir, threadId)) ?? undefined
+        if (keep === undefined) throw new SshThreadRefused(SSH_THREAD_FORKED)
+      }
+    }
+    // Prompts refused here since the caller read the mark count too.
+    const current = keep === undefined ? null : await readSyncMark(dir, threadId)
+    if (keep !== undefined && current?.hash === keep.hash)
+      keep = { ...keep, refused: [...new Set([...keep.refused, ...current.refused])] }
+    const here = await readLocalMeta(dir)
     let prompts: Buffer | null = null
-    if (keepPrompts !== undefined) {
+    if (keep !== undefined) {
       const mine = await readFile(join(dir, 'events.jsonl')).catch(() => null)
-      const shared = mine === null ? null : sharedLength(mine, keepPrompts)
+      const shared = mine === null ? null : sharedLength(mine, keep)
       const grew =
         hostEvents !== undefined &&
         shared !== null &&
-        sharedLength(hostEvents.data, { ...keepPrompts, size: shared }) !== null
-      prompts = grew && mine !== null ? unrunPrompts(mine, keepPrompts, shared) : null
+        sharedLength(hostEvents.data, { ...keep, size: shared }) !== null
+      prompts = grew && mine !== null ? unrunPrompts(mine, keep, shared, queuedIds(here)) : null
       if (prompts === null) throw new SshThreadRefused(SSH_THREAD_FORKED)
     }
-    const here = await readLocalMeta(dir)
     for (const entry of entries) {
       const data =
         entry.path === 'meta.json'
@@ -499,7 +585,7 @@ export async function pullThreadMirror(
         hash: sha256(hostEvents.data),
         size: hostEvents.data.length,
         // Until they reach the host, the kept prompts are still refused ones.
-        refused: prompts === null ? [] : (keepPrompts?.refused ?? []),
+        refused: prompts === null ? [] : (keep?.refused ?? []),
       })
   })
   return true
