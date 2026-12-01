@@ -936,7 +936,12 @@ function inspectLanguageDeletion(
     // as the project's own clean-up.
     if (literal === null && match[1] !== undefined) {
       for (const nested of (match[2] ?? '').matchAll(/(['"])([^'"]+)\1/g)) {
-        if (namesPathOutsideWorkspace(nested[2] ?? '', context)) {
+        const path = nested[2] ?? ''
+        // An absolute or home literal is a path whatever wraps it: `/` or the home root denies.
+        const hit =
+          isAbsolute(path) || /^~(?:$|\/)/.test(path) ? catastrophicTarget(path, context) : null
+        if (hit) addUnique(out.deny, catastrophicReason('broad deletion', hit))
+        else if (namesPathOutsideWorkspace(path, context)) {
           addUnique(out.prompt, 'recursive deletion from interpreter code outside the workspace')
         }
       }

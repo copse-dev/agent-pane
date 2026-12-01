@@ -167,6 +167,11 @@ describe('harm gate: review follow-ups', () => {
         scripts: { wipe: 'rm -rf ../../../outside' },
       }),
     })
+    // After the script's name, `--prefix` is the script's argument, not the package to read.
+    asks('pnpm run wipe --prefix packages/app', {
+      ...files,
+      [`${workspace}/packages/app/package.json`]: JSON.stringify({ scripts: { wipe: 'echo ok' } }),
+    })
     // Deletion behind a wrapper, a shell or a script is placed only by the command itself.
     asks('pnpm run awake', files)
     allows('pnpm run awakeLocal', files)
@@ -194,6 +199,11 @@ describe('harm gate: review follow-ups', () => {
       [`${workspace}/wipe.mjs`]:
         "import { rmSync } from 'node:fs'\nrmSync(path.resolve('/srv/data'), { recursive: true })\n",
     })
+    // `/` and the home root deny however the path is wrapped.
+    for (const target of ['/', '/Users/tester']) {
+      const code = `require('fs').rmSync(require('path').resolve('${target}'), {recursive:true})`
+      assert.equal(decide(`node -e "${code}"`).action, 'deny', target)
+    }
     // A build script that cleans its own output is local work, read through a recipe.
     allows('pnpm run build', {
       [`${workspace}/package.json`]: JSON.stringify({

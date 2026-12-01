@@ -306,6 +306,13 @@ function reachableTasks<T extends { deps: string[] }>(
   return found
 }
 
+/** Whether `words` already hold the script's name: `run <name>`, or a shorthand `<name>`. */
+function scriptNamed(words: readonly string[]): boolean {
+  const positional = words.filter((word) => !word.startsWith('-'))
+  if (positional.length >= 2) return true
+  return positional.length === 1 && !/^run(?:-script)?$/.test(positional[0] ?? '')
+}
+
 function unquote(value: string): string {
   return value.trim().replace(/^(['"])(.*)\1$/, '$2')
 }
@@ -465,9 +472,10 @@ function packageScript(
   // `pnpm -C dir`, `npm --prefix dir` and `yarn --cwd dir` run the script of another package.
   const rest: string[] = []
   let from = cwd
+  // Only options before the script's name choose the package; later ones go to the script.
   for (let index = 1; index < argv.length; index += 1) {
     const arg = argv[index] ?? ''
-    const dir = /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/.exec(arg)
+    const dir = scriptNamed(rest) ? null : /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/.exec(arg)
     if (dir) {
       const value = dir[1] ?? argv[(index += 1)]
       if (value === undefined || /[$`*?[{~]/.test(value)) return null
