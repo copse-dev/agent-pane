@@ -57,6 +57,7 @@ import {
   shellExpectedBlockEscalation,
   shellSandboxFailureShouldOfferUnsandboxedRetry,
 } from '../services/security/permission-policy.ts'
+import { reliesOnStandingReadRoots } from '../services/security/shell-scope.ts'
 import { envForRendererChildProcess } from '../services/exec/child-process-env.ts'
 import {
   isSigpipeOnlyFailure,
@@ -199,7 +200,12 @@ interface UnsandboxedRetryOptions {
    */
   readonly containedByContainFirst: boolean
   readonly unattendedContainer: boolean
-  readonly readGrantApplied: boolean
+  /**
+   * The run was contained only because its outside paths sit under standing
+   * read roots (`reliesOnStandingReadRoots`). Its retry is never answered
+   * without the user, Guarded YOLO's runner-evidence path included.
+   */
+  readonly standingReadRootRun: boolean
   readonly outsideRootPath: string | null
   /** Whether the failed attempt itself was already run outside the project sandbox. */
   readonly ranOutsideSandbox: boolean
@@ -285,20 +291,22 @@ async function maybeRetryUnsandboxed(
     (result.sandboxViolationsNetworkOnly ??
       sandboxViolationsAreNetworkOnlyForCommand(executedCommand))
   const approved =
-    sandboxRetryMaySkipApproval(
-      evidence,
-      options.guardedYolo && !options.containFirst,
-      options.unattendedContainer,
-    ) ||
+    (!options.standingReadRootRun &&
+      sandboxRetryMaySkipApproval(
+        evidence,
+        options.guardedYolo && !options.containFirst,
+        options.unattendedContainer,
+      )) ||
     (await promptUnsandboxedShell(rawCommand, detection.reasons, signal, {
-      readGrantApplied: options.readGrantApplied,
-      // Contain-first promises a person answers every escape, so the
-      // auto-approval level, a replay lease and a standing read grant do not.
+      // Contain-first promises a person answers every escape, and so does a run
+      // contained only by standing read roots: the auto-approval level and a
+      // replay lease do not answer either.
       requireInteractiveApproval:
         options.containFirst ||
+        options.standingReadRootRun ||
         evidence === 'signature' ||
         (evidence === 'violation' && !networkOnlyViolation),
-      ...(evidence === 'violation' && !options.containFirst
+      ...(evidence === 'violation' && !options.containFirst && !options.standingReadRootRun
         ? { autoApproveUpToTier: READ_TIER }
         : {}),
     }))
@@ -709,7 +717,8 @@ export const runShellTool = defineTool({
             containFirst,
             containedByContainFirst,
             unattendedContainer,
-            readGrantApplied: readGrantTargets !== null,
+            standingReadRootRun:
+              !outsideSandbox && reliesOnStandingReadRoots(command, agentRoots.executionRoot),
             outsideRootPath: cdTarget,
             ranOutsideSandbox: outsideSandbox,
             threadId,
