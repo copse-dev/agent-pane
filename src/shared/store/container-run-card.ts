@@ -240,8 +240,11 @@ export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
     continuedFrom: progress.continuedFrom,
     report: progress.record?.result?.finalText ?? null,
   }
-  const transcript = progress.record?.transcript ?? []
-  const log = logMessage(progress)
+  // The record's transcript once the run ends; until then what the turn has
+  // come to so far (R5), which takes the log's place while the turn moves.
+  const transcript = progress.record ? progress.record.transcript : (progress.transcript ?? [])
+  const watching = progress.record === null && transcript.length > 0
+  const log = watching ? null : logMessage(progress)
   const session: SubagentSession = {
     id: progress.runtimeId ?? id,
     kind: 'container',

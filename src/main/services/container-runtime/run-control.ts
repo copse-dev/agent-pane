@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
+import type { SubagentMessage } from '@shared/types'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
+import { decodeGuestTranscript, relocateTranscript } from './guest-transcript.ts'
 
 /**
  * Who answers a container run's questions (`harness-worker-roadmap.md`, R5
@@ -12,6 +14,9 @@ import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
  * waits for the `answer`. Attending changes who answers a prompt the gate
  * would raise, never what the gate allows, and an answer lets the command run
  * inside the container only.
+ *
+ * The guest also says what its turn has come to so far (`transcript`, R5
+ * step 2, `run-watch.ts`), whoever attends, so a window can watch the run.
  *
  * The guest is the side to distrust: what an agent in it writes reaches the
  * user's approval dialog. The host keeps only the fields a dialog lays out,
@@ -30,7 +35,9 @@ export type HostToGuestControl =
   | { t: 'attend'; on: boolean }
   | { t: 'answer'; id: number; response: RunApprovalAnswer }
 
-export type GuestToHostControl = { t: 'approval'; id: number; request: ApprovalRequest }
+export type GuestToHostControl =
+  | { t: 'approval'; id: number; request: ApprovalRequest }
+  | { t: 'transcript'; messages: SubagentMessage[] }
 
 const short = z.string().max(1_000)
 
@@ -57,11 +64,15 @@ const guestRequestSchema = z.object({
   reasons: z.array(short).max(20).optional(),
 })
 
-const guestToHostSchema = z.object({
-  t: z.literal('approval'),
-  id: z.number().int().nonnegative(),
-  request: z.unknown(),
-})
+const guestToHostSchema = z.discriminatedUnion('t', [
+  z.object({
+    t: z.literal('approval'),
+    id: z.number().int().nonnegative(),
+    request: z.unknown(),
+  }),
+  // Read with the transcript file's own decoder, below.
+  z.object({ t: z.literal('transcript'), messages: z.unknown() }),
+])
 
 export const runApprovalAnswerSchema = z.object({
   approved: z.boolean(),
@@ -134,6 +145,13 @@ export interface RunAttendance {
   ask: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>
 }
 
+/** Attendance for a run nobody can attend: every question waits for review. */
+export const NOBODY_ATTENDS: RunAttendance = {
+  attended: () => false,
+  subscribe: () => () => undefined,
+  ask: () => Promise.resolve(UNAVAILABLE),
+}
+
 /**
  * The host's end: tell the guest whether someone attends, and put its
  * questions to the attendant. A question with nobody to answer it is answered
@@ -145,15 +163,18 @@ export class HostRunControl {
   private readonly send: (payload: string) => void
   private readonly attendance: RunAttendance
   private readonly log: (line: string) => void
+  private readonly onTranscript: ((messages: SubagentMessage[]) => void) | undefined
 
   constructor(
     send: (payload: string) => void,
     attendance: RunAttendance,
     log: (line: string) => void,
+    onTranscript?: (messages: SubagentMessage[]) => void,
   ) {
     this.send = send
     this.attendance = attendance
     this.log = log
+    this.onTranscript = onTranscript
     this.unsubscribe = attendance.subscribe((on) => {
       this.say({ t: 'attend', on })
       if (!on) for (const controller of this.pending.values()) controller.abort()
@@ -165,6 +186,15 @@ export class HostRunControl {
     const message = safeJsonParse(payload, decodeWithSchema(guestToHostSchema))
     if (message === null) {
       this.log('[run] dropped a control message from the guest it could not read')
+      return
+    }
+    if (message.t === 'transcript') {
+      const messages = decodeGuestTranscript(message.messages)
+      if (messages === null) {
+        this.log('[run] dropped a transcript from the guest it could not read')
+        return
+      }
+      this.onTranscript?.(relocateTranscript(messages))
       return
     }
     if (this.pending.has(message.id)) return

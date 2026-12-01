@@ -405,6 +405,11 @@ export class ContainerRunService {
           this.update(progress, { phase })
         }
       },
+      onTranscript: (transcript): void => {
+        if (progress.phase !== 'finished' && progress.phase !== 'failed') {
+          this.update(progress, { transcript })
+        }
+      },
       signal: stopSignal.signal,
       ...(detach ? { detach } : {}),
     }

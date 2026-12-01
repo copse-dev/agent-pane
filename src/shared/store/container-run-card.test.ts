@@ -128,6 +128,23 @@ describe('containerRunToolCall', () => {
     )
   })
 
+  it('shows what the turn has come to while it runs, in place of the log', () => {
+    const watched = containerRunToolCall(
+      progress({
+        phase: 'running',
+        runtimeId: 'run-1',
+        log: ['[worker] hello'],
+        transcript: [
+          { id: 'guest-1', role: 'assistant', content: 'Reading the tests', toolCalls: [] },
+        ],
+      }),
+    )
+    assert.deepEqual(
+      watched.subagent?.messages.map((m) => m.content),
+      ['Reading the tests'],
+    )
+  })
+
   it('settles into the record: transcript as the timeline, the review as the result', () => {
     const finished = progress({
       phase: 'finished',

@@ -1,0 +1,118 @@
+import type { StreamChunk, SubagentMessage } from '@shared/types'
+import { cutText, foldGuestTranscript } from './guest-transcript.ts'
+
+/**
+ * Watching a container run (`harness-worker-roadmap.md`, R5 step 2): the
+ * guest says what its turn has come to so far, and the window shows that in
+ * the run's card instead of log lines.
+ *
+ * The guest folds its own stream, as it does for the record at the end
+ * (A13), and sends the fold rather than every chunk: the host then reads a
+ * transcript the way it already reads the guest's transcript file, with the
+ * same decoder, and never has to understand the stream. Each snapshot is
+ * bounded, the recent end of the run, and sent at most once an interval, so a
+ * long run costs the link a steady trickle and the window one card update a
+ * second.
+ */
+
+/** Most messages a live snapshot carries; the record keeps the whole run. */
+export const LIVE_MESSAGE_LIMIT = 60
+/** Longest tool result a live snapshot carries, in characters. */
+export const LIVE_RESULT_LIMIT = 2_000
+/** Largest snapshot sent, in characters of JSON; well under the link's frame limit. */
+export const LIVE_SNAPSHOT_LIMIT = 1_000_000
+/** How often the window hears about a turn that is moving. */
+export const LIVE_INTERVAL_MS = 1_000
+
+/** Schedule `run` after `ms`; returns the cancel. */
+export type Schedule = (run: () => void, ms: number) => () => void
+
+const realSchedule: Schedule = (run, ms) => {
+  const timer = setTimeout(run, ms)
+  return () => {
+    clearTimeout(timer)
+  }
+}
+
+/** The turn so far, as a bounded snapshot: fewer messages when the recent ones are large. */
+export function liveTranscript(chunks: readonly StreamChunk[]): SubagentMessage[] {
+  for (let limit = LIVE_MESSAGE_LIMIT; limit >= 1; limit = Math.floor(limit / 2)) {
+    const messages = foldGuestTranscript(chunks, {
+      messageLimit: limit,
+      // Room for the note a result was already cut with when it was kept.
+      resultLimit: LIVE_RESULT_LIMIT + 100,
+      live: true,
+    })
+    if (JSON.stringify(messages).length <= LIVE_SNAPSHOT_LIMIT) return messages
+  }
+  return []
+}
+
+/**
+ * The guest's end: keep the turn's stream compact and say what it amounts to,
+ * at most once an interval while it moves.
+ */
+export class GuestStreamWatch {
+  private readonly chunks: StreamChunk[] = []
+  private changed = false
+  private cancel: (() => void) | null = null
+  private closed = false
+  private readonly send: (messages: SubagentMessage[]) => void
+  private readonly schedule: Schedule
+
+  constructor(send: (messages: SubagentMessage[]) => void, schedule: Schedule = realSchedule) {
+    this.send = send
+    this.schedule = schedule
+  }
+
+  add(chunk: StreamChunk): void {
+    if (this.closed) return
+    this.keep(chunk)
+    this.changed = true
+    this.cancel ??= this.schedule(() => {
+      this.cancel = null
+      this.flush()
+    }, LIVE_INTERVAL_MS)
+  }
+
+  /** Say what the turn has come to, if it moved since last said. */
+  flush(): void {
+    if (this.closed || !this.changed) return
+    this.changed = false
+    this.send(liveTranscript(this.chunks))
+  }
+
+  /** The turn is over: the record carries the rest. */
+  close(): void {
+    this.flush()
+    this.closed = true
+    this.cancel?.()
+    this.cancel = null
+  }
+
+  /**
+   * Text and reasoning arrive a few characters at a time; runs of them are
+   * kept as one chunk, which folds the same. A tool's result is kept only as
+   * far as a snapshot shows it.
+   */
+  private keep(chunk: StreamChunk): void {
+    const last = this.chunks.at(-1)
+    if (chunk.type === 'text' && last?.type === 'text' && author(last) === author(chunk)) {
+      this.chunks[this.chunks.length - 1] = { ...last, text: last.text + chunk.text }
+      return
+    }
+    if (chunk.type === 'reasoning' && last?.type === 'reasoning') {
+      this.chunks[this.chunks.length - 1] = { ...last, text: last.text + chunk.text }
+      return
+    }
+    if (chunk.type === 'tool_result' && chunk.result.length > LIVE_RESULT_LIMIT) {
+      this.chunks.push({ ...chunk, result: cutText(chunk.result, LIVE_RESULT_LIMIT) })
+      return
+    }
+    this.chunks.push(chunk)
+  }
+}
+
+function author(chunk: Extract<StreamChunk, { type: 'text' }>): string | undefined {
+  return 'author' in chunk ? chunk.author : undefined
+}

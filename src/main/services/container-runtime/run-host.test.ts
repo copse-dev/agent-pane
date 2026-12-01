@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import type { LLMProvider } from '@copse/llm/types.ts'
+import type { SubagentMessage } from '@shared/types'
 import { isRecord } from '@shared/unknown-value.ts'
 import type { ContainerProviderPlan } from '../providers/container-provider.ts'
 import { fakeRecord } from './container-run-record.test-support.ts'
@@ -32,6 +33,11 @@ const dirs: string[] = []
 after(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
 })
+
+/** One message of a turn, as a watching window gets it. */
+function said(content: string): SubagentMessage {
+  return { id: content, role: 'assistant', content, toolCalls: [] }
+}
 
 function scratch(): string {
   const dir = mkdtempSync(join(tmpdir(), 'run-host-'))
@@ -215,6 +221,7 @@ describe('container run host', () => {
   it('lets go of a run without stopping it, and a relaunched app follows it to the end', async () => {
     const dir = scratch()
     let finishRun: (record: ReturnType<typeof fakeRecord>) => void = () => undefined
+    let say: (messages: SubagentMessage[]) => void = () => undefined
     let stopped = false
     const wired = inProcess(dir, {
       resolve: () => Promise.resolve(plan()),
@@ -224,8 +231,10 @@ describe('container run host', () => {
             stopped = true
           })
           options?.onLog?.('working')
+          options?.onTranscript?.([said('Reading the tests')])
           options?.onPhase?.('running')
           finishRun = resolve
+          say = options?.onTranscript ?? say
         }),
     })
     const detach = new AbortController()
@@ -248,13 +257,26 @@ describe('container run host', () => {
     const replayed = new Promise<void>((resolve) => {
       caughtUp = resolve
     })
+    const watched: string[][] = []
+    let heard: () => void = () => undefined
     const following = followHost(wired.client.socketPath('run-test-1'), {
       onLog: (line) => {
         lines.push(line)
         caughtUp()
       },
+      onTranscript: (messages) => {
+        watched.push(messages.map((message) => message.content))
+        heard()
+      },
     })
     await replayed
+    assert.deepEqual(watched, [['Reading the tests']], 'and what the turn has said so far')
+    const moved = new Promise<void>((resolve) => {
+      heard = resolve
+    })
+    say([said('Reading the tests'), said('Fixing the import')])
+    await moved
+    assert.deepEqual(watched.at(-1), ['Reading the tests', 'Fixing the import'])
     finishRun(fakeRecord('t1'))
     const record = await following
     assert.equal(record.result?.finalText, 'Done.')
