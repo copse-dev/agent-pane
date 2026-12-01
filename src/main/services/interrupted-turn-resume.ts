@@ -239,14 +239,13 @@ export async function resumeInterruptedTurns(
 /**
  * Whether main's own provider history accounts for a thread's saved checklist
  * and working brief: the brief is what one of the thread's prompts derive, and
- * every checklist item is one the agent wrote with its checklist tool. Each
- * item's text must be one the agent wrote, and every other field that reaches
- * the resumed turn's prompt must be one the agent gave that same text (or one
- * the tool itself mints: a generated id), so a window that keeps an item's
- * text cannot smuggle its own id, status, check or assignment in. A status the
- * interrupted run set after main last committed its history is not provable,
- * so that restart asks a person first. An item a later checklist call removed
- * does not count, whatever an earlier call wrote.
+ * every checklist item is one the agent's checklist calls leave in its plan.
+ * Each saved item must match that item's latest state in every field that
+ * reaches the resumed turn's prompt (its id may instead be one the tool itself
+ * minted), so a window that keeps an item's text cannot smuggle its own id,
+ * status, check or assignment in, nor restore one a later call removed or
+ * changed. A status the interrupted run set after main last committed its
+ * history is not provable, so that restart asks a person first.
  */
 export function savedStateMatchesHistory(
   history: readonly LLMMessage[],
@@ -260,12 +259,13 @@ export function savedStateMatchesHistory(
     if (!briefs.includes(workingBrief)) return false
   }
   if (todos.length === 0) return true
-  const written = new Map<string, Record<string, unknown>[]>()
   // The plan as the agent's calls leave it, replayed the way the checklist
   // tool applies them: a full replace keeps completed items and drops the
-  // rest, a merge patches by id. An item a later call removed is not one the
-  // agent still means, so a window cannot restore it.
-  let plan = new Map<string, { content: string; status: unknown }>()
+  // rest, a merge patches by id, and an item's check and assigned model carry
+  // over when a later call leaves them out. Only an item's latest state counts:
+  // an item a later call removed, or a status, check or model a later call
+  // changed, is not one the agent still means, so a window cannot restore it.
+  let plan = new Map<string, PlannedTodo>()
   let unnamed = 0
   for (const message of history) {
     if (message.role !== 'assistant' || typeof message.content === 'string') continue
@@ -278,49 +278,58 @@ export function savedStateMatchesHistory(
       }
       for (const item of items) {
         if (!isRecord(item) || typeof item['content'] !== 'string') continue
-        const same = written.get(item['content'])
-        if (same) same.push(item)
-        else written.set(item['content'], [item])
         const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
-        plan.set(id === '' ? `\0unnamed:${String(unnamed++)}` : id, {
+        // The tool mints a fresh id for an item written without one, so such
+        // an item never patches an earlier one.
+        const key = id === '' ? `\0unnamed:${String(unnamed++)}` : id
+        const prev = plan.get(key)
+        plan.set(key, {
+          named: id !== '',
           content: item['content'],
           status: item['status'],
+          check: item['check'] !== undefined ? item['check'] : prev?.check,
+          assignedModel:
+            item['assignedModel'] !== undefined ? item['assignedModel'] : prev?.assignedModel,
         })
       }
     }
   }
-  const planned = new Set([...plan.values()].map((item) => item.content))
   return todos.every((todo) => {
-    const items = written.get(todo.content)
-    if (!items || !planned.has(todo.content)) return false
     if (!TODO_STATUSES.has(todo.status)) return false
-    // The status must be one the agent gave this item, or the `in_progress`
-    // main's acceptance check puts back on a checked item it marked completed.
-    if (
-      !items.some(
-        (item) =>
-          item['status'] === todo.status ||
-          (todo.status === 'in_progress' &&
-            item['status'] === 'completed' &&
-            item['check'] !== undefined),
-      )
-    )
-      return false
     if (todo.priority !== undefined) return false
-    const idWritten = items.some((item) => item['id'] === todo.id)
-    if (!idWritten && !GENERATED_TODO_ID.test(todo.id)) return false
-    if (
-      todo.assignedModel !== undefined &&
-      !items.some((item) => item['assignedModel'] === todo.assignedModel)
+    // The saved item must be the plan's item under the same id, or, for an id
+    // the tool minted, an unnamed item with the same text.
+    const named = plan.get(todo.id)
+    const candidates =
+      named?.named === true
+        ? [named]
+        : GENERATED_TODO_ID.test(todo.id)
+          ? [...plan.values()].filter((item) => !item.named)
+          : []
+    return candidates.some(
+      (item) =>
+        item.content === todo.content &&
+        // The status must be the one the agent last gave this item, or the
+        // `in_progress` main's acceptance check puts back on a checked item
+        // the agent marked completed.
+        (item.status === todo.status ||
+          (todo.status === 'in_progress' &&
+            item.status === 'completed' &&
+            item.check !== undefined)) &&
+        isDeepStrictEqual(item.check, todo.check) &&
+        item.assignedModel === todo.assignedModel,
     )
-      return false
-    if (
-      todo.check !== undefined &&
-      !items.some((item) => isDeepStrictEqual(item['check'], todo.check))
-    )
-      return false
-    return true
   })
+}
+
+/** One checklist item as the agent's checklist calls leave it. */
+interface PlannedTodo {
+  /** Whether the agent gave the item its id, rather than the tool minting one. */
+  readonly named: boolean
+  readonly content: string
+  readonly status: unknown
+  readonly check: unknown
+  readonly assignedModel: unknown
 }
 
 const TODO_STATUSES: ReadonlySet<string> = new Set([
