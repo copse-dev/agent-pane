@@ -128,6 +128,12 @@ export interface ContainerRunProgress {
   /** Most recent host and guest log lines (bounded). */
   log: string[]
   /**
+   * What the guest's turn has come to so far, while it runs: the recent end,
+   * bounded (`run-watch.ts`). The record's transcript replaces it once the run
+   * ends.
+   */
+  transcript?: SubagentMessage[]
+  /**
    * Things that went wrong around the work itself — a container that would not
    * reap, commits that could not be fetched. Surfaced even on a run whose agent
    * finished, so cleanup failures are never silent.

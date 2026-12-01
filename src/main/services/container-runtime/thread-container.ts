@@ -55,12 +55,13 @@ import type {
   UnattendedRunBudgets,
 } from '@shared/types/unattended-run.ts'
 import type { ThreadContainerRecord } from '@shared/types/container-run.ts'
+import type { SubagentMessage } from '@shared/types'
 import { isRecord } from '@shared/unknown-value.ts'
 import { safeJsonParse } from '@shared/safe-json.ts'
 import { z } from 'zod'
 import { decodeWorkerPhase, type WorkerPhase } from './worker-events.ts'
 import { EgressBroker, hostLocalAliasRefusal } from './egress-broker.ts'
-import { HostRunControl, type RunAttendance } from './run-control.ts'
+import { HostRunControl, NOBODY_ATTENDS, type RunAttendance } from './run-control.ts'
 import { HostInference } from './host-inference.ts'
 import { HOST_INFERENCE_TARGET } from './host-inference-wire.ts'
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
@@ -1884,6 +1885,8 @@ export interface RunThreadOptions {
    * while nobody attends, the guest defers them.
    */
   attendance?: RunAttendance
+  /** What the guest's turn has come to so far, about once a second while it moves (R5). */
+  onTranscript?: (messages: SubagentMessage[]) => void
 }
 
 const STOPPED_BEFORE_START = 'Stopped by you before the container started'
@@ -2121,14 +2124,16 @@ async function runThreadInContainerLeased(
         log(`[guest] ${line}`)
       },
     })
-    // The link exists once the container is attached: say who answers.
-    if (options.attendance && broker.attached()) {
+    // The link exists once the container is attached: say who answers, and
+    // hear what the turn has come to (which is otherwise left unheard).
+    if (broker.attached()) {
       control = new HostRunControl(
         (payload) => {
           broker.control(payload)
         },
-        options.attendance,
+        options.attendance ?? NOBODY_ATTENDS,
         log,
+        options.onTranscript,
       )
       const host = control
       broker.listenControl((payload) => {

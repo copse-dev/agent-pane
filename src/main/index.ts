@@ -361,6 +361,8 @@ import { getAutomationService } from './services/automations/automation-service.
 import { setAutomationRunCorroborator } from './services/execution-runtime/principal.ts'
 import { setExecutionAuditSink } from './services/execution-runtime/audit.ts'
 import { recordExecutionObservation } from './services/execution-runtime/audit-recorder.ts'
+import { setLocalGitHubBroker } from './project-sandbox/local-runtime.ts'
+import { createLocalGitHubBroker } from './services/credential-broker/local-github-broker.ts'
 import {
   setWorkspaceIntegrityRestorer,
   setWorkspaceIntegritySink,
@@ -1181,6 +1183,7 @@ app
       getAutomationService().ownsRunThread(projectId, threadId, automation),
     )
     setExecutionAuditSink(recordExecutionObservation)
+    setLocalGitHubBroker(createLocalGitHubBroker())
     // Contained changes to host-run configuration that Copse reverted.
     setWorkspaceIntegritySink(recordWorkspaceIntegrityReport)
     setWorkspaceIntegrityRestorer(sandboxedRestore)

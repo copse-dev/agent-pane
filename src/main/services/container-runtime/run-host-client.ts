@@ -136,6 +136,12 @@ export async function followHost(
       case 'state':
         for (const line of message.log) options.onLog?.(line)
         if (message.phase !== null) options.onPhase?.(message.phase)
+        if (message.transcript && message.transcript.length > 0) {
+          options.onTranscript?.(message.transcript)
+        }
+        return
+      case 'transcript':
+        options.onTranscript?.(message.messages)
         return
       case 'log':
         options.onLog?.(message.line)

@@ -1320,6 +1320,10 @@ modules). Complexity redistributes out of the three worst files:
   gone; the run emits one terminal `done` after the awaited post-turn orchestration). The
   dispatcher separately delays publication of that final chunk until its already-completed
   history commit and per-thread ownership release, so a renderer follow-up cannot race them.
+  Accepted transcript closing writes settle inside that ownership boundary too. A saving deadline
+  fails the caller without publishing success; issued writes retain the lease and exclude retries
+  until they actually settle. A timeout is not filesystem cancellation. An attaching window uses
+  the matching pre-terminal runtime checkpoint until held terminal chunks are published.
 - `run-agent-loop.ts` loses inline nudge conditions/injection at ~6 points (E1) and
   becomes a cleaner state machine.
 - `permission-gate.ts` stops accreting per-consumer integrations (#879's
