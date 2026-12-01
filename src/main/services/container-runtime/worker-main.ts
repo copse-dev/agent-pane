@@ -56,7 +56,8 @@ import type { LLMMessage, StreamChunk } from '@shared/types/index.ts'
 import type { ExplicitToolAvailability } from '../tool-availability.ts'
 import { finalGuestText, foldGuestTranscript } from './guest-transcript.ts'
 import { GuestProgress } from './guest-progress.ts'
-import { GuestRunControl } from './run-control.ts'
+import { GuestRunControl, type GuestToHostControl } from './run-control.ts'
+import { GuestStreamWatch } from './run-watch.ts'
 import { bundleCarryOut } from './guest-carry-out.ts'
 import { countTokens, failedTurn, newTokenTally, tokensUsed } from './guest-turn.ts'
 import { errorMessage } from '@shared/errors.ts'
@@ -593,6 +594,13 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
       control.receive(payload)
     })
   }
+  // What the turn has come to so far, for a window watching the run (R5).
+  const watch = link
+    ? new GuestStreamWatch((messages) => {
+        const message: GuestToHostControl = { t: 'transcript', messages }
+        link.control(JSON.stringify(message))
+      })
+    : null
 
   let promptsAttempted = 0
   // A holder rather than a bare `let`: the timer and signal handlers below
@@ -697,6 +705,7 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
         signal: controller.signal,
         onChunk: (chunk) => {
           progress.handle(chunk)
+          watch?.add(chunk)
           // The ceiling binds on the agent's live context report as well as
           // on usage, which an ACP harness only sends once the turn is over.
           countTokens(tokens, chunk)
@@ -740,6 +749,7 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
     }
   } finally {
     progress.flush()
+    watch?.close()
     clearTimeout(timer)
     process.off('SIGTERM', onSignal)
     process.off('SIGINT', onSignal)

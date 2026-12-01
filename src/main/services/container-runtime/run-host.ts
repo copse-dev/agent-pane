@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '@copse/std/safe-json.ts'
 import { isChatGptPlanModel } from '@copse/llm/chatgpt-plan.ts'
 import type { ContainerRunProgress, ThreadContainerRecord } from '@shared/types/container-run.ts'
+import type { SubagentMessage } from '@shared/types'
 import { errorMessage } from '@shared/errors.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { localSocketPath, serveLocalLine, type LocalLineClient } from '../local-socket.ts'
@@ -13,6 +14,7 @@ import type {
   resolveContainerProvider,
 } from '../providers/container-provider.ts'
 import { DEPENDENCY_INSTALL_ORIGINS } from './guest-install.ts'
+import { decodeGuestTranscript } from './guest-transcript.ts'
 import type {
   RunThreadOptions,
   runThreadInContainer,
@@ -101,8 +103,16 @@ export type RunHostToApp =
       pid: number
       capabilities: WorkerCapabilities
     }
-  | { t: 'state'; phase: WorkerPhase | null; log: string[] }
+  | {
+      t: 'state'
+      phase: WorkerPhase | null
+      log: string[]
+      /** What the turn has come to so far, for a window that attaches mid-run (R5). */
+      transcript?: SubagentMessage[] | undefined
+    }
   | { t: 'log'; line: string }
+  /** What the turn has come to so far, about once a second while it moves. */
+  | { t: 'transcript'; messages: SubagentMessage[] }
   | { t: 'phase'; phase: WorkerPhase }
   | { t: 'done'; record: ThreadContainerRecord }
   | { t: 'failed'; error: string }
@@ -135,6 +145,16 @@ const doneSchema = z.object({
   record: z.custom<ThreadContainerRecord>((value) => isRecord(value)),
 })
 const failedSchema = z.object({ t: z.literal('failed'), error: z.string() })
+// Bounded by the host already (`run-control.ts`); read with the transcript
+// file's own decoder, which keeps only the fields a card shows.
+const transcriptSchema = z.unknown().transform((value, ctx): SubagentMessage[] => {
+  const messages = decodeGuestTranscript(value)
+  if (messages === null) {
+    ctx.addIssue({ code: 'custom', message: 'not a transcript' })
+    return z.NEVER
+  }
+  return messages
+})
 
 export const runHostToAppSchema = z.discriminatedUnion('t', [
   z.object({
@@ -144,8 +164,14 @@ export const runHostToAppSchema = z.discriminatedUnion('t', [
     pid: z.number().int(),
     capabilities: workerCapabilitiesSchema,
   }),
-  z.object({ t: z.literal('state'), phase: phaseSchema.nullable(), log: z.array(z.string()) }),
+  z.object({
+    t: z.literal('state'),
+    phase: phaseSchema.nullable(),
+    log: z.array(z.string()),
+    transcript: transcriptSchema.optional(),
+  }),
   z.object({ t: z.literal('log'), line: z.string() }),
+  z.object({ t: z.literal('transcript'), messages: transcriptSchema }),
   z.object({ t: z.literal('phase'), phase: phaseSchema }),
   doneSchema,
   failedSchema,
@@ -365,6 +391,7 @@ export async function hostContainerRun(
   const stop = new AbortController()
   let phase: WorkerPhase | null = null
   let log: string[] = []
+  let transcript: SubagentMessage[] = []
   let final: Extract<RunHostToApp, { t: 'done' | 'failed' }> | null = null
   const app = { attached: false }
   // Whether an attached app was sent how the run ended.
@@ -404,7 +431,7 @@ export async function hostContainerRun(
       app.attached = true
       client.join()
       attendance.joined(client)
-      client.send({ t: 'state', phase, log })
+      client.send({ t: 'state', phase, log, transcript })
       client.send({ t: 'attendance', on: attendance.attended() })
       if (final !== null) {
         client.send(final)
@@ -457,6 +484,10 @@ export async function hostContainerRun(
       onPhase: (next): void => {
         phase = next
         server.broadcast({ t: 'phase', phase: next })
+      },
+      onTranscript: (messages): void => {
+        transcript = messages
+        server.broadcast({ t: 'transcript', messages })
       },
       signal: stop.signal,
       attendance,

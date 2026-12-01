@@ -76,6 +76,45 @@ jobs:
           python3 --version
           git --version
           rg --version | head -n 1
+      # Trusted merge-tree tests use Apple's system Git, while PATH may select Homebrew.
+      # Check the actual binary before parallel tests, retaining their 10s command budget.
+      - name: Check system Git readiness
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process'
+          import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+          import { tmpdir } from 'node:os'
+          import { join } from 'node:path'
+
+          const binary = '/usr/bin/git'
+          const env = { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+          const config = [
+            '-c', 'user.name=Fixture',
+            '-c', 'user.email=fixture@example.test',
+            '-c', 'commit.gpgsign=false',
+            '-c', 'core.hooksPath=/dev/null',
+          ]
+          const cwd = mkdtempSync(join(tmpdir(), 'copse-system-git-preflight-'))
+          function check(step, args) {
+            const started = performance.now()
+            try {
+              const stdout = execFileSync(binary, [...config, ...args], {
+                cwd, env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
+              })
+              console.log(JSON.stringify({ step, binary, elapsedMs: performance.now() - started, status: 'passed', stdout: stdout.trim() }))
+            } catch (error) {
+              console.error(JSON.stringify({ step, binary, elapsedMs: performance.now() - started, status: 'failed', code: error.code ?? null, exitCode: error.status ?? null, signal: error.signal ?? null, stdout: String(error.stdout ?? ''), stderr: String(error.stderr ?? '') }))
+              throw error
+            }
+          }
+          try {
+            check('version', ['--version'])
+            check('init', ['init', '-b', 'main'])
+          } finally {
+            rmSync(cwd, { recursive: true, force: true })
+            console.log(JSON.stringify({ step: 'cleanup', cwd, removed: !existsSync(cwd) }))
+          }
+          NODE
       # Some tests fail on any Mac for a reason that is the host's, not the diff's:
       # docs/host-environment-test-noise.md lists them and scripts/lib/host-differences.mts
       # recognises them. A local run's closing summary splits its failures into those and the

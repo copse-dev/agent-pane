@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { LLMMessage, Message, Thread } from '@shared/types'
 import { toResponsesInput } from '@copse/llm/responses-provider.ts'
+import { stripToolResultImages } from '@copse/llm/tool-result-images.ts'
 import {
   measureThreadStorage,
   loadProjectThreads,
@@ -30,6 +31,7 @@ import {
   createThread,
   appendMachineContinuation,
   appendHookRun,
+  appendSpineDecision,
   appendStreamStat,
   recordModelSelection,
   appendMessage,
@@ -1465,6 +1467,567 @@ describe('thread-store', () => {
       )
     })
 
+    /** Run `action` right after this process's next stat of `path`, as another process would. */
+    function afterNextStat(path: string, action: () => void): () => boolean {
+      const stat = fsPromises.stat.bind(fsPromises)
+      let pending = true
+      let done = false
+      let failure: unknown
+      mock.method(fsPromises, 'stat', async (...args: Parameters<typeof fsPromises.stat>) => {
+        const result = await stat(...args)
+        if (pending && args[0] === path) {
+          pending = false
+          try {
+            action()
+            done = true
+          } catch (caught) {
+            failure = caught
+          }
+        }
+        return result
+      })
+      // A write that failed would leave the store's own path untested, so the
+      // test reports it rather than passing on the cache being dropped.
+      return () => {
+        assert.equal(failure, undefined, "the other process's write failed")
+        return done
+      }
+    }
+
+    /**
+     * What another process writes to append `message` to thread t1: its files
+     * and its spine line, built in a scratch thread and copied over on call.
+     */
+    async function foreignAppendToT1(message: Message): Promise<() => void> {
+      await createThread('proj-1', thread('scratch'))
+      await appendMessage('proj-1', 'scratch', message)
+      const scratch = join(root, 'proj-1', 'scratch')
+      const line = readFileSync(join(scratch, 'events.jsonl'), 'utf8').trimEnd().split('\n').at(-1)
+      assert.ok(line)
+      const t1 = join(root, 'proj-1', 't1')
+      return () => {
+        for (const file of fs.readdirSync(join(scratch, 'messages'))) {
+          fs.copyFileSync(join(scratch, 'messages', file), join(t1, 'messages', file))
+        }
+        fs.appendFileSync(join(t1, 'events.jsonl'), `${line}\n`)
+      }
+    }
+
+    it("keeps the known-id cache across this process's own non-message spine lines", async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'one'))
+      await appendHookRun('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'hook_run',
+        id: 'hook-1',
+        event: 'beforeShellExecution',
+        hookId: './audit.sh',
+        executor: 'command',
+        startedAt: 100,
+        durationMs: 2,
+        parseOk: true,
+        decision: { permission: 'allow' },
+      })
+      await appendSpineDecision('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'decision',
+        id: 'decision-1',
+        at: 110,
+        kind: 'shell',
+        actor: 'user',
+        verdict: 'approved',
+        subject: 'ls',
+      })
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 120,
+        phase: 'started',
+      })
+      await appendContextCompaction('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'context_compaction',
+        id: 'compaction-1',
+        recordedAt: 130,
+        provider: 'openai-responses',
+        model: 'model-a',
+        projectionVersion: 1,
+        itemId: 'cmp_1',
+      })
+      await recordModelSelection('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'model_selected',
+        id: 'selection-1',
+        recordedAt: 140,
+        by: 'user',
+        to: 'model-b',
+      })
+      await createThreadPlan('proj-1', 't1', {
+        title: 'Fix login',
+        body: '# Goal\nFix login.\n\n# Constraints\nKeep sessions.\n\n# Scope\nAuth UI.\n\n# Definition of done\n- Sessions recover',
+      })
+
+      // Seeding the cache again opens and parses the whole spine; the new-id
+      // path only stats and appends to it.
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const openSpy = mock.method(fsPromises, 'open')
+      await appendMessage('proj-1', 't1', userMsg('u2', 'two'))
+      mock.restoreAll()
+
+      assert.deepEqual(
+        openSpy.mock.calls
+          .filter((call) => call.arguments[0] === eventsPath)
+          .map((call) => call.arguments),
+        [],
+        'appendMessage re-read the spine after lines this process appended itself',
+      )
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => message.id),
+        ['u1', 'u2'],
+      )
+    })
+
+    it('still sees a message another process appended before one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      // Another process (the app beside its turn host) appends u2. Build its
+      // line in a scratch thread and copy it over, as that process would write it.
+      await createThread('proj-1', thread('scratch'))
+      await appendMessage('proj-1', 'scratch', userMsg('u2', 'second'))
+      const scratch = join(root, 'proj-1', 'scratch')
+      const line = readFileSync(join(scratch, 'events.jsonl'), 'utf8').trimEnd().split('\n').at(-1)
+      assert.ok(line)
+      const t1 = join(root, 'proj-1', 't1')
+      for (const file of fs.readdirSync(join(scratch, 'messages'))) {
+        fs.copyFileSync(join(scratch, 'messages', file), join(t1, 'messages', file))
+      }
+      fs.appendFileSync(join(t1, 'events.jsonl'), `${line}\n`)
+      // Then this process appends a line of its own, without reading the spine.
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello'],
+          ['u2', 'second, revised'],
+        ],
+      )
+    })
+
+    it('still sees a same-size spine rewrite by another process before one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      // Another process rewrites the whole spine to new content of exactly the
+      // same length: u1's line now names u2. Only the mtime tells them apart.
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const before = readFileSync(eventsPath, 'utf8')
+      assert.ok(before.includes('"id":"u1"'))
+      fs.writeFileSync(eventsPath, before.replace('"id":"u1"', '"id":"u2"'))
+      const later = new Date(Date.now() + 5_000)
+      fs.utimesSync(eventsPath, later, later)
+      // Then this process appends a line of its own, without reading the spine.
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [['u2', 'hello, revised']],
+      )
+    })
+
+    it('still sees a same-size spine replaced by another process during one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      // Between this process's check of the spine and its append, another
+      // process replaces the spine the way every whole-spine writer does (a
+      // temporary file renamed over it), with content of exactly the same length.
+      const raced = afterNextStat(eventsPath, () => {
+        const before = readFileSync(eventsPath, 'utf8')
+        assert.ok(before.includes('"id":"u1"'))
+        fs.writeFileSync(`${eventsPath}.other.tmp`, before.replace('"id":"u1"', '"id":"u2"'))
+        fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
+      })
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [['u2', 'hello, revised']],
+      )
+    })
+
+    it('still sees a message another process appended during one of its own non-message lines', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const appendU2 = await foreignAppendToT1(userMsg('u2', 'second'))
+      // Another process appends u2 between this process's check of the spine
+      // and its own append: same file, but more bytes than this process wrote.
+      const raced = afterNextStat(join(root, 'proj-1', 't1', 'events.jsonl'), appendU2)
+      await appendMachineContinuation('proj-1', 't1', {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'machine_continuation',
+        id: 'audit-1',
+        operationId: 'operation-1',
+        turnTreeId: 'tree-1',
+        recordedAt: 100,
+        phase: 'started',
+      })
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello'],
+          ['u2', 'second, revised'],
+        ],
+      )
+    })
+
+    it('still sees a same-size spine replaced by another process during its own message append', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      // Between appendMessage's check of the spine and its append of u3,
+      // another process renames a same-length spine over it: u1's line now
+      // names u2.
+      const raced = afterNextStat(eventsPath, () => {
+        const before = readFileSync(eventsPath, 'utf8')
+        assert.ok(before.includes('"id":"u1"'))
+        fs.writeFileSync(`${eventsPath}.other.tmp`, before.replace('"id":"u1"', '"id":"u2"'))
+        fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
+      })
+      await appendMessage('proj-1', 't1', userMsg('u3', 'third'))
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u2', 'hello, revised'],
+          ['u3', 'third'],
+        ],
+      )
+    })
+
+    it('learns every id in a spine it rebuilt to replace a message', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const appendU2 = await foreignAppendToT1(userMsg('u2', 'second'))
+      // Another process appends u2 just after this process checks the spine to
+      // replace u1, so the spine it rebuilds holds a message its cache lacks.
+      const raced = afterNextStat(join(root, 'proj-1', 't1', 'events.jsonl'), appendU2)
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello, revised'],
+          ['u2', 'second, revised'],
+        ],
+      )
+    })
+
+    /** Run `action` right after this process next renames a file over `path`. */
+    function afterNextRenameOnto(path: string, action: () => void): () => boolean {
+      const rename = fsPromises.rename.bind(fsPromises)
+      let pending = true
+      mock.method(fsPromises, 'rename', async (...args: Parameters<typeof fsPromises.rename>) => {
+        await rename(...args)
+        if (pending && args[1] === path) {
+          pending = false
+          action()
+        }
+      })
+      return () => !pending
+    }
+
+    it('still sees a same-size spine replaced by another process right after its own rewrite', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      await appendMessage('proj-1', 't1', userMsg('u2', 'world'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      // Right after this process renames its rebuilt spine into place to
+      // replace u1, another process renames a same-length one over it, in
+      // which u2's line names u3.
+      const raced = afterNextRenameOnto(eventsPath, () => {
+        const ours = readFileSync(eventsPath, 'utf8')
+        assert.ok(ours.includes('"id":"u2"'))
+        fs.writeFileSync(`${eventsPath}.other.tmp`, ours.replace('"id":"u2"', '"id":"u3"'))
+        fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
+      })
+      await appendMessage('proj-1', 't1', userMsg('u1', 'HELLO'))
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u3', 'world, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'HELLO'],
+          ['u3', 'world, revised'],
+        ],
+      )
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u3"').length - 1,
+        1,
+        'u3 was appended a second time instead of replacing its line',
+      )
+    })
+
+    it('still sees a message another process appended right after the legacy newline fix', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const appendU2 = await foreignAppendToT1(userMsg('u2', 'second'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      // A legacy spine with no final newline: the next append reseeds and
+      // writes the newline in, and another process appends u2 right after.
+      fs.writeFileSync(eventsPath, readFileSync(eventsPath, 'utf8').trimEnd())
+      const raced = afterNextRenameOnto(eventsPath, appendU2)
+      await appendMessage('proj-1', 't1', userMsg('u3', 'third'))
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello'],
+          ['u2', 'second, revised'],
+          ['u3', 'third'],
+        ],
+      )
+    })
+
+    it('still sees a same-size spine renamed over the legacy newline fix', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      fs.writeFileSync(eventsPath, readFileSync(eventsPath, 'utf8').trimEnd())
+      // Right after the newline is written in, another process renames a
+      // same-length spine over it, in which u1's line names u2.
+      const raced = afterNextRenameOnto(eventsPath, () => {
+        const ours = readFileSync(eventsPath, 'utf8')
+        fs.writeFileSync(`${eventsPath}.other.tmp`, ours.replace('"id":"u1"', '"id":"u2"'))
+        fs.renameSync(`${eventsPath}.other.tmp`, eventsPath)
+      })
+      await appendMessage('proj-1', 't1', userMsg('u3', 'third'))
+      mock.restoreAll()
+      assert.ok(raced(), 'the race never ran')
+
+      await appendMessage('proj-1', 't1', userMsg('u2', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.equal(
+        readFileSync(eventsPath, 'utf8').split('"id":"u2"').length - 1,
+        1,
+        'u2 was appended a second time instead of replacing its line',
+      )
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u2', 'hello, revised'],
+          ['u3', 'third'],
+        ],
+      )
+    })
+
+    it('keeps the known-id cache across an unraced legacy newline fix', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      fs.writeFileSync(eventsPath, readFileSync(eventsPath, 'utf8').trimEnd())
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second'))
+      assert.ok(readFileSync(eventsPath, 'utf8').endsWith('\n'))
+      const openSpy = mock.method(fsPromises, 'open')
+      await appendMessage('proj-1', 't1', userMsg('u3', 'third'))
+      mock.restoreAll()
+      assert.deepEqual(
+        openSpy.mock.calls
+          .filter((call) => call.arguments[0] === eventsPath)
+          .map((call) => call.arguments),
+        [],
+        'appendMessage re-read the spine after its own newline fix',
+      )
+    })
+
+    /** Make this process's next open of `path` fail as an exhausted descriptor table would. */
+    function failNextOpenOf(path: string): () => boolean {
+      const open = fsPromises.open.bind(fsPromises)
+      let pending = true
+      mock.method(fsPromises, 'open', async (...args: Parameters<typeof fsPromises.open>) => {
+        if (pending && args[0] === path) {
+          pending = false
+          throw Object.assign(new Error(`EMFILE: too many open files, open '${path}'`), {
+            code: 'EMFILE',
+          })
+        }
+        return open(...args)
+      })
+      return () => !pending
+    }
+
+    it('fails an append rather than seed the known ids from a spine it could not read', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const appendU2 = await foreignAppendToT1(userMsg('u2', 'second'))
+      // Another process's write makes the next append seed the cache again.
+      appendU2()
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const spineBefore = readFileSync(eventsPath, 'utf8')
+      const failed = failNextOpenOf(eventsPath)
+      await assert.rejects(appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised')), {
+        code: 'EMFILE',
+      })
+      mock.restoreAll()
+      assert.ok(failed(), 'the spine read never failed')
+      assert.equal(readFileSync(eventsPath, 'utf8'), spineBefore)
+
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      const loaded = (await loadProjectThreads('proj-1')).find((entry) => entry.id === 't1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello, revised'],
+          ['u2', 'second'],
+        ],
+      )
+    })
+
+    it('fails a replace rather than rebuild the spine from one it could not read', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const spineBefore = readFileSync(eventsPath, 'utf8')
+      // The cache knows u1, so replacing it reads the spine again to rebuild it.
+      const failed = failNextOpenOf(eventsPath)
+      await assert.rejects(appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised')), {
+        code: 'EMFILE',
+      })
+      mock.restoreAll()
+      assert.ok(failed(), 'the spine read never failed')
+      assert.equal(readFileSync(eventsPath, 'utf8'), spineBefore)
+
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [
+          ['u1', 'hello, revised'],
+          ['u2', 'second'],
+        ],
+      )
+    })
+
+    it('still saves to a thread whose spine is missing', async () => {
+      await createThread('proj-1', thread('t1'))
+      fs.rmSync(join(root, 'proj-1', 't1', 'events.jsonl'), { force: true })
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      const [loaded] = await loadProjectThreads('proj-1')
+      assert.deepEqual(
+        loaded?.messages.map((message) => [message.id, message.content]),
+        [['u1', 'hello, revised']],
+      )
+    })
+
+    it('refuses to save through a symlinked spine and leaves its target alone', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      const dir = join(root, 'proj-1', 't1')
+      const eventsPath = join(dir, 'events.jsonl')
+      // No final newline, so a save that read through the link would also
+      // rewrite it as a legacy spine.
+      const outside = join(root, 'outside-spine.jsonl')
+      fs.writeFileSync(outside, readFileSync(eventsPath, 'utf8').trimEnd())
+      fs.rmSync(eventsPath)
+      symlinkSync(outside, eventsPath)
+      const outsideBefore = readFileSync(outside, 'utf8')
+      const filesBefore = fs.readdirSync(dir, { recursive: true }).sort()
+
+      await assert.rejects(appendMessage('proj-1', 't1', userMsg('u2', 'second')))
+      assert.equal(readFileSync(outside, 'utf8'), outsideBefore)
+      assert.ok(fs.lstatSync(eventsPath).isSymbolicLink())
+      assert.deepEqual(fs.readdirSync(dir, { recursive: true }).sort(), filesBefore)
+    })
+
+    it('keeps the known-id cache across its own whole-spine rewrite', async () => {
+      await createThread('proj-1', thread('t1'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello'))
+      await appendMessage('proj-1', 't1', userMsg('u1', 'hello, revised'))
+      const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
+      const openSpy = mock.method(fsPromises, 'open')
+      await appendMessage('proj-1', 't1', userMsg('u2', 'second'))
+      mock.restoreAll()
+      assert.deepEqual(
+        openSpy.mock.calls
+          .filter((call) => call.arguments[0] === eventsPath)
+          .map((call) => call.arguments),
+        [],
+        'appendMessage re-read the spine after replacing a message itself',
+      )
+    })
+
     it('does not cache a message id when its asynchronous spine append fails', async () => {
       await createThread('proj-1', thread('t1'))
       const eventsPath = join(root, 'proj-1', 't1', 'events.jsonl')
@@ -2222,6 +2785,151 @@ describe('thread-store agent-run ↔ PR link (issue #690, Q6)', () => {
     await saveAgentHistory('proj-1', 't1', [{ role: 'user', content: 'y' }])
     await deleteProjectThread('proj-1', 't1')
     assert.equal(existsSync(join(root, 'proj-1', 't1')), false)
+  })
+
+  describe('agent-history.json writes and reads', () => {
+    const IMAGE_PREFIX = 'data:image/png;base64,'
+
+    /** A prompt-image history like a thread that generated images builds up. */
+    function imageHistory(images: number, imageBytes: number): LLMMessage[] {
+      const history: LLMMessage[] = []
+      for (let turn = 0; turn < images; turn++) {
+        history.push({
+          role: 'user',
+          content: [
+            // One character outside Latin-1 makes a whole-history string two-byte.
+            { type: 'text', text: `Make image ${String(turn)} — “brighter”` },
+            {
+              type: 'image',
+              dataUrl: `${IMAGE_PREFIX}${String(turn).padStart(4, '0')}${'Q'.repeat(imageBytes)}`,
+            },
+          ],
+        })
+        history.push({ role: 'assistant', content: `Image ${String(turn)} is ready.` })
+      }
+      return history
+    }
+
+    /** Count event-loop turns, and the longest one, while `run` is in flight. */
+    async function whileCountingTurns<T>(
+      run: () => Promise<T>,
+    ): Promise<{ result: T; turns: number; longestMs: number }> {
+      let turns = 0
+      let longestMs = 0
+      let last = performance.now()
+      let counting = true
+      const tick = (): void => {
+        const now = performance.now()
+        longestMs = Math.max(longestMs, now - last)
+        last = now
+        turns++
+        if (counting) setImmediate(tick)
+      }
+      setImmediate(tick)
+      const result = await run()
+      counting = false
+      longestMs = Math.max(longestMs, performance.now() - last)
+      return { result, turns, longestMs }
+    }
+
+    it('writes exactly the bytes one JSON.stringify of the history gives', async () => {
+      await createThread('proj-1', thread('t1'))
+      const history: LLMMessage[] = [
+        ...imageHistory(3, 700_000),
+        { role: 'user', content: 'quotes " and \\ backslashes, ]},[ brackets, 🌲, \ud800' },
+        {
+          role: 'tool',
+          toolResults: [
+            {
+              toolCallId: 'call-1',
+              result: 'frames written',
+              images: [{ name: 'frame-1.png', dataUrl: `${IMAGE_PREFIX}AAAA` }],
+            },
+          ],
+        },
+      ]
+      await saveAgentHistory('proj-1', 't1', history)
+
+      const stored = stripToolResultImages(history)
+      const path = join(root, 'proj-1', 't1', 'agent-history.json')
+      assert.equal(readFileSync(path, 'utf8'), `${JSON.stringify({ v: 1, messages: stored })}\n`)
+      assert.deepEqual(await loadAgentHistory('proj-1', 't1'), stored)
+    })
+
+    it('reads a history written in another JSON layout the same way', async () => {
+      await createThread('proj-1', thread('t1'))
+      const history = imageHistory(2, 1_000)
+      const path = join(root, 'proj-1', 't1', 'agent-history.json')
+      writeFileSync(path, JSON.stringify({ messages: history, v: 1 }, null, 2))
+      assert.deepEqual(await loadAgentHistory('proj-1', 't1'), history)
+      writeFileSync(path, `${JSON.stringify({ v: 1, messages: history }).slice(0, -1)}, "x": 1}`)
+      assert.deepEqual(await loadAgentHistory('proj-1', 't1'), history)
+      // A message that is not one fails the whole file closed, as before.
+      writeFileSync(path, `${JSON.stringify({ v: 1, messages: [...history, 7] })}\n`)
+      assert.deepEqual(await loadAgentHistory('proj-1', 't1'), [])
+      writeFileSync(path, `${JSON.stringify({ v: 1, messages: history }).slice(0, -2)}\n`)
+      assert.deepEqual(await loadAgentHistory('proj-1', 't1'), [])
+    })
+
+    it('keeps the previous history whole when a save fails partway', async () => {
+      await createThread('proj-1', thread('t1'))
+      const before = imageHistory(1, 10)
+      await saveAgentHistory('proj-1', 't1', before)
+      const original = fsPromises.writeFile.bind(fsPromises)
+      mock.method(
+        fsPromises,
+        'writeFile',
+        async (...args: Parameters<typeof fsPromises.writeFile>): Promise<void> => {
+          await original(args[0], '{"v":1,"messages":[{"role":"us', args[2])
+          throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+        },
+      )
+      try {
+        await assert.rejects(
+          saveAgentHistory('proj-1', 't1', imageHistory(4, 10)),
+          /no space left on device/,
+        )
+      } finally {
+        mock.restoreAll()
+      }
+      assert.deepEqual(await loadAgentHistory('proj-1', 't1'), before)
+      assert.deepEqual(
+        fs.readdirSync(join(root, 'proj-1', 't1')).filter((name) => name.endsWith('.tmp')),
+        [],
+      )
+    })
+
+    it('saves the history as it was when the save was asked for', async () => {
+      await createThread('proj-1', thread('t1'))
+      const history = imageHistory(1, 10)
+      const saving = saveAgentHistory('proj-1', 't1', history)
+      // The loop goes on with its own array while the write waits its turn.
+      history.push({ role: 'user', content: 'a later prompt' })
+      await saving
+      assert.deepEqual(await loadAgentHistory('proj-1', 't1'), history.slice(0, -1))
+    })
+
+    it('saves and loads a large prompt-image history without holding the event loop', async (t) => {
+      // 24 prompt images of 1.5 MB: a smaller copy of the 70 MB history whose
+      // turn-end save held main for over a second at a time.
+      await createThread('proj-1', thread('t1'))
+      const history = imageHistory(24, 1_500_000)
+
+      const save = await whileCountingTurns(() => saveAgentHistory('proj-1', 't1', history))
+      const load = await whileCountingTurns(() => loadAgentHistory('proj-1', 't1'))
+      const size = fs.statSync(join(root, 'proj-1', 't1', 'agent-history.json')).size
+      t.diagnostic(
+        `${String(Math.round(size / 1e6))} MB history: save let the event loop turn ` +
+          `${String(save.turns)} times (longest ${save.longestMs.toFixed(1)} ms), ` +
+          `load ${String(load.turns)} times (longest ${load.longestMs.toFixed(1)} ms)`,
+      )
+
+      assert.equal(load.result.length, history.length)
+      assert.deepEqual(load.result.at(-2), history.at(-2))
+      // One synchronous write or parse would let it turn once, after the fact.
+      assert.ok(save.turns >= 10, `save let the event loop turn ${String(save.turns)} times`)
+      assert.ok(load.turns >= 5, `load let the event loop turn ${String(load.turns)} times`)
+    })
   })
 
   it('round-trips a private ACP session binding beside the thread', async () => {
