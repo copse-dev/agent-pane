@@ -281,6 +281,23 @@ shrink-only baseline plus keyboard-only journeys. See [accessibility acceptance]
 
 ## CI cost is a design input
 
+### Env-gate and manual-script inventory
+
+`pnpm run check:env-gates` finds every unit or e2e test that skips on an environment variable (a
+`skip:` option, an `if` around `t.skip()`, or `cond ? describe : describe.skip`) and every
+`validate:`, `eval:`, `bench:` and `probe:` script in `package.json`. Each must appear in
+[`tests/env-gates.json`](../tests/env-gates.json) with the workflows that run it, or as `manual` with
+a reason and an owner role. The check fails on an unrecorded gate or script, a stale entry, and a
+recorded workflow that no longer sets the variable or runs the script, so an opt-in suite cannot go
+dark unnoticed (#4387). A manual entry is a record, not coverage.
+
+The match is syntactic. It drops jobs and steps behind a literal `if: false`, env values that are
+empty, `0` or `false`, and text that is only printed. It does not evaluate other `if:` expressions or
+shell control flow such as `true || npm run x`, and it does not check that the env key sits in the
+same job as the test. It also finds only skip-style gates, not a suite registered inside
+`if (process.env.X) { describe(...) }`. An env-gated `this.skip()` in an e2e spec needs a record here
+and in `tests/e2e/exclusions.json`.
+
 ### Exclusion inventory
 
 `pnpm run check:e2e-exclusions` inventories WDIO `exclude` lists and conventional Mocha skip
