@@ -28,7 +28,11 @@ import { threadContainerRunSpecSchema, type ThreadContainerRunSpec as Spec } fro
 import { buildGuestProvider } from './guest-provider.ts'
 import { buildHostInferenceProvider } from './guest-host-provider.ts'
 import { runHeadlessAgent } from '../headless-agent-host.ts'
-import { armUnattendedRun, disarmUnattendedRun } from '../security/unattended-run.ts'
+import {
+  armUnattendedRun,
+  disarmUnattendedRun,
+  setUnattendedRunAttended,
+} from '../security/unattended-run.ts'
 import { readPendingDeferrals } from '../security/deferred-approval-store.ts'
 import { readDecisionLog, persistRecordedDecision } from '../security/decision-log-store.ts'
 import { disposeAllAcpSessions } from '../acp/acp-session-pool.ts'
@@ -52,6 +56,7 @@ import type { LLMMessage, StreamChunk } from '@shared/types/index.ts'
 import type { ExplicitToolAvailability } from '../tool-availability.ts'
 import { finalGuestText, foldGuestTranscript } from './guest-transcript.ts'
 import { GuestProgress } from './guest-progress.ts'
+import { GuestRunControl } from './run-control.ts'
 import { bundleCarryOut } from './guest-carry-out.ts'
 import { countTokens, failedTurn, newTokenTally, tokensUsed } from './guest-turn.ts'
 import { errorMessage } from '@shared/errors.ts'
@@ -570,6 +575,24 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
     runtimeId: spec.runtimeId,
     budgets: spec.budgets,
   })
+  // Who answers the run's questions, as the host says (R5): nobody, until
+  // someone attends from the window.
+  const control = link
+    ? new GuestRunControl(
+        (payload) => {
+          link.control(payload)
+        },
+        (attended) => {
+          setUnattendedRunAttended(spec.threadId, attended)
+        },
+        say,
+      )
+    : null
+  if (control) {
+    link?.listenControl((payload) => {
+      control.receive(payload)
+    })
+  }
 
   let promptsAttempted = 0
   // A holder rather than a bare `let`: the timer and signal handlers below
@@ -637,10 +660,17 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
         workspaceTrusted: true,
         interaction: {
           approve: (request) => {
+            // Attended (R5): the window answers. A question asked as the run
+            // went unattended again comes back unavailable, and is deferred.
+            if (control?.attended === true) return control.approve(request)
             promptsAttempted += 1
             say(`[worker] PROMPT REACHED HANDLER (refused): ${request.title}\n`)
             return Promise.resolve({ approved: false, remember: false })
           },
+          // Questions to the user wait for review, attended or not: only
+          // approvals cross to the window.
+          askUser: (request) =>
+            Promise.resolve({ answers: request.questions.map(() => ''), deferred: true }),
           stagedDiff: () => Promise.resolve(true),
         },
         ...(spec.maxSteps !== null || profile.reasoningRecoveryMaxTokens !== undefined
@@ -714,6 +744,7 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
     process.off('SIGTERM', onSignal)
     process.off('SIGINT', onSignal)
     hostGone = null
+    control?.close()
     disarmUnattendedRun(spec.threadId)
     // The desktop keeps an agent's session alive between turns; the guest has
     // no next turn, and a live child would keep this process from exiting.
