@@ -302,10 +302,11 @@ function goTaskRecipe(argv: readonly string[], cwd: string, read: Read): TaskRec
       else if (field[1] === 'dotenv' && value.startsWith('['))
         current.reasons.push(...dotenvReasons(value))
       else if (value.startsWith('[')) {
-        const items = value
-          .slice(1, -1)
-          .split(',')
-          .map((d) => unquote(d))
+        // A YAML-quoted item keeps its commas; a plain one ends at the next comma.
+        const items = [
+          ...value.slice(1, -1).matchAll(/\s*('(?:[^']|'')*'|"(?:[^"\\]|\\.)*"|[^,]*)\s*(?:,|$)/g),
+        ]
+          .map((match) => unquote(match[1] ?? ''))
           .filter(Boolean)
         if (field[1] === 'deps') current.deps.push(...items)
         else current.body.push(...items)

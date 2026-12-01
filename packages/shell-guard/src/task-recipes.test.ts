@@ -111,6 +111,16 @@ describe('task recipes', () => {
     assert.match(unplaced?.reasons[0] ?? '', /cannot place/)
   })
 
+  it('keeps a quoted flow-list item whole', () => {
+    const read = reader({
+      '/w/Taskfile.yml': `tasks:\n  work:\n    cmds: ['echo "safe, gh pr merge 12"', echo b]\n`,
+    })
+    assert.deepEqual(taskRecipe(['task', 'work'], '/w', read)?.lines, [
+      'echo "safe, gh pr merge 12"',
+      'echo b',
+    ])
+  })
+
   it('reads nothing for listings and dry runs', () => {
     const read = reader({
       '/w/justfile': 'a:\n    echo a\n',
