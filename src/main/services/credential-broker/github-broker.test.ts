@@ -20,6 +20,8 @@ import {
   GITHUB_GRANT_AUDIT_LINES_PER_KIND,
   GITHUB_GRANT_MAX_CONCURRENT_REQUESTS,
   GITHUB_GRANT_TTL_MS,
+  readCappedBody,
+  UpstreamResponseTooLargeError,
   type IssuedGitHubGrant,
   type UpstreamRequest,
 } from './github-broker.ts'
@@ -133,12 +135,14 @@ describe('GitHub credential broker', () => {
   let grants: IssuedGitHubGrant[]
   let requestTimeoutMs: number
   let permitted: boolean
+  let upstreamError: Error | null
 
   const broker = (): ReturnType<typeof createGitHubCredentialBroker> =>
     createGitHubCredentialBroker({
       resolveToken: () => Promise.resolve(CANARY),
       upstream: (request) => {
         upstreamCalls.push(request)
+        if (upstreamError) return Promise.reject(upstreamError)
         return Promise.resolve({
           status: upstreamStatus,
           headers: upstreamHeaders,
@@ -175,6 +179,7 @@ describe('GitHub credential broker', () => {
     grants = []
     requestTimeoutMs = 30_000
     permitted = true
+    upstreamError = null
   })
 
   afterEach(async () => {
@@ -360,6 +365,12 @@ describe('GitHub credential broker', () => {
     assert.equal((await call(grant, { method: 'GET', path: '/user' })).status, 200)
   })
 
+  it('answers 502 rather than buffering an oversized upstream response', async () => {
+    const grant = await issue()
+    upstreamError = new UpstreamResponseTooLargeError()
+    assert.equal((await call(grant, { method: 'GET', path: '/user' })).status, 502)
+  })
+
   it('withdraws a live grant once what allowed it is turned off', async () => {
     const grant = await issue()
     assert.equal((await call(grant, { method: 'GET', path: '/user' })).status, 200)
@@ -431,5 +442,28 @@ describe('GitHub credential broker', () => {
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
+  })
+})
+
+describe('readCappedBody', () => {
+  it('returns a body within the limit', async () => {
+    const body = await readCappedBody(new Response(new Uint8Array(8).fill(65)), 8)
+    assert.equal(body.toString(), 'AAAAAAAA')
+  })
+
+  it('stops reading once the decoded body passes the limit', async () => {
+    let pulled = 0
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller): void {
+        pulled += 1
+        controller.enqueue(new Uint8Array(4))
+      },
+    })
+    await assert.rejects(
+      readCappedBody(new Response(stream), 10),
+      (error) => error instanceof UpstreamResponseTooLargeError,
+    )
+    // It cancelled the stream rather than draining an endless body.
+    assert.ok(pulled < 10)
   })
 })

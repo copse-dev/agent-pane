@@ -232,6 +232,17 @@ describe('envForContainedChildProcess', () => {
     assert.equal(Object.keys(env).length, 7)
   })
 
+  it('drops a named credential even when its value looks like a flag', () => {
+    const env = envForContainedChildProcess({
+      PATH: '/usr/bin',
+      PGPASSWORD: '1',
+      MYSQL_PWD: 'false',
+      TWINE_PASSWORD: 'yes',
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: '1',
+    })
+    assert.deepEqual(env, { PATH: '/usr/bin', HF_HUB_DISABLE_IMPLICIT_TOKEN: '1' })
+  })
+
   it('drops credential names with no underscore, prefix families and password URLs', () => {
     const env = envForContainedChildProcess({
       PATH: '/usr/bin',

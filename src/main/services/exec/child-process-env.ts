@@ -183,12 +183,12 @@ const FLAG_VALUE = /^(?:|0|1|true|false|yes|no|on|off)$/i
  */
 export function isCredentialEnvKey(key: string, value: string): boolean {
   if (hasPasswordUrl(value)) return true
+  // A named credential is one whatever its value: `PGPASSWORD=1` is a password.
+  if (CREDENTIAL_ENV_KEYS.has(key.toUpperCase())) return true
+  // Only the name heuristics yield to a flag-shaped value, so switches such as
+  // `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` survive.
   if (FLAG_VALUE.test(value.trim())) return false
-  return (
-    CREDENTIAL_ENV_KEYS.has(key.toUpperCase()) ||
-    CREDENTIAL_NAME_PATTERN.test(key) ||
-    CREDENTIAL_PREFIX_PATTERN.test(key)
-  )
+  return CREDENTIAL_NAME_PATTERN.test(key) || CREDENTIAL_PREFIX_PATTERN.test(key)
 }
 
 /**

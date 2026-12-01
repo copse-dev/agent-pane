@@ -56,6 +56,19 @@ export const GITHUB_GRANT_TTL_MS = 60 * 60_000
 
 /** Largest request body the broker buffers (GraphQL documents, REST JSON). */
 const MAX_REQUEST_BYTES = 1024 * 1024
+/**
+ * Largest decoded upstream response the main process will hold for one
+ * request. With {@link GITHUB_GRANT_MAX_CONCURRENT_REQUESTS} in flight that
+ * bounds one grant's buffering at 256 MiB; ordinary API JSON is far smaller.
+ */
+export const MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024
+
+/** The upstream response exceeded {@link MAX_UPSTREAM_RESPONSE_BYTES}. */
+export class UpstreamResponseTooLargeError extends Error {
+  constructor() {
+    super('GitHub response is larger than the broker relays')
+  }
+}
 
 /**
  * Requests one grant serves at once. Each may buffer a body of up to
@@ -171,8 +184,27 @@ export async function fetchUpstream(request: UpstreamRequest): Promise<UpstreamR
   return {
     status: response.status,
     headers: [...response.headers.entries()],
-    body: Buffer.from(await response.arrayBuffer()),
+    body: await readCappedBody(response, MAX_UPSTREAM_RESPONSE_BYTES),
   }
+}
+
+/** Read a response body, cancelling it once it passes `limit` decoded bytes. */
+export async function readCappedBody(response: Response, limit: number): Promise<Buffer> {
+  if (!response.body) return Buffer.alloc(0)
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel()
+      throw new UpstreamResponseTooLargeError()
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks)
 }
 
 function capabilityMatches(header: string | undefined, capability: Buffer): boolean {
@@ -400,8 +432,15 @@ export function createGitHubCredentialBroker(dependencies: GitHubBrokerDependenc
             headers,
             ...(body.length > 0 ? { body } : {}),
           })
-        } catch {
-          block(res, 502, subject, 'upstream request failed')
+        } catch (error) {
+          block(
+            res,
+            502,
+            subject,
+            error instanceof UpstreamResponseTooLargeError
+              ? 'upstream response too large to relay'
+              : 'upstream request failed',
+          )
           return
         }
         for (const [name, value] of upstream.headers) {

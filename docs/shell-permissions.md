@@ -1026,7 +1026,8 @@ token) and replays the request to `https://api.github.com`.
   turning the setting off or setting the tool to Ask or Block withdraws every live grant at once.
   Requests must be plain REST paths, checked as `gh_api_read` checks its endpoint (no `.` or `..`
   segments), and a `gh auth token` lookup is reused for at most 30 seconds, so a `gh auth logout`
-  reaches the broker too. An automation run's commands get no grant at all
+  reaches the broker too. The broker relays at most 16 MiB of decoded response per request and
+  answers 502 above that. An automation run's commands get no grant at all
   ([decision 11](plans/execution-runtime-security.md#binding-decisions)); they still lose the raw
   tokens. Neither does a contained background task that binds a port: it runs in its own host
   process, which drops the raw token variables from its own environment and the task's.
