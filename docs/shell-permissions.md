@@ -1093,7 +1093,9 @@ The existing grants that let a contained command start Node, Rust, Corepack, fnm
 
 **Folders approved for a project.** The read prompt's primary action stays **Allow reads for this
 chat**. When every target of a read-outside-the-project command is an existing directory the guard
-accepts, outside Copse's own profile folder (`~/.copse` or `$COPSE_DIR`), and the project holds fewer
+accepts (never a browser profile or desktop keyring folder, such as `~/.mozilla`, Chrome's profile
+folder or `~/.local/share/keyrings`), outside Copse's own profile folder (`~/.copse` or
+`$COPSE_DIR`), and the project holds fewer
 than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in every chat in
 this project**. Approving with it ticked stores the folder's canonical path under
 `sandboxReadProjectFolders`, keyed by project root like remembered port binding, so every thread of
@@ -1108,7 +1110,9 @@ only.
 
 Inside an approved folder the overlay denies credential names: `.env`, `.env.*`, the key and
 keystore suffixes (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.asc`, `.p8`),
-`id_*`, `*secret*`, `*credential*`, `.npmrc`, `.netrc` and the other `SENSITIVE_BASENAMES`, and the
+`id_*`, `*secret*`, `*credential*`, `.npmrc`, `.netrc` and the other `SENSITIVE_BASENAMES`, browser and
+keyring stores (`logins.json`, `key4.db`, `cookies.sqlite`, `Login Data`, `Cookies`, `Local State`,
+`*.keyring`, `*.keychain-db`), and the
 `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and other credential directories at any depth, all in
 any letter case. The list is a superset of what `sensitiveTargetReason` calls a credential, and a
 test holds the two together.
@@ -1120,8 +1124,10 @@ test holds the two together.
   (`approvedFolderLinuxDenies`) and denies the concrete paths it finds. An unreadable directory is
   denied whole and the walk goes on. Any other walk error, more than 200,000 entries, or more than
   2,000 denies leaves the folder out of `allowRead` entirely rather than allow it without its
-  denies. The list is a spawn-time snapshot: a credential file created while a command runs is not
-  denied to that command.
+  denies. A walk is reused for 10 seconds, so a burst of spawns walks once, and never after: a
+  credential file created inside the folder is denied to every command spawned more than 10 seconds
+  later. The list is a snapshot: a credential file created while a command runs, or within those 10
+  seconds, is not denied to that command.
 
 A directory listing still shows a denied file's name, since seatbelt allows directory metadata reads
 once any deny exists; its contents stay unreadable. The default groups (toolchains, caches) get no

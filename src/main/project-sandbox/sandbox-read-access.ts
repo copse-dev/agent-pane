@@ -1,5 +1,4 @@
 import { type Dirent, readdirSync, realpathSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
@@ -288,6 +287,20 @@ const SECRET_NAME_GLOBS: readonly string[] = [
   'id_*',
   '*secret*',
   '*credential*',
+  // Browser and keyring stores, for a profile copied or moved somewhere approvable.
+  'logins.json',
+  'key3.db',
+  'key4.db',
+  'signons.sqlite',
+  'cookies.sqlite',
+  'cookies',
+  'login data',
+  'login data for account',
+  'web data',
+  'local state',
+  '*.keyring',
+  '*.keychain',
+  '*.keychain-db',
 ]
 
 /** `.Env` → `.[eE][nN][vV]`: ASRT's seatbelt regexes are case-sensitive, names on disk need not be. */
@@ -440,34 +453,12 @@ export function approvedFolderLinuxDenies(
   return finishWalk(state)
 }
 
-/** {@link approvedFolderLinuxDenies} off the main thread's critical path, for refreshes. */
-export async function approvedFolderLinuxDeniesAsync(
-  root: string,
-  limits: WalkLimits = DEFAULT_WALK_LIMITS,
-): Promise<string[] | null> {
-  const state = startWalk(root, limits)
-  for (let dir = state.pending.pop(); dir !== undefined; dir = state.pending.pop()) {
-    let entries: Dirent[]
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch (error) {
-      if (walkReadFailed(state, dir, error)) continue
-      return null
-    }
-    if (!walkEntries(state, dir, entries)) return null
-  }
-  return finishWalk(state)
-}
-
-/** A walk younger than this is used as it is. */
+/** A walk younger than this is reused; an older one is never used. */
 export const APPROVED_FOLDER_WALK_FRESH_MS = 10_000
-/** A walk older than this is never used: the spawn walks again, synchronously. */
-export const APPROVED_FOLDER_WALK_MAX_AGE_MS = 60_000
 
 interface CachedWalk {
   at: number
   denies: string[] | null
-  refreshing: boolean
 }
 
 const walkCache = new Map<string, CachedWalk>()
@@ -475,39 +466,22 @@ const walkCache = new Map<string, CachedWalk>()
 /**
  * The Linux denies for `root`, walked at most once per spawn burst. A sibling
  * checkout with its dependencies takes about half a second to walk, and the
- * overlay is built synchronously on every contained spawn, so:
- *
- * - a walk under {@link APPROVED_FOLDER_WALK_FRESH_MS} old is reused;
- * - one under {@link APPROVED_FOLDER_WALK_MAX_AGE_MS} is reused while an
- *   asynchronous walk replaces it;
- * - anything older, or no walk at all, walks now.
- *
- * So a credential file created inside an approved folder is denied within a
- * minute at most, and at once for any command spawned after a fresh walk.
+ * overlay is built synchronously on every contained spawn, so a walk under
+ * {@link APPROVED_FOLDER_WALK_FRESH_MS} old is reused and anything older walks
+ * now. A stale walk is never served: a credential file created inside an
+ * approved folder is denied to every command spawned more than
+ * {@link APPROVED_FOLDER_WALK_FRESH_MS} later.
  */
 export function cachedApprovedFolderLinuxDenies(
   root: string,
   now: number = Date.now(),
 ): string[] | null {
   const cached = walkCache.get(root)
-  const age = cached ? now - cached.at : Number.POSITIVE_INFINITY
-  if (cached && age < APPROVED_FOLDER_WALK_FRESH_MS) return cached.denies
-  if (cached && age < APPROVED_FOLDER_WALK_MAX_AGE_MS) {
-    if (!cached.refreshing) {
-      cached.refreshing = true
-      approvedFolderLinuxDeniesAsync(root).then(
-        (denies) => {
-          walkCache.set(root, { at: Date.now(), denies, refreshing: false })
-        },
-        () => {
-          walkCache.delete(root)
-        },
-      )
-    }
+  if (cached && now - cached.at >= 0 && now - cached.at < APPROVED_FOLDER_WALK_FRESH_MS) {
     return cached.denies
   }
   const denies = approvedFolderLinuxDenies(root)
-  walkCache.set(root, { at: now, denies, refreshing: false })
+  walkCache.set(root, { at: now, denies })
   return denies
 }
 

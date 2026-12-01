@@ -19,8 +19,7 @@ import { runWithWorkspaceRoot } from '../services/workspace.ts'
 import { baseSandboxConfig, workspaceSandboxOverlay } from './config.ts'
 import {
   approvedFolderLinuxDenies,
-  approvedFolderLinuxDeniesAsync,
-  APPROVED_FOLDER_WALK_MAX_AGE_MS,
+  APPROVED_FOLDER_WALK_FRESH_MS,
   cachedApprovedFolderLinuxDenies,
   clearApprovedFolderWalkCache,
   approvedFolderReadPlan,
@@ -203,6 +202,28 @@ describe('approved folder credential names', () => {
     assert.ok(!isApprovedFolderSecretName('README.md'))
   })
 
+  it('denies browser and keyring stores in a profile copied somewhere approvable', () => {
+    const regexes = approvedFolderSecretDenyEntries(root).map(
+      (entry) => new RegExp(globToRegex(entry)),
+    )
+    for (const name of [
+      'logins.json',
+      'key4.db',
+      'cookies.sqlite',
+      'Login Data',
+      'Cookies',
+      'Local State',
+      'login.keyring',
+      'login.keychain-db',
+    ]) {
+      assert.ok(isApprovedFolderSecretName(name), `Linux denies ${name}`)
+      assert.ok(
+        regexes.some((regex) => regex.test(`${root}/profile/${name}`)),
+        `macOS denies ${name}`,
+      )
+    }
+  })
+
   it('denies credential folders at any depth, in any case', () => {
     const regexes = approvedFolderSecretDenyEntries(root).map(
       (entry) => new RegExp(globToRegex(entry)),
@@ -289,7 +310,7 @@ describe('approved folders on Linux', () => {
     }
   })
 
-  it('walks a folder once per burst of spawns, and again once the walk is old', async () => {
+  it('walks a folder once per burst of spawns, and never serves an older walk', () => {
     const { root, cleanup } = folder()
     clearApprovedFolderWalkCache()
     try {
@@ -297,16 +318,8 @@ describe('approved folders on Linux', () => {
       const first = cachedApprovedFolderLinuxDenies(root, start)
       writeFileSync(join(root, 'late.pem'), 'key\n')
       assert.deepEqual(cachedApprovedFolderLinuxDenies(root, start + 1_000), first, 'reused')
-      const rewalked = cachedApprovedFolderLinuxDenies(
-        root,
-        start + APPROVED_FOLDER_WALK_MAX_AGE_MS + 1,
-      )
-      assert.ok(rewalked?.includes(join(root, 'late.pem')), 'an old walk is never used')
-      assert.deepEqual(
-        new Set(await approvedFolderLinuxDeniesAsync(root)),
-        new Set(approvedFolderLinuxDenies(root)),
-        'the background refresh finds what the synchronous walk does',
-      )
+      const rewalked = cachedApprovedFolderLinuxDenies(root, start + APPROVED_FOLDER_WALK_FRESH_MS)
+      assert.ok(rewalked?.includes(join(root, 'late.pem')), 'a walk past its fresh age is redone')
     } finally {
       clearApprovedFolderWalkCache()
       cleanup()
@@ -343,6 +356,28 @@ describe('approvedFolderStillSafe', () => {
       assert.equal(approvedFolderStillSafe(plugins, env, home), false)
       assert.equal(approvedFolderStillSafe(profile, env, home), false)
       assert.equal(approvedFolderStillSafe(sibling, env, home), true)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('refuses browser profiles and desktop keyrings', () => {
+    const { home, cleanup } = fakeHome()
+    try {
+      const env = { HOME: home, COPSE_DIR: join(home, '.copse') }
+      for (const store of [
+        '.mozilla/firefox/abc.default',
+        '.config/google-chrome/Default',
+        '.local/share/keyrings',
+        'Library/Application Support/Google/Chrome/Default',
+        'Library/Application Support/Firefox/Profiles/abc',
+        'Library/Safari',
+      ]) {
+        const path = join(home, store)
+        mkdirSync(path, { recursive: true })
+        assert.equal(approvedFolderStillSafe(path, env, home), false, store)
+      }
+      assert.equal(approvedFolderStillSafe(join(home, 'Library'), env, home), false, 'an ancestor')
     } finally {
       cleanup()
     }
