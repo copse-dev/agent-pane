@@ -1,0 +1,276 @@
+import { z } from 'zod'
+import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
+import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
+
+/**
+ * Who answers a container run's questions (`harness-worker-roadmap.md`, R5
+ * step 1), as `CONTROL` messages on the run's stdio link (`egress-link.ts`).
+ *
+ * A run starts unattended: the guest defers whatever the contained-effect
+ * rules do not settle. The host says when someone is answering (`attend`),
+ * and while someone is, the guest sends its approvals across (`approval`) and
+ * waits for the `answer`. Attending changes who answers a prompt the gate
+ * would raise, never what the gate allows, and an answer lets the command run
+ * inside the container only.
+ *
+ * The guest is the side to distrust: what an agent in it writes reaches the
+ * user's approval dialog. The host keeps only the fields a dialog lays out,
+ * says where the question comes from, and answers only questions it was asked.
+ */
+
+/** An approval answer as it crosses a line: what the asking gate reads, nothing about who gave it. */
+export interface RunApprovalAnswer {
+  approved: boolean
+  remember: boolean
+  grantScope?: ApprovalResponse['grantScope'] | undefined
+  resolution?: ApprovalResponse['resolution'] | undefined
+}
+
+export type HostToGuestControl =
+  | { t: 'attend'; on: boolean }
+  | { t: 'answer'; id: number; response: RunApprovalAnswer }
+
+export type GuestToHostControl = { t: 'approval'; id: number; request: ApprovalRequest }
+
+const short = z.string().max(1_000)
+
+/** The fields of a guest's approval the window lays out; the rest are dropped. */
+const guestRequestSchema = z.object({
+  title: z.string().max(10_000),
+  body: z.string().max(200_000),
+  bodyMarkdown: z.string().max(200_000).optional(),
+  bodyAdvice: z.string().max(10_000).optional(),
+  type: z.enum(['shell', 'mcp', 'web', 'pii', 'review-spend']),
+  allowRemember: z.boolean().optional(),
+  rememberLabel: short.optional(),
+  rememberDefault: z.boolean().optional(),
+  rememberSubject: short.optional(),
+  approveLabel: short.optional(),
+  approveOnceLabel: short.optional(),
+  collapseDetails: z.boolean().optional(),
+  allowTurnTreeLease: z.boolean().optional(),
+  turnTreeLeaseLabel: short.optional(),
+  turnTreeLeaseDefault: z.boolean().optional(),
+  turnTreeLeaseSubject: short.optional(),
+  subject: short.optional(),
+  scope: short.optional(),
+  reasons: z.array(short).max(20).optional(),
+})
+
+const guestToHostSchema = z.object({
+  t: z.literal('approval'),
+  id: z.number().int().nonnegative(),
+  request: z.unknown(),
+})
+
+export const runApprovalAnswerSchema = z.object({
+  approved: z.boolean(),
+  remember: z.boolean(),
+  grantScope: z.enum(['once', 'turn-tree']).optional(),
+  resolution: z.enum(['user', 'timeout', 'window-closed', 'unavailable']).optional(),
+})
+
+const hostToGuestSchema = z.discriminatedUnion('t', [
+  z.object({ t: z.literal('attend'), on: z.boolean() }),
+  z.object({
+    t: z.literal('answer'),
+    id: z.number().int().nonnegative(),
+    response: runApprovalAnswerSchema,
+  }),
+])
+
+/** Said under every question a run asks, in place of anything the guest wrote there. */
+export const GUEST_APPROVAL_FOOTER =
+  'Asked by the container run. Allowing it lets the command run inside the container only.'
+
+const UNAVAILABLE: ApprovalResponse = {
+  approved: false,
+  remember: false,
+  resolution: 'unavailable',
+}
+
+/** A crossed answer as the gate takes it. */
+export function receivedAnswer(answer: RunApprovalAnswer): ApprovalResponse {
+  return {
+    approved: answer.approved,
+    remember: answer.remember,
+    ...(answer.grantScope !== undefined ? { grantScope: answer.grantScope } : {}),
+    ...(answer.resolution !== undefined ? { resolution: answer.resolution } : {}),
+  }
+}
+
+/** A guest's approval request as the window may show it, or null when it is not one. */
+export function guestApprovalRequest(value: unknown): ApprovalRequest | null {
+  const parsed = guestRequestSchema.safeParse(value)
+  if (!parsed.success) return null
+  const request: ApprovalRequest = {
+    title: parsed.data.title,
+    body: parsed.data.body,
+    type: parsed.data.type,
+  }
+  for (const [key, field] of Object.entries(parsed.data)) {
+    if (field !== undefined) Object.assign(request, { [key]: field })
+  }
+  request.bodyFooter = GUEST_APPROVAL_FOOTER
+  return request
+}
+
+/** An answer as it crosses a line. */
+export function crossingAnswer(response: ApprovalResponse | RunApprovalAnswer): RunApprovalAnswer {
+  return {
+    approved: response.approved,
+    remember: response.remember,
+    ...(response.grantScope !== undefined ? { grantScope: response.grantScope } : {}),
+    ...(response.resolution !== undefined ? { resolution: response.resolution } : {}),
+  }
+}
+
+/** Who answers on the host side: the app's window while someone attends the run. */
+export interface RunAttendance {
+  attended: () => boolean
+  /** Called on every change; returns the unsubscribe. */
+  subscribe: (listener: (attended: boolean) => void) => () => void
+  /** Ask the attending window; `signal` aborts when nobody attends any more. */
+  ask: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>
+}
+
+/**
+ * The host's end: tell the guest whether someone attends, and put its
+ * questions to the attendant. A question with nobody to answer it is answered
+ * `unavailable`, which the guest defers.
+ */
+export class HostRunControl {
+  private readonly pending = new Map<number, AbortController>()
+  private readonly unsubscribe: () => void
+  private readonly send: (payload: string) => void
+  private readonly attendance: RunAttendance
+  private readonly log: (line: string) => void
+
+  constructor(
+    send: (payload: string) => void,
+    attendance: RunAttendance,
+    log: (line: string) => void,
+  ) {
+    this.send = send
+    this.attendance = attendance
+    this.log = log
+    this.unsubscribe = attendance.subscribe((on) => {
+      this.say({ t: 'attend', on })
+      if (!on) for (const controller of this.pending.values()) controller.abort()
+    })
+    this.say({ t: 'attend', on: attendance.attended() })
+  }
+
+  receive(payload: string): void {
+    const message = safeJsonParse(payload, decodeWithSchema(guestToHostSchema))
+    if (message === null) {
+      this.log('[run] dropped a control message from the guest it could not read')
+      return
+    }
+    if (this.pending.has(message.id)) return
+    const request = guestApprovalRequest(message.request)
+    if (request === null || !this.attendance.attended()) {
+      this.say({ t: 'answer', id: message.id, response: UNAVAILABLE })
+      return
+    }
+    const controller = new AbortController()
+    this.pending.set(message.id, controller)
+    this.log(`[run] asking the window: ${request.title}`)
+    this.attendance.ask(request, controller.signal).then(
+      (response) => {
+        this.settle(message.id, controller.signal.aborted ? UNAVAILABLE : response)
+      },
+      () => {
+        this.settle(message.id, UNAVAILABLE)
+      },
+    )
+  }
+
+  /** The run ended: questions still open get no answer from here. */
+  close(): void {
+    this.unsubscribe()
+    for (const controller of this.pending.values()) controller.abort()
+    this.pending.clear()
+  }
+
+  private settle(id: number, response: ApprovalResponse): void {
+    if (!this.pending.delete(id)) return
+    this.say({ t: 'answer', id, response: crossingAnswer(response) })
+  }
+
+  private say(message: HostToGuestControl): void {
+    this.send(JSON.stringify(message))
+  }
+}
+
+/**
+ * The guest's end: switch deferral with the host's word, and send approvals
+ * across while someone attends. A question open when the run goes unattended
+ * again is answered `unavailable` once deferral is back on, so the gate defers
+ * it (`approval.ts`).
+ */
+export class GuestRunControl {
+  private on = false
+  private nextId = 1
+  private readonly waiting = new Map<number, (response: ApprovalResponse) => void>()
+  private readonly send: (payload: string) => void
+  /** Turn the thread's deferral off while attended, and on again after. */
+  private readonly setAttended: (attended: boolean) => void
+  private readonly log: (line: string) => void
+
+  constructor(
+    send: (payload: string) => void,
+    setAttended: (attended: boolean) => void,
+    log: (line: string) => void,
+  ) {
+    this.send = send
+    this.setAttended = setAttended
+    this.log = log
+  }
+
+  get attended(): boolean {
+    return this.on
+  }
+
+  receive(payload: string): void {
+    const message = safeJsonParse(payload, decodeWithSchema(hostToGuestSchema))
+    if (message === null) return
+    if (message.t === 'attend') {
+      if (message.on === this.on) return
+      this.on = message.on
+      this.setAttended(message.on)
+      this.log(
+        message.on
+          ? '[worker] someone is answering questions in the window\n'
+          : '[worker] nobody is answering questions; deferring them\n',
+      )
+      if (!message.on) for (const id of [...this.waiting.keys()]) this.answer(id, UNAVAILABLE)
+      return
+    }
+    this.answer(message.id, receivedAnswer(message.response))
+  }
+
+  /** The approval handler: ask across while attended, else nobody can answer. */
+  approve(request: ApprovalRequest): Promise<ApprovalResponse> {
+    if (!this.on) return Promise.resolve(UNAVAILABLE)
+    const id = this.nextId
+    this.nextId += 1
+    return new Promise((resolve) => {
+      this.waiting.set(id, resolve)
+      const message: GuestToHostControl = { t: 'approval', id, request }
+      this.send(JSON.stringify(message))
+    })
+  }
+
+  /** The link is gone: nobody will answer what is open. */
+  close(): void {
+    for (const id of [...this.waiting.keys()]) this.answer(id, UNAVAILABLE)
+  }
+
+  private answer(id: number, response: ApprovalResponse): void {
+    const resolve = this.waiting.get(id)
+    if (!resolve) return
+    this.waiting.delete(id)
+    resolve(response)
+  }
+}

@@ -20,6 +20,7 @@ import { HOST_INFERENCE_TARGET } from './host-inference-wire.ts'
 import { GUEST_ALLOWED_TOOLS } from './guest-tools.ts'
 import { createZipArchive } from '../storage/zip-archive.ts'
 import { startScriptedModelServer } from './scripted-model-server.ts'
+import type { RunAttendance } from './run-control.ts'
 import { bundleThreadContainerWorker } from '../../../../scripts/lib/thread-container-worker-bundle.mts'
 
 /**
@@ -120,6 +121,109 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
     assert.equal(await dockerAvailable(), true, 'docker daemon required')
     await endToEnd('docker')
   })
+  it('answers one question in the window while attended, and defers once nobody is', async () => {
+    // The R5 exit gate (harness-worker-roadmap.md): the run starts unattended,
+    // a window attends it, answers one approval, and lets go; the next
+    // question waits for review, and the work still comes back on the ref.
+    assert.equal(await dockerAvailable(), true, 'docker daemon required')
+    const bundleDir = mkdtempSync(join(tmpdir(), 'copse-attend-worker-e2e-'))
+    try {
+      const workerBundle = await bundleThreadContainerWorker(join(bundleDir, 'worker.cjs'))
+      await buildWorkerImage({ image: IMAGE, workerBundle, ...workerBuildKnobs() })
+    } finally {
+      rmSync(bundleDir, { recursive: true, force: true })
+    }
+    const model = await startScriptedModelServer([
+      // Asked in the window, and allowed: it runs in the container, where
+      // there is no remote to push to.
+      { kind: 'shell', command: 'git push origin HEAD || echo no remote here' },
+      // Asked once nobody attends: waits for review instead.
+      { kind: 'shell', command: 'npm publish' },
+      {
+        kind: 'shell',
+        command:
+          "printf 'attended\n' >> README.md && git add README.md && git commit -q -m 'agent: attended run'",
+      },
+      { kind: 'text', text: 'Done; the publish is waiting for your review.' },
+    ])
+    const repo = await seedRepo()
+    const runtimesDir = mkdtempSync(join(tmpdir(), 'copse-tc-attend-'))
+    const logs: string[] = []
+    const asked: string[] = []
+    const listeners = new Set<(on: boolean) => void>()
+    let on = false
+    const setOn = (next: boolean): void => {
+      on = next
+      for (const listener of listeners) listener(next)
+    }
+    const window: RunAttendance = {
+      attended: () => on,
+      subscribe: (listener) => {
+        listeners.add(listener)
+        // The window attaches as soon as the run's link exists.
+        setImmediate(() => {
+          setOn(true)
+        })
+        return () => listeners.delete(listener)
+      },
+      ask: (request) => {
+        asked.push(request.title)
+        // Answer, then let go: the window detaches after its one answer.
+        setImmediate(() => {
+          setOn(false)
+        })
+        return Promise.resolve({ approved: true, remember: false, resolution: 'user' })
+      },
+    }
+    try {
+      const record = await runThreadInContainer(
+        {
+          workspace: repo,
+          prompt: 'Push, publish, and note the run in the README.',
+          model: 'scripted',
+          hostInference: async (maxOutputTokens) =>
+            buildGuestProvider(
+              {
+                kind: 'openai-compatible',
+                model: 'scripted',
+                apiKeySlug: 'scripted',
+                url: `http://127.0.0.1:${String(model.port)}/v1`,
+                label: 'scripted host model',
+                local: true,
+                includeUsage: true,
+                apiStyle: null,
+                extraBody: null,
+                params: { maxOutputTokens },
+              },
+              null,
+            ),
+          budgets: { wallClockMs: 4 * 60_000, tokenCeiling: 1_000_000 },
+          egressAllowlist: [HOST_INFERENCE_TARGET],
+          image: IMAGE,
+          runtimesDir,
+          maxSteps: 6,
+        },
+        { attendance: window, onLog: (line) => logs.push(line) },
+      )
+      const result = record.result
+      assert.ok(result, logs.join('\n'))
+      assert.equal(result.stopReason, 'completed', `${result.error ?? ''}\n${logs.join('\n')}`)
+      assert.equal(asked.length, 1, logs.join('\n'))
+      assert.match(asked[0] ?? '', /Outward effect/)
+      assert.equal(result.promptsAttempted, 0, 'nothing reached a handler unanswered')
+      assert.equal(result.deferrals.length, 1, logs.join('\n'))
+      assert.match(result.deferrals[0]?.title ?? '', /Outward effect/)
+      const ref = record.carryOut.ref
+      assert.ok(ref, record.carryOut.error ?? 'no carry-out ref')
+      assert.match(git(repo, ['show', `${ref}:README.md`]), /attended/)
+      assert.equal(record.teardown, 'removed')
+    } finally {
+      await model.stop()
+      rmSync(repo, { recursive: true, force: true })
+      rmSync(runtimesDir, { recursive: true, force: true })
+    }
+  })
+
   it('keeps the run token out of reach of a shell command in the guest', async () => {
     assert.equal(await dockerAvailable(), true, 'docker daemon required')
     const workerBundle = await bundleThreadContainerWorker(
