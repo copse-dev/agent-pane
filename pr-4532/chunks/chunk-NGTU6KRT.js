@@ -56937,7 +56937,7 @@ var init_sandbox_read_access = __esm({
       "Copse\u2019s own folder (~/.copse): no folder inside it can be approved",
       "Inside an approved folder: .env files, private keys (.pem, .key, .p8, id_*), .npmrc, .netrc and similar names, in any letter case. Their names still show in a listing"
     ];
-    KEEP_FOR_PROJECT_READ_FOOTER = "Approve grants reads of the listed folders for the rest of this thread. Tick the box to keep them readable in every chat in this project instead, whichever approve button you press, including after a restart; remove one in Settings \u2192 Permissions \u2192 Sandbox read access. In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. Writes, installs, and network access are not approved.";
+    KEEP_FOR_PROJECT_READ_FOOTER = "Approve grants reads of the listed folders for the rest of this thread. Other paths ask again. Tick the box to keep them readable in every chat in this project instead, whichever approve button you press, including after a restart; remove one in Settings \u2192 Permissions \u2192 Sandbox read access. In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. Writes, installs, and network access are not approved.";
   }
 });
 
