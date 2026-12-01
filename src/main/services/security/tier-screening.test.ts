@@ -568,6 +568,12 @@ describe('tier screening through the safety-screening classifier', () => {
       )
       assert.equal(build, true, 'the user approved the prompt')
       assert.equal(prompts, 2, 'a project script with no sandbox asks')
+      // Read-only, but the repository's git config can run a program on the host.
+      const git = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: 'git status' } }),
+      )
+      assert.equal(git, true, 'the user approved the prompt')
+      assert.equal(prompts, 3, 'git with no sandbox asks')
     } finally {
       await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
     }
