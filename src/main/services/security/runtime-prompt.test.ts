@@ -7,6 +7,7 @@ import {
   runtimeChangeLines,
   runtimeLeadLine,
   sandboxEscapeChangeSection,
+  setContainedBrokeredCredentials,
   sshPromptRuntime,
 } from './runtime-prompt.ts'
 
@@ -24,6 +25,31 @@ describe('runtime prompt copy', () => {
       ],
     )
     assert.match(sandboxEscapeChangeSection(), /^Approving changes how it runs:\n• Files: /)
+  })
+
+  it('says a sandbox escape gives up brokered GitHub access for the gh login', () => {
+    const contained: RuntimeProfile = { kind: 'local', containment: 'contained' }
+    const host: RuntimeProfile = { kind: 'local', containment: 'host' }
+    assert.deepEqual(
+      runtimeChangeLines(contained, host, { from: ['github'] }).at(-1),
+      'GitHub: read-only, through Copse → your own gh login, including writes',
+    )
+    // No line when neither side is brokered, or both are.
+    assert.equal(
+      runtimeChangeLines(contained, host).some((line) => line.startsWith('GitHub:')),
+      false,
+    )
+    assert.deepEqual(
+      runtimeChangeLines(contained, contained, { from: ['github'], to: ['github'] }),
+      [],
+    )
+    setContainedBrokeredCredentials(() => ['github'])
+    try {
+      assert.match(sandboxEscapeChangeSection(), /\n• GitHub: read-only, through Copse → /)
+    } finally {
+      setContainedBrokeredCredentials(() => [])
+    }
+    assert.doesNotMatch(sandboxEscapeChangeSection(), /GitHub:/)
   })
 
   it('lists nothing when the runtime does not change', () => {

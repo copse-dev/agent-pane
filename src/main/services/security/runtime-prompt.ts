@@ -47,13 +47,32 @@ const SECRETS: Labels<'secrets'> = {
   brokered: 'none: Copse adds them for approved requests',
 }
 
+/** How a brokered credential family reaches a command, and how it does without the broker. */
+const BROKERED: Readonly<Record<string, { name: string; brokered: string; direct: string }>> = {
+  github: {
+    name: 'GitHub',
+    brokered: 'read-only, through Copse',
+    direct: 'your own gh login, including writes',
+  },
+}
+
+/** Credential families each side gets through a host-side broker (R2). */
+export interface BrokeredCredentialsChange {
+  readonly from?: readonly string[]
+  readonly to?: readonly string[]
+}
+
 /**
  * The properties that differ between two runtime profiles, one bullet each, in
  * the order a person weighs them. Empty when nothing changes.
  */
-export function runtimeChangeLines(from: RuntimeProfile, to: RuntimeProfile): string[] {
-  const before = deriveRuntimeCapabilities(from)
-  const after = deriveRuntimeCapabilities(to)
+export function runtimeChangeLines(
+  from: RuntimeProfile,
+  to: RuntimeProfile,
+  brokered: BrokeredCredentialsChange = {},
+): string[] {
+  const before = deriveRuntimeCapabilities(from, { brokeredCredentials: brokered.from ?? [] })
+  const after = deriveRuntimeCapabilities(to, { brokeredCredentials: brokered.to ?? [] })
   const lines: string[] = []
   if (before.filesystem !== after.filesystem) {
     lines.push(`Files: ${FILESYSTEM[before.filesystem]} → ${FILESYSTEM[after.filesystem]}`)
@@ -69,20 +88,44 @@ export function runtimeChangeLines(from: RuntimeProfile, to: RuntimeProfile): st
   if (before.secrets !== after.secrets) {
     lines.push(`Credentials: ${SECRETS[before.secrets]} → ${SECRETS[after.secrets]}`)
   }
+  const brokeredBefore = before.brokeredCredentials ?? []
+  const brokeredAfter = after.brokeredCredentials ?? []
+  for (const family of [...new Set([...brokeredBefore, ...brokeredAfter])].sort()) {
+    const label = BROKERED[family]
+    const was = brokeredBefore.includes(family)
+    if (!label || was === brokeredAfter.includes(family)) continue
+    lines.push(
+      was
+        ? `${label.name}: ${label.brokered} → ${label.direct}`
+        : `${label.name}: ${label.direct} → ${label.brokered}`,
+    )
+  }
   return lines
 }
 
 const CONTAINED: RuntimeProfile = { kind: 'local', containment: 'contained' }
 const HOST: RuntimeProfile = { kind: 'local', containment: 'host' }
 
+let containedBrokeredCredentials: () => readonly string[] = () => []
+
+/**
+ * Register what a contained command would get through the credential broker
+ * right now (R2): the app wires the broker setting, `gh_api_read`'s policy and
+ * the platform here, so this module stays free of settings.
+ */
+export function setContainedBrokeredCredentials(provider: () => readonly string[]): void {
+  containedBrokeredCredentials = provider
+}
+
 /**
  * The section every sandbox-escape prompt shows: what running this command
- * outside the project sandbox changes, property by property.
+ * outside the project sandbox changes, property by property. A command
+ * approved outside the sandbox is never brokered, so it loses any brokered
+ * credential the contained run would have had.
  */
 export function sandboxEscapeChangeSection(): string {
-  return `Approving changes how it runs:\n${runtimeChangeLines(CONTAINED, HOST)
-    .map((line) => `• ${line}`)
-    .join('\n')}`
+  const lines = runtimeChangeLines(CONTAINED, HOST, { from: containedBrokeredCredentials() })
+  return `Approving changes how it runs:\n${lines.map((line) => `• ${line}`).join('\n')}`
 }
 
 /** Where a prompted command runs, as its approval prompt describes it. */

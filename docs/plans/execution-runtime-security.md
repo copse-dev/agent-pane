@@ -329,9 +329,11 @@ observable from a test or a recorded thread spine. Unchecked items are open.
       recorded process.
 - [x] **R1-9 Approval prompt shows the runtime.** Sandbox-escape prompts (up-front, expected
       block, retry after a block) list what approving changes, derived from the capability
-      difference between `local/contained` and `local/host`. An ordinary shell prompt for an SSH
-      workspace names the host and its network, and the keys in the user's SSH agent when Copse
-      forwards it there. Visual evidence: `outside-sandbox-approval-copy.e2e.ts` →
+      difference between `local/contained` and `local/host`. When a contained command would get a
+      brokered GitHub grant (the R2 setting on, `gh_api_read` allowed, macOS), the list also says
+      it gives up read-only GitHub access through Copse for the account's own gh login. An
+      ordinary shell prompt for an SSH workspace names the host and its network, and the keys in
+      the user's SSH agent when Copse forwards it there. Visual evidence: `outside-sandbox-approval-copy.e2e.ts` →
       `outside-sandbox-runtime-change-approval.png`.
 
 **R2 — brokered GitHub credentials for local execution**
