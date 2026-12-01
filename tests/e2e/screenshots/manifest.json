@@ -4853,6 +4853,10 @@
       "sha256": "721fdff51250713e3bd8df26812d6ce77b4ff29a57afeff7635cbc0709ceac9a",
       "bytes": 278257
     },
+    "settings-guarded-yolo-contain-first.png": {
+      "sha256": "74a836914cb034a23eb5c08dd6a81e1de38c0fac397c9f15b64f6ac91726baf0",
+      "bytes": 107259
+    },
     "settings-gui-app-permission.png": {
       "sha256": "d095c0293b8d9ff44f2cfc08bbf71166042235f220b7825fbdc236d48da5a52d",
       "bytes": 395487
