@@ -129,7 +129,12 @@ const childEnv = { ...process.env }
 delete childEnv['ELECTRON_RUN_AS_NODE'] // ensure full Electron runtime (app, BrowserWindow)
 if (typeof electronBinary !== 'string')
   throw new TypeError('electron package did not export a binary path')
-const proc = spawnSync(electronBinary, [entryFile], {
+// The same GPU switches as the e2e harness (wdio.conf.ts). On a hosted Linux
+// runner under Xvfb the offscreen agent tab otherwise never presents a frame
+// for Page.captureScreenshot, and the screenshot step times out.
+const electronArgs =
+  process.platform === 'linux' ? ['--disable-gpu', '--disable-dev-shm-usage'] : []
+const proc = spawnSync(electronBinary, [...electronArgs, entryFile], {
   stdio: 'inherit',
   env: childEnv,
 })
