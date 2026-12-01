@@ -1,4 +1,5 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
@@ -280,7 +281,7 @@ import {
   offerAcpClaudeFallback,
   type CloudAgentBlockReason,
 } from './providers/acp-billing-fallback.ts'
-import { parseAcpModelSelection } from '@shared/acp.ts'
+import { isAcpModel, parseAcpModelSelection } from '@shared/acp.ts'
 import { AcpTurnFailure, runAcpAgentFromSettings } from './acp/acp-agent-service.ts'
 import {
   cancelAgentInitiatedAcpTurn,
@@ -837,8 +838,8 @@ export interface RunAgentOptions {
    * Called with the turn's provider history as it grows, so a host can persist
    * progress a run that never returns would otherwise take with it. Fired once
    * the (redacted) prompt has been prepared and again at each LLM call, always
-   * with turn-local system/developer instructions already stripped — the same
-   * shape `runAgent` returns.
+   * with system messages stripped (developer steering is kept in place) — the
+   * same shape `runAgent` returns.
    * Purely observational: never awaited, and a throwing sink cannot fail a turn.
    */
   onHistoryCheckpoint?: (messages: LLMMessage[]) => void
@@ -951,6 +952,14 @@ async function runAgentWithInlineCanvas(
     resolveAgentChatModel(previousPromptModel ?? requestedModel),
   )
   admission.signal.throwIfAborted()
+  // An external agent's turn is refused as busy while the turn host's copy
+  // of the thread's agent still works, before anything of it is recorded or
+  // any submit hook runs (`acp-session-owner.ts`).
+  if (isAcpModel(resolved.model)) {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    admission.signal.throwIfAborted()
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+  }
   let model = resolved.model
   recordThreadModel(threadId, model)
   // Persist the resolved model so a turn that fails before any usage (e.g. a
@@ -1321,12 +1330,31 @@ async function runAgentWithInlineCanvas(
   // after the user accepted the offer to switch. Both need the identical run —
   // abort registration, advisor bridge, partial-transcript salvage — so it lives
   // in one closure rather than being duplicated down the remote-agent path.
+  // The thread's agent lives in one process (`acp-session-owner.ts`): while
+  // the turn host's copy still works, the turn is refused as busy before
+  // anything of it is recorded, a switch of the thread's model included.
+  // A Stop while it waits ends the turn as stopped, never as busy, which would
+  // be queued again: null then, the turn's result.
+  const acpAgentHere = async (): Promise<RunAgentResult | null> => {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    if (admission.signal.aborted) {
+      sendChunk({ type: 'done', stopReason: 'cancelled' })
+      return {
+        usage: { inputTokens: 0, outputTokens: 0 },
+        messages: [...priorMessages, { role: 'user', content: outboundPrompt }],
+      }
+    }
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+    return null
+  }
   const runAcpTurn = async (
     acpRunAgentId: string,
     acpRunModel: string | undefined,
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)
@@ -1745,6 +1773,8 @@ async function runAgentWithInlineCanvas(
       ...(resolved.blockedRemoteAgent.model ? { model: resolved.blockedRemoteAgent.model } : {}),
     })
     if (choice) {
+      const stopped = await acpAgentHere()
+      if (stopped !== null) return stopped
       const switched = parseAcpModelSelection(choice.modelValue)
       recordThreadModel(threadId, choice.modelValue)
       setActiveRunModel(choice.modelValue)
@@ -1874,6 +1904,8 @@ async function runAgentWithInlineCanvas(
       return resultWithOutcome(emptyTurn)
     }
 
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     const switched = parseAcpModelSelection(choice.modelValue)
     recordThreadModel(threadId, choice.modelValue)
     setActiveRunModel(choice.modelValue)
@@ -1889,11 +1921,13 @@ async function runAgentWithInlineCanvas(
   let outputTokens = 0
 
   /**
-   * The turn's history in the shape the host persists: turn-local operator
-   * steering never outlives the turn that injected it.
+   * The turn's history in the shape the host persists. `system` messages (the
+   * leading prompt and late-system steering) are rebuilt every turn. A trailing
+   * `developer` instruction stays where it was injected so the next turn's
+   * request extends this turn's cached prefix instead of diverging right after
+   * the user message (decision 22).
    */
-  const persistableHistory = (): LLMMessage[] =>
-    trimmed.filter((m) => m.role !== 'system' && m.role !== 'developer')
+  const persistableHistory = (): LLMMessage[] => trimmed.filter((m) => m.role !== 'system')
 
   /**
    * Hand the host the turn's history so far. Observational — a sink that throws
@@ -2096,9 +2130,15 @@ async function runAgentWithInlineCanvas(
       })
     }
 
+    // Earlier GPT turns persist their developer steering. A model that cannot
+    // take that role (the thread switched models) gets the history without it;
+    // the switch has already invalidated the cached prefix.
+    const placement = operatorInstructionPlacement(model)
     const messages: LLMMessage[] = [
       { role: 'system', content: systemPrompt },
-      ...priorMessages,
+      ...(placement === 'trailing-developer'
+        ? priorMessages
+        : priorMessages.filter((m) => m.role !== 'developer')),
       { role: 'user', content: outboundPrompt },
     ]
 
@@ -2146,13 +2186,10 @@ async function runAgentWithInlineCanvas(
     // genuine late-system support gets a trailing system turn, and everything
     // else folds into the leading system prompt. In particular, an OpenAI-
     // compatible LM Studio / MLX transport does not imply developer-role support.
-    // Both operator roles stay turn-local and are stripped from persisted history.
+    // The developer turn is persisted in place so later requests only append;
+    // late-system turns stay turn-local (decision 22).
     const turnStartInjected = mergeBlockingOutcomes(turnStart.outcomes).injectContext
-    appendOperatorInstruction(
-      messages,
-      [turnStartInjected, submitInjectContext],
-      operatorInstructionPlacement(model),
-    )
+    appendOperatorInstruction(messages, [turnStartInjected, submitInjectContext], placement)
 
     // An explicit /name turn runs the named worker and returns its report.
     // Instructions alone did not prevent parents from repeating the task, and
@@ -2290,7 +2327,7 @@ async function runAgentWithInlineCanvas(
       sendChunk({ type: 'done' })
       return resultWithOutcome({
         usage: { inputTokens: 0, outputTokens: 0 },
-        messages: trimmed.filter((m) => m.role !== 'system' && m.role !== 'developer'),
+        messages: persistableHistory(),
       })
     }
 

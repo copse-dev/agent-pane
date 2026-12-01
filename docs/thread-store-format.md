@@ -224,7 +224,16 @@ Source files remain authoritative; deleting this cache is safe.
 - **`agent-history.json`** is a versioned snapshot of the provider-format
   `LLMMessage[]` used to resume the agent loop after a restart (issue #993).
   Shape: `{ "v": 1, "messages": [ … ] }`. It is **not** append-only — context
-  trimming replaces the whole file via an atomic write. Corrupt JSON, a missing
+  trimming replaces the whole file via an atomic write. Copse writes exactly
+  `{"v":1,"messages":[…]}` and a newline, with no other whitespace, in pieces of
+  about 1 MB to a temporary file that is then renamed over the old one, so a
+  crash leaves one version or the other whole and main runs between pieces. A
+  read of that layout splits it into messages and parses one at a time, so a
+  history of tens of megabytes never holds main for long; any other valid JSON
+  layout (a hand edit, say) is still read, by one whole-file parse. Tool-result
+  images are stripped before the write (the tool can regenerate them), but
+  user-prompt images stay inline as data URLs, so a thread that generates images
+  carries them all here. Corrupt JSON, a missing
   file, or an unsupported future `v` fail closed to fresh provider history
   without damaging the human transcript in `events.jsonl` / `messages/`. Do not
   log history values. Besides conversational messages it may hold
@@ -264,7 +273,10 @@ Source files remain authoritative; deleting this cache is safe.
 - **`history-edit-transaction.json`** is a versioned rollback journal written
   before a same-thread history reconstruction replaces `events.jsonl` and
   `agent-history.json`. It contains the prior folded thread, the prior provider
-  history, and whether that provider sidecar existed. A thread or history read
+  history, and whether that provider sidecar existed. The replacement deletes
+  the blobs of the messages it drops, so their large tool images are held as
+  bytes here; the messages it keeps hold stored-image references to blobs that
+  stay on disk. A thread or history read
   that finds this file restores the prior state before returning, so a crash
   cannot expose a transcript/provider mismatch. The journal is removed only
   after the replacement and its Undo snapshot are durable.
@@ -373,6 +385,26 @@ spilled `args` are recognised by matching either the current name or the legacy
 load unchanged, and their next whole-thread rewrite moves them to the new names
 (pruning the old ones). Every ref the store writes or prefetches must resolve
 inside the thread directory; one that would escape it is not followed.
+
+A read leaves large tool images on disk. When the store folds a thread, each
+top-level `images[]` blob of at least 64 KiB (`STORED_IMAGE_MIN_BYTES`) is
+sized, not read, and the folded `dataUrl` holds a `copse-stored-image:`
+reference (thread, spine ref and sha256) instead; the ACP `content` image block
+that repeats the same bytes gets the same reference. Smaller images and
+subagent images are inlined as before. A window reads one image at a time with
+`threads:stored-tool-image` as it nears the viewport, and the paired phone's
+image request reads it the same way. Every store write reads references back
+into image bytes before it explodes a message, so the transcript's own files
+never hold one (the history-edit sidecars can, for messages whose blobs stay);
+a reference whose blob is gone or no longer matches is dropped, as a fold
+drops a tool blob that fails its hash check. A thread created from another
+one's messages (a fork, a promoted side chat) therefore gets its own copy of
+each image, and once main has created it the window points its copy's
+references at the new thread's blobs (`withStoredImagesOwnedBy`), so the images
+outlive a source that is deleted or drops them. A thread of a hundred generated
+images folded to over a gigabyte of data URLs: sending it to a window hung the
+main process, and folding it for several readers at once ran main out of heap
+([`stored-tool-image.ts`](../packages/thread-store/src/stored-tool-image.ts)).
 
 `commandPhase` is the last stage a `run_shell` or `run_background` command
 reached (#3956): `queued`, `awaiting_approval`, `starting`, `running`, or a

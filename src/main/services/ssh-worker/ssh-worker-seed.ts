@@ -5,6 +5,7 @@ import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { z } from 'zod'
+import type { AcpAgentConfig } from '@shared/types/acp.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import {
   isRendererWritableSettingKey,
@@ -80,6 +81,7 @@ const SECURITY_KEYS = securitySettingsSchema.shape
 export function workerStores(
   settings: Record<string, unknown>,
   project: SeededProject,
+  agents: readonly AcpAgentConfig[] = [],
 ): { config: Record<string, unknown>; settings: Record<string, unknown> } {
   const shared: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(settings)) {
@@ -88,6 +90,8 @@ export function workerStores(
     if (key.startsWith('mcpOAuth.') || KEPT_HERE.has(key)) continue
     shared[key] = value
   }
+  // Only the agent a turn there runs, as `ssh-host-agent.ts` let it go.
+  if (agents.length > 0) shared['registeredAcpAgents'] = agents
   return {
     config: {
       projects: [{ id: project.id, name: project.name, path: project.path }],
@@ -430,9 +434,14 @@ export interface SeededThread {
 export async function seedSshWorker(
   connection: SshConnection,
   node: RemoteNode,
-  input: { settings: Record<string, unknown>; project: SeededProject; threadId: string },
+  input: {
+    settings: Record<string, unknown>
+    project: SeededProject
+    threadId: string
+    agents?: readonly AcpAgentConfig[]
+  },
 ): Promise<SeededThread> {
-  const stores = workerStores(input.settings, input.project)
+  const stores = workerStores(input.settings, input.project, input.agents)
   const storeFiles = packageFromArchive(
     packArchive(
       Object.entries(stores).map(([name, value]) => ({
