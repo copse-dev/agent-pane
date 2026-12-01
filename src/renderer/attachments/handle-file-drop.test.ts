@@ -346,10 +346,13 @@ describe('attaching dropped files', () => {
     )
   })
 
-  it('recovers a UTF-16 project file that the workspace reader decoded as UTF-8', async () => {
-    const csv = 'size,width,height\nA3,297,420\n'
-    // What main's UTF-8 read hands the renderer for Excel's UTF-16 export.
-    const asRead = new TextDecoder().decode(new Uint8Array(utf16(`\uFEFF${csv}`, true)))
+  /** Drop a project file whose UTF-16 bytes main's UTF-8 read decodes, as it does every file. */
+  async function dropUtf16ProjectFile(
+    path: string,
+    text: string,
+    littleEndian: boolean,
+  ): Promise<ReturnType<typeof recordingHandlers>['recorded']> {
+    const asRead = new TextDecoder().decode(new Uint8Array(utf16(`\uFEFF${text}`, littleEndian)))
     const utf16Api: FileDropApi = {
       fs: {
         readFile: (): Promise<string> => Promise.resolve(asRead),
@@ -357,12 +360,44 @@ describe('attaching dropped files', () => {
       },
     }
     const { handlers, recorded } = recordingHandlers()
-    await handleFileDrop(workspacePathDrop('/repo/data/sizes.csv'), handlers, utf16Api, '/repo', {
+    await handleFileDrop(workspacePathDrop(`/repo/${path}`), handlers, utf16Api, '/repo', {
       projectId: 'p',
       threadId: 't',
     })
-    assert.equal(takeToast(), '')
-    assert.deepEqual(recorded.files, [{ path: 'data/sizes.csv', content: csv }])
+    return recorded
+  }
+
+  it('recovers an ASCII UTF-16 project file that the workspace reader decoded as UTF-8', async () => {
+    const csv = 'size,width,height\nA3,297,420\n'
+    for (const littleEndian of [true, false]) {
+      const recorded = await dropUtf16ProjectFile('data/sizes.csv', csv, littleEndian)
+      assert.equal(takeToast(), '')
+      assert.deepEqual(recorded.files, [{ path: 'data/sizes.csv', content: csv }])
+    }
+  })
+
+  it('refuses a UTF-16 project file it cannot recover exactly, rather than attach altered text', async () => {
+    // Read as UTF-8, CJK text can arrive as other, valid characters (ids.csv as
+    // "1,pe" and U+03D1), an accent as U+FFFD, and a U+0000 in the file as two
+    // NULs, like the padding beside every character.
+    const cases: { name: string; text: string; littleEndian: boolean }[] = [
+      { name: 'ids.csv', text: 'id,label\n1,\u6570\u91CF\n', littleEndian: true },
+      {
+        name: 'cities.csv',
+        text: '\u57CE\u5E02,\u6570\u91CF\n\u5DF4\u9ECE,12\n',
+        littleEndian: true,
+      },
+      { name: 'cafes.csv', text: 'name\nCaf\u00E9\n', littleEndian: false },
+      { name: 'cells.csv', text: 'a,b\n1,\u0000\n', littleEndian: true },
+    ]
+    for (const { name, text, littleEndian } of cases) {
+      const recorded = await dropUtf16ProjectFile(`data/${name}`, text, littleEndian)
+      assert.deepEqual(recorded.files, [], name)
+      assert.match(
+        takeToast(),
+        new RegExp(`^Can't attach ${name.replace('.', '\\.')} \u2014 it isn't a text file\\.`),
+      )
+    }
   })
 
   it('references a workspace video by path rather than reading it as text', async () => {

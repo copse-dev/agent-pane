@@ -64,26 +64,26 @@ function decodePickedText(bytes: Uint8Array): string {
 }
 
 /**
- * Recover UTF-16 text that the workspace reader decoded as UTF-8: the
- * byte-order mark arrives as two U+FFFD and a NUL sits beside every ASCII
- * character. Dropping those gives the ASCII back exactly; a wider character
- * mostly arrives as U+FFFD, which the binary check weighs as it does an accent
- * in a Latin-1 file. Any other text is returned unchanged.
+ * Recover an all-ASCII UTF-16 file that the workspace reader decoded as UTF-8:
+ * the byte-order mark arrives as two U+FFFD and a NUL sits beside every
+ * character, so dropping them gives the text back exactly. Only that exact
+ * shape is recovered. Any other character does not survive the UTF-8 decode:
+ * an accent becomes U+FFFD, and CJK text can become other, valid characters
+ * (U+6570 U+91CF arrives as "p", "e" and U+03D1). A U+0000 in the file arrives
+ * as two NULs. Such text is returned unchanged, and its NULs have the binary
+ * check refuse it rather than attach altered text.
  */
 function recoverUtf16ReadAsUtf8(text: string): string {
   if (!text.startsWith('\uFFFD\uFFFD')) return text
-  const sample = text.slice(2, 514)
-  const pairs = Math.floor(sample.length / 2)
-  let nulAtEven = 0
-  let nulAtOdd = 0
-  for (let i = 0; i < sample.length; i++) {
-    if (sample.charCodeAt(i) !== 0) continue
-    if (i % 2 === 0) nulAtEven += 1
-    else nulAtOdd += 1
+  const body = text.slice(2)
+  if (body.length % 2 !== 0) return text
+  // Little-endian puts each character before its NUL, big-endian after it.
+  const nulOffset = body.charCodeAt(1) === 0 ? 1 : 0
+  for (let i = 0; i < body.length; i += 2) {
+    const code = body.charCodeAt(i + 1 - nulOffset)
+    if (body.charCodeAt(i + nulOffset) !== 0 || code === 0 || code > 0x7f) return text
   }
-  // The share of NULs main's file reader takes as UTF-16 (read-text-file.ts).
-  if (pairs < 2 || Math.max(nulAtEven, nulAtOdd) < pairs * 0.6) return text
-  return text.slice(2).replaceAll('\u0000', '')
+  return body.replaceAll('\u0000', '')
 }
 
 /**
