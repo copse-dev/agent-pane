@@ -18,7 +18,15 @@ export {
   sandboxViolationsAreNetworkOnlyForCommand,
   settledSandboxViolationCount,
   sandboxViolationCountForBackgroundProcess,
+  type ScopedSpawnNetwork,
 } from './spawn.ts'
+export {
+  admitUnsandboxedLaunch,
+  integrityNoteForCommand,
+  setWorkspaceIntegritySink,
+  workspaceIntegrityOutcome,
+  type IntegrityReport,
+} from './workspace-integrity.ts'
 export {
   gatewayReadFile,
   gatewayWriteFile,

@@ -30,6 +30,14 @@ describe('todo plan display', () => {
   let allCancelledThreadTitle: string
   let workspaceParent = ''
 
+  async function expectSeededThreads(): Promise<void> {
+    // Sidebar hydration is independent of the selected thread's plugin panel.
+    await expect($('.chats-list').$$('.chat-row')).toBeElementsArrayOfSize(3)
+    for (const title of [planThreadTitle, allCancelledThreadTitle, noPlanThreadTitle]) {
+      await expect($('.chats-list')).toHaveText(title, { containing: true })
+    }
+  }
+
   before(async () => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
@@ -83,7 +91,7 @@ describe('todo plan display', () => {
     // Cancelled items remain in thread state but are not part of the plan UI.
     await expect(inlinePanel.$('.plugin-panel-row[data-row-id="todo-cancelled"]')).not.toExist()
 
-    await saveAppScreenshot('todo-inline-panel.png')
+    await saveAppScreenshot('todo-inline-panel.png', undefined, expectSeededThreads)
   })
 
   it('applies expected padding to the todo panel card', async () => {
@@ -121,7 +129,7 @@ describe('todo plan display', () => {
     expect(padding.rowPaddingTop).toBe('2px')
     expect(padding.rowPaddingBottom).toBe('2px')
 
-    await saveAppScreenshot('todo-inline-panel.png')
+    await saveAppScreenshot('todo-inline-panel.png', undefined, expectSeededThreads)
   })
 
   it('hides inline todo panel when every todo is cancelled', async () => {

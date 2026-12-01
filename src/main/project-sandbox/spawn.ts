@@ -4,6 +4,7 @@ import {
   type SpawnOptions,
   type SpawnOptionsWithoutStdio,
 } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime'
@@ -20,7 +21,11 @@ import {
 import { recordNetworkDenial } from './network-scope.ts'
 import { isSpawnableWorkingDirectory } from './spawn-cwd.ts'
 import { withSandboxTmpEnv, withSandboxWrapTmpDir, withoutSandboxWrapTmpPin } from './tmp-env.ts'
-import { parsePortBindingMessage, PORT_BINDING_REQUEST_ENV } from './port-binding-protocol.ts'
+import {
+  parsePortBindingMessage,
+  PORT_BINDING_REQUEST_ENV,
+  type ScopedGitRequest,
+} from './port-binding-protocol.ts'
 import {
   createLocalExecutionRuntime,
   strippedBaseEnv,
@@ -28,6 +33,8 @@ import {
   afterSandboxedCommand,
 } from './local-runtime.ts'
 import { withExecutionAudit } from '../services/execution-runtime/audit.ts'
+import { currentThreadExecutionContext } from '../services/thread-execution-context-store.ts'
+import { withWorkspaceIntegrity } from './workspace-integrity.ts'
 import type { ExecutionRuntime } from '../services/execution-runtime/runtime.ts'
 import { createSshExecutionRuntime } from '../services/ssh-workspace/ssh-runtime.ts'
 import {
@@ -57,6 +64,7 @@ import {
   type ExecutionTarget,
 } from '../services/ssh-workspace/execution-target.ts'
 import { buildRemotePtyLaunch } from '../services/ssh-workspace/ssh-spawn.ts'
+import { getSetting } from '../services/storage/settings.ts'
 
 export type { ExecutionTarget }
 
@@ -69,7 +77,24 @@ function sshRemoteWorkingDirectory(
 }
 
 const localRuntime = createLocalExecutionRuntime()
-const auditedLocalRuntime = withExecutionAudit(localRuntime)
+// Agent commands are checked for changes to host-run configuration (agent
+// settings, hooks, git config) that a contained run must not leave behind.
+const auditedLocalRuntime = withExecutionAudit(
+  withWorkspaceIntegrity(localRuntime, {
+    isContained: (request) => request.local?.sandbox === true && isProjectSandboxEnabled(),
+    // The command's own write rules decide what can be its change.
+    writePolicy: (request) => {
+      const filesystem = request.local?.plan().config.filesystem
+      return filesystem
+        ? { allowWrite: filesystem.allowWrite, denyWrite: filesystem.denyWrite }
+        : null
+    },
+    owner: () => {
+      const context = currentThreadExecutionContext()
+      return context ? { projectId: context.projectId, threadId: context.threadId } : null
+    },
+  }),
+)
 
 /**
  * The runtime that executes for a resolved target (R1 of
@@ -152,6 +177,18 @@ export function spawnSshHostId(cwd: string | null): string | null {
   }
 }
 
+/**
+ * Whether an agent command spawned now keeps raw GitHub tokens out and gets a
+ * brokered grant instead (execution-runtime-security R2). Only in-turn
+ * commands: the grant is bound to the turn's thread and principal.
+ */
+function brokerGitHubForAgentCommand(): boolean {
+  return (
+    getSetting<boolean>('githubCredentialBrokerEnabled', false) &&
+    currentThreadExecutionContext() !== null
+  )
+}
+
 const SANDBOX_BECAME_UNAVAILABLE =
   'The project sandbox became unavailable before execution. Request authorization again.'
 
@@ -216,6 +253,13 @@ export async function spawnShellInProjectSandbox(
      */
     readonlyCheckout?: boolean
     /**
+     * Run contained in a dedicated ASRT host whose allowlist is exactly these
+     * public hosts (`network-scoped-shell.ts`), with `env` layered on top. Main's
+     * own process-global allowlist is never widened, so no other contained
+     * command sees the egress.
+     */
+    scopedNetwork?: ScopedSpawnNetwork
+    /**
      * Unique host-owned attempt id for runner-side violation attribution. Without
      * it violations are keyed by the command text, so an earlier run of the same
      * command would count toward this one.
@@ -229,6 +273,13 @@ export async function spawnShellInProjectSandbox(
   if (opts.readonlyCheckout && (isSshExecutionTarget(target) || opts.unsandboxed)) {
     throw new Error('A read-only checkout cannot run commands outside the project sandbox')
   }
+  const scopedNetwork =
+    opts.scopedNetwork &&
+    opts.unsandboxed !== true &&
+    !opts.readonlyCheckout &&
+    !isSshExecutionTarget(target)
+      ? opts.scopedNetwork
+      : undefined
   const readGrantTargets = opts.readGrantTargets ?? []
   const execution = await runtimeFor(target, 'agent-command').exec({
     command: { kind: 'shell', commandLine: shellCommandLine },
@@ -239,6 +290,7 @@ export async function spawnShellInProjectSandbox(
     ...(opts.signal ? { signal: opts.signal } : {}),
     local: {
       sandbox: opts.unsandboxed !== true,
+      brokerGitHubCredentials: brokerGitHubForAgentCommand(),
       ...(opts.readonlyCheckout
         ? { requireSandbox: 'A read-only checkout needs the project sandbox, which is unavailable' }
         : {}),
@@ -247,6 +299,37 @@ export async function spawnShellInProjectSandbox(
           readGrantTargets.length > 0
             ? readAllowedSandboxOverlay(opts.cwd, readGrantTargets)
             : workspaceSandboxOverlay(opts.cwd)
+        if (scopedNetwork) {
+          const overlay = {
+            ...baseConfig,
+            network: {
+              allowedDomains: [...scopedNetwork.domains],
+              deniedDomains: [],
+              allowLocalBinding: false,
+            },
+            ...(scopedNetwork.trustEvaluation && process.platform === 'darwin'
+              ? { enableWeakerNetworkIsolation: true as const }
+              : {}),
+          }
+          return {
+            config: overlay,
+            hostedLaunch: (childEnv): ChildProcess =>
+              spawnSandboxHost(
+                shellCommandLine,
+                {
+                  cwd: opts.cwd,
+                  ...(opts.env ? { env: opts.env } : {}),
+                  scopedGit: scopedNetwork.git,
+                  violationId: `scoped-${randomUUID()}`,
+                  closeStdin: true,
+                  freshGhConfig: scopedNetwork.freshGhConfig,
+                  countNetworkDenials: true,
+                },
+                overlay,
+                childEnv,
+              ),
+          }
+        }
         return {
           config: opts.readonlyCheckout ? withoutCheckoutWrites(baseConfig, opts.cwd) : baseConfig,
           // Attributes each denial to this attempt, for the verified-block retry.
@@ -256,6 +339,20 @@ export async function spawnShellInProjectSandbox(
     },
   })
   return execution.child
+}
+
+/** Hosts and environment for one network-scoped spawn. */
+export interface ScopedSpawnNetwork {
+  domains: readonly string[]
+  git: ScopedGitRequest
+  /** Point `GH_CONFIG_DIR` at a fresh directory inside the command's temp dir. */
+  freshGhConfig: boolean
+  /**
+   * The program verifies TLS through macOS's trust service (Go's `gh`), which the
+   * default profile denies. Opens only that mach lookup; the allowlist still
+   * decides every connection the command itself makes.
+   */
+  trustEvaluation?: boolean
 }
 
 export interface SpawnBackgroundOptions {
@@ -296,6 +393,7 @@ export async function spawnBackgroundProcess(
     ...(opts.env ? { env: opts.env } : {}),
     local: {
       sandbox: opts.unsandboxed !== true,
+      brokerGitHubCredentials: brokerGitHubForAgentCommand(),
       plan: () => {
         const readGrantTargets = opts.readGrantTargets ?? []
         const base =
@@ -318,7 +416,17 @@ export async function spawnBackgroundProcess(
         // did not take.
         return {
           config: overlay,
-          hostedLaunch: (): ChildProcess => spawnPortBindingHost(shellCommandLine, opts, overlay),
+          hostedLaunch: (childEnv): ChildProcess =>
+            spawnSandboxHost(
+              shellCommandLine,
+              {
+                cwd: opts.cwd,
+                ...(opts.env ? { env: opts.env } : {}),
+                ...(opts.violationId ? { violationId: opts.violationId } : {}),
+              },
+              overlay,
+              childEnv,
+            ),
         }
       },
     },
@@ -326,26 +434,57 @@ export async function spawnBackgroundProcess(
   return execution.child
 }
 
-function spawnPortBindingHost(
+interface SandboxHostOptions {
+  scopedGit?: ScopedGitRequest
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  violationId?: string
+  /** A foreground command reads EOF; a background task keeps stdin open. */
+  closeStdin?: boolean
+  freshGhConfig?: boolean
+  /**
+   * Count proxy denials as runner evidence for a retry decision. For a scoped
+   * command, a denial means it needed a host its plan did not open.
+   */
+  countNetworkDenials?: boolean
+}
+
+/**
+ * Launch `shellCommandLine` in a standalone ASRT owner (`port-binding-worker.ts`):
+ * an approved loopback-binding task, or a network-scoped command. Its runner
+ * evidence (violations and network denials) is reported back over IPC and counted
+ * by {@link sandboxViolationCountForBackgroundProcess}.
+ */
+function spawnSandboxHost(
   shellCommandLine: string,
-  opts: SpawnBackgroundOptions,
+  opts: SandboxHostOptions,
   overlay: Partial<SandboxRuntimeConfig>,
+  childEnv: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv,
 ): ChildProcess {
   // Resolve while main still owns the thread context; the isolated host has none.
   const tmpDir = sandboxTmpDir(overlay)
+  // The worker hands the task its own env plus the request's, so both go
+  // through the adapter's filter (no raw GitHub token while brokering). A
+  // fresh gh config directory is added after the filter; it holds no secret.
+  const filteredEnv = opts.env ? childEnv(opts.env) : undefined
+  const env = opts.freshGhConfig
+    ? { ...filteredEnv, GH_CONFIG_DIR: join(tmpDir, `gh-${randomUUID()}`) }
+    : filteredEnv
   const child = spawn(process.execPath, [portBindingWorkerPath()], {
     cwd: opts.cwd,
     env: {
       // The worker runs ASRT, which looks its helpers up through PATH from this cwd.
-      ...withSandboxShellPath(withoutSandboxWrapTmpPin(strippedBaseEnv())),
+      ...withSandboxShellPath(childEnv(withoutSandboxWrapTmpPin(strippedBaseEnv()))),
       ELECTRON_RUN_AS_NODE: '1',
       [PORT_BINDING_REQUEST_ENV]: JSON.stringify({
         command: shellCommandLine,
         cwd: opts.cwd,
         tmpDir,
-        ...(opts.env ? { env: opts.env } : {}),
+        ...(env ? { env } : {}),
         overlay,
         ...(opts.violationId ? { violationId: opts.violationId } : {}),
+        ...(opts.closeStdin ? { closeStdin: true } : {}),
+        ...(opts.scopedGit ? { scopedGit: opts.scopedGit } : {}),
       }),
     },
     // Keep the hosted task's stdin open. A closed fd makes `--watch` and
@@ -358,6 +497,11 @@ function spawnPortBindingHost(
     if (!message) return
     if (message.type === 'network-denial') {
       recordNetworkDenial(message.host, message.port)
+      // A denied connection is runner evidence too: the host's proxy refused it,
+      // not the command's own output.
+      if (opts.countNetworkDenials) {
+        hostedNetworkDenials.set(child, (hostedNetworkDenials.get(child) ?? 0) + 1)
+      }
     } else {
       portBindingViolationCounts.set(child, message.count)
     }
@@ -371,15 +515,16 @@ export function portBindingWorkerPath(): string {
 }
 
 const portBindingViolationCounts = new WeakMap<ChildProcess, number>()
+const hostedNetworkDenials = new WeakMap<ChildProcess, number>()
 
-/** Include a hosted port-binding task's ASRT evidence in retry decisions. */
+/** Include a hosted task's or scoped command's ASRT evidence in retry decisions. */
 export function sandboxViolationCountForBackgroundProcess(
   proc: ChildProcess,
   command: string,
 ): number {
   return Math.max(
     sandboxViolationCountForCommand(command),
-    portBindingViolationCounts.get(proc) ?? 0,
+    (portBindingViolationCounts.get(proc) ?? 0) + (hostedNetworkDenials.get(proc) ?? 0),
   )
 }
 
