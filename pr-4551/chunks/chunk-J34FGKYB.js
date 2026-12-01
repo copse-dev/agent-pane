@@ -3,6 +3,17 @@ import {
   init_sanitize_dompurify
 } from "./chunk-X6JZSFJR.js";
 import {
+  init_actions,
+  init_confirm_dialog,
+  init_nullish as init_nullish2,
+  init_ui,
+  init_workspace_trust_consent,
+  showConfirmDialog,
+  uiActions,
+  uiField,
+  workspaceTrustDetail
+} from "./chunk-EPQ747CR.js";
+import {
   arrowLeftIcon,
   arrowRightIcon,
   arrowUpRightIcon,
@@ -24,7 +35,6 @@ import {
   init_inline_markdown,
   init_inline_status,
   init_ipc_error_message,
-  init_nullish,
   init_ssh_host_fields,
   init_ssh_host_helpers,
   init_toast,
@@ -33,9 +43,6 @@ import {
   init_unknown_value3,
   inlineStatus,
   ipcErrorMessage,
-  isNonBlankString,
-  isNonEmptyString,
-  isNonNull,
   isRecord,
   isUnavailableThreadCheckoutError,
   optionalBoolean,
@@ -63,223 +70,28 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-HIIVOQP4.js";
+} from "./chunk-JSCSK6EX.js";
+import {
+  init_nullish,
+  isNonBlankString,
+  isNonEmptyString,
+  isNonNull
+} from "./chunk-WL34AAUC.js";
+import {
+  createOverlayDialog,
+  init_dialog_shell
+} from "./chunk-QFUPXTRM.js";
 import {
   clear,
-  createOverlayDialog,
   el,
-  init_dialog_shell,
   init_helpers,
   on,
   qsRequired
-} from "./chunk-OB2CWITE.js";
+} from "./chunk-EMIRHVRH.js";
 import {
   __esm,
   __export
 } from "./chunk-WW3EXSJD.js";
-
-// src/shared/nullish.ts
-var init_nullish2 = __esm({
-  "src/shared/nullish.ts"() {
-    init_nullish();
-  }
-});
-
-// src/renderer/ui/cx.ts
-function cx(...parts) {
-  return parts.filter(isNonEmptyString).join(" ");
-}
-var init_cx = __esm({
-  "src/renderer/ui/cx.ts"() {
-    init_nullish2();
-  }
-});
-
-// src/renderer/ui/actions.ts
-function ensureDefined() {
-  if (customElements.get(CopseUiActions.tagName) === void 0) {
-    customElements.define(CopseUiActions.tagName, CopseUiActions);
-  }
-}
-function isUiActionsOptions(value) {
-  return typeof value === "object" && value !== null && !(value instanceof HTMLElement) && ("align" in value || "className" in value || Object.keys(value).length === 0);
-}
-function uiActions(...args) {
-  ensureDefined();
-  const last = args.at(-1);
-  const hasOptions = last !== void 0 && isUiActionsOptions(last);
-  const options = hasOptions ? last : {};
-  const buttons = (hasOptions ? args.slice(0, -1) : args).filter(
-    (node2) => node2 instanceof HTMLElement
-  );
-  const row = document.createElement(CopseUiActions.tagName);
-  const align = options.align ?? "end";
-  row.setAttribute("align", align);
-  row.dataset["align"] = align;
-  row.className = cx("ui-actions", options.className);
-  row.append(...buttons);
-  return row;
-}
-var CopseUiActions;
-var init_actions = __esm({
-  "src/renderer/ui/actions.ts"() {
-    init_cx();
-    CopseUiActions = class extends HTMLElement {
-      static tagName = "copse-ui-actions";
-      connectedCallback() {
-        this.classList.add("ui-actions");
-        const align = this.getAttribute("align");
-        if (align === "start" || align === "end" || align === "stretch") {
-          this.dataset["align"] = align;
-        } else {
-          this.dataset["align"] ??= "end";
-        }
-      }
-    };
-  }
-});
-
-// src/renderer/ui/field.ts
-function ensureDefined2() {
-  if (customElements.get(CopseUiField.tagName) === void 0) {
-    customElements.define(CopseUiField.tagName, CopseUiField);
-  }
-}
-function uiField(opts) {
-  ensureDefined2();
-  const field = document.createElement(CopseUiField.tagName);
-  field.setAttribute("label", opts.label);
-  if (opts.hint !== void 0 && opts.hint !== "") field.setAttribute("hint", opts.hint);
-  field.className = cx("ui-field", opts.className);
-  field.append(opts.control);
-  if (!(field instanceof CopseUiField)) {
-    throw new Error("copse-ui-field custom element failed to upgrade");
-  }
-  field.ensureStructure();
-  return field;
-}
-var CopseUiField;
-var init_field = __esm({
-  "src/renderer/ui/field.ts"() {
-    init_helpers();
-    init_cx();
-    CopseUiField = class extends HTMLElement {
-      static tagName = "copse-ui-field";
-      static observedAttributes = ["label", "hint"];
-      connectedCallback() {
-        this.ensureStructure();
-      }
-      attributeChangedCallback(name, oldValue, newValue) {
-        if (oldValue === newValue) return;
-        if (!this.isConnected || !this.hasAttribute("data-ui-ready")) return;
-        if (name === "label") {
-          const labelEl = this.querySelector(":scope > .ui-field-label");
-          if (labelEl) labelEl.textContent = newValue ?? "";
-          return;
-        }
-        if (name === "hint") {
-          const existing = this.querySelector(":scope > .ui-field-hint");
-          if (newValue === null || newValue === "") {
-            existing?.remove();
-            return;
-          }
-          if (existing) {
-            existing.textContent = newValue;
-            return;
-          }
-          this.append(el("span", { class: "ui-field-hint field-hint" }, newValue));
-        }
-      }
-      /** Public so factories can assemble structure before the node is connected. */
-      ensureStructure() {
-        if (this.hasAttribute("data-ui-ready")) return;
-        this.setAttribute("data-ui-ready", "");
-        this.classList.add("ui-field");
-        const label = this.getAttribute("label") ?? "";
-        const hint = this.getAttribute("hint");
-        const controls = [...this.childNodes];
-        const labelEl = el("span", { class: "ui-field-label" }, label);
-        const children = [labelEl, ...controls];
-        if (hint) children.push(el("span", { class: "ui-field-hint field-hint" }, hint));
-        this.replaceChildren(...children);
-      }
-    };
-  }
-});
-
-// src/renderer/ui/register.ts
-function registerUiKit() {
-  if (registered) return;
-  registered = true;
-  if (customElements.get(CopseUiActions.tagName) === void 0) {
-    customElements.define(CopseUiActions.tagName, CopseUiActions);
-  }
-  if (customElements.get(CopseUiField.tagName) === void 0) {
-    customElements.define(CopseUiField.tagName, CopseUiField);
-  }
-}
-var registered;
-var init_register = __esm({
-  "src/renderer/ui/register.ts"() {
-    init_actions();
-    init_field();
-    registered = false;
-  }
-});
-
-// src/renderer/ui/pane-tabs.ts
-function uiPaneTabsShell(opts) {
-  const titleEl2 = el("span", { class: "pane-header-title" }, opts.title);
-  const listHeader = el(
-    "div",
-    { class: cx("pane-header ui-pane-tabs-header", opts.headerClassName) },
-    titleEl2
-  );
-  const tabsWrap = el("div", { class: cx("ui-pane-tabs-list", opts.listClassName) });
-  const body = el("div", { class: cx("ui-pane-tabs-body", opts.bodyClassName) });
-  return { listHeader, titleEl: titleEl2, tabsWrap, body };
-}
-function uiPaneTab(opts) {
-  opts.tabBtn.classList.add("ui-pane-tab");
-  opts.panel.classList.add("ui-pane-tab-panel");
-  opts.tabBtn.addEventListener("click", (e2) => {
-    if (e2.target instanceof Element && e2.target.closest(opts.closeSelector)) return;
-    opts.onSelect();
-  });
-  opts.tabBtn.querySelector(opts.closeSelector)?.addEventListener("click", (e2) => {
-    e2.stopPropagation();
-    opts.onClose();
-  });
-  return {
-    setActive: (active2) => {
-      opts.tabBtn.classList.toggle("is-active", active2);
-      opts.panel.classList.toggle("is-active", active2);
-    },
-    remove: () => {
-      opts.tabBtn.remove();
-      opts.panel.remove();
-    }
-  };
-}
-var init_pane_tabs = __esm({
-  "src/renderer/ui/pane-tabs.ts"() {
-    init_helpers();
-    init_cx();
-  }
-});
-
-// src/renderer/ui/index.ts
-var init_ui = __esm({
-  "src/renderer/ui/index.ts"() {
-    init_register();
-    init_cx();
-    init_actions();
-    init_field();
-    init_pane_tabs();
-    init_register();
-    registerUiKit();
-  }
-});
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
 var util_exports = {};
@@ -20888,136 +20700,6 @@ var init_member_of2 = __esm({
   }
 });
 
-// src/renderer/views/confirm-dialog.ts
-function mountConfirmDialog() {
-  document.getElementById("confirm-dialog")?.remove();
-  showConfirmDialogImpl = null;
-  const messageEl = el("h3", { class: "confirm-dialog-message" });
-  const detailEl = el("p", { class: "confirm-dialog-detail" });
-  const buttonsEl = uiActions({ className: "confirm-dialog-buttons" });
-  const dialog2 = el("dialog", { id: "confirm-dialog" }, messageEl, detailEl, buttonsEl);
-  document.body.append(dialog2);
-  const queue = [];
-  let active2 = null;
-  let confirming = false;
-  let controller = null;
-  function cancelActive() {
-    if (!active2) return;
-    if (confirming) {
-      if (!active2.cancellable) return;
-      controller?.abort();
-      dialog2.close();
-      return;
-    }
-    finish(false);
-  }
-  function finish(confirmed) {
-    if (!active2) return;
-    const resolve = active2.resolve;
-    active2 = null;
-    confirming = false;
-    controller = null;
-    dialog2.close();
-    resolve(confirmed);
-    if (queue.length > 0) {
-      active2 = queue.shift() ?? null;
-      renderActive();
-    }
-  }
-  function renderActive() {
-    if (!active2) return;
-    messageEl.textContent = active2.message;
-    if (active2.detail) {
-      detailEl.replaceChildren(active2.detail);
-      detailEl.hidden = false;
-    } else {
-      detailEl.textContent = "";
-      detailEl.hidden = true;
-    }
-    const cancelLabel = active2.cancelLabel ?? "Cancel";
-    const confirmLabel = active2.confirmLabel ?? "OK";
-    const cancelBtn = el(
-      "button",
-      { type: "button", class: "ui-btn ui-btn-secondary confirm-dialog-cancel" },
-      cancelLabel
-    );
-    const confirmBtn = el(
-      "button",
-      {
-        type: "button",
-        class: active2.danger ? "ui-btn ui-btn-danger confirm-dialog-confirm" : "ui-btn ui-btn-primary confirm-dialog-confirm"
-      },
-      confirmLabel
-    );
-    cancelBtn.addEventListener("click", () => {
-      cancelActive();
-    });
-    async function confirmActive() {
-      if (!active2 || confirming) return;
-      const request = active2;
-      if (!request.onConfirm) {
-        finish(true);
-        return;
-      }
-      confirming = true;
-      controller = new AbortController();
-      const signal = controller.signal;
-      cancelBtn.disabled = !request.cancellable;
-      confirmBtn.disabled = true;
-      confirmBtn.setAttribute("aria-busy", "true");
-      confirmBtn.textContent = request.confirmPendingLabel ?? `${confirmLabel}\u2026`;
-      try {
-        await request.onConfirm((label) => {
-          if (active2 === request) confirmBtn.textContent = label;
-        }, signal);
-        if (active2 === request) finish(!signal.aborted);
-      } catch (error62) {
-        if (active2 !== request) return;
-        const reject = request.reject;
-        active2 = null;
-        confirming = false;
-        controller = null;
-        dialog2.close();
-        reject(error62);
-        if (queue.length > 0) {
-          active2 = queue.shift() ?? null;
-          renderActive();
-        }
-      }
-    }
-    confirmBtn.addEventListener("click", () => {
-      void confirmActive();
-    });
-    buttonsEl.replaceChildren(cancelBtn, confirmBtn);
-    dialog2.showModal();
-    confirmBtn.focus();
-  }
-  dialog2.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    cancelActive();
-  });
-  showConfirmDialogImpl = (req) => new Promise((resolve, reject) => {
-    const queued = { ...req, resolve, reject };
-    if (active2) queue.push(queued);
-    else {
-      active2 = queued;
-      renderActive();
-    }
-  });
-}
-function showConfirmDialog(req) {
-  if (!showConfirmDialogImpl) return Promise.resolve(false);
-  return showConfirmDialogImpl(req);
-}
-var showConfirmDialogImpl;
-var init_confirm_dialog = __esm({
-  "src/renderer/views/confirm-dialog.ts"() {
-    init_helpers();
-    init_ui();
-    showConfirmDialogImpl = null;
-  }
-});
-
 // packages/llm/src/agent-roles.ts
 function getAgentRole(id) {
   return AGENT_ROLES.find((role) => role.id === id) ?? null;
@@ -24555,6 +24237,120 @@ var init_runtime_transcript = __esm({
   }
 });
 
+// packages/thread-store/src/blob-names.ts
+function fnv1a32(bytes, seed) {
+  let h3 = seed;
+  for (const byte of bytes) h3 = Math.imul(h3 ^ byte, 16777619);
+  return (h3 >>> 0).toString(16).padStart(8, "0");
+}
+function idBytes(id) {
+  const encoder = new TextEncoder();
+  if (!/[\uD800-\uDFFF]/u.test(id)) return encoder.encode(id);
+  const bytes = [];
+  for (const character of id) {
+    const unit = character.charCodeAt(0);
+    if (character.length === 1 && unit >= 55296 && unit <= 57343) {
+      bytes.push(224 | unit >> 12, 128 | unit >> 6 & 63, 128 | unit & 63);
+    } else {
+      bytes.push(...encoder.encode(character));
+    }
+  }
+  return new Uint8Array(bytes);
+}
+function idPathSegment(id) {
+  if (PLAIN_ID_SEGMENT.test(id)) return id;
+  const bytes = idBytes(id);
+  let escaped = "~";
+  for (const byte of bytes) {
+    const char = String.fromCharCode(byte);
+    escaped += SEGMENT_SAFE_BYTE.test(char) ? char : `~${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  if (escaped.length <= MAX_ESCAPED_SEGMENT) return escaped;
+  return `~h${fnv1a32(bytes, 2166136261)}${fnv1a32(bytes, 84696351)}`;
+}
+function toolCallBlobBase(messageId, toolIndex) {
+  return `blobs/${idPathSegment(messageId)}.tool-${String(toolIndex)}`;
+}
+function toolImageBlobRef(messageId, toolIndex, imageIndex) {
+  return `${toolCallBlobBase(messageId, toolIndex)}-img-${String(imageIndex)}.dataurl`;
+}
+var PLAIN_ID_SEGMENT, SEGMENT_SAFE_BYTE, MAX_ESCAPED_SEGMENT;
+var init_blob_names = __esm({
+  "packages/thread-store/src/blob-names.ts"() {
+    PLAIN_ID_SEGMENT = /^[A-Za-z0-9_-]{1,128}$/;
+    SEGMENT_SAFE_BYTE = /^[A-Za-z0-9_-]$/;
+    MAX_ESCAPED_SEGMENT = 160;
+  }
+});
+
+// packages/thread-store/src/stored-tool-image.ts
+function storedToolImageUrl(address) {
+  const parts = [address.projectId, address.threadId, address.ref, address.sha256];
+  return STORED_TOOL_IMAGE_SCHEME + parts.map((part) => encodeURIComponent(part)).join("/");
+}
+function isStoredToolImageUrl(value) {
+  return value.startsWith(STORED_TOOL_IMAGE_SCHEME);
+}
+function parseStoredToolImageUrl(value) {
+  if (!isStoredToolImageUrl(value)) return null;
+  const parts = value.slice(STORED_TOOL_IMAGE_SCHEME.length).split("/");
+  if (parts.length !== 4) return null;
+  let decoded;
+  try {
+    decoded = parts.map((part) => decodeURIComponent(part));
+  } catch {
+    return null;
+  }
+  const [projectId, threadId, ref, sha256] = decoded;
+  if (!projectId || !threadId || !ref || sha256 === void 0 || !SHA256_HEX.test(sha256)) {
+    return null;
+  }
+  return { projectId, threadId, ref, sha256 };
+}
+function withStoredImagesOwnedBy(message, owner) {
+  const toolCalls = message.toolCalls.map((call, toolIndex) => {
+    if (call.images === void 0) return call;
+    const moved = /* @__PURE__ */ new Map();
+    const images = call.images.map((image, imageIndex) => {
+      const address = parseStoredToolImageUrl(image.dataUrl);
+      if (address === null || address.projectId === owner.projectId && address.threadId === owner.threadId) {
+        return image;
+      }
+      const dataUrl = storedToolImageUrl({
+        projectId: owner.projectId,
+        threadId: owner.threadId,
+        ref: toolImageBlobRef(message.id, toolIndex, imageIndex),
+        sha256: address.sha256
+      });
+      moved.set(image.dataUrl, dataUrl);
+      return { ...image, dataUrl };
+    });
+    if (moved.size === 0) return call;
+    const content = call.content?.map((item) => {
+      if (item.type !== "content" || item.content.type !== "image") return item;
+      const dataUrl = moved.get(item.content.dataUrl);
+      return dataUrl === void 0 ? item : { ...item, content: { ...item.content, dataUrl } };
+    });
+    return { ...call, images, ...content !== void 0 ? { content } : {} };
+  });
+  return toolCalls.some((call, index) => call !== message.toolCalls[index]) ? { ...message, toolCalls } : message;
+}
+var STORED_TOOL_IMAGE_SCHEME, SHA256_HEX;
+var init_stored_tool_image = __esm({
+  "packages/thread-store/src/stored-tool-image.ts"() {
+    init_blob_names();
+    STORED_TOOL_IMAGE_SCHEME = "copse-stored-image:";
+    SHA256_HEX = /^[0-9a-f]{64}$/;
+  }
+});
+
+// src/shared/threads/stored-tool-image.ts
+var init_stored_tool_image2 = __esm({
+  "src/shared/threads/stored-tool-image.ts"() {
+    init_stored_tool_image();
+  }
+});
+
 // src/renderer/controller/persistence.ts
 function serializedSet(api, key, value) {
   const prev = writeChains.get(key) ?? Promise.resolve();
@@ -24742,6 +24538,7 @@ function queueThreadWrite(api, projectId, threadId, target) {
           const creation = creations2.get(threadId) ?? { meta: previous ?? target.meta };
           creations2.set(threadId, creation);
           await api.threads.create(projectId, { ...target.thread, ...target.meta });
+          threadCreated?.(projectId, threadId);
           submittedPatch = retryMetaPatch(creation.meta, target.meta, uncertain);
         } else {
           submittedPatch = retryMetaPatch(previous, target.meta, uncertain);
@@ -25048,6 +24845,22 @@ function attachAutosave(store, api) {
   let projectsDirty = false;
   let inflightFlush = Promise.resolve();
   const reconcile = (projectId) => reconcileThreads(api, projectId, store.getState().threads);
+  const adoptStoredImages = (projectId, threadId) => {
+    const state = store.getState();
+    if (state.activeProjectId !== projectId) return;
+    const thread = state.threads.find((candidate) => candidate.id === threadId);
+    if (!thread) return;
+    const owner = { projectId, threadId };
+    const messages = thread.messages.map((message) => withStoredImagesOwnedBy(message, owner));
+    if (messages.every((message, index) => message === thread.messages[index])) return;
+    store.setState({
+      threads: state.threads.map(
+        (candidate) => candidate.id === threadId ? { ...candidate, messages } : candidate
+      )
+    });
+    store.emit("threads_changed");
+  };
+  threadCreated = adoptStoredImages;
   const persistMessage = (projectId, threadId, messageId) => {
     const thread = store.getState().threads.find((t2) => t2.id === threadId);
     const message = thread?.messages.find((m2) => m2.id === messageId);
@@ -25241,13 +25054,14 @@ function attachAutosave(store, api) {
         u2();
       });
       window.removeEventListener("pagehide", onPagehide);
+      if (threadCreated === adoptStoredImages) threadCreated = null;
       if (activeAutosave === autosave) activeAutosave = null;
     }
   };
   activeAutosave = autosave;
   return autosave;
 }
-var KEY_PROJECTS, KEY_PROJECT_GROUPS, writeChains, persistedProjectsJson, ownsNavigation, navigationRestored, lastNavigation, navigationHeldFor, threadWriteKey, persistedMeta, pendingThreadWrites, unconfirmedCreates, uncertainThreadWrites, activeMetadataLoads, metadataLoadGeneration, appliedProjectLoads, appliedThreadLoads, threadLoadRevisions, AUTOSAVE_DEBOUNCE_MS, activeAutosave;
+var KEY_PROJECTS, KEY_PROJECT_GROUPS, writeChains, persistedProjectsJson, ownsNavigation, navigationRestored, lastNavigation, navigationHeldFor, threadWriteKey, threadCreated, persistedMeta, pendingThreadWrites, unconfirmedCreates, uncertainThreadWrites, activeMetadataLoads, metadataLoadGeneration, appliedProjectLoads, appliedThreadLoads, threadLoadRevisions, AUTOSAVE_DEBOUNCE_MS, activeAutosave;
 var init_persistence = __esm({
   "src/renderer/controller/persistence.ts"() {
     init_thread_helpers();
@@ -25255,6 +25069,7 @@ var init_persistence = __esm({
     init_background_threads();
     init_runtime_transcript();
     init_unknown_value3();
+    init_stored_tool_image2();
     KEY_PROJECTS = "projects";
     KEY_PROJECT_GROUPS = "projectGroups";
     writeChains = /* @__PURE__ */ new Map();
@@ -25264,6 +25079,7 @@ var init_persistence = __esm({
     lastNavigation = null;
     navigationHeldFor = null;
     threadWriteKey = (projectId, threadId) => `thread:${projectId}:${threadId}`;
+    threadCreated = null;
     persistedMeta = /* @__PURE__ */ new Map();
     pendingThreadWrites = /* @__PURE__ */ new Map();
     unconfirmedCreates = /* @__PURE__ */ new Map();
@@ -27734,6 +27550,22 @@ var init_agent_turn_busy = __esm({
   }
 });
 
+// src/shared/ssh-thread-refused.ts
+function sshThreadRefusal(reason) {
+  if (reason instanceof Error && reason.name === SSH_THREAD_REFUSED_ERROR_NAME)
+    return reason.message;
+  const text = errorMessage(reason);
+  const at3 = text.indexOf(`${SSH_THREAD_REFUSED_ERROR_NAME}: `);
+  return at3 < 0 ? null : text.slice(at3 + SSH_THREAD_REFUSED_ERROR_NAME.length + 2);
+}
+var SSH_THREAD_REFUSED_ERROR_NAME;
+var init_ssh_thread_refused = __esm({
+  "src/shared/ssh-thread-refused.ts"() {
+    init_errors4();
+    SSH_THREAD_REFUSED_ERROR_NAME = "SshThreadRefused";
+  }
+});
+
 // src/shared/thread-prompt.ts
 function isSubthreadPromptHeldError(reason) {
   if (reason instanceof Error && reason.name === SUBTHREAD_PROMPT_HELD_ERROR_NAME) return true;
@@ -27886,13 +27718,27 @@ function dispatchAgentRun(store, api, threadId, payload, queued) {
         if (!isSubthreadPromptHeldError(err)) throw err;
       }
     }
-    holdRevokedSubthreadPrompt(store, threadId, queued);
+    holdQueuedPrompt(store, threadId, queued);
   });
+  const refused = (err) => {
+    const reason = sshThreadRefusal(err);
+    if (reason === null) return false;
+    setThreadStatus(store, threadId, "idle");
+    syncAgentActivity(store, threadId, false);
+    showToast(reason, { variant: "error" });
+    return true;
+  };
   if (!queued) {
-    void run;
+    void run.catch((err) => {
+      if (!refused(err)) throw err;
+    });
     return;
   }
   void run.catch((err) => {
+    if (refused(err)) {
+      holdQueuedPrompt(store, threadId, queued);
+      return;
+    }
     if (!isAgentTurnBusyError(err)) throw err;
     requeueBusyMessage(store, api, threadId, queued);
   }).finally(() => {
@@ -27906,7 +27752,7 @@ function subthreadParentOf(item) {
   const operationId = item.origin?.kind === "machine" ? item.origin.operationId : "";
   return operationId.startsWith(SUBTHREAD_OPERATION_PREFIX) ? operationId.slice(SUBTHREAD_OPERATION_PREFIX.length) : void 0;
 }
-function holdRevokedSubthreadPrompt(store, threadId, item) {
+function holdQueuedPrompt(store, threadId, item) {
   patchThreadAnywhere(store, threadId, (thread) => ({
     ...thread,
     status: "idle",
@@ -28248,6 +28094,8 @@ var init_message_queue = __esm({
     init_thread_hydration();
     init_perf();
     init_agent_turn_busy();
+    init_ssh_thread_refused();
+    init_toast();
     init_thread_prompt();
     init_send_now_aborts();
     init_persistence();
@@ -29209,9 +29057,7 @@ async function addProjectFromPath(store, api, path) {
     id = existing.id;
   } else {
     id = uuid3();
-    store.setState({
-      projects: [...store.getState().projects, { id, path, name: basename(path) }]
-    });
+    store.setState({ projects: [...store.getState().projects, { id, path, name: basename(path) }] });
   }
   return activateAndWait(store, api, id, path);
 }
@@ -29323,7 +29169,7 @@ async function restoreProject(store, api, id, preferredThreadId = null) {
   void resumePendingQueues(store, api);
 }
 async function createNewProject(store, api) {
-  const { openNewProjectDialog } = await import("./new-project-dialog-J2LQIJL5.js");
+  const { openNewProjectDialog } = await import("./new-project-dialog-MPRMYQYH.js");
   const inferred = lastProjectDirectory(store);
   const home = await api.workspace.getHomeDirectory();
   const parentDir = inferred !== "" ? inferred : home;
@@ -29340,7 +29186,27 @@ async function createNewProject(store, api) {
   const state = store.getState();
   const threadId = state.activeThreadId ?? createThread(store);
   setThreadDraftPrompt(store, threadId, NEW_PROJECT_STARTER_PROMPT);
+  void offerProjectTrust(api, root);
   return true;
+}
+async function offerProjectTrust(api, root) {
+  try {
+    if (await api.workspace.isTrusted()) return;
+    const unsandboxedHooks = await api.workspace.unsandboxedProjectHooks(root).catch(() => []);
+    const { confirmProjectTrust } = await import("./workspace-trust-consent-IF5AN4PG.js");
+    const confirmed = await confirmProjectTrust({
+      projectName: basename(root),
+      unsandboxedHooks,
+      lead: "Copse keeps new projects untrusted and asks before running their commands. Only trust a folder whose contents you wrote or have reviewed.",
+      cancelLabel: "Not now",
+      // Nobody asked for this dialog, so Enter must not grant trust.
+      focusCancel: true
+    });
+    if (!confirmed || await api.workspace.get() !== root) return;
+    await api.workspace.setTrusted(true, root);
+  } catch (err) {
+    showErrorToast("Could not trust project", err);
+  }
 }
 function lastProjectDirectory(store) {
   const projects = store.getState().projects;
@@ -29354,11 +29220,13 @@ function lastProjectDirectory(store) {
 async function addProject(store, api) {
   const path = await api.workspace.open();
   if (!path) return false;
+  const isNew = !findProjectByKey(store.getState().projects, void 0, path);
   await addProjectFromPath(store, api, path);
+  if (isNew) void offerProjectTrust(api, path);
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-MLZT7WXA.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-V2WZFFYP.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -44577,15 +44445,24 @@ function parseModelLineage(id) {
   }
   const gpt = GPT_ID.exec(id);
   if (gpt) {
-    const version2 = gpt[1];
-    if (version2 === void 0) return null;
-    const tier = gpt[2];
+    const major = gpt[1];
+    if (major === void 0) return null;
+    const minor = gpt[2];
+    const tier = gpt[3];
     return {
       lineage: tier === void 0 ? "gpt" : `gpt-${tier}`,
-      version: version2.split(".").map(Number)
+      version: minor === void 0 ? [Number(major)] : [Number(major), Number(minor)]
     };
   }
   return null;
+}
+function releaseSpelling(id) {
+  const gpt = GPT_ID.exec(id);
+  const major = gpt?.[1];
+  const minor = gpt?.[2];
+  if (major === void 0 || minor === void 0) return id;
+  const tier = gpt?.[3];
+  return `gpt-${major}.${minor}${tier === void 0 ? "" : `-${tier}`}`;
 }
 function compareVersions(a4, b2) {
   for (let i2 = 0; i2 < Math.max(a4.length, b2.length); i2++) {
@@ -44613,7 +44490,7 @@ var CLAUDE_ID, GPT_ID;
 var init_model_version_suppression = __esm({
   "packages/llm/src/model-version-suppression.ts"() {
     CLAUDE_ID = /^claude-(opus|sonnet|haiku|fable)-(\d{1,2}(?:-\d{1,2})?)$/;
-    GPT_ID = /^gpt-(\d{1,2}(?:\.\d{1,2})?)(?:-([a-z][a-z0-9]*))?$/;
+    GPT_ID = /^gpt-(\d{1,2})(?:[.-](\d{1,2}))?(?:-([a-z][a-z0-9]*))?$/;
   }
 });
 
@@ -44755,6 +44632,9 @@ var init_model_coverage = __esm({
 function modelDisplayLabel(model) {
   return displayModelLabel(model);
 }
+function successorDisplayLabel(lineageId) {
+  return cloudModelDisplayLabel(releaseSpelling(lineageId));
+}
 async function pluginModelOptions(api, includeAgentModels, current) {
   if (!includeAgentModels) return [];
   try {
@@ -44789,8 +44669,8 @@ function acpAgentOptions(agents) {
       for (const model of models) {
         const label = acpModelChoiceLabel(model, ": ");
         const versioned = acpModelVersionName(model.description);
-        const lineageId = resolveAgentModelIdentity(model.value, versioned, model.label, label);
-        const hint = lineageId === null ? null : modelIntellectHint(lineageId);
+        const lineageId = resolveAgentModelIdentity(model.value, versioned, model.label, label) ?? model.value;
+        const hint = modelIntellectHint(lineageId);
         options.push({
           retention: ACP_RETENTION_NOTICE,
           value: acpModelValue(agent.id, model.value),
@@ -44961,12 +44841,12 @@ async function remoteAgentOptions(api, isAvailable, current, preferAcpForClaude 
     for (const model of liveModels) {
       const vendorLabel = model.label || model.id;
       const label = canonicalModelLabel(vendorLabel);
-      const lineageId = resolveAgentModelIdentity(model.id, vendorLabel, label);
-      const hint = lineageId === null ? null : modelIntellectHint(lineageId);
+      const lineageId = resolveAgentModelIdentity(model.id, vendorLabel, label) ?? model.id;
+      const hint = modelIntellectHint(lineageId);
       add(
         remoteAgentModelValue(REMOTE_AGENT_PROVIDER_CURSOR, model.id),
         hint ? `${label}: ${hint}` : label,
-        lineageId ?? void 0
+        lineageId
       );
     }
     const currentSelection = parseRemoteAgentModelSelection(current);
@@ -45200,7 +45080,7 @@ async function fetchModelOptions(api, current, opts = {}) {
     return [
       {
         ...option,
-        label: `${option.label} (superseded by ${cloudModelDisplayLabel(successor)})`,
+        label: `${option.label} (superseded by ${successorDisplayLabel(successor)})`,
         disabled: true,
         // A row already disabled for another reason cannot run, so it keeps
         // the unavailable treatment rather than reading as the running model.
@@ -46761,6 +46641,12 @@ var init_web_search_section = __esm({
 });
 
 // src/renderer/views/setup/ssh-workspace-section.ts
+function providerLabel(provider) {
+  if (provider === "anthropic") return "Anthropic";
+  if (provider === "openai") return "OpenAI";
+  if (provider === "openrouter") return "OpenRouter";
+  return provider;
+}
 function createSshWorkspaceSection(api, opts = {}) {
   const hostList = el("div", { class: "ssh-host-list" });
   const status = el("span", { class: "ssh-host-status" });
@@ -46790,15 +46676,174 @@ function createSshWorkspaceSection(api, opts = {}) {
   function clearDraft() {
     hostFields.reset();
   }
+  const openKeyBoxes = /* @__PURE__ */ new Set();
+  function keysTitle(ownKeys, providers) {
+    const prefix = "Runs while this computer is closed";
+    const hostKeys2 = providers.length === 0 ? "" : `keys just for this host (${providers.map(providerLabel).join(", ")})`;
+    if (ownKeys && hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2} and your keys`;
+    if (ownKeys) return `${prefix}: on, with your keys`;
+    if (hostKeys2 !== "") return `${prefix}: on, with ${hostKeys2}`;
+    return `${prefix}: off`;
+  }
+  function hostKeys(host, providers, ownKeys) {
+    const ownToggle = el("input", { type: "checkbox", class: "ssh-host-own-keys" });
+    ownToggle.checked = ownKeys;
+    ownToggle.addEventListener("change", () => {
+      const on2 = ownToggle.checked;
+      ownToggle.disabled = true;
+      void api.sshWorkspace.setHostUsesOwnKeys(host.id, on2).then((result) => {
+        ownToggle.disabled = false;
+        if (result === "declined") {
+          ownToggle.checked = !on2;
+          return;
+        }
+        if (result === "missing") {
+          ownToggle.checked = !on2;
+          setInlineStatus(status, "error", `\u201C${host.label}\u201D was removed.`);
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          on2 ? `Turns on \u201C${host.label}\u201D now keep running while this computer is closed.` : `Turns on \u201C${host.label}\u201D now wait for this computer while it is closed.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        ownToggle.disabled = false;
+        ownToggle.checked = !on2;
+        setInlineStatus(status, "error", `The setting was not saved: ${String(error62)}`);
+      });
+    });
+    const box = el(
+      "details",
+      { class: "ssh-host-keys" },
+      el("summary", { class: "ssh-host-keys-summary" }, keysTitle(ownKeys, providers)),
+      el(
+        "label",
+        { class: "checkbox-label" },
+        ownToggle,
+        " Keep running while this computer is closed"
+      ),
+      el(
+        "p",
+        { class: "field-hint" },
+        "With \u201CRun each turn in a background process\u201D on (Experimental), each turn here takes your API keys with it, including any set in the environment Copse started from, so it keeps running while this computer sleeps. Anyone who can use your account on that host, and its administrators, can copy your keys while a turn runs and keep using them until you revoke them at the provider. Off, the host asks this computer for every model call and waits while it sleeps. Turning it off does not reach a turn already running."
+      ),
+      ...providers.length > 0 && !ownKeys ? [
+        el(
+          "p",
+          { class: "field-hint ssh-host-keys-in-use" },
+          `Turns here already keep running with the key saved below for ${providers.map(providerLabel).join(", ")}. The switch adds your own keys for other providers.`
+        )
+      ] : [],
+      el("p", { class: "ssh-host-keys-advanced" }, "Advanced: a key just for this host"),
+      el(
+        "p",
+        { class: "field-hint" },
+        "Safer than your own keys: make a key at the provider for this host alone, give it a spend limit there, and revoke it there if you stop trusting the host. A key saved here is used instead of yours, even with the switch off, and Copse\u2019s limit on each turn cannot bind a host that ignores it."
+      )
+    );
+    for (const provider of providers) {
+      const remove = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-remove" },
+        "Remove"
+      );
+      remove.addEventListener("click", () => {
+        void api.sshWorkspace.setHostKey(host.id, provider, "").then(() => {
+          setInlineStatus(
+            status,
+            "ok",
+            `Removed the ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+          );
+          return renderHosts();
+        }).catch((error62) => {
+          setInlineStatus(status, "error", `The key was not removed: ${String(error62)}`);
+        });
+      });
+      box.append(
+        el(
+          "div",
+          { class: "ssh-host-key" },
+          el("span", {}, `${providerLabel(provider)} key saved`),
+          remove
+        )
+      );
+    }
+    const providerSelect = el("select", {
+      class: "ssh-host-key-provider",
+      "aria-label": "Provider"
+    });
+    for (const provider of HOST_KEY_PROVIDERS)
+      providerSelect.append(el("option", { value: provider }, providerLabel(provider)));
+    const keyInput = el("input", {
+      type: "password",
+      class: "ssh-host-key-input",
+      autocomplete: "off",
+      // The longest key a turn can carry to its host.
+      maxlength: "4096",
+      "aria-label": `Key for ${host.label}`,
+      placeholder: "Key for this host"
+    });
+    const save = el(
+      "button",
+      { type: "button", class: "ui-btn ui-btn-secondary ssh-host-key-save" },
+      "Save key"
+    );
+    save.addEventListener("click", () => {
+      const key = keyInput.value.trim();
+      if (key === "") return;
+      const provider = providerSelect.value;
+      void api.sshWorkspace.setHostKey(host.id, provider, key).then((saved) => {
+        keyInput.value = "";
+        if (!saved) {
+          setInlineStatus(
+            status,
+            "error",
+            "The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile."
+          );
+          return;
+        }
+        setInlineStatus(
+          status,
+          "ok",
+          `Saved a ${providerLabel(provider)} key for \u201C${host.label}\u201D.`
+        );
+        return renderHosts();
+      }).catch((error62) => {
+        setInlineStatus(status, "error", `The key was not saved: ${String(error62)}`);
+      });
+    });
+    box.append(el("div", { class: "ssh-host-key-add" }, providerSelect, keyInput, save));
+    box.open = openKeyBoxes.has(host.id);
+    box.addEventListener("toggle", () => {
+      if (box.open) openKeyBoxes.add(host.id);
+      else openKeyBoxes.delete(host.id);
+    });
+    return box;
+  }
+  let renderGeneration = 0;
   async function renderHosts(signal) {
     if (signal?.aborted) return;
+    const generation = ++renderGeneration;
     clear(hostList);
     const [rawHosts, credentialHostIds] = await Promise.all([
       api.settings.get("sshWorkspaceHosts"),
       api.sshWorkspace.listCredentialHostIds()
     ]);
-    if (signal?.aborted) return;
     const list = parseSshWorkspaceHosts(rawHosts);
+    const keyState = new Map(
+      await Promise.all(
+        list.map(async (host) => [
+          host.id,
+          {
+            providers: await api.sshWorkspace.listHostKeyProviders(host.id),
+            ownKeys: await api.sshWorkspace.hostUsesOwnKeys(host.id)
+          }
+        ])
+      )
+    );
+    if (signal?.aborted || generation !== renderGeneration) return;
     const credentialHosts = new Set(credentialHostIds);
     if (list.length === 0) {
       hostList.append(el("p", { class: "field-hint" }, "No SSH hosts configured yet."));
@@ -46840,12 +46885,13 @@ function createSshWorkspaceSection(api, opts = {}) {
         actions.append(forget);
       }
       actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
-      row.append(summary, actions);
+      const keys = keyState.get(host.id);
+      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false));
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
       row.querySelector(".ssh-host-delete")?.addEventListener("click", () => {
-        void api.sshWorkspace.forgetCredentials(host.id).then(() => persistHosts(removeHost(list, host.id)));
+        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(() => persistHosts(removeHost(list, host.id)));
       });
       hostList.append(row);
     }
@@ -46950,6 +46996,7 @@ function createSshWorkspaceSection(api, opts = {}) {
     })
   };
 }
+var HOST_KEY_PROVIDERS;
 var init_ssh_workspace_section = __esm({
   "src/renderer/views/setup/ssh-workspace-section.ts"() {
     init_helpers();
@@ -46957,6 +47004,7 @@ var init_ssh_workspace_section = __esm({
     init_ssh_host_helpers();
     init_ssh_host_fields();
     init_ssh_host_helpers();
+    HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
   }
 });
 
@@ -48123,9 +48171,9 @@ function renderCompositeStrip(models) {
   }
   models.forEach((m2, i2) => {
     const cy = axisY - 12 - i2 * 14;
-    const cx2 = String(x3(m2.composite.value));
+    const cx = String(x3(m2.composite.value));
     const dot = svgEl("circle", {
-      cx: cx2,
+      cx,
       cy: String(cy),
       r: "5",
       fill: "var(--bg-base)",
@@ -48461,7 +48509,7 @@ function renderFrontierSvg(points, size = {}, gutters = {}, tooltip, costAxis = 
   }
   for (const p2 of points) {
     const displayedCx = pointX(p2);
-    const cx2 = String(displayedCx);
+    const cx = String(displayedCx);
     const cy = String(y3(p2.intellect));
     const emphasis = p2.onFrontier ? "var(--accent)" : "var(--border-strong)";
     const cls = [
@@ -48471,7 +48519,7 @@ function renderFrontierSvg(points, size = {}, gutters = {}, tooltip, costAxis = 
       p2.plan ? "plan" : ""
     ].filter(Boolean).join(" ");
     const dot = p2.intellectEstimated ? svgEl("circle", {
-      cx: cx2,
+      cx,
       cy,
       r: "5",
       fill: "var(--bg-base)",
@@ -48481,7 +48529,7 @@ function renderFrontierSvg(points, size = {}, gutters = {}, tooltip, costAxis = 
       class: cls,
       "data-model-id": p2.id
     }) : svgEl("circle", {
-      cx: cx2,
+      cx,
       cy,
       r: "5",
       fill: emphasis,
@@ -48492,7 +48540,7 @@ function renderFrontierSvg(points, size = {}, gutters = {}, tooltip, costAxis = 
     if (p2.plan) {
       svg.append(
         svgEl("circle", {
-          cx: cx2,
+          cx,
           cy,
           r: "8",
           fill: "none",
@@ -48512,7 +48560,7 @@ function renderFrontierSvg(points, size = {}, gutters = {}, tooltip, costAxis = 
     }, Infinity);
     const hitRadius = clamp(nearestDistance / 2 - 0.5, 5, 11);
     const hit = svgEl("circle", {
-      cx: cx2,
+      cx,
       cy,
       r: String(hitRadius),
       fill: "none",
@@ -50819,17 +50867,17 @@ function createMobileCompanionSection(api) {
   }
   function renderPublicName(state) {
     const name = state.publicName;
-    const registered2 = name.state !== "unregistered";
-    inviteRow.hidden = registered2;
-    nameIntro.hidden = registered2;
+    const registered = name.state !== "unregistered";
+    inviteRow.hidden = registered;
+    nameIntro.hidden = registered;
     registerBtn.toggleAttribute("disabled", name.busy !== null);
     registerBtn.textContent = name.busy === "registering" ? "Getting a name\u2026" : "Get a name";
-    removeNameBtn.parentElement?.toggleAttribute("hidden", !registered2);
+    removeNameBtn.parentElement?.toggleAttribute("hidden", !registered);
     removeNameBtn.toggleAttribute("disabled", name.busy !== null);
     removeNameBtn.textContent = name.busy === "removing" ? "Removing\u2026" : "Remove name";
     clear(nameSummary);
     clear(dnsNote);
-    if (registered2 && name.hostname) {
+    if (registered && name.hostname) {
       nameSummary.append(el("p", {}, el("strong", {}, name.hostname)));
       const certificate = name.certificate;
       nameSummary.append(
@@ -57440,10 +57488,7 @@ function createSourcesSection({
     const epoch = lifecycleEpoch;
     const unsandboxed = await api.workspace.unsandboxedProjectHooks().catch(() => []);
     if (epoch !== lifecycleEpoch) return;
-    const detail = [
-      "Its instruction files join the system prompt, and the MCP servers and hooks it defines are allowed to run.",
-      unsandboxed.length > 0 ? `${String(unsandboxed.length)} of those hooks declare "sandbox": false and run OUTSIDE the project sandbox: ${unsandboxed.map((h3) => `${h3.event}: ${h3.command}`).join("; ")}` : ""
-    ].filter(Boolean).join(" ");
+    const detail = workspaceTrustDetail(unsandboxed);
     const confirmed = await showConfirmDialog({
       message: "Trust this workspace?",
       detail,
@@ -57570,6 +57615,7 @@ var init_sources_section = __esm({
     init_helpers();
     init_attachment_preview();
     init_confirm_dialog();
+    init_workspace_trust_consent();
     init_source_row();
     init_settings_sources_skills();
   }
@@ -70585,6 +70631,19 @@ var init_agent_markup = __esm({
               </p>
             </fieldset>
 
+            <fieldset data-testid="continue-after-quit-settings">
+              <legend>When Copse closes</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="continueTurnsAfterQuit" />
+                Keep running turns and container runs going after Copse closes
+              </label>
+              <p class="field-hint">
+                A thread that is mid-turn, or a container run, carries on in the background and is
+                here when you open Copse again. On by default. Turn off to stop them when Copse
+                closes.
+              </p>
+            </fieldset>
+
             <div id="settings-agent-profiles-host" class="settings-mount"></div>
 
             <fieldset>
@@ -70707,6 +70766,7 @@ var init_agent_markup = __esm({
         save: true
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
+      { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
       { name: "skillExternalLinkWarnings", kind: "checkbox", default: true, save: true },
@@ -71622,6 +71682,21 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
 
+            <fieldset data-testid="turns-run-in-host-settings">
+              <legend>Background turn host</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="turnsRunInHost" />
+                Run each turn in a background process, so a crash of Copse does not stop it
+              </label>
+              <p class="field-hint">
+                Turns run in a separate Copse process that keeps going if this window or the app
+                quits or crashes, and Copse follows them when it opens again. Its approvals, staged
+                edits and SSH questions come to this window as usual. ChatGPT plan models, external
+                coding agents and automations still run in the app. Takes effect when Copse next
+                starts.
+              </p>
+            </fieldset>
+
             <fieldset>
               <legend>Unattended container runs</legend>
               <label class="checkbox-label">
@@ -71721,6 +71796,7 @@ var init_experimental_markup = __esm({
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
       { name: "deferredWorktreesEnabled", kind: "checkbox", default: false, save: true },
       { name: "containerRunsEnabled", kind: "checkbox", default: false, save: true },
+      { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "orchestrationStrategyEnabled", kind: "checkbox", default: false, save: true },
       { name: DEVELOPER_MODE_SETTING, kind: "checkbox", default: false, save: true }
@@ -75257,23 +75333,11 @@ var init_tool_interruption = __esm({
 export {
   external_exports,
   init_zod,
-  init_nullish2 as init_nullish,
-  uiActions,
-  init_actions,
-  uiField,
-  registerUiKit,
-  uiPaneTabsShell,
-  uiPaneTab,
-  init_pane_tabs,
-  init_ui,
   mountProductAnnouncements,
   init_product_announcement_dialog,
   memberOf,
   init_member_of,
   init_member_of2,
-  mountConfirmDialog,
-  showConfirmDialog,
-  init_confirm_dialog,
   errorMessage,
   init_errors3 as init_errors,
   init_errors4 as init_errors2,
@@ -75533,6 +75597,8 @@ export {
   applyRuntimeOwnedChunk,
   isRuntimeOwnedMessage,
   init_runtime_transcript,
+  isStoredToolImageUrl,
+  init_stored_tool_image2 as init_stored_tool_image,
   setNavigationOwnership,
   ownsWindowSession,
   suspendNavigationWrites,
