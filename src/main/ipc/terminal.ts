@@ -3,7 +3,11 @@ import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import {
+  unsandboxedHostApprovals,
+  unsandboxedTerminalConfirmation,
+} from '../services/high-risk-confirmations.ts'
 import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
 import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
 import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
@@ -158,13 +162,16 @@ export function initTerminal(win: BrowserWindow): () => void {
         !resolveSshHostForWorkspaceRoot(projectRoot) &&
         !spawnRunsOnSshTarget(execution.root) &&
         isProjectSandboxEnabled()
-      if (!confined) {
-        const confirmed = await confirmNativeAction(event.sender, {
-          title: 'Open an unsandboxed terminal?',
-          detail: `Open a terminal in ${JSON.stringify(execution.root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
-          approveLabel: 'Open terminal',
-        })
+      // An unconfined PTY is a high-risk action, asked in Copse's own window
+      // once per folder per run. Once one is open the renderer can type into
+      // it, so asking again for a second tab in the same folder protects nothing.
+      if (!confined && !unsandboxedHostApprovals.has('terminal', execution.root)) {
+        const confirmed = await confirmHighRiskAction(
+          event.sender,
+          unsandboxedTerminalConfirmation(execution.root),
+        )
         if (!confirmed) throw new Error('Terminal access was not confirmed')
+        unsandboxedHostApprovals.add('terminal', execution.root)
       }
       const create = async (): Promise<{
         sessionId: string

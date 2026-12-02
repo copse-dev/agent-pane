@@ -1,0 +1,303 @@
+import type { HighRiskConfirmation, HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
+import type { McpServerConfig } from '@shared/types/mcp.ts'
+
+/**
+ * Text for the high-risk confirmations (`windows/high-risk-confirm.ts`). Each
+ * builder takes values main already validated and returns plain words, never
+ * JSON, so the window stays short and readable.
+ */
+
+function shellWord(word: string): string {
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`
+}
+
+export function commandLine(command: string, args: readonly string[] = []): string {
+  return [command, ...args].map(shellWord).join(' ')
+}
+
+function mcpServerLine(server: McpServerConfig): string {
+  if (server.transport === 'http' || server.url !== undefined) return server.url ?? '(no address)'
+  return commandLine(server.command ?? '', server.args ?? [])
+}
+
+/**
+ * Trusting a folder lets its MCP servers and hooks run with the user's access.
+ * Hooks that opt out of the sandbox are listed, and without an active sandbox
+ * the summary says the project's commands get full account access.
+ */
+export function workspaceTrustConfirmation(
+  root: string,
+  configs: readonly McpServerConfig[],
+  hooks: readonly { event: string; command: string }[] = [],
+  sandboxEnabled = true,
+): HighRiskConfirmation {
+  return {
+    title: 'Trust this project?',
+    summary: sandboxEnabled
+      ? 'Copse will use its instructions and let its hooks and MCP servers run. Only trust folders you know.'
+      : 'Copse will use its instructions and let its hooks and MCP servers run with your full filesystem and network access, because no sandbox is active. Only trust folders you know.',
+    rows: [
+      { label: 'Folder', value: root },
+      ...hooks.map((hook) => ({
+        label: `Hook outside the sandbox (${hook.event})`,
+        value: hook.command,
+      })),
+      ...configs.map((server) => ({
+        label: `MCP server “${server.name}”`,
+        value: mcpServerLine(server),
+      })),
+    ],
+    approveLabel: 'Trust project',
+  }
+}
+
+/** Reloading starts a trusted project's MCP servers that changed since approval. */
+export function projectMcpReloadConfirmation(
+  root: string,
+  configs: readonly McpServerConfig[],
+): HighRiskConfirmation {
+  return {
+    title: 'Start this project’s changed MCP servers?',
+    summary:
+      'The project’s MCP configuration changed since you approved it. These commands will run with your full account access.',
+    rows: [
+      { label: 'Folder', value: root },
+      ...configs.map((server) => ({
+        label: `MCP server “${server.name}”`,
+        value: mcpServerLine(server),
+      })),
+    ],
+    approveLabel: 'Start servers',
+  }
+}
+
+interface SecretEntry {
+  key: string
+  value?: string | undefined
+}
+
+function secretLines(entries: readonly SecretEntry[]): string {
+  return entries.map((entry) => `${entry.key}=${entry.value ?? '(saved value kept)'}`).join('\n')
+}
+
+/**
+ * A stdio server is a command Copse starts; an HTTP server that keeps a saved
+ * header sends that secret to the (possibly new) address. Other HTTP servers
+ * only receive tool calls and need no extra confirmation.
+ */
+export function userMcpServerConfirmation(
+  input:
+    | {
+        transport: 'stdio'
+        name: string
+        command: string
+        args: string[]
+        cwd?: string | undefined
+        env: SecretEntry[]
+      }
+    | { transport: 'http'; name: string; url: string; headers: SecretEntry[] },
+): HighRiskConfirmation | null {
+  if (input.transport === 'http') {
+    const kept = input.headers.filter((header) => header.value === undefined)
+    if (kept.length === 0) return null
+    return {
+      title: 'Send saved MCP credentials to this address?',
+      summary: 'The saved header values below will be sent with every request to this server.',
+      rows: [
+        { label: 'Server', value: input.name },
+        { label: 'Address', value: input.url },
+        { label: 'Saved headers sent', value: kept.map((header) => header.key).join(', ') },
+      ],
+      approveLabel: 'Save server',
+    }
+  }
+  const rows: HighRiskConfirmRow[] = [
+    { label: 'Server', value: input.name },
+    { label: 'Command', value: commandLine(input.command, input.args) },
+  ]
+  if (input.cwd) rows.push({ label: 'Folder', value: input.cwd })
+  if (input.env.length > 0) rows.push({ label: 'Environment', value: secretLines(input.env) })
+  return {
+    title: 'Run this MCP server?',
+    summary:
+      'Copse will start this command now and whenever MCP servers load. It runs with your full account access.',
+    rows,
+    approveLabel: 'Save and start',
+  }
+}
+
+/** A terminal PTY is outside the sandbox; asked once per folder until Copse quits. */
+export function unsandboxedTerminalConfirmation(root: string): HighRiskConfirmation {
+  return {
+    title: 'Open a terminal outside the sandbox?',
+    summary:
+      'Commands in this terminal run with your full account access. Copse asks once per folder until you quit.',
+    rows: [{ label: 'Folder', value: root }],
+    approveLabel: 'Open terminal',
+  }
+}
+
+/** Build tooling runs project scripts outside the sandbox; asked once per checkout per run. */
+export function hostToolingConfirmation(
+  tool: 'app' | 'apple',
+  action: string,
+  root: string,
+): HighRiskConfirmation {
+  return {
+    title:
+      tool === 'apple' ? 'Run Xcode outside the sandbox?' : 'Run app tooling outside the sandbox?',
+    summary:
+      'Project build scripts may run with your full account access. Copse asks once per checkout until you quit.',
+    rows: [
+      { label: 'Action', value: action },
+      { label: 'Checkout', value: root },
+    ],
+    approveLabel: 'Continue',
+  }
+}
+
+export function alwaysAllowToolsConfirmation(toolIds: readonly string[]): HighRiskConfirmation {
+  return {
+    title: toolIds.length === 1 ? 'Always allow this tool?' : 'Always allow these tools?',
+    summary: 'They will run without asking, in every thread, until you change this in Settings.',
+    rows: [{ label: toolIds.length === 1 ? 'Tool' : 'Tools', value: toolIds.join('\n') }],
+    approveLabel: 'Always allow',
+  }
+}
+
+export function rememberedApprovalConfirmation(request: {
+  title: string
+  body?: string | undefined
+  rememberSubject?: string | undefined
+  rememberLabel?: string | undefined
+}): HighRiskConfirmation {
+  const rows: HighRiskConfirmRow[] = [
+    {
+      label: 'Allow from now on',
+      value: request.rememberSubject ?? request.rememberLabel ?? request.title,
+    },
+  ]
+  if (request.body) rows.push({ label: 'This request', value: request.body })
+  return {
+    title: 'Stop asking for this?',
+    summary: 'Copse will allow matching requests without asking, until you remove it in Settings.',
+    rows,
+    approveLabel: 'Always allow',
+  }
+}
+
+export function environmentPermissionsConfirmation(
+  root: string,
+  changes: readonly { kind: string; value: string; label: string }[],
+): HighRiskConfirmation {
+  return {
+    title: 'Apply these environment permissions?',
+    summary: 'Commands in this project will get the access below without asking.',
+    rows: [
+      { label: 'Project', value: root },
+      ...changes.map((change) => ({
+        label: change.label,
+        value: change.value,
+      })),
+    ],
+    approveLabel: 'Apply permissions',
+  }
+}
+
+type AutomationPermission =
+  | { kind: 'copse-action' | 'mcp-tool'; toolName: string }
+  | { kind: 'worktree-preparation'; toolName: 'prepare_worktree'; directory: string }
+
+function automationPermissionKey(permission: AutomationPermission): string {
+  return permission.kind === 'worktree-preparation'
+    ? `${permission.kind}\0${permission.directory}`
+    : `${permission.kind}\0${permission.toolName}`
+}
+
+function automationPermissionText(permission: AutomationPermission): string {
+  if (permission.kind === 'worktree-preparation')
+    return `Prepare worktrees in ${permission.directory}`
+  return permission.kind === 'mcp-tool' ? `MCP tool ${permission.toolName}` : permission.toolName
+}
+
+/** An automation runs unattended; a grant it did not have before is asked about. */
+export function automationGrantConfirmation(
+  name: string,
+  before: readonly AutomationPermission[],
+  after: readonly AutomationPermission[],
+): HighRiskConfirmation | null {
+  const had = new Set(before.map(automationPermissionKey))
+  const added = after.filter((permission) => !had.has(automationPermissionKey(permission)))
+  if (added.length === 0) return null
+  return {
+    title: 'Let this automation act without asking?',
+    summary: 'It runs unattended, and will use these tools without a prompt.',
+    rows: [
+      { label: 'Automation', value: name },
+      { label: 'New permissions', value: added.map(automationPermissionText).join('\n') },
+    ],
+    approveLabel: 'Save automation',
+  }
+}
+
+export function pluginInstallConfirmation(review: {
+  operation: 'install' | 'update'
+  name: string
+  publisher: string
+  skillCount: number
+  mcpServers: readonly { name: string; transport: string; target: string }[]
+  warnings: readonly string[]
+}): HighRiskConfirmation {
+  const rows: HighRiskConfirmRow[] = [
+    { label: 'Plugin', value: `${review.name} by ${review.publisher}` },
+  ]
+  if (review.mcpServers.length > 0) {
+    rows.push({
+      label: 'MCP servers it starts',
+      value: review.mcpServers.map((server) => `${server.name}: ${server.target}`).join('\n'),
+    })
+  }
+  rows.push({ label: 'Skills', value: String(review.skillCount) })
+  for (const warning of review.warnings) rows.push({ label: 'Warning', value: warning })
+  const verb = review.operation === 'install' ? 'Install' : 'Update'
+  return {
+    title: `${verb} ${review.name}?`,
+    summary:
+      review.mcpServers.length > 0
+        ? 'Its MCP servers will run with your full account access.'
+        : 'Its skills will be available to agents in every project.',
+    rows,
+    approveLabel: `${verb} plugin`,
+  }
+}
+
+/** A device with control access can send prompts and answer approvals. */
+export function mobileControlConfirmation(
+  device: string,
+  pairingCode?: string,
+): HighRiskConfirmation {
+  const rows: HighRiskConfirmRow[] = [{ label: 'Device', value: device }]
+  if (pairingCode) rows.push({ label: 'Pairing code', value: pairingCode })
+  return {
+    title: 'Let this phone control Copse?',
+    summary:
+      'It will be able to send prompts and answer permission requests for you. Check the code matches the one on the phone.',
+    rows,
+    approveLabel: 'Allow control',
+  }
+}
+
+/** Remembers which once-per-run questions were already answered yes. */
+export class OncePerRun {
+  private readonly approved = new Set<string>()
+
+  has(scope: string, key: string): boolean {
+    return this.approved.has(`${scope}\0${key}`)
+  }
+
+  add(scope: string, key: string): void {
+    this.approved.add(`${scope}\0${key}`)
+  }
+}
+
+export const unsandboxedHostApprovals = new OncePerRun()

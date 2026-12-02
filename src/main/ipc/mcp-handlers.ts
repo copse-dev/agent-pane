@@ -26,13 +26,21 @@ import {
   reloadMcpServers,
   setMcpServerUserEnabled,
 } from '../services/mcp/mcp-registry.ts'
-import { approveProjectMcpConfig } from '../services/mcp/project-mcp-consent.ts'
+import {
+  approveProjectMcpConfig,
+  isProjectMcpConfigApproved,
+} from '../services/mcp/project-mcp-consent.ts'
 import { isWorkspaceTrusted } from '../services/security/workspace-trust.ts'
 import { getWorkspaceRoot } from '../services/workspace.ts'
 import { getPluginService } from '../services/plugins/plugin-service.ts'
 import type { ToolRegistry } from '../services/tool-registry.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import {
+  projectMcpReloadConfirmation,
+  userMcpServerConfirmation,
+} from '../services/high-risk-confirmations.ts'
 import {
   externalLinkConfirmationDetail,
   openExternalWithConsent,
@@ -48,6 +56,19 @@ export function registerMcpHandlers(win: BrowserWindow, registry: ToolRegistry):
     const root = getWorkspaceRoot()
     const projectConsent =
       root && isWorkspaceTrusted(root) ? await readProjectMcpConsent(root) : null
+    // A trusted project whose MCP configuration changed since it was approved
+    // would start new repository-supplied commands: Copse's own window asks.
+    if (
+      projectConsent &&
+      projectConsent.configs.length > 0 &&
+      !isProjectMcpConfigApproved(projectConsent) &&
+      !(await confirmHighRiskAction(
+        event.sender,
+        projectMcpReloadConfirmation(projectConsent.root, projectConsent.configs),
+      ))
+    ) {
+      throw new Error('MCP reload was not confirmed')
+    }
     if (
       !(await confirmNativeAction(event.sender, {
         title: 'Reload MCP servers?',
@@ -183,7 +204,12 @@ export function registerMcpHandlers(win: BrowserWindow, registry: ToolRegistry):
       z.tuple([mcpUserServerInputSchema, zMcpServerName.optional()]),
       [input, previousName],
     )
+    const highRisk = userMcpServerConfirmation(parsedInput)
+    if (highRisk && !(await confirmHighRiskAction(event.sender, highRisk))) {
+      throw new Error('MCP server configuration was not confirmed')
+    }
     if (
+      !highRisk &&
       !(await confirmNativeAction(event.sender, {
         title: 'Save MCP server?',
         detail: `Save and load this user MCP server configuration?\n\n${JSON.stringify(parsedInput, null, 2)}`,
