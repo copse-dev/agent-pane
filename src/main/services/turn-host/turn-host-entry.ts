@@ -46,7 +46,7 @@ import {
   MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
   mobileServedAfterQuit,
 } from './host-mobile.ts'
-import { HostPhoneMessages } from './host-phone-messages.ts'
+import { HostPhoneMessages, type ThreadRefusal } from './host-phone-messages.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
 
@@ -219,6 +219,7 @@ async function main(): Promise<number> {
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
     holdsUp: (): boolean => schedules?.holdsUp() === true || mobile?.holdsUp() === true,
+    pendingWork: (): boolean => phoneMessages?.pending === true,
     handedBack: async (): Promise<void> => {
       await Promise.all([schedules?.settled(), mobile?.handBack()])
     },
@@ -370,6 +371,9 @@ async function phoneDecisions(): Promise<HostPhoneDecisions> {
   }
 }
 
+/** Messages paired phones sent while the app is closed (R7 step 3), once Mobile Companion starts. */
+let phoneMessages: HostPhoneMessages | null = null
+
 /**
  * Serve the paired phones from here while no app is open and the user asked
  * for it (R7 step 1). The app's own listener takes over when it attaches.
@@ -379,7 +383,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     { getSetting },
     { mobileCompanionEnabled, startHostMobileServer },
     { setMobileChatSubmitter },
-    { getThreadMeta, updateMetaOrThrow },
+    { getProjectThread, getThreadMeta, updateMetaOrThrow },
     { createHeadlessAutomationRun },
     { loadThreadSelection },
   ] = await Promise.all([
@@ -392,40 +396,64 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
   ])
   // A message from the phone runs here as a turn the host holds, as a
   // schedule's does; its approvals and questions go to the phone.
+  const refusal = async (projectId: string, threadId: string): Promise<ThreadRefusal> => {
+    const meta = await getThreadMeta(projectId, threadId)
+    if (meta === null) return 'missing'
+    if (meta.archivedAt !== undefined) return 'archived'
+    // A thread with no messages and no checkout yet is set up by the app.
+    if (
+      meta.worktreeChoice === undefined &&
+      (await getProjectThread(projectId, threadId))?.messages.length === 0
+    )
+      return 'needs-checkout'
+    return null
+  }
   const messages = new HostPhoneMessages({
     busy: (projectId, threadId): boolean => host.runsThread(projectId, threadId),
-    exists: async (projectId, threadId): Promise<boolean> =>
-      (await getThreadMeta(projectId, threadId)) !== null,
-    run: async (projectId, threadId, text): Promise<void> => {
+    accepting: (): boolean => !host.isRetiring,
+    refusal,
+    run: async (projectId, threadId, text): Promise<'ran' | 'busy'> => {
       const run = createHeadlessAutomationRun(projectId, threadId)
-      await run.appendUserMessage(text)
-      await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
+      // The chat's model and reasoning, as the renderer would send them. No
+      // execution mode: the chat's mode lives in the window, so a turn sent
+      // without it runs Copse managed, with Copse's approvals.
+      const selection = await loadThreadSelection(projectId, threadId)
+      const written = { started: false }
       try {
-        await host.runScheduledTurn(
+        const result = await host.runPhoneTurn(
           {
             projectId,
             threadId,
-            // The chat's model and reasoning, as the renderer would send them.
-            // No execution mode: a turn without the chat open runs Copse managed.
-            payload: {
-              userContent: text,
-              invokedSkills: [],
-              priorTodos: [],
-              ...(await loadThreadSelection(projectId, threadId)),
-            },
+            payload: { userContent: text, invokedSkills: [], priorTodos: [], ...selection },
           },
           run.host,
+          async (): Promise<void> => {
+            // Checked again now the thread is held: it may have changed while the message waited.
+            const refused = await refusal(projectId, threadId)
+            if (refused !== null) throw new Error(`the thread is ${refused}`)
+            written.started = true
+            await run.appendUserMessage(text)
+            await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
+          },
         )
+        if (result === 'busy') return 'busy'
         await run.flush()
-        await updateMetaOrThrow(projectId, threadId, { status: 'idle' })
+        // A turn that failed without throwing still shows as failed.
+        await updateMetaOrThrow(projectId, threadId, {
+          status: run.failure() === null ? 'idle' : 'error',
+        })
+        return 'ran'
       } catch (error) {
-        await run.flush().catch(() => undefined)
-        await updateMetaOrThrow(projectId, threadId, { status: 'error' }).catch(() => undefined)
+        if (written.started) {
+          await run.flush().catch(() => undefined)
+          await updateMetaOrThrow(projectId, threadId, { status: 'error' }).catch(() => undefined)
+        }
         throw error
       }
     },
     log,
   })
+  phoneMessages = messages
   setMobileChatSubmitter((message) => messages.submit(message))
   const mobile = new HostMobile({
     // A retiring host serves no phone: the newer app it makes way for does.

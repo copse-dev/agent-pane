@@ -4,28 +4,45 @@
  * a turn on the thread it names, after any turn already running there, so the
  * phone can keep a conversation going with no desktop window.
  *
- * Starting a new thread, and sending an image, still need the desktop: a new
- * thread needs its checkout set up, which the app does.
+ * What the app's own phone path does first stays with the app: starting a new
+ * thread or a thread with no checkout yet (the app prepares it), and sending an
+ * image. Archived threads are refused, as the app refuses them.
  */
 
 import type { MobileChatCommand, MobileChatResult } from '../../../shared/mobile-chat.ts'
 
-/** How long the host waits before looking again at a thread a turn still holds. */
+/** How long the host waits before trying again on a thread a turn still holds. */
 const BUSY_RETRY_MS = 1_000
+/** Messages one thread may have waiting or running at once. */
+const PER_THREAD_LIMIT = 3
+
+/** Why the host leaves a thread to the desktop, or null when it can run the message. */
+export type ThreadRefusal = 'missing' | 'archived' | 'needs-checkout' | null
 
 export interface HostPhoneMessageDependencies {
   /** Whether a turn holds the thread now. */
   busy: (projectId: string, threadId: string) => boolean
-  /** Whether the thread is saved in the profile. */
-  exists: (projectId: string, threadId: string) => Promise<boolean>
-  /** Add the message to the thread's transcript and run the turn it starts. */
-  run: (projectId: string, threadId: string, text: string) => Promise<void>
+  /** Whether the host can take messages at all: not while it is retiring. */
+  accepting: () => boolean
+  /** Whether the host can run a message on this thread. */
+  refusal: (projectId: string, threadId: string) => Promise<ThreadRefusal>
+  /**
+   * Claim the thread, then write the message and run the turn it starts.
+   * Resolves `busy`, having written nothing, when a turn took the thread first.
+   */
+  run: (projectId: string, threadId: string, text: string) => Promise<'ran' | 'busy'>
   log: (line: string) => void
   /** Tests replace it. */
   wait?: (ms: number) => Promise<void>
 }
 
 type PhoneMessage = Omit<MobileChatCommand, 'id' | 'expiresAt'>
+
+const REFUSALS: Record<Exclude<ThreadRefusal, null>, string> = {
+  missing: 'That thread is not on this computer.',
+  archived: 'Thread unavailable.',
+  'needs-checkout': 'Open Copse on the desktop to start this thread.',
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -35,8 +52,8 @@ function delay(ms: number): Promise<void> {
 
 export class HostPhoneMessages {
   private readonly deps: HostPhoneMessageDependencies
-  /** The last message waiting or running for each thread; the next runs after it. */
-  private readonly tails = new Map<string, Promise<void>>()
+  /** Each thread's last message waiting or running; the next runs after it. */
+  private readonly tails = new Map<string, { tail: Promise<void>; count: number }>()
 
   constructor(deps: HostPhoneMessageDependencies) {
     this.deps = deps
@@ -49,33 +66,48 @@ export class HostPhoneMessages {
 
   async submit(message: PhoneMessage): Promise<MobileChatResult> {
     const { projectId, threadId, text } = message
+    if (!this.deps.accepting())
+      return { ok: false, error: 'Open the Copse desktop window to send a message.' }
     if (threadId === null)
       return { ok: false, error: 'Open Copse on the desktop to start a new thread.' }
     if (message.image !== undefined)
       return { ok: false, error: 'Open Copse on the desktop to send an image.' }
-    if (!(await this.deps.exists(projectId, threadId)))
-      return { ok: false, error: 'That thread is not on this computer.' }
+    const refusal = await this.deps.refusal(projectId, threadId)
+    if (refusal !== null) return { ok: false, error: REFUSALS[refusal] }
     const key = `${projectId}\0${threadId}`
     const before = this.tails.get(key)
+    if ((before?.count ?? 0) >= PER_THREAD_LIMIT)
+      return {
+        ok: false,
+        error: 'Messages are already waiting on this thread. Try again once they have run.',
+      }
     const queued = before !== undefined || this.deps.busy(projectId, threadId)
-    const next = (before ?? Promise.resolve()).then(async () => {
-      await this.whenFree(projectId, threadId)
-      await this.deps.run(projectId, threadId, text)
-    })
-    const tail = next.catch((error: unknown) => {
-      this.deps.log(
-        `thread ${threadId}: phone message failed: ${error instanceof Error ? error.message : String(error)}`,
-      )
-    })
-    this.tails.set(key, tail)
+    const tail = (before?.tail ?? Promise.resolve())
+      .then(() => this.runWhenFree(projectId, threadId, text))
+      .catch((error: unknown) => {
+        this.deps.log(
+          `thread ${threadId}: phone message failed: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+    const entry = { tail, count: (before?.count ?? 0) + 1 }
+    this.tails.set(key, entry)
     void tail.then(() => {
-      if (this.tails.get(key) === tail) this.tails.delete(key)
+      const current = this.tails.get(key)
+      if (current === undefined) return
+      if (current.tail === tail) this.tails.delete(key)
+      else current.count--
     })
     return { ok: true, threadId, queued }
   }
 
-  /** Settles once no turn holds the thread: a schedule or a wake may be running there. */
-  private async whenFree(projectId: string, threadId: string): Promise<void> {
-    while (this.deps.busy(projectId, threadId)) await (this.deps.wait ?? delay)(BUSY_RETRY_MS)
+  /** Run once no turn holds the thread: a schedule or a wake may be running there. */
+  private async runWhenFree(projectId: string, threadId: string, text: string): Promise<void> {
+    const wait = this.deps.wait ?? delay
+    for (;;) {
+      if (!this.deps.busy(projectId, threadId)) {
+        if ((await this.deps.run(projectId, threadId, text)) === 'ran') return
+      }
+      await wait(BUSY_RETRY_MS)
+    }
   }
 }

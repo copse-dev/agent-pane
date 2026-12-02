@@ -138,6 +138,11 @@ export interface TurnHostDependencies {
    */
   holdsUp?: () => boolean
   /**
+   * Work the host accepted but has not started, such as a phone message
+   * waiting for its thread: it keeps even a retiring host up.
+   */
+  pendingWork?: () => boolean
+  /**
    * Settles once what the host did for a closed app is handed back: a
    * schedule's minute it started has recorded its run, and the phone listener
    * it held is closed. An attaching app is told `attached` only after it, so it
@@ -528,6 +533,43 @@ export class TurnHost {
       this.running.delete(turnKey)
       this.armIdle()
       this.deps.log(`thread ${threadId}: scheduled run ended`)
+    }
+  }
+
+  /**
+   * A message a paired phone sent while no app is open (R7 step 3). The thread
+   * is claimed before `start` writes the message, so no other turn can take it
+   * in between, and an agent the app still holds for it is let go first.
+   * Resolves `busy`, having written nothing, when a turn already holds it.
+   */
+  async runPhoneTurn(
+    request: AgentDispatchRequest,
+    sink: AgentHost<StreamChunk>,
+    start: () => Promise<void>,
+  ): Promise<'ran' | 'busy'> {
+    const { projectId, threadId } = request
+    const turnKey = key(projectId, threadId)
+    if (this.runsThread(projectId, threadId)) return 'busy'
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: phone message starting`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal)))
+        throw new Error("the app's agent for the thread stayed busy")
+      await start()
+      this.dispatcher.forgetHistory(projectId, threadId)
+      await this.withPrompts(projectId, threadId, stopped.signal, () =>
+        this.dispatcher.dispatch(request, sink),
+      )
+      return 'ran'
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.running.delete(turnKey)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: phone message ended`)
     }
   }
 
@@ -1006,7 +1048,7 @@ export class TurnHost {
     // A retiring host has nothing more to wait for once its turns are over,
     // and its agents' turns they started themselves.
     if (this.retiring) {
-      if (!this.agentsStillBusy()) {
+      if (!this.agentsStillBusy() && this.deps.pendingWork?.() !== true) {
         this.deps.onIdle()
         return
       }
@@ -1025,6 +1067,7 @@ export class TurnHost {
       if (
         listBackgroundProcessPids().length > 0 ||
         this.agentsStillBusy() ||
+        this.deps.pendingWork?.() === true ||
         this.deps.holdsUp?.() === true
       )
         this.armIdle()

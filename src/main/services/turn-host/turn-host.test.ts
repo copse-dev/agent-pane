@@ -797,6 +797,44 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("writes a phone's message only once it holds the thread, and leaves a held thread alone", async () => {
+    await saveProjectThread('p1', idleThread('phone'))
+    const { host: turnHost } = host()
+    const request = {
+      projectId: 'p1',
+      threadId: 'phone',
+      payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+    }
+    const order: string[] = []
+    const run = turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push(turnHost.runsThread('p1', 'phone') ? 'held' : 'free')
+      return Promise.resolve()
+    })
+    const second = await turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push('second')
+      return Promise.resolve()
+    })
+    assert.equal(second, 'busy')
+    assert.equal(await run, 'ran')
+    assert.deepEqual(order, ['held'])
+    assert.equal(turnHost.runsThread('p1', 'phone'), false)
+    turnHost.dispose()
+  })
+
+  it('keeps a retiring host up while a phone message waits', (context) => {
+    let idle = 0
+    let waiting = true
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), pendingWork: () => waiting })
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    turnHost.retire()
+    context.mock.timers.tick(60_000)
+    assert.equal(idle, 0)
+    waiting = false
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
   it('stays up for the schedules it runs with no app attached', (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0
