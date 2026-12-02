@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { describe, it } from 'node:test'
 import type { Thread } from '@shared/types/thread.ts'
 import type { HostDispatchRecord } from './host-dispatch-record.ts'
 import type { AppToHost, HostToApp, TurnHostConnection } from './turn-host-protocol.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
+import { createAutomationBudget } from '../automations/automation-budget.ts'
 import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 
 const childThread: Thread = {
@@ -249,6 +251,23 @@ describe('TurnHostLink', () => {
     assert.match(logged.join('\n'), /plugin runtimes/)
     assert.equal(await line.run('p1', 't1', 'Hello', plain), 'host')
     assert.equal(dispatched(host), 1)
+  })
+
+  it('keeps a thread with a model allowance in the app, where calls reserve against it', async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t !== 'dispatch') return
+      reply({ t: 'accepted', id: message.id, threadId: message.threadId })
+      reply({ t: 'ended', id: message.id, threadId: message.threadId })
+    }
+    const threadId = randomUUID()
+    await createAutomationBudget('turn-host-link-tests', threadId, 1)
+    const logged: string[] = []
+    const { link: line } = link(host, { log: (entry) => logged.push(entry) })
+    assert.equal(await line.run('turn-host-link-tests', threadId, 'Hello', PLAIN), 'app')
+    assert.equal(dispatched(host), 0)
+    assert.match(logged.join('\n'), /model allowance/)
+    assert.equal(await line.run('turn-host-link-tests', randomUUID(), 'Hello', PLAIN), 'host')
   })
 
   it('sends a host that said nothing about itself no turn that names its needs', async () => {
