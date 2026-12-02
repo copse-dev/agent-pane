@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-J4NVOFOT.js";
+} from "./chunks/chunk-WND5Q2GK.js";
 import "./chunks/chunk-X6JZSFJR.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -6768,6 +6768,10 @@ function createDemoApi(scenario2, options = {}) {
         return resolvedVoid();
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on) => {
+        settings.set("schedulesRunWhileClosed", on);
+        return resolved("saved");
+      },
       revokeSandboxReadFolder: (projectRoot, folder) => {
         const key = "sandboxReadProjectFolders";
         const current = settings.get(key);
@@ -7671,7 +7675,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-USMXJORI.js").then(async (main) => {
+    void import("./chunks/main-LTSDLHJB.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
