@@ -246,6 +246,8 @@ export class ContainerRunService {
   private readonly detachedRuntimes = new Set<string>()
   /** Who answers each live run's questions, by thread (R5). */
   private readonly attendances = new Map<string, WindowAttendance>()
+  /** How to send each running guest a follow-up, while its link is up (R5 step 3). */
+  private readonly followUps = new Map<string, (text: string) => Promise<boolean>>()
   private liveHosts: Promise<ListedRunHost[]> | null = null
   private supervisor: TaskSupervisor | null = null
   private readonly deps: RunDependencies
@@ -405,6 +407,10 @@ export class ContainerRunService {
         if (progress.phase !== 'finished' && progress.phase !== 'failed') {
           this.update(progress, { phase })
         }
+      },
+      onFollowUps: (send): void => {
+        if (send) this.followUps.set(progress.threadId, send)
+        else this.followUps.delete(progress.threadId)
       },
       onTranscript: (transcript): void => {
         if (progress.phase !== 'finished' && progress.phase !== 'failed') {
@@ -586,6 +592,25 @@ export class ContainerRunService {
       return this.get(threadId)
     }
     return this.stopRuntime(threadId)
+  }
+
+  /**
+   * Send a live run a follow-up for its next turn: true once the guest took
+   * it, false when the run cannot take one (not running yet, or ending).
+   */
+  async followUp(threadId: string, text: string): Promise<boolean> {
+    const send = this.isActive(threadId) ? this.followUps.get(threadId) : undefined
+    if (!send) return false
+    const taken = await send(text)
+    const progress = this.runs.get(threadId)
+    if (taken && progress) {
+      this.update(progress, {
+        log: [...progress.log, '[thread-container] follow-up from the window queued'].slice(
+          -LOG_TAIL,
+        ),
+      })
+    }
+    return taken
   }
 
   /**

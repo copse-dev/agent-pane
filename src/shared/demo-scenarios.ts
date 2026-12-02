@@ -1252,6 +1252,13 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
           createdAt: FIXED_TIME + 60_000,
         },
         {
+          id: 'follow-up-1',
+          role: 'user',
+          content: 'Leave the suppressions in the test helpers alone.',
+          toolCalls: [],
+          createdAt: FIXED_TIME + 3 * 60_000,
+        },
+        {
           id: 'guest-2',
           role: 'assistant',
           content: 'Removing the eleven stale suppressions, then running the lint again.',

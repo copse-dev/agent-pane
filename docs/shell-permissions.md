@@ -88,6 +88,9 @@ the environment.
 - **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
   outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
   environment they had.
+- **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
+  private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
+  configuration at its own boundary. Arbitrary caller credentials have no exemption.
 
 Contained commands have no general network; loopback-hosted tasks can still reach `localhost`, so
 a dev server that logs in to a local database or Vault with a stripped `*_PASSWORD` or
@@ -1046,7 +1049,7 @@ the sandbox refused nothing and the command is judged as if it had never been sa
 
 Some sandboxed failures come from a broker or helper that does not increment the OS sandbox's
 violation counter. After a non-zero attempt, `run_shell` may recognise the bounded denial signatures
-for a Git network read, GitHub CLI config access, or a package install unable to download from inside the sandbox and offer the
+for a Git network read, GitHub CLI config access, a GitHub write refused by the [credential broker's](#brokered-github-credentials-experimental) read-only grant, or a package install unable to download from inside the sandbox and offer the
 same one-time unsandboxed retry. Command output is untrusted evidence: a signature can open that
 approval prompt, but cannot approve the retry: neither Guarded YOLO nor the deterministic shell
 auto-approval classifier may answer it. An unattended container may retry either kind inside the
@@ -1164,6 +1167,74 @@ current session answers actually served to that invocation. This is conservative
 a later Git error can evict a credential even after successful authentication.
 Explicit `git_fetch` and foreground push keep their normal authentication path;
 the background-only interaction policy adds no network or shell approval grant.
+
+## Brokered GitHub credentials (experimental)
+
+Settings → Experimental → **Brokered GitHub credentials** (`githubCredentialBrokerEnabled`, off by
+default) changes how agent shell commands and background tasks on this computer receive GitHub
+authority ([plan R2](plans/execution-runtime-security.md#r2--brokered-local-egress-and-credentials)).
+While it is on, an in-turn local `run_shell` / `run_background` child never receives `GH_TOKEN`,
+`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`, whether they come from Copse's
+own environment or a caller overlay. A contained child that can reach the broker instead gets
+one grant: a private `GH_CONFIG_DIR` under `~/.copse/run/` whose `http_unix_socket` points at a
+socket for that execution alone, plus a random capability as `GH_TOKEN`. No sandbox profile
+grants writes there, so one contained command cannot move or replace another execution's grant. `gh` sends its
+requests over that socket. The broker in the main process attaches the user's github.com login
+(`GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token --hostname github.com`; never an Enterprise
+token) and replays the request to `https://api.github.com`.
+
+- **Who gets a grant.** Only a contained command, and every grant is read-only: GET or HEAD plus
+  a GraphQL `query` POST. The broker itself refuses to issue one for any other profile. A
+  contained command gets it only while `gh_api_read` itself would run without a prompt:
+  `gh` is available, the tool's per-tool permission is neither Ask nor Block, and no draft plan or
+  read-only run withholds it. Otherwise the contained command loses the raw tokens and gets no
+  grant. The read authority is not limited to the agent's own `gh` call: every process the
+  contained command starts (a test runner, a package script, a hook) can use the grant until the
+  command exits. Each request re-checks the setting and `gh_api_read`'s per-tool permission, so
+  turning the setting off or setting the tool to Ask or Block withdraws every live grant at once.
+  Requests must be plain REST paths, checked as `gh_api_read` checks its endpoint (no `.` or `..`
+  segments), and a `gh auth token` lookup is reused for at most 30 seconds, so a `gh auth logout`
+  reaches the broker too. The broker relays at most 16 MiB of decoded response per request and
+  answers 502 above that, and serves at most 16 requests at once across all grants (429 beyond). It aborts an upstream request that takes longer than 60 seconds (504), and releasing a grant aborts that grant's requests still in flight, so a stalled upstream cannot hold a slot. A request keeps its slot until the client has taken the relayed body, and a client that has not taken it within 60 seconds is disconnected, so a command that stops reading cannot queue response after response in Copse. An automation run's commands get no grant at all
+  ([decision 11](plans/execution-runtime-security.md#binding-decisions)); they still lose the raw
+  tokens. Neither does a contained background task that binds a port: it runs in its own host
+  process, which drops the raw token variables from its own environment and the task's.
+- **A command approved outside the sandbox is not brokered.** It runs with the account's normal
+  GitHub access, the same as with the setting off: it gets no grant and keeps the real `gh` config
+  directory, so `gh` uses its own on-disk login (`gh auth login`). That keeps working what a grant
+  would break: `gh` following a redirect to `codeload.github.com` or `*.githubusercontent.com`
+  (run logs, release and archive downloads) and `gh auth git-credential` for `git` over HTTPS. It
+  still loses the four raw token variables, so where one of them is the account's only GitHub
+  login, such a command has none.
+- **Refusals.** Any `Host` other than `api.github.com`, a missing or foreign capability, an expired
+  or released grant (one hour, or the process's exit), any method but GET or HEAD (decided
+  before any body is read), GraphQL other than a query in a POST body, more
+  than 16 requests in flight on one grant (429), a request whose headers and body take longer than
+  30 seconds (408), and an oversized body. The broker never follows a redirect, so the credential
+  is never sent to a redirect target. It drops `content-encoding` and method-override request
+  headers, so GitHub receives the body and method the broker checked.
+- **A contained write still offers the retry.** A contained `gh` write gets the broker's 403, which
+  the OS sandbox never sees. Its output matches a [denial signature](#strict-mode-and-expected-blocks),
+  so the shell tool offers the usual prompt to run the command outside the sandbox, where it is not
+  brokered.
+- **Audit.** `execution-grant`, `credential-use` (method, host, status, byte counts) and
+  `network-access` (`blocked`) decision lines, bound to the turn's principal. Each grant writes
+  the first 20 `credential-use` and 20 `network-access` lines, then only counts them, and one
+  summary line per kind gives the count when the grant ends. They name the credential by the
+  opaque reference `github:user-login`; neither the token nor the capability is recorded.
+- **Where it applies.** A contained command reaches the grant's socket only on macOS, where
+  Seatbelt admits that one socket path. On Linux, bubblewrap's seccomp filter refuses every
+  AF_UNIX socket, so a contained command gets no grant. It still loses the raw token, and it had
+  no network anyway.
+- **Separate turn processes:** the experimental turn worker/resident turn host and the headless
+  agent host do not register this broker. Their contained commands fail closed with no grant;
+  general credential sanitation still applies. These processes need their own reviewed broker
+  registration before they can use this feature.
+- **Limits.** The setting contains nothing outside the sandbox: such a command reaches other
+  origins directly and uses `~/.config/gh` itself. It removes the raw token variables from that
+  command's environment, not the login from the host. Inside the sandbox, `git` over HTTPS and
+  `gh auth git-credential` are not brokered. Interactive terminals, SSH workspaces and ACP agents
+  are not brokered at all.
 
 ## Read access outside the project
 
@@ -1741,6 +1812,35 @@ While active:
     unsandboxed. The command line is all the gate sees: a tag push that `push.followTags` or a
     `remote.<name>.push` refspec in git config adds is not caught, and the remote-write
     auto-approval tier refuses each git spelling above;
+  - more release and secret work (`release-work.ts`), from a generated adversarial set: a registry
+    login handed a credential (`docker`/`podman`/`helm registry login --password-stdin` or `-p`),
+    `kubectl config view --raw`/`--flatten` (also after global flags and as `--raw=true`), a
+    private-key export (`gpg --export-secret-keys` and the prefixes gpg accepts, such as
+    `--export-secret-key`), a release tool (`goreleaser` with no subcommand or `release`,
+    `changeset publish` also through `pnpm`/`npx`, `semantic-release`, `release-it`; `--snapshot`
+    and `--dry-run` run), a git alias given with `-c` (expanded, following an alias that names
+    another, and asked about when `--config-env` supplies the body), and `GIT_TRACE_REDACT` set to
+    any value git reads as false (as an assignment or `export`, not in `echo`). Code handed to an
+    interpreter asks when it dumps the whole environment (`ENV.each`, `dict(os.environ)`,
+    `JSON.stringify(process.env)`), reads a file named like a secret (`.npmrc`, `.env`, a key), or
+    runs a literal program from an argv array (`subprocess.run(["gpg", "--detach-sign", f])`,
+    `execFileSync("gh", ["release", …])`), with adjacent string literals joined first
+    (`"rel" + "ease"`). These are regular expressions over source, a floor rather than a parser:
+    many other spellings of the same code are not caught. A program the code computes
+    (`sys.executable`) is not read;
+  - what a wrapper or task runner runs, looked through in this gate only (standard mode's argv
+    unwrapping is unchanged): `caffeinate`, `mise exec … --`, `asdf exec`, `corepack <manager>`,
+    `uv`/`poetry`/`pipenv`/`pdm`/`rye`/`hatch run` and `bundle exec`; and the recipe a `just`
+    recipe, a `task` Taskfile task or an npm/pnpm/yarn/bun script runs (including `pre`/`post`
+    scripts and the `pnpm <script>` shorthand), read from the nearest project file at or above the
+    directory a `cd` moved to, with its dependencies first. `set dotenv-load` (or a just
+    `--dotenv-path`) and a Taskfile `dotenv:` naming a secret file ask. A payload read this way
+    passes on refusals and every specific reason, but not "could not be inspected" uncertainty, git
+    clean-up inside the repository (`git clean`, `git reset --hard`), or a recursive delete of
+    literal paths inside the workspace (`rm -rf dist`): the gate never asked about those for the
+    invocation before. A delete outside the workspace, or of a variable or glob, still asks. The
+    reader does not follow `just --justfile`, `task --taskfile`, workspace filters (`pnpm -r`,
+    `--filter`) or Taskfile includes;
   - `find` deletions rooted outside the workspace (`find /x -exec rm {} +`,
     `find /x | xargs rm`), and `git filter-repo`.
 - Credential reads stay hard-denied when a redirect such as `2>&1` follows them and when the gate

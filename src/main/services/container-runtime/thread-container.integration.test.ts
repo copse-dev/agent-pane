@@ -146,11 +146,20 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
           "printf 'attended\n' >> README.md && git add README.md && git commit -q -m 'agent: attended run'",
       },
       { kind: 'text', text: 'Done; the publish is waiting for your review.' },
+      // R5 step 3: the follow-up the window sent while the run went, run as
+      // the guest's next turn in the same container.
+      {
+        kind: 'shell',
+        command:
+          "printf 'followed up\n' >> README.md && git add README.md && git commit -q -m 'agent: follow-up'",
+      },
+      { kind: 'text', text: 'Followed up.' },
     ])
     const repo = await seedRepo()
     const runtimesDir = mkdtempSync(join(tmpdir(), 'copse-tc-attend-'))
     const logs: string[] = []
     const watched: SubagentMessage[][] = []
+    let followUpTaken: Promise<boolean> = Promise.resolve(false)
     const asked: string[] = []
     const listeners = new Set<(on: boolean) => void>()
     let on = false
@@ -209,6 +218,10 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
           attendance: window,
           onLog: (line) => logs.push(line),
           onTranscript: (messages) => watched.push(messages),
+          onFollowUps: (send) => {
+            // The window sends one follow-up as soon as the run can take it.
+            if (send) followUpTaken = send('Also note the follow-up in the README.')
+          },
         },
       )
       const result = record.result
@@ -222,7 +235,16 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
         calls.some((args) => args.includes('npm publish')),
         `watched: ${JSON.stringify(watched)}`,
       )
-      assert.match(watched.at(-1)?.at(-1)?.content ?? '', /Done/)
+      assert.equal(await followUpTaken, true, 'the running guest took the follow-up')
+      assert.match(watched.at(-1)?.at(-1)?.content ?? '', /Followed up/)
+      assert.ok(
+        record.transcript.some(
+          (message) =>
+            message.role === 'user' && message.content.includes('Also note the follow-up'),
+        ),
+        JSON.stringify(record.transcript),
+      )
+      assert.equal(result.finalText, 'Followed up.')
       assert.equal(asked.length, 1, logs.join('\n'))
       assert.match(asked[0] ?? '', /Outward effect/)
       assert.equal(result.promptsAttempted, 0, 'nothing reached a handler unanswered')
@@ -231,6 +253,7 @@ describe('thread in a container (end to end)', { skip: E2E !== '1' }, () => {
       const ref = record.carryOut.ref
       assert.ok(ref, record.carryOut.error ?? 'no carry-out ref')
       assert.match(git(repo, ['show', `${ref}:README.md`]), /attended/)
+      assert.match(git(repo, ['show', `${ref}:README.md`]), /followed up/)
       assert.equal(record.teardown, 'removed')
     } finally {
       await model.stop()
