@@ -346,6 +346,27 @@ describe('background process manager', () => {
     assert.equal(timedOut, true)
   })
 
+  it('does not time out a task that exited while a descendant still holds its pipes', async () => {
+    // The shell exits after 0.1 s but leaves `sleep 5` holding stdout, so the
+    // record stays open for the close grace. The 0.9 s deadline lands in that
+    // window and must not mark a finished task as timed out.
+    let completed: { timedOut: boolean; exitCode: number | null } | null = null
+    const info = await startBackgroundProcess({
+      command: 'sleep 5 & sleep 0.1; exit 0',
+      cwd: process.cwd(),
+      waitMs: 10,
+      timeoutMs: 900,
+      owner: OWNER,
+      onCompletion: ({ info: done }) => {
+        completed = { timedOut: done.timedOut, exitCode: done.exitCode }
+      },
+    })
+
+    await waitForBackgroundExit(info.id)
+
+    assert.deepEqual(completed, { timedOut: false, exitCode: 0 })
+  })
+
   it('does not notify completion after explicit cancellation', async () => {
     let notified = false
     const info = await startBackgroundProcess({

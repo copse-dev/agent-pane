@@ -280,7 +280,7 @@ export function adoptBackgroundProcess(opts: AdoptBackgroundProcessOptions): Bac
   processes.set(entry.id, entry)
   entry.completionTimer = setTimeout(
     () => {
-      if (entry.exited || entry.cancelled) return
+      if (childHasExited(entry) || entry.cancelled) return
       entry.timedOut = true
       terminateProcessTree(entry.proc)
     },
@@ -307,8 +307,20 @@ export function adoptBackgroundProcess(opts: AdoptBackgroundProcessOptions): Bac
   return toInfo(entry)
 }
 
+/**
+ * Whether the task's own process has exited. Its record can still be open
+ * while a surviving descendant holds the output pipes, for up to
+ * `STDIO_CLOSE_GRACE_MS`; by then the task finished on its own, so neither its
+ * deadline nor a stop may count it as timed out or cancelled.
+ */
+function childHasExited(entry: BackgroundProcess): boolean {
+  return entry.exited || entry.proc.exitCode !== null || entry.proc.signalCode !== null
+}
+
 /** Mark a task stopped on purpose; tells its starter once, unless it had already exited. */
 function cancel(entry: BackgroundProcess): void {
+  // Exited but still draining its pipes: let its own completion report.
+  if (!entry.exited && childHasExited(entry)) return
   const wasRunning = !entry.exited && !entry.cancelled
   entry.cancelled = true
   if (entry.completionTimer) clearTimeout(entry.completionTimer)
@@ -438,7 +450,7 @@ export async function startBackgroundProcess(
 
     if (opts.timeoutMs !== undefined) {
       entry.completionTimer = setTimeout(() => {
-        if (entry.exited || entry.cancelled) return
+        if (childHasExited(entry) || entry.cancelled) return
         entry.timedOut = true
         terminateProcessTree(entry.proc)
       }, opts.timeoutMs)
