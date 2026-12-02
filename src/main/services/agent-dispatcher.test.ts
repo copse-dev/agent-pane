@@ -134,6 +134,23 @@ describe('AgentDispatcher', () => {
     assert.equal(sawFailure, true)
   })
 
+  it('offers no steering checkpoint where the window cannot steer the run', async () => {
+    let offered: boolean | undefined
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        nativeSteering: false,
+        run: async (_id, _content, _prior, _host, _registry, options) => {
+          offered = options.onSteeringCheckpoint !== undefined
+          return { usage: { inputTokens: 0, outputTokens: 0 }, messages: [] }
+        },
+      }),
+    )
+    await dispatcher.dispatch(request())
+    assert.equal(offered, false)
+  })
+
   it('loads main-owned allowances on every turn without trusting the renderer marker', async () => {
     const threadId = 'allowance-dispatch'
     await createAutomationBudget(context.projectId, threadId, 10)

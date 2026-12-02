@@ -155,6 +155,12 @@ export class WriterLeaseLostError extends Error {
 }
 
 export interface AgentDispatcherDependencies {
+  /**
+   * False in a process the window's Steer request cannot reach (the turn host,
+   * a per-turn worker): `agent:steer` looks the run up in the app's main
+   * process, so a turn here must not advertise a steering mailbox.
+   */
+  nativeSteering?: boolean
   loadPlan: (projectId: string, threadId: string) => Promise<StoredThreadPlan | null>
   loadHistory: (projectId: string, threadId: string) => Promise<LLMMessage[]>
   saveHistory: (projectId: string, threadId: string, messages: LLMMessage[]) => Promise<void>
@@ -1253,7 +1259,9 @@ export class AgentDispatcher {
       priorTodos: plan?.meta.status === 'draft' ? [] : payload.priorTodos,
       ...(payload.invokedAgent !== undefined ? { invokedAgent: payload.invokedAgent } : {}),
       onHistoryCheckpoint: checkpoints.submit,
-      onSteeringCheckpoint: checkpoints.commit,
+      ...(this.dependencies.nativeSteering === false
+        ? {}
+        : { onSteeringCheckpoint: checkpoints.commit }),
       ...(payload.workingBrief !== undefined ? { workingBrief: payload.workingBrief } : {}),
       ...(payload.model !== undefined ? { model: payload.model } : {}),
       ...(payload.reasoning !== undefined ? { reasoning: payload.reasoning } : {}),

@@ -327,6 +327,8 @@ async function continueTurn(
     deps.registry,
     {
       ...defaultAgentDispatcherDependencies,
+      // Steer goes to the app's main process, which cannot reach a run here.
+      nativeSteering: false,
       // The turn runs under the worker's own claim, which outlives it: the
       // lease is given back once the turn's last write has landed, not at the
       // end of the turn, so nothing else starts on the thread under that write.

@@ -227,6 +227,8 @@ export class TurnHost {
       deps.registry,
       {
         ...base,
+        // Steer goes to the app's main process, which cannot reach a run here.
+        nativeSteering: false,
         // A turn is the host's once the dispatcher holds the thread's lease;
         // until then the app may still run it itself.
         ...(claimWriter
