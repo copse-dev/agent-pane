@@ -111,6 +111,10 @@ describe('highRiskSettingRows', () => {
       highRiskSettingRows({ registeredAcpAgents: write({ mode: 'bypassPermissions' }) }, current),
       [{ label: 'Mode for “Claude”', value: 'bypassPermissions', previous: 'default' }],
     )
+    // Dropping the saved mode falls back to the agent's default: asked too.
+    assert.deepEqual(highRiskSettingRows({ registeredAcpAgents: write({}) }, current), [
+      { label: 'Mode for “Claude”', value: '(agent default)', previous: 'default' },
+    ])
     // Relabelling the stored mode as a model in the same write does not hide it.
     const relabelled = options.map((option) =>
       option.configId === 'mode' ? { ...option, category: 'model' } : option,

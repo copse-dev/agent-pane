@@ -139,8 +139,11 @@ function acpAgentRows(before: unknown, after: unknown): Rows {
         continue
       }
       const was = read(old)
-      if (was === next || next === '') continue
-      rows.push(row(`${label} for ${name}`, next, was || undefined))
+      if (was === next) continue
+      // Clearing a saved permission mode hands the choice back to the agent's
+      // own default, which may be looser, so that is asked about too.
+      if (next === '' && label !== 'Permission mode') continue
+      rows.push(row(`${label} for ${name}`, next || '(agent default)', was || undefined))
     }
     rows.push(...configOptionRows(name, old, agent))
   }
@@ -190,8 +193,12 @@ function configOptionRows(
   }
   const before = asRecord(old?.['configOptions']) ?? {}
   const after = asRecord(agent['configOptions']) ?? {}
-  for (const [id, value] of Object.entries(after)) {
-    if (typeof value !== 'string' || before[id] === value) continue
+  // A removed selection is a change to the agent's default, so include it.
+  const ids = new Set([...Object.keys(before), ...Object.keys(after)])
+  for (const id of ids) {
+    const raw = after[id]
+    const value = typeof raw === 'string' ? raw : '(agent default)'
+    if (before[id] === raw || (raw === undefined && typeof before[id] !== 'string')) continue
     const category = stored.get(id)?.category ?? next.get(id)?.category
     if (
       category !== undefined &&
