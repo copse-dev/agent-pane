@@ -23,7 +23,7 @@ import { knownSecrets } from '../classifiers/classifier-service.ts'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
-import { refusesHostWrite } from './host-store-write-policy.ts'
+import { refusesHostChange } from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
@@ -150,9 +150,9 @@ export function createTurnHostLink(
     // Filed under the host turn's thread, so it shows on that thread and on
     // the user's other devices as an in-process turn's prompt does.
     askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> =>
-      hostApprovalAnswerHere(
-        canRequestApproval() ? await askForHost({ projectId, threadId }, request, signal) : null,
-      ),
+      canRequestApproval()
+        ? askHostTurnApproval({ projectId, threadId }, request, signal)
+        : hostApprovalAnswerHere(null),
     // The window's question dialog, filed under the host turn's thread.
     // With no window to ask, or one that closed before an answer, the host
     // keeps the question for the next window rather than taking blanks.
@@ -225,6 +225,34 @@ export function hostApprovalAnswerHere(response: ApprovalResponse | null): HostA
   return hostApprovalAnswer(response)
 }
 
+/**
+ * A host turn's approval as the window asks it: approve or deny, this once.
+ * Whatever a host saves for a remembered answer reaches the profile as a host
+ * write, which the app refuses, so remembering is not offered (as remembering
+ * an SSH secret is not). The turn-tree lease stays: it lives in the host only.
+ */
+function withoutRemembering(request: ApprovalRequest): ApprovalRequest {
+  const {
+    allowRemember: _allowRemember,
+    rememberLabel: _rememberLabel,
+    rememberDefault: _rememberDefault,
+    rememberSubject: _rememberSubject,
+    approveOnceLabel: _approveOnceLabel,
+    ...once
+  } = request
+  return once
+}
+
+/** Ask the window a host turn's approval, this once, as the host gets it back. */
+export async function askHostTurnApproval(
+  owner: { projectId: string; threadId: string },
+  request: ApprovalRequest,
+  signal: AbortSignal,
+): Promise<HostApprovalAnswer> {
+  const answer = await askForHost(owner, withoutRemembering(request), signal)
+  return hostApprovalAnswerHere({ ...answer, remember: false })
+}
+
 /** What of the window's answer goes back to the host, which logs it. */
 export function hostApprovalAnswer(response: ApprovalResponse): HostApprovalAnswer {
   return {
@@ -253,27 +281,32 @@ export function askForHost(
   )
 }
 
-/**
- * Save a host turn's change to a shared store as the app's own write would be
- * (decision 5). Settings go through their schemas. Keys are never written from
- * here: a host only ever reads them, so a key change from one is refused, as is
- * any store the app does not keep for it.
- */
+/** What `key` holds in the app's copy of `store`; undefined when absent. */
+function currentValue(store: string, key: string): unknown {
+  return store === 'config'
+    ? storageGet(key)
+    : store === 'settings'
+      ? getDecodedSetting(key, z.unknown())
+      : undefined
+}
+
 /** Whether the key holds what it held when the host made `change`. */
 function stillHolds(store: string, change: ProfileStoreChange): boolean {
   const prior = change.prior ?? {}
-  const now =
-    store === 'config'
-      ? storageGet(change.key)
-      : store === 'settings'
-        ? getDecodedSetting(change.key, z.unknown())
-        : undefined
+  const now = currentValue(store, change.key)
   // Absent reads undefined in both stores; a stored null is a value, as the
   // host records it (`{ value: null }`).
   if (!('value' in prior)) return now === undefined
   return isDeepStrictEqual(now, prior.value)
 }
 
+/**
+ * Save a host turn's change to a shared store as the app's own write would be
+ * (decision 5). Settings go through their schemas. Only what
+ * `host-store-write-policy.ts` allows is saved: a key, a grant or anything else
+ * the user changes only here is refused, as is any store the app does not keep
+ * for a host.
+ */
 export async function applyHostStoreWrite(
   store: string,
   changes: readonly ProfileStoreChange[],
@@ -288,7 +321,7 @@ export async function applyHostStoreWrite(
 ): Promise<void> {
   const saving: Promise<void>[] = []
   for (const change of changes) {
-    if (refusesHostWrite(store, change.key)) {
+    if (refusesHostChange(store, change, currentValue(store, change.key))) {
       log(`[turn-host] refused a host write to ${store}.json "${change.key}"`)
       continue
     }
