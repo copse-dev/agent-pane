@@ -61,6 +61,7 @@ import {
   NO_CAPABILITIES,
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
+import { reviewedRequest } from './reviewed-request.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -851,7 +852,7 @@ export class TurnHost {
     const settled = Promise.withResolvers<undefined>()
     try {
       await this.withPrompts(projectId, threadId, stopped.signal, () =>
-        this.dispatcher.dispatch({ projectId, threadId, payload }),
+        this.dispatcher.dispatch(reviewedRequest(projectId, threadId, payload, message.reviewed)),
       )
       accept()
       this.settling.set(turnKey, settled.promise)

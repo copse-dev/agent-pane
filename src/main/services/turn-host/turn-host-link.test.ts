@@ -7,6 +7,10 @@ import type { AppToHost, HostToApp, TurnHostConnection } from './turn-host-proto
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
 import { createAutomationBudget } from '../automations/automation-budget.ts'
 import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
+import type { ReviewedTurn } from './reviewed-turn.ts'
+
+/** What main's protected review decided, for a prompt with no history or plan. */
+const reviewed = (content: string): ReviewedTurn => ({ content, history: [], plan: null })
 
 const childThread: Thread = {
   id: 'child',
@@ -128,7 +132,7 @@ describe('TurnHostLink', () => {
       reply({ t: 'ended', id: message.id, threadId: message.threadId })
     }
     const { link: line, taken } = link(host)
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'host')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
     assert.deepEqual(taken, ['t1'])
     assert.deepEqual(line.runningThreadIds(), [])
   })
@@ -156,12 +160,12 @@ describe('TurnHostLink', () => {
     })
     const acp: TurnNeeds = { model: 'acp:codex', pluginRuntimes: false, sandbox: false }
     // Still at work here (a turn it started itself): the turn stays here too.
-    assert.equal(await line.run('p1', 't1', 'Hello', acp), 'app')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), acp), 'app')
     assert.equal(dispatched(host), 0)
     idleHere = true
-    assert.equal(await line.run('p1', 't1', 'Hello', acp), 'host')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), acp), 'host')
     // A turn on Copse's own loop has no agent to let go.
-    assert.equal(await line.run('p1', 't2', 'Hello', PLAIN), 'host')
+    assert.equal(await line.run('p1', 't2', 'Hello', reviewed('Hello'), PLAIN), 'host')
     assert.deepEqual(asked, ['t1', 't1'])
   })
 
@@ -245,11 +249,17 @@ describe('TurnHostLink', () => {
     const logged: string[] = []
     const { link: line } = link(host, { log: (entry) => logged.push(entry) })
     const plain: TurnNeeds = { model: 'claude-sonnet-4-6', pluginRuntimes: false, sandbox: true }
-    assert.equal(await line.run('p1', 't1', 'Hello', { ...plain, pluginRuntimes: true }), 'app')
-    assert.equal(await line.run('p1', 't1', 'Hello', { ...plain, model: 'acp:codex' }), 'app')
+    assert.equal(
+      await line.run('p1', 't1', 'Hello', reviewed('Hello'), { ...plain, pluginRuntimes: true }),
+      'app',
+    )
+    assert.equal(
+      await line.run('p1', 't1', 'Hello', reviewed('Hello'), { ...plain, model: 'acp:codex' }),
+      'app',
+    )
     assert.equal(dispatched(host), 0)
     assert.match(logged.join('\n'), /plugin runtimes/)
-    assert.equal(await line.run('p1', 't1', 'Hello', plain), 'host')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), plain), 'host')
     assert.equal(dispatched(host), 1)
   })
 
@@ -264,10 +274,16 @@ describe('TurnHostLink', () => {
     await createAutomationBudget('turn-host-link-tests', threadId, 1)
     const logged: string[] = []
     const { link: line } = link(host, { log: (entry) => logged.push(entry) })
-    assert.equal(await line.run('turn-host-link-tests', threadId, 'Hello', PLAIN), 'app')
+    assert.equal(
+      await line.run('turn-host-link-tests', threadId, 'Hello', reviewed('Hello'), PLAIN),
+      'app',
+    )
     assert.equal(dispatched(host), 0)
     assert.match(logged.join('\n'), /model allowance/)
-    assert.equal(await line.run('turn-host-link-tests', randomUUID(), 'Hello', PLAIN), 'host')
+    assert.equal(
+      await line.run('turn-host-link-tests', randomUUID(), 'Hello', reviewed('Hello'), PLAIN),
+      'host',
+    )
   })
 
   it('sends a host that said nothing about itself no turn that names its needs', async () => {
@@ -275,7 +291,7 @@ describe('TurnHostLink', () => {
     host.capabilities = undefined
     const { link: line } = link(host)
     const needs: TurnNeeds = { model: undefined, pluginRuntimes: false, sandbox: false }
-    assert.equal(await line.run('p1', 't1', 'Hello', needs), 'app')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), needs), 'app')
     assert.equal(dispatched(host), 0)
   })
 
@@ -297,7 +313,7 @@ describe('TurnHostLink', () => {
       }
     }
     const { link: line } = link(host)
-    const placed = line.run('p1', 't1', 'Hello', PLAIN)
+    const placed = line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN)
     await dispatchedTurn.promise
     await line.stopAllForQuit(60_000)
     assert.deepEqual(
@@ -339,7 +355,7 @@ describe('TurnHostLink', () => {
     host.connect = silentConnect
     const { link: line } = link(host, { connect: host.connect, helloTimeoutMs: 5 })
     assert.equal(await line.ensureConnected(), false)
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'app')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'app')
   })
 
   it('answers a task call it carried out after the line dropped, without a second run', async () => {
@@ -385,14 +401,14 @@ describe('TurnHostLink', () => {
         reply({ t: 'refused', id: message.id, threadId: message.threadId, reason: 'no' })
     }
     const { link: line } = link(host)
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'app')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'app')
   })
 
   it('runs in the app when no host answers', async () => {
     const host = new FakeHost()
     host.reachable = false
     const { link: line } = link(host)
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'app')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'app')
     assert.equal(dispatched(host), 0)
   })
 
@@ -411,7 +427,7 @@ describe('TurnHostLink', () => {
       if (message.t === 'status') reply({ t: 'status', id: message.id, state: 'ended' })
     }
     const { link: line } = link(host)
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'host')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
     assert.equal(ran, 1)
     assert.equal(host.connections, 2, 'the app reconnected to ask')
   })
@@ -432,7 +448,7 @@ describe('TurnHostLink', () => {
       readRecord: () => Promise.resolve(record),
       isAlive: () => false,
     })
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'host')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
     assert.equal(dispatched(host), 1)
     assert.deepEqual(uncertain, [], 'the follower settles it from the abandoned lease')
   })
@@ -447,7 +463,7 @@ describe('TurnHostLink', () => {
       })
     }
     const { link: line } = link(host, { isAlive: () => false })
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'app')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'app')
   })
 
   it('leaves a turn it cannot place to the user rather than running it', async () => {
@@ -461,14 +477,14 @@ describe('TurnHostLink', () => {
     }
     // No record, but the host process is still alive: it may yet have claimed it.
     const { link: line, uncertain } = link(host, { isAlive: () => true })
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'host')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
     assert.deepEqual(uncertain, ['t1'])
   })
 
   it('sends no turns to a host of another version', async () => {
     const host = new FakeHost()
     const { link: line } = link(host, { version: '2.0.0' })
-    assert.equal(await line.run('p1', 't1', 'Hello', PLAIN), 'app')
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'app')
     assert.equal(dispatched(host), 0)
   })
 
@@ -648,6 +664,32 @@ describe('TurnHostLink', () => {
     assert.deepEqual(await line.processes(5), [], 'a host that does not answer lists nothing')
   })
 
+  it("asks the host about one of its commands, by the command's thread", async () => {
+    const host = new FakeHost()
+    const asked: AppToHost[] = []
+    host.respond = (message, reply): void => {
+      if (message.t !== 'process') return
+      asked.push(message)
+      reply({ t: 'process-result', id: message.id, ok: message.op === 'alive' })
+    }
+    const { link: line } = link(host)
+    assert.ok(await line.ensureConnected())
+    const owner = { projectId: 'p1', threadId: 't1' }
+    const alive = await line.process('alive', 'proc-1', owner)
+    assert.equal(alive?.t, 'process-result')
+    assert.equal(alive.ok, true)
+    assert.equal((await line.process('stop', 'proc-1', owner))?.ok, false)
+    assert.deepEqual(
+      asked.map(
+        (message) => message.t === 'process' && [message.op, message.processId, message.threadId],
+      ),
+      [
+        ['alive', 'proc-1', 't1'],
+        ['stop', 'proc-1', 't1'],
+      ],
+    )
+  })
+
   it("leaves a host turn's question with the host when no window can answer it", async () => {
     const host = new FakeHost()
     let asked = 0
@@ -675,6 +717,84 @@ describe('TurnHostLink', () => {
     host.say(question)
     await new Promise((resolve) => setImmediate(resolve))
     assert.equal(asked, 2, 'asked again when the host asks again')
+  })
+
+  it('refuses each host prompt the app failed to put to the user, and logs why', async () => {
+    const host = new FakeHost()
+    const logged: string[] = []
+    const failed = (): Promise<never> => Promise.reject(new Error('no window'))
+    const { link: line } = link(host, {
+      log: (line) => logged.push(line),
+      askUser: failed,
+      reviewDiff: failed,
+      askSsh: failed,
+      callTaskSupervisor: failed,
+      askQuestions: failed,
+      sendThreadPrompt: failed,
+    })
+    assert.ok(await line.ensureConnected())
+    const owner = { projectId: 'p1', threadId: 't1' }
+    host.say({
+      t: 'approval',
+      id: 'a1',
+      ...owner,
+      request: { title: 'Run ls?', body: 'ls', type: 'shell' },
+    })
+    host.say({
+      t: 'review-diff',
+      id: 'd1',
+      ...owner,
+      entry: { path: 'a.txt', before: 'a', after: 'b', language: 'plaintext' },
+    })
+    host.say({
+      t: 'ssh-prompt',
+      id: 's1',
+      ...owner,
+      request: { prompt: 'Continue connecting?', kind: 'confirm' },
+    })
+    host.say({
+      t: 'task-call',
+      id: 'c1',
+      ...owner,
+      call: { op: 'cancel', projectId: 'p1', taskId: 'task-1' },
+    })
+    host.say({
+      t: 'ask-user',
+      id: 'q1',
+      ...owner,
+      request: { questions: [{ question: 'Which branch?' }, { question: 'Why?' }] },
+    })
+    host.say({
+      t: 'thread-prompt',
+      id: 'p1',
+      ...owner,
+      command: { sourceThreadId: 't1', projectId: 'p1', thread: childThread, text: 'Go.' },
+    })
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    assert.deepEqual(
+      host.sent.filter((m) => m.t.endsWith('-answer')),
+      [
+        {
+          t: 'approval-answer',
+          id: 'a1',
+          response: { approved: false, remember: false, resolution: 'unavailable' },
+        },
+        { t: 'review-diff-answer', id: 'd1', approved: false },
+        { t: 'ssh-prompt-answer', id: 's1', response: { value: '' } },
+        {
+          t: 'task-call-answer',
+          id: 'c1',
+          result: { error: 'The app could not record the task.' },
+        },
+        { t: 'ask-user-answer', id: 'q1', result: { answers: ['', ''], cancelled: true } },
+        {
+          t: 'thread-prompt-answer',
+          id: 'p1',
+          result: { ok: false, error: 'The prompt could not be sent.' },
+        },
+      ],
+    )
+    assert.equal(logged.filter((entry) => entry.includes('no window')).length, 6)
   })
 
   it("has this window submit a host turn's prompt to another thread", async () => {
