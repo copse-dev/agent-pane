@@ -43,6 +43,7 @@ describe('applyHostStoreWrite', () => {
       { key: 'toolPermissionOverrides', value: { 'mcp:x': 'allow' } },
       { key: 'turnsRunInHost', value: true },
       { key: 'continueTurnsAfterQuit', value: true },
+      { key: 'schedulesRunWhileClosed', value: true },
     ]
     await applyHostStoreWrite('settings', refused, (line) => log.push(line))
     await applyHostStoreWrite(

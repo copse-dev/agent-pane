@@ -2252,6 +2252,45 @@ describe('AutomationService', () => {
       assert.equal((await getThreadMeta('project-a', threadId))?.status, 'idle')
     })
 
+    it('skips a schedule whose model cannot run with no window, and creates no thread', async () => {
+      const created: string[] = []
+      const dispatched: string[] = []
+      const service = createAutomationService({
+        now: () => Date.now(),
+        isPluginEnabled: () => true,
+        createProjectThread: (projectId, thread) => {
+          created.push(thread.id)
+          return createThread(projectId, thread)
+        },
+        loadProjectThreadMetas: () => Promise.resolve([]),
+        releasePreviousRun: () => Promise.resolve({ released: true }),
+        prepareCheckout: () =>
+          Promise.resolve({ checkoutMode: 'worktree', choice: 'worktree', branch: 'copse/test' }),
+        supervisor: () => {
+          throw new Error('the host has no task supervisor of its own')
+        },
+      })
+      service.startWithoutWindow(
+        (request) => {
+          dispatched.push(request.threadId)
+          return Promise.resolve()
+        },
+        undefined,
+        undefined,
+        (model) => (model === 'chatgpt-plan' ? 'its tokens stay with the app' : null),
+      )
+      await service.upsert('project-a', {
+        name: 'Plan model',
+        cron: '* * * * *',
+        prompt: 'Tidy the changelog.',
+        model: 'chatgpt-plan',
+        enabled: true,
+      })
+      await service.tick(Date.now())
+      assert.deepEqual(created, [])
+      assert.deepEqual(dispatched, [])
+    })
+
     it('dispatches the first turn from main and lands the thread back on idle', async () => {
       const { service, dispatchCalls, events } = harness('project-b')
       const schedule = await service.upsert('project-a', {

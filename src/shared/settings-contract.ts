@@ -305,6 +305,8 @@ export const DEDICATED_SETTING_KEYS = [
   'openRouterPricing',
   'modelCardProbeCache',
   'sandboxReadProjectFolders',
+  // Turned on only through a native confirm (`settings:set-schedules-run-while-closed`).
+  'schedulesRunWhileClosed',
 ] as const satisfies readonly (keyof SettingsValues)[]
 
 type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]

@@ -196,9 +196,23 @@ export class TurnHost {
     this.broadcastTo(message)
   })
   /** Background commands' task records, which the app keeps (H7). */
-  readonly tasks = new HostTaskSupervisor((call) =>
-    this.approvals.callTaskSupervisor(...this.callOwner(call), call),
-  )
+  readonly tasks = new HostTaskSupervisor((call) => {
+    const [projectId, threadId] = this.callOwner(call)
+    // A scheduled run fired while Copse is closed has nobody to record its
+    // background command, so the command fails at once rather than wait all
+    // night with the thread held (an app that attaches answers later ones).
+    if (
+      call.op === 'adopt' &&
+      this.joined === 0 &&
+      this.scheduledRuns.has(key(projectId, threadId))
+    )
+      return Promise.resolve({
+        error: 'A scheduled run cannot start a background command while Copse is closed.',
+      })
+    return this.approvals.callTaskSupervisor(projectId, threadId, call)
+  })
+  /** Threads whose scheduled run this host fired, while it runs. */
+  private readonly scheduledRuns = new Set<string>()
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
@@ -455,6 +469,11 @@ export class TurnHost {
     )
   }
 
+  /** Why this host cannot run a model (what its hello says), or null when it can. */
+  cannotRunModel(model: string): string | null {
+    return modelCannotRunOn(this.deps.capabilities?.() ?? NO_CAPABILITIES, model)
+  }
+
   /** Whether an app is attached; while one is, it runs the schedules itself. */
   get appAttached(): boolean {
     return this.joined > 0
@@ -497,6 +516,7 @@ export class TurnHost {
     if (this.runsThread(projectId, threadId)) throw new AgentTurnBusyError(threadId)
     const stopped = new AbortController()
     this.running.set(turnKey, { projectId, threadId, stopped })
+    this.scheduledRuns.add(turnKey)
     this.deps.inferenceRelay?.placed(threadId, null)
     this.armIdle()
     this.deps.log(`thread ${threadId}: scheduled run starting`)
@@ -509,6 +529,7 @@ export class TurnHost {
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
       this.running.delete(turnKey)
+      this.scheduledRuns.delete(turnKey)
       this.armIdle()
       this.deps.log(`thread ${threadId}: scheduled run ended`)
     }
