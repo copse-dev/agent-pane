@@ -3,8 +3,10 @@ import { getSetting } from './storage/settings.ts'
 /**
  * Experimental, off by default: Settings → Experimental → Confirm outside the
  * chat window. When on, every desktop prompt opens the isolated review window
- * and every in-app approval is confirmed again in a native dialog, so a
- * compromised chat view cannot send prompts or approve tools by itself.
+ * and renderer-requested actions and in-app approvals are confirmed again in a
+ * native dialog (`confirmNativeAction`), so a compromised chat view cannot
+ * send prompts, approve tools or change settings by itself. When off, neither
+ * the review window nor those native dialogs appear.
  */
 export const PROTECTED_CONFIRMATIONS_SETTING = 'protectedConfirmationsEnabled'
 

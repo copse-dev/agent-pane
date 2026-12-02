@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, type WebContents } from 'electron'
 import { nativeConfirmationPages } from './native-confirmation-pages.ts'
+import { protectedConfirmationsEnabled } from './protected-confirmations.ts'
 
 const MAX_PENDING_CONFIRMATIONS = 32
 const confirmationQueues = new WeakMap<WebContents, { tail: Promise<void>; pending: number }>()
@@ -11,6 +12,9 @@ export async function confirmNativeAction(
   signal?: AbortSignal,
 ): Promise<boolean> {
   if (signal?.aborted) return false
+  // Experimental, off by default: without protected confirmations the caller's
+  // own in-app question is the only one, and no native dialog is shown.
+  if (!protectedConfirmationsEnabled()) return true
   if (options.title.length > 512) {
     throw new Error('The requested action is too large to confirm safely')
   }

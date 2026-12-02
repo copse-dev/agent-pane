@@ -108,10 +108,10 @@ export const experimentalMarkup = `
               </label>
               <p class="field-hint">
                 Each message opens a separate review window showing the exact text, target model
-                and extra context, and only what you confirm there is sent. Each tool approval you
-                give in the chat is asked again in a system dialog. This stops a compromised chat
-                view from sending prompts or approving tools as you, at the cost of an extra step
-                each time.
+                and extra context, and only what you confirm there is sent. Tool approvals, setting
+                changes and other actions you start in the chat are asked again in a system
+                dialog. This stops a compromised chat view from acting as you, at the cost of an
+                extra step each time.
               </p>
             </fieldset>
 
