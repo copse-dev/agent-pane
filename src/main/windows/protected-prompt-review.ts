@@ -17,6 +17,7 @@ import { THEME_BACKGROUND } from '@shared/theme.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
 import { renderTextBlock } from '@copse/agent/build-text-with-attachments.ts'
 import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
+import { protectedConfirmationsEnabled } from '../services/protected-confirmations.ts'
 
 const PROTECTED_PROMPT_PARTITION = 'protected-prompt'
 const submissionSchema = z.object({ text: z.string().max(1_000_000) }).strict()
@@ -170,6 +171,11 @@ export function reviewedTranscriptAttachments(
   })
 }
 
+/** The submission for a prompt accepted without the review window: its exact text. */
+export function unreviewedPromptSubmission(content: UserContent): ProtectedPromptSubmission {
+  return { text: promptText(content) }
+}
+
 /** True only when isolated review returned the exact text it was seeded with. */
 export function protectedPromptSubmissionIsUnchanged(
   content: UserContent,
@@ -273,7 +279,10 @@ export class ProtectedPromptReviewService {
   private readonly pendingByParent = new Map<number, PendingReview>()
   private readonly reviewQueue = new ProtectedPromptReviewQueue()
 
-  constructor(ipcMain: IpcMain) {
+  private readonly reviewEnabled: () => boolean
+
+  constructor(ipcMain: IpcMain, reviewEnabled: () => boolean = protectedConfirmationsEnabled) {
+    this.reviewEnabled = reviewEnabled
     ipcMain.handle('protected-prompt:submit', (event, submission: unknown) => {
       const pending = this.assertReviewSender(event)
       this.settle(event, pending, submissionSchema.parse(submission))
@@ -288,6 +297,9 @@ export class ProtectedPromptReviewService {
     parent: BrowserWindow,
     input: ProtectedPromptReviewInput,
   ): Promise<ProtectedPromptSubmission | null> {
+    // With the experimental protected confirmations off, the prompt is accepted exactly
+    // as the chat sent it, the same as pressing Send without editing.
+    if (!this.reviewEnabled()) return unreviewedPromptSubmission(input.content)
     return this.reviewQueue.run(parent.webContents.id, () => this.openReview(parent, input))
   }
 

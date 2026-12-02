@@ -172,6 +172,7 @@ export interface SettingsValues {
   turnsRunInHost: boolean
   planModeEnabled: boolean
   githubCredentialBrokerEnabled: boolean
+  protectedConfirmationsEnabled: boolean
   advisorModel: string
   orchestrationStrategyEnabled: boolean
   orchestrationWorkerModel: string

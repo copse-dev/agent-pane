@@ -64,6 +64,13 @@ const send = required(
   document.querySelector<HTMLButtonElement>('#protected-prompt-send'),
   '#protected-prompt-send',
 )
+const shortcuts = required(
+  document.querySelector<HTMLElement>('#protected-prompt-shortcuts'),
+  '#protected-prompt-shortcuts',
+)
+
+const isMac = navigator.userAgent.includes('Mac')
+shortcuts.textContent = `${isMac ? '⌘↩' : 'Ctrl+Enter'} sends, Esc cancels.`
 
 let seed: ProtectedPromptSeed | null = null
 let settling = false
@@ -132,4 +139,16 @@ cancel.addEventListener('click', () => {
   void window.protectedPrompt.cancel().catch(() => {
     setSettling(false)
   })
+})
+
+// Keyboard: Cmd/Ctrl+Enter sends from anywhere in the window, Escape cancels.
+document.addEventListener('keydown', (event) => {
+  if (event.isComposing) return
+  if (event.key === 'Enter' && (isMac ? event.metaKey : event.ctrlKey)) {
+    event.preventDefault()
+    form.requestSubmit()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    cancel.click()
+  }
 })

@@ -4,6 +4,7 @@ import {
   protectedPromptImageDataUrls,
   protectedPromptMessageMatches,
   ProtectedPromptReviewQueue,
+  unreviewedPromptSubmission,
   reviewedTranscriptAttachments,
   protectedPromptSubmissionIsUnchanged,
   protectedPromptStoredContext,
@@ -15,6 +16,17 @@ import {
   buildTextWithAttachments,
   renderTextBlock,
 } from '@copse/agent/build-text-with-attachments.ts'
+
+test('a prompt accepted without review keeps its exact text and counts as unchanged', () => {
+  const content = [
+    { type: 'text' as const, text: 'can you preview it?' },
+    { type: 'image' as const, dataUrl: 'data:image/png;base64,AA==' },
+  ]
+  const submission = unreviewedPromptSubmission(content)
+  assert.deepEqual(submission, { text: 'can you preview it?' })
+  assert.equal(protectedPromptSubmissionIsUnchanged(content, submission), true)
+  assert.deepEqual(withProtectedPromptText(content, submission.text), content)
+})
 
 test('protected prompt reviews queue per parent without blocking another parent', async () => {
   const queue = new ProtectedPromptReviewQueue()
