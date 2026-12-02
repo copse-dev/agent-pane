@@ -158,7 +158,10 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
   const aboutSection = createAboutSection(api)
   qsRequired(overlay, '#settings-about-host').append(aboutSection.root)
 
-  const mobileCompanionSection = createMobileCompanionSection(api)
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector<HTMLElement>('[data-testid="mobile-keep-connected"]'),
+  )
   qsRequired(overlay, '#settings-mobile-companion-host').append(mobileCompanionSection.root)
 
   const form = qsRequired<HTMLFormElement>(overlay, 'form')

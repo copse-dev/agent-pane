@@ -138,11 +138,12 @@ export interface TurnHostDependencies {
    */
   holdsUp?: () => boolean
   /**
-   * Settles once a schedule's minute this host has started has recorded its
-   * run. An attaching app is told `attached` only after it, so it never runs
-   * that minute again.
+   * Settles once what the host did for a closed app is handed back: a
+   * schedule's minute it started has recorded its run, and the phone listener
+   * it held is closed. An attaching app is told `attached` only after it, so it
+   * never runs that minute again and finds the phone port free.
    */
-  schedulesSettled?: () => Promise<void>
+  handedBack?: () => Promise<void>
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -817,8 +818,9 @@ export class TurnHost {
     // After the kept writes, and after any scheduled minute this host is in
     // the middle of (its records reach the app as it writes them): the app
     // waits for this before it reads its schedules, so it never runs one again
-    // that ran here while it was closed.
-    const settled = this.deps.schedulesSettled?.() ?? Promise.resolve()
+    // that ran here while it was closed, nor finds this host still holding
+    // the phones' port.
+    const settled = this.deps.handedBack?.() ?? Promise.resolve()
     void settled
       .catch(() => undefined)
       .then(() => {

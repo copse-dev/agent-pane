@@ -365,7 +365,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
 
   it('ends the handover only once a scheduled minute under way has recorded its run', async () => {
     const minute = Promise.withResolvers<undefined>()
-    const { host: turnHost, broadcast } = host({ schedulesSettled: () => minute.promise })
+    const { host: turnHost, broadcast } = host({ handedBack: () => minute.promise })
     const peer = app()
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
     turnHost.handle({ t: 'attach' }, peer.client)
