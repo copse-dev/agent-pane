@@ -182,6 +182,9 @@ async function seedProfile(
   fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-window-close-'))
   writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir, ...extraEnv })
   resetUserData()
+  // The host log names every host the profile started; an earlier describe's
+  // host is gone once the fixture is applied, so start its record afresh too.
+  rmSync(join(copseUserDataDir(), 'logs', 'turn-host.log'), { force: true })
   seedEmptyProject(seedStableWorkspace(), PROJECT_ID, {
     model: 'claude-sonnet-4-6',
     subagentsEnabled: false,
