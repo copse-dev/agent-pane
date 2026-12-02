@@ -561,6 +561,27 @@ describe('TurnHostLink', () => {
     )
   })
 
+  it('leaves an approval with the host when the window closes under it', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host, {
+      askUser: () =>
+        Promise.resolve({ approved: false, remember: false, resolution: 'window-closed' as const }),
+    })
+    assert.ok(await line.ensureConnected())
+    host.say({
+      t: 'approval',
+      id: 'a8',
+      projectId: 'p1',
+      threadId: 't1',
+      request: { title: 'Run ls?', body: 'ls', type: 'shell' },
+    })
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    assert.deepEqual(
+      host.sent.filter((m) => m.t === 'approval-answer'),
+      [],
+    )
+  })
+
   it('takes a prompt down when the host no longer needs it, and sends nothing', async () => {
     const host = new FakeHost()
     let aborted = false

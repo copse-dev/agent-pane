@@ -693,8 +693,15 @@ export class TurnHostLink {
     switch (prompt.t) {
       case 'approval': {
         const ask = this.deps.askUser
+        // A window that closed under the prompt gave no answer: the approval
+        // stays with the host, for a phone or the next app (R7), as a
+        // question does.
         return ask
-          ? ask(prompt, signal).then((response) => ({ t: 'approval-answer', id, response }))
+          ? ask(prompt, signal).then((response): AppToHost | null =>
+              response.resolution === 'window-closed'
+                ? null
+                : { t: 'approval-answer', id, response },
+            )
           : null
       }
       case 'review-diff': {
