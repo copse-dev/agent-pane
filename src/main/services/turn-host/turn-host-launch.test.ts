@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { requestApproval, runWithApprovalHandler, runWithApprovalOwner } from '../approval.ts'
 import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
-import { getSetting } from '../storage/settings.ts'
+import { z } from 'zod'
+import { getDecodedSetting, getSetting, setSetting } from '../storage/settings.ts'
 import { storageGet, storageSet } from '../storage/storage.ts'
 import { applyHostStoreWrite, askForHost, hostApprovalAnswer } from './turn-host-launch.ts'
 
@@ -78,6 +79,19 @@ describe('kept host writes to one setting', () => {
     await first
     assert.equal(getSetting('keptTwice', ''), 'second')
     assert.deepEqual(log, [])
+  })
+
+  it('keep a null the app saved over a setting the host saw absent', async () => {
+    await setSetting('keptOverNull', null)
+    const log: string[] = []
+    await applyHostStoreWrite(
+      'settings',
+      [{ key: 'keptOverNull', value: 'from the host', prior: {} }],
+      (line) => log.push(line),
+      { kept: true },
+    )
+    assert.equal(getDecodedSetting('keptOverNull', z.unknown()), null)
+    assert.equal(log.length, 1, log.join('\n'))
   })
 })
 
