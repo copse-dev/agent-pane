@@ -252,10 +252,10 @@ function stillHolds(store: string, change: ProfileStoreChange): boolean {
       : store === 'settings'
         ? getDecodedSetting(change.key, z.unknown())
         : undefined
-  const before = 'value' in prior ? prior.value : undefined
-  // A settings key reads null when absent.
-  if ((now === undefined || now === null) && before === undefined) return true
-  return isDeepStrictEqual(now, before)
+  // Absent reads undefined in both stores; a stored null is a value, as the
+  // host records it (`{ value: null }`).
+  if (!('value' in prior)) return now === undefined
+  return isDeepStrictEqual(now, prior.value)
 }
 
 export async function applyHostStoreWrite(
