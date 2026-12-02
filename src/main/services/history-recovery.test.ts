@@ -7,6 +7,7 @@ import {
   recoverThreadHistory,
   transcriptBeforePendingTurn,
 } from './history-recovery.ts'
+import { extendMobilePromptHistory } from './mobile/mobile-prompt-grants.ts'
 
 function userMsg(id: string, content: string): Message {
   return { id, role: 'user', content, toolCalls: [], createdAt: 1 }
@@ -144,5 +145,25 @@ describe('recoverThreadHistory', () => {
     const stored = [{ role: 'user' as const, content: 'stored' }]
     assert.deepEqual(await protectedReviewHistory(stored, null, load), stored)
     assert.deepEqual(await protectedReviewHistory([], null, load), [])
+  })
+
+  it("keeps a rebuilt side chat's parent prefix from phone admission through dispatch", async () => {
+    const side = thread(
+      'side',
+      [userMsg('s1', 'Why middleware?'), assistantMsg('s2', 'Ordering.')],
+      {
+        parentThreadId: 'parent',
+        anchorMessageId: 'a1',
+      },
+    )
+    const admitted = await protectedReviewHistory([], side, load)
+    const withPhonePrompt = { ...side, messages: [...side.messages, userMsg('p1', 'And tests?')] }
+    const atDispatch = await protectedReviewHistory([], withPhonePrompt, load)
+    assert.deepEqual(extendMobilePromptHistory(admitted, atDispatch), [
+      { role: 'user', content: 'Where does the login redirect get decided?' },
+      { role: 'assistant', content: 'In the auth middleware.' },
+      { role: 'user', content: 'Why middleware?' },
+      { role: 'assistant', content: 'Ordering.' },
+    ])
   })
 })
