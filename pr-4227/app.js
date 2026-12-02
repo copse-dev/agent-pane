@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-LWZ7ZRQ3.js";
+} from "./chunks/chunk-QGNZPDKN.js";
 import "./chunks/chunk-X6JZSFJR.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -2899,6 +2899,13 @@ var init_demo_scenarios = __esm({
                 }
               ],
               createdAt: FIXED_TIME + 6e4
+            },
+            {
+              id: "follow-up-1",
+              role: "user",
+              content: "Leave the suppressions in the test helpers alone.",
+              toolCalls: [],
+              createdAt: FIXED_TIME + 3 * 6e4
             },
             {
               id: "guest-2",
@@ -6139,6 +6146,7 @@ function createDemoApi(scenario2, options = {}) {
       }),
       stopRun: () => resolved(null),
       attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () => resolved({
         applied: [
           "a1b2c3d fix(lint): remove unused imports across src/main",
@@ -7663,7 +7671,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-GMGMXNYT.js").then(async (main) => {
+    void import("./chunks/main-IUE6Y6GS.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(

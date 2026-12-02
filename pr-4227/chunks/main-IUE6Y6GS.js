@@ -488,7 +488,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-LWZ7ZRQ3.js";
+} from "./chunk-QGNZPDKN.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -15999,6 +15999,11 @@ function settleWatched(messages) {
     )
   }));
 }
+function asTheAgent(messages) {
+  return messages.map(
+    (message2) => message2.role === "user" ? { ...message2, role: "assistant" } : message2
+  );
+}
 function containerRunToolCall(progress) {
   const id = containerRunToolCallId(progress);
   const status = cardStatus2(progress);
@@ -16014,7 +16019,7 @@ function containerRunToolCall(progress) {
   };
   const ended = progress.phase === "finished" || progress.phase === "failed";
   const watched = progress.transcript ?? [];
-  const recorded = progress.record?.transcript ?? [];
+  const recorded = progress.record?.userAttributed === true ? progress.record.transcript : asTheAgent(progress.record?.transcript ?? []);
   const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched;
   const watching = !ended && transcript.length > 0;
   const log = watching ? null : logMessage(progress);
@@ -16025,7 +16030,8 @@ function containerRunToolCall(progress) {
     prompt: progress.prompt,
     summary: containerRunSummary(progress),
     messages: log ? [...transcript, log] : transcript,
-    model: progress.model
+    model: progress.model,
+    userAttributed: true
   };
   if (progress.record?.result) {
     session.usage = {
@@ -16068,7 +16074,7 @@ function noteAdoptionOnCard(store2, threadId, toolCallId, adoption) {
 ${note}` : note
   });
 }
-var CONTAINER_RUN_TOOL, CONTAINER_RUN_ADOPT_EVENT;
+var CONTAINER_RUN_TOOL, CONTAINER_RUN_ADOPT_EVENT, CONTAINER_RUN_STOP_EVENT;
 var init_container_run_card = __esm({
   "src/shared/store/container-run-card.ts"() {
     init_container_run_schema();
@@ -16076,6 +16082,7 @@ var init_container_run_card = __esm({
     init_thread_helpers();
     CONTAINER_RUN_TOOL = "container_run";
     CONTAINER_RUN_ADOPT_EVENT = "container-run-adopt";
+    CONTAINER_RUN_STOP_EVENT = "container-run-stop";
   }
 });
 
@@ -21051,9 +21058,9 @@ function setAssistantMarkdown(el2, content, streaming, api2) {
 function setUserMarkdown(el2, content) {
   renderUserPromptMarkdown(el2, content);
 }
-function createSubagentMessageEl(content, streaming, api2) {
+function createSubagentMessageEl(content, streaming, api2, role = "assistant") {
   const textEl = el("div", {
-    class: "subagent-message subagent-message-assistant message-text streaming-markdown"
+    class: `subagent-message subagent-message-${role} message-text streaming-markdown`
   });
   setAssistantMarkdown(textEl, content, streaming, api2);
   return textEl;
@@ -21122,7 +21129,8 @@ function syncSubagentTimeline(timeline, session, status, api2) {
       const key = `msg:${msg.id}`;
       let node = existing.get(key);
       if (!node) {
-        node = createSubagentMessageEl(msg.content, streaming, api2);
+        const role = session.kind === "container" && session.userAttributed !== true ? "assistant" : msg.role;
+        node = createSubagentMessageEl(msg.content, streaming && role === "assistant", api2, role);
         node.dataset["timelineKey"] = key;
         if (!streaming) subagentMessageCommitted.set(node, msg.content);
       } else if (streaming) {
@@ -21230,9 +21238,26 @@ function populateSubagentCard(card, tc, label, api2) {
   subagentCardChromeSig.set(card, chromeSig);
 }
 function containerRunFollowUp(tc, session, status) {
-  if (session.kind !== "container" || status === "running") return null;
+  if (session.kind !== "container") return null;
   const args = tc.args;
   if (!isRecord(args)) return null;
+  if (status === "running") {
+    const live = args["runtimeId"];
+    if (typeof live !== "string") return null;
+    const stop = el(
+      "button",
+      { type: "button", class: "ui-btn ui-btn-secondary subagent-container-stop" },
+      "Stop run"
+    );
+    stop.addEventListener("click", (event) => {
+      event.preventDefault();
+      stop.disabled = true;
+      stop.dispatchEvent(
+        new CustomEvent(CONTAINER_RUN_STOP_EVENT, { bubbles: true, detail: { runtimeId: live } })
+      );
+    });
+    return el("div", { class: "subagent-actions" }, stop);
+  }
   const runtimeId = args["runtimeId"];
   const ref = args["ref"];
   if (typeof runtimeId !== "string" || typeof ref !== "string") return null;
@@ -58537,7 +58562,8 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     return {
       available: true,
       live,
-      defaultToContainer: !live && latest !== null && latest.isLastTurn && latest.runtimeId !== null,
+      // A live run is the thread's work in hand, so a follow-up goes to it.
+      defaultToContainer: live || latest !== null && latest.isLastTurn && latest.runtimeId !== null,
       runtimeId: latest?.runtimeId ?? activeRun()?.runtimeId ?? null
     };
   }
@@ -58545,12 +58571,7 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     const threadId = context.getActiveThreadId();
     const projectId = context.getActiveProjectId();
     if (!threadId || !projectId) return Promise.resolve(false);
-    if (isLive2(activeRun())) {
-      showToast("The container is still busy with the previous run; wait for it or stop it.", {
-        variant: "error"
-      });
-      return Promise.resolve(false);
-    }
+    if (isLive2(activeRun())) return followUpLive(threadId, prompt);
     const latest = latestOnActiveThread();
     if (!latest || latest.runtimeId === null) {
       showToast("This thread has no container run to continue.", { variant: "error" });
@@ -58567,6 +58588,26 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     dialog.open();
     renderDialog();
     return Promise.resolve(false);
+  }
+  async function followUpLive(threadId, prompt) {
+    try {
+      const taken = await api2.container.followUpRun(threadId, prompt);
+      if (taken) {
+        showToast("Sent to the running container; it runs once the current turn ends.", {
+          variant: "info",
+          durationMs: 6e3
+        });
+      } else {
+        showToast(
+          "The container run is not taking follow-ups right now; send it again once the run has finished to continue it.",
+          { variant: "error" }
+        );
+      }
+      return taken;
+    } catch (error) {
+      showErrorToast("Could not send the follow-up to the container run", error);
+      return false;
+    }
   }
   const usageFolded = /* @__PURE__ */ new Set();
   function settle(progress) {
@@ -58612,6 +58653,22 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     void adopt2(runtimeId, toolCallId);
   };
   document.addEventListener(CONTAINER_RUN_ADOPT_EVENT, onCardAdopt);
+  const onCardStop = (event) => {
+    if (!(event instanceof CustomEvent)) return;
+    const detail = event.detail;
+    if (!isRecord(detail)) return;
+    const runtimeId = detail["runtimeId"];
+    const run4 = [...runs.values()].find(
+      (candidate) => isLive2(candidate) && candidate.runtimeId === runtimeId
+    );
+    if (!run4) return;
+    void api2.container.stopRun(run4.threadId).then((progress) => {
+      if (progress) update(progress);
+    }).catch((error) => {
+      showErrorToast("Could not stop the container run", error);
+    });
+  };
+  document.addEventListener(CONTAINER_RUN_STOP_EVENT, onCardStop);
   function update(progress) {
     const previous = runs.get(progress.threadId);
     runs.set(progress.threadId, progress);
@@ -58676,6 +58733,7 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     destroy: () => {
       unsubscribe();
       document.removeEventListener(CONTAINER_RUN_ADOPT_EVENT, onCardAdopt);
+      document.removeEventListener(CONTAINER_RUN_STOP_EVENT, onCardStop);
       stopElapsedClock();
       modelPicker?.destroy();
       modelPicker = null;
@@ -59878,14 +59936,12 @@ ${description}
     const target = containerRun.followUpTarget();
     targetSelect.hidden = !target.available;
     if (!target.available) return;
-    targetContainer.disabled = target.live;
-    targetContainer.textContent = target.live ? "To container (busy)" : "To container";
+    targetContainer.textContent = target.live ? "To the running container" : "To container";
     const key = `${getActiveThreadId() ?? ""}\0${target.runtimeId ?? ""}\0${target.live ? "live" : "settled"}`;
     if (key !== targetDefaultKey) {
       targetDefaultKey = key;
       targetSelect.value = target.defaultToContainer ? "container" : "thread";
     }
-    if (target.live && targetSelect.value === "container") targetSelect.value = "thread";
   }
   function updateState() {
     const running = isRunning();
@@ -79902,7 +79958,9 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
       result.append(emptyNote(accessStatus));
       return result;
     }
-    const decisions = accessGrants.decisions.filter((decision) => decision.verdict !== "observed");
+    const decisions = accessGrants.decisions.filter(
+      (decision) => decision.verdict !== "observed" && !isBrokerEffectKind(decision.kind)
+    );
     const recent = decisions.slice(-4).reverse();
     if (!recent.length) {
       result.append(emptyNote("No recorded decisions for this thread."));
@@ -80370,10 +80428,11 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
     for (const off of offs) off();
   };
 }
-var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN;
+var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN, BROKER_EFFECT_KINDS, isBrokerEffectKind;
 var init_thread_context_panel = __esm({
   "src/renderer/views/thread-context-panel.ts"() {
     init_file_bytes();
+    init_member_of2();
     init_helpers();
     init_icons();
     init_store();
@@ -80402,6 +80461,8 @@ var init_thread_context_panel = __esm({
     };
     titlesKeys = /* @__PURE__ */ new WeakMap();
     CONTEXT_PANEL_HIDDEN = { thread: void 0, related: [] };
+    BROKER_EFFECT_KINDS = ["execution-grant", "credential-use", "network-access"];
+    isBrokerEffectKind = memberOf(BROKER_EFFECT_KINDS);
   }
 });
 
