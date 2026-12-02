@@ -24,15 +24,35 @@ describe('applyHostStoreWrite', () => {
     assert.equal(storageGet('host-write-old'), undefined)
     assert.equal(storageGet('apiKey'), undefined)
 
-    await applyHostStoreWrite('settings', [{ key: 'turnsRunInHost', value: true }], (line) =>
+    await applyHostStoreWrite('settings', [{ key: 'hostWriteOrdinary', value: true }], (line) =>
       log.push(line),
     )
     await applyHostStoreWrite('ssh-credentials', [{ key: 'h', value: 'x' }], (line) =>
       log.push(line),
     )
     // Settled once the settings write queue saved it.
-    assert.equal(getSetting('turnsRunInHost', false), true)
+    assert.equal(getSetting('hostWriteOrdinary', false), true)
     assert.equal(log.length, 2, log.join('\n'))
+  })
+
+  it('never saves a permission setting or a while-closed switch from a host, live or kept', async () => {
+    const log: string[] = []
+    const refused = [
+      { key: 'trustedShellCommands', value: ['rm'] },
+      { key: 'autoRunSandboxCommands', value: true },
+      { key: 'toolPermissionOverrides', value: { 'mcp:x': 'allow' } },
+      { key: 'turnsRunInHost', value: true },
+      { key: 'continueTurnsAfterQuit', value: true },
+    ]
+    await applyHostStoreWrite('settings', refused, (line) => log.push(line))
+    await applyHostStoreWrite(
+      'settings',
+      refused.map((change) => ({ ...change, prior: {} })),
+      (line) => log.push(line),
+      { kept: true },
+    )
+    for (const { key } of refused) assert.equal(getSetting<unknown>(key, null), null, key)
+    assert.equal(log.length, refused.length * 2, log.join('\n'))
   })
 
   it('saves a kept write only where the key still holds what the host saw', () => {

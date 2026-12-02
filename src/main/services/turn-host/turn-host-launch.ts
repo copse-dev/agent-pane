@@ -22,6 +22,7 @@ import { knownSecrets } from '../classifiers/classifier-service.ts'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
+import { refusesHostWrite } from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
@@ -271,7 +272,7 @@ export async function applyHostStoreWrite(
 ): Promise<void> {
   const saving: Promise<void>[] = []
   for (const change of changes) {
-    if (change.key === 'apiKey' || change.key.startsWith('apiKey.')) {
+    if (refusesHostWrite(store, change.key)) {
       log(`[turn-host] refused a host write to ${store}.json "${change.key}"`)
       continue
     }
