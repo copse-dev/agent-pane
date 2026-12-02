@@ -368,6 +368,7 @@ function explodeToolCall(
         : {}),
       ...(tc.subagent.agentName !== undefined ? { agentName: tc.subagent.agentName } : {}),
       ...(tc.subagent.agentColor !== undefined ? { agentColor: tc.subagent.agentColor } : {}),
+      ...(tc.subagent.userAttributed === true ? { userAttributed: true } : {}),
     }
   }
 
@@ -840,6 +841,7 @@ function foldSubagent(
     ...(ref.localFallback !== undefined ? { localFallback: ref.localFallback } : {}),
     ...(ref.agentName !== undefined ? { agentName: ref.agentName } : {}),
     ...(ref.agentColor !== undefined ? { agentColor: ref.agentColor } : {}),
+    ...(ref.userAttributed === true ? { userAttributed: true } : {}),
   }
 }
 

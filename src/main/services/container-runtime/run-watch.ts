@@ -1,5 +1,5 @@
 import type { StreamChunk, SubagentMessage } from '@shared/types'
-import { cutText, foldGuestTranscript } from './guest-transcript.ts'
+import { cutText, foldGuestTurns, type GuestTurn } from './guest-transcript.ts'
 
 /**
  * Watching a container run (`harness-worker-roadmap.md`, R5 step 2): the
@@ -34,10 +34,10 @@ export const realSchedule: Schedule = (run, ms) => {
   }
 }
 
-/** The turn so far, as a bounded snapshot (`boundSnapshot`). */
-export function liveTranscript(chunks: readonly StreamChunk[]): SubagentMessage[] {
+/** The run so far, as a bounded snapshot (`boundSnapshot`). */
+export function liveTranscript(turns: readonly GuestTurn[]): SubagentMessage[] {
   return boundSnapshot(
-    foldGuestTranscript(chunks, {
+    foldGuestTurns(turns, {
       messageLimit: LIVE_MESSAGE_LIMIT,
       // Room for the note a result was already cut with when it was kept.
       resultLimit: LIVE_RESULT_LIMIT + 100,
@@ -164,7 +164,9 @@ function depthOver(value: unknown, limit: number): boolean {
  * at most once an interval while it moves.
  */
 export class GuestStreamWatch {
-  private chunks: StreamChunk[] = []
+  private readonly turns: { followUp: string | null; chunks: StreamChunk[] }[] = [
+    { followUp: null, chunks: [] },
+  ]
   /** Characters cut from the start of a long run of text, by the chunk that holds the rest. */
   private readonly dropped = new WeakMap<StreamChunk, number>()
   private changed = false
@@ -181,6 +183,17 @@ export class GuestStreamWatch {
   add(chunk: StreamChunk): void {
     if (this.closed) return
     this.keep(chunk)
+    this.moved()
+  }
+
+  /** A follow-up from the window starts the next turn (R5 step 3). */
+  followUp(text: string): void {
+    if (this.closed) return
+    this.turns.push({ followUp: text, chunks: [] })
+    this.moved()
+  }
+
+  private moved(): void {
     this.changed = true
     this.cancel ??= this.schedule(() => {
       this.cancel = null
@@ -192,7 +205,14 @@ export class GuestStreamWatch {
   flush(): void {
     if (this.closed || !this.changed) return
     this.changed = false
-    this.send(liveTranscript(this.chunks.map((chunk) => this.withDropped(chunk))))
+    this.send(
+      liveTranscript(
+        this.turns.map((turn) => ({
+          ...turn,
+          chunks: turn.chunks.map((chunk) => this.withDropped(chunk)),
+        })),
+      ),
+    )
   }
 
   /** The turn is over: the record carries the rest. */
@@ -207,7 +227,11 @@ export class GuestStreamWatch {
    * Add to the last chunk, keeping only the recent end of a long run of text,
    * so one long reply costs the same to keep and to fold as a short one.
    */
-  private merge(last: Extract<StreamChunk, { type: 'text' | 'reasoning' }>, more: string): void {
+  private merge(
+    chunks: StreamChunk[],
+    last: Extract<StreamChunk, { type: 'text' | 'reasoning' }>,
+    more: string,
+  ): void {
     let text = last.text + more
     let dropped = this.dropped.get(last) ?? 0
     if (text.length > LIVE_TEXT_KEEP) {
@@ -216,7 +240,7 @@ export class GuestStreamWatch {
     }
     const next = { ...last, text }
     if (dropped > 0) this.dropped.set(next, dropped)
-    this.chunks[this.chunks.length - 1] = next
+    chunks[chunks.length - 1] = next
   }
 
   /** A chunk as folded: one cut at its start says so. */
@@ -235,7 +259,10 @@ export class GuestStreamWatch {
    * far as a snapshot shows it.
    */
   private keep(chunk: StreamChunk): void {
-    const last = this.chunks.at(-1)
+    const turn = this.turns.at(-1)
+    if (turn === undefined) return
+    const { chunks } = turn
+    const last = chunks.at(-1)
     // Whitespace alone is not merged either way: after a tool call the fold
     // decides from it whether the next text opens a new message.
     if (
@@ -245,21 +272,21 @@ export class GuestStreamWatch {
       chunk.text.trim() !== '' &&
       last.text.trim() !== ''
     ) {
-      this.merge(last, chunk.text)
+      this.merge(chunks, last, chunk.text)
       return
     }
     if (chunk.type === 'reasoning' && last?.type === 'reasoning') {
-      this.merge(last, chunk.text)
+      this.merge(chunks, last, chunk.text)
       return
     }
-    this.chunks.push(
+    chunks.push(
       chunk.type === 'tool_result' && chunk.result.length > LIVE_RESULT_LIMIT
         ? { ...chunk, result: cutText(chunk.result, LIVE_RESULT_LIMIT) }
         : chunk,
     )
-    if (this.chunks.length > LIVE_CHUNK_LIMIT) {
-      // Bounded, so a long run costs the same to keep and to fold.
-      this.chunks = recentChunks(this.chunks, Math.floor((LIVE_CHUNK_LIMIT * 3) / 4))
+    if (chunks.length > LIVE_CHUNK_LIMIT) {
+      // Bounded, so a long turn costs the same to keep and to fold.
+      turn.chunks = recentChunks(chunks, Math.floor((LIVE_CHUNK_LIMIT * 3) / 4))
     }
   }
 }
