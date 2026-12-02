@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 /** Settings that only affect local presentation and notifications. */
 const PRESENTATION_SETTINGS = new Set([
   'acknowledgedProductAnnouncements',
@@ -51,8 +53,13 @@ function isProbeCachePath(key: string, path: readonly PathSegment[]): boolean {
   )
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+const recordSchema = z.record(z.string(), z.unknown())
+const idListSchema = z.array(z.looseObject({ id: z.string() }))
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (Array.isArray(value)) return null
+  const parsed = recordSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
 }
 
 function isPrimitive(value: unknown): boolean {
@@ -64,24 +71,21 @@ function sameValue(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) && Array.isArray(b)) {
     return a.length === b.length && a.every((item, index) => sameValue(item, b[index]))
   }
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const keys = new Set([...Object.keys(a), ...Object.keys(b)])
-    return [...keys].every((key) => sameValue(a[key], b[key]))
+  const left = asRecord(a)
+  const right = asRecord(b)
+  if (left && right) {
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+    return [...keys].every((key) => sameValue(left[key], right[key]))
   }
   return false
 }
 
-function idOf(value: unknown): string | null {
-  return isPlainObject(value) && typeof value['id'] === 'string' ? value['id'] : null
-}
-
 /** Arrays of `{ id }` records (agents, servers, …) diff per record, not per index. */
-type IdRecord = Record<string, unknown> & { id: string }
-
-function isIdList(value: unknown): value is IdRecord[] {
-  if (!Array.isArray(value)) return false
-  const ids = value.map(idOf)
-  return ids.every((id) => id !== null) && new Set(ids).size === ids.length
+function asIdList(value: unknown): z.infer<typeof idListSchema> | null {
+  const parsed = idListSchema.safeParse(value)
+  if (!parsed.success) return null
+  const ids = parsed.data.map((item) => item.id)
+  return new Set(ids).size === ids.length ? parsed.data : null
 }
 
 function show(value: unknown): string {
@@ -111,16 +115,20 @@ function diffLines(
 ): void {
   if (sameValue(before, after) || isProbeCachePath(key, path)) return
   const label = formatPath(key, path)
-  if ((isPlainObject(before) || before === undefined) && isPlainObject(after)) {
-    const prev = before ?? {}
-    for (const field of [...new Set([...Object.keys(prev), ...Object.keys(after)])].sort()) {
-      diffLines(key, [...path, field], prev[field], after[field], out)
+  const afterRecord = asRecord(after)
+  const beforeRecord = before === undefined ? {} : asRecord(before)
+  if (afterRecord && beforeRecord) {
+    const fields = new Set([...Object.keys(beforeRecord), ...Object.keys(afterRecord)])
+    for (const field of [...fields].sort()) {
+      diffLines(key, [...path, field], beforeRecord[field], afterRecord[field], out)
     }
     return
   }
-  if (isIdList(after) && (before === undefined || isIdList(before))) {
-    const prev = new Map((before ?? []).map((item) => [item.id, item]))
-    const next = new Map(after.map((item) => [item.id, item]))
+  const afterList = asIdList(after)
+  const beforeList = before === undefined ? [] : asIdList(before)
+  if (afterList && beforeList) {
+    const prev = new Map(beforeList.map((item) => [item.id, item]))
+    const next = new Map(afterList.map((item) => [item.id, item]))
     for (const [id, item] of prev) {
       if (!next.has(id)) out.push(`${label}: removed ${JSON.stringify(id)}`)
       else diffLines(key, [...path, { id }], item, next.get(id), out)
@@ -133,7 +141,8 @@ function diffLines(
     const prevOrder = [...prev.keys()].filter((id) => next.has(id))
     const nextOrder = [...next.keys()].filter((id) => prev.has(id))
     if (!sameValue(prevOrder, nextOrder)) out.push(`${label}: reordered to ${show(nextOrder)}`)
-    return
+    // Only `unset → []` falls through, so it is still shown as a change.
+    if (afterList.length > 0 || beforeList.length > 0) return
   }
   if (
     Array.isArray(after) &&
