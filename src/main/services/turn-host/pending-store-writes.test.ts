@@ -95,5 +95,13 @@ describe('shared-store writes kept for the next app', async () => {
       { seq: 1, store: 'config', changes: [{ key: 'a', value: 1 }] },
     ])
     assert.equal(logged.length, 1)
+    // A write kept after it is not lost with the cut-short line.
+    pending.add('settings', [{ key: 'model', value: 'mock' }])
+    const reloaded = await PendingStoreWrites.load(path, (line) => logged.push(line))
+    assert.deepEqual(reloaded.peek(), [
+      { seq: 1, store: 'config', changes: [{ key: 'a', value: 1 }] },
+      { seq: 2, store: 'settings', changes: [{ key: 'model', value: 'mock' }] },
+    ])
+    assert.equal(logged.length, 1)
   })
 })
