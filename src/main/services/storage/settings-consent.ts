@@ -173,6 +173,5 @@ export function settingsConsentDetail(
   }
   if (lines.length === 0) return null
   const detail = lines.join('\n')
-  if (detail.length > 12_000) throw new Error('Setting change is too large to confirm safely')
   return `Allow these Copse setting changes?\n\n${detail}`
 }
