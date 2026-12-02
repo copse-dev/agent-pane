@@ -52,11 +52,13 @@ import {
 import { GUEST_ALLOWED_TOOLS } from './guest-tools.ts'
 import { EgressLink } from './egress-link.ts'
 import { probeBroker, startGuestEgressProxy } from './guest-egress-proxy.ts'
-import type { LLMMessage, StreamChunk } from '@shared/types/index.ts'
+import type { LLMMessage } from '@shared/types/index.ts'
 import type { ExplicitToolAvailability } from '../tool-availability.ts'
-import { finalGuestText, foldGuestTranscript } from './guest-transcript.ts'
+import { finalGuestText, foldGuestTurns, type GuestTurn } from './guest-transcript.ts'
+import { ellipsize } from '@copse/std/one-line-text.ts'
 import { GuestProgress } from './guest-progress.ts'
-import { GuestRunControl } from './run-control.ts'
+import { GuestRunControl, type GuestToHostControl } from './run-control.ts'
+import { GuestStreamWatch } from './run-watch.ts'
 import { bundleCarryOut } from './guest-carry-out.ts'
 import { countTokens, failedTurn, newTokenTally, tokensUsed } from './guest-turn.ts'
 import { errorMessage } from '@shared/errors.ts'
@@ -593,6 +595,13 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
       control.receive(payload)
     })
   }
+  // What the turn has come to so far, for a window watching the run (R5).
+  const watch = link
+    ? new GuestStreamWatch((messages) => {
+        const message: GuestToHostControl = { t: 'transcript', messages }
+        link.control(JSON.stringify(message))
+      })
+    : null
 
   let promptsAttempted = 0
   // A holder rather than a bare `let`: the timer and signal handlers below
@@ -621,117 +630,138 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
   }
 
   let messages: readonly LLMMessage[] = []
-  let chunks: readonly StreamChunk[] = []
+  let allTurns: readonly GuestTurn[] = []
   let toolNames: readonly string[] = []
   // The run's only live signal: tool calls as they happen, text when the
   // agent pauses to act (A14).
   const progress = new GuestProgress(say)
   try {
     process.stderr.write(encodeWorkerPhase('running'))
-    const result = await runHeadlessAgent(
-      {
-        workspaceRoot: spec.workspace,
-        model: spec.model,
-        settings: {
-          autoRunSandboxCommands: true,
-          browserToolsEnabled: false,
-          bundledCursorSkillsEnabled: false,
-          cursorHooksEnabled: false,
-          skillsEnabled: false,
-          subagentsEnabled: false,
-          safetyClassifierEnabled: false,
-          safeInstallEnabled: false,
-          // The one agent this run may drive, registered in the run's own
-          // settings overlay so `getAcpAgent` finds it and nothing else.
-          ...(spec.acp
+    const runTurn = (
+      turnPrompt: typeof prompt,
+      priorMessages: readonly LLMMessage[],
+    ): ReturnType<typeof runHeadlessAgent> =>
+      runHeadlessAgent(
+        {
+          workspaceRoot: spec.workspace,
+          model: spec.model,
+          settings: {
+            autoRunSandboxCommands: true,
+            browserToolsEnabled: false,
+            bundledCursorSkillsEnabled: false,
+            cursorHooksEnabled: false,
+            skillsEnabled: false,
+            subagentsEnabled: false,
+            safetyClassifierEnabled: false,
+            safeInstallEnabled: false,
+            // The one agent this run may drive, registered in the run's own
+            // settings overlay so `getAcpAgent` finds it and nothing else.
+            ...(spec.acp
+              ? {
+                  registeredAcpAgents: [
+                    guestAcpAgentConfig(harnessFromSpec(spec.acp), apiKey, agentProxyUrl),
+                  ],
+                }
+              : {}),
+          },
+          enabledPluginIds: [],
+          toolAvailability,
+          loadMcpServers: false,
+          // Only supported local coding tools. Desktop services and external
+          // write tools remain with the parent; new tools are absent by default.
+          includeTools: GUEST_ALLOWED_TOOLS,
+          workspaceTrusted: true,
+          interaction: {
+            approve: (request) => {
+              // Attended (R5): the window answers. A question asked as the run
+              // went unattended again comes back unavailable, and is deferred.
+              if (control?.attended === true) return control.approve(request)
+              promptsAttempted += 1
+              say(`[worker] PROMPT REACHED HANDLER (refused): ${request.title}\n`)
+              return Promise.resolve({ approved: false, remember: false })
+            },
+            // Questions to the user wait for review, attended or not: only
+            // approvals cross to the window.
+            askUser: (request) =>
+              Promise.resolve({ answers: request.questions.map(() => ''), deferred: true }),
+            stagedDiff: () => Promise.resolve(true),
+          },
+          ...(spec.maxSteps !== null || profile.reasoningRecoveryMaxTokens !== undefined
             ? {
-                registeredAcpAgents: [
-                  guestAcpAgentConfig(harnessFromSpec(spec.acp), apiKey, agentProxyUrl),
-                ],
+                limits: {
+                  ...(spec.maxSteps !== null
+                    ? {
+                        maxSteps: spec.maxSteps,
+                        maxLlmCalls: spec.maxSteps,
+                        adaptiveExtensions: false,
+                      }
+                    : {}),
+                  ...(profile.reasoningRecoveryMaxTokens !== undefined
+                    ? { reasoningRecoveryMaxTokens: profile.reasoningRecoveryMaxTokens }
+                    : {}),
+                },
               }
             : {}),
         },
-        enabledPluginIds: [],
-        toolAvailability,
-        loadMcpServers: false,
-        // Only supported local coding tools. Desktop services and external
-        // write tools remain with the parent; new tools are absent by default.
-        includeTools: GUEST_ALLOWED_TOOLS,
-        workspaceTrusted: true,
-        interaction: {
-          approve: (request) => {
-            // Attended (R5): the window answers. A question asked as the run
-            // went unattended again comes back unavailable, and is deferred.
-            if (control?.attended === true) return control.approve(request)
-            promptsAttempted += 1
-            say(`[worker] PROMPT REACHED HANDLER (refused): ${request.title}\n`)
-            return Promise.resolve({ approved: false, remember: false })
+        {
+          prompt: turnPrompt,
+          ...(priorMessages.length > 0 ? { priorMessages } : {}),
+          threadId: spec.threadId,
+          projectId: spec.projectId,
+          signal: controller.signal,
+          onChunk: (chunk) => {
+            progress.handle(chunk)
+            watch?.add(chunk)
+            // The ceiling binds on the agent's live context report as well as
+            // on usage, which an ACP harness only sends once the turn is over.
+            countTokens(tokens, chunk)
+            if (tokensUsed(tokens) > spec.budgets.tokenCeiling && !controller.signal.aborted) {
+              stop.reason = 'budget:tokens'
+              controller.abort()
+            }
           },
-          // Questions to the user wait for review, attended or not: only
-          // approvals cross to the window.
-          askUser: (request) =>
-            Promise.resolve({ answers: request.questions.map(() => ''), deferred: true }),
-          stagedDiff: () => Promise.resolve(true),
         },
-        ...(spec.maxSteps !== null || profile.reasoningRecoveryMaxTokens !== undefined
-          ? {
-              limits: {
-                ...(spec.maxSteps !== null
-                  ? {
-                      maxSteps: spec.maxSteps,
-                      maxLlmCalls: spec.maxSteps,
-                      adaptiveExtensions: false,
-                    }
-                  : {}),
-                ...(profile.reasoningRecoveryMaxTokens !== undefined
-                  ? { reasoningRecoveryMaxTokens: profile.reasoningRecoveryMaxTokens }
-                  : {}),
-              },
-            }
-          : {}),
-      },
-      {
-        prompt,
-        threadId: spec.threadId,
-        projectId: spec.projectId,
-        signal: controller.signal,
-        onChunk: (chunk) => {
-          progress.handle(chunk)
-          // The ceiling binds on the agent's live context report as well as
-          // on usage, which an ACP harness only sends once the turn is over.
-          countTokens(tokens, chunk)
-          if (tokensUsed(tokens) > spec.budgets.tokenCeiling && !controller.signal.aborted) {
-            stop.reason = 'budget:tokens'
-            controller.abort()
-          }
-        },
-      },
-      // The desktop's own resolution of the model, built here from its
-      // description with the run's one key.
-      {
-        recordDecision: persistRecordedDecision,
-        ...(spec.hostInference && link
-          ? {
-              provider: buildHostInferenceProvider(link),
-              contextWindow: spec.contextWindow ?? DEFAULT_GUEST_CONTEXT_WINDOW,
-            }
-          : spec.provider !== null
+        // The desktop's own resolution of the model, built here from its
+        // description with the run's one key.
+        {
+          recordDecision: persistRecordedDecision,
+          ...(spec.hostInference && link
             ? {
-                provider: buildGuestProvider(spec.provider, apiKey || null),
+                provider: buildHostInferenceProvider(link),
                 contextWindow: spec.contextWindow ?? DEFAULT_GUEST_CONTEXT_WINDOW,
               }
-            : {}),
-      },
-    )
-    messages = result.messages
-    chunks = result.chunks
-    toolNames = result.toolNames
-    // A failed turn comes back as the result's outcome, not a rejection;
-    // without this the run would report completed with whatever it had.
-    const failure = failedTurn(result.turnOutcome)
-    if (failure !== null && stop.reason === 'completed') {
-      stop.reason = 'error'
-      errorText = failure
+            : spec.provider !== null
+              ? {
+                  provider: buildGuestProvider(spec.provider, apiKey || null),
+                  contextWindow: spec.contextWindow ?? DEFAULT_GUEST_CONTEXT_WINDOW,
+                }
+              : {}),
+        },
+      )
+    // The first turn, then each follow-up the window sent while it ran
+    // (R5 step 3), in the order they came, until one fails or the run stops.
+    const turns: GuestTurn[] = []
+    allTurns = turns
+    let turnPrompt: typeof prompt = prompt
+    let followUp: string | null = null
+    for (;;) {
+      const result = await runTurn(turnPrompt, messages)
+      messages = result.messages
+      turns.push({ followUp, chunks: result.chunks })
+      toolNames = [...new Set([...toolNames, ...result.toolNames])]
+      // A failed turn comes back as the result's outcome, not a rejection;
+      // without this the run would report completed with whatever it had.
+      const failure = failedTurn(result.turnOutcome)
+      if (failure !== null && stop.reason === 'completed') {
+        stop.reason = 'error'
+        errorText = failure
+      }
+      if (stop.reason !== 'completed') break
+      followUp = control?.nextFollowUp() ?? null
+      if (followUp === null) break
+      say(`[worker] following up: ${ellipsize(followUp.replace(/\s+/g, ' '), 120)}\n`)
+      watch?.followUp(followUp)
+      turnPrompt = followUp
     }
   } catch (error) {
     if (stop.reason === 'completed') {
@@ -740,6 +770,11 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
     }
   } finally {
     progress.flush()
+    watch?.close()
+    const unrun = control?.dropFollowUps() ?? 0
+    if (unrun > 0) {
+      say(`[worker] ${String(unrun)} follow-up(s) from the window not run: the run stopped first\n`)
+    }
     clearTimeout(timer)
     process.off('SIGTERM', onSignal)
     process.off('SIGINT', onSignal)
@@ -784,7 +819,7 @@ async function workerMain(profile: WorkerProfile): Promise<void> {
   writeFileSync(join(outDir, 'messages.json'), `${JSON.stringify(messages, null, 2)}\n`)
   // The run's timeline for the thread that launched it (A13): the stream,
   // folded and bounded, beside the raw history.
-  const transcript = foldGuestTranscript(chunks)
+  const transcript = foldGuestTurns(allTurns)
   writeFileSync(join(outDir, 'transcript.json'), `${JSON.stringify(transcript, null, 2)}\n`)
   writeFileSync(
     join(outDir, 'result.json'),

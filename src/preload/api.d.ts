@@ -363,6 +363,8 @@ export interface ApiClient {
     stopRun: (threadId: string) => Promise<ContainerRunProgress | null>
     /** Answer the run's questions in this window, or stop answering them. */
     attendRun: (threadId: string, on: boolean) => Promise<ContainerRunProgress | null>
+    /** A follow-up for a live run's next turn; true once the guest took it. */
+    followUpRun: (threadId: string, text: string) => Promise<boolean>
     /**
      * Cherry-pick a finished run's commits onto the thread's checkout, so the
      * thread continues from them (decision A13). Resolves to what was applied
@@ -1153,6 +1155,8 @@ export interface ApiClient {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => Promise<void>
+    /** Remove one folder a project approved for sandboxed reads. */
+    revokeSandboxReadFolder: (projectRoot: string, folder: string) => Promise<void>
     getKey: (provider: string) => Promise<boolean>
     /**
      * At-rest encryption state for a stored key: `true` = OS-encrypted, `false` =

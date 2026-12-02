@@ -23,6 +23,15 @@ import {
   type InternalWorkspaceRootRegistration,
 } from '../services/workspace.ts'
 import { activeThreadReadRoots } from '../services/security/thread-read-roots.ts'
+import {
+  currentReadGrantProjectRoot,
+  projectReadFolders,
+} from '../services/security/project-read-grants.ts'
+import {
+  approvedFolderReadPlan,
+  currentStandingReadRoots,
+  sandboxReadAccessPolicy,
+} from './sandbox-read-access.ts'
 import { threadChatReadRoots } from '../services/security/thread-access.ts'
 import {
   WEB_ALLOWED_ORIGINS_SETTING,
@@ -763,8 +772,37 @@ function corepackCacheCandidates(env: NodeJS.ProcessEnv, home: string): string[]
 }
 
 /**
+ * fnm's Node installs and version aliases, resolved the way fnm does: `$FNM_DIR`, else
+ * `${XDG_DATA_HOME:-~/.local/share}/fnm`, plus macOS's `~/Library/Application Support/fnm`.
+ * `fnm exec --using=<version> <cmd>` lists `node-versions` and reads `aliases` before it
+ * runs anything, so without them it cannot start contained. Only those two subtrees: the
+ * data root is never granted, and `fnm env`'s multishell links under `~/.local/state` stay
+ * unwritable (a writable PATH directory would outlive the sandbox).
+ */
+function fnmDataCandidates(env: NodeJS.ProcessEnv, home: string): string[] {
+  const explicit = env['FNM_DIR']
+  const roots =
+    explicit !== undefined && explicit !== ''
+      ? isAbsolute(explicit)
+        ? [explicit]
+        : []
+      : [
+          join(
+            env['XDG_DATA_HOME'] !== undefined && isAbsolute(env['XDG_DATA_HOME'])
+              ? env['XDG_DATA_HOME']
+              : join(home, '.local', 'share'),
+            'fnm',
+          ),
+          ...(process.platform === 'darwin'
+            ? [join(home, 'Library', 'Application Support', 'fnm')]
+            : []),
+        ]
+  return roots.flatMap((root) => [join(root, 'node-versions'), join(root, 'aliases')])
+}
+
+/**
  * Resolve the user's installed package-manager and interpreter caches so contained
- * commands can start them: Corepack's cache (pinned pnpm/yarn), `~/.bun/bin`, and
+ * commands can start them: Corepack's cache (pinned pnpm/yarn), fnm's Node installs, `~/.bun/bin`, and
  * the pyenv and uv Python installs a `.venv` links into.
  *
  * Read-only: a writable shim directory on PATH would let a contained command
@@ -781,6 +819,7 @@ export function resolveInterpreterToolchainAllowRead(
   const allow: string[] = []
   for (const path of [
     ...corepackCacheCandidates(env, home),
+    ...fnmDataCandidates(env, home),
     ...HOME_INTERPRETER_TOOLCHAIN_DIRS.map((dir) => join(home, dir)),
   ]) {
     const canonical = readTarget(path, true)
@@ -1489,6 +1528,26 @@ export function workspaceSandboxOverlay(
     ...resolveInterpreterToolchainAllowRead(),
   ]
   const sandboxRuntimeRead = sandboxRuntimeHelperAllowReadPaths()
+  // Settings → Permissions → Sandbox read access. Default groups (toolchains,
+  // caches) and the folders this project approved are readable, never
+  // writable; credentials inside an approved folder stay denied. The
+  // classifier lists the same roots as contained reads (shell-guard-environment.ts).
+  const readPolicy = sandboxReadAccessPolicy()
+  const standingRead = currentStandingReadRoots().flatMap((entry) => [
+    entry.canonical,
+    `${entry.canonical}/**`,
+  ])
+  const approvedFolders = readPolicy.approvedFolders
+    ? projectReadFolders(currentReadGrantProjectRoot())
+    : []
+  // On Linux a folder whose credential walk failed is left out, never allowed
+  // without its denies (see approvedFolderReadPlan).
+  const approvedFolderPlan = approvedFolderReadPlan(approvedFolders)
+  const approvedFolderRead = approvedFolderPlan.readable.flatMap((folder) => [
+    folder,
+    `${folder}/**`,
+  ])
+  const approvedFolderSecretDeny = approvedFolderPlan.deny
   // Prepared worktrees link dependencies and native runtimes into these fixed,
   // Copse-owned caches. Routine tests/builds need only read them; preparation is
   // the sole path that receives write access after one explicit approval.
@@ -1618,6 +1677,11 @@ export function workspaceSandboxOverlay(
     ? [
         join(internalRoot.commonGitDir, 'config'),
         join(internalRoot.commonGitDir, 'config.worktree'),
+        // With `extensions.worktreeConfig` git also reads the linked worktree's
+        // own layer, from its otherwise writable git dir.
+        ...(internalRoot.gitDir !== internalRoot.commonGitDir
+          ? [join(internalRoot.gitDir, 'config.worktree')]
+          : []),
         join(internalRoot.commonGitDir, 'hooks'),
         join(internalRoot.commonGitDir, 'hooks/**'),
         ...(linuxAtomicGitAdminWrite
@@ -1656,6 +1720,18 @@ export function workspaceSandboxOverlay(
     ...siblingDeny,
     ...nestedCheckoutDeny,
   ]
+  const allowRead = [
+    ...existingRead,
+    ...toolchainReadExceptions(
+      [...toolchainRead, ...standingRead, ...approvedFolderRead],
+      deniedRead,
+      existingRead,
+    ),
+  ]
+  // Folders outside home are readable already (only home is denied), so the
+  // approved-folder entries above may have been dropped as unnecessary; their
+  // credential denies apply either way.
+  const finalDeniedRead = [...deniedRead, ...approvedFolderSecretDeny]
   return {
     // Auto-run, sandbox-contained commands get NO network (see
     // containedSandboxNetworkConfig); only user-approved commands run with
@@ -1664,11 +1740,8 @@ export function workspaceSandboxOverlay(
     filesystem: {
       // Deny home reads, re-allow only this project plus the user's git config
       // files (ASRT deny-then-allow; a more-specific allow overrides the deny).
-      denyRead: deniedRead,
-      allowRead: [
-        ...existingRead,
-        ...toolchainReadExceptions(toolchainRead, deniedRead, existingRead),
-      ],
+      denyRead: finalDeniedRead,
+      allowRead,
       allowWrite: [
         root,
         `${root}/**`,

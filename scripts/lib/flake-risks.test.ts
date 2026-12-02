@@ -37,6 +37,7 @@ function baseline(rules: Partial<Record<FlakeRule, Record<string, number>>>): Fl
       'e2e-fixed-port': rules['e2e-fixed-port'] ?? {},
       'unit-platform-early-return': rules['unit-platform-early-return'] ?? {},
       'unit-platform-suite-skip': rules['unit-platform-suite-skip'] ?? {},
+      'unit-platform-branch-assert': rules['unit-platform-branch-assert'] ?? {},
     },
   }
 }
@@ -350,6 +351,7 @@ describe('a base baseline that predates a rule', () => {
   const {
     'unit-platform-early-return': _earlyReturn,
     'unit-platform-suite-skip': _suiteSkip,
+    'unit-platform-branch-assert': _branchAssert,
     ...predating
   } = baseline({}).rules
   const old = JSON.stringify({ version: 1, rules: predating })
@@ -365,6 +367,7 @@ describe('a base baseline that predates a rule', () => {
     assert.ok(parsed)
     const head = baseline({ 'unit-platform-early-return': { [unit]: 2 } })
     assert.deepEqual([...rulesMissingFrom(old)].sort(), [
+      'unit-platform-branch-assert',
       'unit-platform-early-return',
       'unit-platform-suite-skip',
     ])

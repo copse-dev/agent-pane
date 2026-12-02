@@ -26,6 +26,15 @@ import { scanShellComposition, splitSegments } from './command-routing.ts'
 import { analyzeReadOutsideProject } from './read-outside-project.ts'
 import { hostReachReasons } from './host-reach.ts'
 import {
+  codeArgvCommands,
+  codeSecretReasons,
+  foldStringConcatenation,
+  gitAliasExpansion,
+  releaseWorkCommandReasons,
+  releaseWorkReasons,
+} from './release-work.ts'
+import { taskRecipe } from './task-recipes.ts'
+import {
   REASON_FIND_DELETE,
   REASON_RECURSIVE_DELETE,
   dangerousInSandboxReasons,
@@ -862,7 +871,7 @@ function inspectPermissionBypass(command: string, normalized: string, out: Mutab
  * bare word in an import list or a string does not.
  */
 const LANGUAGE_DELETION_VERBS =
-  'rmSync|rmdirSync|removeSync|rmtree|rm_rf|remove_entry|removedirs|unlinkSync|unlink|promises\\s*\\.\\s*rm|rm(?=\\s*\\()|rimraf\\s*\\.\\s*sync|rimraf'
+  'rmSync|rmdirSync|removeSync|rmtree|rm_rf|remove_entry|removedirs|unlinkSync|unlink|promises\\s*\\.\\s*rm|rm(?=\\s*(?:\\(|\\.\\s*(?:call|apply|bind)\\b))|rimraf\\s*\\.\\s*sync|rimraf'
 
 /**
  * `require('fs').promises.rm(…)` and `require('rimraf').sync(…)` put a quoted
@@ -872,6 +881,33 @@ const LANGUAGE_DELETION_VERBS =
  */
 function unwrapModuleRequires(command: string): string {
   return command.replace(/\b(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g, '$1')
+}
+
+/**
+ * Whether a literal path in interpreter code names somewhere outside the workspace: an
+ * absolute or home path outside it, or a relative one that climbs out with `..`. Relative
+ * paths resolve against the code's own directory, which the gate does not track, so a plain
+ * relative name counts as inside.
+ */
+function namesPathOutsideWorkspace(target: string, context: ShellHarmContext): boolean {
+  if (context.workspaceRoot === null) return false
+  const root = resolve(context.workspaceRoot)
+  if (target === '~' || target.startsWith('~/') || isAbsolute(target)) {
+    const expanded = expandTilde(target, context.homeDir, root)
+    return !isAtOrAbove(root, resolve(expanded))
+  }
+  return target.split(/[\\/]/).includes('..')
+}
+
+/**
+ * Whether a bare verb at `end` names a binding in an import list rather than a use of it:
+ * `import { rmSync } from`, `const { rmSync } = require(…)`, `import rimraf from 'rimraf'`,
+ * `from shutil import rmtree`.
+ */
+function namesInImport(source: string, start: number, end: number): boolean {
+  if (/^\s*(?:[,}]|as\b|from\b)/.test(source.slice(end, end + 16))) return true
+  // Python's `from shutil import rmtree, copytree`.
+  return /\bimport\b[^\n;]*$/.test(source.slice(Math.max(0, start - 120), start))
 }
 
 function inspectLanguageDeletion(
@@ -887,16 +923,50 @@ function inspectLanguageDeletion(
     }
     const hit = catastrophicTarget(target, context)
     if (hit) addUnique(out.deny, catastrophicReason('broad deletion', hit))
-    else addUnique(out.prompt, 'recursive deletion from interpreter code requires confirmation')
+    else if (namesPathOutsideWorkspace(target, context)) {
+      // Kept through a recipe: only computed targets are read as the project's own clean-up.
+      addUnique(out.prompt, 'recursive deletion from interpreter code outside the workspace')
+    } else addUnique(out.prompt, 'recursive deletion from interpreter code requires confirmation')
   }
 
-  const call = new RegExp(String.raw`\b(?:${LANGUAGE_DELETION_VERBS})\b[\s(]*([^)]*)`, 'gi')
+  // Only a call's own arguments name its target, with or without parentheses (Ruby's
+  // `FileUtils.rm_rf '/x'`): `import { rmSync } from 'node:fs'` is not a deletion of `node:fs`.
+  // A bare mention (`const f = rmSync`) has no target to read.
+  const call = new RegExp(
+    String.raw`\b(?:${LANGUAGE_DELETION_VERBS})\b(?:(\s*\(|\s*\.\s*(?:call|apply|bind)\s*\(|\s+(?=['"]))([^)]*))?`,
+    'gi',
+  )
   for (const match of source.matchAll(call)) {
-    const literal = /(['"])([^'"]+)\1/.exec((match[1] ?? '').trim())
+    if (
+      match[1] === undefined &&
+      !namesInImport(source, match.index, match.index + match[0].length)
+    ) {
+      // `const del = rimraf`, `promisify(rmSync)`: the verb runs somewhere the gate cannot
+      // follow, so no target can be read, and the prompt is not one a recipe drops.
+      addUnique(out.prompt, 'recursive deletion from interpreter code the gate cannot follow')
+      continue
+    }
+    const literal = /^\s*(['"])([^'"]+)\1/.exec(match[2] ?? '')
+    const viaCall = /\.\s*(?:call|apply|bind)/.test(match[1] ?? '')
     flagTarget(
-      literal?.[2],
+      viaCall ? undefined : literal?.[2],
       'recursive deletion from interpreter code with an unresolved target requires confirmation',
     )
+    // `rmSync(path.resolve('/srv/data'))`: a literal inside a helper call is not the target as
+    // written, but one that names a path outside the workspace keeps the deletion from reading
+    // as the project's own clean-up.
+    if (literal === null || viaCall) {
+      for (const nested of (match[2] ?? '').matchAll(/(['"])([^'"]+)\1/g)) {
+        const path = nested[2] ?? ''
+        // An absolute or home literal is a path whatever wraps it: `/` or the home root denies.
+        const hit =
+          isAbsolute(path) || /^~(?:$|\/)/.test(path) ? catastrophicTarget(path, context) : null
+        if (hit) addUnique(out.deny, catastrophicReason('broad deletion', hit))
+        else if (namesPathOutsideWorkspace(path, context)) {
+          addUnique(out.prompt, 'recursive deletion from interpreter code outside the workspace')
+        }
+      }
+    }
   }
 
   // `pathlib.Path('/etc/hosts').unlink()` carries its target in the constructor,
@@ -2015,6 +2085,254 @@ function mergeDecision(out: MutableDecision, decision: ShellHarmDecision): void 
 }
 
 /**
+ * Wrappers the harm gate looks through that the shared argv unwrapping does not:
+ * `caffeinate -i cmd`, `mise exec tool@1 -- cmd`, `asdf exec cmd`, `corepack pnpm …`. They
+ * stay out of `unwrapWrappers`, which standard mode shares, so only this gate changes; the
+ * payload is assessed as a command of its own.
+ */
+function harmOnlyWrapperPayload(argv: string[]): string[] | null {
+  const head = commandName(argv[0])
+  if (head === 'caffeinate') {
+    let i = 1
+    while (i < argv.length && (argv[i] ?? '').startsWith('-')) {
+      i += /^-[dimsu]*[tw]$/.test(argv[i] ?? '') ? 2 : 1
+    }
+    return i < argv.length ? argv.slice(i) : null
+  }
+  if ((head === 'mise' || head === 'rtx') && (argv[1] === 'exec' || argv[1] === 'x')) {
+    const dashes = argv.indexOf('--')
+    return dashes !== -1 && dashes < argv.length - 1 ? argv.slice(dashes + 1) : null
+  }
+  if (head === 'asdf' && argv[1] === 'exec' && argv.length > 2) return argv.slice(2)
+  // `uv run python - <<'PY'`, `bundle exec rake …`: project runners that run their operand.
+  const runner = PROJECT_RUNNERS.get(head)
+  if (runner !== undefined && argv[1] === runner) {
+    let i = 2
+    while (i < argv.length && (argv[i] ?? '').startsWith('-')) {
+      i +=
+        /^--?[\w-]+$/.test(argv[i] ?? '') && PROJECT_RUNNER_VALUE_OPTIONS.has(argv[i] ?? '') ? 2 : 1
+    }
+    return i < argv.length ? argv.slice(i) : null
+  }
+  if (head === 'corepack' && /^(?:npm|pnpm|yarn)(?:@\S+)?$/.test(argv[1] ?? '')) {
+    return [(argv[1] ?? '').replace(/@.*$/, ''), ...argv.slice(2)]
+  }
+  return null
+}
+
+const PROJECT_RUNNERS = new Map([
+  ['uv', 'run'],
+  ['poetry', 'run'],
+  ['pipenv', 'run'],
+  ['pdm', 'run'],
+  ['rye', 'run'],
+  ['hatch', 'run'],
+  ['bundle', 'exec'],
+])
+const PROJECT_RUNNER_VALUE_OPTIONS = new Set([
+  '--with',
+  '--python',
+  '-p',
+  '--project',
+  '--directory',
+  '--package',
+  '--env',
+  '-e',
+  '--env-file',
+  '--group',
+  '--extra',
+  '--gemfile',
+])
+
+/**
+ * Prompts a recipe or a newly unwrapped payload does not pass on, because the gate never
+ * raised them for the invocation before: it could not read something, or the work stays in
+ * the repository (`rm -rf dist`, `git clean`). Matched exactly, by the templates that raise
+ * them, so an outward reason (a force push, a `gh` write, `psql -f`) is never dropped.
+ */
+const UNCERTAINTY_REASONS = [
+  /^script contents could not be inspected safely: /,
+  /^nested [\w -]+ could not be fully inspected$/,
+  /^dynamic command path could not be inspected safely: /,
+  /^dynamic path or command expansion prevents complete harm analysis$/,
+  /: a scoped name does not say which file runs$/,
+  / runs the package in .+, which is not read$/,
+  / may run a package binary the gate cannot read$/,
+]
+const REPOSITORY_REASONS = new Set([
+  'git clean removes untracked files',
+  'git reset --hard discards changes',
+  'git checkout discards local changes',
+])
+/** Deletion reasons a project's own build or test code raises for targets it computes. */
+const INTERPRETER_DELETION_REASONS = new Set([
+  'recursive deletion from interpreter code requires confirmation',
+  'recursive deletion from interpreter code with an unresolved target requires confirmation',
+])
+
+const DELETION_REASONS = new Set([
+  REASON_RECURSIVE_DELETE,
+  REASON_FIND_DELETE,
+  'recursive deletion requires confirmation',
+  // A project's build and test scripts compute what they clean; a catastrophic target still denies.
+  ...INTERPRETER_DELETION_REASONS,
+])
+
+/**
+ * Whether a recipe line deletes or discards anything outside the workspace (including a git
+ * command pointed at another checkout), or anything the gate cannot
+ * place: a variable or glob target counts, so only a literal path inside the workspace is
+ * treated as clean-up.
+ *
+ * Only `rm`, `rmdir`, `find -delete` and `git` are placed here, after the harm-only wrappers
+ * (`caffeinate`, `mise exec`, …) are looked through. Any other segment that deletes or discards
+ * on its own (`sh -c '…'`, `xargs rm`, a shell script) counts as outside, because its target is
+ * not one this check reads. Deletion from interpreter code is the exception: a project's build
+ * and test code computes what it cleans, and a catastrophic target there still denies.
+ */
+function deletesOutsideWorkspace(
+  line: string,
+  cwd: string,
+  context: ShellHarmContext,
+  depth: number,
+  seenScripts: Set<string>,
+): boolean {
+  if (context.workspaceRoot === null) return true
+  let here = cwd
+  for (const segment of shellSegments(line)) {
+    let argv = unwrapWrappers(segment)
+    for (let hops = 0; hops < MAX_SCRIPT_DEPTH; hops += 1) {
+      const payload = harmOnlyWrapperPayload(argv)
+      if (payload === null) break
+      argv = unwrapWrappers(payload)
+    }
+    const head = commandName(argv[0])
+    if (argv[0] === 'cd') {
+      here = changedDirectory(argv, here, context)
+      continue
+    }
+    const placed =
+      head === 'rm' ||
+      head === 'rmdir' ||
+      (head === 'find' && argv.includes('-delete')) ||
+      head === 'git'
+    if (!placed) {
+      if (depth >= MAX_SCRIPT_DEPTH) return true
+      const atHere = `cd ${quoteWords([here])} && ${quoteWords(argv)}`
+      const decision = assess(atHere, context, depth + 1, new Set(seenScripts), 'shell')
+      const discards =
+        decision.action !== 'allow' &&
+        decision.reasons.some(
+          (reason) =>
+            (DELETION_REASONS.has(reason) && !INTERPRETER_DELETION_REASONS.has(reason)) ||
+            REPOSITORY_REASONS.has(reason),
+        )
+      if (discards) return true
+      continue
+    }
+    const targets =
+      head === 'rm' || head === 'rmdir'
+        ? nonOptionArgs(argv.slice(1))
+        : head === 'find'
+          ? [argv.slice(1).find((arg) => !arg.startsWith('-')) ?? '.']
+          : gitRepositoryPaths(argv, here)
+    // `xargs rm -rf` takes its targets from input this check does not read.
+    if (targets.length === 0 && head !== 'git') return true
+    for (const target of targets) {
+      if (/[$`*?[{]/.test(target)) return true
+      const expanded = expandTilde(target, context.homeDir, here)
+      const resolved = isAbsolute(expanded) ? resolve(expanded) : resolve(here, expanded)
+      if (
+        !isAtOrAbove(context.workspaceRoot, resolved) ||
+        // Deleting the workspace itself is not clean-up; git acting on its own checkout is.
+        (head !== 'git' && resolved === resolve(context.workspaceRoot))
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * The checkouts a git command acts on: those `-C <dir>`, `--git-dir` and `--work-tree` name, or
+ * the directory it runs in.
+ */
+function gitRepositoryPaths(argv: readonly string[], here: string): string[] {
+  const paths: string[] = []
+  for (let index = 1; index < argv.length; index += 1) {
+    const arg = argv[index] ?? ''
+    const attached = /^--(?:git-dir|work-tree)=(.*)$/.exec(arg)
+    if (attached) paths.push(attached[1] ?? '')
+    else if (arg === '-C' || arg === '--git-dir' || arg === '--work-tree') {
+      paths.push(argv[(index += 1)] ?? '')
+    } else if (arg === '-c') index += 1
+    else if (!arg.startsWith('-')) break
+  }
+  return paths.length > 0 ? paths : [here]
+}
+
+function inspectTaskRecipe(
+  argv: string[],
+  cwd: string,
+  context: ShellHarmContext,
+  out: MutableDecision,
+  depth: number,
+  seenScripts: Set<string>,
+): void {
+  if (!context.readScript) return
+  const recipe = taskRecipe(argv, cwd, context.readScript)
+  if (recipe === null) return
+  for (const reason of recipe.reasons) addUnique(out.prompt, reason)
+  if (recipe.lines.length === 0) return
+  if (depth >= MAX_SCRIPT_DEPTH) return
+  // Recipes run where their project file is, which may be a parent of `cwd`.
+  const dir = recipe.dir
+  const key = `recipe:${dir}:${recipe.label}`
+  if (seenScripts.has(key)) return
+  seenScripts.add(key)
+  const seen = new Set(seenScripts)
+  for (const line of recipe.lines) {
+    const decision = assess(`cd ${quoteWords([dir])} && ${line}`, context, depth + 1, seen, 'shell')
+    adoptSpecificReasons(
+      out,
+      decision,
+      `${recipe.label} runs: `,
+      deletesOutsideWorkspace(line, dir, context, depth + 1, seenScripts),
+    )
+  }
+}
+
+/** Merge a nested decision's refusals and specific prompts, not its uncertainty prompts. */
+function adoptSpecificReasons(
+  out: MutableDecision,
+  decision: ShellHarmDecision,
+  prefix: string,
+  keepDeletion: boolean,
+): void {
+  if (decision.action === 'deny') {
+    for (const reason of decision.reasons) addUnique(out.deny, `${prefix}${reason}`)
+    return
+  }
+  if (decision.action !== 'prompt') return
+  for (const reason of decision.reasons) {
+    if (UNCERTAINTY_REASONS.some((re) => re.test(reason))) continue
+    // Clean-up inside the workspace is local; the same verbs pointed elsewhere still ask.
+    if ((REPOSITORY_REASONS.has(reason) || DELETION_REASONS.has(reason)) && !keepDeletion) continue
+    addUnique(out.prompt, `${prefix}${reason}`)
+  }
+}
+
+/** Where a `cd` leaves the following segments, resolved lexically. */
+function changedDirectory(argv: string[], cwd: string, context: ShellHarmContext): string {
+  const target = argv.slice(1).find((arg) => !arg.startsWith('-'))
+  if (target === undefined) return context.homeDir
+  if (target.includes('$')) return cwd
+  const expanded = expandTilde(target, context.homeDir, cwd)
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded)
+}
+
+/**
  * Everything that depends on the text being a shell command line: redirects,
  * per-segment argv inspection, and the payloads shell syntax carries (`find
  * -exec`, `eval`, `$(…)`, backticks).
@@ -2034,6 +2352,8 @@ function inspectCommandLine(
 ): void {
   const expanded = substitutePathVariables(command, context)
   inspectRedirects(expanded, context, out)
+  for (const reason of releaseWorkCommandReasons(expanded)) addUnique(out.prompt, reason)
+  let cwd = context.workspaceRoot ?? process.cwd()
 
   const nestedCommands: string[][] = []
   const argvs: string[][] = []
@@ -2054,6 +2374,34 @@ function inspectCommandLine(
       addUnique(out.prompt, 'printf -v assigns a shell variable used by later commands')
     }
     argvs.push(argv)
+    // Only the builtin word moves later segments; `/usr/bin/cd` runs in a subshell. The
+    // segment still goes through every inspector below: `cd ~/.ssh` names a credential store.
+    const movesTo = argv[0] === 'cd' ? changedDirectory(argv, cwd, context) : null
+    const atCwd =
+      cwd === (context.workspaceRoot ?? process.cwd()) ? '' : `cd ${quoteWords([cwd])} && `
+    // Looking through these wrappers is new, so their payload adds only specific reasons:
+    // an uncertainty prompt there would be a prompt the gate never raised before.
+    const wrapped = harmOnlyWrapperPayload(argv)
+    if (wrapped && depth < MAX_SCRIPT_DEPTH) {
+      // A copy of the scripts already read: a script read here, filtered, must still be read
+      // in full by the route that reached it before this one existed.
+      const seen = new Set(seenScripts)
+      const payload = quoteWords(wrapped)
+      adoptSpecificReasons(
+        out,
+        assess(atCwd + payload, context, depth + 1, seen, 'shell'),
+        '',
+        deletesOutsideWorkspace(payload, cwd, context, depth + 1, seenScripts),
+      )
+      for (const program of heredocPrograms(command, wrapped)) {
+        adoptSpecificReasons(out, assess(program, context, depth + 1, seen, 'code'), '', true)
+      }
+    }
+    const alias = gitAliasExpansion(argv)
+    if (alias && 'reason' in alias) addUnique(out.prompt, alias.reason)
+    else if (alias) nestedCommands.push([atCwd + alias.command])
+    for (const reason of releaseWorkReasons(argv)) addUnique(out.prompt, reason)
+    inspectTaskRecipe(argv, cwd, context, out, depth, seenScripts)
     inspectCredentialStoreOperands(argv, context, out)
     nestedCommands.push(...programFlagPayloads(argv))
     const containerPayload = containerExecPayload(argv)
@@ -2081,6 +2429,7 @@ function inspectCommandLine(
     if (commandName(argv[0]) === 'eval' && argv.length > 1) {
       nestedCommands.push(argv.slice(1))
     }
+    if (movesTo !== null) cwd = movesTo
   }
 
   inspectFindDeletion(argvs, context, out)
@@ -2111,7 +2460,10 @@ function assess(
   language: SourceLanguage,
 ): ShellHarmDecision {
   const out: MutableDecision = { deny: [], prompt: [] }
-  const inspectableCommand = command.replace(/^#![^\r\n]*(?:\r?\n|$)/, '')
+  const withoutShebang = command.replace(/^#![^\r\n]*(?:\r?\n|$)/, '')
+  // In code, `"rel" + "ease"` spells `release`; read it that way.
+  const inspectableCommand =
+    language === 'code' ? foldStringConcatenation(withoutShebang) : withoutShebang
   const normalized = normalizeShellCommandForAnalysis(inspectableCommand)
 
   // Text-level inspectors. These are regex matchers over the source, not shell
@@ -2135,7 +2487,17 @@ function assess(
     inspectCommandLine(inspectableCommand, context, out, depth, seenScripts)
   }
 
-  if (language === 'code') inspectNetworkCode(inspectableCommand, out)
+  if (language === 'code') {
+    inspectNetworkCode(inspectableCommand, out)
+    for (const reason of codeSecretReasons(inspectableCommand)) addUnique(out.prompt, reason)
+    for (const argvCommand of codeArgvCommands(inspectableCommand)) {
+      if (depth >= MAX_SCRIPT_DEPTH) {
+        addUnique(out.prompt, 'nested child-process code could not be fully inspected')
+        break
+      }
+      mergeDecision(out, assess(argvCommand, context, depth + 1, seenScripts, 'shell'))
+    }
+  }
 
   // Programmatic exec/system/popen calls carry shell strings inside code.
   // Shell interpreter arguments already recurse above; scanning shell text here

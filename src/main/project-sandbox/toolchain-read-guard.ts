@@ -31,6 +31,26 @@ const HOME_CREDENTIAL_PATHS = [
   '.cargo/credentials.toml',
   '.cargo/config',
   '.cargo/config.toml',
+  // Browser profiles and desktop keyrings: saved logins, cookies and the keys that decrypt them.
+  '.mozilla',
+  '.config/google-chrome',
+  '.config/chromium',
+  '.config/BraveSoftware',
+  '.config/microsoft-edge',
+  '.config/vivaldi',
+  '.local/share/keyrings',
+  '.var/app',
+  'snap/firefox',
+  'snap/chromium',
+  'Library/Application Support/Google/Chrome',
+  'Library/Application Support/Chromium',
+  'Library/Application Support/Firefox',
+  'Library/Application Support/BraveSoftware',
+  'Library/Application Support/Microsoft Edge',
+  'Library/Application Support/Arc',
+  'Library/Application Support/Vivaldi',
+  'Library/Safari',
+  'Library/Cookies',
 ]
 
 /** Known tools' explicit credential/config locations; never inferred from arbitrary env keys. */

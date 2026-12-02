@@ -4,6 +4,7 @@ import type { AppStore } from '@shared/store/store.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import {
   CONTAINER_RUN_ADOPT_EVENT,
+  CONTAINER_RUN_STOP_EVENT,
   containerRunToolCallId,
   latestContainerRun,
   noteAdoptionOnCard,
@@ -1089,8 +1090,9 @@ export function mountContainerRunControl(
     return {
       available: true,
       live,
+      // A live run is the thread's work in hand, so a follow-up goes to it.
       defaultToContainer:
-        !live && latest !== null && latest.isLastTurn && latest.runtimeId !== null,
+        live || (latest !== null && latest.isLastTurn && latest.runtimeId !== null),
       runtimeId: latest?.runtimeId ?? activeRun()?.runtimeId ?? null,
     }
   }
@@ -1103,12 +1105,7 @@ export function mountContainerRunControl(
     const threadId = context.getActiveThreadId()
     const projectId = context.getActiveProjectId()
     if (!threadId || !projectId) return Promise.resolve(false)
-    if (isLive(activeRun())) {
-      showToast('The container is still busy with the previous run; wait for it or stop it.', {
-        variant: 'error',
-      })
-      return Promise.resolve(false)
-    }
+    if (isLive(activeRun())) return followUpLive(threadId, prompt)
     const latest = latestOnActiveThread()
     if (!latest || latest.runtimeId === null) {
       showToast('This thread has no container run to continue.', { variant: 'error' })
@@ -1125,6 +1122,33 @@ export function mountContainerRunControl(
     dialog.open()
     renderDialog()
     return Promise.resolve(false)
+  }
+
+  /**
+   * A follow-up for the running guest (R5 step 3): it runs as the guest's
+   * next turn, in the same container, once the turn in hand ends, and shows
+   * in the run's card. A run that is ending cannot take one; the user sends
+   * it again once the run has settled, which starts a continuation.
+   */
+  async function followUpLive(threadId: string, prompt: string): Promise<boolean> {
+    try {
+      const taken = await api.container.followUpRun(threadId, prompt)
+      if (taken) {
+        showToast('Sent to the running container; it runs once the current turn ends.', {
+          variant: 'info',
+          durationMs: 6_000,
+        })
+      } else {
+        showToast(
+          'The container run is not taking follow-ups right now; send it again once the run has finished to continue it.',
+          { variant: 'error' },
+        )
+      }
+      return taken
+    } catch (error) {
+      showErrorToast('Could not send the follow-up to the container run', error)
+      return false
+    }
   }
 
   /** Runs whose usage has been folded into the thread, so a re-sync never counts twice. */
@@ -1191,6 +1215,26 @@ export function mountContainerRunControl(
     void adopt(runtimeId, toolCallId)
   }
   document.addEventListener(CONTAINER_RUN_ADOPT_EVENT, onCardAdopt)
+  // Stop from the run's card in the thread: only the live run it shows.
+  const onCardStop = (event: Event): void => {
+    if (!(event instanceof CustomEvent)) return
+    const detail: unknown = event.detail
+    if (!isRecord(detail)) return
+    const runtimeId = detail['runtimeId']
+    const run = [...runs.values()].find(
+      (candidate) => isLive(candidate) && candidate.runtimeId === runtimeId,
+    )
+    if (!run) return
+    void api.container
+      .stopRun(run.threadId)
+      .then((progress) => {
+        if (progress) update(progress)
+      })
+      .catch((error: unknown) => {
+        showErrorToast('Could not stop the container run', error)
+      })
+  }
+  document.addEventListener(CONTAINER_RUN_STOP_EVENT, onCardStop)
 
   function update(progress: ContainerRunProgress): void {
     const previous = runs.get(progress.threadId)
@@ -1266,6 +1310,7 @@ export function mountContainerRunControl(
     destroy: (): void => {
       unsubscribe()
       document.removeEventListener(CONTAINER_RUN_ADOPT_EVENT, onCardAdopt)
+      document.removeEventListener(CONTAINER_RUN_STOP_EVENT, onCardStop)
       stopElapsedClock()
       modelPicker?.destroy()
       modelPicker = null

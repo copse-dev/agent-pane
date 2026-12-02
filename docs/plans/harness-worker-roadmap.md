@@ -422,8 +422,27 @@ Steps:
 2. **Watch.** The guest sends its turn's stream over the link, and the run host relays it
    (with what the turn has said so far on attach), so the window shows the running turn in
    the thread rather than log lines. This is R2's open item for the run host.
+   _As built:_ the guest folds its own stream, as it does for the record (A13), and sends
+   the recent end of it (`run-watch.ts`: 60 messages, results cut at 2,000 characters,
+   under 1 MB) as a `transcript` control message at most once a second while the turn
+   moves. The host reads it with the transcript file's own decoder and relocates its
+   paths, the run host keeps the latest for a window that attaches mid-run (`state`) and
+   relays each new one (`transcript`), and the run's card shows it in place of the log
+   until the record's transcript replaces it.
 3. **Steer and take over.** A follow-up from the window reaches the running guest, and
    Stop from the thread stops the run.
+   _As built:_ while a run goes, the composer's container target stays offered ("To the
+   running container"), and a follow-up crosses the link as `follow-up`. The guest takes
+   it for its next turn and says so (`follow-up-taken`); once its last turn is over it
+   stops taking them, so a late one is refused rather than lost, and the window offers a
+   continuation run instead once the run settles. Each follow-up runs as another turn in
+   the same container with the history so far, and shows in the run's card as the user's
+   message before that turn. A follow-up still queued when the run stops is reported in
+   the log. The live card carries Stop, which stops the run as the dialog's Stop does.
+   Only text the host sent and the guest took shows as the user's; the guest's own
+   `user` messages show as the agent's. A run host says protocol 2 in its hello when it
+   does this; the app sends no follow-ups to an older host, and shows none of what it
+   relays as the user's.
 
 ### R6. Automations run in the worker
 
@@ -437,6 +456,32 @@ lands here, because unattended runs become common at this point.
 _Exit gate:_ a scheduled automation fires and finishes while the app is closed, and its
 deferred items are reviewable on the next launch.
 
+Steps (planned 1 December 2026):
+
+1. **Writes kept for the next app.** A host turn's write to a shared store (settings,
+   projects, a schedule's run records) with no app attached used to stay in the host's
+   memory only. It now waits in a file only the host writes
+   (`<profile>/turn-host/pending-store-writes.jsonl`). The host reads the profile with
+   those writes on top, so a reread keeps them, and the next app of its version to attach
+   is sent them in order and saves them. A host that exits first leaves the file for the
+   next host to hand over.
+   _As built:_ `pending-store-writes.ts`; `TurnHost.storeWrite` and `attach`.
+2. **Schedules fire from the host while the app is away.** One switch in Automations
+   settings, "Keep running schedules after Copse closes", off by default (the same shape as
+   the SSH host switch). With it on, a confirmed quit with an enabled schedule starts the
+   profile's host if needed and hands it the schedules. The host runs the minute clock and
+   the scheduled turns, headless and deferring, as the app does for a project with no
+   window, and stays up while it holds a schedule. An app that attaches takes the clock
+   back. The schedules' run records reach that app through step 1.
+3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
+   host, relaunches, and finds the run's thread with its deferred items in the Context
+   panel's review list (`deferred-approvals.md` D2, read-only today).
+
+Background commands for a host turn with no app attached (the task supervisor, H7) still
+refuse, so a scheduled turn that sends a command to the background fails that call; moving
+the supervisor into the host is later work, as is approving and replaying deferred items
+from D2's list.
+
 ### R7. The phone attaches to the worker
 
 _Unlocks:_ watch and answer threads from the phone with the desktop app closed. _Owner:_
@@ -448,6 +493,50 @@ only the machine. Pairing, revocation and the relay stay as they are.
 
 _Exit gate:_ with the app closed, the phone streams a running turn live and answers an
 approval.
+
+Steps (planned 1 December 2026):
+
+Today everything the phone uses runs in the app's main process:
+
+- `mobile-server.ts` holds the HTTPS listener on port 42773, pairing, and the device store
+  and certificate in the profile. The relay tunnel comes from `mobile-companion-service.ts`.
+- Reads come from `mobile-activity.ts`: the saved threads, plus the running threads and
+  pending approvals and questions that `agent-service.ts`, `approval.ts` and `ask-user.ts`
+  hold in memory.
+- Writes go through the four entries of `MOBILE_WRITE_DISPATCH`: message, stop, approval and
+  answer. A message goes to the window's renderer and its queue.
+
+With `turnsRunInHost` on, the running turns and their prompts are already in the host,
+relayed to the app.
+
+1. **The host serves the phone while no app is open.**
+   - **The switch.** One switch beside the schedules one, "Keep the phone connected after
+     Copse closes", off by default. It shows only while Mobile Companion is on.
+   - **Hand-off on quit.** With the switch on, a confirmed quit hands the companion to the
+     profile's host. The host starts it with the saved address, devices and certificate,
+     and holds the relay tunnel if the user chose the relay.
+   - **Hand-back on launch.** The app takes the companion back when it attaches. The host
+     closes its listener and tunnel first, and the app starts its own once `attached`
+     arrives (R6 step 3's handshake).
+   - **Pairing stays in the app.** Pairing a new device needs the desktop to approve it, so
+     the host serves only devices already paired. It rechecks revocation from the profile
+     before each reply.
+2. **Reads from the host.** Activity, projects and saved threads read the profile as they do
+   now. Running threads, the live transcript and pending decisions come from the host's own
+   turns, through the same functions, because the host runs the same services. The phone gets
+   nothing about a thread that the app would not send it.
+3. **Writes to the host.**
+   - Stop ends the host's turn.
+   - An approval or an answer settles the host prompt that is waiting for the next app. The
+     decision log records the phone as its source, as it does today.
+   - A message starts a host turn on that thread, headless and deferring, as a scheduled
+     turn does. If a turn is already running, the message queues behind it.
+4. **Exit gate.** An e2e on an isolated profile:
+   1. Pairs a client.
+   2. Starts a turn that waits on an approval.
+   3. Quits the app.
+   4. From the client, streams the turn's output, approves, and sees the turn finish.
+   5. Relaunches the app and finds the phone's decision in the thread.
 
 ### R8. A worker on a cloud machine
 
