@@ -22,7 +22,8 @@ import { knownSecrets } from '../classifiers/classifier-service.ts'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
-import { refusesHostChange } from './host-store-write-policy.ts'
+import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
+import { namesOwners, refusesHostChange, refusesOwnerThreads } from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
@@ -31,7 +32,12 @@ import {
   turnHostSocketPath,
   type HostApprovalAnswer,
 } from './turn-host-protocol.ts'
-import { threadDirectoryPath, loadProjectThreadMetas, updateMeta } from '../thread-store.ts'
+import {
+  getProjectThread,
+  threadDirectoryPath,
+  loadProjectThreadMetas,
+  updateMeta,
+} from '../thread-store.ts'
 
 /**
  * Start the profile's turn host if none answers, and open the app's line to it
@@ -210,31 +216,53 @@ export async function connectOrStartTurnHost(
 }
 
 /**
- * A host turn's approval as the window asks it: approve or deny, this once.
- * Whatever a host saves for a remembered answer reaches the profile as a host
- * write, which the app refuses, so remembering is not offered (as remembering
- * an SSH secret is not). The turn-tree lease stays: it lives in the host only.
+ * A host turn's approval as the window asks it. Whatever a host saves for a
+ * remembered answer reaches the profile as a host write, which the app
+ * refuses, so remembering is not offered (as remembering an SSH secret is
+ * not), and neither is keeping a folder readable for the project. A grant the
+ * host keeps in its own memory stays: a read outside the project, approved
+ * for the chat, and a command's turn-tree lease.
  */
-function withoutRemembering(request: ApprovalRequest): ApprovalRequest {
+function asHostTurnAsks(request: ApprovalRequest): ApprovalRequest {
   const {
     allowRemember: _allowRemember,
     rememberLabel: _rememberLabel,
     rememberDefault: _rememberDefault,
     rememberSubject: _rememberSubject,
-    approveOnceLabel: _approveOnceLabel,
+    approveOnceLabel,
     ...once
   } = request
-  return once
+  if (!keepsChatGrant(request)) return once
+  // "Allow reads for this chat" or "Approve this command".
+  const asked: ApprovalRequest =
+    approveOnceLabel === undefined ? once : { ...once, approveOnceLabel }
+  if (!request.turnTreeLeaseSubject?.startsWith(PROJECT_READ_LEASE)) return asked
+  const {
+    allowTurnTreeLease: _allowLease,
+    turnTreeLeaseLabel: _leaseLabel,
+    turnTreeLeaseDefault: _leaseDefault,
+    turnTreeLeaseSubject: _leaseSubject,
+    ...forChat
+  } = asked
+  return { ...forChat, bodyFooter: READ_OUTSIDE_THREAD_FOOTER }
 }
 
-/** Ask the window a host turn's approval, this once, as the host gets it back. */
+/** The project-read offer's lease subject (`permission-gate.ts`). */
+const PROJECT_READ_LEASE = 'project-read:'
+
+/** A read outside the project: its chat grant lives in the host's memory. */
+function keepsChatGrant(request: ApprovalRequest): boolean {
+  return request.cause === 'shell-read-outside-project'
+}
+
+/** Ask the window a host turn's approval, as the host gets it back. */
 export async function askHostTurnApproval(
   owner: { projectId: string; threadId: string },
   request: ApprovalRequest,
   signal: AbortSignal,
 ): Promise<HostApprovalAnswer> {
-  const answer = await askForHost(owner, withoutRemembering(request), signal)
-  return hostApprovalAnswer({ ...answer, remember: false })
+  const answer = await askForHost(owner, asHostTurnAsks(request), signal)
+  return hostApprovalAnswer({ ...answer, remember: keepsChatGrant(request) && answer.remember })
 }
 
 /** What of the window's answer goes back to the host, which logs it. */
@@ -274,6 +302,15 @@ function currentValue(store: string, key: string): unknown {
       : undefined
 }
 
+/** A thread the app has, by its message count. */
+async function threadInStore(
+  projectId: string,
+  threadId: string,
+): Promise<{ messages: number } | null> {
+  const thread = await getProjectThread(projectId, threadId)
+  return thread === null ? null : { messages: thread.messages.length }
+}
+
 /** Whether the key holds what it held when the host made `change`. */
 function stillHolds(store: string, change: ProfileStoreChange): boolean {
   const prior = change.prior ?? {}
@@ -305,7 +342,13 @@ export async function applyHostStoreWrite(
 ): Promise<void> {
   const saving: Promise<void>[] = []
   for (const change of changes) {
-    if (refusesHostChange(store, change, currentValue(store, change.key))) {
+    const current = currentValue(store, change.key)
+    if (
+      refusesHostChange(store, change, current) ||
+      // Only the owners wait on the thread store: other writes stay in order.
+      (namesOwners(store, change.key) &&
+        (await refusesOwnerThreads(store, change, current, threadInStore)))
+    ) {
       log(`[turn-host] refused a host write to ${store}.json "${change.key}"`)
       continue
     }
