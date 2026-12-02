@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { refusesHostWrite } from './host-store-write-policy.ts'
+import { refusesHostChange } from './host-store-write-policy.ts'
 import {
   deletePath,
   getPath,
@@ -78,7 +78,7 @@ export class PendingStoreWrites {
     // The app would refuse these (`applyHostStoreWrite`); keeping them would
     // only let this host's own later reads see them.
     const kept = changes.filter((change) => {
-      if (!refusesHostWrite(store, change.key)) return true
+      if (!refusesHostChange(store, change, change.prior?.value)) return true
       this.log(`kept no write to ${store}.json "${change.key}": a host may not change it`)
       return false
     })
@@ -140,7 +140,7 @@ export class PendingStoreWrites {
     for (const { store, changes } of this.writes) {
       const root = structuredClone(next.get(store) ?? {})
       for (const change of changes) {
-        if (refusesHostWrite(store, change.key)) continue
+        if (refusesHostChange(store, change, getPath(root, change.key))) continue
         if (
           change.prior !== undefined &&
           !isDeepStrictEqual(getPath(root, change.key), change.prior.value)
