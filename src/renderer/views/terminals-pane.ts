@@ -427,8 +427,10 @@ export function mountTerminalsPane(
       if (!isTabOpen(tab)) return
       // Cancelled in Copse's confirmation: close the tab rather than leave a
       // dead one reporting the user's own choice as a failure.
+      // Do not open a replacement shell: it would ask again straight away,
+      // and the modal confirmation leaves no way out but approving or quitting.
       if (isConfirmationDeclined(err)) {
-        void removeTab(tab.id)
+        void removeTab(tab.id, { replace: false })
         return
       }
       tab.pendingInput.length = 0
@@ -783,7 +785,11 @@ export function mountTerminalsPane(
     return id
   }
 
-  async function removeTab(tabId: string): Promise<void> {
+  /**
+   * `replace: false` leaves the pane empty when the last shell goes, rather
+   * than opening a new one, for a shell the user just declined to start.
+   */
+  async function removeTab(tabId: string, options?: { replace?: boolean }): Promise<void> {
     const tab = tabs.get(tabId)
     if (!tab) return
     tabs.delete(tabId)
@@ -805,7 +811,8 @@ export function mountTerminalsPane(
       setActiveTab(lastRemaining.id)
     } else {
       activeTabId = null
-      if (terminalModeActive(store)) void ensureScopeTab({ automatic: true })
+      if (options?.replace !== false && terminalModeActive(store))
+        void ensureScopeTab({ automatic: true })
     }
   }
 
