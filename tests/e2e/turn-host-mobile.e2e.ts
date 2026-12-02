@@ -174,7 +174,9 @@ async function seedProfile(
   turnsRunInHost: boolean,
   extraEnv: Record<string, string> = {},
 ): Promise<void> {
-  const address = await availableAddress()
+  // An earlier describe's relaunched app holds the port on the address it
+  // found: the relaunch below replaces that app, so the address is reused.
+  const address = origin !== '' ? new URL(origin).hostname : await availableAddress()
   assert.ok(address, `this test needs a private IPv4 interface with port ${String(PORT)} free`)
   origin = `https://${address}:${String(PORT)}`
   fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-window-close-'))
