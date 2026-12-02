@@ -1,3 +1,4 @@
+import { setComposerValue } from './helpers/composer.ts'
 import { $, browser, expect } from '@wdio/globals'
 import { join } from 'node:path'
 import { installMockScenario, expectAssistantReply } from './helpers/mock-scenario.ts'
@@ -275,10 +276,10 @@ describe('protected prompt entry', () => {
     )
   })
 
-  it('sends without a review window while protected confirmations are off', async () => {
+  it('sends from the composer without a review window on the default', async () => {
     const prompt = 'Summarize the workspace in one line.'
     const reply = 'One workspace, nothing changed.'
-    writeSettings({ model: 'claude-sonnet-4-6', protectedConfirmationsEnabled: false })
+    writeSettings({ model: 'claude-sonnet-4-6', protectedConfirmationsEnabled: undefined })
     await browser.reloadSession()
     await $('.chat-row.selected').waitForExist({ timeout: 30_000 })
     const scenario = await installMockScenario({
@@ -286,16 +287,8 @@ describe('protected prompt entry', () => {
       turns: [{ user: prompt, responses: [{ text: reply }] }],
     })
 
-    await browser.execute(
-      ({ projectId, threadId, payload }) => {
-        void window.api.agent.run(projectId, threadId, payload)
-      },
-      {
-        projectId: PROJECT,
-        threadId: THREAD,
-        payload: JSON.stringify({ content: prompt, model: 'claude-sonnet-4-6' }),
-      },
-    )
+    await setComposerValue(prompt)
+    await $('.submit-btn').click()
 
     await expectAssistantReply(reply)
     expect(await browser.getWindowHandles()).toHaveLength(1)

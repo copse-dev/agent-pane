@@ -26,6 +26,20 @@ describe('high-risk confirmation text', () => {
     ])
   })
 
+  it('shows code and permission consequences in the only trust prompt', () => {
+    const confirmation = workspaceTrustConfirmation(
+      '/repo',
+      [],
+      [{ event: 'afterFileEdit', command: 'format-files' }],
+    )
+    assert.match(confirmation.summary, /instructions/)
+    assert.match(confirmation.summary, /auto-approve sandboxed commands/)
+    assert.deepEqual(confirmation.rows[1], {
+      label: 'Hook outside the sandbox: afterFileEdit',
+      value: 'format-files',
+    })
+  })
+
   it('asks for a stdio MCP server, and for HTTP only when it keeps a saved secret', () => {
     assert.ok(
       userMcpServerConfirmation({ transport: 'stdio', name: 'x', command: 'x', args: [], env: [] }),

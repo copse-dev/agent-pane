@@ -693,8 +693,11 @@ export interface SpawnPtyOptions {
   cols: number
   rows: number
   env?: NodeJS.ProcessEnv
+  shellArgs?: readonly string[]
   /** Escape the project sandbox for an explicitly approved exceptional PTY. */
   unsandboxed?: boolean
+  /** Refuse to start rather than falling back to an unconfined or remote PTY. */
+  requireSandbox?: boolean
   executionTarget?: ExecutionTarget
 }
 
@@ -705,6 +708,7 @@ export async function spawnPtyInProjectSandbox(
 ): Promise<IPty> {
   const target = resolveSpawnTarget(opts.executionTarget, opts.cwd)
   if (isSshExecutionTarget(target)) {
+    if (opts.requireSandbox) throw new Error('The project terminal requires a local sandbox')
     const launch = await buildRemotePtyLaunch(
       target.hostId,
       sshRemoteWorkingDirectory(target, opts.cwd),
@@ -747,11 +751,12 @@ export async function spawnPtyInProjectSandbox(
   }
 
   if (!isProjectSandboxEnabled() || opts.unsandboxed) {
+    if (opts.requireSandbox) throw new Error('The project terminal requires a local sandbox')
     return pty.spawn(shell, [], ptyOpts)
   }
 
   const customConfig = { ...workspaceSandboxOverlay(opts.cwd), allowPty: true }
-  const innerCommand = `exec ${quote.quote([shell])} -il`
+  const innerCommand = `exec ${quote.quote([shell, ...(opts.shellArgs ?? ['-il'])])}`
   // cwd is handed to pty.spawn via ptyOpts; no main-process chdir during wrap (#74).
   const tmpDir = sandboxTmpDir(customConfig)
   const { argv, env } = await withSandboxWrapTmpDir(tmpDir, () =>

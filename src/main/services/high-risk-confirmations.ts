@@ -24,15 +24,18 @@ function mcpServerLine(server: McpServerConfig): string {
 export function workspaceTrustConfirmation(
   root: string,
   configs: readonly McpServerConfig[],
+  unsandboxedHooks: readonly { event: string; command: string }[] = [],
 ): HighRiskConfirmation {
   return {
     title: 'Trust this project?',
     summary:
-      configs.length > 0
-        ? 'Its MCP servers and hooks will be able to run commands with your full account access.'
-        : 'Its hooks and any MCP servers it adds will be able to run commands with your full account access.',
+      'Trust only folders you know. Copse will use this project’s instructions, allow its hooks and MCP servers to run, and auto-approve sandboxed commands that match your permission settings.',
     rows: [
       { label: 'Folder', value: root },
+      ...unsandboxedHooks.map((hook) => ({
+        label: `Hook outside the sandbox: ${hook.event}`,
+        value: hook.command,
+      })),
       ...configs.map((server) => ({
         label: `MCP server “${server.name}”`,
         value: mcpServerLine(server),

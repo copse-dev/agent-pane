@@ -1,3 +1,4 @@
+import { isProjectSandboxEnabled, spawnRunsOnSshTarget } from '../project-sandbox/spawn.ts'
 import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
@@ -8,7 +9,8 @@ import {
   unsandboxedTerminalConfirmation,
 } from '../services/high-risk-confirmations.ts'
 import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
-import { getProjectRoot } from '../services/workspace.ts'
+import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
+import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
 import { z } from 'zod'
 import { homedir } from 'node:os'
 import {
@@ -97,6 +99,28 @@ function trackOwnerTeardown(sender: WebContents): void {
   })
 }
 
+const nativeTerminalIntent = new NativeTerminalIntent<WebContents>()
+
+/** Used only by the native application menu, never by a renderer IPC. */
+export async function openTerminalFromNativeMenu(
+  sender: WebContents,
+  navigation: { activeProjectId: string | null; activeThreadId: string | null },
+  isCurrent: () => boolean,
+): Promise<void> {
+  nativeTerminalIntent.clear(sender)
+  const { activeProjectId: projectId, activeThreadId: threadId } = navigation
+  if (projectId) {
+    const projectRoot = getProjectRoot(projectId)
+    if (projectRoot && !resolveSshHostForWorkspaceRoot(projectRoot)) {
+      const execution = await resolveTerminalRoot({ projectId, threadId }).catch(() => null)
+      if (execution && isCurrent()) {
+        nativeTerminalIntent.record(sender, { projectId, threadId, root: execution.root })
+      }
+    }
+  }
+  if (!sender.isDestroyed() && isCurrent()) sender.send('menu:show-terminal')
+}
+
 export function initTerminal(win: BrowserWindow): () => void {
   ipcMain.handle('terminal:create', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
@@ -114,12 +138,30 @@ export function initTerminal(win: BrowserWindow): () => void {
       )
       if (!permitted) throw new Error('Terminal access was not approved')
       const execution = await resolveTerminalRoot(meta)
-      // Every integrated PTY is unsandboxed. A renderer compromise can call
-      // terminal:create directly, so the in-renderer Shells button is not consent.
-      // This is a high-risk action, asked in Copse's own window once per folder
-      // per run. Once a terminal is open the renderer can type into it, so
-      // asking again for a second tab in the same folder would protect nothing.
-      if (!unsandboxedHostApprovals.has('terminal', execution.root)) {
+      // Renderer controls are not a trusted witness to a human gesture. A
+      // regular local pane gets a confined project shell; full account access
+      // still needs the native menu action or the existing confirmation.
+      const fromNativeMenu =
+        meta.executionTarget !== 'local' &&
+        !!projectRoot &&
+        !resolveSshHostForWorkspaceRoot(projectRoot) &&
+        nativeTerminalIntent.consume(event.sender, {
+          projectId: meta.projectId,
+          threadId: meta.threadId,
+          root: execution.root,
+        })
+      const confined =
+        !fromNativeMenu &&
+        meta.executionTarget !== 'local' &&
+        !!projectRoot &&
+        !resolveSshHostForWorkspaceRoot(projectRoot) &&
+        !spawnRunsOnSshTarget(execution.root) &&
+        isProjectSandboxEnabled()
+      if (
+        !confined &&
+        !fromNativeMenu &&
+        !unsandboxedHostApprovals.has('terminal', execution.root)
+      ) {
         const confirmed = await confirmHighRiskAction(
           event.sender,
           unsandboxedTerminalConfirmation(execution.root),
@@ -142,6 +184,7 @@ export function initTerminal(win: BrowserWindow): () => void {
           rows,
           { ...normalizeMeta(meta), projectId: meta.projectId },
           execution.root,
+          confined ? 'project' : 'unconfined',
         )
         return { sessionId, checkoutMode: execution.checkoutMode }
       }

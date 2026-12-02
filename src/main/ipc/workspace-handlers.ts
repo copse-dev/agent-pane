@@ -241,11 +241,16 @@ export function registerWorkspaceHandlers(
       // Spawning project MCP servers is the code-execution sink, so trusting a workspace
       // is a privileged action — only the main frame may request it (issue #100).
       if (trusted) {
-        const consent = await readProjectMcpConsent(root)
+        const [consent, unsandboxedHooks] = await Promise.all([
+          readProjectMcpConsent(root),
+          listUnsandboxedProjectHooks(root),
+        ])
+        if (getWorkspaceRoot() !== root)
+          throw new IpcValidationError('Workspace changed before confirmation')
         if (
           !(await confirmHighRiskAction(
             event.sender,
-            workspaceTrustConfirmation(root, consent.configs),
+            workspaceTrustConfirmation(root, consent.configs, unsandboxedHooks),
           ))
         )
           throw new IpcValidationError('Workspace trust was not confirmed')
@@ -282,11 +287,16 @@ export function registerWorkspaceHandlers(
     if (root === null) throw new IpcValidationError('That prompt no longer offers trust')
     // The renderer's click is not a user gesture main can trust, so trusting from a
     // prompt takes the same native confirmation and MCP consent as workspace:set-trusted.
-    const consent = await readProjectMcpConsent(root)
+    const [consent, unsandboxedHooks] = await Promise.all([
+      readProjectMcpConsent(root),
+      listUnsandboxedProjectHooks(root),
+    ])
+    if (pendingWorkspaceTrustOffer(id) !== root)
+      throw new IpcValidationError('That prompt no longer offers trust')
     if (
       !(await confirmHighRiskAction(
         event.sender,
-        workspaceTrustConfirmation(root, consent.configs),
+        workspaceTrustConfirmation(root, consent.configs, unsandboxedHooks),
       ))
     )
       throw new IpcValidationError('Workspace trust was not confirmed')

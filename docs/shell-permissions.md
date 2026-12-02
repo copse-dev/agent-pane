@@ -272,7 +272,13 @@ A short list of renderer-requested actions is confirmed in Copse's own small win
 - **Loosened sandbox and approval settings**, only in the loosening direction from the effective value: shell auto-approval above the default, additions to unsandboxed commands, SSH hosts, package registries, web origins or provider hosts, read-only MCP tools without asking, project hooks, turning off the safety classifier or a chosen read-only default, the SSH agent for commits, and the GitHub credential broker.
 - **Where credentials go**: a new or changed custom provider endpoint (it receives prompts and the stored key), the cloud agent server URL, and an HTTP MCP server that keeps a saved header.
 - **Code from outside the app**: saving a stdio MCP server, trusting a project or starting its MCP servers after their configuration changed, and installing or updating a plugin.
-- **Running outside the sandbox**: opening a terminal, or app or Xcode tooling, asked once per folder until Copse quits (an open terminal already accepts typed input from the chat view, so asking again for a second tab would protect nothing).
+- **Terminals and host tooling**: the local Terminal toolbar opens a shell inside the active
+  project sandbox without a modal. It starts a clean Bash session, without host shell
+  startup scripts or shared history, and cannot fall back to an unconfined shell.
+  **View → Terminal** or its native shortcut authorizes one full-access local shell for
+  the focused window and checkout, without standing consent. Other full-access terminal
+  requests, app tooling and Xcode tooling retain their confirmation. Remote and agent
+  execution policies are unchanged.
 - **Standing permissions**: "Always allow" for tools, a remembered approval, environment permissions, an automation gaining a tool grant, and giving a phone control access.
 
 Everything else, including prompts, one-off approvals, GitHub writes, external links, thread deletion, other settings and saving an API key (the renderer cannot read stored keys back), relies on the in-app question and the main-process checks.
@@ -1593,8 +1599,9 @@ main attached to that still-open request, so no renderer-chosen path can be trus
 or withdrawn prompt trusts nothing. Trusting does not answer the prompt: the user still runs or
 rejects that command. Interactive remote clients see the prompt without the offer.
 
-Adding a local project with Open folder or New project offers trust once, with **Not now** as the
-other answer and the keyboard default, since the user did not ask for this dialog. Declining leaves the project untrusted and is not asked again when the same folder is
+Adding a local project with Open folder or New project offers trust once in the app-owned window,
+with **Cancel** focused, since the user did not ask for this dialog. It has no second in-chat
+confirmation. Declining leaves the project untrusted and is not asked again when the same folder is
 reopened; SSH projects and recovered or relocated projects are not offered. Copse has no clone flow,
 so it never trusts a cloned repository on its own.
 

@@ -123,4 +123,22 @@ describe('settings consent boundary', () => {
     )
     assert.ok(!detail.includes('availableModels'))
   })
+
+  it('quotes a non-identifier config key as a single path segment', () => {
+    const detail = settingsConsentDetail({ modelParameters: { 'tool.name': 'value' } })
+    assert.equal(
+      detail,
+      'Allow these Copse setting changes?\n\nmodelParameters["tool.name"]: (unset) → "value"',
+    )
+  })
+
+  it('shows the exact before and after sequences for an edited ordered list', () => {
+    const before = [{ id: 'agent', args: ['one', 'two'] }]
+    const after = [{ id: 'agent', args: ['two', 'one', 'three'] }]
+    const detail = settingsConsentDetail({ registeredAcpAgents: after }, () => before)
+    assert.equal(
+      detail,
+      'Allow these Copse setting changes?\n\nregisteredAcpAgents["agent"].args: ["one","two"] → ["two","one","three"]',
+    )
+  })
 })

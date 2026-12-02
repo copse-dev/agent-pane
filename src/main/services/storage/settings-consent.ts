@@ -94,11 +94,12 @@ function show(value: unknown): string {
 }
 
 function formatPath(key: string, path: readonly PathSegment[]): string {
-  return path.reduce<string>(
-    (out, segment) =>
-      typeof segment === 'string' ? `${out}.${segment}` : `${out}[${JSON.stringify(segment.id)}]`,
-    key,
-  )
+  const identifier = /^[A-Za-z_$][\w$]*$/
+  const root = identifier.test(key) ? key : `[${JSON.stringify(key)}]`
+  return path.reduce<string>((out, segment) => {
+    if (typeof segment !== 'string') return `${out}[${JSON.stringify(segment.id)}]`
+    return identifier.test(segment) ? `${out}.${segment}` : `${out}[${JSON.stringify(segment)}]`
+  }, root)
 }
 
 /**
@@ -153,7 +154,9 @@ function diffLines(
     const prev = before ?? []
     const added = after.filter((item) => !prev.some((old) => old === item))
     const removed = prev.filter((item) => !after.some((now) => now === item))
-    if (added.length > 0 || removed.length > 0) {
+    // Lists may be ordered arguments or contain duplicates. If both sides
+    // have entries, show the complete sequence rather than a set-style delta.
+    if ((prev.length === 0 || after.length === 0) && (added.length > 0 || removed.length > 0)) {
       for (const item of removed) out.push(`${label}: removed ${show(item)}`)
       for (const item of added) out.push(`${label}: added ${show(item)}`)
       return
