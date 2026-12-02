@@ -59,7 +59,12 @@ export class PendingStoreWrites {
 
   /** The writes kept at `file` so far, by this host or one before it. */
   static async load(file: string, log: (line: string) => void): Promise<PendingStoreWrites> {
-    return new PendingStoreWrites(file, log, await readPending(file, log))
+    const { writes, unreadable } = await readPending(file, log)
+    const pending = new PendingStoreWrites(file, log, writes)
+    // Rewrite a file with a line cut short, so the next write is not appended
+    // to that line and lost with it.
+    if (unreadable) pending.rewrite()
+    return pending
   }
 
   /** Whether any write is waiting for an app. */
@@ -93,18 +98,23 @@ export class PendingStoreWrites {
     const left = this.writes.filter((write) => write.seq > seq)
     if (left.length === this.writes.length) return
     this.writes = left
+    this.rewrite()
+  }
+
+  /** Replace the file with the writes kept now; with none, remove it. */
+  private rewrite(): void {
     try {
-      if (left.length === 0) {
+      if (this.writes.length === 0) {
         rmSync(this.file, { force: true })
         return
       }
       const next = `${this.file}.next`
-      writeFileSync(next, left.map((write) => `${JSON.stringify(write)}\n`).join(''), {
+      writeFileSync(next, this.writes.map((write) => `${JSON.stringify(write)}\n`).join(''), {
         mode: 0o600,
       })
       renameSync(next, this.file)
     } catch (error) {
-      this.log(`could not drop saved writes from ${this.file}: ${String(error)}`)
+      this.log(`could not rewrite the kept writes in ${this.file}: ${String(error)}`)
     }
   }
 
@@ -138,14 +148,15 @@ export class PendingStoreWrites {
 async function readPending(
   file: string,
   log: (line: string) => void,
-): Promise<PendingStoreWrite[]> {
+): Promise<{ writes: PendingStoreWrite[]; unreadable: boolean }> {
   let text: string
   try {
     text = await readFile(file, 'utf8')
   } catch {
-    return []
+    return { writes: [], unreadable: false }
   }
   const writes: PendingStoreWrite[] = []
+  let unreadable = false
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue
     try {
@@ -170,6 +181,7 @@ async function readPending(
     }
     // A line cut short by a host that died mid-write: the writes before it stand.
     log(`skipped an unreadable kept write in ${file}`)
+    unreadable = true
   }
-  return writes
+  return { writes, unreadable }
 }
