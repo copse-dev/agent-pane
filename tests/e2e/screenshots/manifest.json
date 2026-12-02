@@ -6529,6 +6529,10 @@
       "sha256": "53917fb8c8de8dd8a44e53c5bb5cfa008f415a5a75afe4c23237aea36c587271",
       "bytes": 262739
     },
+    "turn-host-mobile-after-relaunch.png": {
+      "sha256": "d7a4137895aa0867f508861da55d058be1819e35ea282e9c520a20a03da978ed",
+      "bytes": 276992
+    },
     "turn-host-schedule-deferred-context.png": {
       "sha256": "12bb87ca3c463df8529774cd6737d60f861c99f678215f9bf7da727852effa2b",
       "bytes": 95182
