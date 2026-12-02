@@ -46,13 +46,17 @@ import {
   mobileServedAfterQuit,
 } from './host-mobile.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import { PendingStoreWrites } from './pending-store-writes.ts'
+import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
+import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
+import { closeInheritedSockets } from './inherited-sockets.ts'
 
 function log(line: string): void {
   process.stderr.write(`[turn-host ${new Date().toISOString()}] ${line}\n`)
 }
 
 async function main(): Promise<number> {
+  // Before anything here opens a socket of its own.
+  closeInheritedSockets()
   quietWorkerEnvironment(process.env)
   const { values } = parseArgs({
     options: {
@@ -90,15 +94,40 @@ async function main(): Promise<number> {
     log('another host already serves this profile')
     return 2
   }
+  // A host still booting does not answer yet: the lock covers it.
+  const lock = claimHostLock(hostLockPath(userDataPath))
+  if (lock === null) {
+    ready()
+    log('another host is starting for this profile')
+    return 2
+  }
+  try {
+    return await serveProfile(values, userDataPath, version, socketPath, ready, lock)
+  } finally {
+    lock.release()
+  }
+}
 
+/** The flags the rest of the boot reads. */
+interface HostArgs {
+  packaged: boolean
+  'relay-inference': boolean
+  'commands-unsandboxed': boolean
+}
+
+async function serveProfile(
+  values: HostArgs,
+  userDataPath: string,
+  version: string,
+  socketPath: string,
+  ready: () => void,
+  lock: HostLock,
+): Promise<number> {
   // The profile has to be in place before any module that opens a store loads,
   // so everything past this point is imported dynamically.
   // A turn's writes to shared stores go to the app once the host is up (decision 5).
   // With no app attached, a write waits on disk for the next one (R6 step 1).
-  const pending = await PendingStoreWrites.load(
-    join(userDataPath, 'turn-host', 'pending-store-writes.jsonl'),
-    log,
-  )
+  const pending = await PendingStoreWrites.load(keptStoreWritesPath(userDataPath), log)
   let forward: (store: string, changes: ProfileStoreChange[]) => void = (store, changes) => {
     pending.add(store, changes)
   }
@@ -264,6 +293,13 @@ async function main(): Promise<number> {
   setShellOutputSink((chunk, taskId) => {
     host.shellOutput(chunk, taskId)
   })
+  // Serving takes the socket path over: only while this host still holds the lock.
+  if (!lock.held()) {
+    log('another host took this profile while this one started')
+    host.dispose()
+    await runtime.teardown()
+    return 2
+  }
   const server = await serveTurnHost(
     socketPath,
     (message, client) => {
@@ -318,6 +354,9 @@ async function startSchedules(host: TurnHost, userDataPath: string): Promise<Hos
     (request, sink): Promise<void> => host.runScheduledTurn(request, sink),
     runsHere,
     runsHere,
+    // A schedule on a model this host can't run (a ChatGPT plan, a remote
+    // agent) is left for the app rather than run here anyway.
+    (model): string | null => host.cannotRunModel(model),
   )
   const schedules = new HostSchedules({
     tick: (scheduledFor): Promise<void> => automations.tick(scheduledFor),
@@ -370,7 +409,9 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
  */
 async function testScenarioDependency(): Promise<Pick<TurnHostDependencies, 'testScenario'>> {
   if (!__COPSE_TEST_SCENARIOS__ || process.env['COPSE_E2E'] !== '1') return {}
-  const { runTestScenarioOp } = await import('./turn-host-test-scenarios.ts')
+  const { runTestScenarioOp, seedTestScenarios } = await import('./turn-host-test-scenarios.ts')
+  const seeded = process.env['COPSE_E2E_HOST_SCENARIOS']
+  if (seeded) seedTestScenarios(seeded)
   return { testScenario: runTestScenarioOp }
 }
 

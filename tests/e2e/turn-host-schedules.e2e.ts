@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import { z } from 'zod'
 import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
-import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
+import { pressCloseButton } from './helpers/close-button.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
+import { expectAssistantReply } from './helpers/mock-scenario.ts'
 import { pinTextForCapture, saveElementScreenshot } from './helpers/screenshot.ts'
 import { turnHostPids } from './helpers/turn-host-processes.ts'
 import {
@@ -24,8 +35,11 @@ import {
  * waiting in the Context panel on the next launch.
  *
  * The schedule names one minute a little ahead, so the app never runs it: it
- * comes due only after the quit, and once. Turns run in the host here, so the
- * scripted scenario installed before the quit is the host's to claim.
+ * comes due only after the quit, and once. Turns run in the app, as they do
+ * for most users (`turnsRunInHost` off): the quit starts the host, and its
+ * scripted scenario is seeded for it through `COPSE_E2E_HOST_SCENARIOS`.
+ * The app is relaunched inside the minute the run was due, so an app that
+ * read its schedules before the host handed its run over would run it again.
  */
 const PROJECT_ID = 'e2e-turn-host-schedules'
 const SCHEDULE_ID = 'schedule-closed-review'
@@ -71,6 +85,19 @@ function scheduledRun(): { threadId: string; status: string | null; createdAt: n
   return null
 }
 
+/** Every run thread the schedule has, by id. */
+function scheduledRunIds(): string[] {
+  const projectDir = join(e2eWorkspaceDir(), PROJECT_ID)
+  if (!existsSync(projectDir)) return []
+  return readdirSync(projectDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .filter((entry) => {
+      const meta = join(projectDir, entry.name, 'meta.json')
+      return existsSync(meta) && readFileSync(meta, 'utf8').includes(`"${SCHEDULE_ID}"`)
+    })
+    .map((entry) => entry.name)
+}
+
 function deferredRequests(): string {
   const path = join(e2eWorkspaceDir(), PROJECT_ID, 'deferred-approvals.jsonl')
   return existsSync(path) ? readFileSync(path, 'utf8') : ''
@@ -101,8 +128,37 @@ describe('schedules after Copse closes', function () {
   this.timeout(420_000)
 
   let dueAt = 0
+  let fixtureDir = ''
 
   before(async () => {
+    fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-schedules-'))
+    const scenarios = join(fixtureDir, 'host-scenarios.json')
+    writeFileSync(
+      scenarios,
+      JSON.stringify([
+        {
+          scenarioId: 'closed-schedule',
+          scenario: {
+            title: SCHEDULE_NAME,
+            turns: [
+              {
+                user: PROMPT,
+                responses: [
+                  { toolCalls: [{ name: 'run_shell', args: { command: CHECKOUT_COMMAND } }] },
+                  {
+                    text: REPLY,
+                    expectToolResults: [
+                      { name: 'run_shell', includes: 'Queued for review as request' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ]),
+    )
+    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir, COPSE_E2E_HOST_SCENARIOS: scenarios })
     resetUserData()
     // Scheduled runs take their own checkout, so the project is a standalone
     // repository (this source checkout is a linked worktree outside the sandbox).
@@ -125,7 +181,6 @@ describe('schedules after Copse closes', function () {
     seedEmptyProject(projectRoot, PROJECT_ID, {
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
-      turnsRunInHost: true,
     })
     writeSettings({ ...readSeededSettings(), schedulesRunWhileClosed: true })
 
@@ -165,44 +220,21 @@ describe('schedules after Copse closes', function () {
   })
 
   after(() => {
+    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: undefined, COPSE_E2E_HOST_SCENARIOS: undefined })
+    if (fixtureDir !== '') rmSync(fixtureDir, { recursive: true, force: true })
     resetUserData()
   })
 
   it('fires a schedule in the host after a quit and shows its deferred request on relaunch', async () => {
-    await installMockScenario(
-      {
-        title: SCHEDULE_NAME,
-        turns: [
-          {
-            user: PROMPT,
-            responses: [
-              { toolCalls: [{ name: 'run_shell', args: { command: CHECKOUT_COMMAND } }] },
-              {
-                text: REPLY,
-                expectToolResults: [
-                  { name: 'run_shell', includes: 'Queued for review as request' },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-      null,
-    )
-    assert.ok(hostPids().length > 0, 'the profile has a turn host')
-    const hostPid = hostPids().at(-1)
-    assert.ok(hostPid !== undefined)
-
-    // Quit the way a user does, by closing the last window.
+    assert.deepEqual(hostPids(), [], 'turns run in the app: no host before the quit')
     const mainPid = await browser.execute(
       async () =>
         (await window.api.processManager.snapshot()).processes.find((row) => row.type === 'App')
           ?.pid ?? null,
     )
     assert.ok(mainPid !== null && mainPid > 1)
-    await browser.execute(() => {
-      window.close()
-    })
+    // Quit the way a user does, by closing the last window.
+    await pressCloseButton(fixtureDir)
     await browser.waitUntil(() => !alive(mainPid), {
       timeout: 90_000,
       interval: 100,
@@ -212,7 +244,12 @@ describe('schedules after Copse closes', function () {
       Date.now() < dueAt,
       'the app took until the schedule was due to quit; the run could be its own',
     )
-    assert.ok(alive(hostPid), 'the turn host stays up for the schedule')
+    // The quit started the profile's host for the schedule.
+    await browser.waitUntil(() => hostPids().some(alive), {
+      timeout: 30_000,
+      interval: 200,
+      timeoutMsg: 'the quit did not start a turn host for the schedule',
+    })
 
     // The host fires it at the minute and runs it to the end, unattended: the
     // checkout request is queued, not asked.
@@ -245,6 +282,12 @@ describe('schedules after Copse closes', function () {
 
     await browser.reloadSession()
     await $('.prompt-input').waitForExist({ timeout: 60_000 })
+    // Back inside the minute the run was due: an app that read its schedules
+    // before the host's handover would run it again now.
+    assert.ok(
+      Date.now() < dueAt + 60_000,
+      'the relaunch fell after the due minute, so it would not catch a second run',
+    )
     // The relaunched app attaches and takes over what the host kept for it.
     await browser.waitUntil(() => savedSchedule()?.['lastCreatedThreadId'] === run.threadId, {
       timeout: 30_000,
@@ -288,5 +331,6 @@ describe('schedules after Copse closes', function () {
     } finally {
       await restoreBranch()
     }
+    assert.deepEqual(scheduledRunIds(), [run.threadId], 'the schedule ran once, in the host')
   })
 })

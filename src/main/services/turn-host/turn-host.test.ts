@@ -371,7 +371,8 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'attach' }, peer.client)
     // The run's records reach the attached app as it writes them.
     turnHost.storeWrite('config', [{ key: 'automations', value: { lastRunAt: 1 } }])
-    await Promise.resolve()
+    // Every pending callback runs first, so a host that did not wait would have said it.
+    await new Promise((resolve) => setImmediate(resolve))
     assert.ok(!peer.sent.some((m) => m.t === 'attached'), 'not while the minute runs')
     minute.resolve(undefined)
     await until(() => peer.sent.some((m) => m.t === 'attached'), 'the end of the handover')
@@ -794,6 +795,44 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(turnHost.runsThread('p1', 'sched'), false)
     assert.ok(chunks.length > 0, 'the stream went to the sink')
     assert.ok(broadcast.some((m) => m.t === 'taken' && m.threadId === 'sched'))
+    turnHost.dispose()
+  })
+
+  it("fails a scheduled run's background command at once while no app is attached", async () => {
+    await saveProjectThread('p1', idleThread('sched-bg'))
+    const { host: turnHost } = host()
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-bg',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+    )
+    await assert.rejects(
+      turnHost.tasks.adoptRunning(
+        {
+          projectId: 'p1',
+          threadId: 'sched-bg',
+          handler: 'shell_process',
+          provenance: 'agent',
+          trigger: { kind: 'immediate' },
+          permissionSnapshot: {
+            capturedAt: 1,
+            autoRunSandboxCommands: true,
+            projectSandboxEnabled: false,
+            executionRoot: '/tmp',
+            workspaceTargetKind: 'local',
+          },
+          reapproveOnWake: true,
+          concurrencyClass: 'shell_process',
+          maxAttempts: 1,
+        },
+        'bg-1',
+      ),
+      /while Copse is closed/,
+    )
+    await run
     turnHost.dispose()
   })
 
