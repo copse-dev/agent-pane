@@ -8,7 +8,7 @@ import {
 import { settingsConsentDetail } from '../services/storage/settings-consent.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { z } from 'zod'
 import {
   assertMainFrameSender,
@@ -20,6 +20,7 @@ import {
   zNonEmptyString,
 } from './ipc-guards.ts'
 import {
+  getRegisteredSetting,
   getSetting,
   setSetting,
   hasApiKey,
@@ -104,6 +105,27 @@ const SKILLS_RELOAD_KEYS = new Set([
   'skillPluginPaths',
 ])
 
+/**
+ * Ask the user to approve a renderer settings write. The prompt lists only what
+ * the write changes against the stored values, so it is re-checked after the
+ * answer: if another write landed while the dialog was open, the user is shown
+ * the new difference rather than having approved a stale one.
+ */
+async function confirmSettingsChange(
+  sender: WebContents,
+  title: string,
+  changes: Record<string, unknown>,
+): Promise<boolean> {
+  let shown: string | null = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const detail = settingsConsentDetail(changes, getRegisteredSetting)
+    if (detail === null || detail === shown) return true
+    if (!(await confirmNativeAction(sender, { title, detail }))) return false
+    shown = detail
+  }
+  return settingsConsentDetail(changes, getRegisteredSetting) === shown
+}
+
 export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegistry): void {
   ipcMain.handle('settings:get', (event, key: unknown) => {
     assertMainFrameSender(event, win)
@@ -144,7 +166,10 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       const win = getMainWindow()
       if (win)
         buildAppMenu(
-          { getFocusedWindow: getFocusedMainWindow, createWindow: createMainWindow },
+          {
+            getFocusedWindow: getFocusedMainWindow,
+            createWindow: createMainWindow,
+          },
           getSetting(DEVELOPER_MODE_SETTING, false),
         )
     }
@@ -157,14 +182,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   ipcMain.handle('settings:update', async (event, raw: unknown) => {
     assertMainFrameSender(event, win)
     const parsed = settingsUpdateSchema.parse(raw)
-    const consent = settingsConsentDetail(parsed)
-    if (
-      consent &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Change Copse settings?',
-        detail: consent,
-      }))
-    )
+    if (!(await confirmSettingsChange(event.sender, 'Change Copse settings?', parsed)))
       throw new IpcValidationError('Setting change was not confirmed')
     const changes = await updateSettings(parsed)
     await syncChangedSettings(new Set(Object.keys(changes)))
@@ -176,12 +194,9 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       throw new IpcValidationError(`Setting key not writable from renderer: ${k}`)
     }
     const parsed = parseRendererWritableSetting(k, value)
-    const consent = settingsConsentDetail({ [k]: parsed })
     if (
-      consent &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Change Copse setting?',
-        detail: consent,
+      !(await confirmSettingsChange(event.sender, 'Change Copse setting?', {
+        [k]: parsed,
       }))
     )
       throw new IpcValidationError('Setting change was not confirmed')
@@ -191,14 +206,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   ipcMain.handle('settings:set-security', async (event, raw: unknown) => {
     assertMainFrameSender(event, win)
     const prefs = securitySettingsSchema.parse(raw)
-    const consent = settingsConsentDetail(prefs)
-    if (
-      consent &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Change security settings?',
-        detail: consent,
-      }))
-    )
+    if (!(await confirmSettingsChange(event.sender, 'Change security settings?', prefs)))
       throw new IpcValidationError('Security setting change was not confirmed')
     await Promise.all(
       Object.entries(prefs)
