@@ -74161,7 +74161,7 @@ ${output}` : "Terminal output: (none)"
     } catch (err) {
       if (!isTabOpen(tab)) return;
       if (isConfirmationDeclined(err)) {
-        void removeTab(tab.id);
+        void removeTab(tab.id, { replace: false });
         return;
       }
       tab.pendingInput.length = 0;
@@ -74454,7 +74454,7 @@ ${output}` : "Terminal output: (none)"
     if (visible && terminalModeActive(store2)) void ensureSession(tab);
     return id;
   }
-  async function removeTab(tabId) {
+  async function removeTab(tabId, options) {
     const tab = tabs.get(tabId);
     if (!tab) return;
     tabs.delete(tabId);
@@ -74471,7 +74471,8 @@ ${output}` : "Terminal output: (none)"
       setActiveTab(lastRemaining.id);
     } else {
       activeTabId = null;
-      if (terminalModeActive(store2)) void ensureScopeTab({ automatic: true });
+      if (options?.replace !== false && terminalModeActive(store2))
+        void ensureScopeTab({ automatic: true });
     }
   }
   function onScopeSwitch() {
