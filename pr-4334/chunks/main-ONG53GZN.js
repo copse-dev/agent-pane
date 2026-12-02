@@ -494,7 +494,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-D2Q5ULK5.js";
+} from "./chunk-O3ZOB4JM.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -7575,11 +7575,12 @@ function maybeNameThread(store2, api2, threadId) {
   if (!first2 || userMessages.length < threshold) return;
   const titleBefore = thread.title;
   const input = namingInput(userMessages);
+  const projectId = owningProjectId(store2, threadId);
   inFlight.add(threadId);
   void (async () => {
     let title;
     try {
-      title = await api2.agent.suggestTitle(input);
+      title = projectId ? await api2.agent.suggestTitle(input, projectId, threadId) : null;
     } catch {
       title = null;
     } finally {
@@ -54454,6 +54455,8 @@ function mountNextStepHint(store2, api2, onChanged) {
     onChanged();
   }
   async function maybeFetchHint(threadId) {
+    const projectId = getThreadProjectId(store2, threadId);
+    if (!projectId) return;
     const exchange = lastExchange(store2, threadId);
     if (!exchange) {
       hintsByThread.delete(threadId);
@@ -54471,7 +54474,11 @@ function mountNextStepHint(store2, api2, onChanged) {
     }
     const token = nextFetchToken(threadId);
     try {
-      const text = await api2.agent.suggestNextStep(JSON.stringify(exchange.context));
+      const text = await api2.agent.suggestNextStep(
+        JSON.stringify(exchange.context),
+        projectId,
+        threadId
+      );
       if (token !== fetchTokens.get(threadId)) return;
       hintsByThread.set(threadId, { turnKey: exchange.turnKey, text });
     } catch {
@@ -54707,6 +54714,46 @@ var init_archive_media = __esm({
 });
 
 // src/renderer/attachments/handle-file-drop.ts
+function looksBinary(text, validEncoding = false) {
+  if (text.includes("\0")) return true;
+  if (validEncoding) return false;
+  let undecodable = 0;
+  for (let i2 = text.indexOf("\uFFFD"); i2 !== -1; i2 = text.indexOf("\uFFFD", i2 + 1)) {
+    undecodable += 1;
+  }
+  return undecodable * 10 > text.length;
+}
+function decodePickedText(bytes2) {
+  const encoding = bytes2[0] === 255 && bytes2[1] === 254 ? "utf-16le" : bytes2[0] === 254 && bytes2[1] === 255 ? "utf-16be" : "utf-8";
+  let valid = true;
+  try {
+    new TextDecoder(encoding, { fatal: true }).decode(bytes2, { stream: true });
+  } catch {
+    valid = false;
+  }
+  return { text: new TextDecoder(encoding).decode(bytes2), valid };
+}
+function recoverUtf16ReadAsUtf8(text) {
+  if (!text.startsWith("\uFFFD\uFFFD")) return text;
+  const body = text.slice(2);
+  if (body.length % 2 !== 0) return text;
+  const nulOffset = body.charCodeAt(1) === 0 ? 1 : 0;
+  for (let i2 = 0; i2 < body.length; i2 += 2) {
+    const code2 = body.charCodeAt(i2 + 1 - nulOffset);
+    if (body.charCodeAt(i2 + nulOffset) !== 0 || code2 === 0 || code2 > 127) return text;
+  }
+  return body.replaceAll("\0", "");
+}
+function refuseBinaryAttachment(name, inProject) {
+  const instead = inProject ? "It's already in the project, so mention its path and the agent can open it with its tools." : "Attach it inside a .zip, or copy it into the project and mention its path so the agent can open it with its tools.";
+  showToast(`Can't attach ${name} \u2014 it isn't a text file. ${instead}`, { variant: "error" });
+}
+function refuseOversizedPick(name, bytes2) {
+  showToast(
+    `Can't attach ${name} \u2014 at ${formatByteSize(bytes2)} it's too large to save with the conversation. Copy it into the project and mention its path so the agent can open it with its tools.`,
+    { variant: "error" }
+  );
+}
 function diskPathOf(file) {
   const path = window.copseFiles?.pathForFile(file) ?? "";
   return path === "" ? null : path;
@@ -54743,14 +54790,28 @@ async function attachWorkspacePath(path, handlers3, api2, workspaceRoot, owner) 
       handlers3.attachImage(dataUrl, imageMime);
       return;
     }
-    const content = await api2.fs.readFile(owner.projectId, owner.threadId, path);
-    const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null;
-    handlers3.attachFile({
-      path: relativePath === null || relativePath === "" ? path : relativePath,
-      content
-    });
+    await attachProjectText(path, name, handlers3, api2, workspaceRoot, owner);
   } catch {
   }
+}
+async function attachProjectText(path, name, handlers3, api2, workspaceRoot, owner) {
+  let read;
+  try {
+    read = await api2.fs.readFile(owner.projectId, owner.threadId, path);
+  } catch {
+    return false;
+  }
+  const content = recoverUtf16ReadAsUtf8(read);
+  if (looksBinary(content)) {
+    refuseBinaryAttachment(name, true);
+    return true;
+  }
+  const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null;
+  handlers3.attachFile({
+    path: relativePath === null || relativePath === "" ? path : relativePath,
+    content
+  });
+  return true;
 }
 async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = null) {
   const imageMime = file.type.startsWith("image/") ? file.type : imageMimeType(file.name);
@@ -54780,13 +54841,26 @@ async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = n
     return;
   }
   const absPath = diskPathOf(file);
-  if (absPath && workspaceRoot) {
+  if (absPath && workspaceRoot && workspaceRelativePath(absPath, workspaceRoot) !== null) {
     await attachWorkspacePath(absPath, handlers3, api2, workspaceRoot, owner);
     return;
   }
   try {
-    const content = await file.text();
-    handlers3.attachFile({ path: absPath ?? file.name, content });
+    const head = decodePickedText(
+      new Uint8Array(await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).arrayBuffer())
+    );
+    if (looksBinary(head.text, head.valid)) {
+      refuseBinaryAttachment(file.name, false);
+      return;
+    }
+    if (file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+      if (absPath && owner) {
+        if (await attachProjectText(absPath, file.name, handlers3, api2, workspaceRoot, owner)) return;
+      }
+      refuseOversizedPick(file.name, file.size);
+      return;
+    }
+    handlers3.attachFile({ path: absPath ?? file.name, content: head.text });
   } catch {
   }
 }
@@ -54835,7 +54909,7 @@ function bindFileDropTarget(el2, getHandlers, api2, getContext) {
     el2.classList.remove("is-drop-target");
   };
 }
-var WORKSPACE_PATH_MIME, UNSUPPORTED_IMAGE_MESSAGE;
+var WORKSPACE_PATH_MIME, UNSUPPORTED_IMAGE_MESSAGE, MAX_TEXT_ATTACHMENT_BYTES;
 var init_handle_file_drop = __esm({
   "src/renderer/attachments/handle-file-drop.ts"() {
     init_video_media();
@@ -54843,9 +54917,11 @@ var init_handle_file_drop = __esm({
     init_unknown_value2();
     init_image_path();
     init_workspace_path();
+    init_file_bytes();
     init_toast();
     WORKSPACE_PATH_MIME = "application/x-copse-panel-path";
     UNSUPPORTED_IMAGE_MESSAGE = "Can't attach this image \u2014 its format isn't supported here. Save it as PNG or JPEG and try again.";
+    MAX_TEXT_ATTACHMENT_BYTES = 4 * 1024 * 1024;
   }
 });
 
@@ -73986,7 +74062,7 @@ ${output}` : "Terminal output: (none)"
     tab.naming = true;
     const renamedByUser = () => tab.renamed;
     try {
-      const title = await api2.agent.suggestTerminalTitle(text);
+      const title = await api2.agent.suggestTerminalTitle(text, tab.scopeProjectId, tab.scopeId);
       if (title && !renamedByUser()) {
         setTabLabel(tab, title);
         tab.autoNamed = true;
@@ -92367,7 +92443,8 @@ function maybeSummarizeCommands(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestCommandSummary(commands);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestCommandSummary(commands, projectId, threadId) : null;
     } catch {
       summary = null;
     }
@@ -92389,7 +92466,8 @@ function maybeSummarizeToolTurn(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestToolTurnSummary(actions);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestToolTurnSummary(actions, projectId, threadId) : null;
     } catch {
       summary = null;
     }
@@ -92412,7 +92490,8 @@ function maybeSummarizeToolRun(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestToolTurnSummary(actions);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestToolTurnSummary(actions, projectId, threadId) : null;
     } catch {
       summary = null;
     }
