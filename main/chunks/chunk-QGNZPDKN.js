@@ -68219,6 +68219,14 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     el("option", { value: "unlimited" }, "Unlimited")
   );
   const permissionsFieldset = el("fieldset", { class: "automation-permissions" });
+  const modelAllowanceInput = el("input", {
+    type: "number",
+    class: "automation-input automation-model-allowance-input",
+    min: "0.01",
+    max: "10000",
+    step: "0.01",
+    placeholder: "No limit"
+  });
   const permissionFilterInput = el("input", {
     type: "search",
     class: "automation-input automation-permission-filter",
@@ -68306,6 +68314,17 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
         "span",
         { class: "automation-hint" },
         "Higher limits let fresh runs start while older changes wait for review."
+      )
+    ),
+    el(
+      "label",
+      { class: "automation-label automation-model-allowance-label" },
+      "Model allowance per run (USD estimate)",
+      modelAllowanceInput,
+      el(
+        "span",
+        { class: "automation-hint" },
+        "Optional. Native Anthropic API models only. Requests, retries and helpers share this limit. Completed requests use reported usage; failed or interrupted requests keep their maximum-cost reservation. Tool spending is excluded."
       )
     ),
     permissionsFieldset,
@@ -68631,6 +68650,7 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     setScheduleControls(schedule?.cron ?? "0 9 * * 1-5");
     promptInput.value = schedule?.prompt ?? draft?.prompt ?? "";
     enabledInput.checked = schedule?.enabled ?? draft?.enabled ?? true;
+    modelAllowanceInput.value = schedule?.maxRunCostUsd === void 0 ? "" : String(schedule.maxRunCostUsd);
     const savedLimit = String(schedule?.maxLiveWorktrees ?? draft?.maxLiveWorktrees ?? 1);
     if (!Array.from(worktreeLimitSelect.options).some((option) => option.value === savedLimit)) {
       worktreeLimitSelect.append(
@@ -68944,7 +68964,8 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
       model: modelSelect.value,
       enabled: enabledInput.checked,
       maxLiveWorktrees: liveWorktreeLimit(worktreeLimitSelect.value),
-      permissions: selectedPermissions()
+      permissions: selectedPermissions(),
+      maxRunCostUsd: modelAllowanceInput.value.trim() ? Number(modelAllowanceInput.value) : null
     };
     void api.automations.upsert(projectId, input2).then(
       async () => {

@@ -488,7 +488,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-I2LZFGQC.js";
+} from "./chunk-QGNZPDKN.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -7353,11 +7353,12 @@ function maybeNameThread(store2, api2, threadId) {
   if (!first2 || userMessages.length < threshold) return;
   const titleBefore = thread.title;
   const input = namingInput(userMessages);
+  const projectId = owningProjectId(store2, threadId);
   inFlight.add(threadId);
   void (async () => {
     let title;
     try {
-      title = await api2.agent.suggestTitle(input);
+      title = projectId ? await api2.agent.suggestTitle(input, projectId, threadId) : null;
     } catch {
       title = null;
     } finally {
@@ -54229,6 +54230,8 @@ function mountNextStepHint(store2, api2, onChanged) {
     onChanged();
   }
   async function maybeFetchHint(threadId) {
+    const projectId = getThreadProjectId(store2, threadId);
+    if (!projectId) return;
     const exchange = lastExchange(store2, threadId);
     if (!exchange) {
       hintsByThread.delete(threadId);
@@ -54246,7 +54249,11 @@ function mountNextStepHint(store2, api2, onChanged) {
     }
     const token = nextFetchToken(threadId);
     try {
-      const text = await api2.agent.suggestNextStep(JSON.stringify(exchange.context));
+      const text = await api2.agent.suggestNextStep(
+        JSON.stringify(exchange.context),
+        projectId,
+        threadId
+      );
       if (token !== fetchTokens.get(threadId)) return;
       hintsByThread.set(threadId, { turnKey: exchange.turnKey, text });
     } catch {
@@ -73820,7 +73827,7 @@ ${output}` : "Terminal output: (none)"
     tab.naming = true;
     const renamedByUser = () => tab.renamed;
     try {
-      const title = await api2.agent.suggestTerminalTitle(text);
+      const title = await api2.agent.suggestTerminalTitle(text, tab.scopeProjectId, tab.scopeId);
       if (title && !renamedByUser()) {
         setTabLabel(tab, title);
         tab.autoNamed = true;
@@ -92103,7 +92110,8 @@ function maybeSummarizeCommands(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestCommandSummary(commands);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestCommandSummary(commands, projectId, threadId) : null;
     } catch {
       summary = null;
     }
@@ -92125,7 +92133,8 @@ function maybeSummarizeToolTurn(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestToolTurnSummary(actions);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestToolTurnSummary(actions, projectId, threadId) : null;
     } catch {
       summary = null;
     }
@@ -92148,7 +92157,8 @@ function maybeSummarizeToolRun(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestToolTurnSummary(actions);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestToolTurnSummary(actions, projectId, threadId) : null;
     } catch {
       summary = null;
     }
