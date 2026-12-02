@@ -32,12 +32,12 @@ afterEach(() => {
 })
 
 describe('test scenarios for host turns', () => {
-  it('sets the scenarios an e2e run left for a host started at a quit', () => {
+  it('sets the scenarios an e2e run left for a host started at a quit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'copse-host-scenarios-'))
     try {
       const file = join(dir, 'scenarios.json')
       writeFileSync(file, JSON.stringify([{ scenarioId: 'seeded', scenario }]))
-      seedTestScenarios(file)
+      await seedTestScenarios(file)
       assert.equal(mockScenarioStatus('seeded').complete, false)
     } finally {
       rmSync(dir, { recursive: true, force: true })
