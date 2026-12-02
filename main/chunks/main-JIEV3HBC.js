@@ -32,6 +32,7 @@ import {
   THREAD_SORT_MODES,
   TODO_STEERING_PROMPT,
   acceptRuntimeThreadMeta,
+  acknowledgeThreadDeletion,
   acpConfigCategoryLabel,
   acpDelegateKind,
   acpDelegatePrompt,
@@ -114,6 +115,7 @@ import {
   createThread,
   decodeWithSchema,
   definePlugin,
+  deleteQueuedMessage,
   deleteThread,
   describeAutomationFailure,
   describeRetainedWorktree,
@@ -142,6 +144,7 @@ import {
   findToolCall,
   findToolCallOwner,
   firstPartyProviderOf,
+  flushPendingThreadPersistence,
   flushProjectThreads,
   foldBackContinuationUsed,
   formatByteSize,
@@ -393,7 +396,6 @@ import {
   relocateProject,
   remoteAgentGroupLabel,
   removeProject,
-  removeQueuedMessage,
   repairLegacyAcpTotalInputTokens,
   replaceAcpContentBlocks,
   requestArtefactShow,
@@ -426,6 +428,7 @@ import {
   setArtefactShowHandler,
   setMessageCommandSummary,
   setMessageContent,
+  setMessagePromptContent,
   setMessageReview,
   setMessageReviewReport,
   setMessageRunSummary,
@@ -488,7 +491,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-QGNZPDKN.js";
+} from "./chunk-663XNEDR.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -613,6 +616,9 @@ import {
 } from "./chunk-WW3EXSJD.js";
 
 // src/renderer/controller/mobile-chat.ts
+function isReservedMobileThread(thread, command2) {
+  return thread !== void 0 && thread.title === "New Thread" && thread.status === "idle" && thread.model === command2.model && thread.archivedAt === void 0 && thread.messages.length === 0 && (thread.pendingMessages?.length ?? 0) === 0 && thread.worktree === void 0 && thread.worktreeChoice === void 0 && thread.deferredWorktree === void 0 && thread.automation === void 0 && thread.sideChat === void 0 && thread.followUpOf === void 0;
+}
 async function acceptMobileChat(store2, api2, command2) {
   let ownedThread = null;
   const text = command2.text || "Please look at this image.";
@@ -625,7 +631,16 @@ async function acceptMobileChat(store2, api2, command2) {
     if (Date.now() >= command2.expiresAt) throw new Error("This send expired. Try again.");
     await activateMobileProject(store2, api2, command2.projectId);
     checkCurrent();
-    const threadId = command2.threadId ?? createThread(store2);
+    const threadId = command2.threadId;
+    if (command2.createThread) {
+      const reserved = getThreadById(store2, threadId);
+      if (reserved !== void 0) {
+        if (!isReservedMobileThread(reserved, command2))
+          throw new Error("The reserved phone conversation changed before it was opened.");
+      } else {
+        createThread(store2, void 0, { id: threadId });
+      }
+    }
     const initial = getThreadById(store2, threadId);
     if (!initial || initial.archivedAt !== void 0) throw new Error("Thread unavailable.");
     if (!beginThreadSubmission(store2, threadId))
@@ -637,6 +652,8 @@ async function acceptMobileChat(store2, api2, command2) {
     checkCurrent();
     if (hydrationFailed(threadId) || getThreadById(store2, threadId)?.messagesLoaded === false)
       throw new Error("The desktop could not load the conversation. Try again.");
+    if (command2.createThread && !isReservedMobileThread(getThreadById(store2, threadId), command2))
+      throw new Error("The reserved phone conversation changed before it was opened.");
     if (!initial.worktreeChoice && initial.messages.length === 0) {
       const prepared = await api2.agent.prepareCheckout(
         command2.projectId,
@@ -662,9 +679,17 @@ async function acceptMobileChat(store2, api2, command2) {
       threadId,
       "user",
       text,
-      command2.image ? [command2.image] : void 0
+      command2.image ? [command2.image] : void 0,
+      void 0,
+      { id: command2.messageId }
     );
-    const queued = { messageId, payload, createdAt: Date.now() };
+    const queued = {
+      messageId,
+      payload,
+      createdAt: Date.now(),
+      mobilePromptGrantId: command2.id,
+      ...command2.model !== void 0 ? { model: command2.model } : {}
+    };
     const running = current.status === "running";
     if (running) enqueueUserMessage(store2, threadId, queued);
     else {
@@ -4151,27 +4176,33 @@ async function forkThread(store2, api2, sourceThreadId, options = {}) {
     excludeMessageIds: queuedMessageIds(source)
   });
   if (!forked) return null;
+  const projectId = store2.getState().activeProjectId;
+  let history2 = null;
+  if (projectId) {
+    try {
+      history2 = await api2.threads.fork(projectId, sourceThreadId, forked, options.throughMessageId);
+    } catch (error) {
+      console.error("[fork] failed to create forked thread history:", error);
+      return null;
+    }
+  }
+  const created = history2?.thread ?? forked;
+  if (store2.getState().activeProjectId !== projectId) {
+    return { threadId: created.id, history: history2, droppedAttachments: false };
+  }
   store2.emit("composer_draft_flush");
   store2.setState({
-    threads: [forked, ...store2.getState().threads],
-    activeThreadId: forked.id,
+    threads: [created, ...store2.getState().threads],
+    activeThreadId: created.id,
     openFile: null,
     activeDiff: null,
     stagedDiffs: []
   });
   store2.emit("threads_changed");
-  const projectId = store2.getState().activeProjectId;
-  if (!projectId) return { threadId: forked.id, history: null, droppedAttachments: false };
-  let history2 = null;
-  try {
-    history2 = await api2.threads.fork(projectId, sourceThreadId, forked.id, options.throughMessageId);
-  } catch (error) {
-    console.error("[fork] failed to seed forked thread history:", error);
-  }
   return {
-    threadId: forked.id,
+    threadId: created.id,
     history: history2,
-    droppedAttachments: history2?.source === "rebuilt" && hasAttachments(forked)
+    droppedAttachments: history2?.source === "rebuilt" && hasAttachments(created)
   };
 }
 var init_fork_thread3 = __esm({
@@ -4179,6 +4210,20 @@ var init_fork_thread3 = __esm({
     init_fork_thread2();
     init_thread_helpers();
     init_message_queue();
+  }
+});
+
+// src/renderer/controller/delete-thread.ts
+async function deleteThreadAfterNativeReview(store2, api2, projectId, threadId) {
+  await flushPendingThreadPersistence();
+  await api2.threads.delete(projectId, threadId);
+  acknowledgeThreadDeletion(projectId, threadId);
+  deleteThread(store2, threadId);
+}
+var init_delete_thread = __esm({
+  "src/renderer/controller/delete-thread.ts"() {
+    init_thread_helpers();
+    init_persistence();
   }
 });
 
@@ -4845,6 +4890,15 @@ async function startSideChat(store2, api2, parentThreadId, options = {}) {
     ...options.model !== void 0 ? { model: options.model } : {}
   });
   if (!side) return null;
+  const projectId = store2.getState().activeProjectId;
+  if (projectId) {
+    try {
+      await api2.threads.fork(projectId, parentThreadId, side, anchorMessageId);
+    } catch (error) {
+      console.error("[side-chat] failed to create history from the parent:", error);
+      return null;
+    }
+  }
   const openAs = options.open ?? "panel";
   if (openAs === "thread") {
     store2.emit("composer_draft_flush");
@@ -4860,21 +4914,6 @@ async function startSideChat(store2, api2, parentThreadId, options = {}) {
     store2.setState({ threads: [side, ...store2.getState().threads] });
     store2.emit("threads_changed");
     store2.emit("side_chat_open_requested", side.id);
-  }
-  const projectId = store2.getState().activeProjectId;
-  if (projectId) {
-    const seed = api2.threads.fork(projectId, parentThreadId, side.id, anchorMessageId).then(
-      () => void 0,
-      (error) => {
-        console.error("[side-chat] failed to seed history from the parent:", error);
-      }
-    );
-    pendingSeeds.set(side.id, seed);
-    try {
-      await seed;
-    } finally {
-      pendingSeeds.delete(side.id);
-    }
   }
   return side.id;
 }
@@ -4898,13 +4937,10 @@ function sendSideChatMessage(store2, api2, sideThreadId, text) {
       dispatchAgentRun(store2, api2, sideThreadId, payload, queued);
     }
   };
-  const seed = pendingSeeds.get(sideThreadId);
-  if (seed) void seed.then(dispatch);
-  else dispatch();
+  dispatch();
   return messageId;
 }
 async function promoteSideChat(store2, api2, sideThreadId) {
-  await pendingSeeds.get(sideThreadId);
   const side = getThreadById(store2, sideThreadId);
   if (!side || side.sideChat === void 0 || side.status === "running") return null;
   const parent = getThreadById(store2, side.sideChat.parentThreadId);
@@ -4931,27 +4967,38 @@ async function promoteSideChat(store2, api2, sideThreadId) {
     links: collectThreadLinks({ id: base2.id, messages }),
     ...side.model !== void 0 ? { model: side.model } : {}
   };
+  const projectId = store2.getState().activeProjectId;
+  let created = promoted;
+  if (projectId) {
+    try {
+      let result;
+      if (own) result = await api2.threads.fork(projectId, sideThreadId, promoted);
+      else if (parent) {
+        result = await api2.threads.fork(
+          projectId,
+          parent.id,
+          promoted,
+          side.sideChat.anchorMessageId
+        );
+      }
+      created = result?.thread ?? promoted;
+    } catch (error) {
+      console.error("[side-chat] failed to create the promoted thread history:", error);
+      return null;
+    }
+    if (store2.getState().activeProjectId !== projectId) return created.id;
+  }
   store2.emit("composer_draft_flush");
   store2.setState({
-    threads: [promoted, ...store2.getState().threads],
-    activeThreadId: promoted.id,
+    threads: [created, ...store2.getState().threads],
+    activeThreadId: created.id,
     openFile: null,
     activeDiff: null,
     stagedDiffs: []
   });
   store2.emit("threads_changed");
   archiveThread(store2, sideThreadId);
-  const projectId = store2.getState().activeProjectId;
-  if (projectId) {
-    try {
-      if (own) await api2.threads.fork(projectId, sideThreadId, promoted.id);
-      else if (parent)
-        await api2.threads.fork(projectId, parent.id, promoted.id, side.sideChat.anchorMessageId);
-    } catch (error) {
-      console.error("[side-chat] failed to seed the promoted thread history:", error);
-    }
-  }
-  return promoted.id;
+  return created.id;
 }
 function sideChatPromptOrigin(store2, threadIds) {
   const titles2 = [];
@@ -4968,7 +5015,6 @@ function sideChatPromptOrigin(store2, threadIds) {
     firstSideChatId
   };
 }
-var pendingSeeds;
 var init_side_chat2 = __esm({
   "src/renderer/controller/side-chat.ts"() {
     init_thread_pr_status2();
@@ -4978,7 +5024,6 @@ var init_side_chat2 = __esm({
     init_side_chat();
     init_projects();
     init_message_queue();
-    pendingSeeds = /* @__PURE__ */ new Map();
   }
 });
 
@@ -7171,14 +7216,188 @@ var init_automation_fold = __esm({
   }
 });
 
+// packages/agent/src/build-text-with-attachments.ts
+function isTextBlockAttachment(text) {
+  const trimmed2 = text.trim();
+  if (!trimmed2) return false;
+  if (trimmed2.length >= TEXT_BLOCK_MIN_CHARS) return true;
+  return countNewlines(trimmed2) + 1 >= TEXT_BLOCK_MIN_LINES;
+}
+function textBlockLabel(content) {
+  const firstLine2 = content.split("\n").find((line) => line.trim() !== "")?.trim() ?? "Pasted text";
+  return firstLine2.length > 48 ? `${firstLine2.slice(0, 45)}\u2026` : firstLine2;
+}
+function countNewlines(s) {
+  let n = 0;
+  for (let i2 = 0; i2 < s.length; i2++) if (s[i2] === "\n") n++;
+  return n;
+}
+function trimToLastLine(s) {
+  const idx = s.lastIndexOf("\n");
+  return idx > 0 ? s.slice(0, idx) : s;
+}
+function trimToFirstLine(s) {
+  const idx = s.indexOf("\n");
+  return idx >= 0 && idx < s.length - 1 ? s.slice(idx + 1) : s;
+}
+function truncateAttachmentContent(content, maxChars = ATTACHMENT_MAX_CHARS) {
+  if (content.length <= maxChars) return content;
+  const headBudget = Math.floor(maxChars * HEAD_FRACTION);
+  const tailBudget = maxChars - headBudget;
+  const head = trimToLastLine(content.slice(0, headBudget));
+  const tail = trimToFirstLine(content.slice(content.length - tailBudget));
+  const omittedChars = content.length - head.length - tail.length;
+  const omittedLines = Math.max(
+    0,
+    countNewlines(content) - countNewlines(head) - countNewlines(tail)
+  );
+  const marker = `
+
+\u2026 [Copse trimmed ${omittedChars.toLocaleString()} characters` + (omittedLines > 0 ? ` (~${omittedLines.toLocaleString()} lines)` : "") + ` from the middle of this attachment to keep the request within the model's context window. Only the first and last portions are shown. If you need the omitted content, ask the user to save the full file into the workspace so you can read it with read_file or explore.] \u2026
+
+`;
+  return head + marker + tail;
+}
+function buildThreadRefBlock(refs) {
+  const lines = refs.map((r) => `- "${r.title}" (${r.date}): ${r.spinePath}`);
+  return `${THREAD_STEERING_PREAMBLE}
+
+Referenced threads:
+${lines.join("\n")}`;
+}
+function buildVideoRefBlock(refs) {
+  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
+  return `${VIDEO_STEERING_PREAMBLE}
+
+Attached videos:
+${lines.join("\n")}`;
+}
+function buildArchiveRefBlock(refs) {
+  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
+  return `${ARCHIVE_STEERING_PREAMBLE}
+
+Attached archives:
+${lines.join("\n")}`;
+}
+function fenceFor(content) {
+  let longest = 0;
+  let run4 = 0;
+  for (const ch of content) {
+    if (ch === "`") {
+      run4++;
+      if (run4 > longest) longest = run4;
+    } else {
+      run4 = 0;
+    }
+  }
+  return "`".repeat(Math.max(3, longest + 1));
+}
+function sanitizeLabel(label) {
+  return label.replace(/\p{Cc}+/gu, " ").trim();
+}
+function renderTextBlock(label, content, maxChars = ATTACHMENT_MAX_CHARS) {
+  const body = truncateAttachmentContent(content, maxChars);
+  const fence = fenceFor(body);
+  return `${fence}
+// ${sanitizeLabel(label)}
+${body}
+${fence}`;
+}
+function buildTextWithAttachments(text, files, textBlocks = [], options = {}) {
+  const cap = options.maxCharsPerAttachment ?? ATTACHMENT_MAX_CHARS;
+  const threadRefs = options.threadRefs ?? [];
+  const videoRefs = options.videoRefs ?? [];
+  const archiveRefs = options.archiveRefs ?? [];
+  const blocks = [
+    ...files.map((f2) => renderTextBlock(f2.path, f2.content, cap)),
+    ...textBlocks.map((b2) => renderTextBlock(b2.label, b2.content, cap)),
+    // No truncation path — thread, video and archive refs inline nothing, so
+    // ATTACHMENT_MAX_CHARS never applies here.
+    ...threadRefs.length > 0 ? [buildThreadRefBlock(threadRefs)] : [],
+    ...videoRefs.length > 0 ? [buildVideoRefBlock(videoRefs)] : [],
+    ...archiveRefs.length > 0 ? [buildArchiveRefBlock(archiveRefs)] : []
+  ];
+  return [text, ...blocks].filter(Boolean).join("\n\n");
+}
+var TEXT_BLOCK_MIN_CHARS, TEXT_BLOCK_MIN_LINES, ATTACHMENT_MAX_CHARS, HEAD_FRACTION, THREAD_STEERING_PREAMBLE, VIDEO_STEERING_PREAMBLE, ARCHIVE_STEERING_PREAMBLE;
+var init_build_text_with_attachments = __esm({
+  "packages/agent/src/build-text-with-attachments.ts"() {
+    TEXT_BLOCK_MIN_CHARS = 200;
+    TEXT_BLOCK_MIN_LINES = 10;
+    ATTACHMENT_MAX_CHARS = 16e3;
+    HEAD_FRACTION = 0.7;
+    THREAD_STEERING_PREAMBLE = "The past conversation(s) referenced below are available read-only through your file tools. Each is a directory: `events.jsonl` is the linear history (one JSON line per finalized message, oldest first); message prose is under `messages/*.md`; tool results and images under `blobs/`; nested subagent runs under `subagents/`. Read a file with read_file, grep with search_code, or summarize a whole thread with explore. The paths are absolute; do not try to write to them.";
+    VIDEO_STEERING_PREAMBLE = "The user attached the video(s) below. The video itself is NOT in your context \u2014 only these paths are. Use the `video_frames` tool to read one as still images: it samples the recording and returns only the frames that are visually different from each other, so a whole screen recording usually costs a handful of images. Call it with just the path to survey the whole video, then again with `start`/`end` around a moment you need to see more closely. There is no audio track available. Your client may offer that tool under a namespaced name, so look for one whose name ends in `video_frames` \u2014 for example `mcp__copse__video_frames`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not try to read the video with shell commands.";
+    ARCHIVE_STEERING_PREAMBLE = "The user attached the archive(s) below. The archive itself is NOT in your context \u2014 only these paths are. If you have a `read_archive` tool, use it to unpack one: it extracts the archive into this conversation's own directory and returns a listing of everything inside. After that the contents are ordinary files \u2014 read them with read_file, grep them with search_code, or summarize the tree with explore, using the paths under the extraction root it gives you. Unpack once, then work with the files. Your client may offer that tool under a namespaced name, so look for one whose name ends in `read_archive` \u2014 for example `mcp__copse__read_archive`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not silently ignore the archive, and do not unpack it yourself with shell commands.";
+  }
+});
+
 // packages/thread-store/src/prompt-placeholders.ts
 function stripPastePlaceholders(content) {
   if (!content.includes(PASTE_PLACEHOLDER)) return content.trim();
   return content.split(PASTE_PLACEHOLDER).join("").replace(/[^\S\n]+\n/g, "\n").replace(/[^\S\n]{2,}/g, " ").trim();
 }
+function replayPromptText(content, attachments, promptRepresentation) {
+  return promptRepresentation === "canonical-provider" || attachments?.some((attachment) => attachment.projection !== void 0) ? content : stripPastePlaceholders(content);
+}
+function projectPromptTextForDisplay(content, attachments, promptRepresentation) {
+  if (promptRepresentation !== "canonical-provider" || attachments === void 0) {
+    return { content };
+  }
+  const candidates = attachments.flatMap((attachment, attachmentIndex) => {
+    const token = attachment.projection === "canonical-block" && attachment.content !== void 0 ? renderTextBlock(
+      attachment.kind === "shell" ? `Shell: ${attachment.label}` : attachment.label,
+      attachment.content
+    ) : attachment.projection === "canonical-thread-label" && attachment.kind === "thread" ? `@${attachment.label}` : null;
+    if (token === null) return [];
+    const start = content.indexOf(token);
+    if (start < 0 || content.indexOf(token, start + 1) >= 0) return [];
+    return [{ attachment, attachmentIndex, start, end: start + token.length }];
+  });
+  const matches3 = candidates.filter(
+    (candidate) => !candidates.some(
+      (other) => other !== candidate && candidate.start < other.end && other.start < candidate.end
+    )
+  ).sort((left, right) => left.start - right.start);
+  const operations = [];
+  let previousOperationEnd = 0;
+  for (const match of matches3) {
+    if (match.attachment.placement === "inline") {
+      operations.push(match);
+      previousOperationEnd = match.end;
+      continue;
+    }
+    const start = match.start >= 2 && match.start - 2 >= previousOperationEnd && content.slice(match.start - 2, match.start) === "\n\n" ? match.start - 2 : match.start;
+    const end = start === match.start && content.slice(match.end, match.end + 2) === "\n\n" ? match.end + 2 : match.end;
+    operations.push({ ...match, start, end });
+    previousOperationEnd = end;
+  }
+  let cursor = 0;
+  let projected = "";
+  const inline = [];
+  for (const operation of operations) {
+    projected += content.slice(cursor, operation.start);
+    if (operation.attachment.placement === "inline") {
+      inline.push({ offset: projected.length, attachment: operation.attachment });
+    }
+    cursor = operation.end;
+  }
+  projected += content.slice(cursor);
+  const inlineIndices = new Set(
+    matches3.filter((match) => match.attachment.placement === "inline").map((match) => match.attachmentIndex)
+  );
+  return {
+    content: projected,
+    projectedAttachments: {
+      inline,
+      trailing: attachments.filter((_attachment, index) => !inlineIndices.has(index))
+    }
+  };
+}
 var PASTE_PLACEHOLDER;
 var init_prompt_placeholders = __esm({
   "packages/thread-store/src/prompt-placeholders.ts"() {
+    init_build_text_with_attachments();
     PASTE_PLACEHOLDER = "\uFFFC";
   }
 });
@@ -9067,8 +9286,13 @@ function mountProjectsPane(root, store2, api2) {
                 if (store2.getState().activeProjectId !== project.id || getSidebarThreads(store2, project.id).length <= 1) {
                   return;
                 }
-                void api2.agent.clearHistory(project.id, thread.id);
-                deleteThread(store2, thread.id);
+                void deleteThreadAfterNativeReview(store2, api2, project.id, thread.id).catch(
+                  (error) => {
+                    if (!ipcErrorMessage(error, "Deletion failed").toLowerCase().includes("cancelled")) {
+                      showErrorToast("Could not delete conversation", error);
+                    }
+                  }
+                );
               }
             }
           ] : []
@@ -10117,6 +10341,7 @@ var init_projects_pane = __esm({
     init_automation_held_runs();
     init_automation_retained_worktrees();
     init_fork_thread3();
+    init_delete_thread();
     init_follow_up_thread3();
     init_thread_filter();
     init_thread_sort();
@@ -11659,9 +11884,13 @@ function recoverFailedTurn(store2, api2, projectId, threadId, failedMessageId, m
     priorTodos: thread.todos ?? [],
     ...thread.workingBrief !== void 0 ? { workingBrief: thread.workingBrief } : {}
   };
-  addMessage(store2, threadId, "user", INTERRUPTED_TURN_CONTINUATION);
+  const messageId = addMessage(store2, threadId, "user", INTERRUPTED_TURN_CONTINUATION);
   startHumanTurnTree(store2, threadId);
-  dispatchAgentRun(store2, api2, threadId, payload);
+  dispatchAgentRun(store2, api2, threadId, payload, {
+    messageId,
+    payload,
+    createdAt: Date.now()
+  });
   return true;
 }
 var init_turn_recovery2 = __esm({
@@ -17338,122 +17567,6 @@ var init_video_expand = __esm({
   }
 });
 
-// packages/agent/src/build-text-with-attachments.ts
-function isTextBlockAttachment(text) {
-  const trimmed2 = text.trim();
-  if (!trimmed2) return false;
-  if (trimmed2.length >= TEXT_BLOCK_MIN_CHARS) return true;
-  return countNewlines(trimmed2) + 1 >= TEXT_BLOCK_MIN_LINES;
-}
-function textBlockLabel(content) {
-  const firstLine2 = content.split("\n").find((line) => line.trim() !== "")?.trim() ?? "Pasted text";
-  return firstLine2.length > 48 ? `${firstLine2.slice(0, 45)}\u2026` : firstLine2;
-}
-function countNewlines(s) {
-  let n = 0;
-  for (let i2 = 0; i2 < s.length; i2++) if (s[i2] === "\n") n++;
-  return n;
-}
-function trimToLastLine(s) {
-  const idx = s.lastIndexOf("\n");
-  return idx > 0 ? s.slice(0, idx) : s;
-}
-function trimToFirstLine(s) {
-  const idx = s.indexOf("\n");
-  return idx >= 0 && idx < s.length - 1 ? s.slice(idx + 1) : s;
-}
-function truncateAttachmentContent(content, maxChars = ATTACHMENT_MAX_CHARS) {
-  if (content.length <= maxChars) return content;
-  const headBudget = Math.floor(maxChars * HEAD_FRACTION);
-  const tailBudget = maxChars - headBudget;
-  const head = trimToLastLine(content.slice(0, headBudget));
-  const tail = trimToFirstLine(content.slice(content.length - tailBudget));
-  const omittedChars = content.length - head.length - tail.length;
-  const omittedLines = Math.max(
-    0,
-    countNewlines(content) - countNewlines(head) - countNewlines(tail)
-  );
-  const marker = `
-
-\u2026 [Copse trimmed ${omittedChars.toLocaleString()} characters` + (omittedLines > 0 ? ` (~${omittedLines.toLocaleString()} lines)` : "") + ` from the middle of this attachment to keep the request within the model's context window. Only the first and last portions are shown. If you need the omitted content, ask the user to save the full file into the workspace so you can read it with read_file or explore.] \u2026
-
-`;
-  return head + marker + tail;
-}
-function buildThreadRefBlock(refs) {
-  const lines = refs.map((r) => `- "${r.title}" (${r.date}): ${r.spinePath}`);
-  return `${THREAD_STEERING_PREAMBLE}
-
-Referenced threads:
-${lines.join("\n")}`;
-}
-function buildVideoRefBlock(refs) {
-  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
-  return `${VIDEO_STEERING_PREAMBLE}
-
-Attached videos:
-${lines.join("\n")}`;
-}
-function buildArchiveRefBlock(refs) {
-  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
-  return `${ARCHIVE_STEERING_PREAMBLE}
-
-Attached archives:
-${lines.join("\n")}`;
-}
-function fenceFor(content) {
-  let longest = 0;
-  let run4 = 0;
-  for (const ch of content) {
-    if (ch === "`") {
-      run4++;
-      if (run4 > longest) longest = run4;
-    } else {
-      run4 = 0;
-    }
-  }
-  return "`".repeat(Math.max(3, longest + 1));
-}
-function sanitizeLabel(label) {
-  return label.replace(/\p{Cc}+/gu, " ").trim();
-}
-function renderTextBlock(label, content, maxChars = ATTACHMENT_MAX_CHARS) {
-  const body = truncateAttachmentContent(content, maxChars);
-  const fence = fenceFor(body);
-  return `${fence}
-// ${sanitizeLabel(label)}
-${body}
-${fence}`;
-}
-function buildTextWithAttachments(text, files, textBlocks = [], options = {}) {
-  const cap = options.maxCharsPerAttachment ?? ATTACHMENT_MAX_CHARS;
-  const threadRefs = options.threadRefs ?? [];
-  const videoRefs = options.videoRefs ?? [];
-  const archiveRefs = options.archiveRefs ?? [];
-  const blocks = [
-    ...files.map((f2) => renderTextBlock(f2.path, f2.content, cap)),
-    ...textBlocks.map((b2) => renderTextBlock(b2.label, b2.content, cap)),
-    // No truncation path — thread, video and archive refs inline nothing, so
-    // ATTACHMENT_MAX_CHARS never applies here.
-    ...threadRefs.length > 0 ? [buildThreadRefBlock(threadRefs)] : [],
-    ...videoRefs.length > 0 ? [buildVideoRefBlock(videoRefs)] : [],
-    ...archiveRefs.length > 0 ? [buildArchiveRefBlock(archiveRefs)] : []
-  ];
-  return [text, ...blocks].filter(Boolean).join("\n\n");
-}
-var TEXT_BLOCK_MIN_CHARS, TEXT_BLOCK_MIN_LINES, ATTACHMENT_MAX_CHARS, HEAD_FRACTION, THREAD_STEERING_PREAMBLE, VIDEO_STEERING_PREAMBLE, ARCHIVE_STEERING_PREAMBLE;
-var init_build_text_with_attachments = __esm({
-  "packages/agent/src/build-text-with-attachments.ts"() {
-    TEXT_BLOCK_MIN_CHARS = 200;
-    TEXT_BLOCK_MIN_LINES = 10;
-    ATTACHMENT_MAX_CHARS = 16e3;
-    HEAD_FRACTION = 0.7;
-    THREAD_STEERING_PREAMBLE = "The past conversation(s) referenced below are available read-only through your file tools. Each is a directory: `events.jsonl` is the linear history (one JSON line per finalized message, oldest first); message prose is under `messages/*.md`; tool results and images under `blobs/`; nested subagent runs under `subagents/`. Read a file with read_file, grep with search_code, or summarize a whole thread with explore. The paths are absolute; do not try to write to them.";
-    VIDEO_STEERING_PREAMBLE = "The user attached the video(s) below. The video itself is NOT in your context \u2014 only these paths are. Use the `video_frames` tool to read one as still images: it samples the recording and returns only the frames that are visually different from each other, so a whole screen recording usually costs a handful of images. Call it with just the path to survey the whole video, then again with `start`/`end` around a moment you need to see more closely. There is no audio track available. Your client may offer that tool under a namespaced name, so look for one whose name ends in `video_frames` \u2014 for example `mcp__copse__video_frames`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not try to read the video with shell commands.";
-    ARCHIVE_STEERING_PREAMBLE = "The user attached the archive(s) below. The archive itself is NOT in your context \u2014 only these paths are. If you have a `read_archive` tool, use it to unpack one: it extracts the archive into this conversation's own directory and returns a listing of everything inside. After that the contents are ordinary files \u2014 read them with read_file, grep them with search_code, or summarize the tree with explore, using the paths under the extraction root it gives you. Unpack once, then work with the files. Your client may offer that tool under a namespaced name, so look for one whose name ends in `read_archive` \u2014 for example `mcp__copse__read_archive`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not silently ignore the archive, and do not unpack it yourself with shell commands.";
-  }
-});
-
 // src/renderer/views/composer-editor.ts
 function visibleText(node) {
   if (node.nodeType === Node.TEXT_NODE) return node.nodeValue ?? "";
@@ -19854,7 +19967,8 @@ function lastResendableMessage(thread) {
   for (let i2 = thread.messages.length - 1; i2 >= 0; i2--) {
     const message2 = thread.messages[i2];
     if (!message2 || message2.role !== "user" || queued.has(message2.id)) continue;
-    if (!stripPastePlaceholders(message2.content) && (message2.images?.length ?? 0) === 0) return null;
+    if (!replayPromptText(message2.content, message2.attachments, message2.promptRepresentation) && (message2.images?.length ?? 0) === 0)
+      return null;
     return message2;
   }
   return null;
@@ -19873,7 +19987,11 @@ function resendLastMessage(store2, api2, threadId, options = {}) {
   if (!original) return null;
   const originalImages = original.images ?? [];
   const images = options.includeImages === false ? [] : originalImages;
-  const text = stripPastePlaceholders(original.content);
+  const text = replayPromptText(
+    original.content,
+    original.attachments,
+    original.promptRepresentation
+  );
   const payload = {
     content: contentOf(text, images),
     invokedSkills: [],
@@ -21984,7 +22102,18 @@ function appendMessageContent(body, msg, api2, workspaceRoot, opts) {
   if (msg.role === "assistant" && msg.content) {
     setAssistantMarkdown(textEl, msg.content, false, api2);
   } else if (msg.role === "user" && msg.attachments?.length) {
-    renderUserTranscript(textEl, msg.content, msg.attachments, api2);
+    const projection = projectPromptTextForDisplay(
+      msg.content,
+      msg.attachments,
+      msg.promptRepresentation
+    );
+    renderUserTranscript(
+      textEl,
+      projection.content,
+      msg.attachments,
+      api2,
+      projection.projectedAttachments
+    );
   } else if (msg.role === "user") {
     setUserMarkdown(textEl, msg.content);
   } else {
@@ -22039,16 +22168,23 @@ function transcriptChip(attachment, api2) {
   }
   return chip2;
 }
-function renderUserTranscript(host, content, attachments, api2) {
-  const inlineCount = countChipPlaceholders(content);
-  const firstNonPositional = attachments.findIndex(
-    (attachment) => attachment.kind !== "paste" && attachment.kind !== "thread"
-  );
-  const positionalPrefixLength = firstNonPositional === -1 ? attachments.length : firstNonPositional;
-  const boundInlineCount = Math.min(inlineCount, positionalPrefixLength);
-  const inline = attachments.slice(0, boundInlineCount);
-  const trailing = attachments.slice(boundInlineCount);
-  const paintRegion = (sink, text, firstChip) => {
+function renderUserTranscript(host, content, attachments, api2, projectedAttachments) {
+  let inline;
+  let trailing;
+  if (projectedAttachments !== void 0) {
+    inline = projectedAttachments.inline.map((slot) => slot.attachment);
+    trailing = projectedAttachments.trailing;
+  } else {
+    const inlineCount = countChipPlaceholders(content);
+    const firstNonPositional = attachments.findIndex(
+      (attachment) => attachment.kind !== "paste" && attachment.kind !== "thread"
+    );
+    const positionalPrefixLength = firstNonPositional === -1 ? attachments.length : firstNonPositional;
+    const boundInlineCount = Math.min(inlineCount, positionalPrefixLength);
+    inline = attachments.slice(0, boundInlineCount);
+    trailing = attachments.slice(boundInlineCount);
+  }
+  const paintLegacyRegion = (sink, text, firstChip) => {
     const parts = text.split(CHIP_CHAR);
     parts.forEach((part, i2) => {
       if (part) sink.append(document.createTextNode(part));
@@ -22059,6 +22195,19 @@ function renderUserTranscript(host, content, attachments, api2) {
       }
     });
   };
+  const paintProjectedRegion = (sink, text, start, ownerEnd, includeOwnerEnd = false) => {
+    const slots = projectedAttachments?.inline.filter(
+      (slot) => slot.offset >= start && (slot.offset < ownerEnd || includeOwnerEnd && slot.offset === ownerEnd)
+    );
+    let cursor = 0;
+    for (const slot of slots ?? []) {
+      const offset = slot.offset - start;
+      if (offset > cursor) sink.append(document.createTextNode(text.slice(cursor, offset)));
+      sink.append(transcriptChip(slot.attachment, api2));
+      cursor = offset;
+    }
+    if (cursor < text.length) sink.append(document.createTextNode(text.slice(cursor)));
+  };
   const fold = splitUserPromptForFold(content);
   if (fold) {
     const headChips = countChipPlaceholders(fold.head);
@@ -22067,11 +22216,31 @@ function renderUserTranscript(host, content, attachments, api2) {
       middle: headChips,
       tail: headChips + countChipPlaceholders(fold.middle)
     };
+    const regionStart = {
+      head: 0,
+      middle: content.indexOf(fold.middle, fold.head.length),
+      tail: content.lastIndexOf(fold.tail)
+    };
+    const regionOwnerEnd = {
+      head: regionStart.middle,
+      middle: regionStart.tail,
+      tail: content.length
+    };
     fillUserPromptFold(host, fold, (sink, text, region) => {
-      paintRegion(sink, text, firstChip[region]);
+      if (projectedAttachments === void 0) paintLegacyRegion(sink, text, firstChip[region]);
+      else
+        paintProjectedRegion(
+          sink,
+          text,
+          regionStart[region],
+          regionOwnerEnd[region],
+          region === "tail"
+        );
     });
+  } else if (projectedAttachments === void 0) {
+    paintLegacyRegion(host, content, 0);
   } else {
-    paintRegion(host, content, 0);
+    paintProjectedRegion(host, content, 0, content.length, true);
   }
   if (trailing.length) {
     const row2 = el("div", { class: "transcript-attachment-row" });
@@ -22405,6 +22574,8 @@ function mountConversation(root, store2, api2, options = {}) {
       }
     ]);
   });
+  const deletingQueuedMessages = /* @__PURE__ */ new Set();
+  const deletingKey = (messageId) => `${store2.getState().activeProjectId ?? ""}/${store2.getState().activeThreadId ?? ""}/${messageId}`;
   let editingMessageId = null;
   let editingDraft = "";
   function startEditing(messageId) {
@@ -22438,16 +22609,33 @@ function mountConversation(root, store2, api2, options = {}) {
     if (sendNow) sendQueuedMessageNow(store2, api2, threadId, messageId);
     else drainMessageQueue(store2, api2, threadId);
   }
-  function deleteQueued(messageId) {
-    const threadId = store2.getState().activeThreadId;
-    if (!threadId) return;
+  async function deleteQueued(messageId) {
+    const { activeThreadId: threadId, activeProjectId: projectId } = store2.getState();
+    const key = deletingKey(messageId);
+    if (!threadId || deletingQueuedMessages.has(key)) return;
     const wasEditing = editingMessageId === messageId;
     if (wasEditing) stopEditing();
-    removeQueuedMessage(store2, threadId, messageId);
-    if (wasEditing) {
-      setQueuePaused(store2, threadId, false);
-      drainMessageQueue(store2, api2, threadId);
+    deletingQueuedMessages.add(key);
+    renderQueuedPanel(threadId);
+    try {
+      await deleteQueuedMessage(store2, api2, threadId, messageId);
+      if (wasEditing && store2.getState().activeProjectId === projectId) {
+        setQueuePaused(store2, threadId, false);
+        drainMessageQueue(store2, api2, threadId);
+      }
+    } catch (error) {
+      showToast(
+        `Could not delete queued message: ${ipcErrorMessage(error, "Please retry. The message remains held.")}`,
+        { variant: "error" }
+      );
+    } finally {
+      deletingQueuedMessages.delete(key);
+      const current = store2.getState().activeThreadId;
+      if (current) renderQueuedPanel(current);
     }
+  }
+  function deletionStatus(messageId) {
+    return deletingQueuedMessages.has(deletingKey(messageId)) ? el("div", { class: "message-queued-ui", role: "status" }, "Deleting\u2026") : null;
   }
   function releaseQueued(messageId) {
     const threadId = store2.getState().activeThreadId;
@@ -22494,6 +22682,8 @@ function mountConversation(root, store2, api2, options = {}) {
     return host;
   }
   function buildHeldActions(messageId) {
+    const deleting = deletionStatus(messageId);
+    if (deleting) return deleting;
     const releaseBtn = el(
       "button",
       { class: "queued-action queued-release", type: "button" },
@@ -22512,7 +22702,7 @@ function mountConversation(root, store2, api2, options = {}) {
       "Delete"
     );
     deleteBtn.addEventListener("click", () => {
-      deleteQueued(messageId);
+      void deleteQueued(messageId);
     });
     return el(
       "div",
@@ -22528,6 +22718,8 @@ function mountConversation(root, store2, api2, options = {}) {
     );
   }
   function buildQueuedActions(messageId) {
+    const deleting = deletionStatus(messageId);
+    if (deleting) return deleting;
     const editBtn = el("button", { class: "queued-action queued-edit", type: "button" }, "Edit");
     editBtn.addEventListener("click", () => {
       startEditing(messageId);
@@ -22547,7 +22739,7 @@ function mountConversation(root, store2, api2, options = {}) {
       "Delete"
     );
     deleteBtn.addEventListener("click", () => {
-      deleteQueued(messageId);
+      void deleteQueued(messageId);
     });
     return el(
       "div",
@@ -22563,6 +22755,8 @@ function mountConversation(root, store2, api2, options = {}) {
     );
   }
   function buildQueuedEditor(messageId) {
+    const deleting = deletionStatus(messageId);
+    if (deleting) return deleting;
     const input = el("textarea", {
       class: "message-edit-input",
       rows: "3",
@@ -22608,7 +22802,7 @@ function mountConversation(root, store2, api2, options = {}) {
       "Delete"
     );
     deleteBtn.addEventListener("click", () => {
-      deleteQueued(messageId);
+      void deleteQueued(messageId);
     });
     const wrap2 = el(
       "div",
@@ -23186,7 +23380,7 @@ function mountConversation(root, store2, api2, options = {}) {
     if (result.omittedImages) {
       showToast("Resent without the original image.");
     } else if (result.droppedAttachments) {
-      showToast("Resent without the original attachments.");
+      showToast("Resent the saved prompt without attachment chips.");
     } else if (result.queued) {
       showToast("Resend queued behind the running turn.");
     }
@@ -24177,6 +24371,7 @@ var init_conversation = __esm({
     init_workspace_links();
     init_remote_artifact_images();
     init_parse_text_tool_calls();
+    init_prompt_placeholders2();
     init_acp_cursor_transport_noise();
     init_inline_visualization();
     init_message_model();
@@ -54137,6 +54332,7 @@ async function sendCodeBlockRunResult(store2, api2, result) {
       if (workingBriefChanged) setThreadWorkingBrief(store2, threadId, workingBrief);
       return true;
     }
+    if (machineResult === "cancelled") return false;
     addMessage(
       store2,
       threadId,
@@ -55458,8 +55654,11 @@ function mountFooterBranchStatus(host, store2, api2) {
   function getActiveThread2() {
     return getThreadById(store2, store2.getState().activeThreadId);
   }
+  function canPickBaseBranch(thread) {
+    return isBlankThread(thread) && thread.gitBranch === void 0 && thread.worktree === void 0;
+  }
   function startBranch(thread) {
-    if (!isBlankThread(thread)) return void 0;
+    if (!canPickBaseBranch(thread)) return void 0;
     const picked = baseBranchByThread.get(thread.id);
     if (picked) return picked;
     if (thread.id !== store2.getState().activeThreadId) return void 0;
@@ -55478,7 +55677,7 @@ function mountFooterBranchStatus(host, store2, api2) {
   }
   function isPickerMode() {
     const thread = getActiveThread2();
-    return thread ? isBlankThread(thread) : false;
+    return thread ? canPickBaseBranch(thread) : false;
   }
   function readsCheckout() {
     const thread = getActiveThread2();
@@ -55884,7 +56083,7 @@ function mountFooterBranchStatus(host, store2, api2) {
   function pruneBaseBranches() {
     if (baseBranchByThread.size === 0) return;
     const blank = new Set(
-      store2.getState().threads.filter((thread) => isBlankThread(thread)).map((thread) => thread.id)
+      store2.getState().threads.filter((thread) => canPickBaseBranch(thread)).map((thread) => thread.id)
     );
     for (const threadId of baseBranchByThread.keys()) {
       if (!blank.has(threadId)) baseBranchByThread.delete(threadId);
@@ -56095,7 +56294,7 @@ function mountFooterBranchStatus(host, store2, api2) {
     refresh: refreshNow,
     resolveBaseBranch: async (projectId, threadId) => {
       const thread = getThreadById(store2, threadId);
-      if (!thread || !isBlankThread(thread)) return void 0;
+      if (!thread || !canPickBaseBranch(thread)) return void 0;
       const picked = baseBranchByThread.get(threadId);
       if (picked) return picked;
       const loaded = threadId === store2.getState().activeThreadId && status !== null ? status : null;
@@ -60715,9 +60914,16 @@ ${description}
     const attachments = [
       ...inlineChips.flatMap((chip2) => {
         if (chip2.kind === "paste") {
-          return [{ kind: "paste", label: chip2.block.label, content: chip2.block.content }];
+          return [
+            {
+              kind: "paste",
+              label: chip2.block.label,
+              content: chip2.block.content,
+              placement: "inline"
+            }
+          ];
         }
-        return [{ kind: "thread", label: chip2.thread.label }];
+        return [{ kind: "thread", label: chip2.thread.label, placement: "inline" }];
       }),
       ...attachedFiles2.map((file) => ({
         kind: "file",
@@ -61559,9 +61765,9 @@ function isPopoutSeedEnvelope(seed) {
 }
 function registerPopoutSeedHandlers(mode, next) {
   handlers2.set(mode, next);
-  if (pendingSeeds2.has(mode)) {
-    const seed = pendingSeeds2.get(mode);
-    pendingSeeds2.delete(mode);
+  if (pendingSeeds.has(mode)) {
+    const seed = pendingSeeds.get(mode);
+    pendingSeeds.delete(mode);
     void next.apply(seed);
   }
   return () => {
@@ -61590,17 +61796,17 @@ async function applyPopoutSeed(mode, seed, store2) {
   }
   const handler = handlers2.get(mode);
   if (!handler) {
-    pendingSeeds2.set(mode, paneSeed);
+    pendingSeeds.set(mode, paneSeed);
     return;
   }
   await handler.apply(paneSeed);
 }
-var handlers2, pendingSeeds2;
+var handlers2, pendingSeeds;
 var init_pane_popout_seed = __esm({
   "src/renderer/popout/pane-popout-seed.ts"() {
     init_thread_helpers();
     handlers2 = /* @__PURE__ */ new Map();
-    pendingSeeds2 = /* @__PURE__ */ new Map();
+    pendingSeeds = /* @__PURE__ */ new Map();
   }
 });
 
@@ -90933,8 +91139,20 @@ async function acceptThreadPrompt(store2, api2, command2) {
       messageId,
       payload: { content: command2.text },
       createdAt: Date.now(),
-      origin
+      origin,
+      ...command2.unattended === true ? { threadPromptGrantId: command2.id } : {}
     });
+    if (command2.unattended === true) {
+      await flushPendingThreadPersistence();
+      const activation = await api2.threadPrompts.activateGrant(command2.id, messageId);
+      if (activation === "rejected") {
+        await deleteQueuedMessage(store2, api2, threadId, messageId);
+        return {
+          ok: false,
+          error: "The isolated subthread prompt could not be activated safely."
+        };
+      }
+    }
     const queued = current.status === "running" || current.queuePaused === true;
     drainMessageQueue(store2, api2, threadId);
     const accepted = getThreadById(store2, threadId);
@@ -90973,6 +91191,7 @@ var init_thread_prompts = __esm({
     init_pending_submissions();
     init_message_queue();
     init_background_threads();
+    init_persistence();
   }
 });
 
@@ -91343,11 +91562,45 @@ function createTranscriptReducer(store2, hooks = {}) {
           chunk.attachments,
           {
             origin: chunk.origin,
+            ...chunk.promptRepresentation !== void 0 ? { promptRepresentation: chunk.promptRepresentation } : {},
             ...chunk.startingCommit !== void 0 ? { startingCommit: chunk.startingCommit } : {},
             ...chunk.dirty !== void 0 ? { dirty: chunk.dirty } : {},
             ...id !== void 0 ? { id } : {}
           }
         );
+        break;
+      }
+      case "protected_human_turn_start": {
+        hooks.turnStarted?.(threadId);
+        setThreadStatus(store2, threadId, "running");
+        const thread = getThreadById(store2, threadId);
+        const existing = thread?.messages.find(
+          (message2) => message2.id === chunk.messageId && message2.role === "user"
+        );
+        const content = typeof chunk.content === "string" ? chunk.content : chunk.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+        const images = typeof chunk.content === "string" ? void 0 : chunk.content.filter((block) => block.type === "image").map((block) => block.dataUrl);
+        if (existing) {
+          const optimisticImages = existing.images ?? [];
+          const reviewedImages = images ?? [];
+          const exactTextOnlyDisplay = chunk.preserveOptimisticDisplay === true && existing.content === content && (existing.attachments?.length ?? 0) === 0 && optimisticImages.length === reviewedImages.length && optimisticImages.every((image, index) => image === reviewedImages[index]);
+          if (chunk.preserveOptimisticDisplay !== true || exactTextOnlyDisplay) {
+            setMessagePromptContent(
+              store2,
+              threadId,
+              existing.id,
+              content,
+              images,
+              chunk.attachments,
+              chunk.promptRepresentation
+            );
+          }
+          store2.emit("message_done", existing.id);
+        } else {
+          addMessage(store2, threadId, "user", content, images, chunk.attachments, {
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
+          });
+        }
         break;
       }
       case "text": {
@@ -94192,18 +94445,13 @@ async function confirmDeleteThread() {
   })) {
     return;
   }
-  void api.agent.clearHistory(activeProjectId, activeThreadId);
-  const index = threads.findIndex((t) => t.id === activeThreadId);
-  const remaining = threads.filter((t) => t.id !== activeThreadId);
-  const newActive = remaining[Math.min(index, remaining.length - 1)]?.id ?? null;
-  store.setState({
-    threads: remaining,
-    activeThreadId: newActive,
-    openFile: null,
-    activeDiff: null,
-    stagedDiffs: []
-  });
-  store.emit("threads_changed");
+  try {
+    await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId);
+  } catch (error) {
+    if (!ipcErrorMessage(error, "Deletion failed").toLowerCase().includes("cancelled")) {
+      showErrorToast("Could not delete conversation", error);
+    }
+  }
 }
 function switchToPrevThread() {
   const prev = prevThreadId(store);
@@ -94277,6 +94525,8 @@ var init_main = __esm({
     init_best_value_default();
     init_provider_invalidation();
     init_persistence();
+    init_delete_thread();
+    init_ipc_error_message();
     init_perf();
     init_perf_autopilot();
     init_thread_hydration();
