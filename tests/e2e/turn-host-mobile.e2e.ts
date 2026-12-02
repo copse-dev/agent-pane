@@ -4,13 +4,14 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-json.ts'
 import { MOBILE_PORT as PORT } from '../../src/main/services/mobile/mobile-server.ts'
 import { copseDataRoot, copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
+import { pressCloseButton } from './helpers/close-button.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
@@ -32,8 +33,11 @@ import {
  * in the host. A message the phone then sends runs there too, and the
  * relaunched app shows both.
  *
- * Turns run in the host, so the scripted scenario installed before the quit is
- * the host's to claim, including the phone's turn after it.
+ * The first case runs turns in the host (`turnsRunInHost`), so the scripted
+ * scenario installed before the quit is the host's to claim. The second runs
+ * them in the app, as most users have it: the quit starts the host for the
+ * phone, and the phone's turn and its approval run there, with its scenario
+ * seeded through `COPSE_E2E_HOST_SCENARIOS`.
  */
 const PROJECT_ID = 'e2e-turn-host-mobile'
 const PROMPT = 'Run the check script, then tell me what it printed.'
@@ -41,46 +45,16 @@ const COMMAND = 'echo phone-approved-ok'
 const REPLY = 'The check printed phone-approved-ok.'
 const PHONE_PROMPT = 'Thanks. Anything else to do?'
 const PHONE_REPLY = 'Nothing else: the check is the last step.'
+const FIRST_PROMPT = 'Say hello before I go.'
+const FIRST_REPLY = 'Hello. I will be here.'
+const PHONE_COMMAND_PROMPT = 'Run the check script from the phone.'
+const PHONE_COMMAND = 'echo phone-turn-approved'
+const PHONE_COMMAND_REPLY = 'The check printed phone-turn-approved.'
 
 const token = randomBytes(32).toString('hex')
 const lan = join(copseDataRoot(), 'lan')
 let origin = ''
 let fixtureDir = ''
-
-const fixtureAnswer = z.object({
-  type: z.literal('request'),
-  id: z.string(),
-  ok: z.boolean(),
-  error: z.string().optional(),
-})
-
-/**
- * Press the main window's close button through the e2e shell's fixture, as a
- * user closes Copse. The page's own `window.close()` skips the preventable
- * `close` event the app's quit handling runs on.
- */
-async function pressCloseButton(): Promise<void> {
-  const id = randomUUID()
-  writeFileSync(join(fixtureDir, 'request.json'), JSON.stringify({ id, action: 'close' }))
-  const answered = (): z.infer<typeof fixtureAnswer> | undefined => {
-    const path = join(fixtureDir, 'events.jsonl')
-    if (!existsSync(path)) return undefined
-    return readFileSync(path, 'utf8')
-      .split('\n')
-      .flatMap((line) => {
-        const event = safeJsonParse(line, decodeWithSchema(fixtureAnswer))
-        return event === null ? [] : [event]
-      })
-      .find((event) => event.id === id)
-  }
-  await browser.waitUntil(() => answered() !== undefined, {
-    timeout: 10_000,
-    interval: 50,
-    timeoutMsg: 'the shell fixture did not press the close button',
-  })
-  const answer = answered()
-  assert.equal(answer?.ok, true, `close failed: ${answer?.error ?? ''}`)
-}
 
 /** A private IPv4 address of this machine on which the companion's own fixed port is free. */
 async function availableAddress(): Promise<string | undefined> {
@@ -195,51 +169,62 @@ function hostLog(): string {
   return existsSync(path) ? readFileSync(path, 'utf8') : ''
 }
 
-describe('the phone after Copse closes', function () {
+/** A fresh profile with Mobile Companion on, one phone paired, and the switch on. */
+async function seedProfile(
+  turnsRunInHost: boolean,
+  extraEnv: Record<string, string> = {},
+): Promise<void> {
+  const address = await availableAddress()
+  assert.ok(address, `this test needs a private IPv4 interface with port ${String(PORT)} free`)
+  origin = `https://${address}:${String(PORT)}`
+  fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-window-close-'))
+  writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir, ...extraEnv })
+  resetUserData()
+  seedEmptyProject(seedStableWorkspace(), PROJECT_ID, {
+    model: 'claude-sonnet-4-6',
+    subagentsEnabled: false,
+    // Every shell command asks, sandbox or not, so the approval is deterministic.
+    autoRunSandboxCommands: false,
+    turnsRunInHost,
+  })
+  writeSettings({ ...readSeededSettings(), mobileConnectedWhileClosed: true })
+  // A phone paired before: the device record the app keeps, not a test flag.
+  mkdirSync(lan, { recursive: true, mode: 0o700 })
+  writeFileSync(join(lan, 'service.json'), JSON.stringify({ enabled: true, address }), {
+    mode: 0o600,
+  })
+  writeFileSync(
+    join(lan, 'devices.json'),
+    JSON.stringify([
+      {
+        id: randomUUID(),
+        label: 'Closed-app test phone',
+        tokenHash: createHash('sha256').update(token).digest('hex'),
+        createdAt: Date.now(),
+        access: 'control',
+      },
+    ]),
+    { mode: 0o600 },
+  )
+  await browser.reloadSession()
+  await $('.prompt-input').waitForExist({ timeout: 60_000 })
+}
+
+function cleanUp(): void {
+  writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: undefined, COPSE_E2E_HOST_SCENARIOS: undefined })
+  if (fixtureDir !== '') rmSync(fixtureDir, { recursive: true, force: true })
+  fixtureDir = ''
+  resetUserData()
+}
+
+describe('the phone after Copse closes, with turns in the host', function () {
   this.timeout(300_000)
 
   before(async () => {
-    const address = await availableAddress()
-    assert.ok(address, `this test needs a private IPv4 interface with port ${String(PORT)} free`)
-    origin = `https://${address}:${String(PORT)}`
-    fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-window-close-'))
-    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir })
-    resetUserData()
-    seedEmptyProject(seedStableWorkspace(), PROJECT_ID, {
-      model: 'claude-sonnet-4-6',
-      subagentsEnabled: false,
-      // Every shell command asks, sandbox or not, so the approval is deterministic.
-      autoRunSandboxCommands: false,
-      turnsRunInHost: true,
-    })
-    writeSettings({ ...readSeededSettings(), mobileConnectedWhileClosed: true })
-    // A phone paired before: the device record the app keeps, not a test flag.
-    mkdirSync(lan, { recursive: true, mode: 0o700 })
-    writeFileSync(join(lan, 'service.json'), JSON.stringify({ enabled: true, address }), {
-      mode: 0o600,
-    })
-    writeFileSync(
-      join(lan, 'devices.json'),
-      JSON.stringify([
-        {
-          id: randomUUID(),
-          label: 'Closed-app test phone',
-          tokenHash: createHash('sha256').update(token).digest('hex'),
-          createdAt: Date.now(),
-          access: 'control',
-        },
-      ]),
-      { mode: 0o600 },
-    )
-    await browser.reloadSession()
-    await $('.prompt-input').waitForExist({ timeout: 60_000 })
+    await seedProfile(true)
   })
 
-  after(() => {
-    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: undefined })
-    if (fixtureDir !== '') rmSync(fixtureDir, { recursive: true, force: true })
-    resetUserData()
-  })
+  after(cleanUp)
 
   it('approves a running turn and sends a message from the phone while Copse is closed', async () => {
     const scenario = await installMockScenario({
@@ -276,7 +261,7 @@ describe('the phone after Copse closes', function () {
           ?.pid ?? null,
     )
     assert.ok(mainPid !== null && mainPid > 1)
-    await pressCloseButton()
+    await pressCloseButton(fixtureDir)
     await browser.waitUntil(
       async () => {
         if (!alive(mainPid)) return true
@@ -363,5 +348,138 @@ describe('the phone after Copse closes', function () {
       timeoutMsg: 'the relaunched app did not serve the phone',
     })
     await saveAppScreenshot('turn-host-mobile-after-relaunch.png')
+  })
+})
+
+describe('the phone after Copse closes, with turns in the app', function () {
+  this.timeout(300_000)
+
+  let scenarios = ''
+
+  before(async () => {
+    scenarios = join(mkdtempSync(join(tmpdir(), 'copse-e2e-phone-scenarios-')), 'scenarios.json')
+    writeFileSync(
+      scenarios,
+      JSON.stringify([
+        {
+          scenarioId: 'phone-turn',
+          scenario: {
+            title: 'Check run started and approved from the phone',
+            turns: [
+              {
+                user: PHONE_COMMAND_PROMPT,
+                responses: [
+                  { toolCalls: [{ name: 'run_shell', args: { command: PHONE_COMMAND } }] },
+                  {
+                    expectToolResults: [{ name: 'run_shell', includes: 'phone-turn-approved' }],
+                    text: PHONE_COMMAND_REPLY,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ]),
+    )
+    await seedProfile(false, { COPSE_E2E_HOST_SCENARIOS: scenarios })
+  })
+
+  after(() => {
+    cleanUp()
+    if (scenarios !== '') rmSync(dirname(scenarios), { recursive: true, force: true })
+  })
+
+  it('starts the host at the quit, and runs and approves a phone turn there', async () => {
+    // A turn in the app first, so the thread is set up.
+    await installMockScenario({
+      title: 'Hello before the quit',
+      turns: [{ user: FIRST_PROMPT, responses: [{ text: FIRST_REPLY }] }],
+    })
+    const row = await $('.chat-row.selected').getElement()
+    await row.waitForExist({ timeout: 30_000 })
+    const threadId = await row.getAttribute('data-thread-id')
+    assert.ok(threadId, 'a thread is selected')
+    await setComposerValue(FIRST_PROMPT)
+    await submitComposer()
+    await expectAssistantReply(FIRST_REPLY)
+    await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 30_000 })
+    assert.deepEqual(turnHostPids(copseUserDataDir()), [], 'turns run in the app: no host yet')
+
+    const mainPid = await browser.execute(
+      async () =>
+        (await window.api.processManager.snapshot()).processes.find((entry) => entry.type === 'App')
+          ?.pid ?? null,
+    )
+    assert.ok(mainPid !== null && mainPid > 1)
+    await pressCloseButton(fixtureDir)
+    await browser.waitUntil(() => !alive(mainPid), {
+      timeout: 90_000,
+      interval: 200,
+      timeoutMsg: 'Copse did not quit when its window closed',
+    })
+
+    // The quit started the profile's host, which serves the phone.
+    await browser.waitUntil(() => reachable() !== null, {
+      timeout: 60_000,
+      interval: 500,
+      timeoutMsg: 'the host started at the quit did not serve the phone',
+    })
+    const sessionId = reachable()
+    assert.ok(sessionId !== null)
+    assert.match(hostLog(), /serving Mobile Companion while Copse is closed/)
+
+    // A message from the phone runs in the host, and its approval goes to the phone.
+    const sent = phone(
+      '/api/action',
+      action(sessionId, { action: 'message', threadId, text: PHONE_COMMAND_PROMPT }),
+    )
+    assert.equal(sent.ok, true, sent.error ?? 'the phone message was refused')
+    const state = (): string =>
+      `thread status ${String(threadStatus(threadId))}; host log tail:\n${hostLog().split('\n').slice(-25).join('\n')}`
+    let approvalId = ''
+    await browser.waitUntil(
+      () => {
+        const decision = phone(`/api/thread/${PROJECT_ID}/${threadId}`).decisions?.find(
+          (entry) => entry.kind === 'approval',
+        )
+        approvalId = decision?.id ?? ''
+        return approvalId !== ''
+      },
+      { timeout: 60_000, interval: 500, timeoutMsg: `the phone saw no approval (${state()})` },
+    )
+    assert.equal(
+      phone(
+        '/api/action',
+        action(sessionId, { action: 'approval', threadId, decisionId: approvalId, approved: true }),
+      ).ok,
+      true,
+    )
+    await browser.waitUntil(
+      () =>
+        hostLog().includes(`thread ${threadId}: phone message ended`) &&
+        threadStatus(threadId) === 'idle',
+      {
+        timeout: 60_000,
+        interval: 500,
+        timeoutMsg: `the phone's turn did not finish (${state()})`,
+      },
+    )
+    assert.ok(
+      JSON.stringify(phone(`/api/thread/${PROJECT_ID}/${threadId}`).messages).includes(
+        PHONE_COMMAND_REPLY,
+      ),
+      "the phone reads its turn's reply",
+    )
+
+    // The relaunched app takes the phone back and shows the phone's turn.
+    await browser.reloadSession()
+    await $(`.chat-row[data-thread-id="${threadId}"]`).waitForExist({ timeout: 60_000 })
+    await $(`.chat-row[data-thread-id="${threadId}"]`).click()
+    await expectAssistantReply(PHONE_COMMAND_REPLY)
+    await browser.waitUntil(() => reachable() !== null, {
+      timeout: 30_000,
+      interval: 500,
+      timeoutMsg: 'the relaunched app did not serve the phone',
+    })
   })
 })
