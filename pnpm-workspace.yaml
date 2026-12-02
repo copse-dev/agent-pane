@@ -36,7 +36,7 @@ overrides:
   dompurify: ^3.4.13
   js-yaml@4: 4.3.2
   serialize-javascript: ^7.0.7
-  tar@7: ^7.5.22
+  tar@7: ^7.5.24
   sharp: 0.35.5
   fast-xml-parser: 5.10.1
   fast-uri: 3.1.8
@@ -191,7 +191,12 @@ patchedDependencies:
 # linkpath that is a relative of its own path) and seven symlink-escape
 # advisories (GHSA-3wwj-8j6r-q339, GHSA-4pf9-5fpx-xmr6, GHSA-6wwr-g865-f46r,
 # GHSA-gvrf-jx37-rjv5, GHSA-hqgx-p3r3-2cfg, GHSA-jmj2-9c5q-vw73,
-# GHSA-mhqm-9wj8-w7r4), all fixed only in tar 8. Copse's own extraction
+# GHSA-mhqm-9wj8-w7r4), and seven archive-parsing advisories that crash,
+# exhaust or confuse the parser on a crafted archive (GHSA-72fp-85cc-g945,
+# GHSA-7c32-79xj-j3jp, GHSA-ffhw-4r4q-5cwv, GHSA-mpg7-vg3p-wc3m,
+# GHSA-qv2w-fc3h-pm27, GHSA-rgjp-p5j7-w36x, GHSA-wpwg-r92p-fjjh), all fixed
+# only in tar 8. The override keeps tar 7 at 7.5.24 or later, which fixes
+# GHSA-ph3c-p786-j4rp. Copse's own extraction
 # (openai-archive-worker.ts, scripts/debug-terminal-bench.mts) uses tar 8. The
 # one tar 7 left is electron-builder's app-builder-lib, at packaging time only:
 # it extracts electron-builder's own checksummed release downloads into a
@@ -213,3 +218,10 @@ auditConfig:
     - GHSA-hqgx-p3r3-2cfg
     - GHSA-jmj2-9c5q-vw73
     - GHSA-mhqm-9wj8-w7r4
+    - GHSA-72fp-85cc-g945
+    - GHSA-7c32-79xj-j3jp
+    - GHSA-ffhw-4r4q-5cwv
+    - GHSA-mpg7-vg3p-wc3m
+    - GHSA-qv2w-fc3h-pm27
+    - GHSA-rgjp-p5j7-w36x
+    - GHSA-wpwg-r92p-fjjh
