@@ -6,6 +6,7 @@ import {
   AUTOMATIONS_PLUGIN_ID,
   CHARS_PER_TOKEN,
   DEFAULT_ADVISOR_MODEL_ID,
+  KEEP_FOR_PROJECT_READ_FOOTER,
   PRODUCT_ANNOUNCEMENTS,
   ThreadPrRelationshipIndex,
   backlinksFor,
@@ -21,6 +22,7 @@ import {
   init_model_parameters,
   init_product_announcement_dialog,
   init_product_announcements,
+  init_sandbox_read_access,
   init_settings_dialog,
   init_sleep,
   init_storage_cleanup,
@@ -31,12 +33,13 @@ import {
   init_working_brief,
   init_zod,
   isReasoningLevel,
+  keepForProjectReadLabel,
   mountProductAnnouncements,
   openSettingsDialog,
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-QY53HVK3.js";
+} from "./chunks/chunk-4FRYHJ7V.js";
 import "./chunks/chunk-X6JZSFJR.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -2162,6 +2165,7 @@ var init_demo_scenarios = __esm({
     init_demo_concise_states();
     init_demo_bridged_tools();
     init_approval_copy();
+    init_sandbox_read_access();
     FIXED_TIME = Date.UTC(2026, 6, 17, 9, 0, 0);
     SIDE_CHATS_MAIN_ID = "7b3e9a10-5c2d-4f6e-8a41-0d9c2b7e5f13";
     SIDE_CHATS_OTHER_ID = "3c1f0a52-8b3e-4d7a-9f10-2a6b7c8d9e01";
@@ -2895,6 +2899,13 @@ var init_demo_scenarios = __esm({
                 }
               ],
               createdAt: FIXED_TIME + 6e4
+            },
+            {
+              id: "follow-up-1",
+              role: "user",
+              content: "Leave the suppressions in the test helpers alone.",
+              toolCalls: [],
+              createdAt: FIXED_TIME + 3 * 6e4
             },
             {
               id: "guest-2",
@@ -5698,6 +5709,23 @@ var init_demo_scenarios = __esm({
           "/home/mira/harbor-board"
         )
       },
+      // The read-outside prompt for a sibling checkout: the chat grant is the
+      // primary action, keeping the folder for the project an unticked box.
+      approvalRiskScenario("approval-read-outside-folder", {
+        id: "read-outside-folder",
+        title: "Allow read access outside of the project?",
+        body: "rg --files ~/code/harbor-api",
+        bodyAdvice: "The agent requests read access to this path for this thread:\n\u2022 ~/code/harbor-api\n\n\u26A0\uFE0F A listed directory can contain sensitive files. Approving it also covers files nested inside it.",
+        bodyFooter: KEEP_FOR_PROJECT_READ_FOOTER,
+        type: "shell",
+        collapseDetails: true,
+        approveLabel: "Allow reads for this chat",
+        approveOnceLabel: "Approve this command",
+        allowTurnTreeLease: true,
+        turnTreeLeaseLabel: keepForProjectReadLabel(1),
+        turnTreeLeaseDefault: false,
+        turnTreeLeaseSubject: "project-read:/home/mira/code/harbor-api"
+      }),
       approvalRiskScenario("approval-port-binding", {
         id: "port-binding-pending",
         threadId: "demo-approval-port-binding-thread",
@@ -6118,6 +6146,7 @@ function createDemoApi(scenario2, options = {}) {
       }),
       stopRun: () => resolved(null),
       attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () => resolved({
         applied: [
           "a1b2c3d fix(lint): remove unused imports across src/main",
@@ -6739,6 +6768,19 @@ function createDemoApi(scenario2, options = {}) {
         return resolvedVoid();
       },
       setSecurity: resolvedVoid,
+      revokeSandboxReadFolder: (projectRoot, folder) => {
+        const key = "sandboxReadProjectFolders";
+        const current = settings.get(key);
+        if (current && typeof current === "object" && !Array.isArray(current)) {
+          const entries = Object.entries(current).flatMap(([root, folders]) => {
+            if (!Array.isArray(folders)) return [];
+            const kept = root === projectRoot ? folders.filter((path) => path !== folder) : folders;
+            return kept.length > 0 ? [[root, kept]] : [];
+          });
+          settings.set(key, Object.fromEntries(entries));
+        }
+        return resolvedVoid();
+      },
       // The demo stands in for a configured install: the provider behind the
       // scenario's model reads as available, so the footer names the model that
       // answered instead of labelling it "(no key)".
@@ -7629,7 +7671,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-ZPL5TIVC.js").then(async (main) => {
+    void import("./chunks/main-GWO7HSYI.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
