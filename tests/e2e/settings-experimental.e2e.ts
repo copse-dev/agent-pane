@@ -180,6 +180,21 @@ describe('experimental settings section', () => {
     assert.match(classifierHintText, /or to your chat model when those can't answer/i)
     assert.match(classifierHintText, /add a little usage/i)
 
+    // #4325's prompt review window and native confirmations are opt-in here.
+    // The e2e settings baseline turns the switch on so specs cross the real
+    // review surface; the app default is off.
+    const protectedConfirmations = await experimental
+      .$('legend=Confirm outside the chat window')
+      .parentElement()
+      .getElement()
+    await expect(
+      protectedConfirmations.$('input[name="protectedConfirmationsEnabled"]'),
+    ).toBeChecked()
+    assert.match(
+      await protectedConfirmations.$('.field-hint').getText(),
+      /separate review window[\s\S]*asked again in a system dialog/i,
+    )
+
     await saveElementScreenshot('#settings-dialog', 'settings-experimental.png')
 
     // The section opens far above the classifier, so the dialog capture above

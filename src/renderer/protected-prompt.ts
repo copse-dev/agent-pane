@@ -143,7 +143,9 @@ cancel.addEventListener('click', () => {
 
 // Keyboard: Cmd/Ctrl+Enter sends from anywhere in the window, Escape cancels.
 document.addEventListener('keydown', (event) => {
-  if (event.isComposing) return
+  // A held chord (the composer's own Cmd/Ctrl+Enter send) must not repeat into
+  // this window and submit the review.
+  if (event.isComposing || event.repeat) return
   if (event.key === 'Enter' && (isMac ? event.metaKey : event.ctrlKey)) {
     event.preventDefault()
     form.requestSubmit()

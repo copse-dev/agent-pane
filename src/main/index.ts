@@ -1674,7 +1674,8 @@ app
         const mobilePromptGrantId = parseIpcArgs(z.uuid().optional(), [mobilePromptGrantArg])
         // A delegated prompt's authority is decided here, not by the renderer's
         // pre-check: a revoke can land between that check and this invoke.
-        // Every prompt here passes protected review. An ordinary human prompt
+        // Every prompt here passes protected review (accepted as sent while
+        // Confirm outside the chat window is off). An ordinary human prompt
         // then runs on the SSH project's host or in the turn host when one takes
         // it, with what review decided (`reviewed-turn.ts`); phone, delegated
         // and schedule prompts keep their claims in this process.

@@ -39,7 +39,7 @@ body {
 
 .protected-details {
   flex: 0 1 auto;
-  min-height: 0;
+  min-height: min(120px, 25vh);
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);

@@ -13,3 +13,15 @@ export const PROTECTED_CONFIRMATIONS_SETTING = 'protectedConfirmationsEnabled'
 export function protectedConfirmationsEnabled(): boolean {
   return getSetting<boolean>(PROTECTED_CONFIRMATIONS_SETTING, false)
 }
+
+/**
+ * Run `ask` (the native dialog or the review window) only while protected
+ * confirmations are on; otherwise settle with `accepted` without asking.
+ */
+export async function protectedConfirmation<T>(
+  ask: () => Promise<T>,
+  accepted: T,
+  enabled: () => boolean = protectedConfirmationsEnabled,
+): Promise<T> {
+  return enabled() ? ask() : accepted
+}
