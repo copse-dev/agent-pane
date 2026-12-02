@@ -104,4 +104,26 @@ describe('shared-store writes kept for the next app', async () => {
     ])
     assert.equal(logged.length, 1)
   })
+
+  it('keep no write a host may not make, and never show one to the host', async () => {
+    const path = file()
+    const log: string[] = []
+    const pending = await PendingStoreWrites.load(path, (line) => log.push(line))
+    pending.add('settings', [
+      { key: 'trustedShellCommands', value: ['rm'], prior: {} },
+      { key: 'model', value: 'mock', prior: {} },
+    ])
+    pending.add('settings', [{ key: 'turnsRunInHost', value: true, prior: {} }])
+    assert.deepEqual(pending.peek(), [
+      { seq: 1, store: 'settings', changes: [{ key: 'model', value: 'mock', prior: {} }] },
+    ])
+    assert.equal(log.length, 2, log.join('\n'))
+    // A file an older host kept with one is read without it.
+    appendFileSync(
+      path,
+      `${JSON.stringify({ seq: 2, store: 'settings', changes: [{ key: 'trustedShellCommands', value: ['rm'], prior: {} }] })}\n`,
+    )
+    const next = await PendingStoreWrites.load(path, () => undefined)
+    assert.deepEqual(next.overlay(new Map([['settings', {}]])).get('settings'), { model: 'mock' })
+  })
 })

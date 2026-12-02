@@ -2,7 +2,9 @@ import { syncMachineService } from '../services/machines/machine-service.ts'
 import { REMOTE_SYSTEM_ONE_MODELS_SETTING } from '@shared/machines.ts'
 import { getSettingsSnapshot, updateSettings } from '../services/storage/settings-transaction.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { SCHEDULES_RUN_WHILE_CLOSED_SETTING } from '../services/turn-host/host-schedules.ts'
+import { MOBILE_CONNECTED_WHILE_CLOSED_SETTING } from '../services/turn-host/host-mobile.ts'
 import { z } from 'zod'
 import {
   assertMainFrameSender,
@@ -171,6 +173,54 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
         .map(([k, v]) => setSetting(k, v)),
     )
   })
+  // "Keep running schedules after Copse closes" spends model calls and acts in
+  // the user's repositories with nobody at the computer, so turning it on asks
+  // in a native dialog from main: the renderer alone cannot turn it on.
+  ipcMain.handle(
+    'settings:set-schedules-run-while-closed',
+    async (event, raw: unknown): Promise<'saved' | 'declined'> => {
+      assertMainFrameSender(event, win)
+      const on = parseIpcArgs(z.boolean(), [raw])
+      if (on && getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) !== true) {
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'warning',
+          buttons: ['Keep running', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          message: 'Keep running schedules after Copse closes?',
+          detail:
+            'A background process stays on after you close Copse. Your enabled automations keep firing on time, using your API keys and changing your repositories while nobody is at this computer. Anything a run would ask you waits until you open Copse.',
+        })
+        if (response !== 0) return 'declined'
+      }
+      await setSetting(SCHEDULES_RUN_WHILE_CLOSED_SETTING, on)
+      return 'saved'
+    },
+  )
+  // "Keep the phone connected after Copse closes" lets paired phones start
+  // turns and approve commands with nobody at the computer, so turning it on
+  // asks in a native dialog from main, as the schedules switch does.
+  ipcMain.handle(
+    'settings:set-mobile-connected-while-closed',
+    async (event, raw: unknown): Promise<'saved' | 'declined'> => {
+      assertMainFrameSender(event, win)
+      const on = parseIpcArgs(z.boolean(), [raw])
+      if (on && getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) !== true) {
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'warning',
+          buttons: ['Keep connected', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          message: 'Keep your phones connected after Copse closes?',
+          detail:
+            'A background process stays on after you close Copse and keeps serving the phones you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns, and approve commands on this computer while nobody is at it.',
+        })
+        if (response !== 0) return 'declined'
+      }
+      await setSetting(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, on)
+      return 'saved'
+    },
+  )
   // Settings → Permissions → Sandbox read access lists the folders each project
   // approved. The renderer may remove one, never add one: a folder is added
   // only by answering the read prompt (`project-read-grants.ts`).

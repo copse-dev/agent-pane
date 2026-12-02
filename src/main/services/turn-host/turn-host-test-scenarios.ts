@@ -5,6 +5,8 @@ import {
   releaseMockScenario,
   setMockScenario,
 } from '@copse/llm/mock-script.ts'
+import { readFileSync } from 'node:fs'
+import { z } from 'zod'
 import type {
   TestScenarioOp,
   TestScenarioResult,
@@ -37,6 +39,21 @@ export function runTestScenarioOp(op: TestScenarioOp): TestScenarioStatus | unde
     case 'status':
       return mockScenarioStatus(op.scenarioId)
   }
+}
+
+const seededScenariosSchema = z.array(
+  z.object({ scenarioId: z.string().min(1), scenario: z.unknown() }),
+)
+
+/**
+ * Scenarios an e2e run left for a host the app starts at a quit, which no
+ * test control can reach (`COPSE_E2E_HOST_SCENARIOS`, a JSON array of
+ * `{ scenarioId, scenario }`). Unscoped, as a schedule's run is a new thread.
+ */
+export function seedTestScenarios(path: string): void {
+  const seeded = seededScenariosSchema.parse(JSON.parse(readFileSync(path, 'utf8')))
+  for (const { scenarioId, scenario } of seeded)
+    runTestScenarioOp({ kind: 'set', scenarioId, scenario })
 }
 
 type Forward = (op: TestScenarioOp) => Promise<TestScenarioResult | null>

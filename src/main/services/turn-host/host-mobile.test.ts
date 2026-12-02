@@ -8,6 +8,8 @@ interface State {
   /** Set to make the next starts fail with this reason. */
   fails?: string
   now?: number
+  /** Runs while the profile is reread. */
+  duringReread?: () => void
 }
 
 function mobile(state: State): {
@@ -27,6 +29,7 @@ function mobile(state: State): {
     appOpen: (): boolean => state.open,
     refreshProfile: (): Promise<void> => {
       events.push('reread')
+      state.duringReread?.()
       return Promise.resolve()
     },
     serve: (): Promise<HostMobileServer> => {
@@ -86,6 +89,17 @@ describe('HostMobile', () => {
     const { phones, events } = mobile({ open: true, wanted: true })
     await phones.check()
     assert.deepEqual(events, [])
+    assert.equal(phones.serving, false)
+  })
+
+  it('serves nothing when an app opened while it reread the profile', async () => {
+    const state: State = { open: false, wanted: true }
+    state.duringReread = (): void => {
+      state.open = true
+    }
+    const { phones, events } = mobile(state)
+    await phones.check()
+    assert.deepEqual(events, ['reread'])
     assert.equal(phones.serving, false)
   })
 

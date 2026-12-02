@@ -1,8 +1,9 @@
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { refusesHostWrite } from './host-store-write-policy.ts'
 import {
   deletePath,
   getPath,
@@ -46,6 +47,11 @@ const lineSchema = z.object({
   changes: z.array(changeSchema),
 })
 
+/** Where a profile's host keeps the writes no app has taken yet. */
+export function keptStoreWritesPath(userDataPath: string): string {
+  return join(userDataPath, 'turn-host', 'pending-store-writes.jsonl')
+}
+
 export class PendingStoreWrites {
   private readonly file: string
   private readonly log: (line: string) => void
@@ -74,10 +80,18 @@ export class PendingStoreWrites {
 
   /** Keep a write for the next app. */
   add(store: string, changes: readonly ProfileStoreChange[]): void {
+    // The app would refuse these (`applyHostStoreWrite`); keeping them would
+    // only let this host's own later reads see them.
+    const kept = changes.filter((change) => {
+      if (!refusesHostWrite(store, change.key)) return true
+      this.log(`kept no write to ${store}.json "${change.key}": a host may not change it`)
+      return false
+    })
+    if (kept.length === 0) return
     const write: PendingStoreWrite = {
       seq: (this.writes.at(-1)?.seq ?? 0) + 1,
       store,
-      changes: structuredClone([...changes]),
+      changes: structuredClone(kept),
     }
     this.writes.push(write)
     try {
@@ -131,6 +145,7 @@ export class PendingStoreWrites {
     for (const { store, changes } of this.writes) {
       const root = structuredClone(next.get(store) ?? {})
       for (const change of changes) {
+        if (refusesHostWrite(store, change.key)) continue
         if (
           change.prior !== undefined &&
           !isDeepStrictEqual(getPath(root, change.key), change.prior.value)

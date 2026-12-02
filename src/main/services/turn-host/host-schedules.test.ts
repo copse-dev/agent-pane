@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
@@ -117,5 +118,10 @@ describe('whether the app is open', () => {
     const elsewhere = profile()
     symlinkSync(`not-${hostname()}-${String(process.pid)}`, join(elsewhere, 'SingletonLock'))
     assert.equal(copseAppOpen(elsewhere, () => false)(), false, 'another machine')
+    // A lock left by an app that crashed names a pid that is gone.
+    const gone = spawnSync(process.execPath, ['-e', '']).pid
+    const crashed = profile()
+    symlinkSync(`${hostname()}-${String(gone)}`, join(crashed, 'SingletonLock'))
+    assert.equal(copseAppOpen(crashed, () => false)(), false, 'an app that crashed')
   })
 })

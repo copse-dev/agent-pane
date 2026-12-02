@@ -6,6 +6,7 @@
  * desktop. Nothing here may import `electron`.
  */
 
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { copseDataRoot } from '../storage/copse-paths.ts'
 import type { PublicIdentity } from '../remote-names/names-service.ts'
@@ -78,6 +79,11 @@ export async function startHostMobileServer(
     !(options.addresses ?? mobileLanAddresses)().some((candidate) => candidate.address === address)
   ) {
     throw new NothingToServe('its saved network address is not available')
+  }
+  // The root the paired phones trust. Serving would mint a new one in its
+  // place, which no phone trusts, with nobody at the desktop to pair again.
+  if (!existsSync(join(lan, 'ca.crt')) || !existsSync(join(lan, 'ca.key'))) {
+    throw new NothingToServe('the certificate paired phones trust is missing')
   }
   const identity = await savedIdentity(
     new NamesStore(() => null, join(dataRoot, 'names')),

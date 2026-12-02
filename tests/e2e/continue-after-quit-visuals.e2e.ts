@@ -102,7 +102,7 @@ describe('work that carries on after Copse closes', function () {
     resetUserData()
   })
 
-  it('shows the When Copse closes switch, on by default', async () => {
+  it('shows the When Copse closes switches, turns on and schedules off by default', async () => {
     await $('[aria-label="Settings"]').click()
     await $('#settings-dialog').waitForDisplayed()
     await $('#settings-dialog button[data-section="agent"]').click()
@@ -112,6 +112,11 @@ describe('work that carries on after Copse closes', function () {
     await expect(fieldset.$('input[name="continueTurnsAfterQuit"]')).toBeSelected()
     expect((await fieldset.getText()).replace(/\s+/g, ' ')).toContain(
       'Keep running turns and container runs going after Copse closes',
+    )
+    // The schedules switch beside it is off until the user turns it on.
+    await expect(fieldset.$('input[name="schedulesRunWhileClosed"]')).not.toBeSelected()
+    expect((await fieldset.getText()).replace(/\s+/g, ' ')).toContain(
+      'Keep running schedules after Copse closes',
     )
     await saveElementScreenshot(SETTING_FIELDSET, 'settings-continue-after-quit.png')
     await browser.keys('Escape')
