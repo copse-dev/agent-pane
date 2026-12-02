@@ -70965,7 +70965,7 @@ var init_agent_markup = __esm({
               <p class="field-hint">
                 Your enabled automations keep firing on time in the background, and their runs are
                 here when you open Copse again. Anything a run would ask you waits for your review.
-                Off by default.
+                Off by default. Not available on Windows yet.
               </p>
             </fieldset>
 
@@ -71092,7 +71092,7 @@ var init_agent_markup = __esm({
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
       { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
-      { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: true },
+      { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
       { name: "skillExternalLinkWarnings", kind: "checkbox", default: true, save: true },
@@ -72906,6 +72906,11 @@ function mountSettingsDialog(store, api) {
       store.emit("settings_changed");
       window.dispatchEvent(new Event("copse:skills-changed"));
       await security.save(data, savedDirty);
+      if (savedDirty.has("schedulesRunWhileClosed")) {
+        const on2 = data.get("schedulesRunWhileClosed") === "on";
+        if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
+          inputControl(form, "schedulesRunWhileClosed").checked = false;
+      }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
         status.textContent = "Preferences saved. Review the search API key before saving again.";
