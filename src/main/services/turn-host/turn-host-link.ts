@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ReviewedTurn } from './reviewed-turn.ts'
+import { hasAutomationBudget } from '../automations/automation-budget.ts'
 import type { ProviderStreamChunk } from '@copse/llm/wire-types.ts'
 import type { TurnWorkerConnection, WorkerToApp } from '../turn-worker/turn-worker-socket.ts'
 import type { SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
@@ -265,6 +266,10 @@ export class TurnHostLink {
     needs: TurnNeeds,
     keys?: HostKeyLease,
   ): Promise<TurnPlacement> {
+    if (await hasAutomationBudget(projectId, threadId)) {
+      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: it has a model allowance`)
+      return 'app'
+    }
     if (!(await this.ensureConnected())) return 'app'
     const cannot = turnCannotRunOn(this.host?.capabilities ?? NO_CAPABILITIES, needs)
     if (cannot !== null) {

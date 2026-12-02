@@ -1,6 +1,7 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
+import { assertAutomationBudgetModel } from './automations/automation-budget.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
 import { runWithInlineCanvas } from './inline-canvas-context.ts'
@@ -968,6 +969,7 @@ async function runAgentWithInlineCanvas(
     if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
   }
   let model = resolved.model
+  assertAutomationBudgetModel(model)
   recordThreadModel(threadId, model)
   // Persist the resolved model so a turn that fails before any usage (e.g. a
   // provider rejecting the model) still leaves the concrete id in meta.json —
