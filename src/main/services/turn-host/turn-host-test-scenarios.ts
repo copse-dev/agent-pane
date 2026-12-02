@@ -5,7 +5,7 @@ import {
   releaseMockScenario,
   setMockScenario,
 } from '@copse/llm/mock-script.ts'
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
 import type {
   TestScenarioOp,
@@ -50,8 +50,8 @@ const seededScenariosSchema = z.array(
  * test control can reach (`COPSE_E2E_HOST_SCENARIOS`, a JSON array of
  * `{ scenarioId, scenario }`). Unscoped, as a schedule's run is a new thread.
  */
-export function seedTestScenarios(path: string): void {
-  const seeded = seededScenariosSchema.parse(JSON.parse(readFileSync(path, 'utf8')))
+export async function seedTestScenarios(path: string): Promise<void> {
+  const seeded = seededScenariosSchema.parse(JSON.parse(await readFile(path, 'utf8')))
   for (const { scenarioId, scenario } of seeded)
     runTestScenarioOp({ kind: 'set', scenarioId, scenario })
 }
