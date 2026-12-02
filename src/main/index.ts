@@ -882,6 +882,18 @@ app
         quitting: isMainWindowQuitting(),
         runningTurns: workInFlight(),
         mobileCompanionEnabled: mobile,
+        // The host serves the phone after a quit (R7) and keeps its turns:
+        // nothing here needs the app, so the close quits as asked. Not on
+        // macOS, where closing the window leaves the app running anyway.
+        hostTakesOver:
+          process.platform !== 'darwin' &&
+          mobileServedAfterQuit({
+            setting: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
+            companionEnabled: mobile,
+          }) &&
+          listRunningThreadIds().length === 0 &&
+          getContainerRunService().activeThreadIds().length === 0 &&
+          (hostRunningThreadIds().length === 0 || continuesTurnsAfterQuit(getSetting)),
       })
       if (detach) {
         // A crashed renderer cannot serve the phone while hidden, so drop it
