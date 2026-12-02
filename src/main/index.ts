@@ -25,6 +25,8 @@ import {
 } from './services/turn-host/host-schedules.ts'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type { TurnHostLink } from './services/turn-host/turn-host-link.ts'
+import { keptStoreWritesPath } from './services/turn-host/pending-store-writes.ts'
+import { existsSync } from 'node:fs'
 import { setTestScenarioForwarder } from './services/turn-host/turn-host-test-scenarios.ts'
 import { turnNeeds } from './services/turn-host/turn-needs.ts'
 import type { TurnWorkerConnection } from './services/turn-worker/turn-worker-socket.ts'
@@ -976,7 +978,7 @@ app
       onClose,
     ): Promise<TurnWorkerConnection | null> =>
       (await connectWorker?.(turn, onMessage, onClose)) ??
-      turnHostLink?.subscribe(turn.threadId, onMessage, onClose) ??
+      attachedHostLink()?.subscribe(turn.threadId, onMessage, onClose) ??
       null
     const foreignTurns = new ForeignTurnFollower(foreignTurnDependencies)
     if (getSetting<unknown>('turnsRunInHost', false) === true) {
@@ -1071,11 +1073,16 @@ app
         })
       }
     }
-    if (getSetting<unknown>('turnsRunInHost', false) !== true) {
+    if (
+      getSetting<unknown>('turnsRunInHost', false) !== true &&
+      (getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true ||
+        existsSync(keptStoreWritesPath(app.getPath('userData'))))
+    ) {
       // A host left running to fire schedules while the app was closed
       // (docs/plans/harness-worker-roadmap.md, R6 step 2): attach, so it hands
       // over what its runs wrote and leaves the schedules to this app. Turns
-      // still run here; nothing is started when no host answers.
+      // still run here; nothing is started when no host answers. A profile
+      // that never turned the switch on, and has nothing kept, never connects.
       const launch = {
         execPath: process.execPath,
         hostPath: turnHostPath(),
@@ -1086,16 +1093,27 @@ app
         log: (line: string): void => {
           console.log(line)
         },
-        // A scheduled run still going when the app opened: show it as it moves.
+        // A scheduled run still going when the app opened: show it as it
+        // moves, and answer what it asks of a window, as for a host turn.
         onThreadTaken: (projectId: string, threadId: string): void => {
+          agentDispatcher.forgetHistory(projectId, threadId)
           void foreignTurns.follow({ projectId, threadId })
         },
+        onShellOutput: (chunk: string, taskId: string | null): void => {
+          getMainWindow()?.webContents.send('agent:shell-output', chunk, taskId)
+        },
+        onInstructionActivation: recordForeignNestedActivation,
+        sendThreadPrompt,
+        callTaskSupervisor: runHostTaskCall,
       }
       scheduleHostLaunch = launch
       const link = createTurnHostLink(launch)
+      // Set before it connects: a run it reports at once is followed on it.
+      scheduleHostLink = link
       const attached = link.ensureConnected().then((up) => {
-        if (up) scheduleHostLink = link
-        else link.close()
+        if (up) return
+        if (scheduleHostLink === link) scheduleHostLink = undefined
+        link.close()
       })
       // Its runs' records are saved before a schedule is read, or a run it
       // made this minute would run again here.
@@ -1322,25 +1340,28 @@ app
       survivesShutdown: (task) => isHostTask(task) && quitHandsOff && !quitInstallsUpdate(),
       // After a relaunch, a command a host still runs keeps its task running.
       isAlive: async (task) => {
-        if (!turnHostLink || task.processHandleId === undefined) return false
-        const answer = await turnHostLink.process('alive', task.processHandleId, task)
+        const hostLink = attachedHostLink()
+        if (!hostLink || task.processHandleId === undefined) return false
+        const answer = await hostLink.process('alive', task.processHandleId, task)
         if (answer?.ok !== true) return false
         hostTaskIds.add(hostTaskKey(task))
         return true
       },
     })
     setForeignBackgroundProcessStopper(async (task) => {
-      if (!turnHostLink || !isHostTask(task) || task.processHandleId === undefined) return false
-      return (await turnHostLink.process('stop', task.processHandleId, task))?.ok === true
+      const hostLink = attachedHostLink()
+      if (!hostLink || !isHostTask(task) || task.processHandleId === undefined) return false
+      return (await hostLink.process('stop', task.processHandleId, task))?.ok === true
     })
     setForeignBackgroundProcessLogsReader(async (processId, owner) => {
-      if (!turnHostLink?.ready) return null
-      return (await turnHostLink.process('logs', processId, owner))?.logs ?? null
+      const hostLink = attachedHostLink()
+      if (!hostLink?.ready) return null
+      return (await hostLink.process('logs', processId, owner))?.logs ?? null
     })
     disposeContainerRunSupervisor = getContainerRunService().installSupervisor(taskSupervisor)
     disposeDarkFactorySensor = installDarkFactorySensor(taskSupervisor)
     disposeTaskSupervisorEvents = taskSupervisor.subscribe((task) => {
-      if (isHostTask(task)) turnHostLink?.taskChanged(task)
+      if (isHostTask(task)) attachedHostLink()?.taskChanged(task)
       if (!win.isDestroyed()) win.webContents.send('supervisor:changed', task.projectId)
     })
     void taskSupervisor
@@ -1737,7 +1758,8 @@ app
       // SSH host's worker. Send-now keeps the host's approvals, so it reaches
       // only a turn sent there.
       if (reason !== 'send_now') {
-        turnHostLink?.stop(threadId)
+        // A scheduled run the host fired while the app was closed stops there too.
+        attachedHostLink()?.stop(threadId)
         sshTurnHosts?.stopAgent(threadId)
       } else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
     })
@@ -2038,6 +2060,10 @@ let turnHostLink: TurnHostLink | undefined
  * is off: it hands over what its runs wrote, and no turns are sent on it.
  */
 let scheduleHostLink: TurnHostLink | undefined
+/** The line to the profile's host, whichever mode attached it. */
+function attachedHostLink(): TurnHostLink | undefined {
+  return turnHostLink ?? scheduleHostLink
+}
 /** How to start the profile's host, for schedules after a quit the user chose. */
 let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
 /** SSH projects' turn hosts, when `turnsRunInHost` is on. */
