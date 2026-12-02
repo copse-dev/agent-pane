@@ -73,7 +73,7 @@ test('offers one main-process confirmation without a renderer dialog', async () 
   const state = untrustedAt('/new')
   const store = createStore({ projects: [] })
   let answer: (approved: boolean) => void = () => assert.fail('Main did not request trust')
-  state.answer = () =>
+  state.answer = (): Promise<boolean> =>
     new Promise((resolve) => {
       answer = resolve
     })
@@ -89,13 +89,13 @@ test('offers one main-process confirmation without a renderer dialog', async () 
 
 test('declining the main-process confirmation leaves the project untrusted with no toast', async () => {
   const state = untrustedAt('/new')
-  state.answer = async () => false
+  state.answer = async (): Promise<boolean> => false
   await addProject(createStore({ projects: [] }), makeApi(state))
   await flush()
   assert.deepEqual(state.requests, ['/new'])
   assert.deepEqual(state.trustCalls, [])
   assert.equal(state.trusted, false)
-  assert.doesNotMatch(document.body.textContent ?? '', /Could not trust project/)
+  assert.doesNotMatch(document.body.textContent, /Could not trust project/)
 })
 
 test('does not ask again for a project already in the list', async () => {
