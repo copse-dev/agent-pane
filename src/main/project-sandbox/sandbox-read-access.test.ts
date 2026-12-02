@@ -214,6 +214,7 @@ describe('approved folder credential names', () => {
       'Cookies',
       'Local State',
       'login.keyring',
+      'kdewallet.kwl',
       'login.keychain-db',
     ]) {
       assert.ok(isApprovedFolderSecretName(name), `Linux denies ${name}`)
@@ -369,6 +370,9 @@ describe('approvedFolderStillSafe', () => {
         '.mozilla/firefox/abc.default',
         '.config/google-chrome/Default',
         '.local/share/keyrings',
+        '.local/share/kwalletd',
+        '.kde/share/apps/kwallet',
+        '.kde4/share/apps/kwallet',
         'Library/Application Support/Google/Chrome/Default',
         'Library/Application Support/Firefox/Profiles/abc',
         'Library/Safari',
@@ -378,6 +382,23 @@ describe('approvedFolderStillSafe', () => {
         assert.equal(approvedFolderStillSafe(path, env, home), false, store)
       }
       assert.equal(approvedFolderStillSafe(join(home, 'Library'), env, home), false, 'an ancestor')
+    } finally {
+      cleanup()
+    }
+  })
+  it('refuses desktop keyrings under a relocated XDG_DATA_HOME', () => {
+    const { home, cleanup } = fakeHome()
+    try {
+      const dataHome = join(home, 'xdg-data')
+      const env = { HOME: home, COPSE_DIR: join(home, '.copse'), XDG_DATA_HOME: dataHome }
+      for (const store of ['keyrings', 'kwalletd']) {
+        const path = join(dataHome, store)
+        mkdirSync(path, { recursive: true })
+        assert.equal(approvedFolderStillSafe(path, env, home), false, store)
+      }
+      const notes = join(dataHome, 'notes')
+      mkdirSync(notes, { recursive: true })
+      assert.equal(approvedFolderStillSafe(notes, env, home), true, 'an ordinary data folder')
     } finally {
       cleanup()
     }

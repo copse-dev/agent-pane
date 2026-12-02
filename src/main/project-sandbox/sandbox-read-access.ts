@@ -299,6 +299,7 @@ const SECRET_NAME_GLOBS: readonly string[] = [
   'web data',
   'local state',
   '*.keyring',
+  '*.kwl',
   '*.keychain',
   '*.keychain-db',
 ]

@@ -39,6 +39,9 @@ const HOME_CREDENTIAL_PATHS = [
   '.config/microsoft-edge',
   '.config/vivaldi',
   '.local/share/keyrings',
+  '.local/share/kwalletd',
+  '.kde/share/apps/kwallet',
+  '.kde4/share/apps/kwallet',
   '.var/app',
   'snap/firefox',
   'snap/chromium',
@@ -107,6 +110,13 @@ export function createToolchainReadGuard(
       protectedPaths.push(
         ...HOME_CREDENTIAL_PATHS.filter((path) => path.startsWith('.config/')).map((path) =>
           join(configHome, path.slice('.config/'.length)),
+        ),
+      )
+    const dataHome = source['XDG_DATA_HOME']
+    if (dataHome && isAbsolute(dataHome))
+      protectedPaths.push(
+        ...HOME_CREDENTIAL_PATHS.filter((path) => path.startsWith('.local/share/')).map((path) =>
+          join(dataHome, path.slice('.local/share/'.length)),
         ),
       )
     for (const variable of CREDENTIAL_LOCATION_ENV) {
