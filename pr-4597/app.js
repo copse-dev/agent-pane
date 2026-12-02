@@ -6,6 +6,7 @@ import {
   AUTOMATIONS_PLUGIN_ID,
   CHARS_PER_TOKEN,
   DEFAULT_ADVISOR_MODEL_ID,
+  KEEP_FOR_PROJECT_READ_FOOTER,
   PRODUCT_ANNOUNCEMENTS,
   ThreadPrRelationshipIndex,
   backlinksFor,
@@ -21,6 +22,7 @@ import {
   init_model_parameters,
   init_product_announcement_dialog,
   init_product_announcements,
+  init_sandbox_read_access,
   init_settings_dialog,
   init_sleep,
   init_storage_cleanup,
@@ -31,12 +33,13 @@ import {
   init_working_brief,
   init_zod,
   isReasoningLevel,
+  keepForProjectReadLabel,
   mountProductAnnouncements,
   openSettingsDialog,
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-SCL7DGCM.js";
+} from "./chunks/chunk-I2LZFGQC.js";
 import "./chunks/chunk-X6JZSFJR.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -2162,6 +2165,7 @@ var init_demo_scenarios = __esm({
     init_demo_concise_states();
     init_demo_bridged_tools();
     init_approval_copy();
+    init_sandbox_read_access();
     FIXED_TIME = Date.UTC(2026, 6, 17, 9, 0, 0);
     SIDE_CHATS_MAIN_ID = "7b3e9a10-5c2d-4f6e-8a41-0d9c2b7e5f13";
     SIDE_CHATS_OTHER_ID = "3c1f0a52-8b3e-4d7a-9f10-2a6b7c8d9e01";
@@ -2826,6 +2830,100 @@ var init_demo_scenarios = __esm({
             cleanupError: null,
             secretCanary: { present: false, detail: "canary absent from every surface" }
           },
+          error: null,
+          continuedFrom: null
+        }
+      },
+      {
+        id: "container-run-live",
+        label: "Watching a container run as it goes",
+        project: project("demo-container-project"),
+        settings: {
+          onboardingCompleted: true,
+          theme: "dark",
+          uiTintStrength: "off",
+          model: "claude-sonnet-4-6",
+          containerRunsEnabled: true
+        },
+        threads: [
+          {
+            id: "demo-container-thread",
+            title: "Clear the lint backlog",
+            status: "idle",
+            gitBranch: "demo/lint-backlog",
+            messages: [
+              {
+                id: "demo-container-user",
+                role: "user",
+                content: "Clear the lint backlog and open a PR.",
+                toolCalls: [],
+                createdAt: FIXED_TIME
+              }
+            ],
+            usage: { inputTokens: 120400, outputTokens: 9800 },
+            createdAt: FIXED_TIME,
+            updatedAt: FIXED_TIME
+          }
+        ],
+        // A run still going: the card shows what the turn has come to so far
+        // (R5 step 2), not the log, with the call it is in the middle of running.
+        containerRun: {
+          threadId: "demo-container-thread",
+          runtimeId: "run-demo-live",
+          phase: "running",
+          startedAt: FIXED_TIME,
+          finishedAt: null,
+          prompt: "Clear the lint suppression backlog in the renderer views",
+          model: "claude-sonnet-4-6",
+          egressAllowlist: ["inference.copse.internal:443"],
+          credential: "host",
+          warnings: [],
+          checkout: null,
+          log: [
+            "[thread-container] starting copse-run-demo-live from copse-worker:local",
+            "[guest] [worker] egress proxy on 127.0.0.1:3128, token-gated"
+          ],
+          transcript: [
+            {
+              id: "guest-1",
+              role: "assistant",
+              reasoning: "The report lists suppressions by rule; start with the ones that no longer fire.",
+              content: "Reading the lint report to see which suppressions are still needed.",
+              toolCalls: [
+                {
+                  id: "guest-t1",
+                  name: "run_shell",
+                  args: { command: "pnpm run lint -- --format json" },
+                  status: "done",
+                  result: "14 suppressions, 11 of them for rules that no longer fire"
+                }
+              ],
+              createdAt: FIXED_TIME + 6e4
+            },
+            {
+              id: "follow-up-1",
+              role: "user",
+              content: "Leave the suppressions in the test helpers alone.",
+              toolCalls: [],
+              createdAt: FIXED_TIME + 3 * 6e4
+            },
+            {
+              id: "guest-2",
+              role: "assistant",
+              content: "Removing the eleven stale suppressions, then running the lint again.",
+              toolCalls: [
+                {
+                  id: "guest-t2",
+                  name: "run_shell",
+                  args: { command: "pnpm run lint" },
+                  status: "running",
+                  result: null
+                }
+              ],
+              createdAt: FIXED_TIME + 4 * 6e4
+            }
+          ],
+          record: null,
           error: null,
           continuedFrom: null
         }
@@ -5611,6 +5709,23 @@ var init_demo_scenarios = __esm({
           "/home/mira/harbor-board"
         )
       },
+      // The read-outside prompt for a sibling checkout: the chat grant is the
+      // primary action, keeping the folder for the project an unticked box.
+      approvalRiskScenario("approval-read-outside-folder", {
+        id: "read-outside-folder",
+        title: "Allow read access outside of the project?",
+        body: "rg --files ~/code/harbor-api",
+        bodyAdvice: "The agent requests read access to this path for this thread:\n\u2022 ~/code/harbor-api\n\n\u26A0\uFE0F A listed directory can contain sensitive files. Approving it also covers files nested inside it.",
+        bodyFooter: KEEP_FOR_PROJECT_READ_FOOTER,
+        type: "shell",
+        collapseDetails: true,
+        approveLabel: "Allow reads for this chat",
+        approveOnceLabel: "Approve this command",
+        allowTurnTreeLease: true,
+        turnTreeLeaseLabel: keepForProjectReadLabel(1),
+        turnTreeLeaseDefault: false,
+        turnTreeLeaseSubject: "project-read:/home/mira/code/harbor-api"
+      }),
       approvalRiskScenario("approval-port-binding", {
         id: "port-binding-pending",
         threadId: "demo-approval-port-binding-thread",
@@ -6031,6 +6146,7 @@ function createDemoApi(scenario2, options = {}) {
       }),
       stopRun: () => resolved(null),
       attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () => resolved({
         applied: [
           "a1b2c3d fix(lint): remove unused imports across src/main",
@@ -6652,6 +6768,19 @@ function createDemoApi(scenario2, options = {}) {
         return resolvedVoid();
       },
       setSecurity: resolvedVoid,
+      revokeSandboxReadFolder: (projectRoot, folder) => {
+        const key = "sandboxReadProjectFolders";
+        const current = settings.get(key);
+        if (current && typeof current === "object" && !Array.isArray(current)) {
+          const entries = Object.entries(current).flatMap(([root, folders]) => {
+            if (!Array.isArray(folders)) return [];
+            const kept = root === projectRoot ? folders.filter((path) => path !== folder) : folders;
+            return kept.length > 0 ? [[root, kept]] : [];
+          });
+          settings.set(key, Object.fromEntries(entries));
+        }
+        return resolvedVoid();
+      },
       // The demo stands in for a configured install: the provider behind the
       // scenario's model reads as available, so the footer names the model that
       // answered instead of labelling it "(no key)".
@@ -7542,7 +7671,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-NVXBJET6.js").then(async (main) => {
+    void import("./chunks/main-BO4FIKFC.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
