@@ -5,7 +5,12 @@ import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
 import { z } from 'zod'
 import { getDecodedSetting, getSetting, setSetting } from '../storage/settings.ts'
 import { storageGet, storageSet } from '../storage/storage.ts'
-import { applyHostStoreWrite, askForHost, hostApprovalAnswer } from './turn-host-launch.ts'
+import {
+  applyHostStoreWrite,
+  askForHost,
+  hostApprovalAnswer,
+  hostApprovalAnswerHere,
+} from './turn-host-launch.ts'
 
 describe('applyHostStoreWrite', () => {
   it("saves a host turn's config and settings writes, and never a key", async () => {
@@ -134,6 +139,21 @@ describe("the window's answer to a host turn's approval", () => {
     assert.equal(
       hostApprovalAnswer({ approved: false, remember: false, resolution: 'timeout' }).resolution,
       'timeout',
+    )
+  })
+})
+
+describe('a host approval this app could not answer', () => {
+  it('stays with the host, not denied, when no window asked or nobody answered', () => {
+    const unanswered = { approved: false, remember: false, resolution: 'window-closed' }
+    assert.deepEqual(hostApprovalAnswerHere(null), unanswered)
+    assert.deepEqual(
+      hostApprovalAnswerHere({ approved: false, remember: false, resolution: 'unavailable' }),
+      unanswered,
+    )
+    assert.deepEqual(
+      hostApprovalAnswerHere({ approved: false, remember: false, resolution: 'user' }),
+      hostApprovalAnswer({ approved: false, remember: false, resolution: 'user' }),
     )
   })
 })

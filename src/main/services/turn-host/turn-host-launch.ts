@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
+  canRequestApproval,
   requestApproval,
   runWithApprovalOwner,
   type ApprovalRequest,
@@ -147,9 +148,10 @@ export function createTurnHostLink(
     settleUncertain: settleInterrupted,
     // Filed under the host turn's thread, so it shows on that thread and on
     // the user's other devices as an in-process turn's prompt does.
-    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> => {
-      return hostApprovalAnswer(await askForHost({ projectId, threadId }, request, signal))
-    },
+    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> =>
+      hostApprovalAnswerHere(
+        canRequestApproval() ? await askForHost({ projectId, threadId }, request, signal) : null,
+      ),
     // The window's question dialog, filed under the host turn's thread.
     // With no window to ask, or one that closed before an answer, the host
     // keeps the question for the next window rather than taking blanks.
@@ -207,6 +209,19 @@ export async function connectOrStartTurnHost(
   }
   deps.log('[turn-host] the host did not answer; turns run in the app')
   return false
+}
+
+/**
+ * The host's answer from this app: null when no window could ask. Nobody here
+ * answered then, nor when the prompt settled with no one to answer it (as a
+ * quit tears the dialog down, a repeat of the prompt can settle that way): the
+ * approval stays with the host, for a phone or the next app, rather than being
+ * denied for want of a dialog.
+ */
+export function hostApprovalAnswerHere(response: ApprovalResponse | null): HostApprovalAnswer {
+  if (response === null || response.resolution === 'unavailable')
+    return { approved: false, remember: false, resolution: 'window-closed' }
+  return hostApprovalAnswer(response)
 }
 
 /** What of the window's answer goes back to the host, which logs it. */
