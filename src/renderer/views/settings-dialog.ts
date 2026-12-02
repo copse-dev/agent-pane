@@ -492,6 +492,11 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
         if ((await api.settings.setSchedulesRunWhileClosed(on)) === 'declined')
           inputControl(form, 'schedulesRunWhileClosed').checked = false
       }
+      if (savedDirty.has('mobileConnectedWhileClosed')) {
+        const on = data.get('mobileConnectedWhileClosed') === 'on'
+        if ((await api.settings.setMobileConnectedWhileClosed(on)) === 'declined')
+          inputControl(form, 'mobileConnectedWhileClosed').checked = false
+      }
       if (!(await webSearchSection.saveKeys())) {
         nav.show('web-search')
         status.textContent = 'Preferences saved. Review the search API key before saving again.'

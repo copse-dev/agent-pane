@@ -44,6 +44,7 @@ describe('applyHostStoreWrite', () => {
       { key: 'turnsRunInHost', value: true },
       { key: 'continueTurnsAfterQuit', value: true },
       { key: 'schedulesRunWhileClosed', value: true },
+      { key: 'mobileConnectedWhileClosed', value: true },
     ]
     await applyHostStoreWrite('settings', refused, (line) => log.push(line))
     await applyHostStoreWrite(
