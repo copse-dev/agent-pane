@@ -56,6 +56,10 @@ describe('audited IPC sender checks', () => {
             } else if (file === 'src/main/windows/protected-prompt-review.ts') {
               // Its sender is the review window it opened, not the app window.
               assert.equal(first, 'const pending = this.assertReviewSender(event)', name)
+            } else if (file === 'src/main/windows/high-risk-confirm.ts') {
+              // Its sender is the confirmation window it opened; pendingFor
+              // checks that window's main frame.
+              assert.equal(first, 'const pending = pendingFor(event)', name)
             } else if (file === 'src/main/services/clients/client-action-ipc.ts') {
               assert.equal(first, 'assertOwner(event)', name)
             } else {
