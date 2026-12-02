@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Message, Thread } from '@shared/types'
 import {
+  protectedReviewHistory,
   recoverAgentHistory,
   recoverThreadHistory,
   transcriptBeforePendingTurn,
@@ -122,5 +123,26 @@ describe('recoverThreadHistory', () => {
     assert.deepEqual(await recoverThreadHistory(orphan, load), expected)
     const { sideChat: _sideChat, ...plain } = orphan
     assert.deepEqual(await recoverThreadHistory(plain, load), expected)
+  })
+
+  it('freezes the parent prefix for a protected review of a side chat with an empty sidecar', async () => {
+    const side = thread('side', [userMsg('s1', 'Why middleware?')], {
+      parentThreadId: 'parent',
+      anchorMessageId: 'a1',
+    })
+    assert.deepEqual(
+      await protectedReviewHistory([], side, load),
+      await recoverThreadHistory(side, load),
+    )
+    assert.deepEqual(await protectedReviewHistory([], side, load), [
+      { role: 'user', content: 'Where does the login redirect get decided?' },
+      { role: 'assistant', content: 'In the auth middleware.' },
+    ])
+  })
+
+  it('freezes a stored sidecar as it is, and nothing for a missing thread', async () => {
+    const stored = [{ role: 'user' as const, content: 'stored' }]
+    assert.deepEqual(await protectedReviewHistory(stored, null, load), stored)
+    assert.deepEqual(await protectedReviewHistory([], null, load), [])
   })
 })

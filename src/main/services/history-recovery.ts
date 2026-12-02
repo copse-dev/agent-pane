@@ -65,3 +65,18 @@ export async function recoverThreadHistory(
   const prefix = parent ? selectedMessages(parent, thread.sideChat.anchorMessageId) : null
   return recoverAgentHistory([...(prefix ?? []), ...thread.messages])
 }
+
+/**
+ * The history a protected review freezes: the stored sidecar when it has
+ * turns, else the history rebuilt from the thread. A side chat whose parent
+ * context was rebuilt rather than copied keeps an empty sidecar, so rebuilding
+ * goes through {@link recoverThreadHistory} to include the parent prefix.
+ */
+export async function protectedReviewHistory(
+  persisted: LLMMessage[],
+  thread: Thread | null,
+  loadThread: (threadId: string) => Promise<Thread | null>,
+): Promise<LLMMessage[]> {
+  if (persisted.length > 0) return persisted
+  return thread ? recoverThreadHistory(thread, loadThread) : []
+}

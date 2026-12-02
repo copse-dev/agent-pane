@@ -97,6 +97,7 @@ import type {
   LLMMessage,
   ProtectedPromptContextEntry,
   StreamChunk,
+  Thread,
   TranscriptStamp,
 } from '@shared/types'
 import { THEME_BACKGROUND } from '@shared/theme.ts'
@@ -235,7 +236,7 @@ import {
   getLmStudioDownloadStatus,
 } from './services/providers/lm-studio-setup.ts'
 import { estimateContextBreakdown } from './services/context-estimate.ts'
-import { recoverAgentHistory } from './services/history-recovery.ts'
+import { protectedReviewHistory } from './services/history-recovery.ts'
 import { suggestThreadFollowUps } from './services/follow-up-service.ts'
 import { suggestPrBody } from './services/pr-body-service.ts'
 import { suggestNextStep } from './services/next-step-service.ts'
@@ -480,16 +481,16 @@ function protectedPromptContext(
 async function freezeProtectedInputs(
   projectId: string,
   threadId: string,
-  messages: Parameters<typeof recoverAgentHistory>[0],
+  thread: Thread | null,
 ): Promise<{ history: LLMMessage[]; plan: StoredThreadPlan | null }> {
   const [persistedHistory, plan] = await Promise.all([
     loadAgentHistory(projectId, threadId),
     getLatestThreadPlan(projectId, threadId),
   ])
-  return {
-    history: persistedHistory.length > 0 ? persistedHistory : recoverAgentHistory(messages),
-    plan,
-  }
+  const history = await protectedReviewHistory(persistedHistory, thread, (id) =>
+    getProjectThread(projectId, id),
+  )
+  return { history, plan }
 }
 
 const isThreadBaseFallback = memberOf(THREAD_BASE_FALLBACKS)
@@ -1890,7 +1891,7 @@ app
                 const protectedInputs = await freezeProtectedInputs(
                   projectId,
                   threadId,
-                  thread?.messages ?? [],
+                  thread ?? null,
                 )
                 const submission = await protectedPromptReview.review(win, {
                   projectId,
@@ -2027,11 +2028,7 @@ app
                       protectedPromptMessageMatches(message, displaySnapshot, payload.userContent),
                   )
                 : undefined
-            const protectedInputs = await freezeProtectedInputs(
-              projectId,
-              threadId,
-              thread?.messages ?? [],
-            )
+            const protectedInputs = await freezeProtectedInputs(projectId, threadId, thread ?? null)
             const submission = await protectedPromptReview.review(win, {
               projectId,
               threadId,
@@ -2116,7 +2113,7 @@ app
       const protectedInputs = await freezeProtectedInputs(
         request.projectId,
         request.threadId,
-        thread?.messages ?? [],
+        thread ?? null,
       )
       const submission = await protectedPromptReview.review(win, {
         projectId: request.projectId,
@@ -2574,7 +2571,7 @@ app
               const protectedInputs = await freezeProtectedInputs(
                 request.projectId,
                 request.threadId,
-                thread?.messages ?? [],
+                thread ?? null,
               )
               // The continuation names no model or reasoning level. Fill them
               // from the thread's selection now and send them with the approved
