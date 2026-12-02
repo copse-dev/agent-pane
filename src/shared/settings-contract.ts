@@ -268,43 +268,46 @@ export interface SettingsValues {
 export type SettingsSnapshot = { [K in keyof SettingsValues]?: SettingsValues[K] | undefined }
 
 /** Dedicated credential, security and host-owned values are never ordinary updates. */
-type DedicatedSettingKey =
-  | 'machineConnections'
-  | 'trustedSshHosts'
-  | 'trustedPackageRegistries'
-  | 'productionTargets'
-  | 'classifierProviders'
-  | 'safetyScreeningClassifier'
-  | 'backgroundClassifier'
-  | 'windowBounds'
-  | 'localServerUrl'
-  | 'safetyClassifierEnabled'
-  | 'safetyExternalDenyThreshold'
-  | 'safetyModel'
-  | 'reviewModel'
-  | 'autoRunSandboxCommands'
-  | 'shellAutoApprovalLevel'
-  | 'trustedShellCommands'
-  | 'mcpAutoAllowReadOnly'
-  | 'toolPermissionOverrides'
-  | 'threadReadAccess'
-  | 'threadSendAccess'
-  | 'threadSubthreadAccess'
-  | 'threadSubthreadOwners'
-  | 'cursorHooksEnabled'
-  | 'defaultReadonlyMode'
-  | 'safeInstallEnabled'
-  | 'mockFollowUps'
-  | 'webAllowedOrigins'
-  | 'webAllowUserApproval'
-  | 'browserAllowUserApproval'
-  | 'desktopControlAllowedApps'
-  | 'approvedProviderHosts'
-  | 'providerAllowUserApproval'
-  | 'extraProviders'
-  | 'openRouterPricing'
-  | 'modelCardProbeCache'
-  | 'sandboxReadProjectFolders'
+export const DEDICATED_SETTING_KEYS = [
+  'machineConnections',
+  'trustedSshHosts',
+  'trustedPackageRegistries',
+  'productionTargets',
+  'classifierProviders',
+  'safetyScreeningClassifier',
+  'backgroundClassifier',
+  'windowBounds',
+  'localServerUrl',
+  'safetyClassifierEnabled',
+  'safetyExternalDenyThreshold',
+  'safetyModel',
+  'reviewModel',
+  'autoRunSandboxCommands',
+  'shellAutoApprovalLevel',
+  'trustedShellCommands',
+  'mcpAutoAllowReadOnly',
+  'toolPermissionOverrides',
+  'threadReadAccess',
+  'threadSendAccess',
+  'threadSubthreadAccess',
+  'threadSubthreadOwners',
+  'cursorHooksEnabled',
+  'defaultReadonlyMode',
+  'safeInstallEnabled',
+  'mockFollowUps',
+  'webAllowedOrigins',
+  'webAllowUserApproval',
+  'browserAllowUserApproval',
+  'desktopControlAllowedApps',
+  'approvedProviderHosts',
+  'providerAllowUserApproval',
+  'extraProviders',
+  'openRouterPricing',
+  'modelCardProbeCache',
+  'sandboxReadProjectFolders',
+] as const satisfies readonly (keyof SettingsValues)[]
+
+type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]
 
 /** Ordinary preferences only. Role assignments merge with the latest saved role map. */
 export type SettingsUpdate = {
