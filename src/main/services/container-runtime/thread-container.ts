@@ -61,7 +61,12 @@ import { safeJsonParse } from '@shared/safe-json.ts'
 import { z } from 'zod'
 import { decodeWorkerPhase, type WorkerPhase } from './worker-events.ts'
 import { EgressBroker, hostLocalAliasRefusal } from './egress-broker.ts'
-import { HostRunControl, NOBODY_ATTENDS, type RunAttendance } from './run-control.ts'
+import {
+  attributeUserMessages,
+  HostRunControl,
+  NOBODY_ATTENDS,
+  type RunAttendance,
+} from './run-control.ts'
 import { HostInference } from './host-inference.ts'
 import { HOST_INFERENCE_TARGET } from './host-inference-wire.ts'
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
@@ -1887,9 +1892,27 @@ export interface RunThreadOptions {
   attendance?: RunAttendance
   /** What the guest's turn has come to so far, about once a second while it moves (R5). */
   onTranscript?: (messages: SubagentMessage[]) => void
+  /**
+   * Handed the way to send the running guest a follow-up once its link
+   * exists, and `null` once it is gone (R5 step 3). The sender resolves true
+   * when the guest took it for its next turn.
+   */
+  onFollowUps?: (send: ((text: string) => Promise<boolean>) | null) => void
 }
 
 const STOPPED_BEFORE_START = 'Stopped by you before the container started'
+
+/**
+ * The transcript the guest wrote for a finished run. The guest writes it, so
+ * only the follow-ups the host sent and the guest took show as the user's.
+ */
+export function guestRunTranscript(
+  runDir: string,
+  followUpsTaken: readonly string[],
+): SubagentMessage[] {
+  const written = readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript)
+  return relocateTranscript(attributeUserMessages(written ?? [], followUpsTaken))
+}
 
 /** Provision → carry in → run → carry out → record → tear down. */
 export async function runThreadInContainer(
@@ -2139,6 +2162,7 @@ async function runThreadInContainerLeased(
       broker.listenControl((payload) => {
         host.receive(payload)
       })
+      options.onFollowUps?.((text) => host.followUp(text))
     }
     await untilStarted(engine, containerName(runtimeId), attached)
     const waited = await waitForContainer(
@@ -2151,6 +2175,7 @@ async function runThreadInContainerLeased(
     if (waited.timedOut) log('[thread-container] wall-clock budget reached; container stopped')
     if (cleanupError !== null) log(`[thread-container] cleanup problem: ${cleanupError}`)
   } finally {
+    if (control) options.onFollowUps?.(null)
     control?.close()
     inference?.stop()
     broker.stop()
@@ -2193,6 +2218,7 @@ async function runThreadInContainerLeased(
       log(`[thread-container] carry-out fetch FAILED: ${carryOut.error}`)
     }
   }
+  const followUpsTaken: readonly string[] = control?.takenFollowUps() ?? []
   const record: ThreadContainerRecord = {
     runtimeId,
     threadId: request.threadId ?? guestThreadId,
@@ -2203,9 +2229,8 @@ async function runThreadInContainerLeased(
     attestation,
     egress: broker.log(),
     result,
-    transcript: relocateTranscript(
-      readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript) ?? [],
-    ),
+    transcript: guestRunTranscript(runDir, followUpsTaken),
+    userAttributed: true,
     carryIn: { sha: carryIn.sha, dirty: carryIn.dirty },
     carryOut,
     containerExit,

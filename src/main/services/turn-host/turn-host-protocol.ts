@@ -26,7 +26,10 @@ import {
 import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 import type { QueueEntry } from '../diff-queue.ts'
-import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
+import type {
+  ProfileStoreChange,
+  ProfileStorePrior,
+} from '../turn-worker/read-only-profile-store.ts'
 import type { SshPromptRequest, SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
 import { reviewedTurnSchema, type ReviewedTurn } from './reviewed-turn.ts'
 import {
@@ -123,6 +126,8 @@ export type AppToHost =
   | { t: 'review-diff-answer'; id: string; approved: boolean }
   | { t: 'ssh-prompt-answer'; id: string; response: SshPromptResponse }
   | { t: 'profile-changed' }
+  /** Every kept write up to `seq` is saved (or refused); the host may forget them. */
+  | { t: 'store-write-saved'; seq: number }
   | { t: 'test-scenario'; id: string; op: TestScenarioOp }
   | { t: 'thread-prompt-answer'; id: string; result: ThreadPromptResult }
   | { t: 'ask-user-answer'; id: string; result: AskUserResult }
@@ -308,12 +313,22 @@ export type HostToApp =
   /** A turn the host started itself runs the thread's agent: let the app's go, if idle. */
   | { t: 'release-agent'; id: string; threadId: string; projectId?: string | undefined }
   | { t: 'approval-cancel'; id: string }
-  | { t: 'store-write'; store: string; changes: ProfileStoreChange[] }
+  | {
+      t: 'store-write'
+      store: string
+      changes: ProfileStoreChange[]
+      /** Set on a write kept while no app was attached: say `store-write-saved` once saved. */
+      seq?: number | undefined
+    }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
   | { t: 'instruction-activation'; projectKey: string; threadId: string; names: string[] }
   | ({ t: 'test-scenario-result'; id: string } & TestScenarioResult)
 
 const id = z.string().min(1).max(256)
+const storePriorSchema = z
+  .object({ value: z.unknown() })
+  .partial()
+  .transform((prior): ProfileStorePrior => ('value' in prior ? { value: prior.value } : {}))
 
 export const appToHostSchema = z.discriminatedUnion('t', [
   z.object({
@@ -372,6 +387,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       ),
   }),
   z.object({ t: z.literal('profile-changed') }),
+  z.object({ t: z.literal('store-write-saved'), seq: z.number().int().nonnegative() }),
   z.object({
     t: z.literal('task-call-answer'),
     id,
@@ -706,13 +722,32 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     changes: z
       .array(
         z.union([
-          z.object({ key: z.string().min(1).max(256), deleted: z.literal(true) }),
           z
-            .object({ key: z.string().min(1).max(256), value: z.unknown() })
-            .transform(({ key, value }): ProfileStoreChange => ({ key, value })),
+            .object({
+              key: z.string().min(1).max(256),
+              deleted: z.literal(true),
+              prior: storePriorSchema.optional(),
+            })
+            .transform(({ key, prior }): ProfileStoreChange => ({
+              key,
+              deleted: true,
+              ...(prior === undefined ? {} : { prior }),
+            })),
+          z
+            .object({
+              key: z.string().min(1).max(256),
+              value: z.unknown(),
+              prior: storePriorSchema.optional(),
+            })
+            .transform(({ key, value, prior }): ProfileStoreChange => ({
+              key,
+              value,
+              ...(prior === undefined ? {} : { prior }),
+            })),
         ]),
       )
       .max(1_000),
+    seq: z.number().int().nonnegative().optional(),
   }),
 ])
 
