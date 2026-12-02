@@ -266,9 +266,12 @@ describe('the phone after Copse closes', function () {
 
     // The phone sees the running turn and the approval it waits on.
     const waiting = phone(`/api/thread/${PROJECT_ID}/${threadId}`)
-    assert.ok(waiting.runId, 'the phone sees the turn running')
+    // What the host did, should the turn not be where the phone expects it.
+    const state = (): string =>
+      `thread status ${String(threadStatus(threadId))}; host log tail:\n${hostLog().split('\n').slice(-25).join('\n')}`
+    assert.ok(waiting.runId, `the phone sees the turn running (${state()})`)
     const approval = waiting.decisions?.find((decision) => decision.kind === 'approval')
-    assert.ok(approval, 'the phone sees the approval')
+    assert.ok(approval, `the phone sees the approval (${state()})`)
     assert.equal(
       phone(
         '/api/action',
