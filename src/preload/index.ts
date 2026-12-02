@@ -358,6 +358,8 @@ const api: ApiClient = {
     stopRun: (threadId: string) => ipcRenderer.invoke('container:stop-run', threadId),
     attendRun: (threadId: string, on: boolean) =>
       ipcRenderer.invoke('container:attend-run', threadId, on),
+    followUpRun: (threadId: string, text: string) =>
+      ipcRenderer.invoke('container:follow-up-run', threadId, text),
     adoptRun: (projectId: string, threadId: string, runtimeId: string) =>
       ipcRenderer.invoke('container:adopt-run', projectId, threadId, runtimeId),
     modelAvailability: (models: string[]) =>
@@ -1409,6 +1411,8 @@ const api: ApiClient = {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => ipcRenderer.invoke('settings:set-security', prefs),
+    revokeSandboxReadFolder: (projectRoot: string, folder: string) =>
+      ipcRenderer.invoke('settings:revoke-sandbox-read-folder', projectRoot, folder),
     getKey: (provider: string) => ipcRenderer.invoke('settings:get-key', provider),
     getKeyEncrypted: (provider: string) =>
       ipcRenderer.invoke('settings:get-key-encrypted', provider),

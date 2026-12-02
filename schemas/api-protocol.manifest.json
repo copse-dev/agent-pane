@@ -752,6 +752,13 @@
           2
         ]
       },
+      "container:follow-up-run": {
+        "api": "container.followUpRun",
+        "args": [
+          2,
+          2
+        ]
+      },
       "container:get-run": {
         "api": "container.getRun",
         "args": [
@@ -2178,6 +2185,13 @@
         "args": [
           0,
           1
+        ]
+      },
+      "settings:revoke-sandbox-read-folder": {
+        "api": "settings.revokeSandboxReadFolder",
+        "args": [
+          2,
+          2
         ]
       },
       "settings:save-extra-provider": {
