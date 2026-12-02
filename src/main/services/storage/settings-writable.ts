@@ -294,6 +294,9 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // Off by default: with it on, the background turn host keeps firing
   // schedules after Copse closes (docs/plans/harness-worker-roadmap.md, R6).
   schedulesRunWhileClosed: z.boolean(),
+  // Off by default: with it on and Mobile Companion enabled, the background
+  // turn host serves the paired phones after Copse closes (R7).
+  mobileConnectedWhileClosed: z.boolean(),
   // P5: the former top-level `postTurnReviewEnabled` boolean is retired —
   // the `copse.post-turn-review` first-party plugin toggle in Settings > Plugins
   // is the atomic master switch consulted by the trigger site in

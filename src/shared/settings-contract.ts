@@ -89,6 +89,7 @@ export interface SettingsValues {
   localTodoItemsEnabled: boolean
   continueTurnsAfterQuit: boolean
   schedulesRunWhileClosed: boolean
+  mobileConnectedWhileClosed: boolean
   postTurnReviewMinChangedLines: number
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>
