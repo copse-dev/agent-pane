@@ -210,7 +210,6 @@ export async function connectOrStartTurnHost(
   return false
 }
 
-/** What of the window's answer goes back to the host, which logs it. */
 /**
  * A host turn's approval as the window asks it: approve or deny, this once.
  * Whatever a host saves for a remembered answer reaches the profile as a host
@@ -239,6 +238,7 @@ export async function askHostTurnApproval(
   return hostApprovalAnswer({ ...answer, remember: false })
 }
 
+/** What of the window's answer goes back to the host, which logs it. */
 export function hostApprovalAnswer(response: ApprovalResponse): HostApprovalAnswer {
   return {
     approved: response.approved,
