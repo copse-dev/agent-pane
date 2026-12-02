@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
 
@@ -10,17 +10,17 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
  */
 export interface HostLock {
   /** Whether the file still names this host: false once another took it. */
-  held(): boolean
-  release(): void
+  held(): Promise<boolean>
+  release(): Promise<void>
 }
 
 export function hostLockPath(userDataPath: string): string {
   return join(userDataPath, 'turn-host', 'host.pid')
 }
 
-function holder(path: string): number | null {
+async function holder(path: string): Promise<number | null> {
   try {
-    const pid = Number.parseInt(readFileSync(path, 'utf8').trim(), 10)
+    const pid = Number.parseInt((await readFile(path, 'utf8')).trim(), 10)
     return Number.isSafeInteger(pid) && pid > 0 ? pid : null
   } catch {
     return null
@@ -28,28 +28,28 @@ function holder(path: string): number | null {
 }
 
 /** Take the profile's host lock, or null while a live host holds it. */
-export function claimHostLock(
+export async function claimHostLock(
   path: string,
   pid: number = process.pid,
   alive: (pid: number) => boolean = isPidAlive,
-): HostLock | null {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+): Promise<HostLock | null> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      writeFileSync(path, `${String(pid)}\n`, { flag: 'wx', mode: 0o600 })
+      await writeFile(path, `${String(pid)}\n`, { flag: 'wx', mode: 0o600 })
       return {
-        held: (): boolean => holder(path) === pid,
-        release: (): void => {
-          if (holder(path) === pid) rmSync(path, { force: true })
+        held: async (): Promise<boolean> => (await holder(path)) === pid,
+        release: async (): Promise<void> => {
+          if ((await holder(path)) === pid) await rm(path, { force: true })
         },
       }
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
     }
-    const current = holder(path)
+    const current = await holder(path)
     if (current !== null && current !== pid && alive(current)) return null
     // Left by a host that is gone (or unreadable): take it over, once.
-    rmSync(path, { force: true })
+    await rm(path, { force: true })
   }
   return null
 }
