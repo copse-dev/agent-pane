@@ -820,7 +820,10 @@ export function mountFooterBranchStatus(
       const nextStatus = await api.git.branchStatus(owner.projectId, owner.threadId, threadBranch)
       if (token !== refreshToken) return
       status = nextStatus
-      if (nextStatus.currentBranch === null) {
+      // A named branch may still be the managed checkout's base rather than
+      // its saved thread branch. Passive status can succeed after a refused
+      // run adopts that name; attachment remains the recovery authority.
+      if (nextStatus.currentBranch === null || getActiveThread()?.worktree) {
         const attachment = await readDetachedAttachment(owner)
         if (token !== refreshToken) return
         nextDetached = attachment ? { ...attachment, threadId: owner.threadId } : null

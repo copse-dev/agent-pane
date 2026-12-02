@@ -2,9 +2,12 @@ import { createThreadResource } from '../thread-resource-fence.ts'
 import { randomUUID } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import {
+  integrityNoteForCommand,
+  type IntegrityReport,
   isProjectSandboxEnabled,
   sandboxViolationCountForBackgroundProcess,
   spawnBackgroundProcess,
+  workspaceIntegrityOutcome,
 } from '../../project-sandbox/index.ts'
 import { spawnRunsOnSshTarget } from '../../project-sandbox/spawn.ts'
 import { detectSandboxFailure } from '../security/sandbox-failure.ts'
@@ -196,6 +199,41 @@ function ownedProcess(
   return entry && sameOwner(entry.owner, owner) ? entry : null
 }
 
+/**
+ * How long completion waits for a contained task's integrity check. The check
+ * runs when the task's output closes, which a daemon it left behind can hold
+ * open; the check before any unsandboxed launch still covers that case.
+ */
+const INTEGRITY_SETTLE_MS = 10_000
+
+/**
+ * Wait for a contained task's integrity check, so whoever is told it finished
+ * does not act before a reverted change is undone, and add its note to the logs.
+ */
+function settleIntegrity(entry: BackgroundProcess): Promise<void> | null {
+  const outcome = entry.unsandboxed ? null : workspaceIntegrityOutcome(entry.proc)
+  return outcome ? appendIntegrityNote(entry, outcome) : null
+}
+
+async function appendIntegrityNote(
+  entry: BackgroundProcess,
+  outcome: Promise<IntegrityReport>,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const report = await Promise.race([
+    outcome.catch(() => null),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(null)
+      }, INTEGRITY_SETTLE_MS)
+      timer.unref()
+    }),
+  ])
+  clearTimeout(timer)
+  const note = integrityNoteForCommand(report)
+  if (note) entry.output.append(note)
+}
+
 function onOutput(entry: BackgroundProcess, chunk: Buffer): void {
   entry.output.append(chunk.toString())
   // Only a port-binding task is a server we should surface a URL for; a plain
@@ -292,12 +330,20 @@ export function adoptBackgroundProcess(opts: AdoptBackgroundProcessOptions): Bac
   opts.proc.stderr?.on('data', (chunk: Buffer) => {
     onOutput(entry, chunk)
   })
+  let finishing = false
   const finish = (code: number | null): void => {
-    if (entry.exited) return
-    entry.exited = true
-    entry.exitCode = code
-    notifyCompletion(entry)
-    notifyThreadResourceFinished(entry.owner.threadId)
+    if (finishing) return
+    finishing = true
+    const complete = (): void => {
+      if (entry.exited) return
+      entry.exited = true
+      entry.exitCode = code
+      notifyCompletion(entry)
+      notifyThreadResourceFinished(entry.owner.threadId)
+    }
+    const settling = settleIntegrity(entry)
+    if (settling) void settling.then(complete)
+    else complete()
   }
   opts.proc.once('close', finish)
   opts.proc.once('error', () => {
@@ -496,7 +542,7 @@ export async function startBackgroundProcess(
       // Cancelled/timed-out work has no complete result to attribute. Release
       // first so even an ownership audit already in flight fails its epoch guard.
       if (entry.cancelled || entry.timedOut || code === null) releaseWriter()
-      void finishEdits().then(() => {
+      void Promise.all([finishEdits(), settleIntegrity(entry)]).then(() => {
         if (entry.exited) return
         entry.exited = true
         entry.exitCode = code

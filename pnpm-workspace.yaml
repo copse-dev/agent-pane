@@ -185,9 +185,20 @@ patchedDependencies:
 # type-coverage's micromatch -> picomatch 2.3.2. Any new picomatch caller fed a
 # non-developer pattern must go through the bounded helpers. Remove this once a
 # patched picomatch release replaces every copy in the lockfile.
+#
+# GHSA-25mm-r35j-6hgm (tar >=7.5.22 <8.0.0, 2026-12-01): synchronous stream
+# extraction (`x({ sync: true })` without `file`, or `UnpackSync` built
+# directly) never ends after a failing entry, so its consumer hangs. Nothing
+# here extracts that way: openai-archive-worker.ts and
+# scripts/debug-terminal-bench.mts extract a `file` asynchronously,
+# app-builder-lib extracts a `file` and creates archives, and node-gyp pipes an
+# async extract stream. The fix ships only in tar 8, a rewrite whose options
+# change (`gzip` is gone from extract and list, a decompression-ratio limit is
+# new) under electron-builder and node-gyp. Remove this once tar 8 is adopted.
 auditConfig:
   ignoreGhsas:
     - GHSA-ch52-4w7c-c8xp
     - GHSA-vfj7-8cjw-p6xm
     - GHSA-mrhx-c7xc-m3w5
     - GHSA-fc5q-39xc-vjpf
+    - GHSA-25mm-r35j-6hgm

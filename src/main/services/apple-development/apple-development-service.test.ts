@@ -774,19 +774,25 @@ describe('AppleDevelopmentService build output', () => {
     await clearLogFiles()
   })
 
-  function newService(output = '', createId?: () => string): AppleDevelopmentService {
+  function newService(
+    output = '',
+    createId?: () => string,
+    beforeExecute?: () => Promise<void>,
+  ): AppleDevelopmentService {
     const driver = new InstalledXcodeDriver()
     driver.discover = (): Promise<AppleDriverDiscovery> => Promise.resolve(discovery)
     driver.destinations = (): Promise<AppleDriverDiscovery['destinations']> =>
       Promise.resolve(discovery.destinations)
-    driver.execute = (): Promise<AppleDriverResult> =>
-      Promise.resolve({
+    driver.execute = async (): Promise<AppleDriverResult> => {
+      await beforeExecute?.()
+      return {
         exitCode: 0,
         logs: output,
         outputTruncated: false,
         diagnostics: [],
         testSummary: null,
-      })
+      }
+    }
     return new AppleDevelopmentService({
       driver,
       supervisor: new TaskSupervisor({
@@ -901,7 +907,16 @@ describe('AppleDevelopmentService build output', () => {
 
   it('deletes the output of an operation that falls off the end of a thread list', async (t) => {
     const ids = Array.from({ length: 50 }, (_, index) => `old-${String(index)}`)
-    const service = newService('fresh output', () => 'operation-new')
+    const outputReady = Promise.withResolvers<undefined>()
+    let executionStarted = false
+    const service = newService(
+      'fresh output',
+      () => 'operation-new',
+      async () => {
+        executionStarted = true
+        await outputReady.promise
+      },
+    )
     const configured = await configure(service)
     // Fifty operations are already on the thread; the next one evicts the oldest.
     storageSet(STORE_KEY, {
@@ -925,7 +940,18 @@ describe('AppleDevelopmentService build output', () => {
       expectedRevision: configured.revision,
       requestId: 'build-new',
     })
-    // The new operation's file is written before its status flips to finished.
+    try {
+      await t.waitFor(
+        () => {
+          assert.equal(executionStarted, true)
+        },
+        { timeout: 5000 },
+      )
+      // Eviction is part of admission; new output belongs to the asynchronous driver.
+      assert.equal((await storageListFiles(LOG_DIR)).includes('operation-new.log'), false)
+    } finally {
+      outputReady.resolve(undefined)
+    }
     await t.waitFor(
       async () => {
         const { operation } = await service.operation(invocation, queued.id)
@@ -942,6 +968,7 @@ describe('AppleDevelopmentService build output', () => {
     assert.equal(files.includes('old-0.log'), false, 'the evicted operation loses its file')
     assert.equal(files.includes('old-1.log'), true)
     assert.equal(files.includes('operation-new.log'), true)
+    assert.equal(await storageReadFile(logFile(queued.id)), 'fresh output')
   })
 
   it('refuses an operation id that is not a plain identifier when reading output', async () => {
