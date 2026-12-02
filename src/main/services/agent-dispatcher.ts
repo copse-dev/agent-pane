@@ -1,5 +1,6 @@
 import { runWithWorkerDispatchSlots } from './agents/isolated-worker-scope.ts'
 import { runWithThreadPlan } from './thread-plan-context.ts'
+import { withAutomationBudget } from './automations/automation-budget.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
 import type { AgentHost } from '@copse/agent/agent-host.ts'
 import { canContinue } from '@copse/agent/hooks/continuation-budget.ts'
@@ -1047,7 +1048,9 @@ export class AgentDispatcher {
     const runOwned = async (): Promise<T> => {
       let committed = false
       try {
-        const result = await run(terminalDeferringHost)
+        const result = await withAutomationBudget(request.projectId, request.threadId, () =>
+          run(terminalDeferringHost),
+        )
         committed = true
         return result
       } finally {

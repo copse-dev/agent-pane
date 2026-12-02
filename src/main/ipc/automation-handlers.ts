@@ -28,6 +28,7 @@ const zAutomationScheduleInput = z.object({
   prompt: z.string().trim().min(1).max(100_000),
   model: z.string().trim().min(1).max(1024),
   enabled: z.boolean(),
+  maxRunCostUsd: z.number().min(0.01).max(10_000).nullable().optional(),
   maxLiveWorktrees: z
     .union([z.number().int().positive().max(Number.MAX_SAFE_INTEGER), z.literal('unlimited')])
     .optional(),
@@ -123,9 +124,12 @@ export function registerAutomationHandlers(win: BrowserWindow): void {
       ? service.list(projectId).find((item) => item.id === input.id)
       : undefined
     if (input.id && !existing) throw new Error('Automation schedule not found in this project')
-    // The service retains omitted grants and worktree limits on edit. Freeze
-    // those main-owned values before the OS review, then pass the same explicit
-    // values to upsert so a concurrent edit cannot widen the reviewed scope.
+    // The service retains omitted grants, worktree limits and run allowances
+    // on edit. Freeze those main-owned values before the OS review, then pass
+    // the same explicit values to upsert so a concurrent edit cannot widen the
+    // reviewed scope.
+    const maxRunCostUsd =
+      input.maxRunCostUsd === undefined ? existing?.maxRunCostUsd : input.maxRunCostUsd
     const reviewed = {
       ...(input.id !== undefined ? { id: input.id } : {}),
       name: input.name,
@@ -135,12 +139,13 @@ export function registerAutomationHandlers(win: BrowserWindow): void {
       enabled: input.enabled,
       permissions: input.permissions ?? existing?.permissions ?? [],
       maxLiveWorktrees: input.maxLiveWorktrees ?? existing?.maxLiveWorktrees ?? 1,
+      ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     }
     const { prompt, ...reviewSummary } = reviewed
     if (
       !(await confirmNativeAction(event.sender, {
         title: 'Save automation?',
-        detail: `Project: ${JSON.stringify(getProjectRoot(projectId))}\n\nThis automation may run unattended. Confirm its schedule, prompt, model and permissions:\n\n${JSON.stringify(reviewSummary, null, 2)}\n\nPrompt:\n${prompt}`,
+        detail: `Project: ${JSON.stringify(getProjectRoot(projectId))}\n\nThis automation may run unattended. Confirm its schedule, prompt, model, permissions and model allowance:\n\n${JSON.stringify(reviewSummary, null, 2)}\n\nPrompt:\n${prompt}`,
         approveLabel: 'Save automation',
       }))
     )
