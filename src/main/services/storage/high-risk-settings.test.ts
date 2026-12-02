@@ -80,6 +80,50 @@ describe('highRiskSettingRows', () => {
     )
   })
 
+  it('asks when a mode config option changes, not a model or reasoning pick', () => {
+    const options = [
+      { configId: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', choices: [] },
+      {
+        configId: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        currentValue: 'low',
+        choices: [],
+      },
+    ]
+    const before = {
+      ...claude,
+      availableConfigOptions: options,
+      configOptions: { mode: 'default' },
+    }
+    const write = (configOptions: Record<string, string>, available = options): unknown => [
+      { ...before, availableConfigOptions: available, configOptions },
+    ]
+    const current = stored({ registeredAcpAgents: [before] })
+    assert.deepEqual(
+      highRiskSettingRows(
+        { registeredAcpAgents: write({ mode: 'default', effort: 'high' }) },
+        current,
+      ),
+      [],
+    )
+    assert.deepEqual(
+      highRiskSettingRows({ registeredAcpAgents: write({ mode: 'bypassPermissions' }) }, current),
+      [{ label: 'Mode for “Claude”', value: 'bypassPermissions', previous: 'default' }],
+    )
+    // Relabelling the stored mode as a model in the same write does not hide it.
+    const relabelled = options.map((option) =>
+      option.configId === 'mode' ? { ...option, category: 'model' } : option,
+    )
+    assert.equal(
+      highRiskSettingRows(
+        { registeredAcpAgents: write({ mode: 'bypassPermissions' }, relabelled) },
+        current,
+      ).length,
+      2,
+    )
+  })
+
   it('shows how a new agent starts', () => {
     const rows = highRiskSettingRows({ registeredAcpAgents: [claude] }, stored({}))
     assert.deepEqual(rows, [{ label: 'Command for new agent “Claude”', value: 'claude-agent-acp' }])

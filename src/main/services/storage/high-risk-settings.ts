@@ -142,6 +142,66 @@ function acpAgentRows(before: unknown, after: unknown): Rows {
       if (was === next || next === '') continue
       rows.push(row(`${label} for ${name}`, next, was || undefined))
     }
+    rows.push(...configOptionRows(name, old, agent))
+  }
+  return rows
+}
+
+const optionSchema = z.object({ configId: z.string(), name: z.string(), category: z.string() })
+const optionsSchema = z.array(z.unknown())
+
+/** The probe cache's `{configId → option}`, skipping malformed entries. */
+function advertisedOptions(
+  agent: Record<string, unknown> | undefined,
+): Map<string, z.infer<typeof optionSchema>> {
+  const options = new Map<string, z.infer<typeof optionSchema>>()
+  const list = optionsSchema.safeParse(agent?.['availableConfigOptions'])
+  for (const item of list.success ? list.data : []) {
+    const option = optionSchema.safeParse(item)
+    if (option.success) options.set(option.data.configId, option.data)
+  }
+  return options
+}
+
+/** Categories whose selection only picks a model or its tuning. */
+const TUNING_CATEGORIES = new Set(['model', 'model_config', 'thought_level'])
+
+/**
+ * ACP session config options are applied with `session/set_config_option`
+ * before the first prompt. A `mode` option is the agent's own permission mode
+ * (the successor to `permissionMode`), so choosing one is asked about; model
+ * and reasoning picks are not. The category is read from the cache stored
+ * before this write, so the same write cannot relabel a mode as a model; a
+ * write that relabels a stored mode is itself asked about.
+ */
+function configOptionRows(
+  name: string,
+  old: Record<string, unknown> | undefined,
+  agent: Record<string, unknown>,
+): Rows {
+  const rows: Rows = []
+  const stored = advertisedOptions(old)
+  const next = advertisedOptions(agent)
+  for (const [id, option] of stored) {
+    const now = next.get(id)
+    if (option.category === 'mode' && now && now.category !== 'mode') {
+      rows.push(row(`“${option.name}” for ${name} no longer treated as a mode`, now.category))
+    }
+  }
+  const before = asRecord(old?.['configOptions']) ?? {}
+  const after = asRecord(agent['configOptions']) ?? {}
+  for (const [id, value] of Object.entries(after)) {
+    if (typeof value !== 'string' || before[id] === value) continue
+    const category = stored.get(id)?.category ?? next.get(id)?.category
+    if (
+      category !== undefined &&
+      TUNING_CATEGORIES.has(category) &&
+      next.get(id)?.category !== 'mode'
+    )
+      continue
+    const label = stored.get(id)?.name ?? next.get(id)?.name ?? id
+    const was = before[id]
+    rows.push(row(`${label} for ${name}`, value, typeof was === 'string' ? was : undefined))
   }
   return rows
 }
