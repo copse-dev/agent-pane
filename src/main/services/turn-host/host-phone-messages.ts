@@ -17,7 +17,7 @@ const BUSY_RETRY_MS = 1_000
 const PER_THREAD_LIMIT = 3
 
 /** Why the host leaves a thread to the desktop, or null when it can run the message. */
-export type ThreadRefusal = 'missing' | 'archived' | 'needs-checkout' | null
+export type ThreadRefusal = 'missing' | 'archived' | 'needs-checkout' | 'model-elsewhere' | null
 
 export interface HostPhoneMessageDependencies {
   /** Whether a turn holds the thread now. */
@@ -42,6 +42,7 @@ const REFUSALS: Record<Exclude<ThreadRefusal, null>, string> = {
   missing: 'That thread is not on this computer.',
   archived: 'Thread unavailable.',
   'needs-checkout': 'Open Copse on the desktop to start this thread.',
+  'model-elsewhere': "Open Copse on the desktop to use this thread's model.",
 }
 
 function delay(ms: number): Promise<void> {

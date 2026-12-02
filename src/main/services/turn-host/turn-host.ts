@@ -566,7 +566,8 @@ export class TurnHost {
   async runPhoneTurn(
     request: AgentDispatchRequest,
     sink: AgentHost<StreamChunk>,
-    start: () => Promise<void>,
+    /** Writes the message once the thread is held; false, having written nothing, when it is busy elsewhere. */
+    start: () => Promise<boolean>,
   ): Promise<'ran' | 'busy'> {
     const { projectId, threadId } = request
     const turnKey = key(projectId, threadId)
@@ -578,9 +579,10 @@ export class TurnHost {
     this.deps.log(`thread ${threadId}: phone message starting`)
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
-      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal)))
-        throw new Error("the app's agent for the thread stayed busy")
-      await start()
+      // Busy elsewhere (the app's agent, or another process's turn): nothing
+      // is written, and the message waits to try again.
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'busy'
+      if (!(await start())) return 'busy'
       this.dispatcher.forgetHistory(projectId, threadId)
       await this.withPrompts(projectId, threadId, stopped.signal, () =>
         this.dispatcher.dispatch(request, sink),
@@ -897,6 +899,11 @@ export class TurnHost {
    * (\`reason: 'quit'\`) ends it as the app's own quit ends an in-process turn:
    * still \`running\` on disk, so the next launch offers Retry.
    */
+  /** A user's Stop from somewhere other than an app's line: a paired phone. */
+  stopThread(threadId: string): void {
+    this.stop(threadId, undefined)
+  }
+
   private stop(threadId: string, reason: 'quit' | undefined): void {
     let found = false
     for (const turn of this.running.values()) {

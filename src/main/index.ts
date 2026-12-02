@@ -302,6 +302,7 @@ import {
 import { recoverIsolatedDesktops } from './services/isolated-desktop/desktop-recovery.ts'
 import { stopAllIsolatedDesktops } from './services/isolated-desktop/desktop-service.ts'
 import {
+  BACKGROUND_PROCESS_HANDLER,
   cancelAllSupervisedBackgroundProcesses,
   hasBackgroundCompletionWake,
   installBackgroundProcessSupervisor,
@@ -397,6 +398,18 @@ const isThreadBaseFallback = memberOf(THREAD_BASE_FALLBACKS)
 function workInFlight(): number {
   const turns = new Set([...listRunningThreadIds(), ...hostRunningThreadIds()])
   return turns.size + getContainerRunService().activeThreadIds().length
+}
+
+/** Whether a background command of this app's own is running (not one a host runs). */
+function appRunsBackgroundCommands(): boolean {
+  return taskSupervisor
+    .list()
+    .some(
+      (task) =>
+        task.handler === BACKGROUND_PROCESS_HANDLER &&
+        task.state === 'running' &&
+        !isHostTask(task),
+    )
 }
 
 /** Threads whose turn the turn host is running for this window. */
@@ -895,7 +908,10 @@ app
           }) &&
           listRunningThreadIds().length === 0 &&
           getContainerRunService().activeThreadIds().length === 0 &&
-          (hostRunningThreadIds().length === 0 || continuesTurnsAfterQuit(getSetting)),
+          (hostRunningThreadIds().length === 0 || continuesTurnsAfterQuit(getSetting)) &&
+          // A command of this app's own (a dev server, say) would stop at the
+          // quit with nobody asked: keep hiding the window while one runs.
+          !appRunsBackgroundCommands(),
       })
       if (detach) {
         // A crashed renderer cannot serve the phone while hidden, so drop it

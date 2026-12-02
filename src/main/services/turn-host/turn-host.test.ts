@@ -809,16 +809,33 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     const order: string[] = []
     const run = turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
       order.push(turnHost.runsThread('p1', 'phone') ? 'held' : 'free')
-      return Promise.resolve()
+      return Promise.resolve(true)
     })
     const second = await turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
       order.push('second')
-      return Promise.resolve()
+      return Promise.resolve(true)
     })
     assert.equal(second, 'busy')
     assert.equal(await run, 'ran')
     assert.deepEqual(order, ['held'])
     assert.equal(turnHost.runsThread('p1', 'phone'), false)
+    turnHost.dispose()
+  })
+
+  it("leaves a phone's message unwritten while another process holds the thread", async () => {
+    await saveProjectThread('p1', idleThread('phone-held'))
+    const { host: turnHost } = host()
+    const result = await turnHost.runPhoneTurn(
+      {
+        projectId: 'p1',
+        threadId: 'phone-held',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+      () => Promise.resolve(false),
+    )
+    assert.equal(result, 'busy')
+    assert.equal(turnHost.runsThread('p1', 'phone-held'), false, 'the thread is let go')
     turnHost.dispose()
   })
 

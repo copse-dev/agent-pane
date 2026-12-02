@@ -551,8 +551,10 @@ relayed to the app.
    - Stop ends the host's turn.
    - An approval or an answer settles the host prompt that is waiting for the next app. The
      decision log records the phone as its source, as it does today.
-   - A message starts a host turn on that thread, headless and deferring, as a scheduled
-     turn does. If a turn is already running, the message queues behind it.
+   - A message starts a host turn on that thread, headless as a scheduled turn is, but its
+     approvals and questions go to the phone rather than being deferred. If a turn is
+     already running, here or in another process, the message waits behind it, written
+     only once it runs. A thread on a model the host can't run waits for the desktop.
 4. **Exit gate.** An e2e on an isolated profile:
    1. Pairs a client.
    2. Starts a turn that waits on an approval.

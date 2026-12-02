@@ -422,9 +422,10 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     { getSetting },
     { mobileCompanionEnabled, startHostMobileServer },
     { setMobileChatSubmitter },
-    { getProjectThread, getThreadMeta, updateMetaOrThrow },
+    { getProjectThread, getThreadMeta, threadDirectoryPath, updateMetaOrThrow },
     { createHeadlessAutomationRun },
     { loadThreadSelection },
+    { currentWriterLeaseOwner, readWriterLease },
   ] = await Promise.all([
     import('../storage/settings.ts'),
     import('../mobile/host-mobile-server.ts'),
@@ -432,6 +433,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     import('../thread-store.ts'),
     import('../automations/headless-message-assembler.ts'),
     import('../agent-dispatcher.ts'),
+    import('@copse/thread-store/writer-lease.ts'),
   ])
   // A message from the phone runs here as a turn the host holds, as a
   // schedule's does; its approvals and questions go to the phone.
@@ -445,6 +447,11 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
       (await getProjectThread(projectId, threadId))?.messages.length === 0
     )
       return 'needs-checkout'
+    // A model this host can't run (a ChatGPT plan, a remote agent) waits for the desktop.
+    const chosen = (await loadThreadSelection(projectId, threadId))?.model
+    const fallback = getSetting<unknown>('model', undefined)
+    const model = chosen ?? (typeof fallback === 'string' ? fallback : undefined)
+    if (model !== undefined && host.cannotRunModel(model) !== null) return 'model-elsewhere'
     return null
   }
   const messages = new HostPhoneMessages({
@@ -466,13 +473,18 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
             payload: { userContent: text, invokedSkills: [], priorTodos: [], ...selection },
           },
           run.host,
-          async (): Promise<void> => {
+          async (): Promise<boolean> => {
+            // A turn in another process (a turn worker after a quit, an app)
+            // holds the thread's writer lease: write nothing, and wait.
+            const lease = await readWriterLease(threadDirectoryPath(projectId, threadId), threadId)
+            if (lease !== null && lease.owner !== currentWriterLeaseOwner().id) return false
             // Checked again now the thread is held: it may have changed while the message waited.
             const refused = await refusal(projectId, threadId)
             if (refused !== null) throw new Error(`the thread is ${refused}`)
             written.started = true
             await run.appendUserMessage(text)
             await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
+            return true
           },
         )
         if (result === 'busy') return 'busy'
@@ -494,6 +506,11 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
   })
   phoneMessages = messages
   setMobileChatSubmitter((message) => messages.submit(message))
+  // The phone's Stop ends a turn here as an app's Stop does.
+  const { setMobileRunStopper } = await import('../agent-service.ts')
+  setMobileRunStopper((threadId) => {
+    host.stopThread(threadId)
+  })
   const mobile = new HostMobile({
     // A retiring host serves no phone: the newer app it makes way for does.
     wanted: (): boolean =>
