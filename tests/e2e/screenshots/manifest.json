@@ -3914,12 +3914,12 @@
       "bytes": 294322
     },
     "protected-prompt-entry-actions.png": {
-      "sha256": "8f39611dd5e6d014839166795c7c2c7b540587c9fb7ab3d4e5587b34519cb93a",
-      "bytes": 239267
+      "sha256": "0ae71f1577900c537fd27fe87ea41cbb7e2c877ed1a9c911066fd3c4c0e90a24",
+      "bytes": 288331
     },
     "protected-prompt-entry.png": {
-      "sha256": "8921a4bd9d55fa67a0b2d3289521c63a86198ae4910bdb1bfaad0305be09a222",
-      "bytes": 238562
+      "sha256": "89faa7d6470039c092a260461c6ad5996f7ff634ad89b5b4aaf1e6d9e16995e5",
+      "bytes": 233403
     },
     "provider-handoff-cancel-before-dispatch-recovered.png": {
       "sha256": "a5731ee04f3e9938396d4de731eca90524c6dc0cfc7bf7d15234f9bbb2db243d",
@@ -4862,8 +4862,8 @@
       "bytes": 111449
     },
     "settings-experimental.png": {
-      "sha256": "ed684aa7729d47dbe84838a8214b7e26214584959b156d40cc9766d8574d18e4",
-      "bytes": 306986
+      "sha256": "63cf6c4f24deb70e9d0b3f561a910df339aaaca2af25725e17a791cf2d9c7079",
+      "bytes": 306189
     },
     "settings-explainers-browse-recovery.png": {
       "sha256": "22ecdbdcefbdd19400d0891461e709882952afa241a7dbd0cbcfff5b543d45b7",
