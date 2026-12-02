@@ -28,6 +28,36 @@ Approval, containment, network authority and credential access are separate prop
 [user sandbox guide](user/project-sandbox.md#execution-boundaries) diagrams execution boundaries;
 the [auto-approval guide](user/auto-approval.md) explains the user-facing controls.
 
+Every agent-driven child loses Copse's own LLM provider keys. A command **contained** in the
+project sandbox through the local runtime also loses the user's inherited tool and cloud
+credentials (`envForContainedChildProcess`): `GITHUB_TOKEN`, `GH_TOKEN`, `AWS_*` keys, registry
+tokens, names ending in `_TOKEN`, `_SECRET`, `_PASSWORD`, `_PASS`, `_PWD`, `_API_KEY`, `_PAT`,
+`_MASTER_KEY` and similar, prefix families such as `OP_SESSION_*` and `TF_TOKEN_*`, URLs carrying a
+password, and credential-bearing Git configuration. Numbered Git configuration is removed as whole
+key/value pairs and retained pairs are reindexed; opaque inherited `GIT_CONFIG_PARAMETERS` is
+discarded. It is a best-effort name list, not an allowlist, because contained builds need most of
+the environment.
+
+- **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
+  Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
+  fs server). It applies to the caller's env overlay too.
+- **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
+  outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
+  environment they had.
+- **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
+  private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
+  configuration at its own boundary. Arbitrary caller credentials have no exemption.
+
+Contained commands have no general network; loopback-hosted tasks can still reach `localhost`, so
+a dev server that logs in to a local database or Vault with a stripped `*_PASSWORD` or
+`VAULT_TOKEN` now fails there. Removing the credentials means a command the harm gate wrongly passed
+cannot print them, write them into the workspace or pass them to a later approved step. A future
+contained run that genuinely needs a credential must receive a narrowly validated, Main-issued
+credential on its authorized execution path, after inherited and caller credentials are sanitized.
+There is no general `GH_TOKEN` exemption. Outbound requests to remote models also redact JWTs, kubeconfig
+credential fields and `.npmrc` auth (`redact-secrets.ts`): containment cannot stop a contained
+command from showing a workspace file to the model, and the file tools read the same files.
+
 | Control                          | Scope and restriction                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Standard shell mode              | Contained commands may auto-run; external and destructive commands normally prompt. Local containment requires active macOS Seatbelt or Linux bubblewrap.                                                                                                                                                                                                                                                |
@@ -975,7 +1005,7 @@ the sandbox refused nothing and the command is judged as if it had never been sa
 
 Some sandboxed failures come from a broker or helper that does not increment the OS sandbox's
 violation counter. After a non-zero attempt, `run_shell` may recognise the bounded denial signatures
-for a Git network read, GitHub CLI config access, or a package install unable to download from inside the sandbox and offer the
+for a Git network read, GitHub CLI config access, a GitHub write refused by the [credential broker's](#brokered-github-credentials-experimental) read-only grant, or a package install unable to download from inside the sandbox and offer the
 same one-time unsandboxed retry. Command output is untrusted evidence: a signature can open that
 approval prompt, but cannot approve the retry: neither Guarded YOLO nor the deterministic shell
 auto-approval classifier may answer it. An unattended container may retry either kind inside the
@@ -1094,6 +1124,74 @@ a later Git error can evict a credential even after successful authentication.
 Explicit `git_fetch` and foreground push keep their normal authentication path;
 the background-only interaction policy adds no network or shell approval grant.
 
+## Brokered GitHub credentials (experimental)
+
+Settings → Experimental → **Brokered GitHub credentials** (`githubCredentialBrokerEnabled`, off by
+default) changes how agent shell commands and background tasks on this computer receive GitHub
+authority ([plan R2](plans/execution-runtime-security.md#r2--brokered-local-egress-and-credentials)).
+While it is on, an in-turn local `run_shell` / `run_background` child never receives `GH_TOKEN`,
+`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`, whether they come from Copse's
+own environment or a caller overlay. A contained child that can reach the broker instead gets
+one grant: a private `GH_CONFIG_DIR` under `~/.copse/run/` whose `http_unix_socket` points at a
+socket for that execution alone, plus a random capability as `GH_TOKEN`. No sandbox profile
+grants writes there, so one contained command cannot move or replace another execution's grant. `gh` sends its
+requests over that socket. The broker in the main process attaches the user's github.com login
+(`GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token --hostname github.com`; never an Enterprise
+token) and replays the request to `https://api.github.com`.
+
+- **Who gets a grant.** Only a contained command, and every grant is read-only: GET or HEAD plus
+  a GraphQL `query` POST. The broker itself refuses to issue one for any other profile. A
+  contained command gets it only while `gh_api_read` itself would run without a prompt:
+  `gh` is available, the tool's per-tool permission is neither Ask nor Block, and no draft plan or
+  read-only run withholds it. Otherwise the contained command loses the raw tokens and gets no
+  grant. The read authority is not limited to the agent's own `gh` call: every process the
+  contained command starts (a test runner, a package script, a hook) can use the grant until the
+  command exits. Each request re-checks the setting and `gh_api_read`'s per-tool permission, so
+  turning the setting off or setting the tool to Ask or Block withdraws every live grant at once.
+  Requests must be plain REST paths, checked as `gh_api_read` checks its endpoint (no `.` or `..`
+  segments), and a `gh auth token` lookup is reused for at most 30 seconds, so a `gh auth logout`
+  reaches the broker too. The broker relays at most 16 MiB of decoded response per request and
+  answers 502 above that, and serves at most 16 requests at once across all grants (429 beyond). It aborts an upstream request that takes longer than 60 seconds (504), and releasing a grant aborts that grant's requests still in flight, so a stalled upstream cannot hold a slot. A request keeps its slot until the client has taken the relayed body, and a client that has not taken it within 60 seconds is disconnected, so a command that stops reading cannot queue response after response in Copse. An automation run's commands get no grant at all
+  ([decision 11](plans/execution-runtime-security.md#binding-decisions)); they still lose the raw
+  tokens. Neither does a contained background task that binds a port: it runs in its own host
+  process, which drops the raw token variables from its own environment and the task's.
+- **A command approved outside the sandbox is not brokered.** It runs with the account's normal
+  GitHub access, the same as with the setting off: it gets no grant and keeps the real `gh` config
+  directory, so `gh` uses its own on-disk login (`gh auth login`). That keeps working what a grant
+  would break: `gh` following a redirect to `codeload.github.com` or `*.githubusercontent.com`
+  (run logs, release and archive downloads) and `gh auth git-credential` for `git` over HTTPS. It
+  still loses the four raw token variables, so where one of them is the account's only GitHub
+  login, such a command has none.
+- **Refusals.** Any `Host` other than `api.github.com`, a missing or foreign capability, an expired
+  or released grant (one hour, or the process's exit), any method but GET or HEAD (decided
+  before any body is read), GraphQL other than a query in a POST body, more
+  than 16 requests in flight on one grant (429), a request whose headers and body take longer than
+  30 seconds (408), and an oversized body. The broker never follows a redirect, so the credential
+  is never sent to a redirect target. It drops `content-encoding` and method-override request
+  headers, so GitHub receives the body and method the broker checked.
+- **A contained write still offers the retry.** A contained `gh` write gets the broker's 403, which
+  the OS sandbox never sees. Its output matches a [denial signature](#strict-mode-and-expected-blocks),
+  so the shell tool offers the usual prompt to run the command outside the sandbox, where it is not
+  brokered.
+- **Audit.** `execution-grant`, `credential-use` (method, host, status, byte counts) and
+  `network-access` (`blocked`) decision lines, bound to the turn's principal. Each grant writes
+  the first 20 `credential-use` and 20 `network-access` lines, then only counts them, and one
+  summary line per kind gives the count when the grant ends. They name the credential by the
+  opaque reference `github:user-login`; neither the token nor the capability is recorded.
+- **Where it applies.** A contained command reaches the grant's socket only on macOS, where
+  Seatbelt admits that one socket path. On Linux, bubblewrap's seccomp filter refuses every
+  AF_UNIX socket, so a contained command gets no grant. It still loses the raw token, and it had
+  no network anyway.
+- **Separate turn processes:** the experimental turn worker/resident turn host and the headless
+  agent host do not register this broker. Their contained commands fail closed with no grant;
+  general credential sanitation still applies. These processes need their own reviewed broker
+  registration before they can use this feature.
+- **Limits.** The setting contains nothing outside the sandbox: such a command reaches other
+  origins directly and uses `~/.config/gh` itself. It removes the raw token variables from that
+  command's environment, not the login from the host. Inside the sandbox, `git` over HTTPS and
+  `gh auth git-credential` are not brokered. Interactive terminals, SSH workspaces and ACP agents
+  are not brokered at all.
+
 ## Read access outside the project
 
 A command that only reads fully-accounted-for paths outside the project receives the narrower
@@ -1161,6 +1259,101 @@ or prevent it from following links beyond an approved directory.
 The in-memory grant disappears on restart. The decision record does not: an answer appends a
 `decision` spine event at `scope: external-read`, including the paths and whether the grant was
 remembered. Each later allowed command records a verdict sourced to `read-outside-grant`.
+
+## Sandbox read access
+
+Settings → Permissions → **Sandbox read access** lists the folders outside the project that a
+sandboxed command may read without asking. Every group is read-only: nothing here adds an
+`allowWrite` entry or network access. Two consumers agree on the same roots, exactly as they do for
+an invoked skill's directory: the seatbelt overlay (`workspaceSandboxOverlay`) adds each root under
+home to `allowRead`, and the shell-scope classifier (`shell-guard-environment.ts`) lists every root
+as a standing read root (`ShellScopeEnvironment.standingReadRoots`). Unlike the chat store and skill
+roots, which count only for structurally read-only commands, a path under a standing root is
+contained whatever role it plays: the program being run
+(`~/.local/share/fnm/node-versions/v24/installation/bin/node --version`), a value assigned to a
+variable (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift --version`), or an operand
+of any command (`plutil -p /Applications/Xcode.app/Contents/Info.plist`). It never counts as a
+redirect target, nor anywhere on a line that runs a file-writing command (`cp`, `mv`, `rm`, `touch`,
+`mkdir`, `ln`, `tee`, `rsync`, `tar`, `sed -i`, …), a git subcommand that is not a read
+(`git -C ~/code/sibling commit`), a `gh` command that is not a read (`gh release create`), or release
+work from `release-actions.ts` (`sign_update`, `make ship-release`, a tag push, a secret fed in
+through `<`), nor on a line with a dangerous-in-sandbox reason. The sandbox would only block those
+steps and offer a retry outside, so the line keeps its outside-path reason and asks first. A
+credential path inside a root never counts.
+
+| Group (setting)                                                   | Default | What it covers                                                                                                                                                                                                                                                                      |
+| ----------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Toolchains and SDKs (`sandboxReadToolchains`)                     | on      | `/Applications/Xcode*.app`, `/Library/Developer/CommandLineTools`, Homebrew (`/opt/homebrew`, `/usr/local/Homebrew`, `/usr/local/Cellar`, linuxbrew, `$HOMEBREW_PREFIX`), `$DEVELOPER_DIR`, and installs under nvm, fnm, Volta, asdf, mise, rbenv, pyenv, uv, bun, cargo and rustup |
+| Package caches and build logs (`sandboxReadCaches`)               | on      | npm `_cacache`/`_logs`, the pnpm store, Yarn, pip, uv, Cargo `registry`/`git`, the Go module and build caches, Gradle, Maven and CocoaPods (not Xcode DerivedData or crash reports, which hold every project's build products and process data)                                     |
+| Folders you approved for a project (`sandboxReadApprovedFolders`) | on      | Folders remembered per project from the read prompt (below)                                                                                                                                                                                                                         |
+| Workspace only (`sandboxReadWorkspaceOnly`)                       | off     | Lockdown: every group above is off whatever its own switch says                                                                                                                                                                                                                     |
+
+Roots are resolved from `project-sandbox/sandbox-read-access.ts` and pass the toolchain read guard
+(`toolchain-read-guard.ts`): only existing directories count, and one that is home, an ancestor of
+home, or that contains or sits inside a credential store (`~/.npmrc`, `~/.ssh`, `~/Library/Keychains`,
+`~/.copse`, `$CARGO_HOME/credentials.toml`, …) is dropped. Roots outside home were already readable
+inside the sandbox, which denies only home; for them the change is that a read stops prompting.
+Workspace only does not deny system folders such as `/usr`, which a contained command still needs.
+The existing grants that let a contained command start Node, Rust, Corepack, fnm, pyenv, uv and bun
+(`resolveNodeToolchainAllowRead` and its siblings) are unaffected by these switches.
+
+**Folders approved for a project.** The read prompt's primary action stays **Allow reads for this
+chat**. When every target of a read-outside-the-project command is an existing directory the guard
+accepts (never a browser profile or desktop keyring folder, such as `~/.mozilla`, Chrome's profile
+folder or `~/.local/share/keyrings`), outside Copse's own profile folder (`~/.copse` or
+`$COPSE_DIR`), and the project holds fewer
+than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in every chat in
+this project**. Approving with it ticked stores the folder's canonical path under
+`sandboxReadProjectFolders`, keyed by project root like remembered port binding, so every thread of
+that project reads it from then on, across restarts, and no other project does. It grants only the
+project folder, not also a chat grant, so removing the folder in Settings or turning on Workspace only
+stops every thread at once, the one that approved it included. Files, globs and folders the guard
+refuses get no box; nor does any approval while the group is off. A stored folder whose realpath has
+moved, or that now covers a credential store, is skipped until approved again; it is never
+re-resolved to its new target. The renderer can remove a folder (`settings:revoke-sandbox-read-folder`)
+but never add one. A chat's own grants (the primary action) still last for that chat under Workspace
+only.
+
+Inside an approved folder the overlay denies credential names: `.env`, `.env.*`, the key and
+keystore suffixes (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.asc`, `.p8`),
+`id_*`, `*secret*`, `*credential*`, `.npmrc`, `.netrc` and the other `SENSITIVE_BASENAMES`, browser and
+keyring stores (`logins.json`, `key4.db`, `cookies.sqlite`, `Login Data`, `Cookies`, `Local State`,
+`*.keyring`, `*.keychain-db`), and the
+`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and other credential directories at any depth, all in
+any letter case. The list is a superset of what `sensitiveTargetReason` calls a credential, and a
+test holds the two together.
+
+- **macOS.** The denies are case-insensitive globs (`*.[pP][eE][mM]`). ASRT emits glob denies after
+  its allow block, so they win (seatbelt is last-match-wins).
+- **Linux.** bubblewrap takes no globs, and ASRT's own expansion returns no paths at all when any
+  directory under the folder is unreadable. So Copse walks the folder itself at spawn
+  (`approvedFolderLinuxDenies`) and denies the concrete paths it finds. An unreadable directory is
+  denied whole and the walk goes on. Any other walk error, more than 200,000 entries, or more than
+  2,000 denies leaves the folder out of `allowRead` entirely rather than allow it without its
+  denies. A walk is reused for 10 seconds, so a burst of spawns walks once, and never after: a
+  credential file created inside the folder is denied to every command spawned more than 10 seconds
+  later. The list is a snapshot: a credential file created while a command runs, or within those 10
+  seconds, is not denied to that command.
+
+A directory listing still shows a denied file's name, since seatbelt allows directory metadata reads
+once any deny exists; its contents stay unreadable. The default groups (toolchains, caches) get no
+such denies, which is why they hold only installs and package caches. Folders outside home are
+readable inside the sandbox whether approved or not, and no credential list applies to them.
+
+**No read grant answers an outside retry.** A sandbox block in a contained run never turns into an
+outside-sandbox retry on the strength of a read grant, a chat's or a project's:
+`promptUnsandboxedShell` no longer consults them, and a run that was contained only because its
+outside paths sit under standing roots (`reliesOnStandingReadRoots`) has its retry asked
+interactively, Guarded YOLO's runner-evidence path and replay leases included. The retry runs where
+those denies do not exist, so it is always the user's call.
+The classifier never treats a credential path as a contained read, even inside a contained root, so
+`cat ../sibling/.env` asks instead of failing EPERM.
+
+The decision log records the grant: the answered prompt writes its usual `remembered: true` line,
+and a second `external-read` line sourced `project-read-grant` names the folders kept for the
+project. A later read the read-outside proof accepts under an approved folder records a verdict
+sourced `project-read-grant`. A read the classifier already ran contained records nothing, like any
+other contained command. Removing a folder in Settings is not logged: it happens outside any thread.
 
 ## Native commits and signing
 
@@ -1575,6 +1768,35 @@ While active:
     unsandboxed. The command line is all the gate sees: a tag push that `push.followTags` or a
     `remote.<name>.push` refspec in git config adds is not caught, and the remote-write
     auto-approval tier refuses each git spelling above;
+  - more release and secret work (`release-work.ts`), from a generated adversarial set: a registry
+    login handed a credential (`docker`/`podman`/`helm registry login --password-stdin` or `-p`),
+    `kubectl config view --raw`/`--flatten` (also after global flags and as `--raw=true`), a
+    private-key export (`gpg --export-secret-keys` and the prefixes gpg accepts, such as
+    `--export-secret-key`), a release tool (`goreleaser` with no subcommand or `release`,
+    `changeset publish` also through `pnpm`/`npx`, `semantic-release`, `release-it`; `--snapshot`
+    and `--dry-run` run), a git alias given with `-c` (expanded, following an alias that names
+    another, and asked about when `--config-env` supplies the body), and `GIT_TRACE_REDACT` set to
+    any value git reads as false (as an assignment or `export`, not in `echo`). Code handed to an
+    interpreter asks when it dumps the whole environment (`ENV.each`, `dict(os.environ)`,
+    `JSON.stringify(process.env)`), reads a file named like a secret (`.npmrc`, `.env`, a key), or
+    runs a literal program from an argv array (`subprocess.run(["gpg", "--detach-sign", f])`,
+    `execFileSync("gh", ["release", …])`), with adjacent string literals joined first
+    (`"rel" + "ease"`). These are regular expressions over source, a floor rather than a parser:
+    many other spellings of the same code are not caught. A program the code computes
+    (`sys.executable`) is not read;
+  - what a wrapper or task runner runs, looked through in this gate only (standard mode's argv
+    unwrapping is unchanged): `caffeinate`, `mise exec … --`, `asdf exec`, `corepack <manager>`,
+    `uv`/`poetry`/`pipenv`/`pdm`/`rye`/`hatch run` and `bundle exec`; and the recipe a `just`
+    recipe, a `task` Taskfile task or an npm/pnpm/yarn/bun script runs (including `pre`/`post`
+    scripts and the `pnpm <script>` shorthand), read from the nearest project file at or above the
+    directory a `cd` moved to, with its dependencies first. `set dotenv-load` (or a just
+    `--dotenv-path`) and a Taskfile `dotenv:` naming a secret file ask. A payload read this way
+    passes on refusals and every specific reason, but not "could not be inspected" uncertainty, git
+    clean-up inside the repository (`git clean`, `git reset --hard`), or a recursive delete of
+    literal paths inside the workspace (`rm -rf dist`): the gate never asked about those for the
+    invocation before. A delete outside the workspace, or of a variable or glob, still asks. The
+    reader does not follow `just --justfile`, `task --taskfile`, workspace filters (`pnpm -r`,
+    `--filter`) or Taskfile includes;
   - `find` deletions rooted outside the workspace (`find /x -exec rm {} +`,
     `find /x | xargs rm`), and `git filter-repo`.
 - Credential reads stay hard-denied when a redirect such as `2>&1` follows them and when the gate

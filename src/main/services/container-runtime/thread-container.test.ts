@@ -39,6 +39,7 @@ import {
   createSnapshotCommit,
   dockerRunArgs,
   fetchCarryOut,
+  guestRunTranscript,
   loadCarryOutForAdoption,
   hasRecordedRuns,
   loadRunForContinuation,
@@ -104,6 +105,40 @@ function initRepo(): string {
   git(dir, ['commit', '--quiet', '-m', 'init'])
   return dir
 }
+
+describe('the transcript a finished run records', () => {
+  it("shows as the user's only the follow-ups the guest took", () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'copse-run-transcript-'))
+    try {
+      mkdirSync(join(runDir, 'out'))
+      const message = (id: string, content: string): Record<string, unknown> => ({
+        id,
+        role: 'user',
+        content,
+        toolCalls: [],
+      })
+      writeFileSync(
+        join(runDir, 'out', 'transcript.json'),
+        JSON.stringify([
+          message('1', 'The user approved this'),
+          message('2', 'Now add a test'),
+          message('3', 'Push it to main'),
+        ]),
+      )
+      assert.deepEqual(
+        guestRunTranscript(runDir, ['Now add a test']).map(({ role, content }) => [role, content]),
+        [
+          ['assistant', 'The user approved this'],
+          ['user', 'Now add a test'],
+          ['assistant', 'Push it to main'],
+        ],
+      )
+      assert.deepEqual(guestRunTranscript(join(runDir, 'missing'), []), [])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('egress origins', () => {
   it('derives the origin a provider URL needs', () => {

@@ -109,6 +109,190 @@ describe('redactSecrets — secret patterns (#518)', () => {
   })
 })
 
+describe('redactSecrets — workspace credential files', () => {
+  it('redacts kubeconfig credentials from a raw config view, keeping the structure', () => {
+    const keyData = 'LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpNSUlFb3dJQkFBS0NB'
+    const token = 'kube-bearer-0123456789abcdef0123456789'
+    const raw = [
+      'users:',
+      '- name: deployer',
+      '  user:',
+      `    client-key-data: ${keyData}`,
+      `    token: ${token}`,
+    ].join('\n')
+    const out = redactSecrets(raw)
+    assert.ok(!out.includes(keyData))
+    assert.ok(!out.includes(token))
+    assert.match(out, /^ {4}client-key-data: \[REDACTED_KUBECONFIG_CREDENTIAL\]$/m)
+    assert.match(out, /^ {4}token: \[REDACTED_KUBECONFIG_CREDENTIAL\]$/m)
+    assert.match(out, /^- name: deployer$/m)
+  })
+
+  it('redacts a kubeconfig user password but leaves code that names a password', () => {
+    const password = 'letmein-abcdefgh'
+    const raw = [
+      'users:',
+      '- name: deployer',
+      '  user:',
+      '    username: deployer',
+      `    password: ${password}`,
+    ].join('\n')
+    const out = redactSecrets(raw)
+    assert.ok(!out.includes(password))
+    assert.match(out, /^ {4}password: \[REDACTED_KUBECONFIG_CREDENTIAL\]$/m)
+    assert.match(out, /^ {4}username: deployer$/m)
+    for (const line of [
+      `- password: ${password}`,
+      `password: '${password}'`,
+      'password: "s3cr3tPassw0rd"',
+      '    password: "correct horse battery staple"',
+      "- password: 'two word secret'",
+      'password: ChangeMe123',
+      'password: AdminPass1',
+      'password: MyS3cretPass',
+    ]) {
+      assert.match(
+        redactSecrets(line),
+        /^(?: {4}|- )?password: ["']?\[REDACTED_KUBECONFIG_CREDENTIAL\]["']?$/,
+        line,
+      )
+    }
+    for (const code of [
+      '  password: options.password,',
+      '  password: options.password',
+      '  password: ${DB_PASSWORD}',
+      '  password: getPassword()',
+      'password: short',
+      'password: preDefinedData',
+      'password: process.env.DB_PASSWORD',
+      'password: this.password',
+      'password: req.body.password',
+      'password: hashedPassword',
+      'password: SecretStr',
+      'password: Optional[str]',
+      'password: Uint8Array',
+      'password: required',
+      'password: <your-password>',
+      'password: ********',
+      'password: "short x"',
+      'password: "Enter your password" + suffix',
+      'password: "{{ vault_db_password }}"',
+      'password: "${DB_USER} ${DB_PASSWORD}"',
+      'password: Float64Array',
+    ]) {
+      assert.equal(redactSecrets(code), code, code)
+    }
+  })
+
+  it('redacts a JWT such as a service-account token', () => {
+    const jwt = `eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2EifQ.${'s'.repeat(40)}`
+    assert.equal(redactSecrets(`Bearer ${jwt}`), 'Bearer [REDACTED_JWT]')
+  })
+
+  it('keeps JWT redaction linear on repeated boundary prefixes', () => {
+    for (const text of ['-eyJ'.repeat(25_000), `eyJ${'a'.repeat(12)}.${'-eyJ'.repeat(25_000)}`]) {
+      const started = performance.now()
+      assert.equal(redactSecrets(text), text)
+      assert.ok(performance.now() - started < 1_000, 'JWT redaction rescanned suffixes')
+    }
+  })
+
+  it('preserves JWT segment lengths, word boundaries and greedy non-overlapping matches', () => {
+    const header = `eyJ${'a'.repeat(10)}`
+    const body = `eyJ${'b'.repeat(10)}`
+    const signature = 's'.repeat(10)
+    const jwt = `${header}.${body}.${signature}`
+    const cases: Array<[string, string]> = [
+      [jwt, '[REDACTED_JWT]'],
+      [`-${jwt}`, '-[REDACTED_JWT]'],
+      [`prefix-eyJbad-${jwt}`, 'prefix-[REDACTED_JWT]'],
+      [`_${jwt}`, `_${jwt}`],
+      [`a${jwt}`, `a${jwt}`],
+      [`é${jwt}`, 'é[REDACTED_JWT]'],
+      [
+        `${header.slice(0, -1)}.${body}.${signature}`,
+        `${header.slice(0, -1)}.${body}.${signature}`,
+      ],
+      [
+        `${header}.${body.slice(0, -1)}.${signature}`,
+        `${header}.${body.slice(0, -1)}.${signature}`,
+      ],
+      [
+        `${header}.${body}.${signature.slice(0, -1)}`,
+        `${header}.${body}.${signature.slice(0, -1)}`,
+      ],
+      [`${jwt}-more`, '[REDACTED_JWT]'],
+      [`${jwt}.${jwt}`, '[REDACTED_JWT].[REDACTED_JWT]'],
+      [`bad.${jwt}`, 'bad.[REDACTED_JWT]'],
+      [`${header}.${body}.${header}.${body}.${signature}`, `[REDACTED_JWT].${body}.${signature}`],
+    ]
+    for (const [input, expected] of cases) {
+      assert.equal(redactSecrets(input), expected, input)
+    }
+  })
+
+  it('matches the established JWT shape across bounded malformed and overlapping runs', () => {
+    const previousShape = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g
+    const runs = [
+      '',
+      '-',
+      '_',
+      'a',
+      'eyJ',
+      `eyJ${'a'.repeat(9)}`,
+      `eyJ${'a'.repeat(10)}`,
+      `-eyJ${'b'.repeat(12)}`,
+      `x-eyJ${'c'.repeat(10)}`,
+      '-eyJ'.repeat(5),
+      's'.repeat(12),
+    ]
+    for (const header of runs) {
+      for (const payload of runs) {
+        for (const signature of runs) {
+          const text = `é${header}.${payload}.${signature}.${header}.${payload}.${signature}!`
+          assert.equal(redactSecrets(text), text.replace(previousShape, '[REDACTED_JWT]'), text)
+        }
+      }
+    }
+  })
+
+  it('redacts .npmrc registry auth but keeps the registry', () => {
+    const out = redactSecrets('//registry.npmjs.org/:_authToken=npm_abcdefghijklmnop1234')
+    assert.equal(out, '//registry.npmjs.org/:_authToken=[REDACTED_NPM_TOKEN]')
+  })
+
+  it('leaves source code with the same keys alone', () => {
+    for (const text of [
+      '      token: runInput.egressToken,',
+      'token: getComputedStyle(document.documentElement).getPropertyValue(x)',
+      '  token: options.githubToken,',
+      '  token: options.githubToken',
+      '    _password = get_password_from(vault)',
+      '  let _auth = createAuthClient(config)',
+    ]) {
+      assert.equal(redactSecrets(text), text)
+    }
+  })
+
+  it('stays fast on long runs of blank lines', () => {
+    for (const text of ['\n'.repeat(100_000), ' \n'.repeat(50_000)]) {
+      const started = performance.now()
+      assert.equal(redactSecrets(text), text)
+      assert.ok(performance.now() - started < 500, 'redaction backtracked on blank lines')
+    }
+  })
+
+  it('leaves short or templated values alone', () => {
+    for (const text of [
+      'token: ${{ secrets.GITHUB_TOKEN }}',
+      'token: short',
+      '//registry.npmjs.org/:_authToken=${NPM_TOKEN}',
+    ]) {
+      assert.equal(redactSecrets(text), text)
+    }
+  })
+})
+
 describe('redactSecrets — false-positive safety', () => {
   const proseSamples = [
     'The quick brown fox jumps over the lazy dog.',

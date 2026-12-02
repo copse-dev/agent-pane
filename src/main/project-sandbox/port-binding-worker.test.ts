@@ -53,6 +53,7 @@ import {
   grantThreadReadRoot,
 } from '../services/security/thread-read-roots.ts'
 import { runWithActiveRunIdentity } from '../services/active-run-identity.ts'
+import { runWithDecisionRecorder } from '../services/security/decision-log-store.ts'
 import {
   registerInternalWorkspaceRoot,
   unregisterInternalWorkspaceRoot,
@@ -307,6 +308,66 @@ describe('port-binding background host', () => {
   )
 
   it(
+    'keeps raw GitHub tokens out of a loopback task while brokering is on',
+    { skip: process.platform === 'win32' && 'the port-binding worker is POSIX-only' },
+    async () => {
+      const canary = 'ghp_CANARYcanaryCANARYcanary0123456789'
+      mkdirSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures'), { recursive: true })
+      fixture = mkdtempSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures', 'tokens-'))
+      previousCopseDir = process.env['COPSE_DIR']
+      process.env['COPSE_DIR'] = fixture
+      const stub = join(fixture, 'sandbox-runtime-stub.mjs')
+      writeFileSync(stub, SANDBOX_RUNTIME_STUB)
+      bundleWorker(stub)
+      mock.method(SandboxManager, 'isSandboxingEnabled', () => true)
+      setProjectSandboxEnabled(true)
+      await setSetting('githubCredentialBrokerEnabled', true)
+      const previousToken = process.env['GH_TOKEN']
+      // Copse's own environment, which the worker inherits.
+      process.env['GH_TOKEN'] = canary
+      const script =
+        "process.stdin.resume(); const keys = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'].filter((key) => process.env[key] !== undefined); process.stdout.write('tokens:[' + keys.join(',') + '] kept:' + String(process.env.TEST_SETTING === 'kept') + '\\n'); setInterval(() => {}, 1000)"
+      let task: Awaited<ReturnType<typeof spawnBackgroundProcess>> | undefined
+      try {
+        task = await runWithDecisionRecorder(
+          () => {},
+          () =>
+            runWithThreadExecutionContext(
+              {
+                projectId: 'tokens-project',
+                threadId: 'tokens-thread',
+                projectRoot: fixture,
+                root: fixture,
+                checkoutMode: 'shared',
+                branch: null,
+              },
+              () =>
+                spawnBackgroundProcess(formatArgvForShell(process.execPath, ['-e', script]), {
+                  cwd: fixture,
+                  allowPortBinding: true,
+                  // A caller overlay cannot hand the task a token either.
+                  env: { TEST_SETTING: 'kept', GITHUB_TOKEN: canary, GH_ENTERPRISE_TOKEN: canary },
+                }),
+            ),
+        )
+        const output = await outputContaining(task, '] kept:true\n')
+        assert.match(output, /tokens:\[\] kept:true/)
+        assert.equal(output.includes(canary), false)
+      } finally {
+        if (previousToken === undefined) delete process.env['GH_TOKEN']
+        else process.env['GH_TOKEN'] = previousToken
+        await setSetting('githubCredentialBrokerEnabled', false)
+        if (task) {
+          const closed = once(task, 'close')
+          const cancelEscalation = terminateProcessTree(task)
+          await closed
+          cancelEscalation()
+        }
+      }
+    },
+  )
+
+  it(
     'runs a network-scoped command in its own host with only its hosts open',
     { skip: process.platform === 'win32' && 'the port-binding worker is POSIX-only' },
     async () => {
@@ -436,6 +497,56 @@ describe('port-binding background host', () => {
     assert.equal(existsSync(join(fixture, 'overlay.json')), false)
     assert.equal(existsSync(join(fixture, 'spawned')), false)
   })
+
+  it(
+    'gives the hosted task no inherited credentials from its own env or the overlay',
+    { skip: process.platform === 'win32' && 'the port-binding worker is POSIX-only' },
+    () => {
+      mkdirSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures'), { recursive: true })
+      fixture = mkdtempSync(join(TEST_OUTPUT_DIR, 'port-binding-fixtures', 'credentials-'))
+      previousCopseDir = process.env['COPSE_DIR']
+      const stub = join(fixture, 'sandbox-runtime.mjs')
+      writeFileSync(stub, SANDBOX_RUNTIME_STUB)
+      bundleWorker(stub)
+
+      const request = {
+        command: 'env > hosted-env.txt',
+        cwd: fixture,
+        tmpDir: fixture,
+        env: { GITHUB_TOKEN: 'canary-overlay-github-token', HOSTED_PLAIN: 'kept' },
+        overlay: {
+          network: {
+            allowedDomains: ['localhost', '127.0.0.1', '::1'],
+            deniedDomains: [],
+            allowLocalBinding: true,
+          },
+          filesystem: {
+            denyRead: [],
+            allowRead: [],
+            allowWrite: [],
+            denyWrite: [],
+            allowGitConfig: true,
+          },
+        },
+      }
+      const result = spawnSync(process.execPath, [portBindingWorkerPath()], {
+        cwd: fixture,
+        env: {
+          ...process.env,
+          COPSE_DIR: fixture,
+          AWS_SECRET_ACCESS_KEY: 'canary-worker-aws-secret',
+          [PORT_BINDING_REQUEST_ENV]: JSON.stringify(request),
+        },
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+      assert.equal(result.status, 0, result.stderr)
+      const dump = readFileSync(join(fixture, 'hosted-env.txt'), 'utf8')
+      assert.ok(!dump.includes('canary-overlay-github-token'), 'overlay token reached the task')
+      assert.ok(!dump.includes('canary-worker-aws-secret'), 'worker env token reached the task')
+      assert.match(dump, /^HOSTED_PLAIN=kept$/m)
+    },
+  )
 })
 
 describe('port-binding host protocol', () => {

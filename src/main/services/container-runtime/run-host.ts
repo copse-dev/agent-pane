@@ -28,6 +28,7 @@ import {
   runApprovalAnswerSchema,
   type RunApprovalAnswer,
   type RunAttendance,
+  FOLLOW_UP_LIMIT,
 } from './run-control.ts'
 import {
   workerCapabilitiesSchema,
@@ -85,7 +86,14 @@ export interface ContainerRunHostRequest {
  * host from before `hello` drops it unread, so an app still follows a run
  * that an older version started; `attach` and `stop` need no hello first.
  */
-export const CONTAINER_RUN_HOST_PROTOCOL = 1
+export const CONTAINER_RUN_HOST_PROTOCOL = 2
+
+/**
+ * From this protocol on, a host takes follow-ups and decides which of a
+ * transcript's messages are the user's (R5 step 3). An older host relays the
+ * guest's roles as the guest wrote them.
+ */
+export const RUN_HOST_FOLLOW_UPS_PROTOCOL = 2
 
 export type AppToRunHost =
   | { t: 'hello'; version: string; protocol: number }
@@ -94,6 +102,8 @@ export type AppToRunHost =
   /** This window answers the run's questions, or stops answering them (R5). */
   | { t: 'attend'; on: boolean }
   | { t: 'approval-answer'; id: number; response: RunApprovalAnswer }
+  /** A follow-up for the running guest's next turn (R5 step 3). */
+  | { t: 'follow-up'; id: number; text: string }
 
 export type RunHostToApp =
   | {
@@ -121,6 +131,8 @@ export type RunHostToApp =
   /** A question from the guest, to the attending window only, already cut to what it may show. */
   | { t: 'approval'; id: number; request: ApprovalRequest }
   | { t: 'approval-cancel'; id: number }
+  /** Whether the guest took that client's follow-up. */
+  | { t: 'follow-up-taken'; id: number; taken: boolean }
 
 const approvalId = z.number().int().nonnegative()
 
@@ -133,6 +145,11 @@ export const appToRunHostSchema = z.discriminatedUnion('t', [
     t: z.literal('approval-answer'),
     id: approvalId,
     response: runApprovalAnswerSchema,
+  }),
+  z.object({
+    t: z.literal('follow-up'),
+    id: approvalId,
+    text: z.string().min(1).max(FOLLOW_UP_LIMIT),
   }),
 ])
 
@@ -190,6 +207,7 @@ export const runHostToAppSchema = z.discriminatedUnion('t', [
     }),
   }),
   z.object({ t: z.literal('approval-cancel'), id: approvalId }),
+  z.object({ t: z.literal('follow-up-taken'), id: approvalId, taken: z.boolean() }),
 ])
 
 const runHostEndSchema = z.discriminatedUnion('t', [doneSchema, failedSchema])
@@ -392,6 +410,7 @@ export async function hostContainerRun(
   let phase: WorkerPhase | null = null
   let log: string[] = []
   let transcript: SubagentMessage[] = []
+  let sendFollowUp: ((text: string) => Promise<boolean>) | null = null
   let final: Extract<RunHostToApp, { t: 'done' | 'failed' }> | null = null
   const app = { attached: false }
   // Whether an attached app was sent how the run ended.
@@ -410,6 +429,13 @@ export async function hostContainerRun(
       }
       if (message.t === 'approval-answer') {
         attendance.answer(client, message.id, receivedAnswer(message.response))
+        return
+      }
+      if (message.t === 'follow-up') {
+        const { id } = message
+        void (sendFollowUp ? sendFollowUp(message.text) : Promise.resolve(false)).then((taken) => {
+          client.send({ t: 'follow-up-taken', id, taken })
+        })
         return
       }
       if (message.t === 'hello') {
@@ -488,6 +514,9 @@ export async function hostContainerRun(
       onTranscript: (messages): void => {
         transcript = messages
         server.broadcast({ t: 'transcript', messages })
+      },
+      onFollowUps: (send): void => {
+        sendFollowUp = send
       },
       signal: stop.signal,
       attendance,
