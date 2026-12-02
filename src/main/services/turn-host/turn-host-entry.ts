@@ -357,7 +357,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
       }),
     appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
     refreshProfile: (): Promise<void> => host.refreshProfile(true),
-    serve: (): ReturnType<typeof startHostMobileServer> => startHostMobileServer({ log }),
+    serve: (): ReturnType<typeof startHostMobileServer> => startHostMobileServer(),
     log,
   })
   mobile.start()

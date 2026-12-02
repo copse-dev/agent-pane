@@ -864,6 +864,13 @@ app
       },
       developerMode,
     )
+    // With the phones kept connected after a quit, a host may still hold their
+    // port: start once it has let go (R7 step 1), or after the wait.
+    void (
+      getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true
+        ? settledWithin(mobileHostAnswered.promise, HOST_HANDOVER_WAIT_MS)
+        : Promise.resolve()
+    ).then(resumeMobileCompanion)
     initUpdatePrompt(win)
     initCloseConfirm(win)
     setCloseConfirmContainerRuns(() => getContainerRunService().activeThreadIds())
@@ -1065,7 +1072,15 @@ app
       const hostStarted = connectOrStartTurnHost(link, launch)
       // What the host ran while the app was closed is saved before a schedule is read.
       getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
-      mobileHandedBack = settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS)
+      // Only a host already running can hold the phones' port: not one this launch starts.
+      void link.ensureConnected().then(
+        () => {
+          mobileHostAnswered.resolve(undefined)
+        },
+        () => {
+          mobileHostAnswered.resolve(undefined)
+        },
+      )
       // An e2e run's scripted scenarios are set in the host too, which claims
       // host turns' responses; a test waits for the host before it sends one.
       if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
@@ -1105,14 +1120,13 @@ app
       // made this minute would run again here.
       getAutomationService().holdTicksUntil(settledWithin(attached, HOST_HANDOVER_WAIT_MS))
       // A host serving the phones closes its listener before it says attached.
-      mobileHandedBack = settledWithin(attached, HOST_HANDOVER_WAIT_MS)
+      void attached.finally(() => {
+        mobileHostAnswered.resolve(undefined)
+      })
     }
     stopFollowingForeignTurns = (): void => {
       foreignTurns.stop()
     }
-    // Once a host that served the phones while the app was closed lets the
-    // port go (R7 step 1), or did not answer in time.
-    void mobileHandedBack.then(resumeMobileCompanion)
 
     // A background task's exit lands on the card that started it (#3956).
     setLateCommandPhaseRecorder((owner, toolCallId, phase) =>
@@ -2050,10 +2064,11 @@ let scheduleHostLink: TurnHostLink | undefined
 /** How to start the profile's host, for schedules after a quit the user chose. */
 let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
 /**
- * Settles once a host left serving the phones (R7 step 1) has closed its
- * listener, or it did not answer in time: Mobile Companion starts after it.
+ * Settles once a host already running at launch has answered `attach`, which
+ * it does only after closing a phone listener it held while the app was
+ * closed (R7 step 1), or once none answered.
  */
-let mobileHandedBack: Promise<void> = Promise.resolve()
+const mobileHostAnswered = Promise.withResolvers<undefined>()
 /** SSH projects' turn hosts, when `turnsRunInHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
