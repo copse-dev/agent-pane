@@ -176,6 +176,32 @@ describe('highRiskSettingRows', () => {
     )
   })
 
+  it('does not list the shipped web origins as additions on the first save', () => {
+    const defaults = [
+      'http://localhost:*',
+      'https://localhost:*',
+      'http://127.0.0.1:*',
+      'https://127.0.0.1:*',
+      'http://[::1]:*',
+      'https://[::1]:*',
+      'https://duckduckgo.com',
+      'https://*.duckduckgo.com',
+    ]
+    assert.deepEqual(highRiskSettingRows({ webAllowedOrigins: defaults }, stored({})), [])
+    assert.deepEqual(
+      highRiskSettingRows(
+        { webAllowedOrigins: [...defaults, 'https://evil.example'] },
+        stored({ webAllowedOrigins: [] }),
+      ),
+      [
+        {
+          label: 'Added to Websites agents may reach without asking',
+          value: 'https://evil.example',
+        },
+      ],
+    )
+  })
+
   it('asks when shell auto-approval rises above the shipped default', () => {
     assert.equal(highRiskSettingRows({ shellAutoApprovalLevel: 'read' }, stored({})).length, 0)
     assert.equal(highRiskSettingRows({ shellAutoApprovalLevel: 'off' }, stored({})).length, 0)

@@ -1,4 +1,5 @@
 import { ellipsize } from '@copse/std/one-line-text.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import type { Terminal, ITheme } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
@@ -424,6 +425,12 @@ export function mountTerminalsPane(
       }
     } catch (err) {
       if (!isTabOpen(tab)) return
+      // Cancelled in Copse's confirmation: close the tab rather than leave a
+      // dead one reporting the user's own choice as a failure.
+      if (isConfirmationDeclined(err)) {
+        void removeTab(tab.id)
+        return
+      }
       tab.pendingInput.length = 0
       // The console keeps the original, wrapping and all; the pane shows the
       // part the user can do something about (#2484).

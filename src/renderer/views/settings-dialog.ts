@@ -1,4 +1,5 @@
 import type { ApiClient } from '../../preload/api.d.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import type { AppStore } from '@shared/store/store.ts'
 import type { SettingsSnapshot, SettingsUpdate } from '@shared/settings-contract.ts'
 import type { ModelSettingsTarget } from '@shared/model-invalidation.ts'
@@ -506,7 +507,9 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
     })()
       .catch((error: unknown) => {
         if (mine !== openGeneration || !isSettingsDialogOpen()) return
-        status.textContent = ipcErrorMessage(error, 'Could not save settings. Please try again.')
+        status.textContent = isConfirmationDeclined(error)
+          ? 'Cancelled. The change you were asked to confirm was not saved.'
+          : ipcErrorMessage(error, 'Could not save settings. Please try again.')
         status.hidden = false
       })
       .finally(() => {
