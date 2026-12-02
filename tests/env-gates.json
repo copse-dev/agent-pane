@@ -220,8 +220,8 @@
     {
       "script": "bench:swe-tasks",
       "manual": {
-        "reason": "Its only workflow call is ci.yml's bench-agent-model job, which runs only when vars.LM_EVAL_RUNNER is set, and it is not set. Move it back to workflows once the LM_EVAL_RUNNER lane decision in #4387 lands.",
-        "ownerRole": "Eval harness maintainer (LM_EVAL_RUNNER decision pending in #4387)"
+        "reason": "Its only workflow call is ci.yml's bench-agent-model job, which runs only when vars.LM_EVAL_RUNNER names a self-hosted runner. The lane is dark by decision (#4387, 2 December 2026): no runner is provisioned, so it runs by hand on a machine with LM Studio. Move it back to workflows if a runner is provisioned.",
+        "ownerRole": "Eval harness maintainer"
       }
     },
     {
