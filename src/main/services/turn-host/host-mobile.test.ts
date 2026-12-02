@@ -2,13 +2,26 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { HostMobile, mobileServedAfterQuit, type HostMobileServer } from './host-mobile.ts'
 
-function mobile(state: { open: boolean; wanted: boolean; serves?: boolean }): {
+interface State {
+  open: boolean
+  wanted: boolean
+  /** Set to make the next starts fail with this reason. */
+  fails?: string
+  now?: number
+}
+
+function mobile(state: State): {
   phones: HostMobile
   events: string[]
+  logs: string[]
   fire: () => void
+  /** Stop the last listener on its own, as an error after binding does. */
+  crash: () => void
 } {
   const events: string[] = []
+  const logs: string[] = []
   let tick: (() => void) | null = null
+  let running: { value: boolean } | null = null
   const phones = new HostMobile({
     wanted: (): boolean => state.wanted,
     appOpen: (): boolean => state.open,
@@ -16,17 +29,27 @@ function mobile(state: { open: boolean; wanted: boolean; serves?: boolean }): {
       events.push('reread')
       return Promise.resolve()
     },
-    serve: (): Promise<HostMobileServer | null> => {
-      if (state.serves === false) return Promise.resolve(null)
+    serve: (): Promise<HostMobileServer> => {
+      if (state.fails !== undefined) {
+        events.push('fail')
+        return Promise.reject(new Error(state.fails))
+      }
       events.push('serve')
+      const live = { value: true }
+      running = live
       return Promise.resolve({
+        isRunning: (): boolean => live.value,
         close: (): Promise<void> => {
+          live.value = false
           events.push('close')
           return Promise.resolve()
         },
       })
     },
-    log: (): undefined => undefined,
+    log: (line): void => {
+      logs.push(line)
+    },
+    now: (): number => state.now ?? 0,
     every: (_ms, fire): (() => void) => {
       tick = fire
       return (): void => {
@@ -37,15 +60,19 @@ function mobile(state: { open: boolean; wanted: boolean; serves?: boolean }): {
   return {
     phones,
     events,
+    logs,
     fire: (): void => {
       tick?.()
+    },
+    crash: (): void => {
+      if (running) running.value = false
     },
   }
 }
 
 describe('HostMobile', () => {
   it('serves the paired phones once the app is closed and the user wants it', async () => {
-    const state = { open: false, wanted: true }
+    const state: State = { open: false, wanted: true }
     const { phones, events } = mobile(state)
     await phones.check()
     assert.deepEqual(events, ['reread', 'serve'])
@@ -62,6 +89,57 @@ describe('HostMobile', () => {
     assert.equal(phones.serving, false)
   })
 
+  it('starts a listener again that stopped on its own', async () => {
+    const { phones, events, crash } = mobile({ open: false, wanted: true })
+    await phones.check()
+    crash()
+    await phones.check()
+    assert.deepEqual(events, ['reread', 'serve', 'serve'])
+    assert.equal(phones.serving, true)
+  })
+
+  it('backs off after a failed start and logs each reason once', async () => {
+    const state: State = {
+      open: false,
+      wanted: true,
+      fails: 'its saved network address is not available',
+      now: 0,
+    }
+    const { phones, events, logs } = mobile(state)
+    await phones.check()
+    // Within the first wait: no new attempt.
+    state.now = 1_000
+    await phones.check()
+    state.now = 2_000
+    await phones.check()
+    // The second wait is twice the first.
+    state.now = 5_000
+    await phones.check()
+    state.now = 6_000
+    await phones.check()
+    assert.deepEqual(events, ['reread', 'fail', 'fail', 'fail'])
+    assert.deepEqual(logs, [
+      'could not serve Mobile Companion: its saved network address is not available',
+    ])
+    // It serves at the next attempt once it can.
+    delete state.fails
+    state.now = 60_000
+    await phones.check()
+    assert.equal(phones.serving, true)
+  })
+
+  it('tries again at once after an app has been open', async () => {
+    const state: State = { open: false, wanted: true, fails: 'port in use', now: 0 }
+    const { phones, events } = mobile(state)
+    await phones.check()
+    state.open = true
+    await phones.check()
+    state.open = false
+    delete state.fails
+    await phones.check()
+    assert.deepEqual(events, ['reread', 'fail', 'reread', 'serve'])
+  })
+
   it('serves nothing when the setting is off', async () => {
     const { phones, events } = mobile({ open: false, wanted: false })
     await phones.check()
@@ -70,7 +148,7 @@ describe('HostMobile', () => {
   })
 
   it('closes the listener when an app opens, and serves again once it closes', async () => {
-    const state = { open: false, wanted: true }
+    const state: State = { open: false, wanted: true }
     const { phones, events } = mobile(state)
     await phones.check()
     state.open = true
@@ -83,7 +161,7 @@ describe('HostMobile', () => {
   })
 
   it('closes the listener when the setting is turned off', async () => {
-    const state = { open: false, wanted: true }
+    const state: State = { open: false, wanted: true }
     const { phones, events } = mobile(state)
     await phones.check()
     state.wanted = false
@@ -92,7 +170,7 @@ describe('HostMobile', () => {
   })
 
   it('frees the port for an attaching app before it settles', async () => {
-    const state = { open: false, wanted: true }
+    const state: State = { open: false, wanted: true }
     const { phones, events } = mobile(state)
     await phones.check()
     await phones.handBack()
@@ -101,7 +179,7 @@ describe('HostMobile', () => {
   })
 
   it('waits for a start in progress before handing the port back', async () => {
-    const state = { open: false, wanted: true }
+    const state: State = { open: false, wanted: true }
     const { phones, events } = mobile(state)
     const checking = phones.check()
     const handing = phones.handBack()
@@ -111,7 +189,7 @@ describe('HostMobile', () => {
   })
 
   it('checks on its clock, and stop closes the listener', async () => {
-    const state = { open: true, wanted: true }
+    const state: State = { open: true, wanted: true }
     const { phones, events, fire } = mobile(state)
     phones.start()
     state.open = false
@@ -124,7 +202,7 @@ describe('HostMobile', () => {
   })
 
   it('holds the host up only while the user wants it', () => {
-    const state = { open: false, wanted: true }
+    const state: State = { open: false, wanted: true }
     const { phones } = mobile(state)
     assert.equal(phones.holdsUp(), true)
     state.wanted = false

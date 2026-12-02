@@ -6,16 +6,23 @@
  * desktop. Nothing here may import `electron`.
  */
 
+import { join } from 'node:path'
+import { copseDataRoot } from '../storage/copse-paths.ts'
 import type { PublicIdentity } from '../remote-names/names-service.ts'
 import { NamesStore } from '../remote-names/names-store.ts'
 import { MobileDevices } from './mobile-devices.ts'
 import { MobilePreference } from './mobile-preference.ts'
-import { mobileLanAddresses, startMobileServer, type MobileServer } from './mobile-server.ts'
+import {
+  mobileLanAddresses,
+  startMobileServer,
+  type MobileLanAddress,
+  type MobileServer,
+} from './mobile-server.ts'
 
 /** Whether the user has Mobile Companion turned on, read fresh from the profile. */
-export function mobileCompanionEnabled(): boolean {
+export function mobileCompanionEnabled(dataRoot: string = copseDataRoot()): boolean {
   try {
-    return new MobilePreference().current().enabled
+    return new MobilePreference(join(dataRoot, 'lan')).current().enabled
   } catch {
     return false
   }
@@ -26,7 +33,10 @@ export function mobileCompanionEnabled(): boolean {
  * kept on disk beside the record; the sealed device key, which only the relay
  * needs, is never opened here.
  */
-async function savedIdentity(store: NamesStore): Promise<(() => PublicIdentity | null) | null> {
+async function savedIdentity(
+  store: NamesStore,
+  now: () => number,
+): Promise<(() => PublicIdentity | null) | null> {
   const record = await store.read().catch(() => null)
   const registration = record?.registration
   if (!record || !registration) return null
@@ -38,36 +48,48 @@ async function savedIdentity(store: NamesStore): Promise<(() => PublicIdentity |
     key: certificate.keyPem,
     cert: certificate.chainPem,
   }
-  return () => (certificate.notAfterMs > Date.now() ? identity : null)
+  return () => (certificate.notAfterMs > now() ? identity : null)
 }
 
+/** Why there is nothing to serve, for the host's log. */
+export class NothingToServe extends Error {}
+
 /**
- * Start the listener on the saved address, or null when Mobile Companion is
- * off or that address is gone (the app picks another when it next opens).
+ * Start the listener on the saved address. Throws `NothingToServe` when
+ * Mobile Companion is off or that address is gone (the app picks another when
+ * it next opens).
  */
-export async function startHostMobileServer(options: {
-  log: (line: string) => void
-  assetsDir?: string
-}): Promise<MobileServer | null> {
-  const choice = new MobilePreference().current()
-  if (!choice.enabled) return null
+export async function startHostMobileServer(
+  options: {
+    /** The profile's data root; tests pass a temporary one. */
+    dataRoot?: string
+    addresses?: () => MobileLanAddress[]
+    start?: typeof startMobileServer
+    now?: () => number
+  } = {},
+): Promise<MobileServer> {
+  const dataRoot = options.dataRoot ?? copseDataRoot()
+  const lan = join(dataRoot, 'lan')
+  const choice = new MobilePreference(lan).current()
+  if (!choice.enabled) throw new NothingToServe('Mobile Companion is off')
   const address = choice.address
   if (
     address === undefined ||
-    !mobileLanAddresses().some((candidate) => candidate.address === address)
+    !(options.addresses ?? mobileLanAddresses)().some((candidate) => candidate.address === address)
   ) {
-    options.log('Mobile Companion: its saved network address is not available')
-    return null
+    throw new NothingToServe('its saved network address is not available')
   }
-  const identity = await savedIdentity(new NamesStore(() => null))
-  return startMobileServer({
+  const identity = await savedIdentity(
+    new NamesStore(() => null, join(dataRoot, 'names')),
+    options.now ?? Date.now,
+  )
+  return (options.start ?? startMobileServer)({
     address,
-    devices: new MobileDevices(),
+    devices: new MobileDevices(lan),
     // A new phone needs the desktop to approve it.
     approvePair: () => Promise.resolve(null),
     ...(identity ? { publicIdentity: identity } : {}),
     // The relay is the app's; nothing reaches this listener through copse.me.
     shellFraming: () => false,
-    ...(options.assetsDir ? { assetsDir: options.assetsDir } : {}),
   })
 }

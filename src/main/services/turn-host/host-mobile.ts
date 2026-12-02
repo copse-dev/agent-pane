@@ -17,9 +17,13 @@ export const MOBILE_CONNECTED_WHILE_CLOSED_SETTING = 'mobileConnectedWhileClosed
 
 /** How often the host looks for an app opening or closing while it wants to serve. */
 const CHECK_MS = 2_000
+/** After a failed start the host waits this long, doubling each time up to the cap. */
+const RETRY_FIRST_MS = 2_000
+const RETRY_CAP_MS = 5 * 60_000
 
-/** What the host serves: a running listener it can close. */
+/** What the host serves: a listener it can close, which may stop on its own. */
 export interface HostMobileServer {
+  isRunning(): boolean
   close(): Promise<void>
 }
 
@@ -30,11 +34,12 @@ export interface HostMobileDependencies {
   appOpen: () => boolean
   /** Read the profile again before serving: the app may have changed the setting. */
   refreshProfile: () => Promise<void>
-  /** Start the listener; null when there is nothing to serve (no address, turned off). */
-  serve: () => Promise<HostMobileServer | null>
+  /** Start the listener; throws when there is nothing to serve or it cannot bind. */
+  serve: () => Promise<HostMobileServer>
   log: (line: string) => void
   /** Run `fire` every `ms`; returns a cancel. Tests replace it. */
   every?: (ms: number, fire: () => void) => () => void
+  now?: () => number
 }
 
 function everyInterval(ms: number, fire: () => void): () => void {
@@ -54,6 +59,10 @@ export class HostMobile {
   private turn: Promise<void> = Promise.resolve()
   /** Whether the last check found the app open: the profile is reread once it closes. */
   private appWasOpen = true
+  /** After a failed start: when to try again, how long the next wait is, and why it failed. */
+  private retryAt = 0
+  private retryMs = RETRY_FIRST_MS
+  private lastFailure: string | null = null
 
   constructor(deps: HostMobileDependencies) {
     this.deps = deps
@@ -80,7 +89,7 @@ export class HostMobile {
   check(): Promise<void> {
     return this.queue(async () => {
       if (this.deps.appOpen()) {
-        this.appWasOpen = true
+        this.appOpened()
         await this.closeServer()
         return
       }
@@ -96,12 +105,28 @@ export class HostMobile {
         await this.closeServer()
         return
       }
+      // A listener that stopped on an error is started again.
+      if (this.server?.isRunning() === false) {
+        this.server = null
+        this.deps.log('Mobile Companion stopped on its own: starting it again')
+      }
       if (this.server !== null) return
+      const now = (this.deps.now ?? Date.now)()
+      if (now < this.retryAt) return
       try {
         this.server = await this.deps.serve()
-        if (this.server !== null) this.deps.log('serving Mobile Companion while Copse is closed')
+        this.retryAt = 0
+        this.retryMs = RETRY_FIRST_MS
+        this.lastFailure = null
+        this.deps.log('serving Mobile Companion while Copse is closed')
       } catch (error) {
-        this.deps.log(`could not serve Mobile Companion: ${String(error)}`)
+        // Back off, and log a reason once rather than on every check.
+        this.retryAt = now + this.retryMs
+        this.retryMs = Math.min(this.retryMs * 2, RETRY_CAP_MS)
+        const reason = error instanceof Error ? error.message : String(error)
+        if (reason !== this.lastFailure)
+          this.deps.log(`could not serve Mobile Companion: ${reason}`)
+        this.lastFailure = reason
       }
     })
   }
@@ -112,7 +137,7 @@ export class HostMobile {
    */
   handBack(): Promise<void> {
     return this.queue(async () => {
-      this.appWasOpen = true
+      this.appOpened()
       await this.closeServer()
     })
   }
@@ -122,6 +147,14 @@ export class HostMobile {
     this.cancel?.()
     this.cancel = null
     await this.queue(() => this.closeServer())
+  }
+
+  /** The next time the app closes, the profile is reread and a start tried at once. */
+  private appOpened(): void {
+    this.appWasOpen = true
+    this.retryAt = 0
+    this.retryMs = RETRY_FIRST_MS
+    this.lastFailure = null
   }
 
   private queue(step: () => Promise<void>): Promise<void> {
