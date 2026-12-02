@@ -73,7 +73,10 @@ import {
   locateMessage,
   setQueuePaused,
 } from '@shared/store/thread-helpers.ts'
-import { CONTAINER_RUN_ADOPT_EVENT } from '@shared/store/container-run-card.ts'
+import {
+  CONTAINER_RUN_ADOPT_EVENT,
+  CONTAINER_RUN_STOP_EVENT,
+} from '@shared/store/container-run-card.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import {
   attachCodeBlockCopyButtons,
@@ -112,6 +115,7 @@ import type {
   MessageOrigin,
   AcpContentBlock,
   AcpToolCallContent,
+  SubagentMessage,
   SubagentSession,
   Thread,
   ToolCall,
@@ -948,9 +952,16 @@ function setUserMarkdown(el: HTMLElement, content: string): void {
   renderUserPromptMarkdown(el, content)
 }
 
-function createSubagentMessageEl(content: string, streaming: boolean, api: ApiClient): HTMLElement {
+function createSubagentMessageEl(
+  content: string,
+  streaming: boolean,
+  api: ApiClient,
+  role: SubagentMessage['role'] = 'assistant',
+): HTMLElement {
+  // A user message in a timeline is a follow-up the window sent a running
+  // container (R5 step 3); it reads as the user's, not the agent's.
   const textEl = el('div', {
-    class: 'subagent-message subagent-message-assistant message-text streaming-markdown',
+    class: `subagent-message subagent-message-${role} message-text streaming-markdown`,
   })
   setAssistantMarkdown(textEl, content, streaming, api)
   return textEl
@@ -1084,7 +1095,11 @@ function syncSubagentTimeline(
       const key = `msg:${msg.id}`
       let node = existing.get(key)
       if (!node) {
-        node = createSubagentMessageEl(msg.content, streaming, api)
+        // A container card saved before the app decided the roles has the
+        // guest's own: none of it is drawn as the user's.
+        const role =
+          session.kind === 'container' && session.userAttributed !== true ? 'assistant' : msg.role
+        node = createSubagentMessageEl(msg.content, streaming && role === 'assistant', api, role)
         node.dataset['timelineKey'] = key
         if (!streaming) subagentMessageCommitted.set(node, msg.content)
       } else if (streaming) {
@@ -1248,16 +1263,35 @@ function populateSubagentCard(
  * A container run's card (A13) ends with its follow-up: the guest's commits
  * onto this thread's checkout. Only once the run has settled with commits on
  * a ref; the button asks the run control to do it, by event, so the card
- * stays a view.
+ * stays a view. While the run goes, the card offers Stop instead (R5 step 3),
+ * so the run stops from the thread as a turn does.
  */
 function containerRunFollowUp(
   tc: ToolCall,
   session: SubagentSession,
   status: ToolCall['status'],
 ): HTMLElement | null {
-  if (session.kind !== 'container' || status === 'running') return null
+  if (session.kind !== 'container') return null
   const args: unknown = tc.args
   if (!isRecord(args)) return null
+  if (status === 'running') {
+    const live = args['runtimeId']
+    if (typeof live !== 'string') return null
+    const stop = el(
+      'button',
+      { type: 'button', class: 'ui-btn ui-btn-secondary subagent-container-stop' },
+      'Stop run',
+    )
+    stop.addEventListener('click', (event) => {
+      // The card is a disclosure: the click is the button's, not the header's.
+      event.preventDefault()
+      stop.disabled = true
+      stop.dispatchEvent(
+        new CustomEvent(CONTAINER_RUN_STOP_EVENT, { bubbles: true, detail: { runtimeId: live } }),
+      )
+    })
+    return el('div', { class: 'subagent-actions' }, stop)
+  }
   const runtimeId = args['runtimeId']
   const ref = args['ref']
   if (typeof runtimeId !== 'string' || typeof ref !== 'string') return null

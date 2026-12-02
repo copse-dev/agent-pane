@@ -754,6 +754,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         }),
       stopRun: () => resolved(null),
       attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () =>
         resolved({
           applied: [

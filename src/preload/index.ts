@@ -360,6 +360,8 @@ const api: ApiClient = {
     stopRun: (threadId: string) => ipcRenderer.invoke('container:stop-run', threadId),
     attendRun: (threadId: string, on: boolean) =>
       ipcRenderer.invoke('container:attend-run', threadId, on),
+    followUpRun: (threadId: string, text: string) =>
+      ipcRenderer.invoke('container:follow-up-run', threadId, text),
     adoptRun: (projectId: string, threadId: string, runtimeId: string) =>
       ipcRenderer.invoke('container:adopt-run', projectId, threadId, runtimeId),
     modelAvailability: (models: string[]) =>

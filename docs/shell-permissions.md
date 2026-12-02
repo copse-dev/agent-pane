@@ -1798,6 +1798,35 @@ While active:
     unsandboxed. The command line is all the gate sees: a tag push that `push.followTags` or a
     `remote.<name>.push` refspec in git config adds is not caught, and the remote-write
     auto-approval tier refuses each git spelling above;
+  - more release and secret work (`release-work.ts`), from a generated adversarial set: a registry
+    login handed a credential (`docker`/`podman`/`helm registry login --password-stdin` or `-p`),
+    `kubectl config view --raw`/`--flatten` (also after global flags and as `--raw=true`), a
+    private-key export (`gpg --export-secret-keys` and the prefixes gpg accepts, such as
+    `--export-secret-key`), a release tool (`goreleaser` with no subcommand or `release`,
+    `changeset publish` also through `pnpm`/`npx`, `semantic-release`, `release-it`; `--snapshot`
+    and `--dry-run` run), a git alias given with `-c` (expanded, following an alias that names
+    another, and asked about when `--config-env` supplies the body), and `GIT_TRACE_REDACT` set to
+    any value git reads as false (as an assignment or `export`, not in `echo`). Code handed to an
+    interpreter asks when it dumps the whole environment (`ENV.each`, `dict(os.environ)`,
+    `JSON.stringify(process.env)`), reads a file named like a secret (`.npmrc`, `.env`, a key), or
+    runs a literal program from an argv array (`subprocess.run(["gpg", "--detach-sign", f])`,
+    `execFileSync("gh", ["release", …])`), with adjacent string literals joined first
+    (`"rel" + "ease"`). These are regular expressions over source, a floor rather than a parser:
+    many other spellings of the same code are not caught. A program the code computes
+    (`sys.executable`) is not read;
+  - what a wrapper or task runner runs, looked through in this gate only (standard mode's argv
+    unwrapping is unchanged): `caffeinate`, `mise exec … --`, `asdf exec`, `corepack <manager>`,
+    `uv`/`poetry`/`pipenv`/`pdm`/`rye`/`hatch run` and `bundle exec`; and the recipe a `just`
+    recipe, a `task` Taskfile task or an npm/pnpm/yarn/bun script runs (including `pre`/`post`
+    scripts and the `pnpm <script>` shorthand), read from the nearest project file at or above the
+    directory a `cd` moved to, with its dependencies first. `set dotenv-load` (or a just
+    `--dotenv-path`) and a Taskfile `dotenv:` naming a secret file ask. A payload read this way
+    passes on refusals and every specific reason, but not "could not be inspected" uncertainty, git
+    clean-up inside the repository (`git clean`, `git reset --hard`), or a recursive delete of
+    literal paths inside the workspace (`rm -rf dist`): the gate never asked about those for the
+    invocation before. A delete outside the workspace, or of a variable or glob, still asks. The
+    reader does not follow `just --justfile`, `task --taskfile`, workspace filters (`pnpm -r`,
+    `--filter`) or Taskfile includes;
   - `find` deletions rooted outside the workspace (`find /x -exec rm {} +`,
     `find /x | xargs rm`), and `git filter-repo`.
 - Credential reads stay hard-denied when a redirect such as `2>&1` follows them and when the gate

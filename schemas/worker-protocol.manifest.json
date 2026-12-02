@@ -85,6 +85,9 @@
         "stop-all": [
           "reason"
         ],
+        "store-write-saved": [
+          "seq"
+        ],
         "task-call-answer": [
           "id",
           "result"
@@ -204,6 +207,7 @@
         "stopped-all": [],
         "store-write": [
           "changes",
+          "seq?",
           "store"
         ],
         "taken": [
@@ -230,7 +234,7 @@
       }
     },
     "container-run": {
-      "protocol": 1,
+      "protocol": 2,
       "clientToWorker": {
         "approval-answer": [
           "id",
@@ -239,6 +243,10 @@
         "attach": [],
         "attend": [
           "on"
+        ],
+        "follow-up": [
+          "id",
+          "text"
         ],
         "hello": [
           "protocol",
@@ -262,6 +270,10 @@
         ],
         "failed": [
           "error"
+        ],
+        "follow-up-taken": [
+          "id",
+          "taken"
         ],
         "hello": [
           "capabilities",

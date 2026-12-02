@@ -49,6 +49,11 @@ export interface ThreadContainerRecord {
    */
   transcript: SubagentMessage[]
   /**
+   * Set when the host decided which of `transcript`'s messages are the user's
+   * (R5 step 3). A record without it has the guest's own roles.
+   */
+  userAttributed?: true
+  /**
    * The commit the guest started from: HEAD, or a snapshot commit on top of it
    * when the working tree was dirty. The guest's commits are the ones after
    * it on `carryOut.ref`, which is what a follow-up applies to the checkout.
