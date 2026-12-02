@@ -132,6 +132,10 @@ export const MAIN_ONLY_SETTING_SCHEMAS = {
   // Main-only: turned on through `settings:set-schedules-run-while-closed`,
   // which asks in a native dialog first.
   schedulesRunWhileClosed: z.boolean(),
+  // Off by default: with it on and Mobile Companion enabled, the background
+  // turn host serves the paired phones after Copse closes (R7). Main-only:
+  // turned on through `settings:set-mobile-connected-while-closed`.
+  mobileConnectedWhileClosed: z.boolean(),
   sandboxReadProjectFolders: z.record(
     z.string().min(1).max(4096),
     z.array(z.string().min(1).max(4096)).max(MAX_SANDBOX_READ_FOLDERS_PER_PROJECT),

@@ -1095,6 +1095,7 @@ app
     if (
       getSetting<unknown>('turnsRunInHost', false) !== true &&
       (getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true ||
+        getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true ||
         existsSync(keptStoreWritesPath(app.getPath('userData'))))
     ) {
       // A host left running to fire schedules while the app was closed
