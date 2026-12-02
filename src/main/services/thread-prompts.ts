@@ -18,6 +18,8 @@ import {
 import type { AgentDispatchPayload } from './agent-dispatcher.ts'
 import { hasProtectedPromptMessageAppend } from './protected-prompt-receipts.ts'
 import { resolveThreadExecutionContext } from './thread-execution-context.ts'
+import { currentThreadExecutionContext } from './thread-execution-context-store.ts'
+import { rejectAutomationBudgetDelegation } from './automations/automation-budget.ts'
 
 /** Main's record that `parentId` created `childId` here, and still holds orchestration. */
 export function holdsSubthreadAuthorityNow(
@@ -80,6 +82,7 @@ export async function dispatchSubthreadPrompt(
   childId: string,
   start: () => Promise<void>,
 ): Promise<void> {
+  await rejectAutomationBudgetDelegation({ projectId, threadId: parentId })
   const live = await subthreadPairIsLive(projectId, parentId, childId)
   if (!live || !holdsSubthreadAuthorityNow(projectId, parentId, childId)) {
     throw new SubthreadPromptHeldError(childId)
@@ -102,10 +105,14 @@ export function setThreadPromptSender(next: Send | null): void {
   send = next
 }
 
-export function sendThreadPrompt(
+export async function sendThreadPrompt(
   command: Omit<ThreadPromptCommand, 'id' | 'expiresAt'>,
   signal?: AbortSignal,
 ): Promise<ThreadPromptResult> {
+  const context = currentThreadExecutionContext()
+  await rejectAutomationBudgetDelegation(
+    context?.threadId === command.sourceThreadId ? context : undefined,
+  )
   return (
     send?.(command, signal) ??
     Promise.resolve({ ok: false, error: 'Open the desktop window to send a prompt.' })
