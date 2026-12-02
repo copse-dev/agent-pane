@@ -418,7 +418,7 @@ describe('the phone after Copse closes, with turns in the app', function () {
 
   it('starts the host at the quit, and runs and approves a phone turn there', async () => {
     // A turn in the app first, so the thread is set up.
-    await installMockScenario({
+    const firstTurn = await installMockScenario({
       title: 'Hello before the quit',
       turns: [{ user: FIRST_PROMPT, responses: [{ text: FIRST_REPLY }] }],
     })
@@ -430,6 +430,8 @@ describe('the phone after Copse closes, with turns in the app', function () {
     await submitHere()
     await expectAssistantReply(FIRST_REPLY)
     await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 30_000 })
+    // Checked now: the quit below takes the app's scenarios with it.
+    await firstTurn.assertComplete()
     assert.deepEqual(turnHostPids(copseUserDataDir()), [], 'turns run in the app: no host yet')
 
     const mainPid = await browser.execute(
