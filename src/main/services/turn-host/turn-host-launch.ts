@@ -1,6 +1,8 @@
 import { spawn, type SpawnOptions } from 'node:child_process'
 import { mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   requestApproval,
@@ -12,8 +14,8 @@ import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
 import { canAskUser, requestUserAnswers, type AskUserResult } from '../ask-user.ts'
 import { reviewRemoteStagedDiff } from '../diff-queue.ts'
 import { requestSshPrompt } from '../ssh-workspace/ssh-prompt.ts'
-import { deleteSetting, setSetting } from '../storage/settings.ts'
-import { storageDelete, storageSet } from '../storage/storage.ts'
+import { deleteSetting, getDecodedSetting, setSetting } from '../storage/settings.ts'
+import { storageDelete, storageGet, storageSet } from '../storage/storage.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
 import { redactSecrets } from '@copse/llm/redact-secrets.ts'
 import { knownSecrets } from '../classifiers/classifier-service.ts'
@@ -164,9 +166,8 @@ export function createTurnHostLink(
     // The window's own SSH dialog. It has no cancel, so a host that stops
     // waiting leaves it to be dismissed; the answer is then dropped.
     askSsh: ({ request }) => requestSshPrompt(request),
-    applyStoreWrite: ({ store, changes }): void => {
-      applyHostStoreWrite(store, changes, deps.log)
-    },
+    applyStoreWrite: ({ store, changes, seq }): Promise<void> =>
+      applyHostStoreWrite(store, changes, deps.log, { kept: seq !== undefined }),
     onThreadTaken: deps.onThreadTaken,
     // Only a worker without keys asks; the profile's own host has them.
     infer: appInference,
@@ -241,27 +242,73 @@ export function askForHost(
  * here: a host only ever reads them, so a key change from one is refused, as is
  * any store the app does not keep for it.
  */
-export function applyHostStoreWrite(
+/** Whether the key holds what it held when the host made `change`. */
+function stillHolds(store: string, change: ProfileStoreChange): boolean {
+  const prior = change.prior ?? {}
+  const now =
+    store === 'config'
+      ? storageGet(change.key)
+      : store === 'settings'
+        ? getDecodedSetting(change.key, z.unknown())
+        : undefined
+  // Absent reads undefined in both stores; a stored null is a value, as the
+  // host records it (`{ value: null }`).
+  if (!('value' in prior)) return now === undefined
+  return isDeepStrictEqual(now, prior.value)
+}
+
+export async function applyHostStoreWrite(
   store: string,
   changes: readonly ProfileStoreChange[],
   log: (line: string) => void,
-): void {
+  options: {
+    /**
+     * Kept by the host while no app was attached: saved only where the key
+     * still holds what the host saw, so a later change made here stands.
+     */
+    kept?: boolean
+  } = {},
+): Promise<void> {
+  const saving: Promise<void>[] = []
   for (const change of changes) {
     if (change.key === 'apiKey' || change.key.startsWith('apiKey.')) {
       log(`[turn-host] refused a host write to ${store}.json "${change.key}"`)
       continue
     }
+    if (options.kept === true && change.prior !== undefined && !stillHolds(store, change)) {
+      log(`[turn-host] kept no older host write to ${store}.json "${change.key}": it changed since`)
+      continue
+    }
     const deleted = 'deleted' in change
     if (store === 'config') {
-      if (deleted) storageDelete(change.key)
-      else storageSet(change.key, change.value)
+      try {
+        if (deleted) storageDelete(change.key)
+        else storageSet(change.key, change.value)
+      } catch (error) {
+        saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
+      }
     } else if (store === 'settings') {
-      const saved = deleted ? deleteSetting(change.key) : setSetting(change.key, change.value)
-      saved.catch((error: unknown) => {
-        log(`[turn-host] could not save setting "${change.key}": ${String(error)}`)
-      })
+      const saved = (
+        deleted ? deleteSetting(change.key) : setSetting(change.key, change.value)
+      ).then(
+        () => undefined,
+        (error: unknown) => {
+          log(`[turn-host] could not save setting "${change.key}": ${String(error)}`)
+          throw error
+        },
+      )
+      // A setting is saved through a queue, and reads as saved only once it
+      // is: a later kept change checks the key against this one's value, so
+      // it waits for this one first.
+      if (options.kept === true)
+        await saved.catch((error: unknown) => {
+          saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
+        })
+      else saving.push(saved)
     } else {
       log(`[turn-host] kept no host write to ${store}.json "${change.key}"`)
     }
   }
+  // Settled once every change is on disk; rejects when one is not.
+  await Promise.all(saving)
 }
