@@ -211,9 +211,23 @@ export class TurnHost {
   private broadcastTo: (message: HostToApp) => void = () => undefined
   private readonly approvals: HostApprovals
   /** Background commands' task records, which the app keeps (H7). */
-  readonly tasks = new HostTaskSupervisor((call) =>
-    this.approvals.callTaskSupervisor(...this.callOwner(call), call),
-  )
+  readonly tasks = new HostTaskSupervisor((call) => {
+    const [projectId, threadId] = this.callOwner(call)
+    // A scheduled run fired while Copse is closed has nobody to record its
+    // background command, so the command fails at once rather than wait all
+    // night with the thread held (an app that attaches answers later ones).
+    if (
+      call.op === 'adopt' &&
+      this.joined === 0 &&
+      this.scheduledRuns.has(key(projectId, threadId))
+    )
+      return Promise.resolve({
+        error: 'A scheduled run cannot start a background command while Copse is closed.',
+      })
+    return this.approvals.callTaskSupervisor(projectId, threadId, call)
+  })
+  /** Threads whose scheduled run this host fired, while it runs. */
+  private readonly scheduledRuns = new Set<string>()
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
@@ -477,6 +491,11 @@ export class TurnHost {
     )
   }
 
+  /** Why this host cannot run a model (what its hello says), or null when it can. */
+  cannotRunModel(model: string): string | null {
+    return modelCannotRunOn(this.deps.capabilities?.() ?? NO_CAPABILITIES, model)
+  }
+
   /** Whether an app is attached; while one is, it runs the schedules itself. */
   get appAttached(): boolean {
     return this.joined > 0
@@ -519,6 +538,7 @@ export class TurnHost {
     if (this.runsThread(projectId, threadId)) throw new AgentTurnBusyError(threadId)
     const stopped = new AbortController()
     this.running.set(turnKey, { projectId, threadId, stopped })
+    this.scheduledRuns.add(turnKey)
     this.deps.inferenceRelay?.placed(threadId, null)
     this.armIdle()
     this.deps.log(`thread ${threadId}: scheduled run starting`)
@@ -531,6 +551,7 @@ export class TurnHost {
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
       this.running.delete(turnKey)
+      this.scheduledRuns.delete(turnKey)
       this.armIdle()
       this.deps.log(`thread ${threadId}: scheduled run ended`)
     }
@@ -545,7 +566,8 @@ export class TurnHost {
   async runPhoneTurn(
     request: AgentDispatchRequest,
     sink: AgentHost<StreamChunk>,
-    start: () => Promise<void>,
+    /** Writes the message once the thread is held; false, having written nothing, when it is busy elsewhere. */
+    start: () => Promise<boolean>,
   ): Promise<'ran' | 'busy'> {
     const { projectId, threadId } = request
     const turnKey = key(projectId, threadId)
@@ -557,9 +579,10 @@ export class TurnHost {
     this.deps.log(`thread ${threadId}: phone message starting`)
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
-      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal)))
-        throw new Error("the app's agent for the thread stayed busy")
-      await start()
+      // Busy elsewhere (the app's agent, or another process's turn): nothing
+      // is written, and the message waits to try again.
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'busy'
+      if (!(await start())) return 'busy'
       this.dispatcher.forgetHistory(projectId, threadId)
       await this.withPrompts(projectId, threadId, stopped.signal, () =>
         this.dispatcher.dispatch(request, sink),
@@ -876,6 +899,11 @@ export class TurnHost {
    * (\`reason: 'quit'\`) ends it as the app's own quit ends an in-process turn:
    * still \`running\` on disk, so the next launch offers Retry.
    */
+  /** A user's Stop from somewhere other than an app's line: a paired phone. */
+  stopThread(threadId: string): void {
+    this.stop(threadId, undefined)
+  }
+
   private stop(threadId: string, reason: 'quit' | undefined): void {
     let found = false
     for (const turn of this.running.values()) {

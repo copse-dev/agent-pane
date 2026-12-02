@@ -21,6 +21,9 @@ function profile(preference: object | null): string {
   if (preference !== null) {
     mkdirSync(join(root, 'lan'), { recursive: true })
     writeFileSync(join(root, 'lan', 'service.json'), JSON.stringify(preference))
+    // The root the app minted when the phones paired.
+    writeFileSync(join(root, 'lan', 'ca.crt'), 'root')
+    writeFileSync(join(root, 'lan', 'ca.key'), 'key')
   }
   return root
 }
@@ -82,6 +85,17 @@ describe('startHostMobileServer', () => {
     await assert.rejects(
       startHostMobileServer({ dataRoot: profile(null), addresses: lan, start }),
       NothingToServe,
+    )
+    assert.equal(started.length, 0)
+  })
+
+  it('serves nothing without the certificate the paired phones trust, rather than mint one', async () => {
+    const { start, started } = recordingStart()
+    const dataRoot = profile({ enabled: true, address: '192.168.1.5' })
+    rmSync(join(dataRoot, 'lan', 'ca.key'))
+    await assert.rejects(
+      startHostMobileServer({ dataRoot, addresses: lan, start }),
+      /certificate paired phones trust is missing/,
     )
     assert.equal(started.length, 0)
   })

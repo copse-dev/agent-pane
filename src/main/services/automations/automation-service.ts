@@ -355,6 +355,8 @@ export interface AutomationService {
     dispatch: DispatchHeadlessTurn,
     isRunActive?: AutomationRunLiveness,
     ownsAgentWork?: AutomationRunLiveness,
+    /** Why a schedule's model cannot run here, or null; such a schedule is skipped. */
+    modelCannotRun?: (model: string) => string | null,
   ): void
   /** Whether any project has an enabled schedule. */
   hasEnabledSchedules(): boolean
@@ -436,6 +438,7 @@ export function createAutomationService(
   let dispatchHeadlessTurn: DispatchHeadlessTurn | null = null
   let isRunActive: AutomationRunLiveness | undefined
   let ownsAgentWork: AutomationRunLiveness | undefined
+  let modelCannotRun: ((model: string) => string | null) | undefined
   let disposeSupervisorHandler: (() => void) | null = null
   let disposeSupervisorSubscription: (() => void) | null = null
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null
@@ -1252,6 +1255,7 @@ export function createAutomationService(
     start(sender, dispatch, shownProjectId, runtimeIsActive, runtimeOwnsAgentWork) {
       notify = sender
       notifiedWindowProjectId = shownProjectId
+      modelCannotRun = undefined
       dispatchHeadlessTurn = dispatch
       isRunActive = runtimeIsActive
       ownsAgentWork = runtimeOwnsAgentWork
@@ -1280,7 +1284,8 @@ export function createAutomationService(
         console.error('[automations] Scheduler registration failed:', error)
       })
     },
-    startWithoutWindow(dispatch, runtimeIsActive, runtimeOwnsAgentWork) {
+    startWithoutWindow(dispatch, runtimeIsActive, runtimeOwnsAgentWork, runtimeModelCannotRun) {
+      modelCannotRun = runtimeModelCannotRun
       notify = null
       notifiedWindowProjectId = null
       dispatchHeadlessTurn = dispatch
@@ -1311,6 +1316,7 @@ export function createAutomationService(
       notifiedWindowProjectId = null
       isRunActive = undefined
       ownsAgentWork = undefined
+      modelCannotRun = undefined
     },
     async tick(scheduledFor) {
       await ticksHeldUntil
@@ -1344,6 +1350,13 @@ export function createAutomationService(
           continue
         }
         attemptedMinutes.set(schedule.id, currentMinute)
+        const cannotRun = modelCannotRun?.(schedule.model) ?? null
+        if (cannotRun !== null) {
+          console.warn(
+            `[automations] Skipped schedule ${schedule.id} here: its model cannot run (${cannotRun})`,
+          )
+          continue
+        }
         due.push(schedule)
       }
       // Run due schedules side by side: each one does git worktree work, and a
