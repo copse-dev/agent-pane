@@ -79,14 +79,18 @@ const SCHEDULE_RUN_FIELDS: ReadonlySet<string> = new Set([
 
 const PENDING_CREATION: ReadonlySet<string> = new Set(['pendingCreation'])
 
+const OWNER_FIELDS = ['projectId', 'parentThreadId', 'threadId', 'key'] as const
+
 /**
  * Every owner kept in order (a pending one may be committed), with new ones
- * only added after them.
+ * only added after them: each a reservation (`pendingCreation`) for a thread
+ * no row names yet. Whether that thread is new is the app's to say
+ * (`refusesOwnerThreads`).
  */
 function subthreadOwnersGrow(current: unknown, next: unknown): boolean {
   const before = rowsOf(current)
   if (before === null || !Array.isArray(next) || next.length < before.length) return false
-  return before.every((row, index) => {
+  const kept = before.every((row, index) => {
     const after: unknown = next[index]
     if (isDeepStrictEqual(row, after)) return true
     // Committing drops `pendingCreation`, and nothing else.
@@ -98,7 +102,18 @@ function subthreadOwnersGrow(current: unknown, next: unknown): boolean {
       sameExcept(row, after, PENDING_CREATION)
     )
   })
+  if (!kept) return false
+  const named = new Set(before.map((row) => (isRecord(row) ? row['threadId'] : undefined)))
+  return next.slice(before.length).every((row: unknown) => {
+    if (!isRecord(row) || row['pendingCreation'] !== true) return false
+    if (!OWNER_FIELDS.every((field) => typeof row[field] === 'string')) return false
+    if (named.has(row['threadId'])) return false
+    named.add(row['threadId'])
+    return true
+  })
 }
+
+const SUBTHREAD_OWNERS = 'threadSubthreadOwners'
 
 /** Settings a host turn writes. */
 const HOST_SETTINGS: ReadonlyMap<string, NarrowCheck | null> = new Map<string, NarrowCheck | null>([
@@ -106,7 +121,7 @@ const HOST_SETTINGS: ReadonlyMap<string, NarrowCheck | null> = new Map<string, N
   ['modelCardProbeCache', null],
   ['openRouterPricing', null],
   // A subthread a host turn starts is recorded under its parent.
-  ['threadSubthreadOwners', subthreadOwnersGrow],
+  [SUBTHREAD_OWNERS, subthreadOwnersGrow],
   // An agent's probed models are stamped on its existing entry.
   [
     'registeredAcpAgents',
@@ -154,4 +169,46 @@ export function refusesHostChange(
   if (allowed.narrow === null) return false
   if ('deleted' in change) return true
   return !allowed.narrow(current, change.value)
+}
+
+/** Whether `refusesOwnerThreads` has anything to look up for this key. */
+export function namesOwners(store: string, key: string): boolean {
+  return store === 'settings' && key === SUBTHREAD_OWNERS
+}
+
+/** A thread as the app's thread store has it: how many messages, or null if none. */
+export type ThreadLookup = (
+  projectId: string,
+  threadId: string,
+) => Promise<{ messages: number } | null>
+
+/**
+ * What only the app's thread store can say of a host's subthread owners, once
+ * `refusesHostChange` has passed the change: a reserved child is a thread the
+ * project does not have yet, or has only just created (no messages), and a
+ * committed one exists. So no row can claim a thread the user already has.
+ * A lookup that throws refuses the change.
+ */
+export async function refusesOwnerThreads(
+  store: string,
+  change: ProfileStoreChange,
+  current: unknown,
+  lookup: ThreadLookup,
+): Promise<boolean> {
+  if (!namesOwners(store, change.key) || 'deleted' in change) return false
+  const before = rowsOf(current) ?? []
+  if (!Array.isArray(change.value)) return false
+  for (const [index, row] of change.value.entries()) {
+    const prior: unknown = before[index]
+    const reserved = index >= before.length
+    const committed = !reserved && isRecord(prior) && prior['pendingCreation'] === true
+    if (!isRecord(row) || (!reserved && (!committed || 'pendingCreation' in row))) continue
+    const { projectId, threadId } = row
+    if (typeof projectId !== 'string' || typeof threadId !== 'string') return true
+    // An id the store cannot name (outside the project) is refused.
+    const thread = await lookup(projectId, threadId).catch(() => undefined)
+    if (thread === undefined) return true
+    if (reserved ? thread !== null && thread.messages > 0 : thread === null) return true
+  }
+  return false
 }
