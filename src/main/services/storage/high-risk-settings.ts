@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
 import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
@@ -16,14 +17,16 @@ import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.t
 
 type Rows = HighRiskConfirmRow[]
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+const recordSchema = z.record(z.string(), z.unknown())
+
+/** The value as a plain record, or null; zod narrows it so no predicate is asserted. */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  const parsed = recordSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
 }
 
 function strings(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string')
-    : []
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
 }
 
 function shellWord(word: string): string {
@@ -49,9 +52,10 @@ function maskSecret(name: string, value: string): string {
  * catalog agent's documented variables (`knownToConfig`) are left out.
  */
 function envLines(value: unknown, hints: ReadonlySet<string>): string {
-  if (!isRecord(value)) return ''
-  return Object.entries(value)
-    .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+  const env = asRecord(value)
+  if (!env) return ''
+  return Object.entries(env)
+    .flatMap(([key, val]) => (typeof val === 'string' ? [[key, val] as const] : []))
     .filter(([key, val]) => !(val === '' && hints.has(key)))
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, val]) => `${key}=${maskSecret(key, val)}`)
@@ -71,13 +75,14 @@ function catalogAgent(agent: Record<string, unknown>): KnownAcpAgent | undefined
 function sandboxText(value: unknown): string {
   if (value === undefined) return 'Copse default sandbox'
   if (value === false) return 'No sandbox: runs with your full account access'
-  if (!isRecord(value)) return 'Copse default sandbox'
-  const lines = [`Network: ${strings(value['allowedDomains']).join(', ') || 'none'}`]
-  if (value['allowMacOsKeychain'] === true) lines.push('Keychain: allowed')
-  if (value['allowMacOsTrustd'] === true) lines.push('Certificate service: allowed')
-  const home = strings(value['homeDirs'])
+  const sandbox = asRecord(value)
+  if (!sandbox) return 'Copse default sandbox'
+  const lines = [`Network: ${strings(sandbox['allowedDomains']).join(', ') || 'none'}`]
+  if (sandbox['allowMacOsKeychain'] === true) lines.push('Keychain: allowed')
+  if (sandbox['allowMacOsTrustd'] === true) lines.push('Certificate service: allowed')
+  const home = strings(sandbox['homeDirs'])
   if (home.length > 0) lines.push(`Home folders: ${home.map((dir) => `~/${dir}`).join(', ')}`)
-  const scratch = strings(value['scratchPaths'])
+  const scratch = strings(sandbox['scratchPaths'])
   if (scratch.length > 0) lines.push(`Writable paths: ${scratch.join(', ')}`)
   return lines.join('\n')
 }
@@ -101,12 +106,14 @@ function row(label: string, value: string, previous?: string): HighRiskConfirmRo
  */
 function acpAgentRows(before: unknown, after: unknown): Rows {
   const prev = new Map<string, Record<string, unknown>>()
-  for (const agent of Array.isArray(before) ? before : []) {
-    if (isRecord(agent) && typeof agent['id'] === 'string') prev.set(agent['id'], agent)
+  for (const item of Array.isArray(before) ? before : []) {
+    const agent = asRecord(item)
+    if (agent && typeof agent['id'] === 'string') prev.set(agent['id'], agent)
   }
   const rows: Rows = []
-  for (const agent of Array.isArray(after) ? after : []) {
-    if (!isRecord(agent) || typeof agent['id'] !== 'string') continue
+  for (const item of Array.isArray(after) ? after : []) {
+    const agent = asRecord(item)
+    if (!agent || typeof agent['id'] !== 'string') continue
     const old = prev.get(agent['id'])
     const name = agentTitle(agent)
     // A catalog agent's own command line (as onboarding and "Add agent" write

@@ -55,12 +55,14 @@ body {
   place-items: center;
   color: var(--warning);
   font-weight: 700;
-  font-size: 15px;
+  font-size: calc(15px * var(--ui-scale));
 }
 
+/* A utility title in the UI face, not the display serif. */
 h1 {
   margin: 2px 0 4px;
-  font-size: 15px;
+  font-family: var(--font-family);
+  font-size: calc(15px * var(--ui-scale));
   font-weight: 600;
   line-height: 1.3;
 }
@@ -68,7 +70,7 @@ h1 {
 .hrc-summary {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   line-height: 1.45;
 }
 
@@ -93,7 +95,7 @@ h1 {
 
 .hrc-row dt {
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
   margin-bottom: 3px;
 }
 
@@ -107,7 +109,7 @@ h1 {
 .hrc-row code,
 .hrc-row del {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -130,7 +132,7 @@ h1 {
 .hrc-note {
   margin: 0;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-scale));
 }
 
 .hrc-buttons {
@@ -147,7 +149,7 @@ button {
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
   cursor: pointer;
 }
