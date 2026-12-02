@@ -328,7 +328,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     const file = join(root, 'pending', 'writes.jsonl')
     const pending = await PendingStoreWrites.load(file, silent)
     const { host: turnHost, broadcast } = host({ pendingStoreWrites: pending })
-    turnHost.storeWrite('config', [{ key: 'automations', value: { runs: 1 } }])
+    turnHost.storeWrite('config', [{ key: 'remote-agent-session:t1', value: { runs: 1 } }])
     assert.ok(existsSync(file), 'kept on disk, for a host that exits before an app comes')
     // An app of another version, or one only asking, is not handed them.
     const other = app()
@@ -345,7 +345,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         {
           t: 'store-write',
           store: 'config',
-          changes: [{ key: 'automations', value: { runs: 1 } }],
+          changes: [{ key: 'remote-agent-session:t1', value: { runs: 1 } }],
           seq: 1,
         },
       ],
