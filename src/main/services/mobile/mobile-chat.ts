@@ -16,6 +16,7 @@ import {
   loadAgentHistory,
 } from '../thread-store.ts'
 import { getSettingsSnapshot } from '../storage/settings-transaction.ts'
+import { protectedReviewHistory } from '../history-recovery.ts'
 import { mobilePromptGrants } from './mobile-prompt-grants.ts'
 import { mobilePlanAuthorityHash } from './mobile-plan-review.ts'
 
@@ -77,13 +78,18 @@ export function initMobileChat(win: BrowserWindow, ipcMain: IpcMain): void {
     const messageId = randomUUID()
     const threadId = command.threadId ?? randomUUID()
     const createThread = command.threadId === null
-    const [thread, history, plan] = createThread
+    const [thread, storedHistory, plan] = createThread
       ? [null, [], null]
       : await Promise.all([
           getProjectThread(command.projectId, threadId),
           loadAgentHistory(command.projectId, threadId),
           getLatestThreadPlan(command.projectId, threadId),
         ])
+    // Freeze what the desktop's protected review would: a rebuilt side chat
+    // keeps an empty sidecar, so its parent prefix comes from recovery.
+    const history = await protectedReviewHistory(storedHistory, thread, (id) =>
+      getProjectThread(command.projectId, id),
+    )
     const planAdmission = admitReviewedMobilePlan(plan, command.planReview)
     if (!planAdmission.ok)
       return {

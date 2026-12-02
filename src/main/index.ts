@@ -1699,10 +1699,17 @@ app
           // user explicitly resend it through protected desktop review.
           if (!grant) return 'cancelled'
           try {
-            const [thread, currentHistory] = await Promise.all([
+            const [thread, storedHistory] = await Promise.all([
               getProjectThread(projectId, threadId),
               loadAgentHistory(projectId, threadId),
             ])
+            // Recover the same way admission froze it, so a rebuilt side
+            // chat's parent prefix survives to dispatch.
+            const currentHistory = grant.createsThread
+              ? storedHistory
+              : await protectedReviewHistory(storedHistory, thread, (id) =>
+                  getProjectThread(projectId, id),
+                )
             const protectedHistory = extendMobilePromptHistory(
               grant.history,
               currentHistory,
