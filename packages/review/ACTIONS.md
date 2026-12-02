@@ -204,3 +204,49 @@ The reviewed preparation script copies the immutable seed into a checkout-privat
 writable store, disables lifecycle scripts and explicitly builds node-pty. Grounding
 is now always fresh and bound to this run/attempt, replacing the
 old 24-hour lookup and dispatch/handoff workflows.
+
+### Required Copse review status
+
+The protected Copse workflow always runs the `correctness` and `ux-sanity`
+lenses, even if repository configuration selects other lenses. The existing
+image-dependent visual lens is separate; screenshot and ordinary CI requirements
+stay in force. For UX, a user-visible interruption or hidden primary action may
+be a contract regression even if intentional and even if all functional tests
+pass. The review must preserve the underlying security or consent requirement.
+
+After successful publication setup, the trusted workflow reports **Copse Reviewer**
+on the reviewed PR head, not the workflow's default-branch commit. Success needs
+structured model completion with a normal stop for every selected reviewer,
+including correctness and UX sanity. Missing, skipped, failed or budget-exhausted
+inference does not earn a pass. Confirmed high/critical findings and material
+line-anchored UX findings (medium or higher, confirmed or high confidence, not
+refuted) block, including findings below the comment cap. The status links to the
+run with the full report.
+
+Roll out in this order:
+
+1. Install a dedicated GitHub App on this repository only, with commit statuses
+   write and pull requests read. Set the repository variable
+   `COPSE_REVIEW_STATUS_APP_ID` and add its private key as
+   `COPSE_REVIEW_STATUS_APP_KEY` in the `copse-review-status` Actions environment.
+   Restrict that environment to
+   the trusted `main` branch; do not share model secrets with it. Leave the
+   ID unset until the App/environment are ready.
+2. Run the trusted trigger against a ready owner-authored PR. Verify a clean
+   result lands on that exact head from the designated App, and that a blocked
+   finding or failed inference produces failure. Test a pushed head and confirm
+   it does not inherit a pass. Use #4325 as the historical UX replay: compare
+   ordinary Send before and after, exercise a long brief, and look for the
+   repeated interruption independently of layout clipping. Include a narrow,
+   justified confirmation as a clean control. Replay locally on a controlled
+   checkout using the real review provider and `--lenses correctness,ux-sanity`;
+   the protected workflow intentionally does not review closed PRs.
+3. Add **Copse Reviewer** to the `main` ruleset's required status checks with
+   this App selected as the expected source. Preserve the existing checks.
+   Do not require it on a merge-queue branch without a consumer for synthetic
+   merge-group SHAs.
+
+Do not enable the rule globally until there is a policy for PRs the protected
+reviewer cannot authorize. Today these include forks, non-owner authors
+(including Dependabot), and `copse-review-skip`. They do not receive a pass.
+Do not widen model credential access just to make the status green.

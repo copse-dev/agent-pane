@@ -56,6 +56,8 @@ on:
         required: false
       RELEASE_APP_PRIVATE_KEY:
         required: false
+      COPSE_REVIEW_STATUS_APP_KEY:
+        required: false
 
 permissions: {}
 
@@ -256,6 +258,7 @@ jobs:
     needs: [authorize, ground]
     environment: copse-review-models
     outputs:
+      verdict: ${{ steps.findings.outputs.verdict }}
       summary-artifact-id: ${{ steps.findings.outputs.summary-artifact-id }}
       summary-artifact-digest: ${{ steps.findings.outputs.summary-artifact-digest }}
       summary-sha256: ${{ steps.findings.outputs.summary-sha256 }}
@@ -344,3 +347,62 @@ jobs:
         env:
           SUMMARY_PUBLISH_TOKEN: ${{ github.token }}
         run: node packages/review/ci/publish-summary.mts
+
+  publish-required-review:
+    needs: [authorize, copse-findings]
+    if: >-
+      ${{ !cancelled() && needs.authorize.outputs.request != '' &&
+      vars.COPSE_REVIEW_STATUS_APP_ID != '' && inputs.preparation == 'copse-pnpm' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
+      github.repository_id == '1274237362' && github.actor_id == '338988' &&
+      github.triggering_actor == 'jonathanKingston' && github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'copse-dev/agent-pane/.github/workflows/review-trigger.yml@refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: copse-review-status
+    permissions: {}
+    steps:
+      - name: Mint the repository-scoped status App token
+        id: status-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.COPSE_REVIEW_STATUS_APP_ID }}
+          private-key: ${{ secrets.COPSE_REVIEW_STATUS_APP_KEY }}
+          permission-statuses: write
+          permission-pull-requests: read
+      - name: Publish the required verdict to the reviewed PR head
+        uses: actions/github-script@v9
+        env:
+          COPSE_REVIEW_REQUEST: ${{ needs.authorize.outputs.request }}
+          COPSE_REVIEW_OUTCOME: ${{ needs.copse-findings.result }}
+          COPSE_REVIEW_VERDICT: ${{ needs.copse-findings.outputs.verdict }}
+        with:
+          github-token: ${{ steps.status-token.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const request = JSON.parse(process.env.COPSE_REVIEW_REQUEST);
+            if (request.repository !== 'copse-dev/agent-pane' ||
+                request.repository !== `${owner}/${repo}` ||
+                !Number.isSafeInteger(request.pr) || request.pr < 1 ||
+                !/^[0-9a-f]{40}$/.test(request.head) || !/^[0-9a-f]{40}$/.test(request.base)) {
+              throw new Error('Invalid required review request');
+            }
+            const { data: pull } = await github.rest.pulls.get({owner, repo, pull_number: request.pr});
+            if (pull.state !== 'open' || pull.draft || pull.user?.id !== 338988 ||
+                pull.head.repo?.id !== 1274237362 || pull.base.repo?.id !== 1274237362 ||
+                pull.base.ref !== 'main' || pull.head.sha !== request.head ||
+                pull.base.sha !== request.base || pull.labels.some(label => label.name === 'copse-review-skip')) {
+              core.notice('No required verdict: the PR is no longer the current eligible review target.');
+              return;
+            }
+            const completed = process.env.COPSE_REVIEW_OUTCOME === 'success';
+            const passed = completed && process.env.COPSE_REVIEW_VERDICT === 'pass';
+            const blocked = completed && process.env.COPSE_REVIEW_VERDICT === 'blocked';
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: request.head,
+              context: 'Copse Reviewer',
+              state: passed ? 'success' : 'failure',
+              description: passed ? 'Correctness and UX inference completed with no blocking findings' :
+                blocked ? 'Copse Reviewer found a merge-blocking issue' : 'Required Copse inference did not complete',
+              target_url: `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${context.runId}`,
+            });

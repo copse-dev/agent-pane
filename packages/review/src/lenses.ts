@@ -151,6 +151,30 @@ export const VISUAL_LENS: Lens = {
   maxSteps: 20,
 }
 
+export const UX_SANITY_LENS: Lens = {
+  id: 'ux-sanity',
+  title: 'Interaction and product judgement',
+  brief: [
+    'Review the ordinary user journey before and after the diff, not merely whether the new UI works.',
+    'Trace entry points, frequency and defaults: does a routine action now interrupt the user with',
+    'a second confirmation, require re-reading or re-entering data, force an awkward scroll,',
+    'or move familiar actions away from the controls people already use?',
+    'For a new modal, review why it must be modal, the first viewport with long realistic content,',
+    'visibility and focus of primary and cancel actions, and the closest established UI pattern.',
+    'Check base-branch product guidance and reachable code. Use screenshots where available; do',
+    'not claim to have seen something you could only infer. Name missing evidence explicitly.',
+    'Treat avoidable repeated friction, hidden actions and material inconsistency with established',
+    'interaction patterns as contract regressions, even when intentional and tests are green.',
+    'Anchor each report at the changed trigger and cite the prior flow or the closest precedent.',
+    'Use medium or higher severity only for a material, evidenced user cost; do not report taste.',
+    'Preserve security and consent invariants. Do not recommend bypassing a protection; judge',
+    'whether the same boundary can be enforced with a proportionate, usable interaction.',
+    'If there is no changed user journey, record that explicitly and finish without a finding.',
+  ].join(' '),
+  classes: ['contract', 'visual'],
+  maxSteps: 24,
+}
+
 export const LENSES: readonly Lens[] = [
   CORRECTNESS_LENS,
   CONTRACTS_LENS,
@@ -160,6 +184,7 @@ export const LENSES: readonly Lens[] = [
   CONCURRENCY_LENS,
   TRANSITIONS_LENS,
   VISUAL_LENS,
+  UX_SANITY_LENS,
 ]
 
 export const DEFAULT_LENS_IDS: readonly string[] = [CORRECTNESS_LENS.id]
