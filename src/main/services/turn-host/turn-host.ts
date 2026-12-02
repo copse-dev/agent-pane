@@ -29,7 +29,7 @@ import {
 import type { ThreadWriterClaimResult } from '../thread-writer-lease.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
 import { TurnTranscriptWriter } from '../turn-transcript-writer.ts'
-import { HostApprovals } from './host-approvals.ts'
+import { HostApprovals, type HostPhoneDecisions } from './host-approvals.ts'
 import { HostTaskSupervisor, type HostTaskCall } from './host-task-supervisor.ts'
 import {
   listBackgroundProcessPids,
@@ -144,6 +144,11 @@ export interface TurnHostDependencies {
    * never runs that minute again and finds the phone port free.
    */
   handedBack?: () => Promise<void>
+  /**
+   * Where a paired phone the host serves while no app is open sees and
+   * answers this host's approvals and questions (R7).
+   */
+  phoneDecisions?: HostPhoneDecisions
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -199,9 +204,7 @@ export class TurnHost {
   /** The app wrote the profile since this host last read it. */
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
-  private readonly approvals = new HostApprovals((message) => {
-    this.broadcastTo(message)
-  })
+  private readonly approvals: HostApprovals
   /** Background commands' task records, which the app keeps (H7). */
   readonly tasks = new HostTaskSupervisor((call) =>
     this.approvals.callTaskSupervisor(...this.callOwner(call), call),
@@ -209,6 +212,13 @@ export class TurnHost {
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
+    this.approvals = new HostApprovals(
+      (message) => {
+        this.broadcastTo(message)
+      },
+      undefined,
+      deps.phoneDecisions,
+    )
     this.transcripts = new TurnTranscriptWriter({
       // The thread's files are the record; attached apps also get the stream.
       forward: (threadId, chunk, stamp): void => {

@@ -34,6 +34,7 @@ import { installReadOnlyProfile } from '../turn-worker/worker-profile.ts'
 import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
 import type { TurnHost, TurnHostDependencies } from './turn-host.ts'
+import type { HostPhoneDecisions } from './host-approvals.ts'
 import {
   copseAppOpen,
   HostSchedules,
@@ -45,6 +46,7 @@ import {
   MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
   mobileServedAfterQuit,
 } from './host-mobile.ts'
+import { HostPhoneMessages } from './host-phone-messages.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
 
@@ -205,6 +207,7 @@ async function main(): Promise<number> {
       done.resolve(undefined)
     },
     pendingStoreWrites: pending,
+    phoneDecisions: await phoneDecisions(),
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()
@@ -338,15 +341,92 @@ async function startSchedules(host: TurnHost, userDataPath: string): Promise<Hos
   return schedules
 }
 
+/** The registry the phone's Mobile Companion reads, served from here while no app is open (R7). */
+async function phoneDecisions(): Promise<HostPhoneDecisions> {
+  const [
+    { humanDecisions, humanDecisionActor, humanDecisionSource },
+    { trackPendingQuestions },
+    { recordDecision },
+  ] = await Promise.all([
+    import('../human-decisions.ts'),
+    import('../ask-user.ts'),
+    import('../security/decision-log-store.ts'),
+  ])
+  return {
+    decisions: humanDecisions,
+    trackQuestions: trackPendingQuestions,
+    // As the app's prompt logs a phone's answers (ask-user.ts).
+    questionsAnswered: (projectId, threadId, device): void => {
+      recordDecision({
+        projectId,
+        threadId,
+        kind: 'ask-user',
+        actor: humanDecisionActor(device),
+        verdict: 'approved',
+        subject: 'Answered agent questions',
+        source: humanDecisionSource(device),
+      })
+    },
+  }
+}
+
 /**
  * Serve the paired phones from here while no app is open and the user asked
  * for it (R7 step 1). The app's own listener takes over when it attaches.
  */
 async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMobile> {
-  const [{ getSetting }, { mobileCompanionEnabled, startHostMobileServer }] = await Promise.all([
+  const [
+    { getSetting },
+    { mobileCompanionEnabled, startHostMobileServer },
+    { setMobileChatSubmitter },
+    { getThreadMeta, updateMetaOrThrow },
+    { createHeadlessAutomationRun },
+    { loadThreadSelection },
+  ] = await Promise.all([
     import('../storage/settings.ts'),
     import('../mobile/host-mobile-server.ts'),
+    import('../mobile/mobile-chat.ts'),
+    import('../thread-store.ts'),
+    import('../automations/headless-message-assembler.ts'),
+    import('../agent-dispatcher.ts'),
   ])
+  // A message from the phone runs here as a turn the host holds, as a
+  // schedule's does; its approvals and questions go to the phone.
+  const messages = new HostPhoneMessages({
+    busy: (projectId, threadId): boolean => host.runsThread(projectId, threadId),
+    exists: async (projectId, threadId): Promise<boolean> =>
+      (await getThreadMeta(projectId, threadId)) !== null,
+    run: async (projectId, threadId, text): Promise<void> => {
+      const run = createHeadlessAutomationRun(projectId, threadId)
+      await run.appendUserMessage(text)
+      await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
+      try {
+        await host.runScheduledTurn(
+          {
+            projectId,
+            threadId,
+            // The chat's model and reasoning, as the renderer would send them.
+            // No execution mode: a turn without the chat open runs Copse managed.
+            payload: {
+              userContent: text,
+              invokedSkills: [],
+              priorTodos: [],
+              ...(await loadThreadSelection(projectId, threadId)),
+            },
+          },
+          run.host,
+        )
+        await run.flush()
+        await updateMetaOrThrow(projectId, threadId, { status: 'idle' })
+      } catch (error) {
+        await run.flush().catch(() => undefined)
+        await updateMetaOrThrow(projectId, threadId, { status: 'error' }).catch(() => undefined)
+        throw error
+      }
+    },
+    log,
+  })
+  setMobileChatSubmitter((message) => messages.submit(message))
   const mobile = new HostMobile({
     // A retiring host serves no phone: the newer app it makes way for does.
     wanted: (): boolean =>
