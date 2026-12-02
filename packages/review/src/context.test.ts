@@ -90,6 +90,28 @@ describe('splitDiff', () => {
 })
 
 describe('budgetFileDiffs', () => {
+  it('keeps user-facing confirmation and Send entry points ahead of docs in a UX review', () => {
+    const patch = (path: string) =>
+      `diff --git a/${path} b/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${'a'.repeat(3000)}\n+${'b'.repeat(3000)}\n`
+    const raw = splitDiff(
+      [
+        'docs/oversized.md',
+        'schemas/api.ts',
+        'src/renderer/controller/message-queue.ts',
+        'src/main/services/storage/settings-consent.ts',
+      ]
+        .map(patch)
+        .join(''),
+    )
+    const normal = budgetFileDiffs(raw, 12_000)
+    const ux = budgetFileDiffs(raw, 12_000, true)
+    assert.ok(ux.find((file) => file.path.endsWith('message-queue.ts'))?.text)
+    assert.ok(ux.find((file) => file.path.endsWith('settings-consent.ts'))?.text)
+    assert.ok(ux.find((file) => file.path.endsWith('oversized.md'))?.dropped)
+    assert.ok(normal.find((file) => file.path.endsWith('oversized.md'))?.text)
+    assert.ok(ux.reduce((total, file) => total + file.text.length, 0) <= 12_000)
+  })
+
   it('drops low-signal and binary files but keeps them listed', () => {
     const files = budgetFileDiffs(splitDiff(SAMPLE_DIFF), 10_000)
     const dropped = files.filter((file) => file.dropped !== undefined).map((file) => file.path)

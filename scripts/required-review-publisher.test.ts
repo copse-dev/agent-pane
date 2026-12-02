@@ -42,7 +42,12 @@ const statusSchema = z.object({
   description: z.string(),
 })
 
-async function publish(livePull: unknown, outcome = 'success', verdict = 'pass') {
+async function publish(
+  livePull: unknown,
+  outcome = 'success',
+  verdict = 'pass',
+  productDecision = 'skipped',
+) {
   const published: Array<z.infer<typeof statusSchema>> = []
   const run: unknown = runInNewContext(`(async () => {\n${script}\n})()`, {
     context: { repo: { owner: 'copse-dev', repo: 'agent-pane' }, runId: 10 },
@@ -52,6 +57,7 @@ async function publish(livePull: unknown, outcome = 'success', verdict = 'pass')
         COPSE_REVIEW_REQUEST: JSON.stringify(request),
         COPSE_REVIEW_OUTCOME: outcome,
         COPSE_REVIEW_VERDICT: verdict,
+        COPSE_REVIEW_PRODUCT_DECISION: productDecision,
         GITHUB_SERVER_URL: 'https://github.com',
       },
     },
@@ -99,6 +105,29 @@ describe('required Copse status publisher', () => {
       assert.equal(result?.state, 'failure')
       assert.match(result?.description ?? '', new RegExp(message))
     }
+  })
+
+  it('requires a protected decision, without a way to waive incomplete inference or a defect', async () => {
+    for (const result of ['skipped', 'failure', 'cancelled']) {
+      const [status] = await publish(pull, 'success', 'needs-decision', result)
+      assert.equal(status?.state, 'failure')
+      assert.match(status?.description ?? '', /owner product decision/)
+    }
+    const [approved] = await publish(pull, 'success', 'needs-decision', 'success')
+    assert.equal(approved?.state, 'success')
+    for (const verdict of ['blocked', 'incomplete']) {
+      const [status] = await publish(pull, 'success', verdict, 'success')
+      assert.equal(status?.state, 'failure')
+    }
+    assert.deepEqual(
+      await publish(
+        { ...pull, head: { ...pull.head, sha: 'c'.repeat(40) } },
+        'success',
+        'needs-decision',
+        'success',
+      ),
+      [],
+    )
   })
 
   it('never posts on stale, opted-out, fork, draft or wrong-author pull requests', async () => {

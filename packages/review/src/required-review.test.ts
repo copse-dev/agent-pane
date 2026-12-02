@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { requiredReviewVerdict } from '../ci/required-review.mts'
+import { requiredReviewVerdict, uxReviewSignalsFromPatch } from '../ci/required-review.mts'
 import { findingSchema } from './finding.ts'
 import { lensSystemPrompt, resolveLenses, UX_SANITY_LENS } from './lenses.ts'
 
@@ -22,6 +22,7 @@ const clean = {
   version: 2,
   stage0: { headCommit: head, dirtyWorkingTree: false },
   reviews,
+  context: { dropped: [] },
   models: [{ role: 'reviewer', model: 'review-model', provider: 'openrouter' }],
   findings: [],
   appendix: [],
@@ -92,9 +93,81 @@ describe('required Copse inference', () => {
     }
   })
 
+  const newModal = [
+    'diff --git a/src/main/prompt.ts b/src/main/prompt.ts',
+    '--- a/src/main/prompt.ts',
+    '+++ b/src/main/prompt.ts',
+    '@@ -0,0 +12,1 @@',
+    '+  const view = new BrowserWindow({ modal: true })',
+  ].join('\n')
+
+  it('sends a security-versus-friction trade-off to its own outcome', () => {
+    const tradeoff = {
+      ...complete,
+      lens: 'ux-sanity',
+      completion: {
+        ...complete.completion,
+        productTradeoff: 'Every desktop send waits; isolated entry verifies the submitted text.',
+      },
+    }
+    assert.equal(
+      requiredReviewVerdict(JSON.stringify({ ...clean, reviews: [reviews[0], tradeoff] }), head),
+      'needs-decision',
+    )
+    assert.equal(requiredReviewVerdict(JSON.stringify(clean), head, newModal), 'needs-decision')
+    assert.equal(
+      requiredReviewVerdict(JSON.stringify({ ...clean, findings: [regression] }), head, newModal),
+      'blocked',
+    )
+    assert.equal(
+      requiredReviewVerdict(JSON.stringify({ ...clean, reviews: [] }), head, newModal),
+      'incomplete',
+    )
+  })
+
+  it('identifies production entry points and counts click-through spread, not code comments', () => {
+    const change = (path: string, added: string) =>
+      `diff --git a/${path} b/${path}\n+++ b/${path}\n@@ -4,0 +5,1 @@\n+${added}\n`
+    assert.deepEqual(uxReviewSignalsFromPatch(newModal), [
+      { path: 'src/main/prompt.ts', line: 12, reason: 'new window' },
+    ])
+    assert.equal(
+      uxReviewSignalsFromPatch(change('src/main/send.ts', 'await promptReview.review(payload)'))[0]
+        ?.reason,
+      'new wait on a protected prompt',
+    )
+    assert.equal(
+      uxReviewSignalsFromPatch(
+        change('src/main/action.ts', 'await dialog.showMessageBox(owner, detail)'),
+      )[0]?.reason,
+      'new confirmation call',
+    )
+    const tests = ['a', 'b', 'c'].map((name) =>
+      change(`tests/e2e/${name}.e2e.ts`, 'await acceptProtectedPrompt()'),
+    )
+    assert.equal(uxReviewSignalsFromPatch(tests.slice(0, 2).join('')).length, 0)
+    assert.equal(uxReviewSignalsFromPatch(tests.join('')).length, 3)
+    assert.equal(
+      uxReviewSignalsFromPatch(change('src/main/prompt.ts', '// new BrowserWindow(options)'))
+        .length,
+      0,
+    )
+  })
+
   it('never passes model-free, incomplete, budget-exhausted or stale reports', () => {
     for (const review of [
       { ...clean, reviews: [] },
+      {
+        ...clean,
+        context: {
+          dropped: [
+            {
+              path: 'src/main/services/storage/settings-consent.ts',
+              reason: 'diff budget exhausted',
+            },
+          ],
+        },
+      },
       { ...clean, models: [] },
       { ...clean, models: [{ ...clean.models[0], provider: 'mock' }] },
       { ...clean, reviews: [{ ...complete, lens: 'correctness' }] },
@@ -116,5 +189,7 @@ describe('required Copse inference', () => {
     assert.match(prompt, /first viewport with long realistic content/)
     assert.match(prompt, /closest established UI pattern/)
     assert.match(prompt, /Preserve security and consent invariants/)
+    assert.match(prompt, /raw JSON/)
+    assert.match(prompt, /finish_review\.productTradeoff/)
   })
 })

@@ -58,6 +58,8 @@ on:
         required: false
       COPSE_REVIEW_STATUS_APP_KEY:
         required: false
+      COPSE_REVIEW_DECISION_ENV_CONFIGURED:
+        required: false
 
 permissions: {}
 
@@ -348,8 +350,32 @@ jobs:
           SUMMARY_PUBLISH_TOKEN: ${{ github.token }}
         run: node packages/review/ci/publish-summary.mts
 
-  publish-required-review:
+  product-decision:
+    name: Owner UX decision (PR ${{ fromJSON(needs.authorize.outputs.request).pr }})
     needs: [authorize, copse-findings]
+    if: >-
+      ${{ needs.authorize.outputs.request != '' && needs.copse-findings.result == 'success' &&
+      needs.copse-findings.outputs.verdict == 'needs-decision' &&
+      vars.COPSE_REVIEW_HUMAN_DECISIONS == 'true' &&
+      vars.COPSE_REVIEW_STATUS_APP_ID != '' && inputs.preparation == 'copse-pnpm' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
+      github.repository_id == '1274237362' && github.actor_id == '338988' &&
+      github.triggering_actor == 'jonathanKingston' && github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'copse-dev/agent-pane/.github/workflows/review-trigger.yml@refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: copse-review-product-decision
+    permissions: {}
+    steps:
+      - name: Confirm the protected decision environment was provisioned
+        env:
+          COPSE_REVIEW_DECISION_ENV_CONFIGURED: ${{ secrets.COPSE_REVIEW_DECISION_ENV_CONFIGURED }}
+        run: |
+          test "$COPSE_REVIEW_DECISION_ENV_CONFIGURED" = true || exit 1
+          echo 'A protected owner decision was recorded for this review attempt.'
+
+  publish-required-review:
+    needs: [authorize, copse-findings, product-decision]
     if: >-
       ${{ !cancelled() && needs.authorize.outputs.request != '' &&
       vars.COPSE_REVIEW_STATUS_APP_ID != '' && inputs.preparation == 'copse-pnpm' &&
@@ -376,6 +402,7 @@ jobs:
           COPSE_REVIEW_REQUEST: ${{ needs.authorize.outputs.request }}
           COPSE_REVIEW_OUTCOME: ${{ needs.copse-findings.result }}
           COPSE_REVIEW_VERDICT: ${{ needs.copse-findings.outputs.verdict }}
+          COPSE_REVIEW_PRODUCT_DECISION: ${{ needs.product-decision.result }}
         with:
           github-token: ${{ steps.status-token.outputs.token }}
           script: |
@@ -396,13 +423,17 @@ jobs:
               return;
             }
             const completed = process.env.COPSE_REVIEW_OUTCOME === 'success';
-            const passed = completed && process.env.COPSE_REVIEW_VERDICT === 'pass';
+            const needsDecision = completed && process.env.COPSE_REVIEW_VERDICT === 'needs-decision';
+            const approved = needsDecision && process.env.COPSE_REVIEW_PRODUCT_DECISION === 'success';
+            const passed = approved || (completed && process.env.COPSE_REVIEW_VERDICT === 'pass');
             const blocked = completed && process.env.COPSE_REVIEW_VERDICT === 'blocked';
             await github.rest.repos.createCommitStatus({
               owner, repo, sha: request.head,
               context: 'Copse Reviewer',
               state: passed ? 'success' : 'failure',
-              description: passed ? 'Correctness and UX inference completed with no blocking findings' :
+              description: approved ? 'Correctness and UX inference completed; product decision approved' :
+                needsDecision ? 'Copse Reviewer requires an owner product decision' :
+                passed ? 'Correctness and UX inference completed with no blocking findings' :
                 blocked ? 'Copse Reviewer found a merge-blocking issue' : 'Required Copse inference did not complete',
               target_url: `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${context.runId}`,
             });

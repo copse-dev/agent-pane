@@ -186,3 +186,22 @@ gh workflow run review-model-bench.yml --ref main -f profile=openrouter-luna -f 
 Experiment-branch dispatches are skipped; new corpus cases become available after merging.
 Results are uploaded as `copse-review-model-bench`
 from `bench-results/review-model/`.
+
+## Interaction review shadow corpus
+
+`ux-cases/` has three small positives reduced from Copse PR #4325: a confirmation
+on ordinary Send, raw JSON as review-thread confirmation copy, and a whole-value
+settings dump. A narrow one-time paired-phone consent case is the clean control.
+The cases are separate from the default correctness corpus and do not change its
+baseline. They are not Electron screenshots and do not measure live UI layout.
+
+```bash
+# Exercise the harness and the known outcomes with scripted responses.
+pnpm run bench:review --cases benchmarks/review/ux-cases --lenses ux-sanity --mock --no-verify
+# Then measure the selected live model against the same snapshots.
+pnpm run bench:review --cases benchmarks/review/ux-cases --lenses ux-sanity --provider openrouter --model openai/gpt-6-luna --max-steps 24 --no-verify
+```
+
+A mock pass only validates the harness. Before requiring the check, also
+compare the full historical diff of #4325 and the open fix/control PRs in
+[the rollout runbook](../../packages/review/ACTIONS.md#product-decisions-and-shadow-validation).

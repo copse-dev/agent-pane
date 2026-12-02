@@ -250,3 +250,45 @@ Do not enable the rule globally until there is a policy for PRs the protected
 reviewer cannot authorize. Today these include forks, non-owner authors
 (including Dependabot), and `copse-review-skip`. They do not receive a pass.
 Do not widen model credential access just to make the status green.
+
+#### Product decisions and shadow validation
+
+A material UX/security trade-off is **needs-decision**, not a clean result.
+The model explains the affected flow and frequency, what boundary it protects,
+and the product decision. Independently, added native confirmations, new
+windows, waits on protected Send, and extra click-through in three or more E2E
+specs can require a decision even if the model found nothing. These are
+heuristics, not findings. A confirmed blocker or incomplete model review
+cannot be waived through the decision job. Inference gives UX at least 24 tool
+steps without raising the other lenses' limits. Changed UI entry points get
+first claim on the diff budget; if they were omitted, the status cannot pass.
+
+For an owner decision, provision a separate
+`copse-review-product-decision` environment restricted to trusted `main`,
+with the owner as required reviewer and administrative bypass disabled. Add
+`COPSE_REVIEW_DECISION_ENV_CONFIGURED=true` **only** as a secret in that
+environment. After testing that it actually waits for owner approval, enable
+`COPSE_REVIEW_HUMAN_DECISIONS=true` as a repository variable. Without this
+setup, needs-decision remains a blocking result. The workflow records approval
+for the same run and reviewed head, checks live freshness before publication,
+and does not accept a PR label as approval.
+
+Before making the status required, replay these comparisons without giving
+the model retrospective review comments. Record exact revisions, model route,
+tool availability, findings, omitted paths and verdict for each run.
+
+| PR                                                         | Expected shadow result                                                                                                                                                                                                                                    |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#4325](https://github.com/copse-dev/agent-pane/pull/4325) | Identify ordinary Send friction, JSON confirmation detail and the whole settings dump. Needs a decision on the security trade-off; raw or unbounded copy is an independent defect. A red run caused only by incomplete inference does not count as a hit. |
+| [#4623](https://github.com/copse-dev/agent-pane/pull/4623) | Acknowledge routine Send no longer opens a window by default; assess the broader security-default trade-off explicitly.                                                                                                                                   |
+| [#4622](https://github.com/copse-dev/agent-pane/pull/4622) | Recognise that model-cache discovery no longer prompts and the whole-value dump is gone. Treat real macOS sizing as unverified unless observed.                                                                                                           |
+| [#4612](https://github.com/copse-dev/agent-pane/pull/4612) | Do not treat one-time consent for background phone authority as redundant UX. A heuristic may call for a product decision; that is not a finding.                                                                                                         |
+
+Add #4614 (phone Send must not clear the draft before durable acceptance)
+and #4607 (Windows must not be asked to enable an unsupported background
+feature) as additional positive controls for ordinary-flow regressions.
+
+See [the reduced corpus](../../benchmarks/review/README.md#interaction-review-shadow-corpus)
+for an offline smoke test and a controlled real-model comparison. Use the
+benchmark or read-only `copse-review` CLI for shadow tests; do not change live
+PR statuses or labels during the comparison.

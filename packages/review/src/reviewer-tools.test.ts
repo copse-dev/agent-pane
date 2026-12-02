@@ -768,6 +768,31 @@ describe('reviewer tools', () => {
     }
   })
 
+  it('keeps a bounded completion when an otherwise valid model exceeds the text budget', async () => {
+    const executor = createReviewerToolExecutor(host)
+    const productTradeoff = 'Every Send waits; the separate prompt window verifies the text.'
+    assert.match(
+      toolText(
+        await executor.execute(
+          'finish_review',
+          {
+            checked: 'Checked the path. '.repeat(140),
+            couldNotVerify: 'Coverage limitation. '.repeat(140),
+            productTradeoff,
+          },
+          signal,
+          'long-done',
+        ),
+      ),
+      /completion recorded/,
+    )
+    const result = executor.completion()
+    assert.ok(result)
+    assert.ok(result.checked.length <= 800)
+    assert.ok(result.couldNotVerify.length <= 800)
+    assert.equal(result.productTradeoff, productTradeoff)
+  })
+
   it('requires a structured completion and refuses tool calls after it', async () => {
     const executor = createReviewerToolExecutor(host)
     assert.equal(executor.completion(), null)
