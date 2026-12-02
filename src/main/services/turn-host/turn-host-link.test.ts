@@ -342,6 +342,8 @@ describe('TurnHostLink', () => {
       connected = up
     })
     await kept.promise
+    // Every pending callback runs first, so a link that did not wait would be connected.
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(connected, false, 'still waiting for the end of the handover')
     sayAttached()
     await connecting

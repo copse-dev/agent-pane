@@ -248,7 +248,8 @@ export class TurnHostLink {
       this.lost()
     }
     // A host of this version ends its answer to `attach` with `attached`, after
-    // the writes it kept while no app was here: connected means they are saved.
+    // the writes it kept while no app was here: connected means they have been
+    // applied (a settings write's save to disk may settle a little later).
     if (this.ready) await Promise.race([attached, silent])
     clearTimeout(timer)
     // The app may have written the profile after the host read it and before

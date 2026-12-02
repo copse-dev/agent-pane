@@ -371,7 +371,8 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'attach' }, peer.client)
     // The run's records reach the attached app as it writes them.
     turnHost.storeWrite('config', [{ key: 'automations', value: { lastRunAt: 1 } }])
-    await Promise.resolve()
+    // Every pending callback runs first, so a host that did not wait would have said it.
+    await new Promise((resolve) => setImmediate(resolve))
     assert.ok(!peer.sent.some((m) => m.t === 'attached'), 'not while the minute runs')
     minute.resolve(undefined)
     await until(() => peer.sent.some((m) => m.t === 'attached'), 'the end of the handover')
