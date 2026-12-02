@@ -1,5 +1,6 @@
 import type { HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
+import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
 import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
 
 /**
@@ -227,7 +228,13 @@ export function highRiskSettingRows(
     }
     const list = ALLOW_LISTS[key]
     if (list) {
-      const had = new Set(strings(before))
+      // Compare with what is in force now: an empty or unset web allow-list
+      // means the shipped defaults, which Settings writes back on first save.
+      const effective =
+        key === 'webAllowedOrigins'
+          ? webAllowedOriginsWithDefaults(strings(before))
+          : strings(before)
+      const had = new Set(effective)
       const added = strings(value).filter((item) => !had.has(item))
       if (added.length > 0) rows.push({ label: `Added to ${list}`, value: added.join('\n') })
       continue
