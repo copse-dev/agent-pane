@@ -536,7 +536,7 @@ async function testScenarioDependency(): Promise<Pick<TurnHostDependencies, 'tes
   if (!__COPSE_TEST_SCENARIOS__ || process.env['COPSE_E2E'] !== '1') return {}
   const { runTestScenarioOp, seedTestScenarios } = await import('./turn-host-test-scenarios.ts')
   const seeded = process.env['COPSE_E2E_HOST_SCENARIOS']
-  if (seeded) seedTestScenarios(seeded)
+  if (seeded) await seedTestScenarios(seeded)
   return { testScenario: runTestScenarioOp }
 }
 
