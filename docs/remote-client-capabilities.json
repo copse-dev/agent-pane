@@ -330,6 +330,7 @@
       "settings:set",
       "settings:set-key",
       "settings:revoke-sandbox-read-folder",
+      "settings:set-schedules-run-while-closed",
       "settings:set-security",
       "settings:update",
       "settings:validate-key",
