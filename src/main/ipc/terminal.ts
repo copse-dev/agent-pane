@@ -2,7 +2,11 @@ import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import {
+  unsandboxedHostApprovals,
+  unsandboxedTerminalConfirmation,
+} from '../services/high-risk-confirmations.ts'
 import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
 import { getProjectRoot } from '../services/workspace.ts'
 import { z } from 'zod'
@@ -112,12 +116,17 @@ export function initTerminal(win: BrowserWindow): () => void {
       const execution = await resolveTerminalRoot(meta)
       // Every integrated PTY is unsandboxed. A renderer compromise can call
       // terminal:create directly, so the in-renderer Shells button is not consent.
-      const confirmed = await confirmNativeAction(event.sender, {
-        title: 'Open an unsandboxed terminal?',
-        detail: `Open a terminal in ${JSON.stringify(execution.root)}? Commands entered in this terminal run with the account's filesystem and network access outside the project sandbox.`,
-        approveLabel: 'Open terminal',
-      })
-      if (!confirmed) throw new Error('Terminal access was not confirmed')
+      // This is a high-risk action, asked in Copse's own window once per folder
+      // per run. Once a terminal is open the renderer can type into it, so
+      // asking again for a second tab in the same folder would protect nothing.
+      if (!unsandboxedHostApprovals.has('terminal', execution.root)) {
+        const confirmed = await confirmHighRiskAction(
+          event.sender,
+          unsandboxedTerminalConfirmation(execution.root),
+        )
+        if (!confirmed) throw new Error('Terminal access was not confirmed')
+        unsandboxedHostApprovals.add('terminal', execution.root)
+      }
       const create = async (): Promise<{
         sessionId: string
         checkoutMode: Awaited<ReturnType<typeof resolveTerminalRoot>>['checkoutMode']

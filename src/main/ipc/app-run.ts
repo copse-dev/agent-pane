@@ -11,7 +11,11 @@ import { getAppRunService } from '../services/app-run/app-run-service.ts'
 import { assertMainFrameSender, parseIpcArgs } from './ipc-guards.ts'
 import { runAppProcess } from '../services/app-run/app-run-process.ts'
 import { homedir } from 'node:os'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import {
+  hostToolingConfirmation,
+  unsandboxedHostApprovals,
+} from '../services/high-risk-confirmations.ts'
 import type { AppRunOwner } from '@shared/types/app-run.ts'
 
 export function initAppRun(win: BrowserWindow): () => void {
@@ -34,12 +38,14 @@ export function initAppRun(win: BrowserWindow): () => void {
     action: string,
   ): Promise<void> {
     const root = await service.confirmationRoot(owner)
-    const confirmed = await confirmNativeAction(sender, {
-      title: 'Run app tooling outside the sandbox?',
-      detail: `${action}\n\nCheckout: ${JSON.stringify(root)}\n\nApp tooling may run project build scripts with your account's access.`,
-      approveLabel: 'Continue',
-    })
-    if (!confirmed) throw new Error('App operation was not confirmed')
+    if (!unsandboxedHostApprovals.has('app-tooling', root)) {
+      const confirmed = await confirmHighRiskAction(
+        sender,
+        hostToolingConfirmation('app', action, root),
+      )
+      if (!confirmed) throw new Error('App operation was not confirmed')
+      unsandboxedHostApprovals.add('app-tooling', root)
+    }
     if ((await service.confirmationRoot(owner)) !== root) {
       throw new Error('The app checkout changed during confirmation')
     }

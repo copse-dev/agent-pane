@@ -266,6 +266,17 @@ The \`subthreads\` tool asks once for **Allow subthread orchestration?** Its sep
 
 Protected human review (the isolated "Review the prompt Copse will send" window) and the native confirmation dialogs (`confirmNativeAction`: in-app approval answers, setting changes and other renderer-requested actions) are experimental and off by default: Settings → Experimental → **Confirm outside the chat window** (`protectedConfirmationsEnabled`). With it off, a prompt that would open that window is accepted exactly as the chat sent it, as if Send were pressed without edits, and `confirmNativeAction` approves without a dialog, leaving the in-app question as the only one. One-use grants for phone, schedule and first subthread prompts are unchanged.
 
+A short list of renderer-requested actions is confirmed in Copse's own small window (`confirmHighRiskAction`, `src/main/windows/high-risk-confirm.ts`) whether that switch is on or off, because a hijacked chat view could otherwise turn them into code execution or a credential leak. The window has its own session partition, no network, no navigation and a preload that can only answer or resize it, and main renders its text. The list, and why each is on it:
+
+- **How an agent starts**: an ACP agent's command line, environment, sandbox (including none) or permission mode. Copse spawns that command with the user's access. A catalog agent added exactly as Copse writes it, and empty placeholders for its documented variables, are not asked about. Title, model, options and the probe cache never are.
+- **Loosened sandbox and approval settings**, only in the loosening direction from the effective value: shell auto-approval above the default, additions to unsandboxed commands, SSH hosts, package registries, web origins or provider hosts, read-only MCP tools without asking, project hooks, turning off the safety classifier or a chosen read-only default, the SSH agent for commits, and the GitHub credential broker.
+- **Where credentials go**: a new or changed custom provider endpoint (it receives prompts and the stored key), the cloud agent server URL, and an HTTP MCP server that keeps a saved header.
+- **Code from outside the app**: saving a stdio MCP server, trusting a project or starting its MCP servers after their configuration changed, and installing or updating a plugin.
+- **Running outside the sandbox**: opening a terminal, or app or Xcode tooling, asked once per folder until Copse quits (an open terminal already accepts typed input from the chat view, so asking again for a second tab would protect nothing).
+- **Standing permissions**: "Always allow" for tools, a remembered approval, environment permissions, an automation gaining a tool grant, and giving a phone control access.
+
+Everything else, including prompts, one-off approvals, GitHub writes, external links, thread deletion, other settings and saving an API key (the renderer cannot read stored keys back), relies on the in-app question and the main-process checks.
+
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client
 may approve once or deny an exact pending standard shell-command, web-origin request or bounded worktree-preparation session/request/revision; it cannot create remembered

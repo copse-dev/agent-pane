@@ -39,6 +39,8 @@ import {
 import { storageGet } from '../services/storage/storage.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import { workspaceTrustConfirmation } from '../services/high-risk-confirmations.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import {
   assertMainFrameSender,
@@ -54,17 +56,6 @@ export function storedWorkspaceProjects(): WorkspaceProjectRef[] {
     if (typeof path !== 'string') return []
     return [typeof sshHost === 'string' ? { path, sshHost } : { path }]
   })
-}
-
-function trustConfirmation(
-  root: string,
-  configs: unknown,
-): { title: string; detail: string; approveLabel: string } {
-  return {
-    title: 'Trust this workspace?',
-    detail: `Trust ${root} and allow its project MCP servers to start? Project configuration can run commands with your account's access.\n\nProject MCP configuration:\n${JSON.stringify(configs, null, 2)}`,
-    approveLabel: 'Trust workspace',
-  }
 }
 
 export function registerWorkspaceHandlers(
@@ -251,7 +242,12 @@ export function registerWorkspaceHandlers(
       // is a privileged action — only the main frame may request it (issue #100).
       if (trusted) {
         const consent = await readProjectMcpConsent(root)
-        if (!(await confirmNativeAction(event.sender, trustConfirmation(root, consent.configs))))
+        if (
+          !(await confirmHighRiskAction(
+            event.sender,
+            workspaceTrustConfirmation(root, consent.configs),
+          ))
+        )
           throw new IpcValidationError('Workspace trust was not confirmed')
         if (getWorkspaceRoot() !== root)
           throw new IpcValidationError('Workspace changed during confirmation')
@@ -287,7 +283,12 @@ export function registerWorkspaceHandlers(
     // The renderer's click is not a user gesture main can trust, so trusting from a
     // prompt takes the same native confirmation and MCP consent as workspace:set-trusted.
     const consent = await readProjectMcpConsent(root)
-    if (!(await confirmNativeAction(event.sender, trustConfirmation(root, consent.configs))))
+    if (
+      !(await confirmHighRiskAction(
+        event.sender,
+        workspaceTrustConfirmation(root, consent.configs),
+      ))
+    )
       throw new IpcValidationError('Workspace trust was not confirmed')
     if (pendingWorkspaceTrustOffer(id) !== root)
       throw new IpcValidationError('That prompt no longer offers trust')
