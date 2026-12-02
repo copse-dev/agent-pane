@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { networkInterfaces } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import { z } from 'zod'
@@ -11,6 +11,7 @@ import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-jso
 import { MOBILE_PORT as PORT } from '../../src/main/services/mobile/mobile-server.ts'
 import { copseDataRoot, copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
 import { turnHostPids } from './helpers/turn-host-processes.ts'
@@ -44,6 +45,42 @@ const PHONE_REPLY = 'Nothing else: the check is the last step.'
 const token = randomBytes(32).toString('hex')
 const lan = join(copseDataRoot(), 'lan')
 let origin = ''
+let fixtureDir = ''
+
+const fixtureAnswer = z.object({
+  type: z.literal('request'),
+  id: z.string(),
+  ok: z.boolean(),
+  error: z.string().optional(),
+})
+
+/**
+ * Press the main window's close button through the e2e shell's fixture, as a
+ * user closes Copse. The page's own `window.close()` skips the preventable
+ * `close` event the app's quit handling runs on.
+ */
+async function pressCloseButton(): Promise<void> {
+  const id = randomUUID()
+  writeFileSync(join(fixtureDir, 'request.json'), JSON.stringify({ id, action: 'close' }))
+  const answered = (): z.infer<typeof fixtureAnswer> | undefined => {
+    const path = join(fixtureDir, 'events.jsonl')
+    if (!existsSync(path)) return undefined
+    return readFileSync(path, 'utf8')
+      .split('\n')
+      .flatMap((line) => {
+        const event = safeJsonParse(line, decodeWithSchema(fixtureAnswer))
+        return event === null ? [] : [event]
+      })
+      .find((event) => event.id === id)
+  }
+  await browser.waitUntil(() => answered() !== undefined, {
+    timeout: 10_000,
+    interval: 50,
+    timeoutMsg: 'the shell fixture did not press the close button',
+  })
+  const answer = answered()
+  assert.equal(answer?.ok, true, `close failed: ${answer?.error ?? ''}`)
+}
 
 /** A private IPv4 address of this machine on which the companion's own fixed port is free. */
 async function availableAddress(): Promise<string | undefined> {
@@ -165,6 +202,8 @@ describe('the phone after Copse closes', function () {
     const address = await availableAddress()
     assert.ok(address, `this test needs a private IPv4 interface with port ${String(PORT)} free`)
     origin = `https://${address}:${String(PORT)}`
+    fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-window-close-'))
+    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir })
     resetUserData()
     seedEmptyProject(seedStableWorkspace(), PROJECT_ID, {
       model: 'claude-sonnet-4-6',
@@ -197,6 +236,8 @@ describe('the phone after Copse closes', function () {
   })
 
   after(() => {
+    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: undefined })
+    if (fixtureDir !== '') rmSync(fixtureDir, { recursive: true, force: true })
     resetUserData()
   })
 
@@ -235,9 +276,7 @@ describe('the phone after Copse closes', function () {
           ?.pid ?? null,
     )
     assert.ok(mainPid !== null && mainPid > 1)
-    await browser.execute(() => {
-      window.close()
-    })
+    await pressCloseButton()
     await browser.waitUntil(
       async () => {
         if (!alive(mainPid)) return true
