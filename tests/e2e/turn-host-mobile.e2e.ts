@@ -10,7 +10,8 @@ import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-json.ts'
 import { MOBILE_PORT as PORT } from '../../src/main/services/mobile/mobile-server.ts'
 import { copseDataRoot, copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
-import { setComposerValue, submitComposer } from './helpers/composer.ts'
+import { composerText, setComposerValue, submitComposer } from './helpers/composer.ts'
+import { collectErrorToasts } from './helpers/assert-no-error-toasts.ts'
 import { pressCloseButton } from './helpers/close-button.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
@@ -402,7 +403,19 @@ describe('the phone after Copse closes, with turns in the app', function () {
     const threadId = await row.getAttribute('data-thread-id')
     assert.ok(threadId, 'a thread is selected')
     await setComposerValue(FIRST_PROMPT)
-    await submitComposer()
+    await submitComposer().catch(async (error: unknown) => {
+      // What held the prompt back: a banner, a dialog or an error toast.
+      const shown = await browser.execute(() =>
+        [...document.querySelectorAll('.composer-banner, [role="alert"], [role="dialog"]')]
+          .filter((node) => node.getClientRects().length > 0)
+          .map((node) => node.textContent.trim().slice(0, 240)),
+      )
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; composer: ${JSON.stringify(
+          await composerText(),
+        )}; shown: ${JSON.stringify(shown)}; toasts: ${JSON.stringify(await collectErrorToasts())}`,
+      )
+    })
     await expectAssistantReply(FIRST_REPLY)
     await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 30_000 })
     assert.deepEqual(turnHostPids(copseUserDataDir()), [], 'turns run in the app: no host yet')
