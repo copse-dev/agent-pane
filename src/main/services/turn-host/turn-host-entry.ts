@@ -87,7 +87,7 @@ async function main(): Promise<number> {
     return 2
   }
   // A host still booting does not answer yet: the lock covers it.
-  const lock = claimHostLock(hostLockPath(userDataPath))
+  const lock = await claimHostLock(hostLockPath(userDataPath))
   if (lock === null) {
     ready()
     log('another host is starting for this profile')
@@ -96,7 +96,7 @@ async function main(): Promise<number> {
   try {
     return await serveProfile(values, userDataPath, version, socketPath, ready, lock)
   } finally {
-    lock.release()
+    await lock.release()
   }
 }
 
@@ -281,7 +281,7 @@ async function serveProfile(
     host.shellOutput(chunk, taskId)
   })
   // Serving takes the socket path over: only while this host still holds the lock.
-  if (!lock.held()) {
+  if (!(await lock.held())) {
     log('another host took this profile while this one started')
     host.dispose()
     await runtime.teardown()
