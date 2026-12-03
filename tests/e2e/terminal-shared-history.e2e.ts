@@ -1,20 +1,20 @@
-import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { $, browser, expect } from "@wdio/globals";
-import { saveAppScreenshot } from "./helpers/screenshot.ts";
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { $, browser, expect } from '@wdio/globals'
+import { saveAppScreenshot } from './helpers/screenshot.ts'
 import {
   e2eWorkspaceDir,
   resetUserData,
   seedStableWorkspace,
   writeSeedConfig,
-} from "./helpers/seed-config.ts";
-import { TERMINAL_HISTORY_FILENAME } from "../../src/shared/terminal/terminal-history.ts";
+} from './helpers/seed-config.ts'
+import { TERMINAL_HISTORY_FILENAME } from '../../src/shared/terminal/terminal-history.ts'
 
-const PROJECT_ID = "e2e-shared-terminal-history-project";
-const THREAD_A_ID = "e2e-shared-terminal-history-thread-a";
-const THREAD_B_ID = "e2e-shared-terminal-history-thread-b";
-const HISTORY_MARKER = "copse-shared-history-marker-2433";
+const PROJECT_ID = 'e2e-shared-terminal-history-project'
+const THREAD_A_ID = 'e2e-shared-terminal-history-thread-a'
+const THREAD_B_ID = 'e2e-shared-terminal-history-thread-b'
+const HISTORY_MARKER = 'copse-shared-history-marker-2433'
 
 // Only one thread's Shells tab is ever shown at a time, but a background
 // thread's tab stays mounted (hidden) so its shell survives the switch
@@ -24,122 +24,117 @@ const HISTORY_MARKER = "copse-shared-history-marker-2433";
 // so scoping every query to it always resolves the terminal currently on screen.
 async function activeTerminalText(): Promise<string> {
   return browser.execute(
-    () => document.querySelector(".terminals-tab-panel.is-active .xterm-rows")?.textContent ?? "",
-  );
+    () => document.querySelector('.terminals-tab-panel.is-active .xterm-rows')?.textContent ?? '',
+  )
 }
 
 function activeTerminalScreen(): ReturnType<typeof $> {
-  return $(".terminals-tab-panel.is-active .xterm-screen");
+  return $('.terminals-tab-panel.is-active .xterm-screen')
 }
 
 async function enterTerminalCommand(command: string): Promise<void> {
-  await activeTerminalScreen().click();
+  await activeTerminalScreen().click()
   await browser.execute((text) => {
-    const input = document.querySelector(".terminals-tab-panel.is-active .xterm-helper-textarea");
-    if (!input) throw new Error("Active terminal input missing");
-    const clipboardData = new DataTransfer();
-    clipboardData.setData("text/plain", text);
+    const input = document.querySelector('.terminals-tab-panel.is-active .xterm-helper-textarea')
+    if (!input) throw new Error('Active terminal input missing')
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', text)
     input.dispatchEvent(
-      new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
-    );
-  }, command);
-  await browser.keys("Enter");
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    )
+  }, command)
+  await browser.keys('Enter')
 }
 
 async function composerIsFocused(): Promise<boolean> {
   return browser.execute(() => {
-    const el = document.activeElement;
-    return el instanceof HTMLElement && el.classList.contains("prompt-input");
-  });
+    const el = document.activeElement
+    return el instanceof HTMLElement && el.classList.contains('prompt-input')
+  })
 }
 
 async function waitForShellReady(label: string): Promise<void> {
   await browser.waitUntil(
     async () => {
-      const text = await activeTerminalText();
+      const text = await activeTerminalText()
       return (
         text.length > 0 &&
         !/posix_spawnp failed/i.test(text) &&
         !/Failed to start terminal/i.test(text)
-      );
+      )
     },
     { timeout: 20_000, timeoutMsg: `expected ${label} shell to spawn without error` },
-  );
+  )
 }
 
-describe("confined terminal command history across threads", function () {
-  this.timeout(120_000);
+describe('confined terminal command history across threads', function () {
+  this.timeout(120_000)
 
   before(async function () {
-    this.timeout(90_000);
-    resetUserData();
-    const workspaceRoot = seedStableWorkspace();
-    const now = Date.now();
+    this.timeout(90_000)
+    resetUserData()
+    const workspaceRoot = seedStableWorkspace()
+    const now = Date.now()
     writeSeedConfig({
-      projects: [{ id: PROJECT_ID, path: workspaceRoot, name: "workspace" }],
+      projects: [{ id: PROJECT_ID, path: workspaceRoot, name: 'workspace' }],
       activeProjectId: PROJECT_ID,
       activeThreadId: THREAD_A_ID,
       [`threads:${PROJECT_ID}`]: [
         {
           id: THREAD_A_ID,
-          title: "Thread A",
-          status: "idle",
+          title: 'Thread A',
+          status: 'idle',
           messages: [],
           // Both threads are otherwise "blank" (no messages, idle) — without an
           // unsubmitted draft, `normalizeBlankThreads` (thread-helpers.ts) prunes
           // every empty blank thread except the active one, so thread B would
           // never make it into the sidebar to switch to. Mirrors
           // thread-worktree-terminal.e2e.ts's fixture for the same reason.
-          draftPrompt: "keep thread A fixture",
+          draftPrompt: 'keep thread A fixture',
           usage: { inputTokens: 0, outputTokens: 0 },
           createdAt: now,
           updatedAt: now,
         },
         {
           id: THREAD_B_ID,
-          title: "Thread B",
-          status: "idle",
+          title: 'Thread B',
+          status: 'idle',
           messages: [],
-          draftPrompt: "keep thread B fixture",
+          draftPrompt: 'keep thread B fixture',
           usage: { inputTokens: 0, outputTokens: 0 },
           createdAt: now + 1,
           updatedAt: now + 1,
         },
       ],
-    });
-    await browser.reloadSession();
-  });
+    })
+    await browser.reloadSession()
+  })
 
   after(() => {
-    resetUserData();
-  });
+    resetUserData()
+  })
 
-  it("keeps toolbar terminal history in that shell only", async function () {
-    this.timeout(120_000);
-    await $(".prompt-input").waitForExist({ timeout: 30_000 });
-    const threadARow = await $(`.chat-row[data-thread-id="${THREAD_A_ID}"]`).getElement();
-    await expect(threadARow).toHaveElementClass("selected");
+  it('keeps toolbar terminal history in that shell only', async function () {
+    this.timeout(120_000)
+    await $('.prompt-input').waitForExist({ timeout: 30_000 })
+    const threadARow = await $(`.chat-row[data-thread-id="${THREAD_A_ID}"]`).getElement()
+    await expect(threadARow).toHaveElementClass('selected')
 
-    const terminalBtn = await $('.titlebar-btn[aria-label="Open terminal"]').getElement();
-    await terminalBtn.click();
+    const terminalBtn = await $('.titlebar-btn[aria-label="Open terminal"]').getElement()
+    await terminalBtn.click()
 
-    const shellA = await $(
-      ".terminals-tab-panel.is-active .terminal-container .xterm",
-    ).getElement();
-    await shellA.waitForExist({ timeout: 30_000 });
-    await waitForShellReady("thread A");
+    const shellA = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
+    await shellA.waitForExist({ timeout: 30_000 })
+    await waitForShellReady('thread A')
 
-    const historyCommand = `echo ${HISTORY_MARKER}`;
-    await enterTerminalCommand(historyCommand);
+    const historyCommand = `echo ${HISTORY_MARKER}`
+    await enterTerminalCommand(historyCommand)
     await browser.waitUntil(async () => (await activeTerminalText()).includes(HISTORY_MARKER), {
       timeout: 30_000,
-      timeoutMsg: "expected the marker echoed in thread A shell",
-    });
-    const historyPath = join(e2eWorkspaceDir(), PROJECT_ID, TERMINAL_HISTORY_FILENAME);
-    assert.ok(
-      !existsSync(historyPath),
-      "the confined shell must not write the shared history file",
-    );
+      timeoutMsg: 'expected the marker echoed in thread A shell',
+    })
+    const historyPath = join(e2eWorkspaceDir(), PROJECT_ID, TERMINAL_HISTORY_FILENAME)
+    assert.ok(!existsSync(historyPath), 'the confined shell must not write the shared history file')
 
     // Simulate the user having been typing in the composer before switching
     // threads; `.chat-row` is a plain (non-focusable) div, so a native click on
@@ -148,36 +143,34 @@ describe("confined terminal command history across threads", function () {
     // called `tab.term.focus()` on every thread switch while terminal mode was
     // active, stealing focus from the composer the instant a thread's Shells
     // tab was restored or spawned.
-    await $(".prompt-input").click();
-    await expect(composerIsFocused()).resolves.toBe(true);
+    await $('.prompt-input').click()
+    await expect(composerIsFocused()).resolves.toBe(true)
 
     // Switch to thread B: it has no Shells tab yet, so the terminal pane
     // (already open from thread A) spawns a fresh PTY for it automatically
     // (`onScopeSwitch` in terminals-pane.ts).
-    const threadBRow = await $(`.chat-row[data-thread-id="${THREAD_B_ID}"]`).getElement();
-    await threadBRow.click();
-    await expect(threadBRow).toHaveElementClass("selected");
-    await expect(composerIsFocused()).resolves.toBe(true);
+    const threadBRow = await $(`.chat-row[data-thread-id="${THREAD_B_ID}"]`).getElement()
+    await threadBRow.click()
+    await expect(threadBRow).toHaveElementClass('selected')
+    await expect(composerIsFocused()).resolves.toBe(true)
 
-    const shellB = await $(
-      ".terminals-tab-panel.is-active .terminal-container .xterm",
-    ).getElement();
-    await shellB.waitForExist({ timeout: 30_000 });
-    await waitForShellReady("thread B");
-    await expect(composerIsFocused()).resolves.toBe(true);
+    const shellB = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
+    await shellB.waitForExist({ timeout: 30_000 })
+    await waitForShellReady('thread B')
+    await expect(composerIsFocused()).resolves.toBe(true)
 
     // The second shell is independently confined. Its first history recall must
     // not display a command entered in the first shell.
-    await activeTerminalScreen().click();
-    await browser.keys(["\uE013"]);
-    assert.ok(!(await activeTerminalText()).includes(HISTORY_MARKER));
-    assert.ok(!existsSync(historyPath));
+    await activeTerminalScreen().click()
+    await browser.keys(['\uE013'])
+    assert.ok(!(await activeTerminalText()).includes(HISTORY_MARKER))
+    assert.ok(!existsSync(historyPath))
 
     // Leave the canvas cursor unfocused at its steady outline for capture.
     await $('.titlebar-btn[aria-label="Open terminal"]').execute((button) => {
-      button.focus();
-    });
-    await expect($('.titlebar-btn[aria-label="Open terminal"]')).toBeFocused();
-    await saveAppScreenshot("terminal-confined-history-isolated.png");
-  });
-});
+      button.focus()
+    })
+    await expect($('.titlebar-btn[aria-label="Open terminal"]')).toBeFocused()
+    await saveAppScreenshot('terminal-confined-history-isolated.png')
+  })
+})
