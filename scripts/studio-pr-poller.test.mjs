@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { identity, boundedDiff, findingsFrom, review } from './studio-pr-poller.mjs'
+import { identity, boundedDiff, sourceSignals, findingsFrom, review } from './studio-pr-poller.mjs'
 const repo = 'copse-dev/agent-pane',
   base = 'a'.repeat(40),
   head = 'b'.repeat(40),
@@ -90,4 +90,71 @@ test('timeout and partial coverage never imply a pass', async () => {
     ).status,
     'partial-input',
   )
+})
+
+test('reserves source interaction and consent slices before large test fixtures', () => {
+  const oversized =
+    '@@ -10,2 +10,130 @@\n' + '+const placeholder = "long fixture content"\n'.repeat(100)
+  const dispatch =
+    oversized + '+const confirmation = await protectedPromptReview.review(win, options)\n'
+  const input = boundedDiff(
+    {
+      files: [
+        {
+          filename: 'src/main/services/protected-prompt.test.ts',
+          patch: oversized,
+          status: 'modified',
+        },
+        {
+          filename: 'src/main/windows/protected-prompt-review.ts',
+          patch: '@@ -1 +1 @@\n+export function openReview() {}',
+          status: 'added',
+        },
+        { filename: 'src/main/index.ts', patch: dispatch, status: 'modified' },
+        {
+          filename: 'src/renderer/controller/message-queue.ts',
+          patch: '@@ -1 +1 @@\n+dispatchAgentRun()',
+          status: 'modified',
+        },
+      ],
+    },
+    4,
+    4200,
+  )
+  const paths = input.files.map((file) => file.path)
+  assert.ok(paths.indexOf('src/main/index.ts') >= 0)
+  assert.ok(paths.indexOf('src/main/windows/protected-prompt-review.ts') >= 0)
+  assert.ok(paths.indexOf('src/renderer/controller/message-queue.ts') >= 0)
+  assert.match(
+    input.files.find((file) => file.path === 'src/main/index.ts').patch,
+    /protectedPromptReview\.review/,
+  )
+  assert.ok(JSON.stringify(input.files).length <= 4200)
+  assert.ok(input.incomplete)
+})
+
+test('flags only exact added review and cancellation on the human non-scheduled branch', () => {
+  const sample = {
+    path: 'src/main/dispatch.ts',
+    patch: [
+      '@@ -1 +1 @@',
+      '+if (!scheduled) {',
+      '+  const result = await protectedPromptReview.review(win, {',
+      "+    kind: 'human',",
+      '+  })',
+      "+  if (!result) return 'cancelled'",
+      '+}',
+    ].join('\n'),
+  }
+  assert.deepEqual(sourceSignals([sample]), [
+    { kind: 'review-before-human-send', path: sample.path },
+  ])
+  for (const patch of [
+    sample.patch.replace("'human'", "'machine'"),
+    sample.patch.replace('!result', '!permission'),
+    sample.patch.replace('!scheduled', 'enableBackgroundAccess'),
+  ]) {
+    assert.deepEqual(sourceSignals([{ ...sample, patch }]), [])
+  }
+  assert.deepEqual(sourceSignals([{ ...sample, path: 'src/main/dispatch.test.ts' }]), [])
 })
