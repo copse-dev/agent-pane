@@ -30,6 +30,8 @@ CI and screenshot rules.
    Do not execute the candidate branch's reviewer, push code merely to get it
    onto the Studio, or use a hosted fallback. If the Studio, trusted checkout,
    model or exact commits are unavailable, continue normally and record why.
+   Use a checkout with all review objects present locally. The launcher does not
+   fetch missing Git objects or download Git LFS content.
 
 3. Read the report. Address concrete, independently verified UX issues before
    publishing when in scope. Record the outcome in the PR's Validation section:

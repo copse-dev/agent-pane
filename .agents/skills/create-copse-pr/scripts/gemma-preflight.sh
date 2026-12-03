@@ -8,7 +8,10 @@ if [[ $# -ne 2 || ! $1 =~ ^[0-9a-f]{40}$ || ! $2 =~ ^[0-9a-f]{40}$ || $1 == "$2"
   exit 2
 fi
 
-export GIT_NO_REPLACE_OBJECTS=1
+# The reviewer materializes scratch worktrees. Keep Git from fetching
+# missing objects or downloading LFS objects while doing so.
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_LFS_SKIP_SMUDGE=1
+export GIT_ALLOW_PROTOCOL=''
 if ! git cat-file -t "$1" 2>/dev/null | grep -qx commit ||
    ! git cat-file -t "$2" 2>/dev/null | grep -qx commit; then
   printf '{"status":"unavailable","detail":"Both exact commits must already exist in the candidate checkout."}\n'
