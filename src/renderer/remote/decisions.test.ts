@@ -57,8 +57,16 @@ test('remote approval renders untrusted body as text and disables duplicate or d
   mount.update([decision], true)
   assert.equal(root.querySelector('img'), null)
   assert.equal(decision.kind, 'approval')
-  assert.equal(root.querySelector('pre')?.textContent, '<img src=x onerror=alert(1)>')
-  const deny = qsRequired<HTMLButtonElement>(root, 'button')
+  const details = qsRequired(root, '.remote-approval-details')
+  assert.equal(details.tabIndex, 0)
+  assert.equal(details.querySelector('pre')?.textContent, '<img src=x onerror=alert(1)>')
+  assert.deepEqual(
+    [...details.querySelectorAll('p')].map((node) => node.textContent),
+    ['Once only', 'No remembered grant'],
+  )
+  assert.equal(details.querySelector('button'), null)
+  const deny = qsRequired<HTMLButtonElement>(root, '.remote-approval-actions button')
+  assert.equal(deny.textContent, 'Deny')
   deny.click()
   deny.click()
   assert.equal(answers.length, 1)
