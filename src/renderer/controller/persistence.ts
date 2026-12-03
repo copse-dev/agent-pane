@@ -1245,7 +1245,12 @@ export function attachAutosave(store: AppStore, api: ApiClient): Autosave {
     }),
   ]
 
-  const onPagehide = (): void => void flush()
+  const onPagehide = (): void => {
+    // The composer debounce may still hold the user's last edit. Collect it
+    // before reconciling the store, otherwise reload restores an older draft.
+    store.emit('composer_draft_flush')
+    void flush()
+  }
   window.addEventListener('pagehide', onPagehide)
 
   const whenIdle = (): Promise<void> => inflightFlush.catch(() => undefined)
