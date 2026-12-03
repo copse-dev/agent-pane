@@ -493,7 +493,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-ULKHEKHI.js";
+} from "./chunk-LLZVE7VJ.js";
 import "./chunk-X6JZSFJR.js";
 import {
   init_actions,
@@ -74636,6 +74636,11 @@ ${output}` : "Terminal output: (none)"
     store2.on("thread_checkout_changed", (threadId) => {
       void onThreadCheckoutChanged(threadId);
     }),
+    store2.on("request_full_access_terminal", () => {
+      void addTab({ activate: true, label: "Full-access terminal" }).then(() => {
+        store2.setState({ filesPaneOpen: true, rightPanelMode: "terminal" });
+      });
+    }),
     store2.on("request_terminal_command", (command2, options) => {
       void runCommandInNewShell(command2, options);
     }),
@@ -94161,7 +94166,7 @@ async function boot() {
   });
   api.menu.onShowTerminal(() => {
     ensureLayout();
-    openRightPanelWithWorkspace(store, api, "terminal");
+    store.emit("request_full_access_terminal");
   });
   api.menu.onShowChanges(() => {
     ensureLayout();

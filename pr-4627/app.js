@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-ULKHEKHI.js";
+} from "./chunks/chunk-LLZVE7VJ.js";
 import "./chunks/chunk-X6JZSFJR.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -7681,7 +7681,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-TY77PXQ6.js").then(async (main) => {
+    void import("./chunks/main-OFSTX2VR.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
