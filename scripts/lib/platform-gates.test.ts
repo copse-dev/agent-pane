@@ -115,6 +115,47 @@ describe('unit-platform-early-return', () => {
   })
 })
 
+describe('unit-platform-branch-assert', () => {
+  it('flags platform-selected assertions and platform-fed assertion arguments', () => {
+    const text = [
+      header,
+      "it('works', () => {",
+      "  if (process.platform === 'darwin') assert.equal(a(), 1)",
+      '  else assert.equal(a(), 2)',
+      "  const mac = process.platform === 'darwin'",
+      '  mac ? expect(b()).toBe(1) : expect(b()).toBe(2)',
+      "  assert.equal(c(), process.platform === 'linux')",
+      '  mac && assert.ok(d())',
+      '})',
+    ].join('\n')
+    assert.deepEqual(rules(text), [
+      'unit-platform-branch-assert:4',
+      'unit-platform-branch-assert:7',
+      'unit-platform-branch-assert:8',
+      'unit-platform-branch-assert:9',
+    ])
+    assert.match(FLAKE_RULE_ADVICE['unit-platform-branch-assert'], /skip: <platform condition>/)
+  })
+
+  it('spares platform-selected setup, early-return guards and skipped tests', () => {
+    const text = [
+      header,
+      "it('works', () => {",
+      "  const sep = process.platform === 'win32' ? '\\\\' : '/'",
+      "  if (process.platform !== 'darwin') {",
+      '    assert.deepEqual(entries(), [])',
+      '    return',
+      '  }',
+      '  assert.equal(join(sep), 1)',
+      '})',
+      "it('mac only', { skip: process.platform !== 'darwin' && 'macOS' }, () => {",
+      '  assert.ok(seatbelt())',
+      '})',
+    ].join('\n')
+    assert.deepEqual(rules(text), ['unit-platform-early-return:5'])
+  })
+})
+
 describe('unit-platform-suite-skip', () => {
   it('flags a describe skipped off darwin and says how many tests it hides', () => {
     const text = [

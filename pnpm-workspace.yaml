@@ -36,7 +36,8 @@ overrides:
   dompurify: ^3.4.13
   js-yaml@4: 4.3.2
   serialize-javascript: ^7.0.7
-  tar: ^7.5.22
+  # Only electron-builder and node-gyp still request tar 7.
+  tar@7: 8.0.5
   sharp: 0.35.5
   fast-xml-parser: 5.10.1
   fast-uri: 3.1.8
@@ -49,6 +50,7 @@ overrides:
   source-map-js@<1.2.2: 1.2.2
   body-parser@2: 2.4.0
   node-forge: 1.4.2
+  cross-spawn@7: 7.1.2
 
 # Dependabot's `cooldown.default-days: 7` (.github/dependabot.yml) runs pnpm
 # with --config.minimumReleaseAge=10080, which makes pnpm refuse to resolve
@@ -80,6 +82,7 @@ minimumReleaseAgeExclude:
   - source-map-js
   - body-parser
   - node-forge
+  - cross-spawn
 
 # adm-zip 0.6.1 fixes the declared-size allocation advisory and includes the
 # destination-symlink protections previously carried as a local patch. The
@@ -130,6 +133,8 @@ minimumReleaseAgeExclude:
 #    `/proc/net/if_inet6` is absent and keeps dual-stack otherwise (#4409).
 #    Guarded by `project-sandbox/sandbox-socat-ipv6.test.ts`.
 patchedDependencies:
+  # Remove when the packaging toolchain ships node-gyp with tar 8 stream support.
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch
   '@anthropic-ai/sandbox-runtime@0.0.74': patches/@anthropic-ai__sandbox-runtime@0.0.74.patch
   # electron-store -> conf -> atomically -> when-exit hooks a copy of signal-exit's list when main
   # loads. That list includes SIGABRT, SIGIOT, SIGTRAP and SIGSYS, which the kernel raises in the
@@ -194,6 +199,7 @@ patchedDependencies:
 # type-coverage's micromatch -> picomatch 2.3.2. Any new picomatch caller fed a
 # non-developer pattern must go through the bounded helpers. Remove this once a
 # patched picomatch release replaces every copy in the lockfile.
+#
 auditConfig:
   ignoreGhsas:
     - GHSA-ch52-4w7c-c8xp

@@ -49,6 +49,11 @@ export interface ThreadContainerRecord {
    */
   transcript: SubagentMessage[]
   /**
+   * Set when the host decided which of `transcript`'s messages are the user's
+   * (R5 step 3). A record without it has the guest's own roles.
+   */
+  userAttributed?: true
+  /**
    * The commit the guest started from: HEAD, or a snapshot commit on top of it
    * when the working tree was dirty. The guest's commits are the ones after
    * it on `carryOut.ref`, which is what a follow-up applies to the checkout.
@@ -128,6 +133,12 @@ export interface ContainerRunProgress {
   /** Most recent host and guest log lines (bounded). */
   log: string[]
   /**
+   * What the guest's turn has come to so far, while it runs: the recent end,
+   * bounded (`run-watch.ts`). The record's transcript replaces it once the run
+   * ends.
+   */
+  transcript?: SubagentMessage[]
+  /**
    * Things that went wrong around the work itself — a container that would not
    * reap, commits that could not be fetched. Surfaced even on a run whose agent
    * finished, so cleanup failures are never silent.
@@ -144,4 +155,6 @@ export interface ContainerRunProgress {
   continuedFrom: string | null
   /** Set on a run that ended because the user stopped it, not because it failed. */
   stoppedByUser?: boolean
+  /** The window answers the run's questions while it runs, instead of their waiting for review. */
+  attended?: boolean
 }

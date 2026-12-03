@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import type { ReviewedTurn } from './reviewed-turn.ts'
+import { hasAutomationBudget } from '../automations/automation-budget.ts'
+import type { ProviderStreamChunk } from '@copse/llm/wire-types.ts'
 import type { TurnWorkerConnection, WorkerToApp } from '../turn-worker/turn-worker-socket.ts'
 import type { SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
 import type { ThreadPromptResult } from '@shared/thread-prompt.ts'
@@ -7,10 +10,14 @@ import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
 import type { HostDispatchRecord } from './host-dispatch-record.ts'
 import {
+  INFER_ALIVE_MS,
+  MAX_OPEN_INFERENCES,
   TURN_HOST_PROTOCOL,
   type AppToHost,
   type DispatchState,
   type HostApprovalAnswer,
+  type HostInferRequest,
+  type HostKeyLease,
   type HostProcessOp,
   type HostProcessRoot,
   type HostThreadPromptCommand,
@@ -25,6 +32,7 @@ import {
   type TurnNeeds,
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
+import { isAcpModel } from '@shared/acp.ts'
 
 /**
  * The app's end of the line to the resident turn host
@@ -104,11 +112,27 @@ export interface TurnHostLinkDependencies {
   /** A host turn activated nested instruction files. */
   onInstructionActivation?: (projectKey: string, threadId: string, names: string[]) => void
   /** Apply a host turn's change to a shared profile store, which the app owns. */
-  applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => void
+  /** Settles once the write is on disk; rejects when it could not be saved. */
+  applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => Promise<void> | void
   /** A host thread's lease is held: the follower should follow it now. */
   onThreadTaken?: (projectId: string, threadId: string) => void
+  /**
+   * Make a worker's model call with this app's keys (`host-inference-relay.ts`).
+   * Left out, the call fails: only a worker on another machine asks.
+   */
+  infer?: (request: HostInferRequest, signal: AbortSignal) => AsyncIterable<ProviderStreamChunk>
+  /** Hide secrets in an error before it goes back to a worker. */
+  redact?: (text: string) => string
   log?: (line: string) => void
   createId?: () => string
+  /**
+   * Let this app's own agent for the thread go before the host runs an
+   * external agent's turn for it: false while it still works here. A host
+   * that asks names the thread's project when it knows it.
+   */
+  releaseLocalAgent?: (threadId: string, projectId?: string) => Promise<boolean>
+  /** How long the host may take to say it let a thread's agent go (tests shorten it). */
+  releaseTimeoutMs?: number
 }
 
 type PromptKinds = {
@@ -120,6 +144,9 @@ const ANSWERED_LIMIT = 256
 
 /** A host answers hello at once; one that does not in this time is not one. */
 const HELLO_TIMEOUT_MS = 10_000
+
+/** A host answers a release at once unless the agent is busy; past this it counts as busy. */
+const RELEASE_TIMEOUT_MS = 10_000
 
 interface Pending {
   projectId: string
@@ -147,7 +174,10 @@ export class TurnHostLink {
    */
   private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
   private helloWaiters: (() => void)[] = []
+  /** Whether every kept write this connection was handed so far is on disk. */
+  private keptWritesSaved: Promise<boolean> = Promise.resolve(true)
   private stoppedAllWaiters: (() => void)[] = []
+  private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
   private readonly statusWaiters = new Map<string, (state: DispatchState) => void>()
   private readonly scenarioWaiters = new Map<string, (result: TestScenarioResult | null) => void>()
@@ -160,6 +190,8 @@ export class TurnHostLink {
    * call is never carried out twice.
    */
   private readonly answered = new Map<string, AppToHost>()
+  /** Model calls this app is making for the worker, by id. */
+  private readonly inferences = new Map<string, AbortController>()
   private readonly processListWaiters = new Map<string, (processes: HostProcessRoot[]) => void>()
   private readonly processWaiters = new Map<
     string,
@@ -222,20 +254,36 @@ export class TurnHostLink {
   }
 
   /**
-   * Run a turn in the host. Resolves `app` when the host cannot run what the
-   * turn needs, refused it or provably never ran it, and `host` once the host
-   * has run it (or the follower has it).
+   * Run a turn main's protected review approved in the host. Resolves `app`
+   * when the host cannot run what the turn needs, refused it or provably never
+   * ran it, and `host` once the host has run it (or the follower has it).
    */
   async run(
     projectId: string,
     threadId: string,
     payload: string,
+    reviewed: ReviewedTurn,
     needs: TurnNeeds,
+    keys?: HostKeyLease,
   ): Promise<TurnPlacement> {
+    if (await hasAutomationBudget(projectId, threadId)) {
+      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: it has a model allowance`)
+      return 'app'
+    }
     if (!(await this.ensureConnected())) return 'app'
     const cannot = turnCannotRunOn(this.host?.capabilities ?? NO_CAPABILITIES, needs)
     if (cannot !== null) {
       this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: ${cannot}`)
+      return 'app'
+    }
+    // One process holds a thread's external agent (`acp-session-owner.ts`).
+    if (
+      typeof needs.model === 'string' &&
+      isAcpModel(needs.model) &&
+      this.deps.releaseLocalAgent !== undefined &&
+      !(await this.deps.releaseLocalAgent(threadId))
+    ) {
+      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: its agent still works here`)
       return 'app'
     }
     const id = (this.deps.createId ?? randomUUID)()
@@ -254,7 +302,15 @@ export class TurnHostLink {
       },
       done: ended.promise,
     })
-    this.send({ t: 'dispatch', id, projectId, threadId, payload })
+    this.send({
+      t: 'dispatch',
+      id,
+      projectId,
+      threadId,
+      payload,
+      reviewed,
+      ...(keys === undefined ? {} : { keys }),
+    })
     const placement = await placed.promise
     if (placement === 'host') await ended.promise
     this.pending.delete(id)
@@ -295,8 +351,9 @@ export class TurnHostLink {
   async stopAllForQuit(timeoutMs: number): Promise<void> {
     const turns = [...this.pending.values()]
     // Every turn the host runs, not only the ones this app sent it: a wake the
-    // host began itself, or a turn an earlier app session sent.
-    if (!this.ready) return
+    // host began itself, or a turn an earlier app session sent. A host of
+    // another version too: a retiring one may still run its agent's own turn.
+    if (this.connection === null) return
     const drained = new Promise<void>((resolve) => {
       this.stoppedAllWaiters.push(resolve)
     })
@@ -356,9 +413,45 @@ export class TurnHostLink {
     if (this.ready) this.send({ t: 'task-changed', task })
   }
 
-  /** Stop a thread's turn in the host. */
-  stop(threadId: string): void {
+  /**
+   * Stop a thread's turn in the host, and a turn its agent there started on
+   * its own. Whether a host was on the line to be told.
+   */
+  stop(threadId: string): boolean {
+    // Any host on the line, whatever its version: a retiring one may still run
+    // a turn its agent started itself.
+    if (this.connection === null) return false
     this.send({ t: 'stop', threadId })
+    return true
+  }
+
+  /**
+   * Have the host let the thread's external agent go, for a turn of the thread
+   * that runs in this app, whatever the host's version. True once no agent of
+   * the thread is left there, when no host answers (a host gone takes its
+   * agents with it) or when the host hosts none; false while one still works
+   * there, or when the host does not answer.
+   */
+  async releaseAgent(threadId: string): Promise<boolean> {
+    // A host of another version, or one still being reached, may hold the
+    // agent too; only a host that says it hosts none, or no host, holds none.
+    if (!this.ready) await this.ensureConnected()
+    if (this.connection === null || this.host === null) return true
+    if (!this.host.capabilities.models.externalAgents) return true
+    const id = (this.deps.createId ?? randomUUID)()
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        settle(false)
+      }, this.deps.releaseTimeoutMs ?? RELEASE_TIMEOUT_MS)
+      timer.unref()
+      const settle = (released: boolean): void => {
+        clearTimeout(timer)
+        this.releaseWaiters.delete(id)
+        resolve(released)
+      }
+      this.releaseWaiters.set(id, settle)
+      this.send({ t: 'release-agent', id, threadId })
+    })
   }
 
   /**
@@ -472,22 +565,66 @@ export class TurnHostLink {
       case 'processes-result':
         this.processListWaiters.get(message.id)?.(message.processes)
         return
+      case 'infer':
+        void this.infer(message)
+        return
+      case 'infer-cancel':
+        this.inferences.get(message.id)?.abort()
+        return
       case 'stopped-all':
         for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
         return
+      case 'agent-released':
+        this.releaseWaiters.get(message.id)?.(message.released)
+        return
+      case 'release-agent': {
+        // A turn the host started itself is about to run the thread's agent there.
+        const release =
+          this.deps.releaseLocalAgent ?? ((): Promise<boolean> => Promise.resolve(true))
+        void release(message.threadId, message.projectId)
+          .catch(() => false)
+          .then((released) => {
+            this.send({ t: 'agent-released', id: message.id, released })
+          })
+        return
+      }
       case 'shell-output':
         this.deps.onShellOutput?.(message.chunk, message.taskId)
         return
       case 'instruction-activation':
         this.deps.onInstructionActivation?.(message.projectKey, message.threadId, message.names)
         return
-      case 'store-write':
-        try {
-          this.deps.applyStoreWrite?.(message)
-        } catch (error) {
+      case 'store-write': {
+        const apply = this.deps.applyStoreWrite
+        if (apply === undefined) return
+        const applying = async (): Promise<void> => {
+          await apply(message)
+        }
+        const failed = (error: unknown): void => {
           this.deps.log?.(`[turn-host] could not save a ${message.store} write: ${String(error)}`)
         }
+        const seq = message.seq
+        if (seq === undefined) {
+          applying().catch(failed)
+          return
+        }
+        // A write the host kept for an app is saved once the one before it is,
+        // since each checks its key against what the one before left. The host
+        // can forget it once it is on disk, and forgets every write up to the
+        // one named, so say so in order, and say nothing more once one fails:
+        // the next app gets it.
+        this.keptWritesSaved = this.keptWritesSaved.then(async (allSaved) => {
+          try {
+            await applying()
+          } catch (error) {
+            failed(error)
+            return false
+          }
+          if (allSaved) this.send({ t: 'store-write-saved', seq })
+          return allSaved
+        })
         return
+      }
       case 'approval-cancel':
         this.prompts.get(message.id)?.abort()
         this.prompts.delete(message.id)
@@ -598,13 +735,65 @@ export class TurnHostLink {
     }
   }
 
+  /** Make a worker's model call and stream the reply back on the same line. */
+  private async infer(request: HostInferRequest): Promise<void> {
+    const connection = this.connection
+    const reply = (message: AppToHost): void => {
+      if (this.connection === connection) connection?.send(message)
+    }
+    // Only a host of this build that said hello on this line spends this app's
+    // keys, on a few calls at a time, each once.
+    const refusal = !this.ready
+      ? 'This app makes model calls only for a worker of its own version.'
+      : this.inferences.has(request.id)
+        ? 'A model call with this id is already open.'
+        : this.inferences.size >= 2 * MAX_OPEN_INFERENCES
+          ? 'Too many model calls are open at once; try again.'
+          : this.deps.infer === undefined
+            ? 'This app makes no model calls for a worker.'
+            : null
+    const infer = this.deps.infer
+    if (refusal !== null || infer === undefined) {
+      reply({ t: 'infer-error', id: request.id, error: refusal ?? 'Refused.' })
+      return
+    }
+    const controller = new AbortController()
+    this.inferences.set(request.id, controller)
+    // Retries and long silent reasoning send nothing for minutes: say the call
+    // is still alive, so the worker does not take it for a stalled line.
+    const alive = setInterval(() => {
+      reply({ t: 'infer-alive', id: request.id })
+    }, INFER_ALIVE_MS)
+    alive.unref()
+    try {
+      for await (const chunk of infer(request, controller.signal)) {
+        if (controller.signal.aborted) return
+        reply({ t: 'infer-chunk', id: request.id, chunk })
+      }
+      if (!controller.signal.aborted) reply({ t: 'infer-end', id: request.id })
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const text = error instanceof Error ? error.message : String(error)
+        // The worker's host may not be the user's: no key leaves in an error.
+        const redact = this.deps.redact ?? ((value: string): string => value)
+        reply({ t: 'infer-error', id: request.id, error: redact(text).slice(0, 8_000) })
+      }
+    } finally {
+      clearInterval(alive)
+      this.inferences.delete(request.id)
+    }
+  }
+
   /** The line dropped: settle every turn still waiting on it (decision 2). */
   private lost(): void {
+    this.keptWritesSaved = Promise.resolve(true)
     const host = this.host
     this.connection = null
     this.host = null
     for (const waiter of this.helloWaiters.splice(0)) waiter()
     for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
+    // The host may live on, but this app cannot know: it counts as busy.
+    for (const waiter of [...this.releaseWaiters.values()]) waiter(false)
     // A status asked on this line will not be answered on it.
     for (const waiter of [...this.statusWaiters.values()]) waiter('unknown')
     for (const waiter of [...this.scenarioWaiters.values()]) waiter(null)
@@ -613,6 +802,9 @@ export class TurnHostLink {
     // The host still waits on them, and asks again once a line is back.
     for (const controller of this.prompts.values()) controller.abort()
     this.prompts.clear()
+    // Nobody is left to read them; the worker fails each call.
+    for (const controller of this.inferences.values()) controller.abort()
+    this.inferences.clear()
     for (const subscribers of this.subscribers.values()) {
       for (const subscriber of subscribers) subscriber.onClose()
     }
@@ -697,7 +889,12 @@ export class TurnHostLink {
 function refusal(prompt: Extract<HostToApp, PromptKinds>): AppToHost {
   switch (prompt.t) {
     case 'approval':
-      return { t: 'approval-answer', id: prompt.id, response: { approved: false, remember: false } }
+      // Not the user's denial: the host logs it as the prompt that went unanswered.
+      return {
+        t: 'approval-answer',
+        id: prompt.id,
+        response: { approved: false, remember: false, resolution: 'unavailable' },
+      }
     case 'review-diff':
       return { t: 'review-diff-answer', id: prompt.id, approved: false }
     case 'ssh-prompt':

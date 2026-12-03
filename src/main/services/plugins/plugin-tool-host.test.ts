@@ -205,9 +205,19 @@ describe('plugin tool host', () => {
         ...fakeDependencies,
         spawn: () =>
           Promise.resolve(
-            spawn(process.execPath, ['-e', "process.stdout.write('not-json\\n')"], {
-              stdio: 'pipe',
-            }),
+            // Reply to initialize before failing the protocol, and keep the
+            // pipe open until the host tears it down. An immediate emit+exit
+            // races initialize's write and tests EPIPE instead of bad JSON.
+            spawn(
+              process.execPath,
+              [
+                '-e',
+                "process.stdin.resume(); process.stdin.once('data', () => process.stdout.write('not-json\\n'))",
+              ],
+              {
+                stdio: 'pipe',
+              },
+            ),
           ),
       }),
       /invalid JSON/i,

@@ -25,6 +25,21 @@ import type {
   TranscriptSnapshot,
 } from '@shared/types'
 
+export const TRANSCRIPT_SETTLEMENT_TIMEOUT_MS = 30_000
+
+/** The caller may fail, but issued writes still own the thread until settled. */
+export class TranscriptSettlementTimeoutError extends Error {
+  readonly settled: Promise<void>
+
+  constructor(settled: Promise<void>) {
+    super(
+      'Saving the turn did not finish within 30 seconds. Retry and deletion are unavailable until its pending writes settle.',
+    )
+    this.name = 'TranscriptSettlementTimeoutError'
+    this.settled = settled
+  }
+}
+
 /**
  * Main is the writer of a dispatched turn's transcript.
  *
@@ -47,7 +62,7 @@ export interface TurnTranscriptWriterDependencies {
   forward: (threadId: string, chunk: StreamChunk, stamp?: TranscriptStamp) => void
   snapshot?: (snapshot: TranscriptSnapshot) => void
   loadThread: (projectId: string, threadId: string) => Promise<Thread | null>
-  appendMessage: (projectId: string, threadId: string, message: Message) => Promise<void>
+  appendMessage: (projectId: string, threadId: string, message: Message) => Promise<unknown>
   updateMeta: (
     projectId: string,
     threadId: string,
@@ -62,7 +77,13 @@ export interface TurnTranscriptWriterDependencies {
 /** One turn's transcript, from dispatch to its terminal chunk. */
 export interface TurnTranscript {
   emit(chunk: StreamChunk): void
-  /** The turn released its slot. Writes anything still unwritten, then detaches. */
+  /**
+   * Apply the closing chunks and settle this session's writes while its lease
+   * is still held. The returned publisher delivers those chunks once the
+   * dispatcher has released the lease and its in-process admission slot.
+   */
+  seal(chunks: readonly StreamChunk[]): Promise<() => void>
+  /** The turn stopped producing chunks. Write anything unwritten, then detach. */
   end(): void
   /**
    * Another process took the thread's writer lease over: write nothing more for
@@ -106,6 +127,11 @@ export class TurnTranscriptWriter {
   private readonly quitInterrupted = new Set<string>()
   private readonly deps: TurnTranscriptWriterDependencies
   private readonly sessions = new Map<string, Session>()
+  /** A late-attaching window must restore the same prefix as held terminal chunks. */
+  private readonly publications = new Map<
+    string,
+    { session: Session; snapshot: TranscriptSnapshot | undefined }
+  >()
   private revision = 0
   private readonly userAborts = new Map<string, 'send_now' | 'stop'>()
   /**
@@ -168,13 +194,23 @@ export class TurnTranscriptWriter {
    */
   async attach(projectId: string, threadIds: readonly string[]): Promise<void> {
     const listed = new Set(threadIds)
-    const running = [...this.sessions.values()]
+    const running = [
+      ...new Set([
+        ...this.sessions.values(),
+        ...[...this.publications.values()].map((entry) => entry.session),
+      ]),
+    ]
       .filter((session) => session.projectId === projectId && !listed.has(session.threadId))
       .map((session) => session.threadId)
     for (const threadId of [...threadIds, ...running]) {
       // A turn may start or finish during a disk read. Retry until the read
       // and the active session agree, then send without another await.
       for (;;) {
+        const publication = this.publications.get(threadId)
+        if (publication && publication.session.projectId === projectId) {
+          if (publication.snapshot) this.deps.snapshot?.(structuredClone(publication.snapshot))
+          break
+        }
         const before = this.sessions.get(threadId)
         if (before?.pending) {
           await before.seeded
@@ -207,16 +243,27 @@ export class TurnTranscriptWriter {
   }
 
   private sendSnapshot(session: Session): void {
+    const snapshot = this.runtimeSnapshot(session)
+    if (snapshot) this.deps.snapshot?.(snapshot)
+  }
+
+  private runtimeSnapshot(session: Session): TranscriptSnapshot | undefined {
     const thread = getThreadById(session.store, session.threadId)
-    if (thread)
-      this.deps.snapshot?.(
-        structuredClone({
+    return thread
+      ? structuredClone({
           projectId: session.projectId,
           source: 'runtime',
           thread,
           checkpoint: session.reducer.checkpoint(session.threadId),
-        }),
-      )
+        })
+      : undefined
+  }
+
+  private forgetPublication(session: Session): void {
+    if (this.publications.get(session.threadId)?.session === session) {
+      this.publications.delete(session.threadId)
+      this.revision += 1
+    }
   }
 
   begin(projectId: string, threadId: string): TurnTranscript {
@@ -298,6 +345,12 @@ export class TurnTranscriptWriter {
         this.deps.onError?.(error)
       })
       .finally(() => {
+        if (session.fenced) {
+          session.pending = null
+          if (session.ended && this.sessions.get(threadId) === session) this.finish(session)
+          session.markSeeded()
+          return
+        }
         const queued = session.pending ?? []
         session.pending = null
         this.sendSnapshot(session)
@@ -306,6 +359,31 @@ export class TurnTranscriptWriter {
         session.markSeeded()
       })
 
+    const end = (): void => {
+      if (session.ended) return
+      session.ended = true
+      if (!session.pending) this.finish(session)
+    }
+    const fence = (): void => {
+      session.fenced = true
+      session.unsubscribe()
+      this.forgetPublication(session)
+      // A read that has not returned issued no writes. Abandon it without
+      // pretending an already-issued write was canceled; its continuation
+      // checks fenced before it can touch the store.
+      if (session.pending !== null && session.writes.size === 0) {
+        session.pending = null
+        session.markSeeded()
+        if (this.sessions.get(threadId) === session) {
+          this.sessions.delete(threadId)
+          this.userAborts.delete(threadId)
+          this.quitInterrupted.delete(threadId)
+        }
+        this.revision += 1
+        session.markDrained()
+        if (this.drains.get(threadId) === session.drained) this.drains.delete(threadId)
+      }
+    }
     return {
       emit: (chunk): void => {
         // A quit drops what the stopped turn says next, its idle status among it.
@@ -313,14 +391,56 @@ export class TurnTranscriptWriter {
         if (session.pending) session.pending.push(chunk)
         else this.process(session, chunk)
       },
+      seal: async (chunks): Promise<() => void> => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            fence()
+            end()
+            reject(new TranscriptSettlementTimeoutError(session.drained))
+          }, TRANSCRIPT_SETTLEMENT_TIMEOUT_MS)
+          timer.unref()
+        })
+        const closing = async (): Promise<() => void> => {
+          await session.seeded
+          if (!session.fenced) {
+            this.publications.set(threadId, { session, snapshot: this.runtimeSnapshot(session) })
+            this.revision += 1
+          }
+          const deliveries: (() => void)[] = []
+          for (const chunk of chunks) {
+            if (this.shuttingDown || this.quitInterrupted.has(session.threadId)) break
+            this.process(session, chunk, (threadId, forwarded, stamp) => {
+              const copy = structuredClone(forwarded)
+              const copiedStamp = structuredClone(stamp)
+              deliveries.push(() => {
+                this.deps.forward(threadId, copy, copiedStamp)
+              })
+            })
+          }
+          end()
+          // As for settled(), write failures retain the existing onError policy.
+          // Await this session only; a timeout cannot cancel its issued writes.
+          await session.drained
+          let published = false
+          return (): void => {
+            if (published || session.fenced) return
+            published = true
+            this.forgetPublication(session)
+            for (const deliver of deliveries) deliver()
+          }
+        }
+        try {
+          return await Promise.race([closing(), deadline])
+        } finally {
+          clearTimeout(timer)
+        }
+      },
       end: (): void => {
-        session.ended = true
-        if (!session.pending) this.finish(session)
+        end()
+        this.forgetPublication(session)
       },
-      fence: (): void => {
-        session.fenced = true
-        session.unsubscribe()
-      },
+      fence,
     }
   }
 
@@ -407,23 +527,31 @@ export class TurnTranscriptWriter {
     return write
   }
 
-  private process(session: Session, chunk: StreamChunk): void {
+  private process(session: Session, chunk: StreamChunk, forward = this.deps.forward): void {
     if (session.fenced) return
     if (session.passthrough || session.done) {
-      this.deps.forward(session.threadId, chunk)
+      forward(session.threadId, chunk)
       return
     }
     session.created = []
     try {
-      session.reducer.apply(session.threadId, chunk)
+      session.reducer.apply(session.threadId, this.forPersistence(chunk))
     } catch (error) {
       // A chunk the reducer cannot place must not take the turn down with it.
       this.deps.onError?.(error)
     }
     const stamp: TranscriptStamp = { messageIds: session.created }
     session.created = []
-    this.deps.forward(session.threadId, this.forWindow(session.threadId, chunk), stamp)
+    forward(session.threadId, this.forWindow(session.threadId, chunk), stamp)
     if (chunk.type === 'done') this.complete(session)
+  }
+
+  /** Keep renderer-only presentation hints out of Main's canonical transcript. */
+  private forPersistence(chunk: StreamChunk): StreamChunk {
+    if (chunk.type !== 'protected_human_turn_start' || chunk.preserveOptimisticDisplay !== true)
+      return chunk
+    const { preserveOptimisticDisplay: _displayOnly, ...canonical } = chunk
+    return canonical
   }
 
   /** The chunk as the window should see it: a user Stop carries main's label. */
@@ -509,6 +637,7 @@ export class TurnTranscriptWriter {
       session,
       this.deps
         .appendMessage(session.projectId, session.threadId, snapshot)
+        .then(() => undefined)
         .catch((error: unknown) => {
           if (session.written.get(messageId) === json) session.written.delete(messageId)
           this.deps.onError?.(error)
@@ -563,9 +692,11 @@ export class TurnTranscriptWriter {
       this.persistMeta(session)
     }
     session.unsubscribe()
-    if (this.sessions.get(session.threadId) === session) this.sessions.delete(session.threadId)
-    this.userAborts.delete(session.threadId)
-    this.quitInterrupted.delete(session.threadId)
+    if (this.sessions.get(session.threadId) === session) {
+      this.sessions.delete(session.threadId)
+      this.userAborts.delete(session.threadId)
+      this.quitInterrupted.delete(session.threadId)
+    }
     void Promise.allSettled([...session.writes]).then(() => {
       session.markDrained()
       if (this.drains.get(session.threadId) === session.drained) {

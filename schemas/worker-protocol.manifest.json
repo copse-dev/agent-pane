@@ -10,8 +10,12 @@
   ],
   "roles": {
     "turns": {
-      "protocol": 2,
+      "protocol": 5,
       "clientToWorker": {
+        "agent-released": [
+          "id",
+          "released"
+        ],
         "approval-answer": [
           "id",
           "response"
@@ -23,13 +27,30 @@
         "attach": [],
         "dispatch": [
           "id",
+          "keys?",
           "payload",
           "projectId",
+          "reviewed",
           "threadId"
         ],
         "hello": [
+          "probe?",
           "protocol",
           "version"
+        ],
+        "infer-alive": [
+          "id"
+        ],
+        "infer-chunk": [
+          "chunk",
+          "id"
+        ],
+        "infer-end": [
+          "id"
+        ],
+        "infer-error": [
+          "error",
+          "id"
         ],
         "process": [
           "id",
@@ -42,6 +63,10 @@
           "id"
         ],
         "profile-changed": [],
+        "release-agent": [
+          "id",
+          "threadId"
+        ],
         "review-diff-answer": [
           "approved",
           "id"
@@ -59,6 +84,9 @@
         ],
         "stop-all": [
           "reason"
+        ],
+        "store-write-saved": [
+          "seq"
         ],
         "task-call-answer": [
           "id",
@@ -80,6 +108,10 @@
         "accepted": [
           "id",
           "threadId"
+        ],
+        "agent-released": [
+          "id",
+          "released"
         ],
         "approval": [
           "id",
@@ -112,6 +144,19 @@
           "protocol",
           "version"
         ],
+        "infer": [
+          "id",
+          "messages",
+          "model",
+          "options?",
+          "promptCacheKey?",
+          "providerOptions",
+          "threadId",
+          "tools"
+        ],
+        "infer-cancel": [
+          "id"
+        ],
         "instruction-activation": [
           "names",
           "projectKey",
@@ -129,6 +174,11 @@
         "refused": [
           "id",
           "reason",
+          "threadId"
+        ],
+        "release-agent": [
+          "id",
+          "projectId?",
           "threadId"
         ],
         "review-diff": [
@@ -157,6 +207,7 @@
         "stopped-all": [],
         "store-write": [
           "changes",
+          "seq?",
           "store"
         ],
         "taken": [
@@ -183,9 +234,20 @@
       }
     },
     "container-run": {
-      "protocol": 1,
+      "protocol": 2,
       "clientToWorker": {
+        "approval-answer": [
+          "id",
+          "response"
+        ],
         "attach": [],
+        "attend": [
+          "on"
+        ],
+        "follow-up": [
+          "id",
+          "text"
+        ],
         "hello": [
           "protocol",
           "version"
@@ -193,11 +255,25 @@
         "stop": []
       },
       "workerToClient": {
+        "approval": [
+          "id",
+          "request"
+        ],
+        "approval-cancel": [
+          "id"
+        ],
+        "attendance": [
+          "on"
+        ],
         "done": [
           "record"
         ],
         "failed": [
           "error"
+        ],
+        "follow-up-taken": [
+          "id",
+          "taken"
         ],
         "hello": [
           "capabilities",
@@ -213,7 +289,11 @@
         ],
         "state": [
           "log",
-          "phase"
+          "phase",
+          "transcript?"
+        ],
+        "transcript": [
+          "messages"
         ]
       }
     }

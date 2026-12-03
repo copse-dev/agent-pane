@@ -593,6 +593,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
     },
     threadPrompts: {
       // Demo scenarios never dispatch native delegated work.
+      activateGrant: () => resolved('rejected' as const),
       canDispatch: () => resolved(false),
       canSubmit: () => resolved(true),
       onPrompt: () => () => {},
@@ -752,6 +753,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           continuedFrom: request.continueFrom ?? null,
         }),
       stopRun: () => resolved(null),
+      attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () =>
         resolved({
           applied: [
@@ -860,7 +863,6 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       runningThreadIds: () =>
         resolved(threads.filter((t) => t.status === 'running').map((t) => t.id)),
       retryReview: resolvedVoid,
-      clearHistory: resolvedVoid,
       refreshModelContext: resolvedVoid,
       suggestTitle: () => resolved(null),
       suggestTerminalTitle: () => resolved(null),
@@ -975,6 +977,11 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      hostUsesOwnKeys: () => resolved(false),
+      setHostUsesOwnKeys: () => resolved('missing' as const),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -1143,6 +1150,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           incomplete: false,
         }),
       cancelRequestSearch: () => resolvedVoid(),
+      // Demo transcripts carry their images inline; there is no thread store.
+      storedToolImage: () => Promise.resolve(null),
       loadMessages: (_projectId: string, threadId: string) =>
         scenario.holdThreadHydration === true
           ? new Promise<never>(() => undefined)
@@ -1180,6 +1189,16 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         const thread = threads.find((candidate) => candidate.id === threadId)
         if (thread && !thread.messages.some((candidate) => candidate.id === message.id)) {
           thread.messages.push(message)
+        }
+        return resolvedVoid()
+      },
+      deleteQueuedMessage: (_projectId: string, threadId: string, messageId: string) => {
+        const thread = threads.find((candidate) => candidate.id === threadId)
+        if (thread) {
+          thread.messages = thread.messages.filter((message) => message.id !== messageId)
+          const pending = thread.pendingMessages?.filter((item) => item.messageId !== messageId)
+          if (pending?.length) thread.pendingMessages = pending
+          else delete thread.pendingMessages
         }
         return resolvedVoid()
       },
@@ -1438,6 +1457,19 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         return resolvedVoid()
       },
       setSecurity: resolvedVoid,
+      revokeSandboxReadFolder: (projectRoot: string, folder: string) => {
+        const key = 'sandboxReadProjectFolders'
+        const current = settings.get(key)
+        if (current && typeof current === 'object' && !Array.isArray(current)) {
+          const entries = Object.entries(current).flatMap(([root, folders]) => {
+            if (!Array.isArray(folders)) return []
+            const kept = root === projectRoot ? folders.filter((path) => path !== folder) : folders
+            return kept.length > 0 ? [[root, kept] as const] : []
+          })
+          settings.set(key, Object.fromEntries(entries))
+        }
+        return resolvedVoid()
+      },
       // The demo stands in for a configured install: the provider behind the
       // scenario's model reads as available, so the footer names the model that
       // answered instead of labelling it "(no key)".

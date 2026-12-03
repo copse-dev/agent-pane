@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { ContainerRunProgress, ThreadContainerRecord } from '../types/container-run.ts'
-import type { Thread } from '@shared/types'
+import type { SubagentMessage, Thread } from '@shared/types'
 import { isRecord } from '@shared/unknown-value.ts'
 import { createStore } from './store.ts'
 import {
@@ -128,6 +128,49 @@ describe('containerRunToolCall', () => {
     )
   })
 
+  it('shows what the turn has come to while it runs, in place of the log', () => {
+    const watched = containerRunToolCall(
+      progress({
+        phase: 'running',
+        runtimeId: 'run-1',
+        log: ['[worker] hello'],
+        transcript: [
+          { id: 'guest-1', role: 'assistant', content: 'Reading the tests', toolCalls: [] },
+        ],
+      }),
+    )
+    assert.deepEqual(
+      watched.subagent?.messages.map((m) => m.content),
+      ['Reading the tests'],
+    )
+  })
+
+  it('keeps what was watched of a run that ended without a record, settled, with its log', () => {
+    const failed = containerRunToolCall(
+      progress({
+        phase: 'failed',
+        runtimeId: 'run-1',
+        finishedAt: 2_000,
+        error: 'The run host stopped before the run finished',
+        log: ['[worker] lost'],
+        transcript: [
+          {
+            id: 'guest-1',
+            role: 'assistant',
+            content: 'Running the lint',
+            toolCalls: [{ id: 'c1', name: 'run', args: {}, status: 'running', result: null }],
+          },
+        ],
+      }),
+    )
+    const messages = failed.subagent?.messages ?? []
+    assert.deepEqual(
+      messages.map((m) => m.content),
+      ['Running the lint', '```text\n[worker] lost\n```'],
+    )
+    assert.equal(messages[0]?.toolCalls[0]?.status, 'error', 'nothing is still running')
+  })
+
   it('settles into the record: transcript as the timeline, the review as the result', () => {
     const finished = progress({
       phase: 'finished',
@@ -136,6 +179,8 @@ describe('containerRunToolCall', () => {
       log: ['[thread-container] carry-out fetched'],
       warnings: ['1 connection refused by the egress allowlist: evil.example:443'],
       record: record(),
+      // What was watched; the record wins.
+      transcript: [{ id: 'live', role: 'assistant', content: 'watched', toolCalls: [] }],
     })
     const tc = containerRunToolCall(finished)
     assert.equal(tc.status, 'done')
@@ -160,6 +205,45 @@ describe('containerRunToolCall', () => {
     assert.match(markdown, /\*\*Waiting for your review\*\*\n- Push — publishes/)
     assert.match(markdown, /\nDone\.$/)
     assert.equal(isRecord(tc.args) ? tc.args['ref'] : undefined, 'refs/copse/runs/run-1')
+  })
+
+  it("draws the user's words as theirs only from a record whose host decided them", () => {
+    const transcript: SubagentMessage[] = [
+      { id: 'u1', role: 'user', content: 'Now add a test', toolCalls: [] },
+      { id: 'g1', role: 'assistant', content: 'Adding it.', toolCalls: [] },
+    ]
+    const roles = (overrides: Partial<ThreadContainerRecord>): string[] =>
+      containerRunToolCall(
+        progress({ phase: 'finished', record: record({ transcript, ...overrides }) }),
+      ).subagent?.messages.flatMap((m) => (m.id === 'run-log' ? [] : [m.role])) ?? []
+    assert.deepEqual(roles({ userAttributed: true }), ['user', 'assistant'])
+    assert.deepEqual(roles({}), ['assistant', 'assistant'], "an older build kept the guest's roles")
+    const card = containerRunToolCall(progress({ phase: 'finished', record: record() }))
+    assert.equal(card.subagent?.userAttributed, true)
+  })
+
+  it('keeps what was watched of a stopped run whose record holds no transcript', () => {
+    const stopped = containerRunToolCall(
+      progress({
+        phase: 'failed',
+        runtimeId: 'run-1',
+        finishedAt: 2_000,
+        error: 'Stopped by you before the guest finished',
+        stoppedByUser: true,
+        record: record({ result: null, transcript: [] }),
+        transcript: [
+          {
+            id: 'guest-1',
+            role: 'assistant',
+            content: 'Halfway',
+            toolCalls: [{ id: 'c1', name: 'run', args: {}, status: 'running', result: null }],
+          },
+        ],
+      }),
+    )
+    const messages = stopped.subagent?.messages ?? []
+    assert.equal(messages.at(0)?.content, 'Halfway')
+    assert.equal(messages.at(0)?.toolCalls.at(0)?.status, 'error', 'settled, not still running')
   })
 
   it('is an error card for a failed run, saying why', () => {

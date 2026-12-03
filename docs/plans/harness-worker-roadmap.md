@@ -78,7 +78,7 @@ dialect.
 _Exit gate:_ the turn host and the container run host both pass one conformance suite for
 the schema, driven over a plain socket pair.
 
-_State (27 November 2026):_ first slice built. Both hosts open with `hello` and say what
+_State (27 November 2026):_ built. Both hosts open with `hello` and say what
 they can run (`worker-protocol/worker-capabilities.ts`): their roles, the kinds of model
 beyond Copse's own loop, plugin runtimes and the OS sandbox. The app checks a turn's needs
 against what the turn host said before it sends the turn, so a turn that would lose a
@@ -87,10 +87,14 @@ schemas into `dist/schemas/worker-protocol.schema.json`, with a committed manife
 (`schemas/worker-protocol.manifest.json`, `pnpm run gen:worker-protocol`) of each message's
 top-level fields that a test pins.
 `worker-conformance.test.ts` drives both hosts over a real local socket with raw lines.
-Still open: the container run host keeps its own messages for progress, rather than the
-turn host's chunk and snapshot stream, and payloads the ends pass on unread (stream
-chunks, snapshots, container records) have no shape in the schema yet, which a worker off
-this machine (R3) needs.
+The published schema gives the payloads the line passes on unread (stream chunks, snapshots,
+container records) the API protocol's types, and a host's thread prompt the window's command
+type less the fields the app adds. A task call is published only as the fields the app checks
+before it acts: its full input and result types are not in the API protocol yet. Describing
+them in full is open, for R3, before a worker on another machine writes task calls.
+The exit gate is met. One part moves to R5: the container run host still reports a run's
+progress as its own log and phase lines, and carries the turn stream only once it relays the
+guest's loop.
 
 ### R3. A worker on the SSH host
 
@@ -110,13 +114,167 @@ Two choices need deciding before building:
   worker that has to reach the laptop to write has not offloaded anything.
 - **Credentials (decided 27 November 2026).** Keys stay on the laptop by default: the
   remote worker's model calls go through the laptop, so a run pauses while it sleeps. The
-  user can opt a host in, per provider, to holding a short-lived key scoped to the worker's lease (the
-  offload plan's decision 8), and only then does a run carry on with the laptop closed.
+  user can opt a host in, per provider, to holding a key for its turns (the offload plan's
+  decision 8), and only then does a run carry on with the laptop closed. As built (step 4)
+  the host takes the laptop's own key once the user turns its switch on, or, as the
+  advanced option, a long-lived key the user made for that host alone. Either is used only
+  in the worker's memory for each turn.
   So R3 builds both paths: an inference relay over the forward, as container runs already
   proxy model calls through their host (`host-inference.ts`), and the opt-in key lease.
 
 _Exit gate:_ start a turn on an SSH thread, close the laptop for ten minutes, reopen it, and
 find the turn finished once with its transcript complete.
+
+_State._ R3 is built in five steps:
+
+1. **The worker on the host (done).**
+   - The turn host is bundled self-contained as `dist/main/ssh-worker.cjs`, with the
+     sandbox runtime packed beside it and the OS keychain stubbed out, so it runs on
+     the host's own Node (22.13 or later).
+   - `src/main/services/ssh-worker/` checks that Node, asks once per app run, uploads
+     the build when the host lacks it (to `~/.copse/worker/<build>/`, hash-checked and
+     renamed into place whole), starts it detached and forwards a local unix socket to
+     the one it serves over the ControlMaster.
+   - `tests/e2e/ssh-worker-start.e2e.ts` runs this against the fake SSH host and gets
+     the worker's hello over the forward.
+   - Nothing sends it turns yet.
+2. **The inference relay (done).** The worker starts with `--relay-inference`, so every
+   model call it makes (`buildProvider`) goes over the line as `infer` to the app that
+   attached last, which builds the provider with its own keys and streams the reply back
+   (`turn-host/host-inference-relay.ts`, `turn-host/app-inference.ts`; turn host
+   protocol 3). With no app attached a call waits for one, so a turn pauses while the
+   laptop sleeps; an app that goes away mid-reply, or goes quiet for 10 minutes (it says
+   `infer-alive` each minute while it works), fails that call. The worker keeps at most
+   8 calls open and holds the rest; a call too large for the line fails before it is
+   sent. The app answers only a host of its own version that said hello on that line,
+   and redacts known keys from any error it sends back.
+   Each call names the thread whose turn makes it (protocol 4); a call outside a turn is
+   not sent. A call goes to the app that sent the turn while that app is attached, else
+   to the latest app of the worker's own version: one that only asked the version, or
+   never said hello, gets no calls and no turns. The line reader scans each chunk once,
+   so a long call costs its length.
+   Still open: a relayed provider carries no compaction identity, an error's provider
+   status does not cross the line, and model calls that bypass `buildProvider` are not relayed.
+3. **SSH thread turns run on the host**, with the thread store there and a mirror kept on
+   the laptop (the user's choice, 2026-11-28). In parts:
+   - **A profile that outlives builds (done).** Every build serves
+     `~/.copse/worker/profile/`, which is the worker's `COPSE_DIR`. The app first only
+     asks which version serves it (a `probe` hello). A worker of a newer Copse is left
+     alone, and the user is told to update. One of an older Copse is told to retire, and
+     the start is retried until this build's answers; its turns wait for an app of its own
+     version, which an update leaves none of, so after five tries they are stopped. Builds
+     no running process was started from, and not uploaded in the last ten minutes, are
+     then removed. Two builds that share a version number (developer builds) count as
+     one.
+   - **The thread on the host, and turns go there (done, behind Experimental).** With
+     "Run each turn in a background process" (Experimental, Background turn host) on, an SSH project's prompt starts its host's
+     worker (`ssh-worker/ssh-turn-hosts.ts`), which gets the project as its own, rooted at
+     the remote path with no SSH host, so its tools run there directly, and the settings
+     the renderer may write, which hold no keys, less those naming other machines or
+     carrying an agent's environment (`ssh-worker-seed.ts`). Before each turn the host
+     is given the laptop's copy of the thread's history, after the laptop takes the
+     host's when the host has more (a turn the worker ran by itself); so a turn the app
+     ran while the host was unreachable is kept. The turn streams to the window over the
+     forward, and once it ends the laptop's copy is brought up to the host's through the
+     thread store. A copy back that still shows the turn running is settled interrupted.
+     A second prompt for a thread running there is refused rather than run in the app,
+     and so is one while a turn holds the thread's lease there, or when the two copies
+     went apart (the user forks it); so the copies never fork silently. A line that
+     drops mid-turn waits for the host's lease before the copy back. Stop reaches the
+     host, even while the thread is still being given to it. The copy back keeps what
+     is the laptop's in the thread's meta: a queued prompt, a draft, links, a rename,
+     and anything naming the laptop's worktrees or agents. Nothing the worker sends
+     changes the laptop's settings or projects, prompts another thread, records a process
+     on the laptop, or answers its SSH logins. A turn the worker cannot take runs in the
+     app as before.
+   - **What the app answers for the host (done).** The app answers a host's model call
+     only for a turn it sent that host, on that turn's model or one of the role models
+     its settings name, within 40M estimated tokens a turn (what each call sends and the
+     most it may get back) and four hours. Questions,
+     diff reviews and instruction notices are answered only for that turn's thread and
+     project; a question cannot offer workspace trust, and shell output the host sends is
+     dropped. A worker that says it cannot run the turn (`turnCannotRunOn`) is given
+     nothing of the thread. Commands there still ask the user each time (the worker is
+     started with `--commands-unsandboxed`, so it never runs one unasked), and background
+     commands are refused with a message saying to run them in the foreground. A thread
+     the host still holds after its line went stays running in the list; Stop reaches it
+     there, and quitting the app stops every SSH turn. A refused prompt shows why in a
+     toast and keeps a queued prompt queued, and a delegated prompt for a thread running
+     there is refused. The copy back keeps the laptop's model choices, and the host's
+     copy can only raise the thread's usage counts. The two copies are matched by a sync mark
+     (`ssh-host-sync.json`): the side that moved since the last copy wins, and both moving
+     is refused as a fork, except when all the laptop added is prompts the host refused while it ran a turn of
+     its own, and the one being sent: those go after the host's turn. A prompt that is
+     neither may have run here and been cut off, so it still counts as a fork.
+   - **Still open in step 3:**
+     - a turn the worker starts by itself (a wake) is seen at the thread's next turn, not
+       live, and a line that reconnects mid-turn does not stream the rest of it;
+     - a lost line cannot check the worker's pid, so such a turn is left to the user
+       (Continue) rather than guessed;
+     - a thread the host holds after its line went shows running, and is followed there
+       again once the host is connected (step 5);
+     - each turn copies the whole thread history both ways, not only what changed;
+     - a thread deleted on the laptop stays in the host's store;
+     - commands on the host run unconfined once the user allows them, as an SSH thread's
+       do today, and background commands do not run there.
+4. **The opt-in key lease.** Built. Each host's row in SSH settings has a switch, "Keep
+   running while this computer is closed", off by default (decided 29 November 2026,
+   replacing the 28 November rule that only a key made for the host could go). Turned on,
+   the host's turns take the laptop's own keys; turning it on asks in a native dialog that names the host's address, so the renderer alone cannot opt a host in. As the advanced option, the user can save a
+   provider key made for that host alone, which can be revoked at the provider without
+   touching anything else; a saved key is used instead of the laptop's, even with the
+   switch off. The keys are kept encrypted by the OS keyring (`ssh-host-keys.ts`), and
+   removing the host forgets them and the switch. A key, and the switch, is bound to the address the host had when it was saved, so editing the
+   host to point elsewhere, or a new host reusing its id, does not hand the key on. Each SSH turn resolves its model and the role models its settings name; each
+   one whose provider the host has a key for (its own, or the laptop's with the switch on) goes in the dispatch (`keys`, protocol 5) with
+   the resolved provider and the key. The worker makes those models' calls itself
+   (`host-inference-relay.ts`), in memory, until the turn ends or four hours pass; every other
+   call is still relayed to the app. Local servers are never leased. Leased calls are
+   charged against the same 40M-token turn budget as relayed ones, by the worker, and the
+   app logs which providers' keys went to which host for which thread.
+   - **Still open in step 4:** a turn the worker starts by itself (a wake) gets no keys, so
+     it still needs the app; a key revoked at the provider shows as that provider's own error; the expiry is the
+     app's clock read by the host's; the host's login environment chooses the provider
+     endpoint, as it does for anything that account runs.
+5. **The exit gate (done).** `tests/e2e/ssh-turn-laptop-closed.e2e.ts` starts a turn on
+   the fake SSH host, holds it at a command approval there, kills every process of the
+   app and its forwards, reopens the app, and finds the turn finished once: one prompt,
+   the command's output, one reply, no Retry card.
+   What it took: the app keeps a note beside its copy of the thread of each turn it
+   gives a host (`ssh-host-turn.json`: the host, when, and the models the turn may
+   call), cleared at the copy back. At launch an SSH thread that still shows running
+   with such a note is not called interrupted or continued here; it waits for its host
+   (running in the list, Stop reaching the host), and once the host is connected,
+   which opening its project does, the app follows the turn there: it answers the
+   prompts the host asks again and its model calls, within the noted models and the
+   four hours from the note, and copies the thread back when the host lets go. A line
+   lost during a turn, a first run's or a follow's, goes back to that wait with what the
+   turn already spent, and a Stop pressed while the host is out of reach is sent once it
+   is back; the note is written again each time a turn spends another twentieth of its
+   budget, so a relaunch goes on from near where it was. Past the four hours the app answers
+   nothing more for a held turn; it only looks whether the host let go, to bring the
+   thread back, for up to eight hours from the turn's start, then waits for the next
+   connection.
+   - **Still open in step 5:** reaching the host again asks once more, in that app run,
+     to use its worker; a relaunch may give a turn back up to a twentieth of its token
+     budget, spent since its note was last written; a host gone for
+     good leaves its noted thread running here, with no way yet to let it go. A turn a
+     quit stopped is not noted, so the next launch continues it as before (from a copy
+     here that lacks the host's part of the cut-off turn, which the next seed refuses as a
+     fork, as before this step); a quit's 10-second drain clears the notes even if the
+     host never confirmed the stop; a second Copse attached to the same host account
+     answers, and refuses, the first one's prompts. An app that died between noting a
+     turn and sending it leaves a note of a turn the host never had: the next launch's
+     follow finds the thread free there and settles it interrupted here, with its Retry
+     card, but after the launch's own pass over interrupted turns, so it is not continued
+     by itself.
+   - Every copy back (`catchUpFromHost`) takes the host's copy only where it is ahead: a
+     prompt queued or refused here meanwhile goes after the host's turn, one written
+     while the host's copy is on its way is merged rather than written over, and a copy
+     here that went on otherwise is kept.
+
+   The exit gate is met: a turn waits on the host while the laptop is gone (or goes on,
+   with the host's switch on) and is found finished once when it comes back.
 
 ### R4. External coding agents inside the worker
 
@@ -130,6 +288,113 @@ This removes the largest remaining "runs in the app only" exception.
 _Exit gate:_ an ACP thread keeps running through an app quit and reattaches with its session
 intact.
 
+Steps:
+
+1. **This computer (done).** The resident turn host says in its hello that it hosts
+   external agents, and runs an ACP turn as it runs Copse's own: the agent's session lives
+   in the host's session pool, so the agent is the host's child and outlives the app with
+   it. Its permission requests go to the window through the host's approvals, and come
+   back to the next window when the app was gone. The one-shot turn worker still leaves
+   these turns for the next launch. `tests/e2e/turn-host-acp.e2e.ts` is the exit
+   gate here: the app is killed while the agent waits on a permission, the next window
+   answers it, and the next turn finds the same agent session.
+
+   One process holds a thread's agent at a time (`acp/acp-session-owner.ts`). Before the
+   host runs an agent's turn, the app lets its own copy of that thread's agent go. Before
+   the app runs one (a machine continuation, a delegated prompt, a turn the host refused),
+   it asks the host to let its copy go (`release-agent`). While either copy still works,
+   the turn stays where that copy is, or is refused as busy. A host of another version is
+   asked too, and a retiring host waits for its agents to finish before it exits. An
+   agent's own work keeps the host up for at most 30 minutes. A busy answer is asked
+   again once after 2 seconds before the turn is refused, since a refused turn is queued
+   again at once. A turn the agent starts on its own in the host (a wake, or a tool call
+   that finished after its turn ended) takes the thread through the host's dispatcher,
+   and first waits for an attached app to let its copy go, asking again every 5 seconds
+   for up to 30 minutes before it claims the thread. Stop reaches such a turn there, from
+   an app of any version, and a quit stops it before the host says it has stopped
+   everything. Such a turn keeps the host from exiting idle. The app checks that the
+   agent is free before a turn writes anything or runs its hooks.
+
+   Still open:
+
+   - The automation worktree check counts only agents in the app. An agent still working
+     in the host on a worktree thread does not hold that worktree.
+   - A host turn's writes to shared profile stores (permission grants, say) are kept only
+     in the host's memory while no app is attached. This applies to every host turn.
+   - A host turn whose agent needs a terminal sign-in fails with the error. It does not
+     offer the in-app sign-in.
+   - A tool call the agent reported and never settled leaves its session busy. For
+     another process that lasts until the agent has been quiet for 30 minutes: until
+     then the thread's turns there are refused, and the host stays up. The pending ids
+     are not cleared when a turn ends.
+   - Quiet time is the only test: an agent's background tool that sends nothing for 30
+     minutes (a silent build) counts as idle, and a release or the host's exit ends it.
+   - A thread's agent moving between the app and the host starts fresh there, from the
+     thread's transcript, rather than resuming its session.
+   - A Stop that arrives while the app is letting its own copy go, before the turn
+     reaches the host, is not seen by that turn.
+   - The app's copy is let go before the host accepts the turn, so a host that then
+     refuses it leaves the next turn in the app to start the agent again.
+   - A host's own turn that waited out those 30 minutes, or a late tool result that
+     arrives while another turn of the thread runs in the host, is dropped.
+
+2. **The SSH host (done).** Copse's worker on an SSH host (`--relay-inference`) says it
+   hosts external agents too, and runs an SSH thread's agent turn as step 1's host does,
+   with the agent as its own child on the host. The agent's CLI, sign-in and files are
+   the host's, as for an agent the app starts there over SSH (`acp-over-ssh.md`). The
+   worker finds the agent with the same probes, run on the host itself
+   (`acp/acp-host-agent-path.ts`): the login PATH, an interactive login's, or a version
+   manager's newer Node. When it is missing, the pinned install is offered through the
+   window's approval, as the app offers it over SSH.
+
+   It is gated as the same agent run over SSH is (`acp/acp-host-worker.ts`): never treated
+   as seatbelted, so edits are asked about; no native-tool bridge; no thread-scoped config
+   dir; and no grant remembered for this computer. A turn the agent starts there on its
+   own is tracked even with no bridge, so it is charged to the thread's continuation
+   budget and a Stop sent for its thread cancels it. A quit cancels those turns, and the
+   host refuses and cancels any more until an app attaches again (the same holds for this
+   computer's host).
+
+   The app seeds the worker with that turn's agent only (`ssh-worker/ssh-host-agent.ts`),
+   and only when coding agents on the remote machine are turned on. An agent with
+   environment variables of its own (a token, say) stays in the app, where its turns run
+   as before, so none of its values reach the host. Releases go both ways as in step 1:
+   before the app runs a turn of an SSH thread itself, it asks the local host and then
+   that host's worker to let the thread's agent go. A host's worker may ask the app to let
+   its copy go for a thread of a project on that host. `tests/e2e/ssh-turn-host-acp.e2e.ts`
+   is the exit gate: the laptop's app is killed while the agent waits on a permission on
+   the host, the reopened app answers it, and the next turn finds the same agent session
+   in the same process there.
+
+   Two things this gate found hold for every host turn. An approval the window answers
+   for a host turn is logged in the thread by the host alone, since a second line from
+   the app made the two copies of an SSH thread go apart. A prompt sent right after a
+   followed turn ended has the app look at the host every second for up to 10 seconds,
+   rather than refusing the prompt as still running until its next look 15 seconds later.
+   The window's answer carries how it settled and which device answered, so the host's
+   line says so. The app also saves the thread as running when it gives the host the turn, as
+   the next launch waits for the host only for a thread it finds running: a laptop that
+   closed within seconds of a host turn starting left it waiting on the window's save.
+
+   Still open:
+
+   - An agent with environment variables of its own runs in the app, over SSH, as
+     before. Sending them to the host would need the same opt-in as the host's own key
+     (`ssh-host-key-lease`).
+   - Permission grants a host turn makes while no app is attached are kept only in the
+     worker's memory, as in step 1.
+   - A host turn whose agent needs a sign-in fails with the error, as in step 1.
+   - A turn on a per-prompt model choice is given the worker before its model is known,
+     so one that resolves to a coding agent there finds no agent and fails. Each seed also
+     carries only its own turn's agent, so a turn the worker starts itself (a late tool
+     result) after a turn on another model finds none either.
+   - A turn the agent starts on its own in an SSH host's worker is not shown in the
+     window while it runs, so the window offers no Stop for it; a quit is the way to stop
+     it.
+   - When this run of the app never opened the host's worker, the app takes a thread's
+     turn without asking that worker to let its agent go. A worker left from an earlier
+     run that still holds the agent then keeps its copy until the agent is quiet.
+
 ### R5. Container runs become attachable workers
 
 _Unlocks:_ watch, steer or take over a container run while it runs, and switch it between
@@ -141,6 +406,43 @@ the thread's lease. Attended runs ask the attached client. Unattended runs defer
 
 _Exit gate:_ start a container run unattended, attach, answer one approval in the window,
 detach, and see the run finish with its commits on the ref.
+
+Steps:
+
+1. **Attended approvals.** The stdio link gains a control frame. The run host tells the
+   guest whether someone is answering, and the guest's approvals cross to the app while
+   someone is. A run starts unattended. The window's run view offers "Answer questions
+   here", which attends the run from that window until it is switched off or the window
+   goes away. Attending only changes who answers a prompt the gate would raise (decision 6
+   of `deferred-approvals.md` is a mode, not a policy): the contained-effect rules still
+   allow what they allow, and an answer lets the command run inside the container and
+   nowhere else. The app shows the guest's request as it shows a host turn's, and never
+   saves a grant of its own from it. A question still open when the run goes unattended
+   again is deferred, as an unattended one would have been.
+2. **Watch.** The guest sends its turn's stream over the link, and the run host relays it
+   (with what the turn has said so far on attach), so the window shows the running turn in
+   the thread rather than log lines. This is R2's open item for the run host.
+   _As built:_ the guest folds its own stream, as it does for the record (A13), and sends
+   the recent end of it (`run-watch.ts`: 60 messages, results cut at 2,000 characters,
+   under 1 MB) as a `transcript` control message at most once a second while the turn
+   moves. The host reads it with the transcript file's own decoder and relocates its
+   paths, the run host keeps the latest for a window that attaches mid-run (`state`) and
+   relays each new one (`transcript`), and the run's card shows it in place of the log
+   until the record's transcript replaces it.
+3. **Steer and take over.** A follow-up from the window reaches the running guest, and
+   Stop from the thread stops the run.
+   _As built:_ while a run goes, the composer's container target stays offered ("To the
+   running container"), and a follow-up crosses the link as `follow-up`. The guest takes
+   it for its next turn and says so (`follow-up-taken`); once its last turn is over it
+   stops taking them, so a late one is refused rather than lost, and the window offers a
+   continuation run instead once the run settles. Each follow-up runs as another turn in
+   the same container with the history so far, and shows in the run's card as the user's
+   message before that turn. A follow-up still queued when the run stops is reported in
+   the log. The live card carries Stop, which stops the run as the dialog's Stop does.
+   Only text the host sent and the guest took shows as the user's; the guest's own
+   `user` messages show as the agent's. A run host says protocol 2 in its hello when it
+   does this; the app sends no follow-ups to an older host, and shows none of what it
+   relays as the user's.
 
 ### R6. Automations run in the worker
 
@@ -154,6 +456,32 @@ lands here, because unattended runs become common at this point.
 _Exit gate:_ a scheduled automation fires and finishes while the app is closed, and its
 deferred items are reviewable on the next launch.
 
+Steps (planned 1 December 2026):
+
+1. **Writes kept for the next app.** A host turn's write to a shared store (settings,
+   projects, a schedule's run records) with no app attached used to stay in the host's
+   memory only. It now waits in a file only the host writes
+   (`<profile>/turn-host/pending-store-writes.jsonl`). The host reads the profile with
+   those writes on top, so a reread keeps them, and the next app of its version to attach
+   is sent them in order and saves them. A host that exits first leaves the file for the
+   next host to hand over.
+   _As built:_ `pending-store-writes.ts`; `TurnHost.storeWrite` and `attach`.
+2. **Schedules fire from the host while the app is away.** One switch in Automations
+   settings, "Keep running schedules after Copse closes", off by default (the same shape as
+   the SSH host switch). With it on, a confirmed quit with an enabled schedule starts the
+   profile's host if needed and hands it the schedules. The host runs the minute clock and
+   the scheduled turns, headless and deferring, as the app does for a project with no
+   window, and stays up while it holds a schedule. An app that attaches takes the clock
+   back. The schedules' run records reach that app through step 1.
+3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
+   host, relaunches, and finds the run's thread with its deferred items in the Context
+   panel's review list (`deferred-approvals.md` D2, read-only today).
+
+Background commands for a host turn with no app attached (the task supervisor, H7) still
+refuse, so a scheduled turn that sends a command to the background fails that call; moving
+the supervisor into the host is later work, as is approving and replaying deferred items
+from D2's list.
+
 ### R7. The phone attaches to the worker
 
 _Unlocks:_ watch and answer threads from the phone with the desktop app closed. _Owner:_
@@ -165,6 +493,50 @@ only the machine. Pairing, revocation and the relay stay as they are.
 
 _Exit gate:_ with the app closed, the phone streams a running turn live and answers an
 approval.
+
+Steps (planned 1 December 2026):
+
+Today everything the phone uses runs in the app's main process:
+
+- `mobile-server.ts` holds the HTTPS listener on port 42773, pairing, and the device store
+  and certificate in the profile. The relay tunnel comes from `mobile-companion-service.ts`.
+- Reads come from `mobile-activity.ts`: the saved threads, plus the running threads and
+  pending approvals and questions that `agent-service.ts`, `approval.ts` and `ask-user.ts`
+  hold in memory.
+- Writes go through the four entries of `MOBILE_WRITE_DISPATCH`: message, stop, approval and
+  answer. A message goes to the window's renderer and its queue.
+
+With `turnsRunInHost` on, the running turns and their prompts are already in the host,
+relayed to the app.
+
+1. **The host serves the phone while no app is open.**
+   - **The switch.** One switch beside the schedules one, "Keep the phone connected after
+     Copse closes", off by default. It shows only while Mobile Companion is on.
+   - **Hand-off on quit.** With the switch on, a confirmed quit hands the companion to the
+     profile's host. The host starts it with the saved address, devices and certificate,
+     and holds the relay tunnel if the user chose the relay.
+   - **Hand-back on launch.** The app takes the companion back when it attaches. The host
+     closes its listener and tunnel first, and the app starts its own once `attached`
+     arrives (R6 step 3's handshake).
+   - **Pairing stays in the app.** Pairing a new device needs the desktop to approve it, so
+     the host serves only devices already paired. It rechecks revocation from the profile
+     before each reply.
+2. **Reads from the host.** Activity, projects and saved threads read the profile as they do
+   now. Running threads, the live transcript and pending decisions come from the host's own
+   turns, through the same functions, because the host runs the same services. The phone gets
+   nothing about a thread that the app would not send it.
+3. **Writes to the host.**
+   - Stop ends the host's turn.
+   - An approval or an answer settles the host prompt that is waiting for the next app. The
+     decision log records the phone as its source, as it does today.
+   - A message starts a host turn on that thread, headless and deferring, as a scheduled
+     turn does. If a turn is already running, the message queues behind it.
+4. **Exit gate.** An e2e on an isolated profile:
+   1. Pairs a client.
+   2. Starts a turn that waits on an approval.
+   3. Quits the app.
+   4. From the client, streams the turn's output, approves, and sees the turn finish.
+   5. Relaunches the app and finds the phone's decision in the thread.
 
 ### R8. A worker on a cloud machine
 
@@ -215,8 +587,11 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 
 1. **Thread files for a remote worker live on that machine,** with a read-only mirror on the
    laptop (R3).
-2. **Keys stay on the laptop unless the user opts a host in** to a short-lived key scoped
-   to the lease (R3, R8). Decided 27 November 2026.
+2. **Keys stay on the laptop unless the user opts a host in** to holding a key for its turns
+   (R3, R8). Decided 27 November 2026. On 29 November 2026 that became a per-host switch,
+   off by default, that lends the host the laptop's own keys; a long-lived key made for
+   that host alone is the advanced, safer option, and wins when saved. No provider offers a
+   short-lived key to mint.
 3. **Order after R2.** Recommended: R3 (SSH), then R4, R5, R6, R7, then R8.
 
 ## Product areas

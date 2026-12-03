@@ -9,6 +9,11 @@ import { createChatGptPlanProvider } from './chatgpt-plan-provider.ts'
 import { getChatGptPlanService, type ChatGptPlanService } from './chatgpt-plan-service.ts'
 import { firstPartyProviderOf } from '@copse/llm/model-capabilities.ts'
 import { buildProviderFromDescription, type ProviderDescription } from './provider-description.ts'
+import {
+  assertAutomationBudgetModel,
+  guardAutomationProvider,
+  refuseRelayedAutomationProvider,
+} from '../automations/automation-budget.ts'
 import { isOpenRouterModel, openRouterModelId } from '@copse/llm/openrouter.ts'
 import { isDynamicModel } from '@copse/llm/dynamic-model.ts'
 import { hostRoutedNamespace, type HostRoutedNamespace } from '@copse/llm/model-selection.ts'
@@ -307,12 +312,24 @@ export async function buildProvider(
   promptCacheKey?: string,
   opts: BuildProviderOptions = {},
 ): Promise<LLMProvider> {
+  assertAutomationBudgetModel(model)
   if (isIsolatedDesktopGuest()) {
     if (model !== DESKTOP_PARENT_MODEL)
       throw new Error('This isolated desktop can use only the approved parent model')
     return desktopGuestProvider()
   }
-  if (process.env['COPSE_PANEL_MOCK_LLM'] === '1') return createProvider(model, {}, promptCacheKey)
+  // An SSH worker's model calls are made by the attached app, outside this
+  // run's allowance scope, so a run with an allowance refuses them.
+  if (inferenceRelay !== null) {
+    return refuseRelayedAutomationProvider(inferenceRelay(model, promptCacheKey, opts))
+  }
+  if (process.env['COPSE_PANEL_MOCK_LLM'] === '1') {
+    return guardAutomationProvider(createProvider(model, {}, promptCacheKey), {
+      kind: 'anthropic',
+      model,
+      params: resolveTurnParameters(model, opts),
+    })
+  }
   const chatGpt = parseChatGptPlanModel(model)
   if (chatGpt) {
     assertModelMakerAllowed(model)
@@ -328,6 +345,23 @@ export async function buildProvider(
   return buildResolvedProvider(description, apiKeyForDescription(description), promptCacheKey)
 }
 
+type InferenceRelay = (
+  model: string,
+  promptCacheKey: string | undefined,
+  opts: BuildProviderOptions,
+) => LLMProvider
+
+let inferenceRelay: InferenceRelay | null = null
+
+/**
+ * Make every model call through `relay` instead of with this process's own
+ * keys: a worker on an SSH host has the attached app make them
+ * (`turn-host/host-inference-relay.ts`). Only that worker's entry sets it.
+ */
+export function setInferenceRelay(relay: InferenceRelay | null): void {
+  inferenceRelay = relay
+}
+
 /** Captured generation parameters with credentials refreshed only for this selection. */
 export function buildResolvedChatGptPlanProvider(
   service: ChatGptPlanService,
@@ -336,9 +370,19 @@ export function buildResolvedChatGptPlanProvider(
   params: ModelParameters,
   promptCacheKey?: string,
 ): LLMProvider {
-  if (process.env['COPSE_PANEL_MOCK_LLM'] === '1') return createProvider(model, {}, promptCacheKey)
-  return redactedRemoteProvider(
-    createChatGptPlanProvider(service, selection, model, params, promptCacheKey),
+  assertAutomationBudgetModel(model)
+  if (process.env['COPSE_PANEL_MOCK_LLM'] === '1') {
+    return guardAutomationProvider(createProvider(model, {}, promptCacheKey), {
+      kind: 'openai',
+      model,
+      params,
+    })
+  }
+  return guardAutomationProvider(
+    redactedRemoteProvider(
+      createChatGptPlanProvider(service, selection, model, params, promptCacheKey),
+    ),
+    { kind: 'openai', model, params },
   )
 }
 
@@ -356,7 +400,10 @@ export function buildResolvedProvider(
   const local =
     description.kind === 'lm-studio' ||
     (description.kind === 'openai-compatible' && description.local)
-  return local ? provider : redactedRemoteProvider(provider, apiKey ? [apiKey] : [])
+  return guardAutomationProvider(
+    local ? provider : redactedRemoteProvider(provider, apiKey ? [apiKey] : []),
+    description,
+  )
 }
 
 /** The stored key a description is used with, or null when there is none. */

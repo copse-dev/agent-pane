@@ -97,6 +97,10 @@ Source files remain authoritative; deleting this cache is safe.
     history-edit-transaction.json    # pending edit rollback journal (temporary, private)
     history-edit-undo.json           # previous transcript/history for one-step Undo (optional, private)
     writer.lease.<epoch>             # which process may advance this thread's turn (optional, private)
+    ssh-host-sync.json               # SSH host threads: the events both copies last shared
+                                     #   (hash, length, prompts the host refused); not history
+    ssh-host-turn.json               # SSH host threads: the turn this app gave the host (host id,
+                                     #   start, models) until its copy back; read at launch
     messages/<messageId>.md          # OKF: verbatim message content (frontmatter + body)
     messages/<messageId>.reasoning.md  # OKF: thinking text (optional)
     messages/~rev-<sha256>.md        # an already-saved message's replacement prose; its reasoning,
@@ -220,7 +224,16 @@ Source files remain authoritative; deleting this cache is safe.
 - **`agent-history.json`** is a versioned snapshot of the provider-format
   `LLMMessage[]` used to resume the agent loop after a restart (issue #993).
   Shape: `{ "v": 1, "messages": [ … ] }`. It is **not** append-only — context
-  trimming replaces the whole file via an atomic write. Corrupt JSON, a missing
+  trimming replaces the whole file via an atomic write. Copse writes exactly
+  `{"v":1,"messages":[…]}` and a newline, with no other whitespace, in pieces of
+  about 1 MB to a temporary file that is then renamed over the old one, so a
+  crash leaves one version or the other whole and main runs between pieces. A
+  read of that layout splits it into messages and parses one at a time, so a
+  history of tens of megabytes never holds main for long; any other valid JSON
+  layout (a hand edit, say) is still read, by one whole-file parse. Tool-result
+  images are stripped before the write (the tool can regenerate them), but
+  user-prompt images stay inline as data URLs, so a thread that generates images
+  carries them all here. Corrupt JSON, a missing
   file, or an unsupported future `v` fail closed to fresh provider history
   without damaging the human transcript in `events.jsonl` / `messages/`. Do not
   log history values. Besides conversational messages it may hold
@@ -260,7 +273,10 @@ Source files remain authoritative; deleting this cache is safe.
 - **`history-edit-transaction.json`** is a versioned rollback journal written
   before a same-thread history reconstruction replaces `events.jsonl` and
   `agent-history.json`. It contains the prior folded thread, the prior provider
-  history, and whether that provider sidecar existed. A thread or history read
+  history, and whether that provider sidecar existed. The replacement deletes
+  the blobs of the messages it drops, so their large tool images are held as
+  bytes here; the messages it keeps hold stored-image references to blobs that
+  stay on disk. A thread or history read
   that finds this file restores the prior state before returning, so a crash
   cannot expose a transcript/provider mismatch. The journal is removed only
   after the replacement and its Undo snapshot are durable.
@@ -317,6 +333,7 @@ append is the commit point). See [`spine-schema.ts`](../packages/thread-store/sr
   "createdAt": 1712345678901,
   "model": "claude-sonnet-4-6", // optional: primary-chat model for this assistant turn
   "content": { "ref": "messages/<id>.md", "sha256": "<hex of body bytes>" },
+  "promptRepresentation": "canonical-provider", // optional: Main-validated user input
   "reasoning": { "ref": "messages/<id>.reasoning.md", "sha256": "…" }, // optional
   "images": [{ "ref": "blobs/<imageId>.png", "mimeType": "image/png" }], // optional
   "visualEvidence": [{                 // optional; assistant-owned published proof
@@ -356,6 +373,16 @@ append is the commit point). See [`spine-schema.ts`](../packages/thread-store/sr
 }
 ```
 
+`promptRepresentation: "canonical-provider"` records that Main accepted a user message's
+body as the exact Main-validated, pre-dispatch content. Its content, including literal U+FFFC
+characters and authored whitespace, stays unchanged when loaded, resent, or rebuilt as fork
+history, even when no attachment chips can be projected. Later dispatch policy, such as PII
+redaction, may still transform provider-bound text. Legacy messages without this marker or
+Main-owned attachment projection provenance still use placeholder cleanup during replay. The
+field describes stored bytes; it grants no dispatch authority. Generic renderer message creates
+and appends strip it, while an exact accepted-source fork preserves it. An optimistic chip-bearing
+renderer bubble remains unmarked until replaced by canonical input.
+
 Tool-call blobs are named from the owning message id and the call's 0-based
 position `<n>` in that message's `toolCalls`, never from the tool-call `id`.
 Tool-call ids come from remote providers and ACP agents: they repeat across
@@ -369,6 +396,26 @@ spilled `args` are recognised by matching either the current name or the legacy
 load unchanged, and their next whole-thread rewrite moves them to the new names
 (pruning the old ones). Every ref the store writes or prefetches must resolve
 inside the thread directory; one that would escape it is not followed.
+
+A read leaves large tool images on disk. When the store folds a thread, each
+top-level `images[]` blob of at least 64 KiB (`STORED_IMAGE_MIN_BYTES`) is
+sized, not read, and the folded `dataUrl` holds a `copse-stored-image:`
+reference (thread, spine ref and sha256) instead; the ACP `content` image block
+that repeats the same bytes gets the same reference. Smaller images and
+subagent images are inlined as before. A window reads one image at a time with
+`threads:stored-tool-image` as it nears the viewport, and the paired phone's
+image request reads it the same way. Every store write reads references back
+into image bytes before it explodes a message, so the transcript's own files
+never hold one (the history-edit sidecars can, for messages whose blobs stay);
+a reference whose blob is gone or no longer matches is dropped, as a fold
+drops a tool blob that fails its hash check. A thread created from another
+one's messages (a fork, a promoted side chat) therefore gets its own copy of
+each image, and once main has created it the window points its copy's
+references at the new thread's blobs (`withStoredImagesOwnedBy`), so the images
+outlive a source that is deleted or drops them. A thread of a hundred generated
+images folded to over a gigabyte of data URLs: sending it to a window hung the
+main process, and folding it for several readers at once ran main out of heap
+([`stored-tool-image.ts`](../packages/thread-store/src/stored-tool-image.ts)).
 
 `commandPhase` is the last stage a `run_shell` or `run_background` command
 reached (#3956): `queued`, `awaiting_approval`, `starting`, `running`, or a
@@ -444,6 +491,54 @@ that arrives between turns). The writer replaces that message's spine line in
 place without reordering history, and rewrites its referenced result blob before
 the spine commit. In-progress tools are not re-finalized because v1 deliberately
 persists only terminal `done` / `error` tool states.
+
+## Queued-message deletion (`type: "queued_message_deleted"`)
+
+Delete waits for the optimistic queued user message and queue metadata to reach
+main. The saved pending entry is a UX condition, not delete authority: main also
+requires its own durable `user_message_lifecycle` state to be `unaccepted`. Under
+the existing project write queue, it then atomically replaces only that user-message line with
+`{ "v": 1, "type": "queued_message_deleted", "id": "<messageId>", "recordedAt": 0 }`.
+The record retains the ID, with no prompt text. Other spine entries retain their
+bytes and order. Accepted provider history is not rewritten.
+
+`user_message_lifecycle` contains only version, message ID, recorded time and
+`unaccepted`/`accepted` state. Trusted renderer-source first append/create records
+unaccepted state; a renderer update never downgrades accepted state or mints new
+proof. `appendMessage` reports its actual serialized creation/update outcome.
+Fresh receipt callbacks run synchronously inside that same queued operation.
+A renderer-created thread earns unaccepted state and a creation callback only
+when it is actually new and its complete initial message list is exactly one
+user message. Every user ID in any other initial list is recorded as accepted
+fail-closed, with no callback. Duplicate create never overwrites or remints.
+Existing `createThreadWithResult` true/false semantics and its void wrapper remain.
+
+After protected review and exclusive dispatch admission, main reserves the canonical
+user ID by committing accepted state before provider execution. It reuses an
+existing unaccepted ID only with a synchronous one-use claim; otherwise it reserves
+a fresh main-generated ID. The returned ID must be carried through the canonical
+transcript chunk and missing-bubble creation. Busy/cancel before admission consume
+nothing. Legacy user IDs fail closed as accepted; full saves seal that conservative
+state before dropping old message lines, so a later append cannot become fresh.
+These calls and the prompt-review receipt/dispatch adapter ship in one composed
+stack; the store alone is not proof of the adapter's admission ordering.
+
+The spine replacement commits deletion before metadata cleanup. If the later
+metadata write fails or the app exits, readers filter that retired ID out of the
+pending queue; retrying Delete is idempotent. A synchronous trusted callback
+revokes pending receipts for that project/thread/message across all senders after
+the retirement commit and before metadata cleanup, including on a retry. Acceptance
+and retirement share the project queue and cannot both win for the same ID. Stale metadata and full-thread saves
+also filter retired IDs, and message appends reject reuse before writing referenced
+content. This preserves the main-owned append/acceptance boundary: deleting an ID
+does not make it eligible for a fresh append receipt. The renderer holds the note
+against automatic dispatch while awaiting acknowledgement and leaves it held with
+a visible error on failure. It removes the local bubble only after success.
+
+Full saves preserve these non-message records, including across history edits and
+recovery. This is transcript removal, not secure erasure: an unreferenced content
+file may remain until normal pruning. Old app versions do not enforce retirement;
+do not downgrade while relying on this recovery behavior.
 
 A re-finalized message never overwrites a top-level file that a load verifies
 strictly. Its prose, reasoning, rich blocks, images and attachment snapshots are

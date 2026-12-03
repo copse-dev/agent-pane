@@ -18,10 +18,12 @@ import {
   getProjectThread,
   loadAgentHistory,
   loadThreadHistoryUndo,
+  loadThreadMessages,
   recoverThreadHistoryMutation,
   saveAgentHistory,
   saveProjectThread,
   stageThreadHistoryMutation,
+  withDroppedImagesRead,
   type ThreadHistoryStateSnapshot,
 } from './thread-store.ts'
 
@@ -30,6 +32,14 @@ export interface ThreadHistoryEditRuntime {
   end: (projectId: string, threadId: string) => void
   forgetAgentHistory: (projectId: string, threadId: string) => void
 }
+
+export interface ThreadHistoryNativeReview {
+  title: string
+  detail: string
+  approveLabel: string
+}
+
+export type ThreadHistoryNativeReviewer = (review: ThreadHistoryNativeReview) => Promise<boolean>
 
 export function threadHistoryRevision(messages: readonly Message[]): string {
   return sha256Hex(JSON.stringify(messages))
@@ -154,6 +164,100 @@ function editedThread(thread: Thread, request: ThreadHistoryEditRequest, now: nu
   return next
 }
 
+function providerHistoryForReview(history: readonly LLMMessage[]): string {
+  return JSON.stringify(history, null, 2)
+}
+
+function nativeHistoryReview(
+  title: string,
+  warning: string,
+  current: readonly LLMMessage[],
+  proposed: readonly LLMMessage[],
+  approveLabel: string,
+): ThreadHistoryNativeReview {
+  return {
+    title,
+    detail: [
+      warning,
+      'Current provider history:',
+      providerHistoryForReview(current),
+      'Proposed provider history:',
+      providerHistoryForReview(proposed),
+    ].join('\n\n'),
+    approveLabel,
+  }
+}
+
+/** Build the exact main-owned provider-history mutation an OS dialog must review. */
+export async function describeThreadHistoryEdit(
+  projectId: string,
+  threadId: string,
+  request: ThreadHistoryEditRequest,
+): Promise<ThreadHistoryNativeReview> {
+  const current = await requireThread(projectId, threadId)
+  if (current.status === 'running' || (current.pendingMessages?.length ?? 0) > 0) {
+    throw new Error('Wait for the current thread activity to finish before editing its history.')
+  }
+  const proposed = editedThread(current, request, current.updatedAt)
+  return nativeHistoryReview(
+    `Edit provider history for “${current.title}”?`,
+    'This changes the saved transcript and the context Copse sends to the model. Review every retained, removed, and edited entry before approving.',
+    await loadAgentHistory(projectId, threadId),
+    rebuildAgentHistory(proposed.messages),
+    'Apply history edit',
+  )
+}
+
+/** Build the exact persisted provider-history restoration an OS dialog must review. */
+export async function describeThreadHistoryUndo(
+  projectId: string,
+  threadId: string,
+  expectedRevision: string,
+): Promise<ThreadHistoryNativeReview> {
+  const undo = await loadThreadHistoryUndo(projectId, threadId)
+  if (!undo) throw new Error('There is no history edit to undo')
+  const current = await requireThread(projectId, threadId)
+  const currentRevision = threadHistoryRevision(current.messages)
+  if (currentRevision !== expectedRevision || currentRevision !== undo.resultingRevision) {
+    throw new Error('The thread changed after that edit, so it can no longer be undone.')
+  }
+  return nativeHistoryReview(
+    `Undo provider history edit for “${current.title}”?`,
+    'This restores the previous saved transcript and model context. Review the exact provider history before approving.',
+    await loadAgentHistory(projectId, threadId),
+    undo.agentHistory,
+    'Restore previous history',
+  )
+}
+
+export async function applyThreadHistoryEditAfterNativeReview(
+  projectId: string,
+  threadId: string,
+  request: ThreadHistoryEditRequest,
+  runtime: ThreadHistoryEditRuntime,
+  review: ThreadHistoryNativeReviewer,
+): Promise<ThreadHistoryEditResult> {
+  if (!(await review(await describeThreadHistoryEdit(projectId, threadId, request)))) {
+    throw new Error('History edit was cancelled')
+  }
+  // The mutation reloads and revalidates the revision after the independent
+  // dialog closes, so the approved before/after snapshot cannot go stale.
+  return applyThreadHistoryEdit(projectId, threadId, request, runtime)
+}
+
+export async function undoThreadHistoryEditAfterNativeReview(
+  projectId: string,
+  threadId: string,
+  expectedRevision: string,
+  runtime: ThreadHistoryEditRuntime,
+  review: ThreadHistoryNativeReviewer,
+): Promise<ThreadHistoryEditResult> {
+  if (!(await review(await describeThreadHistoryUndo(projectId, threadId, expectedRevision)))) {
+    throw new Error('History undo was cancelled')
+  }
+  return undoThreadHistoryEdit(projectId, threadId, expectedRevision, runtime)
+}
+
 async function restoreHistory(
   projectId: string,
   threadId: string,
@@ -205,8 +309,14 @@ export async function applyThreadHistoryEdit(
     const previousHistoryExisted = await agentHistoryExists(projectId, threadId)
     const previousHistory = await loadAgentHistory(projectId, threadId)
     const nextThread = editedThread(previousThread, request, Date.now())
+    // Saving the edit deletes the image blobs of the messages it drops, so the
+    // copy kept for rollback and Undo carries those images itself.
+    const restorable = withDroppedImagesRead(
+      previousThread,
+      new Set(nextThread.messages.map((message) => message.id)),
+    )
     const previous: ThreadHistoryStateSnapshot = {
-      thread: previousThread,
+      thread: restorable,
       agentHistory: previousHistory,
       hadAgentHistory: previousHistoryExisted,
     }
@@ -215,7 +325,7 @@ export async function applyThreadHistoryEdit(
     try {
       await replaceHistory(
         projectId,
-        previousThread,
+        restorable,
         nextThread,
         previousHistory,
         previousHistoryExisted,
@@ -283,9 +393,12 @@ export async function undoThreadHistoryEdit(
       throw error
     }
     runtime.forgetAgentHistory(projectId, threadId)
+    // The restored messages can carry image bytes. Return them as a read does,
+    // with references, so the window's next edit expects a matching revision.
+    const messages = await loadThreadMessages(projectId, threadId)
     return {
-      thread: restoredThread,
-      revision: threadHistoryRevision(restoredThread.messages),
+      thread: { ...restoredThread, messages },
+      revision: threadHistoryRevision(messages),
       canUndo: false,
     }
   } finally {

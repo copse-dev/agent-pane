@@ -5,7 +5,16 @@
  * `ELECTRON_RUN_AS_NODE=1`, detached, so it outlives the app. Nothing here may
  * import `electron`.
  *
- *   turn-host.js --user-data <dir> [--app-version <v>] [--packaged]
+ *   turn-host.js --user-data <dir> [--app-version <v>] [--packaged] [--ready-file <path>]
+ *                [--relay-inference] [--commands-unsandboxed]
+ *
+ * With `--relay-inference` (a worker on an SSH host) every model call is made
+ * by the attached app with its own keys (`host-inference-relay.ts`), and with
+ * `--commands-unsandboxed` its commands are judged as an SSH project's are.
+ *
+ * With `--ready-file`, it writes the socket path it serves (or that another
+ * host already serves) there once a client can connect: a starter on another
+ * machine reads it rather than working the path out for itself.
  *
  * It boots the profile read-only, as the per-turn worker does (decision 4),
  * boots the agent runtime once, and serves the profile's turn-host line until
@@ -14,6 +23,10 @@
  * Exit codes: 0 it went idle or retired; 2 another host already serves the
  * profile; 1 it could not start.
  */
+import type { LLMProvider } from '@copse/llm/wire-types.ts'
+import { writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
@@ -21,6 +34,8 @@ import { installReadOnlyProfile } from '../turn-worker/worker-profile.ts'
 import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
 import type { TurnHostDependencies } from './turn-host.ts'
+import { HostInferenceRelay } from './host-inference-relay.ts'
+import { PendingStoreWrites } from './pending-store-writes.ts'
 
 function log(line: string): void {
   process.stderr.write(`[turn-host ${new Date().toISOString()}] ${line}\n`)
@@ -33,6 +48,10 @@ async function main(): Promise<number> {
       'user-data': { type: 'string' },
       'app-version': { type: 'string' },
       packaged: { type: 'boolean', default: false },
+      'ready-file': { type: 'string' },
+      // On another machine: model calls go to the attached app, which holds the keys.
+      'relay-inference': { type: 'boolean', default: false },
+      'commands-unsandboxed': { type: 'boolean', default: false },
     },
     strict: true,
   })
@@ -50,8 +69,13 @@ async function main(): Promise<number> {
     () => undefined,
     () => undefined,
   )
+  const readyFile = values['ready-file']
+  const ready = (): void => {
+    if (readyFile !== undefined) writeFileSync(readyFile, `${socketPath}\n`, { mode: 0o600 })
+  }
   if (existing) {
     existing.close()
+    ready()
     log('another host already serves this profile')
     return 2
   }
@@ -59,8 +83,13 @@ async function main(): Promise<number> {
   // The profile has to be in place before any module that opens a store loads,
   // so everything past this point is imported dynamically.
   // A turn's writes to shared stores go to the app once the host is up (decision 5).
-  let forward: (store: string, changes: ProfileStoreChange[]) => void = (store) => {
-    log(`kept a boot-time write to ${store}.json in memory only`)
+  // With no app attached, a write waits on disk for the next one (R6 step 1).
+  const pending = await PendingStoreWrites.load(
+    join(userDataPath, 'turn-host', 'pending-store-writes.jsonl'),
+    log,
+  )
+  let forward: (store: string, changes: ProfileStoreChange[]) => void = (store, changes) => {
+    pending.add(store, changes)
   }
   const profile = await installReadOnlyProfile({
     userDataPath,
@@ -70,6 +99,7 @@ async function main(): Promise<number> {
     onChange: (store, changes) => {
       forward(store, changes)
     },
+    overlay: (stores) => pending.overlay(stores),
   })
   const [{ bootWorkerRuntime }, { TurnHost }, { serveTurnHost }, { initSshAskpassServer }] =
     await Promise.all([
@@ -90,6 +120,10 @@ async function main(): Promise<number> {
     { reloadMcpServers },
     { getPluginService },
     { turnHostCapabilities },
+    { anyActiveAcpTurn, cancelAllAgentInitiatedAcpTurns, releaseIdleAcpSession },
+    { setAgentInitiatedTurnAuthority },
+    { setAcpSessionElsewhere },
+    { setAcpToolCompletionHandler },
   ] = await Promise.all([
     import('../workspace.ts'),
     import('../skills/skills-registry.ts'),
@@ -98,6 +132,10 @@ async function main(): Promise<number> {
     import('../mcp/mcp-registry.ts'),
     import('../plugins/plugin-service.ts'),
     import('./host-can-run.ts'),
+    import('../acp/acp-session-pool.ts'),
+    import('../acp/agent-initiated-turn.ts'),
+    import('../acp/acp-session-owner.ts'),
+    import('../acp/tool-completion.ts'),
   ])
   // As the app does when its window selects a project or toggles a plugin
   // (workspace-handlers.ts, plugin-handlers.ts).
@@ -110,16 +148,48 @@ async function main(): Promise<number> {
     })
   }
   runtime.teardownOnSignals()
+  // A worker on an SSH host judges its commands as the app judges an SSH
+  // project's (docs/shell-permissions.md, "SSH workspaces"): no sandbox, so
+  // ordinary commands ask first, whatever the host's own sandbox could do.
+  if (values['commands-unsandboxed']) {
+    const { setProjectSandboxEnabled } = await import('../../project-sandbox/enabled.ts')
+    setProjectSandboxEnabled(false)
+  }
+
+  let relay: HostInferenceRelay | undefined
+  if (values['relay-inference']) {
+    const { setSshHostWorker } = await import('../acp/acp-host-worker.ts')
+    setSshHostWorker(hostname())
+    const { buildResolvedProvider, resolveTurnParameters, setInferenceRelay } =
+      await import('../providers/provider-selection.ts')
+    relay = new HostInferenceRelay({
+      // A leased model's call is made here, with this host's settings for
+      // the call's parameters and the key the user leased it.
+      buildLeased: (route, promptCacheKey, opts): LLMProvider =>
+        buildResolvedProvider(
+          { ...route.description, params: resolveTurnParameters(route.model, opts) },
+          route.apiKey,
+          promptCacheKey,
+        ),
+    })
+    const made = relay
+    setInferenceRelay((model, promptCacheKey, opts) => made.provider(model, promptCacheKey, opts))
+  }
 
   const done = Promise.withResolvers<undefined>()
   const host = new TurnHost({
     registry: runtime.registry,
     log,
     version,
-    capabilities: turnHostCapabilities,
+    // On an SSH host too: the agent runs there as the host's own process,
+    // signed in there, found or installed as the app finds it over SSH.
+    capabilities: (): ReturnType<typeof turnHostCapabilities> =>
+      turnHostCapabilities({ externalAgents: true }),
+    ...(relay === undefined ? {} : { inferenceRelay: relay }),
     onIdle: (): void => {
       done.resolve(undefined)
     },
+    pendingStoreWrites: pending,
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()
@@ -128,7 +198,22 @@ async function main(): Promise<number> {
       if (rereadPersistedWorkspaceRoot() !== before || pluginsChanged) await workspaceChanged()
     },
     ...(await testScenarioDependency()),
+    releaseAgent: releaseIdleAcpSession,
+    agentsBusy: anyActiveAcpTurn,
+    stopAgentTurns: async (): Promise<void> => {
+      cancelAllAgentInitiatedAcpTurns()
+      // Each acknowledges its cancel; a quit waits a little for them.
+      const deadline = Date.now() + 5_000
+      while (anyActiveAcpTurn() && Date.now() < deadline) await delay(100)
+    },
   })
+  // A turn this host starts itself (a wake, a tool continuation) has the app
+  // let the thread's agent go first, as the app has the host.
+  setAcpSessionElsewhere((threadId) => host.releaseInApp(threadId))
+  // A bridged call that finished after its turn, or was approved late, continues here.
+  setAcpToolCompletionHandler((completion, prompt) => host.runToolCompletion(completion, prompt))
+  // A turn the agent starts on its own takes its thread through this host's dispatcher.
+  setAgentInitiatedTurnAuthority(host.agentInitiatedTurns)
   forward = (store, changes): void => {
     host.storeWrite(store, changes)
   }
@@ -165,11 +250,12 @@ async function main(): Promise<number> {
     (message, client) => {
       host.handle(message, client)
     },
-    () => {
-      host.left()
+    (client) => {
+      host.left(client)
     },
   )
   host.bindBroadcast(server.broadcast)
+  ready()
   log(`serving ${socketPath} (version ${version}, pid ${String(process.pid)})`)
 
   try {

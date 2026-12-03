@@ -205,6 +205,7 @@ export interface ApiClient {
     reply: (id: string, accepted: boolean) => Promise<void>
   }
   threadPrompts: {
+    activateGrant: (id: string, messageId: string) => Promise<'activated' | 'rejected'>
     canDispatch: (projectId: string, parentId: string, childId: string) => Promise<boolean>
     canSubmit: (id: string) => Promise<boolean>
     revokeAccess: (threadId: string, access: 'read' | 'send' | 'orchestrate') => Promise<void>
@@ -361,6 +362,10 @@ export interface ApiClient {
     getRun: (threadId: string) => Promise<ContainerRunProgress | null>
     /** Stop a live run; closing the dialog does not. Resolves to the run's snapshot. */
     stopRun: (threadId: string) => Promise<ContainerRunProgress | null>
+    /** Answer the run's questions in this window, or stop answering them. */
+    attendRun: (threadId: string, on: boolean) => Promise<ContainerRunProgress | null>
+    /** A follow-up for a live run's next turn; true once the guest took it. */
+    followUpRun: (threadId: string, text: string) => Promise<boolean>
     /**
      * Cherry-pick a finished run's commits onto the thread's checkout, so the
      * thread continues from them (decision A13). Resolves to what was applied
@@ -394,16 +399,19 @@ export interface ApiClient {
   }
   agent: {
     /**
-     * Start a turn. With `delegation`, main starts it only while the parent
-     * still owns the child and holds orchestration, rechecked as it dispatches;
-     * otherwise it rejects with `SubthreadPromptHeldError` and runs nothing.
+     * Start a turn. A delegated machine prompt also carries Main's one-use,
+     * exact command grant. Main rechecks parent ownership at dispatch; missing
+     * or altered grants use protected human review instead.
      */
     run: (
       projectId: string,
       threadId: string,
       prompt: string,
       delegation?: import('@shared/thread-prompt.ts').SubthreadRunDelegation,
-    ) => Promise<void>
+      display?: import('@shared/types').ProtectedHumanTurnDisplay,
+      /** Opaque one-use authority minted by authenticated Mobile Companion input. */
+      mobilePromptGrantId?: string,
+    ) => Promise<unknown>
     runMachine: (request: MachineAgentRunRequest) => Promise<MachineDispatchResult>
     describeImages: (
       projectId: string,
@@ -443,12 +451,23 @@ export interface ApiClient {
     abort: (threadId: string, reason?: 'send_now') => Promise<void>
     runningThreadIds: () => Promise<string[]>
     retryReview: (projectId: string, threadId: string, payload: string) => Promise<void>
-    clearHistory: (projectId: string, threadId: string) => Promise<void>
     refreshModelContext: () => Promise<void>
-    suggestTitle: (text: string) => Promise<string | null>
-    suggestTerminalTitle: (text: string) => Promise<string | null>
-    suggestCommandSummary: (commands: string[]) => Promise<string | null>
-    suggestToolTurnSummary: (actions: string[]) => Promise<string | null>
+    suggestTitle: (text: string, projectId: string, threadId: string) => Promise<string | null>
+    suggestTerminalTitle: (
+      text: string,
+      projectId: string | null,
+      threadId: string | null,
+    ) => Promise<string | null>
+    suggestCommandSummary: (
+      commands: string[],
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
+    suggestToolTurnSummary: (
+      actions: string[],
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
     suggestFollowUps: (
       projectId: string,
       threadId: string,
@@ -466,7 +485,11 @@ export interface ApiClient {
       contextJson: string,
     ) => Promise<string | null>
     /** Tab-completable next step for the composer placeholder; null = no obvious step. */
-    suggestNextStep: (contextJson: string) => Promise<string | null>
+    suggestNextStep: (
+      contextJson: string,
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
     /**
      * `stamp` is present when main has already persisted this chunk's turn; the
      * window then draws it with main's message ids and writes nothing itself.
@@ -650,6 +673,15 @@ export interface ApiClient {
     getStates: () => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
     listCredentialHostIds: () => Promise<string[]>
     forgetCredentials: (hostId: string) => Promise<void>
+    /** Providers this host has a key of its own for; the keys stay in main. */
+    listHostKeyProviders: (hostId: string) => Promise<string[]>
+    /** Keep a key made for this host alone, or forget it when empty; false when it cannot be encrypted. */
+    setHostKey: (hostId: string, provider: string, key: string) => Promise<boolean>
+    /** Whether this host's turns take this computer's own keys ("keep running while closed"). */
+    hostUsesOwnKeys: (hostId: string) => Promise<boolean>
+    /** Opt a host in to, or out of, taking this computer's own keys; false for a host not configured. */
+    setHostUsesOwnKeys: (hostId: string, on: boolean) => Promise<'saved' | 'declined' | 'missing'>
+    forgetHostKeys: (hostId: string) => Promise<void>
     connect: (
       hostId: string,
     ) => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
@@ -783,6 +815,11 @@ export interface ApiClient {
       projectId: string,
       threadId: string,
     ) => Promise<import('@shared/types').Message[]>
+    /**
+     * The image a `copse-stored-image:` reference names (see
+     * `@shared/threads/stored-tool-image.ts`), or null when it is gone.
+     */
+    storedToolImage: (url: string) => Promise<string | null>
     onPrRefs: (
       handler: (
         projectId: string,
@@ -806,6 +843,8 @@ export interface ApiClient {
       threadId: string,
       message: import('@shared/types').Message,
     ) => Promise<void>
+    /** Delete a persisted queued message before removing it from the local queue. */
+    deleteQueuedMessage: (projectId: string, threadId: string, messageId: string) => Promise<void>
     /** Merge a window-derived label into a message main owns, and persist it. */
     annotateMessage: (
       projectId: string,
@@ -854,7 +893,7 @@ export interface ApiClient {
     fork: (
       projectId: string,
       sourceThreadId: string,
-      targetThreadId: string,
+      targetThread: import('@shared/types').Thread,
       throughMessageId?: string,
     ) => Promise<import('@shared/types').ForkedHistoryResult>
     /** Active threads that link to a URL or another thread (recorded links only). */
@@ -1137,6 +1176,8 @@ export interface ApiClient {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => Promise<void>
+    /** Remove one folder a project approved for sandboxed reads. */
+    revokeSandboxReadFolder: (projectRoot: string, folder: string) => Promise<void>
     getKey: (provider: string) => Promise<boolean>
     /**
      * At-rest encryption state for a stored key: `true` = OS-encrypted, `false` =

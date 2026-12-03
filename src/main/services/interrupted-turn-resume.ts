@@ -1,15 +1,25 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { Message, Thread } from '@shared/types'
+import type { TodoItem } from '@shared/types/todo.ts'
 import type { MachineDispatchResult } from '@shared/types/machine-dispatch.ts'
 import { explicitAgentForMessage } from '@shared/threads/explicit-agent.ts'
 import { INTERRUPTED_TURN_CONTINUATION } from '@shared/turn-recovery.ts'
-import { isReasoningLevel } from '@copse/llm/model-parameters.ts'
+import type { LLMMessage } from '@copse/llm/wire-types.ts'
+import { workingBriefFromUserContent } from '@copse/agent/working-brief.ts'
+import { TODOS_TOOL_NAME } from '@copse/agent/plugins/todos-plugin.ts'
+import { isRecord } from '@copse/std/unknown-value.ts'
 import type { MachineAgentDispatchRequest } from './agent-dispatcher.ts'
 import { listRunningThreadIds } from './agent-service.ts'
 import { previousRun, previousRunAllowsResume, type LastRunRecord } from './last-run.ts'
 import { storageGet } from './storage/storage.ts'
-import { loadAgentTurnEpoch, loadProjectThreadMetas, loadThreadMessages } from './thread-store.ts'
+import {
+  loadAgentHistory,
+  loadAgentTurnEpoch,
+  loadProjectThreadMetas,
+  loadThreadMessages,
+} from './thread-store.ts'
 
 /**
  * Continue the turns a quit, an update relaunch or a crash cut off.
@@ -29,15 +39,25 @@ import { loadAgentTurnEpoch, loadProjectThreadMetas, loadThreadMessages } from '
  * usual "Continue" card. A thread last touched before the previous run started
  * was cut off longer ago, and is left alone too.
  *
- * Each continuation runs on the thread's own model, reasoning level and
- * execution mode, as the "Continue" button would send them
- * (`refreshAgentRunPayload`); otherwise a thread on an ACP or remote agent would
- * be continued by the Settings default.
+ * Each continuation runs on the thread's own model and reasoning level, which
+ * the dispatcher fills in from the thread's metadata as it does for every turn
+ * main starts; otherwise a thread on an ACP or remote agent would be continued
+ * by the Settings default. Unlike the "Continue" button it runs Copse managed
+ * even on an Agent managed thread, because nobody sent it
+ * (`mainStartedTurnPayload` in `agent-dispatcher.ts`).
  *
  * It resumes once per interruption. A thread whose newest prompt is already a
  * restart continuation was cut off again while resuming, so it is left for the
  * user to continue by hand, which keeps a turn that crashes the app from
  * relaunching itself in a loop.
+ *
+ * A thread's saved checklist and working brief come along, but the window can
+ * write both, and an ordinary prompt shows them in protected review before the
+ * model sees them. So they are rechecked first against the provider history
+ * main wrote: the brief must be one of the thread's own prompts, and every
+ * checklist item one the agent itself wrote with its checklist tool. When both
+ * hold, the turn continues unattended. When either does not, the continuation
+ * opens that same protected review and waits for the person to recheck it.
  */
 
 /** Operation ids this module dispatches start with this, so a repeat can be recognised. */
@@ -59,9 +79,6 @@ type ResumeThreadMeta = Pick<
   | 'todos'
   | 'workingBrief'
   | 'updatedAt'
-  | 'model'
-  | 'reasoning'
-  | 'executionMode'
 >
 
 /**
@@ -118,8 +135,19 @@ export interface InterruptedTurnResumeDependencies {
   loadMessages: (projectId: string, threadId: string) => Promise<readonly Message[]>
   /** The thread's persisted turn tree, or null for a thread that predates epochs. */
   loadTurnTreeId: (projectId: string, threadId: string) => Promise<string | null>
+  /** The provider history main wrote for the thread, to recheck saved state against. */
+  loadHistory: (projectId: string, threadId: string) => Promise<readonly LLMMessage[]>
   isRunning: (threadId: string) => boolean
   dispatchMachine: (request: MachineAgentDispatchRequest) => Promise<MachineDispatchResult>
+  /**
+   * Show a continuation whose saved checklist or working brief the provider
+   * history does not account for to the person in protected review. Resolves
+   * the request as reviewed, or null when the person declines; the thread then
+   * keeps the usual "Continue" card.
+   */
+  reviewSavedState: (
+    request: MachineAgentDispatchRequest,
+  ) => Promise<MachineAgentDispatchRequest | null>
   createId: () => string
   /** When this process started, to tell this launch's interruption stamps from older ones. */
   bootedAt: number
@@ -163,34 +191,42 @@ export async function resumeInterruptedTurns(
         // The user may have started something in the meantime.
         if (deps.isRunning(thread.id)) continue
         const threadId = thread.id
+        const priorTodos = thread.todos ?? []
+        const request: MachineAgentDispatchRequest = {
+          projectId,
+          threadId,
+          operationId: `${RESTART_RESUME_OPERATION_PREFIX}${deps.createId()}`,
+          turnTreeId,
+          display: { content: RESTART_RESUME_DISPLAY },
+          payload: {
+            userContent: INTERRUPTED_TURN_CONTINUATION,
+            invokedSkills: [],
+            priorTodos,
+            ...(thread.workingBrief !== undefined ? { workingBrief: thread.workingBrief } : {}),
+            // No model, reasoning or execution mode: the dispatcher applies
+            // the thread's selection to every turn main starts.
+          },
+        }
+        const history = await deps.loadHistory(projectId, threadId)
+        // With no provider history of main's own, the dispatcher would rebuild
+        // one from the window-writable transcript; only a person may vouch for that.
+        const confirmed =
+          history.length > 0 && savedStateMatchesHistory(history, priorTodos, thread.workingBrief)
         dispatches.push(
-          deps
-            .dispatchMachine({
-              projectId,
-              threadId,
-              operationId: `${RESTART_RESUME_OPERATION_PREFIX}${deps.createId()}`,
-              turnTreeId,
-              display: { content: RESTART_RESUME_DISPLAY },
-              payload: {
-                userContent: INTERRUPTED_TURN_CONTINUATION,
-                invokedSkills: [],
-                priorTodos: thread.todos ?? [],
-                ...(thread.workingBrief !== undefined ? { workingBrief: thread.workingBrief } : {}),
-                // meta.json is read without checking these two; pass only valid values.
-                ...(typeof thread.model === 'string' && thread.model !== ''
-                  ? { model: thread.model }
-                  : {}),
-                ...(isReasoningLevel(thread.reasoning) ? { reasoning: thread.reasoning } : {}),
-                ...(thread.executionMode === 'agent' ? { executionMode: 'agent' as const } : {}),
-              },
-            })
-            .then(
-              (result): ResumedTurn => ({ projectId, threadId, result }),
-              (error: unknown): ResumedTurn => {
-                deps.onError(error)
-                return { projectId, threadId, result: 'failed' }
-              },
-            ),
+          (!confirmed
+            ? deps
+                .reviewSavedState(request)
+                .then((reviewed) =>
+                  reviewed === null ? ('cancelled' as const) : deps.dispatchMachine(reviewed),
+                )
+            : deps.dispatchMachine(request)
+          ).then(
+            (result): ResumedTurn => ({ projectId, threadId, result }),
+            (error: unknown): ResumedTurn => {
+              deps.onError(error)
+              return { projectId, threadId, result: 'failed' }
+            },
+          ),
         )
       } catch (error) {
         deps.onError(error)
@@ -199,6 +235,111 @@ export async function resumeInterruptedTurns(
   }
   return Promise.all(dispatches)
 }
+
+/**
+ * Whether main's own provider history accounts for a thread's saved checklist
+ * and working brief: the brief is what one of the thread's prompts derive, and
+ * every checklist item is one the agent's checklist calls leave in its plan.
+ * Each saved item must match that item's latest state in every field that
+ * reaches the resumed turn's prompt (its id may instead be one the tool itself
+ * minted), so a window that keeps an item's text cannot smuggle its own id,
+ * status, check or assignment in, nor restore one a later call removed or
+ * changed. A status the interrupted run set after main last committed its
+ * history is not provable, so that restart asks a person first.
+ */
+export function savedStateMatchesHistory(
+  history: readonly LLMMessage[],
+  todos: readonly TodoItem[],
+  workingBrief: string | undefined,
+): boolean {
+  if (workingBrief !== undefined) {
+    const briefs = history.flatMap((message) =>
+      message.role === 'user' ? [workingBriefFromUserContent(message.content)] : [],
+    )
+    if (!briefs.includes(workingBrief)) return false
+  }
+  if (todos.length === 0) return true
+  // The plan as the agent's calls leave it, replayed the way the checklist
+  // tool applies them: a full replace keeps completed items and drops the
+  // rest, a merge patches by id, and an item's check and assigned model carry
+  // over when a later call leaves them out. Only an item's latest state counts:
+  // an item a later call removed, or a status, check or model a later call
+  // changed, is not one the agent still means, so a window cannot restore it.
+  let plan = new Map<string, PlannedTodo>()
+  let unnamed = 0
+  for (const message of history) {
+    if (message.role !== 'assistant' || typeof message.content === 'string') continue
+    for (const call of message.content) {
+      if (call.name !== TODOS_TOOL_NAME || !isRecord(call.args)) continue
+      const items = call.args['todos']
+      if (!Array.isArray(items)) continue
+      if (call.args['merge'] !== true) {
+        plan = new Map([...plan].filter(([, item]) => item.status === 'completed'))
+      }
+      for (const item of items) {
+        if (!isRecord(item) || typeof item['content'] !== 'string') continue
+        const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
+        // The tool mints a fresh id for an item written without one, so such
+        // an item never patches an earlier one.
+        const key = id === '' ? `\0unnamed:${String(unnamed++)}` : id
+        const prev = plan.get(key)
+        plan.set(key, {
+          named: id !== '',
+          content: item['content'],
+          status: item['status'],
+          check: item['check'] !== undefined ? item['check'] : prev?.check,
+          assignedModel:
+            item['assignedModel'] !== undefined ? item['assignedModel'] : prev?.assignedModel,
+        })
+      }
+    }
+  }
+  return todos.every((todo) => {
+    if (!TODO_STATUSES.has(todo.status)) return false
+    if (todo.priority !== undefined) return false
+    // The saved item must be the plan's item under the same id, or, for an id
+    // the tool minted, an unnamed item with the same text.
+    const named = plan.get(todo.id)
+    const candidates =
+      named?.named === true
+        ? [named]
+        : GENERATED_TODO_ID.test(todo.id)
+          ? [...plan.values()].filter((item) => !item.named)
+          : []
+    return candidates.some(
+      (item) =>
+        item.content === todo.content &&
+        // The status must be the one the agent last gave this item, or the
+        // `in_progress` main's acceptance check puts back on a checked item
+        // the agent marked completed.
+        (item.status === todo.status ||
+          (todo.status === 'in_progress' &&
+            item.status === 'completed' &&
+            item.check !== undefined)) &&
+        isDeepStrictEqual(item.check, todo.check) &&
+        item.assignedModel === todo.assignedModel,
+    )
+  })
+}
+
+/** One checklist item as the agent's checklist calls leave it. */
+interface PlannedTodo {
+  /** Whether the agent gave the item its id, rather than the tool minting one. */
+  readonly named: boolean
+  readonly content: string
+  readonly status: unknown
+  readonly check: unknown
+  readonly assignedModel: unknown
+}
+
+const TODO_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'in_progress',
+  'completed',
+  'cancelled',
+])
+/** The id the checklist tool mints for an item the agent gave none. */
+const GENERATED_TODO_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 const projectIdsSchema = z.array(z.object({ id: z.string().regex(/^[\w-]{1,128}$/) }))
 
@@ -209,17 +350,20 @@ export function listProfileProjectIds(): string[] {
 }
 
 /** The app's own stores and dispatcher, for the boot-time call. */
-export function defaultInterruptedTurnResumeDependencies(dispatcher: {
-  dispatchMachine: InterruptedTurnResumeDependencies['dispatchMachine']
-}): InterruptedTurnResumeDependencies {
+export function defaultInterruptedTurnResumeDependencies(
+  dispatcher: { dispatchMachine: InterruptedTurnResumeDependencies['dispatchMachine'] },
+  reviewSavedState: InterruptedTurnResumeDependencies['reviewSavedState'],
+): InterruptedTurnResumeDependencies {
   return {
     listProjectIds: listProfileProjectIds,
     loadThreadMetas: (projectId) => loadProjectThreadMetas(projectId),
     loadMessages: loadThreadMessages,
     loadTurnTreeId: async (projectId, threadId) =>
       (await loadAgentTurnEpoch(projectId, threadId))?.turnTreeId ?? null,
+    loadHistory: loadAgentHistory,
     isRunning: (threadId) => listRunningThreadIds().includes(threadId),
     dispatchMachine: (request) => dispatcher.dispatchMachine(request),
+    reviewSavedState,
     createId: randomUUID,
     bootedAt: Date.now() - process.uptime() * 1_000,
     previousRun,

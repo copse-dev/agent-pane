@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "gates": [
+    {
+      "variable": "COPSE_REVIEW_CONTAINER_E2E",
+      "files": ["packages/review/src/hostile-fixture.test.ts"],
+      "workflows": [".github/workflows/ci.yml"]
+    },
+    {
+      "variable": "COPSE_THREAD_CONTAINER_E2E",
+      "files": [
+        "src/main/services/container-runtime/acp-container.integration.test.ts",
+        "src/main/services/container-runtime/thread-container.integration.test.ts"
+      ],
+      "workflows": [".github/workflows/thread-container.yml"],
+      "manual": {
+        "reason": "The Apple container arm (COPSE_THREAD_CONTAINER_E2E=apple) needs Apple silicon running the container CLI, which no hosted runner has. The Docker arm runs in the workflow.",
+        "ownerRole": "Apple development maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "variable": "COPSE_TURN_HOST_E2E",
+      "files": ["src/main/services/turn-host/turn-host.integration.test.ts"],
+      "workflows": [".github/workflows/ci.yml"]
+    }
+  ],
+  "scripts": [
+    {
+      "script": "probe:acp",
+      "manual": {
+        "reason": "Spawns each installed ACP agent CLI (Claude Code, Codex, Gemini and others) and needs their own sign-ins.",
+        "ownerRole": "ACP integration maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "probe:acp:behavior",
+      "manual": {
+        "reason": "Sends real prompts to installed ACP agents, which need provider credentials and spend tokens.",
+        "ownerRole": "ACP integration maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "probe:acp:long",
+      "manual": {
+        "reason": "Long prompted run against an installed ACP agent; needs its credentials and spends tokens.",
+        "ownerRole": "ACP integration maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "probe:openai-agents",
+      "manual": {
+        "reason": "Probes OpenAI-compatible agent endpoints with a real provider key.",
+        "ownerRole": "ACP integration maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "probe:plan-usage",
+      "manual": {
+        "reason": "Calls the Claude, Codex, Hugging Face and Cursor plan-usage endpoints with a signed-in account.",
+        "ownerRole": "Settings and providers maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:thread-store",
+      "manual": {
+        "reason": "Performance benchmark; timings on shared runners are too noisy to gate on, so it is run by hand when the thread store changes.",
+        "ownerRole": "Main runtime maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "validate:local-agent",
+      "manual": {
+        "reason": "Needs an LM Studio server and LM_STUDIO_API_KEY on the machine.",
+        "ownerRole": "Agent evaluation maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:agent",
+      "workflows": [".github/workflows/ci.yml"]
+    },
+    {
+      "script": "bench:review",
+      "workflows": [".github/workflows/ci.yml"]
+    },
+    {
+      "script": "bench:risk",
+      "manual": {
+        "reason": "Replays review-risk cases through copse-review and needs a model provider key (the mock mode is covered by its unit tests).",
+        "ownerRole": "Review maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "eval:background-questions",
+      "manual": {
+        "reason": "Model-backed eval: needs a model host or provider key. Offline modes are covered by unit tests.",
+        "ownerRole": "Agent evaluation maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "eval:classifier",
+      "manual": {
+        "reason": "Model-backed eval: needs a model host or provider key. Offline modes are covered by unit tests.",
+        "ownerRole": "Agent evaluation maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "eval:doctrine",
+      "workflows": [".github/workflows/ci.yml"]
+    },
+    {
+      "script": "eval:steer",
+      "workflows": [".github/workflows/ci.yml"]
+    },
+    {
+      "script": "eval:thread-titles",
+      "manual": {
+        "reason": "Model-backed eval: needs a model host or provider key. Offline modes are covered by unit tests.",
+        "ownerRole": "Agent evaluation maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal",
+      "manual": {
+        "reason": "Runs Terminal-Bench tasks through Harbor in Docker with a model; the automated run is bench:terminal:fleet.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:analyze",
+      "manual": {
+        "reason": "Operator tool over Terminal-Bench results already on disk or in object storage: per-trial analysis. Nothing to run without a prior bench run.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:ablation-plan",
+      "manual": {
+        "reason": "Operator tool over Terminal-Bench results already on disk or in object storage: prints an ablation plan. Nothing to run without a prior bench run.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:compare",
+      "manual": {
+        "reason": "Operator tool over Terminal-Bench results already on disk or in object storage: compares profiles. Nothing to run without a prior bench run.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:timing",
+      "manual": {
+        "reason": "Operator tool over Terminal-Bench results already on disk or in object storage: timing breakdown. Nothing to run without a prior bench run.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:debug",
+      "manual": {
+        "reason": "Operator tool over Terminal-Bench results already on disk or in object storage: fetches a trial from Scaleway object storage. Nothing to run without a prior bench run.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:fleet",
+      "workflows": [".github/workflows/terminal-bench-scaleway.yml"]
+    },
+    {
+      "script": "bench:terminal:report",
+      "manual": {
+        "reason": "Operator tool over Terminal-Bench results already on disk or in object storage: report. Nothing to run without a prior bench run.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:seal",
+      "manual": {
+        "reason": "Operator tool over Terminal-Bench results already on disk or in object storage: seals a recorded run. Nothing to run without a prior bench run.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:steered",
+      "manual": {
+        "reason": "Steered Terminal-Bench run through Harbor in Docker with a model.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:sync-dataset",
+      "manual": {
+        "reason": "Re-syncs the pinned task list from the upstream Terminal-Bench dataset; run when bumping the dataset.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:terminal:suite",
+      "manual": {
+        "reason": "Multi-profile Terminal-Bench suite through Harbor in Docker with a model; the automated run is bench:terminal:fleet.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:skills:build-agent",
+      "manual": {
+        "reason": "Builds the SkillsBench agent bundle that bench:skills:fleet ships to its workers; run locally to debug that build.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:skills:fleet",
+      "workflows": [".github/workflows/skillsbench-scaleway-spike.yml"]
+    },
+    {
+      "script": "bench:explore",
+      "manual": {
+        "reason": "Local viewer for benchmark results; nothing to assert.",
+        "ownerRole": "Benchmark maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:swe-tasks",
+      "manual": {
+        "reason": "Its only workflow call is ci.yml's bench-agent-model job, which runs only when vars.LM_EVAL_RUNNER names a self-hosted runner. The lane is dark by decision (#4387, 2 December 2026): no runner is provisioned, so it runs by hand on a machine with LM Studio. Move it back to workflows if a runner is provisioned.",
+        "ownerRole": "Eval harness maintainer"
+      }
+    },
+    {
+      "script": "validate:browser-tools",
+      "workflows": [".github/workflows/agent-eval-smoke.yml"]
+    },
+    {
+      "script": "eval:autonomy",
+      "manual": {
+        "reason": "Runs the autonomy eval in a container with a model. thread-container.yml builds its image but cannot run it without a model.",
+        "ownerRole": "Agent evaluation maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "eval:autonomy:host",
+      "manual": {
+        "reason": "Runs the autonomy eval on the host with a model.",
+        "ownerRole": "Agent evaluation maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "eval:autonomy:ui",
+      "manual": {
+        "reason": "Drives the autonomy eval through the app UI with a model, with COPSE_EVAL_ENFORCE set.",
+        "ownerRole": "Agent evaluation maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "probe:apple-desktop",
+      "manual": {
+        "reason": "Probes the Apple container desktop path; needs Apple silicon and the container CLI.",
+        "ownerRole": "Apple development maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
+      "script": "bench:semantic",
+      "workflows": [".github/workflows/ci.yml"]
+    }
+  ]
+}

@@ -75,6 +75,8 @@ const api: ApiClient = {
     },
   },
   threadPrompts: {
+    activateGrant: (id, messageId) =>
+      ipcRenderer.invoke('thread-prompts:activate-grant', id, messageId),
     canDispatch: (projectId, parentId, childId) =>
       ipcRenderer.invoke('thread-prompts:can-dispatch', projectId, parentId, childId),
     canSubmit: (id) => ipcRenderer.invoke('thread-prompts:can-submit', id),
@@ -356,6 +358,10 @@ const api: ApiClient = {
       ipcRenderer.invoke('container:run-thread', request),
     getRun: (threadId: string) => ipcRenderer.invoke('container:get-run', threadId),
     stopRun: (threadId: string) => ipcRenderer.invoke('container:stop-run', threadId),
+    attendRun: (threadId: string, on: boolean) =>
+      ipcRenderer.invoke('container:attend-run', threadId, on),
+    followUpRun: (threadId: string, text: string) =>
+      ipcRenderer.invoke('container:follow-up-run', threadId, text),
     adoptRun: (projectId: string, threadId: string, runtimeId: string) =>
       ipcRenderer.invoke('container:adopt-run', projectId, threadId, runtimeId),
     modelAvailability: (models: string[]) =>
@@ -415,8 +421,16 @@ const api: ApiClient = {
     },
   },
   agent: {
-    run: (projectId, threadId, prompt, delegation) =>
-      ipcRenderer.invoke('agent:run', projectId, threadId, prompt, delegation),
+    run: (projectId, threadId, prompt, delegation, display, mobilePromptGrantId) =>
+      ipcRenderer.invoke(
+        'agent:run',
+        projectId,
+        threadId,
+        prompt,
+        delegation,
+        display,
+        mobilePromptGrantId,
+      ),
     runMachine: (request) => ipcRenderer.invoke('agent:run-machine', request),
     describeImages: (
       projectId: string,
@@ -460,22 +474,21 @@ const api: ApiClient = {
     runningThreadIds: () => ipcRenderer.invoke('agent:running-thread-ids'),
     retryReview: (projectId: string, threadId: string, payload: string) =>
       ipcRenderer.invoke('agent:retry-review', projectId, threadId, payload),
-    clearHistory: (projectId: string, threadId: string) =>
-      ipcRenderer.invoke('agent:clear-history', projectId, threadId),
     refreshModelContext: () => ipcRenderer.invoke('agent:refresh-model-context'),
-    suggestTitle: (text: string) => ipcRenderer.invoke('agent:suggest-title', text),
-    suggestTerminalTitle: (text: string) =>
-      ipcRenderer.invoke('agent:suggest-terminal-title', text),
-    suggestCommandSummary: (commands: string[]) =>
-      ipcRenderer.invoke('agent:suggest-command-summary', commands),
-    suggestToolTurnSummary: (actions: string[]) =>
-      ipcRenderer.invoke('agent:suggest-tool-turn-summary', actions),
+    suggestTitle: (text, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-title', text, projectId, threadId),
+    suggestTerminalTitle: (text, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-terminal-title', text, projectId, threadId),
+    suggestCommandSummary: (commands, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-command-summary', commands, projectId, threadId),
+    suggestToolTurnSummary: (actions, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-tool-turn-summary', actions, projectId, threadId),
     suggestFollowUps: (projectId: string, threadId: string, contextJson: string) =>
       ipcRenderer.invoke('agent:suggest-follow-ups', projectId, threadId, contextJson),
     suggestPrBody: (projectId: string, threadId: string, contextJson: string) =>
       ipcRenderer.invoke('agent:suggest-pr-body', projectId, threadId, contextJson),
-    suggestNextStep: (contextJson: string) =>
-      ipcRenderer.invoke('agent:suggest-next-step', contextJson),
+    suggestNextStep: (contextJson, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-next-step', contextJson, projectId, threadId),
     replayPendingDecisions: () => ipcRenderer.invoke('agent:replay-pending-decisions'),
     attachTranscripts: (projectId, threadIds) =>
       ipcRenderer.invoke('agent:attach-transcripts', projectId, threadIds),
@@ -882,6 +895,16 @@ const api: ApiClient = {
     listCredentialHostIds: () => ipcRenderer.invoke('ssh-workspace:list-credential-host-ids'),
     forgetCredentials: (hostId: string) =>
       ipcRenderer.invoke('ssh-workspace:forget-credentials', hostId),
+    listHostKeyProviders: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:list-host-key-providers', hostId),
+    setHostKey: (hostId: string, provider: string, key: string) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-key', hostId, provider, key),
+    hostUsesOwnKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:host-uses-own-keys', hostId),
+    setHostUsesOwnKeys: (hostId: string, on: boolean) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-uses-own-keys', hostId, on),
+    forgetHostKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:forget-host-keys', hostId),
     connect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:connect', hostId),
     disconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:disconnect', hostId),
     reconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:reconnect', hostId),
@@ -1037,6 +1060,7 @@ const api: ApiClient = {
     cancelRequestSearch: () => ipcRenderer.invoke('threads:cancel-request-search'),
     loadMessages: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('threads:load-messages', projectId, threadId),
+    storedToolImage: (url: string) => ipcRenderer.invoke('threads:stored-tool-image', url),
     onPrRefs: (
       handler: (
         projectId: string,
@@ -1088,6 +1112,8 @@ const api: ApiClient = {
       threadId: string,
       message: import('@shared/types').Message,
     ) => ipcRenderer.invoke('threads:append-message', projectId, threadId, message),
+    deleteQueuedMessage: (projectId: string, threadId: string, messageId: string) =>
+      ipcRenderer.invoke('threads:delete-queued-message', projectId, threadId, messageId),
     annotateMessage: (
       projectId: string,
       threadId: string,
@@ -1113,16 +1139,10 @@ const api: ApiClient = {
     fork: (
       projectId: string,
       sourceThreadId: string,
-      targetThreadId: string,
+      targetThread: import('@shared/types').Thread,
       throughMessageId?: string,
     ) =>
-      ipcRenderer.invoke(
-        'threads:fork',
-        projectId,
-        sourceThreadId,
-        targetThreadId,
-        throughMessageId,
-      ),
+      ipcRenderer.invoke('threads:fork', projectId, sourceThreadId, targetThread, throughMessageId),
     backlinks: (projectId: string, kind: 'url' | 'thread', target: string) =>
       ipcRenderer.invoke('threads:backlinks', projectId, kind, target),
     pendingApprovals: (projectId: string, threadId: string) =>
@@ -1396,6 +1416,8 @@ const api: ApiClient = {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => ipcRenderer.invoke('settings:set-security', prefs),
+    revokeSandboxReadFolder: (projectRoot: string, folder: string) =>
+      ipcRenderer.invoke('settings:revoke-sandbox-read-folder', projectRoot, folder),
     getKey: (provider: string) => ipcRenderer.invoke('settings:get-key', provider),
     getKeyEncrypted: (provider: string) =>
       ipcRenderer.invoke('settings:get-key-encrypted', provider),
@@ -2081,6 +2103,9 @@ if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
     },
     requestRemoteWatcherInstallApproval() {
       return ipcRenderer.invoke('test:requestRemoteWatcherInstallApproval')
+    },
+    startSshWorker(hostId: string) {
+      return ipcRenderer.invoke('test:startSshWorker', hostId)
     },
     emitAgentChunks(threadId: string, chunks: unknown[]) {
       return ipcRenderer.invoke('test:emitAgentChunks', threadId, chunks)

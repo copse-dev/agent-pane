@@ -311,7 +311,8 @@ in it, and folding container runs into it are separate steps, not part of this o
   project memory is files in the project. So:
   - A host turn's write to `config` or `settings` reaches the app as `store-write`, and the
     app saves it through `storageSet` or `setSetting` (with the setting's schema). With no
-    app attached it stays in the host's memory and is logged.
+    app attached it waits on disk for the next app of the host's version, which is sent it
+    when it attaches (`harness-worker-roadmap.md`, R6 step 1).
   - A write to a key (`apiKey`) or to `ssh-credentials` is refused: keys stay with the app,
     and remembering an SSH secret is still not offered for host turns.
   - Every write the app makes sends `profile-changed` (once per tick). The host reads the

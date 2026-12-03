@@ -9,6 +9,14 @@ import {
   type LocalLineServer,
 } from '../local-socket.ts'
 import type { StreamChunk, TranscriptSnapshot, TranscriptStamp } from '@shared/types'
+import type { LLMMessage, LLMTool, ProviderStreamChunk } from '@copse/llm/wire-types.ts'
+import { providerStreamChunkSchema } from '@copse/llm/provider-stream-schema.ts'
+import { REASONING_LEVELS, type ReasoningLevel } from '@copse/llm/model-parameters.ts'
+import { inferenceRequestSchema } from '../container-runtime/host-inference-wire.ts'
+import {
+  providerDescriptionSchema,
+  type ProviderDescription,
+} from '../providers/provider-description.ts'
 import type { ThreadPromptCommand, ThreadPromptResult } from '@shared/thread-prompt.ts'
 import type { AskUserRequest, AskUserResult } from '../ask-user.ts'
 import {
@@ -18,8 +26,12 @@ import {
 import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 import type { QueueEntry } from '../diff-queue.ts'
-import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
+import type {
+  ProfileStoreChange,
+  ProfileStorePrior,
+} from '../turn-worker/read-only-profile-store.ts'
 import type { SshPromptRequest, SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
+import { reviewedTurnSchema, type ReviewedTurn } from './reviewed-turn.ts'
 import {
   workerCapabilitiesSchema,
   type WorkerCapabilities,
@@ -39,7 +51,9 @@ import {
  *   version, and only turns the host said it can run; a host of another
  *   version finishes what it has and retires.
  * - `dispatch` starts a turn: the same project, thread and raw payload the
- *   window sends main on `agent:run`. The host answers `accepted` once the
+ *   window sends main on `agent:run`, with what main's protected review
+ *   decided (`reviewed-turn.ts`): the approved prompt, the history and plan
+ *   frozen before review, and the bubble acceptance may keep. The host answers `accepted` once the
  *   thread is claimed, or `refused` with a reason, then `ended` when the turn
  *   is over. A refused turn runs in the app as before.
  * - `attach` joins the stream: every chunk and snapshot of every thread the host
@@ -68,24 +82,52 @@ import {
  *   model scenario in the host, where host turns claim their responses; the
  *   host answers `test-scenario-result`. A release build's host refuses it.
  *
+ * - `infer` asks the app to make a model call for a worker that holds no keys
+ *   (`host-inference-relay.ts`); the app streams the reply as `infer-chunk`,
+ *   then `infer-end` or `infer-error`, with `infer-alive` each minute while
+ *   it is still working on one. `infer-cancel` stops it. A `dispatch` may
+ *   carry `keys` the user leased this host for the turn: its calls for those
+ *   models are made here with them, until the turn ends or they expire.
+ *
  * Written for any transport: nothing here assumes the two ends share a machine
  * beyond the profile path (`harness-worker-roadmap.md` R2).
  */
 
-export const TURN_HOST_PROTOCOL = 2
+export const TURN_HOST_PROTOCOL = 5
 
 export type AppToHost =
-  | { t: 'hello'; version: string; protocol: number }
-  | { t: 'dispatch'; id: string; projectId: string; threadId: string; payload: string }
+  | {
+      t: 'hello'
+      version: string
+      protocol: number
+      /** Only asking: a host of another version does not retire for it. */
+      probe?: boolean | undefined
+    }
+  | {
+      t: 'dispatch'
+      id: string
+      projectId: string
+      threadId: string
+      payload: string
+      reviewed: ReviewedTurn
+      /** Keys the user leased this host for the turn, so it runs with the app away. */
+      keys?: HostKeyLease | undefined
+    }
   | { t: 'attach' }
   | { t: 'stop'; threadId: string; reason?: 'quit' | undefined }
   /** A quit that keeps no turns: stop every turn the host runs, then say `stopped-all`. */
   | { t: 'stop-all'; reason: 'quit' }
+  /** A turn of the thread runs in the app: let its external agent go, if idle. */
+  | { t: 'release-agent'; id: string; threadId: string }
+  /** Whether the thread's agent is gone from the app; false while it still works. */
+  | { t: 'agent-released'; id: string; released: boolean }
   | { t: 'status'; id: string }
   | { t: 'approval-answer'; id: string; response: HostApprovalAnswer }
   | { t: 'review-diff-answer'; id: string; approved: boolean }
   | { t: 'ssh-prompt-answer'; id: string; response: SshPromptResponse }
   | { t: 'profile-changed' }
+  /** Every kept write up to `seq` is saved (or refused); the host may forget them. */
+  | { t: 'store-write-saved'; seq: number }
   | { t: 'test-scenario'; id: string; op: TestScenarioOp }
   | { t: 'thread-prompt-answer'; id: string; result: ThreadPromptResult }
   | { t: 'ask-user-answer'; id: string; result: AskUserResult }
@@ -100,6 +142,66 @@ export type AppToHost =
       threadId: string
     }
   | { t: 'processes'; id: string }
+  | { t: 'infer-chunk'; id: string; chunk: ProviderStreamChunk }
+  | { t: 'infer-end'; id: string }
+  | { t: 'infer-error'; id: string; error: string }
+  | { t: 'infer-alive'; id: string }
+
+/**
+ * One model a leased key is for: the provider the app resolved for it, and the
+ * key the user gave this host for that provider (`harness-worker-roadmap.md`
+ * R3 step 4).
+ */
+export interface LeasedRoute {
+  model: string
+  description: ProviderDescription
+  apiKey: string
+}
+
+/** Keys a host holds for one turn, in memory only, until it ends or they expire. */
+export interface HostKeyLease {
+  /** Epoch ms after which the host makes no call with them. */
+  expiresAt: number
+  routes: LeasedRoute[]
+}
+
+/** The most models one turn's lease names, and the longest key it carries. */
+export const LEASED_ROUTES_MAX = 16
+export const LEASED_KEY_MAX = 4_096
+
+/** One leased model as a dispatch carries it; the app checks a route against it before sending. */
+export const leasedRouteSchema = z.object({
+  model: z.string().min(1).max(512),
+  description: providerDescriptionSchema,
+  apiKey: z.string().min(1).max(LEASED_KEY_MAX),
+})
+
+/** The provider settings a relayed model call is made with (`BuildProviderOptions`). */
+export interface RelayedProviderOptions {
+  reasoning?: ReasoningLevel | undefined
+  maxReasoning?: ReasoningLevel | undefined
+  maxOutputTokens?: number | undefined
+}
+
+/** A worker's model call, which the app makes with its own keys. */
+export interface HostInferRequest {
+  t: 'infer'
+  id: string
+  /** The thread whose turn makes the call. */
+  threadId: string
+  model: string
+  promptCacheKey?: string | undefined
+  providerOptions: RelayedProviderOptions
+  messages: LLMMessage[]
+  tools: LLMTool[]
+  options?:
+    | {
+        toolChoice?: { name: string } | undefined
+        compactAtTokens?: number | undefined
+        suppressReasoning?: boolean | undefined
+      }
+    | undefined
+}
 
 /** A scripted model scenario operation, for e2e builds (`mock-script.ts`). */
 export type TestScenarioOp =
@@ -129,6 +231,10 @@ export interface HostApprovalAnswer {
   approved: ApprovalResponse['approved']
   remember: ApprovalResponse['remember']
   grantScope?: ApprovalResponse['grantScope'] | undefined
+  /** How the window's prompt settled, for the host's log; absent is the user's answer. */
+  resolution?: ApprovalResponse['resolution'] | undefined
+  /** The device that answered, when not this computer's window. */
+  device?: { id: string; label: string; source?: 'plugin-client' | undefined } | undefined
 }
 
 /**
@@ -198,18 +304,39 @@ export type HostToApp =
   | { t: 'taken'; projectId: string; threadId: string }
   | { t: 'process-result'; id: string; ok: boolean; logs?: HostProcessLogs | null | undefined }
   | { t: 'processes-result'; id: string; processes: HostProcessRoot[] }
+  | HostInferRequest
+  | { t: 'infer-cancel'; id: string }
   /** Every turn running when `stop-all` came has ended. */
   | { t: 'stopped-all' }
+  /** Whether the thread's agent is gone from the host; false while it still works. */
+  | { t: 'agent-released'; id: string; released: boolean }
+  /** A turn the host started itself runs the thread's agent: let the app's go, if idle. */
+  | { t: 'release-agent'; id: string; threadId: string; projectId?: string | undefined }
   | { t: 'approval-cancel'; id: string }
-  | { t: 'store-write'; store: string; changes: ProfileStoreChange[] }
+  | {
+      t: 'store-write'
+      store: string
+      changes: ProfileStoreChange[]
+      /** Set on a write kept while no app was attached: say `store-write-saved` once saved. */
+      seq?: number | undefined
+    }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
   | { t: 'instruction-activation'; projectKey: string; threadId: string; names: string[] }
   | ({ t: 'test-scenario-result'; id: string } & TestScenarioResult)
 
 const id = z.string().min(1).max(256)
+const storePriorSchema = z
+  .object({ value: z.unknown() })
+  .partial()
+  .transform((prior): ProfileStorePrior => ('value' in prior ? { value: prior.value } : {}))
 
 export const appToHostSchema = z.discriminatedUnion('t', [
-  z.object({ t: z.literal('hello'), version: z.string().max(128), protocol: z.number().int() }),
+  z.object({
+    t: z.literal('hello'),
+    version: z.string().max(128),
+    protocol: z.number().int(),
+    probe: z.boolean().optional(),
+  }),
   z.object({
     t: z.literal('dispatch'),
     id,
@@ -217,9 +344,19 @@ export const appToHostSchema = z.discriminatedUnion('t', [
     threadId: id,
     // The raw `agent:run` payload; the host parses it as main does.
     payload: z.string(),
+    // What main's protected review decided; the host runs no human prompt without it.
+    reviewed: reviewedTurnSchema,
+    keys: z
+      .object({
+        expiresAt: z.number().int().positive(),
+        routes: z.array(leasedRouteSchema).max(LEASED_ROUTES_MAX),
+      })
+      .optional(),
   }),
   z.object({ t: z.literal('attach') }),
   z.object({ t: z.literal('stop'), threadId: id, reason: z.literal('quit').optional() }),
+  z.object({ t: z.literal('release-agent'), id, threadId: id }),
+  z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
   z.object({ t: z.literal('stop-all'), reason: z.literal('quit') }),
   z.object({ t: z.literal('status'), id }),
   z.object({
@@ -229,6 +366,14 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       approved: z.boolean(),
       remember: z.boolean(),
       grantScope: z.enum(['once', 'turn-tree']).optional(),
+      resolution: z.enum(['user', 'timeout', 'window-closed', 'unavailable']).optional(),
+      device: z
+        .object({
+          id: z.string().max(200),
+          label: z.string().max(200),
+          source: z.literal('plugin-client').optional(),
+        })
+        .optional(),
     }),
   }),
   z.object({ t: z.literal('review-diff-answer'), id, approved: z.boolean() }),
@@ -242,6 +387,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       ),
   }),
   z.object({ t: z.literal('profile-changed') }),
+  z.object({ t: z.literal('store-write-saved'), seq: z.number().int().nonnegative() }),
   z.object({
     t: z.literal('task-call-answer'),
     id,
@@ -260,6 +406,11 @@ export const appToHostSchema = z.discriminatedUnion('t', [
     threadId: id,
   }),
   z.object({ t: z.literal('processes'), id }),
+  // Made by the app's own provider for a call this worker asked for.
+  z.object({ t: z.literal('infer-chunk'), id, chunk: providerStreamChunkSchema }),
+  z.object({ t: z.literal('infer-end'), id }),
+  z.object({ t: z.literal('infer-error'), id, error: z.string().max(8_000) }),
+  z.object({ t: z.literal('infer-alive'), id }),
   z.object({
     t: z.literal('ask-user-answer'),
     id,
@@ -340,8 +491,66 @@ const threadPromptCommandShape = z.looseObject({
   thread: z.looseObject({ id }),
 })
 
+/**
+ * A host turn's thread prompt and task call, checked by the fields the app
+ * reads first. Exported with those shapes so the published schema can say
+ * what the checks accept (`worker-protocol-document.ts`).
+ */
+export const hostThreadPromptCommandSchema = z.custom<HostThreadPromptCommand>(
+  (value) => threadPromptCommandShape.safeParse(value).success,
+)
+export const hostTaskCallSchema = z.custom<HostTaskCall>(
+  (value) => hostTaskCallShape.safeParse(value).success,
+)
+export const HOST_CHECKED_SHAPES: ReadonlyMap<z.core.$ZodType, z.ZodType> = new Map<
+  z.core.$ZodType,
+  z.ZodType
+>([
+  [hostThreadPromptCommandSchema, threadPromptCommandShape],
+  [hostTaskCallSchema, hostTaskCallShape],
+])
+
 // Chunks and snapshots come from this user's own host, written by the same
 // code that writes them in-process; the envelope is checked, the payload is not.
+/**
+ * A worker's model call. Both ends check it: the worker before it sends, so a
+ * call too big for the line fails at once instead of being dropped, and the
+ * app before it spends anything on it. The messages are those a container
+ * run's guest may send (`host-inference-wire.ts`), with room for a long thread.
+ */
+/**
+ * The model calls a worker keeps open at once; it holds later ones until one
+ * ends. The app refuses more than twice this, which only a broken or hostile
+ * worker would send.
+ */
+export const MAX_OPEN_INFERENCES = 8
+
+/** How often the app says it is still working on a call that sends nothing. */
+export const INFER_ALIVE_MS = 60_000
+
+export const hostInferRequestSchema = z.object({
+  t: z.literal('infer'),
+  id,
+  /** The thread whose turn makes the call: the app answers only for its own turns. */
+  threadId: id,
+  model: z.string().min(1).max(512),
+  promptCacheKey: z.string().max(512).optional(),
+  providerOptions: z.object({
+    reasoning: z.enum(REASONING_LEVELS).optional(),
+    maxReasoning: z.enum(REASONING_LEVELS).optional(),
+    maxOutputTokens: z.number().int().positive().max(10_000_000).optional(),
+  }),
+  messages: z.array(inferenceRequestSchema.shape.messages.element).max(20_000),
+  tools: z.array(inferenceRequestSchema.shape.tools.element).max(2_000),
+  options: z
+    .object({
+      toolChoice: z.object({ name: z.string().max(256) }).optional(),
+      compactAtTokens: z.number().int().positive().optional(),
+      suppressReasoning: z.boolean().optional(),
+    })
+    .optional(),
+})
+
 export const hostToAppSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('hello'),
@@ -433,9 +642,7 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     threadId: id,
     // Built by the same tool code as an in-process prompt; the window checks
     // the destination and the grant again before it submits.
-    command: z.custom<HostThreadPromptCommand>(
-      (value) => threadPromptCommandShape.safeParse(value).success,
-    ),
+    command: hostThreadPromptCommandSchema,
   }),
   z.object({
     t: z.literal('task-call'),
@@ -444,7 +651,7 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     threadId: id,
     // Made by the same supervised-command code as an in-process call; the
     // app's supervisor checks the record as it writes it.
-    call: z.custom<HostTaskCall>((value) => hostTaskCallShape.safeParse(value).success),
+    call: hostTaskCallSchema,
   }),
   z.object({
     t: z.literal('process-result'),
@@ -471,6 +678,10 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
       .max(10_000),
   }),
   z.object({ t: z.literal('stopped-all') }),
+  z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
+  z.object({ t: z.literal('release-agent'), id, threadId: id, projectId: id.optional() }),
+  hostInferRequestSchema,
+  z.object({ t: z.literal('infer-cancel'), id }),
   z.object({ t: z.literal('taken'), projectId: id, threadId: id }),
   z.object({ t: z.literal('approval-cancel'), id }),
   z.object({
@@ -511,13 +722,32 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     changes: z
       .array(
         z.union([
-          z.object({ key: z.string().min(1).max(256), deleted: z.literal(true) }),
           z
-            .object({ key: z.string().min(1).max(256), value: z.unknown() })
-            .transform(({ key, value }): ProfileStoreChange => ({ key, value })),
+            .object({
+              key: z.string().min(1).max(256),
+              deleted: z.literal(true),
+              prior: storePriorSchema.optional(),
+            })
+            .transform(({ key, prior }): ProfileStoreChange => ({
+              key,
+              deleted: true,
+              ...(prior === undefined ? {} : { prior }),
+            })),
+          z
+            .object({
+              key: z.string().min(1).max(256),
+              value: z.unknown(),
+              prior: storePriorSchema.optional(),
+            })
+            .transform(({ key, value, prior }): ProfileStoreChange => ({
+              key,
+              value,
+              ...(prior === undefined ? {} : { prior }),
+            })),
         ]),
       )
       .max(1_000),
+    seq: z.number().int().nonnegative().optional(),
   }),
 ])
 
@@ -535,7 +765,7 @@ export type TurnHostServer = LocalLineServer<HostToApp>
 export function serveTurnHost(
   path: string,
   onMessage: (message: AppToHost, client: TurnHostClient) => void,
-  onLeave: () => void,
+  onLeave: (client: TurnHostClient) => void,
 ): Promise<TurnHostServer> {
   return serveLocalLine<AppToHost, HostToApp>(path, appToHostSchema, onMessage, onLeave)
 }
