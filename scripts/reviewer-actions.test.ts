@@ -861,6 +861,7 @@ describe('Copse dogfooding of the reusable reviewer', () => {
     assert.deepEqual(copsePnpmPatches(readFileSync('pnpm-lock.yaml', 'utf8')), {
       '@anthropic-ai/sandbox-runtime@0.0.74': 'patches/@anthropic-ai__sandbox-runtime@0.0.74.patch',
       'node-gyp@12.4.0': 'patches/node-gyp@12.4.0.patch',
+      'when-exit@2.1.5': 'patches/when-exit@2.1.5.patch',
       'xcodebuildmcp@2.7.0': 'patches/xcodebuildmcp@2.7.0.patch',
     })
     const makeLock = (resolution: unknown, extra: Record<string, unknown> = {}): string =>
