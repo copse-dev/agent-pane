@@ -35,7 +35,7 @@ patchedDependencies:
     hash: bcaf160f671ace46ec9b5e6993a5b4599b58dce55805c615e0af2d671dcce674
     path: patches/@anthropic-ai__sandbox-runtime@0.0.74.patch
   node-gyp@12.4.0:
-    hash: 3285e5bcc5a2422d2c0b6ac3e51479868ccdcb6c15bdfcff53b4f824d9bf5311
+    hash: 31cb511f7d8134f16efc120b40947ef0cb4b5265032e423c3911c79fab82628f
     path: patches/node-gyp@12.4.0.patch
   xcodebuildmcp@2.7.0:
     hash: ff48d03ac621c630f0d0540b305f089e63578b78ec28b4a75ccb49793dfe4b31
@@ -5762,7 +5762,7 @@ snapshots:
       debug: 4.4.3(supports-color@8.1.1)
       node-abi: 4.37.0
       node-api-version: 0.2.1
-      node-gyp: 12.4.0(patch_hash=3285e5bcc5a2422d2c0b6ac3e51479868ccdcb6c15bdfcff53b4f824d9bf5311)
+      node-gyp: 12.4.0(patch_hash=31cb511f7d8134f16efc120b40947ef0cb4b5265032e423c3911c79fab82628f)
       read-binary-file-arch: 1.0.6
     transitivePeerDependencies:
       - supports-color
@@ -9658,7 +9658,7 @@ snapshots:
 
   node-forge@1.4.2: {}
 
-  node-gyp@12.4.0(patch_hash=3285e5bcc5a2422d2c0b6ac3e51479868ccdcb6c15bdfcff53b4f824d9bf5311):
+  node-gyp@12.4.0(patch_hash=31cb511f7d8134f16efc120b40947ef0cb4b5265032e423c3911c79fab82628f):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3
