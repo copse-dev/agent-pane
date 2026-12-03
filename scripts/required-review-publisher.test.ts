@@ -47,7 +47,7 @@ async function publish(
   outcome = 'success',
   verdict = 'pass',
   productDecision = 'skipped',
-) {
+): Promise<Array<z.infer<typeof statusSchema>>> {
   const published: Array<z.infer<typeof statusSchema>> = []
   const run: unknown = runInNewContext(`(async () => {\n${script}\n})()`, {
     context: { repo: { owner: 'copse-dev', repo: 'agent-pane' }, runId: 10 },
@@ -89,8 +89,8 @@ describe('required Copse status publisher', () => {
     assert.equal(step?.with['github-token'], '${{ steps.status-token.outputs.token }}')
     const [result] = await publish(pull)
     assert.equal(result?.context, 'Copse Reviewer')
-    assert.equal(result?.sha, request.head)
-    assert.equal(result?.state, 'success')
+    assert.equal(result.sha, request.head)
+    assert.equal(result.state, 'success')
   })
 
   it('fails for blocking UX, missing inference, or an unsuccessful finding job', async () => {
@@ -103,7 +103,7 @@ describe('required Copse status publisher', () => {
       assert.ok(outcome && verdict !== undefined && message)
       const [result] = await publish(pull, outcome, verdict)
       assert.equal(result?.state, 'failure')
-      assert.match(result?.description ?? '', new RegExp(message))
+      assert.match(result.description, new RegExp(message))
     }
   })
 
@@ -111,7 +111,7 @@ describe('required Copse status publisher', () => {
     for (const result of ['skipped', 'failure', 'cancelled']) {
       const [status] = await publish(pull, 'success', 'needs-decision', result)
       assert.equal(status?.state, 'failure')
-      assert.match(status?.description ?? '', /owner product decision/)
+      assert.match(status.description, /owner product decision/)
     }
     const [approved] = await publish(pull, 'success', 'needs-decision', 'success')
     assert.equal(approved?.state, 'success')

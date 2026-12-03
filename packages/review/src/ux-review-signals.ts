@@ -26,7 +26,7 @@ function collectFileSignals(path: string, diff: string): UxReviewSignal[] {
       continue
     }
     if (line === 0) continue
-    if (!/^[ +\-]/.test(row)) continue
+    if (!/^[ +-]/.test(row)) continue
     const changed = row.slice(1).trim()
     let reason: string | undefined
     if (!/^(?:\/\/|\/\*|\*)/.test(changed)) {
