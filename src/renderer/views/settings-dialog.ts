@@ -500,6 +500,25 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
         return
       }
       if (changes.appIconVariant) await api.appIcon.apply()
+      if (savedDirty.has('protectedConfirmationsEnabled')) {
+        // Keep the versioned ordinary transaction's shape unchanged. This
+        // setting has its own native confirmation on the usual scalar route.
+        try {
+          await api.settings.set(
+            'protectedConfirmationsEnabled',
+            data.get('protectedConfirmationsEnabled') === 'on',
+          )
+        } catch (error: unknown) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return
+          const detail = isConfirmationDeclined(error)
+            ? 'Review before sending was not changed.'
+            : ipcErrorMessage(error, 'Could not save Review before sending.')
+          status.textContent =
+            Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail
+          status.hidden = false
+          return
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false)
         closeSettingsDialog()

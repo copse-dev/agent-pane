@@ -9,6 +9,7 @@ import {
 } from './protected-confirmations.ts'
 import { setSetting } from './storage/settings.ts'
 import { settingsConsentDetail } from './storage/settings-consent.ts'
+import { settingsUpdateSchema } from './storage/settings-transaction.ts'
 import { parseRendererWritableSetting } from './storage/settings-writable.ts'
 
 describe('protected confirmations', () => {
@@ -25,6 +26,14 @@ describe('protected confirmations', () => {
       if (previous === undefined) delete process.env['COPSE_DIR']
       else process.env['COPSE_DIR'] = previous
     }
+  })
+
+  it('keeps the optional preference out of the closed ordinary update payload', () => {
+    assert.equal(
+      settingsUpdateSchema.safeParse({ [PROTECTED_CONFIRMATIONS_SETTING]: true }).success,
+      false,
+    )
+    assert.equal(parseRendererWritableSetting(PROTECTED_CONFIRMATIONS_SETTING, true), true)
   })
 
   it('needs a native confirmation to turn the switch off from the renderer', () => {

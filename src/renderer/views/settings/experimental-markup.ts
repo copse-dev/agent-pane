@@ -215,7 +215,7 @@ export const experimentalFields: readonly SettingField[] = [
   { name: 'turnsRunInHost', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },
-  { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: false },
   { name: 'orchestrationStrategyEnabled', kind: 'checkbox', default: false, save: true },
   { name: DEVELOPER_MODE_SETTING, kind: 'checkbox', default: false, save: true },
 ]

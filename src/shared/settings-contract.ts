@@ -273,6 +273,7 @@ type DedicatedSettingKey =
   | 'trustedSshHosts'
   | 'trustedPackageRegistries'
   | 'productionTargets'
+  | 'protectedConfirmationsEnabled'
   | 'classifierProviders'
   | 'safetyScreeningClassifier'
   | 'backgroundClassifier'

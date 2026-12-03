@@ -204,4 +204,25 @@ describe('experimental settings section', () => {
     await expect($(classifierFieldset).$('.field-hint')).toBeDisplayed()
     await saveElementScreenshot(classifierFieldset, 'settings-experimental-model-classifier.png')
   })
+
+  it('persists the standalone ordinary-Send review preference through Settings Save', async () => {
+    const setting = 'protectedConfirmationsEnabled'
+    const checkbox = settingsSection('experimental').$(
+      'input[name="protectedConfirmationsEnabled"]',
+    )
+    await expect(checkbox).toBeChecked()
+    await checkbox.scrollIntoView()
+    await checkbox.click()
+    await $('#settings-dialog .settings-buttons button[type="submit"]').click()
+    await $('#settings-dialog').waitForDisplayed({
+      reverse: true,
+      timeout: 10_000,
+      timeoutMsg: 'Settings did not close after saving the standalone Send review preference',
+    })
+    assert.equal(await browser.execute((key) => window.api.settings.get(key), setting), false)
+
+    await $('[aria-label="Settings"]').click()
+    await $('.settings-nav-btn[data-section="experimental"]').click()
+    await expect(checkbox).not.toBeChecked()
+  })
 })
