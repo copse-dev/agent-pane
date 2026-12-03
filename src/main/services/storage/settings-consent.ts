@@ -90,15 +90,22 @@ function asIdList(value: unknown): z.infer<typeof idListSchema> | null {
 
 function show(value: unknown): string {
   if (value === undefined) return '(unset)'
-  return JSON.stringify(value)
+  // Native text layout must agree with the pager about line boundaries. Make
+  // invisible format characters visible too, without changing the stored value.
+  return JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
+    character
+      .split('')
+      .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
+      .join(''),
+  )
 }
 
 function formatPath(key: string, path: readonly PathSegment[]): string {
   const identifier = /^[A-Za-z_$][\w$]*$/
-  const root = identifier.test(key) ? key : `[${JSON.stringify(key)}]`
+  const root = identifier.test(key) ? key : `[${show(key)}]`
   return path.reduce<string>((out, segment) => {
-    if (typeof segment !== 'string') return `${out}[${JSON.stringify(segment.id)}]`
-    return identifier.test(segment) ? `${out}.${segment}` : `${out}[${JSON.stringify(segment)}]`
+    if (typeof segment !== 'string') return `${out}[${show(segment.id)}]`
+    return identifier.test(segment) ? `${out}.${segment}` : `${out}[${show(segment)}]`
   }, root)
 }
 
@@ -131,12 +138,12 @@ function diffLines(
     const prev = new Map(beforeList.map((item) => [item.id, item]))
     const next = new Map(afterList.map((item) => [item.id, item]))
     for (const [id, item] of prev) {
-      if (!next.has(id)) out.push(`${label}: removed ${JSON.stringify(id)}`)
+      if (!next.has(id)) out.push(`${label}: removed ${show(id)}`)
       else diffLines(key, [...path, { id }], item, next.get(id), out)
     }
     for (const [id, item] of next) {
       if (prev.has(id)) continue
-      out.push(`${label}: added ${JSON.stringify(id)}`)
+      out.push(`${label}: added ${show(id)}`)
       diffLines(key, [...path, { id }], {}, item, out)
     }
     const prevOrder = [...prev.keys()].filter((id) => next.has(id))

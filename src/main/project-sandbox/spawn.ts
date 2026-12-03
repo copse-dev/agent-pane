@@ -32,6 +32,7 @@ import {
   sandboxTmpDir,
   afterSandboxedCommand,
 } from './local-runtime.ts'
+import { envForContainedChildProcess } from '../services/exec/child-process-env.ts'
 import { withExecutionAudit } from '../services/execution-runtime/audit.ts'
 import { currentThreadExecutionContext } from '../services/thread-execution-context-store.ts'
 import { withWorkspaceIntegrity } from './workspace-integrity.ts'
@@ -768,8 +769,10 @@ export async function spawnPtyInProjectSandbox(
   return pty.spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
     ...ptyOpts,
     // Workspace tmp wins over the host TMPDIR carried in termEnv: this branch is
-    // sandbox-wrapped, so the system temp dir is denied (issue #481). The wrap env is
-    // process.env verbatim on POSIX, so scrub it too (#579) — termEnv is already scrubbed.
-    env: withSandboxShellPath(withSandboxTmpEnv({ ...strippedBaseEnv(env), ...termEnv }, tmpDir)),
+    // sandbox-wrapped, so the system temp dir is denied (issue #481). Filter the
+    // merged environment at the sandbox boundary so neither source can add credentials back.
+    env: withSandboxShellPath(
+      withSandboxTmpEnv(envForContainedChildProcess(strippedBaseEnv(env), termEnv), tmpDir),
+    ),
   })
 }

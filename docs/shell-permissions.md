@@ -114,10 +114,10 @@ the environment.
 
 - **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
   Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
-  fs server). It applies to the caller's env overlay too.
+  fs server), and the confined project terminal. It applies to the caller's env overlay too.
 - **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
-  outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
-  environment they had.
+  outside the sandbox, a machine with no sandbox, and the explicitly full-access terminal. These
+  keep the environment they had.
 - **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
   private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
   configuration at its own boundary. Arbitrary caller credentials have no exemption.

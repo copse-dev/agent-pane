@@ -132,6 +132,27 @@ describe('settings consent boundary', () => {
     )
   })
 
+  it('keeps native consent keys and values on one visible line', () => {
+    const detail = settingsConsentDetail({
+      modelParameters: { ['line\u2028separator']: 'paragraph\u2029format\u2066control\u0085' },
+    })
+    assert.equal(
+      detail,
+      'Allow these Copse setting changes?\n\n' +
+        'modelParameters["line\\u2028separator"]: (unset) → "paragraph\\u2029format\\u2066control\\u0085"',
+    )
+  })
+
+  it('makes invisible record ID characters visible in consent change labels', () => {
+    const detail = settingsConsentDetail({ registeredAcpAgents: [{ id: 'agent\u200b' }] })
+    assert.equal(
+      detail,
+      'Allow these Copse setting changes?\n\n' +
+        'registeredAcpAgents: added "agent\\u200b"\n' +
+        'registeredAcpAgents["agent\\u200b"].id: (unset) → "agent\\u200b"',
+    )
+  })
+
   it('shows the exact before and after sequences for an edited ordered list', () => {
     const before = [{ id: 'agent', args: ['one', 'two'] }]
     const after = [{ id: 'agent', args: ['two', 'one', 'three'] }]
