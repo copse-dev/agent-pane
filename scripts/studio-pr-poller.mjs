@@ -222,7 +222,7 @@ async function save(path, value) {
   await rename(path + '.tmp', path)
 }
 
-const checkName = 'Copse Studio Gemma (advisory)'
+const checkName = 'Copse Mac Review (advisory)'
 async function publisher(root) {
   const configPath = join(root, 'publisher.json')
   let config
@@ -299,6 +299,8 @@ async function publisher(root) {
     const summary =
       'Advisory only. Outcome: ' +
       result.status +
+      '. Model: ' +
+      model +
       '. Findings: ' +
       result.findings.length +
       '.' +
@@ -310,7 +312,7 @@ async function publisher(root) {
       external_id: externalId,
       status: 'completed',
       conclusion: 'neutral',
-      output: { title: 'Gemma UX sanity review', summary },
+      output: { title: 'Copse Mac Review: UX sanity', summary },
     })
   }
 }

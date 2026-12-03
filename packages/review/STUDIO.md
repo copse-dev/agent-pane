@@ -37,7 +37,7 @@ required Copse reviewer App or your GitHub CLI token. In the private state
 directory, create a mode-0600 `publisher.json` with numeric `appId` and
 `installationId` and a mode-0600 `publisher.pem` with the App key. Never
 commit either. The poller requests a short-lived, repository-scoped token
-and writes a distinct neutral `Copse Studio Gemma (advisory)` check.
+and writes a distinct neutral `Copse Mac Review (advisory)` check.
 It publishes only fixed categories and coverage, not free-text model
 output. Do not make this check required. Existing local results do not
 retroactively publish; the check first appears on the next eligible head.
