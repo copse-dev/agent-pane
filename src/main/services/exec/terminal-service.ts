@@ -1,90 +1,90 @@
-import { createThreadResource } from '../thread-resource-fence.ts'
-import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { basename, join } from 'node:path'
-import { homedir } from 'node:os'
-import type { IDisposable, IPty } from 'node-pty'
-import { spawnPtyInProjectSandbox } from '../../project-sandbox/index.ts'
-import { envForRendererChildProcess } from './child-process-env.ts'
-import { getWorkspaceRoot } from '../workspace.ts'
-import { projectStoreDir } from '../storage/copse-paths.ts'
-import { getSetting } from '../storage/settings.ts'
+import { createThreadResource } from "../thread-resource-fence.ts";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { homedir } from "node:os";
+import type { IDisposable, IPty } from "node-pty";
+import { spawnPtyInProjectSandbox } from "../../project-sandbox/index.ts";
+import { envForRendererChildProcess } from "./child-process-env.ts";
+import { getWorkspaceRoot } from "../workspace.ts";
+import { projectStoreDir } from "../storage/copse-paths.ts";
+import { getSetting } from "../storage/settings.ts";
 import {
   CappedOutputAccumulator,
   COMMAND_OUTPUT_MAX_BYTES,
   stripTerminalControlSequences,
-} from './subprocess-output-cap.ts'
-import { READ_TERMINAL_DEFAULT_LINES, takeLastLines } from '@shared/terminal/read-terminal.ts'
+} from "./subprocess-output-cap.ts";
+import { READ_TERMINAL_DEFAULT_LINES, takeLastLines } from "@shared/terminal/read-terminal.ts";
 import {
   SHARE_TERMINAL_HISTORY_ENABLED_DEFAULT,
   SHARE_TERMINAL_HISTORY_ENABLED_SETTING,
   TERMINAL_HISTORY_FILENAME,
-} from '@shared/terminal/terminal-history.ts'
-import { nonEmptyStringOr } from '@shared/unknown-value.ts'
-import { notifyThreadResourceFinished } from '../worktree-parking-events.ts'
-import { beginWorktreeWriter } from '../worktree-writers.ts'
+} from "@shared/terminal/terminal-history.ts";
+import { nonEmptyStringOr } from "@shared/unknown-value.ts";
+import { notifyThreadResourceFinished } from "../worktree-parking-events.ts";
+import { beginWorktreeWriter } from "../worktree-writers.ts";
 
 interface PtyListeners {
-  onData: IDisposable
-  onExit: IDisposable
+  onData: IDisposable;
+  onExit: IDisposable;
 }
 
 export interface TerminalSessionMeta {
   /** Explicit local console, independent of the active project's SSH placement. */
-  executionTarget?: 'local'
-  label?: string
-  threadId?: string | null
+  executionTarget?: "local";
+  label?: string;
+  threadId?: string | null;
   /**
    * Project the terminal belongs to — used only at spawn time to pick a
    * shared history file (#2433); not persisted or updatable afterwards.
    */
-  projectId?: string
+  projectId?: string;
 }
 
 export interface TerminalSessionInfo {
-  id: string
-  label: string
-  threadId: string | null
-  active: boolean
+  id: string;
+  label: string;
+  threadId: string | null;
+  active: boolean;
 }
 
 /** A live shell's pid, for attributing listening ports back to the tab that opened them. */
 export interface TerminalProcessInfo {
-  id: string
-  label: string
-  pid: number
-  threadId: string | null
-  projectId: string | null
-  ownerId: number
+  id: string;
+  label: string;
+  pid: number;
+  threadId: string | null;
+  projectId: string | null;
+  ownerId: number;
 }
 
 export interface TerminalSession {
-  id: string
-  pty: Pick<IPty, 'pid' | 'write' | 'resize' | 'kill' | 'onData' | 'onExit'>
+  id: string;
+  pty: Pick<IPty, "pid" | "write" | "resize" | "kill" | "onData" | "onExit">;
   /** The renderer that created the session: ownership check *and* output target. */
-  owner: TerminalOwner
-  listeners?: PtyListeners
+  owner: TerminalOwner;
+  listeners?: PtyListeners;
   /** Capped PTY output for agent `read_terminal` snapshots. */
-  output: CappedOutputAccumulator
+  output: CappedOutputAccumulator;
   /**
    * True once anything has ever been written to the pty. `output` alone can't
    * tell a freshly spawned, never-touched shell from one with real content —
    * the shell's own startup prompt already appears in it.
    */
-  hasActivity: boolean
-  label: string
-  threadId: string | null
-  projectId: string | null
+  hasActivity: boolean;
+  label: string;
+  threadId: string | null;
+  projectId: string | null;
   /** Immutable checkout owner; editable UI scope cannot hide a live PTY. */
-  executionThreadId: string | null
+  executionThreadId: string | null;
   /**
    * Ends the shell's worktree writer lease. Copse cannot see what the user types,
    * so a live shell keeps the diff queue sweeping `git status` for its tree.
    */
-  releaseWorktreeWriter?: () => void
+  releaseWorktreeWriter?: () => void;
 }
 
-const sessions = new Map<string, TerminalSession>()
+const sessions = new Map<string, TerminalSession>();
 
 /**
  * The renderer a session belongs to — structurally an Electron `WebContents`.
@@ -102,13 +102,13 @@ const sessions = new Map<string, TerminalSession>()
  */
 export interface TerminalOwner {
   /** `WebContents.id` — the ownership key. */
-  id: number
-  isDestroyed(): boolean
-  send(channel: string, ...args: unknown[]): void
+  id: number;
+  isDestroyed(): boolean;
+  send(channel: string, ...args: unknown[]): void;
 }
 
 /** Per-owner focused session — the default target for `read_terminal` without an id. */
-const activeByOwner = new Map<number, string>()
+const activeByOwner = new Map<number, string>();
 
 /**
  * Resolve a session only if `ownerId` matches the one that created it. Returns
@@ -116,33 +116,33 @@ const activeByOwner = new Map<number, string>()
  * can never write to / resize / destroy a session it does not own.
  */
 function ownedSession(sessionId: string, ownerId: number): TerminalSession | undefined {
-  const session = sessions.get(sessionId)
-  if (!session) return undefined
+  const session = sessions.get(sessionId);
+  if (!session) return undefined;
   if (session.owner.id !== ownerId) {
-    throw new Error(`Terminal session ${sessionId} is not owned by the caller`)
+    throw new Error(`Terminal session ${sessionId} is not owned by the caller`);
   }
-  return session
+  return session;
 }
 
-const DEFAULT_COLS = 80
-const DEFAULT_ROWS = 24
+const DEFAULT_COLS = 80;
+const DEFAULT_ROWS = 24;
 
 function defaultShell(): string {
-  if (process.platform === 'win32') return nonEmptyStringOr(process.env['COMSPEC'], 'cmd.exe')
-  return nonEmptyStringOr(process.env['SHELL'], '/bin/bash')
+  if (process.platform === "win32") return nonEmptyStringOr(process.env["COMSPEC"], "cmd.exe");
+  return nonEmptyStringOr(process.env["SHELL"], "/bin/bash");
 }
 
 function sessionCwd(executionRoot?: string): string {
-  return executionRoot ?? getWorkspaceRoot() ?? process.cwd()
+  return executionRoot ?? getWorkspaceRoot() ?? process.cwd();
 }
 
 /** bash-only history knobs, applied only where the base env leaves them unset. */
 function bashHistoryDefaults(baseEnv: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (!baseEnv['HISTCONTROL']) out['HISTCONTROL'] = 'ignoredups:erasedups'
-  if (!baseEnv['HISTSIZE']) out['HISTSIZE'] = '10000'
-  if (!baseEnv['HISTFILESIZE']) out['HISTFILESIZE'] = '20000'
-  return out
+  const out: Record<string, string> = {};
+  if (!baseEnv["HISTCONTROL"]) out["HISTCONTROL"] = "ignoredups:erasedups";
+  if (!baseEnv["HISTSIZE"]) out["HISTSIZE"] = "10000";
+  if (!baseEnv["HISTFILESIZE"]) out["HISTFILESIZE"] = "20000";
+  return out;
 }
 
 /**
@@ -159,9 +159,9 @@ function bashHistoryDefaults(baseEnv: NodeJS.ProcessEnv): Record<string, string>
  * runs; never replaces it.
  */
 function bashPromptCommand(baseEnv: NodeJS.ProcessEnv): string {
-  const flush = 'shopt -s histappend; history -n; history -w'
-  const existing = baseEnv['PROMPT_COMMAND']
-  return existing ? `${flush}; ${existing}` : flush
+  const flush = "shopt -s histappend; history -n; history -w";
+  const existing = baseEnv["PROMPT_COMMAND"];
+  return existing ? `${flush}; ${existing}` : flush;
 }
 
 /**
@@ -205,74 +205,74 @@ export function terminalHistoryEnv(
   projectId: string | null | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  if (!projectId) return {}
+  if (!projectId) return {};
   if (
     !getSetting<boolean>(
       SHARE_TERMINAL_HISTORY_ENABLED_SETTING,
       SHARE_TERMINAL_HISTORY_ENABLED_DEFAULT,
     )
   ) {
-    return {}
+    return {};
   }
-  const shellName = basename(shell).toLowerCase()
-  if (shellName === 'fish') return {}
-  let dir: string
+  const shellName = basename(shell).toLowerCase();
+  if (shellName === "fish") return {};
+  let dir: string;
   try {
-    dir = projectStoreDir(projectId)
-    mkdirSync(dir, { recursive: true })
+    dir = projectStoreDir(projectId);
+    mkdirSync(dir, { recursive: true });
   } catch {
     // Bad project id, read-only store, etc. — fall back to the shell's own
     // default history rather than failing to open a terminal over this.
-    return {}
+    return {};
   }
-  const out: Record<string, string> = { HISTFILE: join(dir, TERMINAL_HISTORY_FILENAME) }
+  const out: Record<string, string> = { HISTFILE: join(dir, TERMINAL_HISTORY_FILENAME) };
   // `.includes`, not an exact `=== 'bash'` — `$SHELL` is not always a bare
   // `bash` basename (versioned binaries like `bash5`, or a wrapper script that
   // execs real bash, as this repo's own e2e `$SHELL` fixture does for
   // deterministic terminal screenshots).
-  const isBash = shellName.includes('bash')
-  if (isBash || shellName === 'sh') {
-    Object.assign(out, bashHistoryDefaults(baseEnv))
+  const isBash = shellName.includes("bash");
+  if (isBash || shellName === "sh") {
+    Object.assign(out, bashHistoryDefaults(baseEnv));
   }
   if (isBash) {
-    out['PROMPT_COMMAND'] = bashPromptCommand(baseEnv)
+    out["PROMPT_COMMAND"] = bashPromptCommand(baseEnv);
   }
-  return out
+  return out;
 }
 
 function sendTerminalEvent(
   owner: TerminalOwner,
-  channel: 'terminal:output' | 'terminal:exit',
+  channel: "terminal:output" | "terminal:exit",
   sessionId: string,
   payload: string | number,
 ): void {
-  if (owner.isDestroyed()) return
-  owner.send(channel, sessionId, payload)
+  if (owner.isDestroyed()) return;
+  owner.send(channel, sessionId, payload);
 }
 
 function disposeSessionListeners(session: TerminalSession): void {
-  session.listeners?.onData.dispose()
-  session.listeners?.onExit.dispose()
-  delete session.listeners
+  session.listeners?.onData.dispose();
+  session.listeners?.onExit.dispose();
+  delete session.listeners;
 }
 
 function clearActiveIfNeeded(sessionId: string, ownerId: number): void {
-  if (activeByOwner.get(ownerId) === sessionId) activeByOwner.delete(ownerId)
+  if (activeByOwner.get(ownerId) === sessionId) activeByOwner.delete(ownerId);
 }
 
 function disposeSession(session: TerminalSession, sessionId: string, notify = true): void {
-  disposeSessionListeners(session)
-  session.releaseWorktreeWriter?.()
-  clearActiveIfNeeded(sessionId, session.owner.id)
+  disposeSessionListeners(session);
+  session.releaseWorktreeWriter?.();
+  clearActiveIfNeeded(sessionId, session.owner.id);
   try {
-    session.pty.kill()
+    session.pty.kill();
   } catch {
     // PTY may already be dead during shutdown.
   }
-  sessions.delete(sessionId)
+  sessions.delete(sessionId);
   if (notify) {
-    sendTerminalEvent(session.owner, 'terminal:exit', sessionId, -1)
-    notifyThreadResourceFinished(session.threadId)
+    sendTerminalEvent(session.owner, "terminal:exit", sessionId, -1);
+    notifyThreadResourceFinished(session.threadId);
   }
 }
 
@@ -283,23 +283,23 @@ function attachPtyHandlers(
   session: TerminalSession,
 ): void {
   const onData = ptyProcess.onData((data) => {
-    session.output.append(data)
-    sendTerminalEvent(owner, 'terminal:output', sessionId, data)
-  })
+    session.output.append(data);
+    sendTerminalEvent(owner, "terminal:output", sessionId, data);
+  });
   const onExit = ptyProcess.onExit(({ exitCode }) => {
-    disposeSessionListeners(session)
-    session.releaseWorktreeWriter?.()
-    clearActiveIfNeeded(sessionId, session.owner.id)
-    sessions.delete(sessionId)
-    notifyThreadResourceFinished(session.threadId)
+    disposeSessionListeners(session);
+    session.releaseWorktreeWriter?.();
+    clearActiveIfNeeded(sessionId, session.owner.id);
+    sessions.delete(sessionId);
+    notifyThreadResourceFinished(session.threadId);
     // exitCode comes from node-pty (external); its typing promises a number, but
     // report a generic failure rather than forwarding a missing or non-integer code.
-    sendTerminalEvent(owner, 'terminal:exit', sessionId, Number.isInteger(exitCode) ? exitCode : 1)
-  })
-  session.listeners = { onData, onExit }
+    sendTerminalEvent(owner, "terminal:exit", sessionId, Number.isInteger(exitCode) ? exitCode : 1);
+  });
+  session.listeners = { onData, onExit };
 }
 
-type TerminalConfinement = 'project' | 'unconfined'
+type TerminalConfinement = "project" | "unconfined";
 
 async function spawnShell(
   owner: TerminalOwner,
@@ -309,29 +309,29 @@ async function spawnShell(
   executionRoot: string | undefined,
   confinement: TerminalConfinement,
 ): Promise<TerminalSession> {
-  const confined = confinement === 'project'
+  const confined = confinement === "project";
   // A project terminal does not run the user's host shell startup scripts.
   // The native full-access terminal still uses their selected login shell.
-  const shell = confined ? '/bin/bash' : defaultShell()
-  const cwd = meta?.executionTarget === 'local' ? homedir() : sessionCwd(executionRoot)
+  const shell = confined ? "/bin/bash" : defaultShell();
+  const cwd = meta?.executionTarget === "local" ? homedir() : sessionCwd(executionRoot);
   const env = {
     ...envForRendererChildProcess(),
     ...(confined
-      ? { BASH_SILENCE_DEPRECATION_WARNING: '1', HISTFILE: '/dev/null', PS1: '$ ' }
+      ? { BASH_SILENCE_DEPRECATION_WARNING: "1", HISTFILE: "/dev/null" }
       : terminalHistoryEnv(shell, meta?.projectId)),
-  }
+  };
   const ptyProcess = await spawnPtyInProjectSandbox(shell, {
     cols,
     rows,
     cwd,
-    ...(confined || meta?.executionTarget === 'local'
-      ? { executionTarget: { kind: 'local' } }
+    ...(confined || meta?.executionTarget === "local"
+      ? { executionTarget: { kind: "local" } }
       : {}),
     env,
-    ...(confined ? { shellArgs: ['--noprofile', '--norc', '-i'] } : {}),
+    ...(confined ? { shellArgs: ["--noprofile", "--norc", "-i"] } : {}),
     requireSandbox: confined,
     unsandboxed: !confined,
-  })
+  });
 
   const session: TerminalSession = {
     id: randomUUID(),
@@ -339,15 +339,15 @@ async function spawnShell(
     owner,
     output: new CappedOutputAccumulator(COMMAND_OUTPUT_MAX_BYTES, { evidence: true }),
     hasActivity: false,
-    label: nonEmptyStringOr(meta?.label?.trim(), 'Terminal'),
+    label: nonEmptyStringOr(meta?.label?.trim(), "Terminal"),
     threadId: meta?.threadId ?? null,
     projectId: meta?.projectId ?? null,
     executionThreadId: meta?.threadId ?? null,
     releaseWorktreeWriter: beginWorktreeWriter(cwd),
-  }
-  sessions.set(session.id, session)
-  attachPtyHandlers(owner, session.id, ptyProcess, session)
-  return session
+  };
+  sessions.set(session.id, session);
+  attachPtyHandlers(owner, session.id, ptyProcess, session);
+  return session;
 }
 
 export async function createTerminalSession(
@@ -356,12 +356,12 @@ export async function createTerminalSession(
   rows = DEFAULT_ROWS,
   meta?: TerminalSessionMeta,
   executionRoot?: string,
-  confinement: TerminalConfinement = 'unconfined',
+  confinement: TerminalConfinement = "unconfined",
 ): Promise<string> {
-  const session = await spawnShell(owner, cols, rows, meta, executionRoot, confinement)
+  const session = await spawnShell(owner, cols, rows, meta, executionRoot, confinement);
   // First session for this owner becomes active until the UI focuses another.
-  if (!activeByOwner.has(owner.id)) activeByOwner.set(owner.id, session.id)
-  return session.id
+  if (!activeByOwner.has(owner.id)) activeByOwner.set(owner.id, session.id);
+  return session.id;
 }
 
 /**
@@ -371,17 +371,17 @@ export async function createTerminalSession(
  */
 export function destroyTerminalSessionsForOwner(ownerId: number): void {
   for (const [sessionId, session] of [...sessions]) {
-    if (session.owner.id !== ownerId) continue
-    disposeSession(session, sessionId)
+    if (session.owner.id !== ownerId) continue;
+    disposeSession(session, sessionId);
   }
-  activeByOwner.delete(ownerId)
+  activeByOwner.delete(ownerId);
 }
 
 export function writeTerminalSession(sessionId: string, ownerId: number, data: string): void {
-  const session = ownedSession(sessionId, ownerId)
-  if (!session) throw new Error(`Unknown terminal session: ${sessionId}`)
-  session.hasActivity = true
-  session.pty.write(data)
+  const session = ownedSession(sessionId, ownerId);
+  if (!session) throw new Error(`Unknown terminal session: ${sessionId}`);
+  session.hasActivity = true;
+  session.pty.write(data);
 }
 
 export function resizeTerminalSession(
@@ -390,23 +390,23 @@ export function resizeTerminalSession(
   cols: number,
   rows: number,
 ): void {
-  const session = ownedSession(sessionId, ownerId)
-  if (!session) throw new Error(`Unknown terminal session: ${sessionId}`)
-  if (cols > 0 && rows > 0) session.pty.resize(cols, rows)
+  const session = ownedSession(sessionId, ownerId);
+  if (!session) throw new Error(`Unknown terminal session: ${sessionId}`);
+  if (cols > 0 && rows > 0) session.pty.resize(cols, rows);
 }
 
 export function destroyTerminalSession(sessionId: string, ownerId: number): void {
-  const session = ownedSession(sessionId, ownerId)
-  if (!session) return
-  disposeSession(session, sessionId)
+  const session = ownedSession(sessionId, ownerId);
+  if (!session) return;
+  disposeSession(session, sessionId);
 }
 
 export function destroyAllTerminalSessions(): void {
   for (const [sessionId, session] of sessions) {
-    disposeSession(session, sessionId, false)
+    disposeSession(session, sessionId, false);
   }
-  sessions.clear()
-  activeByOwner.clear()
+  sessions.clear();
+  activeByOwner.clear();
 }
 
 /** Update label / thread scope published by the Shells UI. */
@@ -415,48 +415,48 @@ export async function setTerminalSessionMeta(
   ownerId: number,
   meta: TerminalSessionMeta,
 ): Promise<void> {
-  const initial = ownedSession(sessionId, ownerId)
+  const initial = ownedSession(sessionId, ownerId);
   const update = (): Promise<void> => {
-    const session = ownedSession(sessionId, ownerId)
-    if (!session) return Promise.resolve()
+    const session = ownedSession(sessionId, ownerId);
+    if (!session) return Promise.resolve();
     if (meta.label !== undefined) {
-      const next = meta.label.trim()
-      if (next) session.label = next
+      const next = meta.label.trim();
+      if (next) session.label = next;
     }
-    if (meta.threadId !== undefined) session.threadId = meta.threadId
-    return Promise.resolve()
-  }
+    if (meta.threadId !== undefined) session.threadId = meta.threadId;
+    return Promise.resolve();
+  };
   if (meta.threadId && meta.threadId !== initial?.threadId && initial?.projectId) {
-    await createThreadResource({ projectId: initial.projectId, threadId: meta.threadId }, update)
-  } else await update()
+    await createThreadResource({ projectId: initial.projectId, threadId: meta.threadId }, update);
+  } else await update();
 }
 
 /** Mark which Shells tab is focused for this renderer (default `read_terminal` target). */
 export function setActiveTerminalSession(sessionId: string, ownerId: number): void {
-  const session = ownedSession(sessionId, ownerId)
-  if (!session) return
-  activeByOwner.set(ownerId, sessionId)
+  const session = ownedSession(sessionId, ownerId);
+  if (!session) return;
+  activeByOwner.set(ownerId, sessionId);
 }
 
 function matchesThread(session: TerminalSession, threadId: string | null | undefined): boolean {
-  if (threadId === undefined) return true
-  if (threadId === null) return session.threadId === null
-  return session.threadId === threadId
+  if (threadId === undefined) return true;
+  if (threadId === null) return session.threadId === null;
+  return session.threadId === threadId;
 }
 
 /** Agent-facing catalog; optionally scoped to the running chat thread. */
 export function listTerminalSessions(threadId?: string | null): TerminalSessionInfo[] {
-  const out: TerminalSessionInfo[] = []
+  const out: TerminalSessionInfo[] = [];
   for (const session of sessions.values()) {
-    if (!matchesThread(session, threadId)) continue
+    if (!matchesThread(session, threadId)) continue;
     out.push({
       id: session.id,
       label: session.label,
       threadId: session.threadId,
       active: activeByOwner.get(session.owner.id) === session.id,
-    })
+    });
   }
-  return out
+  return out;
 }
 
 export function hasTerminalSessions(threadId?: string | null): boolean {
@@ -465,7 +465,7 @@ export function hasTerminalSessions(threadId?: string | null): boolean {
       threadId === undefined ||
       session.threadId === threadId ||
       session.executionThreadId === threadId,
-  )
+  );
 }
 
 /**
@@ -475,10 +475,10 @@ export function hasTerminalSessions(threadId?: string | null): boolean {
  * (test injections) are skipped rather than attributing pid 0 to everything.
  */
 export function listTerminalProcesses(): TerminalProcessInfo[] {
-  const out: TerminalProcessInfo[] = []
+  const out: TerminalProcessInfo[] = [];
   for (const session of sessions.values()) {
-    const { pid } = session.pty
-    if (!Number.isInteger(pid) || pid <= 0) continue
+    const { pid } = session.pty;
+    if (!Number.isInteger(pid) || pid <= 0) continue;
     out.push({
       id: session.id,
       label: session.label,
@@ -486,9 +486,9 @@ export function listTerminalProcesses(): TerminalProcessInfo[] {
       threadId: session.threadId,
       projectId: session.projectId,
       ownerId: session.owner.id,
-    })
+    });
   }
-  return out
+  return out;
 }
 
 /**
@@ -499,9 +499,9 @@ export function listTerminalProcesses(): TerminalProcessInfo[] {
 export function destroyTerminalSessionsForThread(threadId: string): Promise<string[]> {
   const owned = [...sessions.values()].filter(
     (session) => session.threadId === threadId || session.executionThreadId === threadId,
-  )
-  for (const session of owned) disposeSession(session, session.id)
-  return Promise.resolve(owned.map((session) => session.id))
+  );
+  for (const session of owned) disposeSession(session, session.id);
+  return Promise.resolve(owned.map((session) => session.id));
 }
 
 /**
@@ -514,24 +514,24 @@ export function destroyEmptyTerminalSessionsForThread(threadId: string): Promise
     (session) =>
       (session.threadId === threadId || session.executionThreadId === threadId) &&
       !session.hasActivity,
-  )
-  for (const session of idle) disposeSession(session, session.id)
-  return Promise.resolve(idle.map((session) => session.id))
+  );
+  for (const session of idle) disposeSession(session, session.id);
+  return Promise.resolve(idle.map((session) => session.id));
 }
 
 /**
  * Test-only: insert a session without spawning a PTY. Not used by production code.
  */
 export function __testInjectTerminalSession(opts: {
-  ownerId: number
-  label: string
-  threadId: string | null
-  outputText: string
-  hasActivity?: boolean
+  ownerId: number;
+  label: string;
+  threadId: string | null;
+  outputText: string;
+  hasActivity?: boolean;
 }): string {
-  const id = randomUUID()
-  const output = new CappedOutputAccumulator(COMMAND_OUTPUT_MAX_BYTES, { evidence: true })
-  output.append(opts.outputText)
+  const id = randomUUID();
+  const output = new CappedOutputAccumulator(COMMAND_OUTPUT_MAX_BYTES, { evidence: true });
+  output.append(opts.outputText);
   const session: TerminalSession = {
     id,
     // Minimal IPty stand-in — never written/resized/killed in these tests. pid 0
@@ -542,10 +542,10 @@ export function __testInjectTerminalSession(opts: {
       resize(): void {},
       kill(): void {},
       onData(): { dispose(): void } {
-        return { dispose(): void {} }
+        return { dispose(): void {} };
       },
       onExit(): { dispose(): void } {
-        return { dispose(): void {} }
+        return { dispose(): void {} };
       },
     },
     owner: { id: opts.ownerId, isDestroyed: () => false, send(): void {} },
@@ -555,9 +555,9 @@ export function __testInjectTerminalSession(opts: {
     threadId: opts.threadId,
     projectId: null,
     executionThreadId: opts.threadId,
-  }
-  sessions.set(id, session)
-  return id
+  };
+  sessions.set(id, session);
+  return id;
 }
 
 /**
@@ -569,22 +569,22 @@ export function readTerminalSessionOutput(
   maxLines: number = READ_TERMINAL_DEFAULT_LINES,
   threadId?: string | null,
 ): { id: string; label: string; text: string } | null {
-  let session: TerminalSession | undefined
+  let session: TerminalSession | undefined;
   if (sessionId) {
-    session = sessions.get(sessionId)
-    if (!session || !matchesThread(session, threadId)) return null
+    session = sessions.get(sessionId);
+    if (!session || !matchesThread(session, threadId)) return null;
   } else {
-    const candidates = listTerminalSessions(threadId)
-    if (candidates.length === 0) return null
-    const active = candidates.find((c) => c.active) ?? candidates[0]
-    if (!active) return null
-    session = sessions.get(active.id)
+    const candidates = listTerminalSessions(threadId);
+    if (candidates.length === 0) return null;
+    const active = candidates.find((c) => c.active) ?? candidates[0];
+    if (!active) return null;
+    session = sessions.get(active.id);
   }
-  if (!session) return null
-  const cleaned = stripTerminalControlSequences(session.output.toString())
+  if (!session) return null;
+  const cleaned = stripTerminalControlSequences(session.output.toString());
   return {
     id: session.id,
     label: session.label,
     text: takeLastLines(cleaned, maxLines),
-  }
+  };
 }
