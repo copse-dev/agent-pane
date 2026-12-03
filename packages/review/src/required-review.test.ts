@@ -126,7 +126,7 @@ describe('required Copse inference', () => {
   })
 
   it('identifies production entry points and counts click-through spread, not code comments', () => {
-    const change = (path: string, added: string) =>
+    const change = (path: string, added: string): string =>
       `diff --git a/${path} b/${path}\n+++ b/${path}\n@@ -4,0 +5,1 @@\n+${added}\n`
     assert.deepEqual(uxReviewSignalsFromPatch(newModal), [
       { path: 'src/main/prompt.ts', line: 12, reason: 'new window' },

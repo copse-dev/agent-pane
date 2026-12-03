@@ -91,7 +91,7 @@ describe('splitDiff', () => {
 
 describe('budgetFileDiffs', () => {
   it('keeps user-facing confirmation and Send entry points ahead of docs in a UX review', () => {
-    const patch = (path: string) =>
+    const patch = (path: string): string =>
       `diff --git a/${path} b/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${'a'.repeat(3000)}\n+${'b'.repeat(3000)}\n`
     const raw = splitDiff(
       [
