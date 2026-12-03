@@ -12,8 +12,6 @@ import {
 import { stopAllIsolatedDesktops } from '../services/isolated-desktop/desktop-service.ts'
 import type { ToolRegistry } from '../services/tool-registry.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import { alwaysAllowToolsConfirmation } from '../services/high-risk-confirmations.ts'
 
 export function registerToolPermissionHandlers(win: BrowserWindow, registry: ToolRegistry): void {
   defineHandler(win, 'tool-permissions:list', z.tuple([]), () =>
@@ -25,7 +23,14 @@ export function registerToolPermissionHandlers(win: BrowserWindow, registry: Too
     toolPermissionsSetArgs,
     async (sender, update) => {
       if (update.policy === 'allow') {
-        if (!(await confirmHighRiskAction(sender, alwaysAllowToolsConfirmation(update.toolIds)))) {
+        const detail = `Always allow these tools without their ordinary prompt?\n\n${update.toolIds.join('\n')}`
+        if (
+          !(await confirmNativeAction(sender, {
+            title: 'Always allow tools?',
+            detail,
+            approveLabel: 'Always allow',
+          }))
+        ) {
           throw new Error('Tool permission change was not confirmed')
         }
       }

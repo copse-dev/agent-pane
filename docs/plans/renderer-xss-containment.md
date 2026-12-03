@@ -8,19 +8,6 @@ forge DOM events and approval answers, and read renderer-visible state. Main-fra
 and renderer dialogs do not prove a human decision. The main process, OS dialog, and project OS
 sandbox are separate trust domains.
 
-**Status: experimental, off by default.** The OS-owned steps below (the protected prompt review
-window and every `confirmNativeAction` dialog) run only while Settings → Experimental → **Confirm
-outside the chat window** (`protectedConfirmationsEnabled`) is on. While it is off, a prompt is
-accepted exactly as the renderer sent it and those dialogs approve without showing, so each action
-keeps whatever in-app step it had before this containment (for some there is none); the
-renderer's reach is what it was before #4325. Main-side checks added alongside the dialogs (grant
-claims, remember/lease validation, project-path canonicalisation, MCP pinning, the stdio MCP
-sandbox) stay on either way, although with the switch off Trust or Reload re-approves an edited
-project MCP configuration without showing it. Turning the switch off from the renderer needs the
-native confirmation while it is on. Turning it on later protects only from then on: approvals
-remembered, settings, schedules and provider history accepted while it was off are not
-rechecked.
-
 The first containment step keeps each pending approval request in main and requires an
 OS-owned confirmation before accepting a positive renderer answer. The dialog shows the
 main-owned action and proposed grant scope. High-impact renderer IPC paths now require the

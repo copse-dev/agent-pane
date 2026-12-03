@@ -114,10 +114,10 @@ the environment.
 
 - **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
   Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
-  fs server), and the confined project terminal. It applies to the caller's env overlay too.
+  fs server), and the confined Terminal toolbar shell. It applies to the caller's env overlay too.
 - **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
-  outside the sandbox, a machine with no sandbox, and the explicitly full-access terminal. These
-  keep the environment they had.
+  outside the sandbox, a machine with no sandbox, and the user's full-access terminal. These keep the
+  environment they had.
 - **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
   private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
   configuration at its own boundary. Arbitrary caller credentials have no exemption.
@@ -264,24 +264,15 @@ switch the visible thread. An unavailable or archived destination is rejected.
 
 The \`subthreads\` tool asks once for **Allow subthread orchestration?** Its separate, revocable grant permits starting children in isolated checkouts, listing their status, reading their conversations through the tool, and sending further prompts. Main-owned ownership records limit access to children this parent created in this project; a follow-up link alone grants no orchestration authority. Children inherit neither this grant nor the parent's other permissions. Normal model usage, queue pauses, continuation budgets and tool permissions still apply. A parent may start at most four children over its lifetime and keep at most two unarchived children. Owned children cannot orchestrate grandchildren. Repeating a start with the same task key returns the existing live child without resubmitting; replacing an unavailable child consumes another start and preserves the former child's ownership record. Transcript reads return capped text excerpts, excluding reasoning, attachments and tool payloads. The main process rechecks ownership and the parent's grant as it dispatches each queued delegated prompt. For only the exact first prompt of a newly created child, Main mints a one-use grant bound to the parent, child, prompt text and optimistic message id. It activates only after that message is durable in a validated isolated worktree, carries no renderer-mutable prompt controls, revalidates the worktree inside the dispatch slot, and reads current provider history only from the Main-owned sidecar there. Further child prompts require protected human review after any active child turn settles; the provider history and plan shown there are exactly what the reviewed prompt receives. Renderer-authored machine, status, pause and budget fields are not authority. Editing or deleting the initial message revokes its grant; a mismatched, replayed, missing or post-restart grant requires protected human review, while a revoked prompt is held. Revoke orchestration in Context → Permissions. This does not authorize raw chat-store writes or reads of unrelated conversations.
 
-Protected human review (the isolated "Review the prompt Copse will send" window) and the native confirmation dialogs (`confirmNativeAction`: in-app approval answers, setting changes and other renderer-requested actions) are experimental and off by default: Settings → Experimental → **Confirm outside the chat window** (`protectedConfirmationsEnabled`). With it off, a prompt that would open that window is accepted exactly as the chat sent it, as if Send were pressed without edits, and `confirmNativeAction` approves without a dialog. Each action keeps whatever in-app step it had before #4325; for some there is none. Turning the switch on later does not recheck approvals, settings or history accepted while it was off. One-use grants for phone, schedule and first subthread prompts are unchanged.
+Ordinary desktop Send uses the composer. Settings → Experimental → **Review before sending**
+can enable the isolated message and context review for ordinary Send. It does not switch off
+any native action approval, delegated or machine prompt review, or interrupted-turn review.
 
-A short list of renderer-requested actions is confirmed in Copse's own small window (`confirmHighRiskAction`, `src/main/windows/high-risk-confirm.ts`) whether that switch is on or off, because a hijacked chat view could otherwise turn them into code execution or a credential leak. The window has its own session partition, no network, no navigation and a preload that can only answer or resize it, and main renders its text. The list, and why each is on it:
-
-- **How an agent starts**: an ACP agent's command line, environment, sandbox (including none), permission mode, or a session config option the agent advertises as a mode (judged by the stored probe cache, so one write cannot relabel it). Copse spawns that command with the user's access. A catalog agent added exactly as Copse writes it, and empty placeholders for its documented variables, are not asked about. Title, model, options and the probe cache never are.
-- **Loosened sandbox and approval settings**, only in the loosening direction from the effective value: shell auto-approval above the default, additions to unsandboxed commands, SSH hosts, package registries, web origins or provider hosts, read-only MCP tools without asking, project hooks, turning off the safety classifier or a chosen read-only default, the SSH agent for commits, and the GitHub credential broker.
-- **Where credentials go**: a new or changed custom provider endpoint (it receives prompts and the stored key), the cloud agent server URL, and an HTTP MCP server that keeps a saved header.
-- **Code from outside the app**: saving a stdio MCP server, trusting a project or starting its MCP servers after their configuration changed, and installing or updating a plugin.
-- **Terminals and host tooling**: the local Terminal toolbar opens a shell inside the active
-  project sandbox without a modal. It starts a clean Bash session, without host shell
-  startup scripts or shared history, and cannot fall back to an unconfined shell.
-  **View → Terminal** or its native shortcut authorizes one full-access local shell for
-  the focused window and checkout, without standing consent. Other full-access terminal
-  requests, app tooling and Xcode tooling retain their confirmation. Remote and agent
-  execution policies are unchanged.
-- **Standing permissions**: "Always allow" for tools, a remembered approval, environment permissions, an automation gaining a tool grant, and giving a phone control access.
-
-Everything else, including prompts, one-off approvals, GitHub writes, external links, thread deletion, other settings and saving an API key (the renderer cannot read stored keys back), relies on the in-app question and the main-process checks.
+The Terminal toolbar opens a clean project-confined Bash when the local OS sandbox is active.
+It does not run host shell startup files or retain shared history, and does not fall back to
+full access if containment fails. The separate **View → Open Full-Access Terminal…** action
+uses the existing confirmation and the normal login shell on approval. Without a supported
+sandbox, or for remote or other full-access terminals, the existing prompts still apply.
 
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client
@@ -1599,9 +1590,8 @@ main attached to that still-open request, so no renderer-chosen path can be trus
 or withdrawn prompt trusts nothing. Trusting does not answer the prompt: the user still runs or
 rejects that command. Interactive remote clients see the prompt without the offer.
 
-Adding a local project with Open folder or New project offers trust once in the app-owned window,
-with **Cancel** focused, since the user did not ask for this dialog. It has no second in-chat
-confirmation. Declining leaves the project untrusted and is not asked again when the same folder is
+Adding a local project with Open folder or New project offers trust once, with **Not now** as the
+other answer and the keyboard default, since the user did not ask for this dialog. Declining leaves the project untrusted and is not asked again when the same folder is
 reopened; SSH projects and recovered or relocated projects are not offered. Copse has no clone flow,
 so it never trusts a cloned repository on its own.
 

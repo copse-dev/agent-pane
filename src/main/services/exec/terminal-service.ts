@@ -317,7 +317,7 @@ async function spawnShell(
   const env = {
     ...envForRendererChildProcess(),
     ...(confined
-      ? { BASH_SILENCE_DEPRECATION_WARNING: '1', HISTFILE: '/dev/null' }
+      ? { BASH_SILENCE_DEPRECATION_WARNING: '1', HISTFILE: '/dev/null', PS1: '$ ' }
       : terminalHistoryEnv(shell, meta?.projectId)),
   }
   const ptyProcess = await spawnPtyInProjectSandbox(shell, {

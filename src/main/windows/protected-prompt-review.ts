@@ -17,7 +17,6 @@ import { THEME_BACKGROUND } from '@shared/theme.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
 import { renderTextBlock } from '@copse/agent/build-text-with-attachments.ts'
 import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
-import { protectedConfirmation } from '../services/protected-confirmations.ts'
 
 const PROTECTED_PROMPT_PARTITION = 'protected-prompt'
 const submissionSchema = z.object({ text: z.string().max(1_000_000) }).strict()
@@ -294,12 +293,7 @@ export class ProtectedPromptReviewService {
     parent: BrowserWindow,
     input: ProtectedPromptReviewInput,
   ): Promise<ProtectedPromptSubmission | null> {
-    // With the experimental protected confirmations off, the prompt is accepted exactly
-    // as the chat sent it, the same as pressing Send without editing.
-    return protectedConfirmation<ProtectedPromptSubmission | null>(
-      () => this.reviewQueue.run(parent.webContents.id, () => this.openReview(parent, input)),
-      unreviewedPromptSubmission(input.content),
-    )
+    return this.reviewQueue.run(parent.webContents.id, () => this.openReview(parent, input))
   }
 
   private async openReview(

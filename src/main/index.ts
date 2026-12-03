@@ -271,8 +271,10 @@ import {
   protectedPromptSubmissionIsUnchanged,
   protectedPromptStoredContext,
   ProtectedPromptReviewService,
+  unreviewedPromptSubmission,
   withProtectedPromptText,
 } from './windows/protected-prompt-review.ts'
+import { protectedConfirmationsEnabled } from './services/protected-confirmations.ts'
 import {
   consumeProtectedPromptMessageAppend,
   hasProtectedPromptMessageAppend,
@@ -1674,8 +1676,7 @@ app
         const mobilePromptGrantId = parseIpcArgs(z.uuid().optional(), [mobilePromptGrantArg])
         // A delegated prompt's authority is decided here, not by the renderer's
         // pre-check: a revoke can land between that check and this invoke.
-        // Every prompt here passes protected review (accepted as sent while
-        // Confirm outside the chat window is off). An ordinary human prompt
+        // Every prompt here passes protected review. An ordinary human prompt
         // then runs on the SSH project's host or in the turn host when one takes
         // it, with what review decided (`reviewed-turn.ts`); phone, delegated
         // and schedule prompts keep their claims in this process.
@@ -2033,17 +2034,22 @@ app
                   )
                 : undefined
             const protectedInputs = await freezeProtectedInputs(projectId, threadId, thread ?? null)
-            const submission = await protectedPromptReview.review(win, {
-              projectId,
-              threadId,
-              content: payload.userContent,
-              ...(payload.model !== undefined ? { model: payload.model } : {}),
-              ...(optimistic?.attachments !== undefined
-                ? { attachments: optimistic.attachments }
-                : {}),
-              context: protectedPromptContext(payload, protectedInputs),
-              kind: 'human',
-            })
+            // Default desktop Send does not show a second window. Machine,
+            // delegated and recovery prompts still go through protected review.
+            const submission =
+              !protectedConfirmationsEnabled() && payload.executionMode !== 'agent'
+                ? unreviewedPromptSubmission(payload.userContent)
+                : await protectedPromptReview.review(win, {
+                    projectId,
+                    threadId,
+                    content: payload.userContent,
+                    ...(payload.model !== undefined ? { model: payload.model } : {}),
+                    ...(optimistic?.attachments !== undefined
+                      ? { attachments: optimistic.attachments }
+                      : {}),
+                    context: protectedPromptContext(payload, protectedInputs),
+                    kind: 'human',
+                  })
             if (!submission) return 'cancelled'
             const reviewedContent = withProtectedPromptText(payload.userContent, submission.text)
             const preserveOptimisticDisplay =

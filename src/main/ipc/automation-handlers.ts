@@ -6,8 +6,6 @@ import { getAutomationService } from '../services/automations/automation-service
 import { getBranchCiAutomationService } from '../services/automations/branch-ci-automation-service.ts'
 import { getProjectRoot } from '../services/workspace.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import { automationGrantConfirmation } from '../services/high-risk-confirmations.ts'
 
 const zAutomationPermission = z.union([
   z.object({
@@ -144,15 +142,6 @@ export function registerAutomationHandlers(win: BrowserWindow): void {
       ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     }
     const { prompt, ...reviewSummary } = reviewed
-    // An unattended automation that gains a tool grant uses it with no prompt,
-    // so a new grant is asked about in Copse's own window.
-    const grant = automationGrantConfirmation(
-      reviewed.name,
-      existing?.permissions ?? [],
-      reviewed.permissions,
-    )
-    if (grant && !(await confirmHighRiskAction(event.sender, grant)))
-      throw new Error('Automation was not confirmed')
     if (
       !(await confirmNativeAction(event.sender, {
         title: 'Save automation?',

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
-import { approveUnsandboxedTerminalIfPrompted } from './helpers/terminal-approval.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
 import {
   e2eWorkspaceDir,
@@ -54,7 +53,7 @@ async function waitForShellReady(label: string): Promise<void> {
   )
 }
 
-describe('shared terminal command history across threads (#2433)', function () {
+describe('confined terminal command history across threads', function () {
   this.timeout(120_000)
 
   before(async function () {
@@ -101,7 +100,7 @@ describe('shared terminal command history across threads (#2433)', function () {
     resetUserData()
   })
 
-  it("recalls a command typed in one thread's terminal from a second thread's terminal", async function () {
+  it('keeps toolbar terminal history in that shell only', async function () {
     this.timeout(120_000)
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     const threadARow = await $(`.chat-row[data-thread-id="${THREAD_A_ID}"]`).getElement()
@@ -109,20 +108,11 @@ describe('shared terminal command history across threads (#2433)', function () {
 
     const terminalBtn = await $('.titlebar-btn[aria-label="Open terminal"]').getElement()
     await terminalBtn.click()
-    await approveUnsandboxedTerminalIfPrompted()
 
     const shellA = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
     await shellA.waitForExist({ timeout: 30_000 })
     await waitForShellReady('thread A')
 
-    // `terminalHistoryEnv` (src/main/services/exec/terminal-service.ts) sets
-    // HISTFILE plus a bash `PROMPT_COMMAND` (`history -a; history -n`), so a
-    // plain command run here reaches the shared HISTFILE on its own, as soon
-    // as this shell returns to its prompt — no `history -a` typed by hand, no
-    // rc-file hook, and (deliberately) no closing this shell's tab either:
-    // thread A's shell is left running for the rest of the test, to prove
-    // *live* sharing between two still-open shells, the gap a shared HISTFILE
-    // alone did not close.
     const historyCommand = `echo ${HISTORY_MARKER}`
     await activeTerminalHelper().click()
     await browser.keys([historyCommand, '\uE007'])
@@ -130,17 +120,8 @@ describe('shared terminal command history across threads (#2433)', function () {
       timeout: 30_000,
       timeoutMsg: 'expected the marker echoed in thread A shell',
     })
-    // `PROMPT_COMMAND` firing produces no terminal output of its own to poll
-    // for — give it a moment to land on disk before reading the HISTFILE and
-    // before thread B's shell starts (and loads history from that same file).
-    await browser.pause(500)
-
     const historyPath = join(e2eWorkspaceDir(), PROJECT_ID, TERMINAL_HISTORY_FILENAME)
-    const historyOnDisk = readFileSync(historyPath, 'utf8')
-    assert.ok(
-      historyOnDisk.includes(HISTORY_MARKER),
-      `expected ${historyPath} to contain the marker written from thread A's shell, got:\n${historyOnDisk}`,
-    )
+    assert.ok(!existsSync(historyPath), 'the confined shell must not write the shared history file')
 
     // Simulate the user having been typing in the composer before switching
     // threads; `.chat-row` is a plain (non-focusable) div, so a native click on
@@ -154,33 +135,29 @@ describe('shared terminal command history across threads (#2433)', function () {
 
     // Switch to thread B: it has no Shells tab yet, so the terminal pane
     // (already open from thread A) spawns a fresh PTY for it automatically
-    // (`onScopeSwitch` in terminals-pane.ts) — a second, independent approval.
+    // (`onScopeSwitch` in terminals-pane.ts).
     const threadBRow = await $(`.chat-row[data-thread-id="${THREAD_B_ID}"]`).getElement()
     await threadBRow.click()
     await expect(threadBRow).toHaveElementClass('selected')
     await expect(composerIsFocused()).resolves.toBe(true)
-    await approveUnsandboxedTerminalIfPrompted()
 
     const shellB = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
     await shellB.waitForExist({ timeout: 30_000 })
     await waitForShellReady('thread B')
     await expect(composerIsFocused()).resolves.toBe(true)
 
-    // Thread B's shell never typed a command of its own, so the one history
-    // entry it loaded at startup from the shared HISTFILE is unambiguously what
-    // a single up arrow (readline's previous-history binding) recalls.
+    // The second shell is independently confined. Its first history recall must
+    // not display a command entered in the first shell.
     await activeTerminalHelper().click()
     await browser.keys(['\uE013'])
-    await browser.waitUntil(async () => (await activeTerminalText()).includes(HISTORY_MARKER), {
-      timeout: 15_000,
-      timeoutMsg: "expected thread B's up arrow to recall thread A's command",
-    })
+    assert.ok(!(await activeTerminalText()).includes(HISTORY_MARKER))
+    assert.ok(!existsSync(historyPath))
 
     // Leave the canvas cursor unfocused at its steady outline for capture.
     await $('.titlebar-btn[aria-label="Open terminal"]').execute((button) => {
       button.focus()
     })
     await expect($('.titlebar-btn[aria-label="Open terminal"]')).toBeFocused()
-    await saveAppScreenshot('terminal-shared-history-recalled.png')
+    await saveAppScreenshot('terminal-confined-history-isolated.png')
   })
 })

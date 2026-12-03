@@ -36,10 +36,14 @@ describe('settings consent boundary', () => {
   })
 
   it('requires consent for unknown future settings', () => {
-    // Size is enforced by the native confirmation itself, which only runs when
-    // confirmations outside the chat window are switched on.
     assert.ok(settingsConsentDetail({ futurePermission: true }))
-    assert.ok(settingsConsentDetail({ futurePermission: 'x'.repeat(12_001) }))
+  })
+
+  it('refuses writes that cannot fit a short review without hiding fields', () => {
+    assert.throws(
+      () => settingsConsentDetail({ futurePermission: 'x'.repeat(12_001) }),
+      /Save a smaller change/,
+    )
   })
 
   it('lists only the fields a write changes, not the whole stored value', () => {

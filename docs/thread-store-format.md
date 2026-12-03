@@ -513,8 +513,7 @@ user message. Every user ID in any other initial list is recorded as accepted
 fail-closed, with no callback. Duplicate create never overwrites or remints.
 Existing `createThreadWithResult` true/false semantics and its void wrapper remain.
 
-After protected review (accepted as sent while the experimental Confirm outside the chat window
-switch is off) and exclusive dispatch admission, main reserves the canonical
+After protected review and exclusive dispatch admission, main reserves the canonical
 user ID by committing accepted state before provider execution. It reuses an
 existing unaccepted ID only with a synchronous one-use claim; otherwise it reserves
 a fresh main-generated ID. The returned ID must be carried through the canonical

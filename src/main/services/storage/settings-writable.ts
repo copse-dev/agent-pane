@@ -436,8 +436,7 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // agent-reported, not host-verified. See docs/plans/plan-mode-and-rewind.md.
   planModeEnabled: z.boolean(),
   githubCredentialBrokerEnabled: z.boolean(),
-  // Experimental, off by default: isolated prompt review window and native
-  // re-confirmation of in-app approvals (services/protected-confirmations.ts).
+  // Experimental, off by default: isolated review window for ordinary desktop Send.
   protectedConfirmationsEnabled: z.boolean(),
   advisorModel: z.string().max(256),
   // Experimental orchestration strategy: the chat model orchestrates and a

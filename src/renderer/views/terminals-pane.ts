@@ -1021,6 +1021,11 @@ export function mountTerminalsPane(
     store.on('thread_checkout_changed', (threadId) => {
       void onThreadCheckoutChanged(threadId)
     }),
+    store.on('request_full_access_terminal', () => {
+      void addTab({ activate: true, label: 'Full-access terminal' }).then(() => {
+        store.setState({ filesPaneOpen: true, rightPanelMode: 'terminal' })
+      })
+    }),
     store.on('request_terminal_command', (command, options) => {
       void runCommandInNewShell(command, options)
     }),

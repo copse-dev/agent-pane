@@ -57,9 +57,7 @@ import {
  * main wrote: the brief must be one of the thread's own prompts, and every
  * checklist item one the agent itself wrote with its checklist tool. When both
  * hold, the turn continues unattended. When either does not, the continuation
- * opens that same protected review and waits for the person to recheck it,
- * when Confirm outside the chat window is on; while it is off (the default)
- * review accepts the continuation as it stands, as before #4325.
+ * opens that same protected review and waits for the person to recheck it.
  */
 
 /** Operation ids this module dispatches start with this, so a repeat can be recognised. */

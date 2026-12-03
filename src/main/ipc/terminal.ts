@@ -3,11 +3,7 @@ import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import {
-  unsandboxedHostApprovals,
-  unsandboxedTerminalConfirmation,
-} from '../services/high-risk-confirmations.ts'
+import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
 import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
 import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
@@ -140,7 +136,7 @@ export function initTerminal(win: BrowserWindow): () => void {
       const execution = await resolveTerminalRoot(meta)
       // Renderer controls are not a trusted witness to a human gesture. A
       // regular local pane gets a confined project shell; full account access
-      // still needs the native menu action or the existing confirmation.
+      // still needs the existing native confirmation.
       const fromNativeMenu =
         meta.executionTarget !== 'local' &&
         !!projectRoot &&
@@ -157,17 +153,13 @@ export function initTerminal(win: BrowserWindow): () => void {
         !resolveSshHostForWorkspaceRoot(projectRoot) &&
         !spawnRunsOnSshTarget(execution.root) &&
         isProjectSandboxEnabled()
-      if (
-        !confined &&
-        !fromNativeMenu &&
-        !unsandboxedHostApprovals.has('terminal', execution.root)
-      ) {
-        const confirmed = await confirmHighRiskAction(
-          event.sender,
-          unsandboxedTerminalConfirmation(execution.root),
-        )
+      if (!confined) {
+        const confirmed = await confirmNativeAction(event.sender, {
+          title: 'Open an unsandboxed terminal?',
+          detail: `Open a terminal in ${JSON.stringify(execution.root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
+          approveLabel: 'Open terminal',
+        })
         if (!confirmed) throw new Error('Terminal access was not confirmed')
-        unsandboxedHostApprovals.add('terminal', execution.root)
       }
       const create = async (): Promise<{
         sessionId: string

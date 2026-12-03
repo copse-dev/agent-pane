@@ -39,8 +39,8 @@ import {
 import { storageGet } from '../services/storage/storage.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import { workspaceTrustConfirmation } from '../services/high-risk-confirmations.ts'
+import { nativeConfirmationPages } from '../services/native-confirmation-pages.ts'
+import { isProjectSandboxEnabled } from '../project-sandbox/spawn.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import {
   assertMainFrameSender,
@@ -56,6 +56,36 @@ export function storedWorkspaceProjects(): WorkspaceProjectRef[] {
     if (typeof path !== 'string') return []
     return [typeof sshHost === 'string' ? { path, sshHost } : { path }]
   })
+}
+
+function workspaceTrustConfirmation(
+  root: string,
+  configs: unknown,
+  hooks: readonly { event: string; command: string }[],
+): { title: string; detail: string; approveLabel: string } {
+  const safeJson = (value: unknown): string =>
+    JSON.stringify(value).replace(
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+      (char) =>
+        char
+          .split('')
+          .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
+          .join(''),
+    )
+  const details = [
+    `Folder: ${safeJson(root)}`,
+    'Trust only folders you know. Copse will use project instructions and allow project hooks and MCP servers to run.',
+    ...(isProjectSandboxEnabled()
+      ? ['Eligible sandboxed commands can be approved automatically according to your permissions.']
+      : []),
+    ...hooks.map(
+      ({ event, command }) => `Hook outside the sandbox (${safeJson(event)}): ${safeJson(command)}`,
+    ),
+    `MCP configuration: ${safeJson(configs)}`,
+  ].join('\n')
+  if (nativeConfirmationPages(details).length > 3)
+    throw new IpcValidationError('Project trust details are too long to confirm safely')
+  return { title: 'Trust this project?', detail: details, approveLabel: 'Trust project' }
 }
 
 export function registerWorkspaceHandlers(
@@ -248,7 +278,7 @@ export function registerWorkspaceHandlers(
         if (getWorkspaceRoot() !== root)
           throw new IpcValidationError('Workspace changed before confirmation')
         if (
-          !(await confirmHighRiskAction(
+          !(await confirmNativeAction(
             event.sender,
             workspaceTrustConfirmation(root, consent.configs, unsandboxedHooks),
           ))
@@ -294,7 +324,7 @@ export function registerWorkspaceHandlers(
     if (pendingWorkspaceTrustOffer(id) !== root)
       throw new IpcValidationError('That prompt no longer offers trust')
     if (
-      !(await confirmHighRiskAction(
+      !(await confirmNativeAction(
         event.sender,
         workspaceTrustConfirmation(root, consent.configs, unsandboxedHooks),
       ))

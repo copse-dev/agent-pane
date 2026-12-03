@@ -180,11 +180,11 @@ describe('experimental settings section', () => {
     assert.match(classifierHintText, /or to your chat model when those can't answer/i)
     assert.match(classifierHintText, /add a little usage/i)
 
-    // #4325's prompt review window and native confirmations are opt-in here.
+    // #4325's ordinary-Send review is opt-in; the other confirmations are unchanged.
     // The e2e settings baseline turns the switch on so specs cross the real
     // review surface; the app default is off.
     const protectedConfirmations = await experimental
-      .$('legend=Confirm outside the chat window')
+      .$('legend=Review before sending')
       .parentElement()
       .getElement()
     await expect(
@@ -192,7 +192,7 @@ describe('experimental settings section', () => {
     ).toBeChecked()
     assert.match(
       await protectedConfirmations.$('.field-hint').getText(),
-      /separate review window[\s\S]*asked again in a system dialog/i,
+      /isolated window[\s\S]*does not change[\s\S]*confirmations/i,
     )
 
     await saveElementScreenshot('#settings-dialog', 'settings-experimental.png')

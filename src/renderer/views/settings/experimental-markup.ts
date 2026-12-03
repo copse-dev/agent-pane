@@ -101,17 +101,14 @@ export const experimentalMarkup = `
             </fieldset>
 
             <fieldset>
-              <legend>Confirm outside the chat window</legend>
+              <legend>Review before sending</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="protectedConfirmationsEnabled" />
-                Review prompts and approvals in windows the chat cannot reach
+                Review desktop messages in a separate window before sending
               </label>
               <p class="field-hint">
-                Each message opens a separate review window showing the exact text, target model
-                and extra context, and only what you confirm there is sent. Tool approvals, setting
-                changes and other actions you start in the chat are asked again in a system
-                dialog. This stops a compromised chat view from acting as you, at the cost of an
-                extra step each time.
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
               </p>
             </fieldset>
 

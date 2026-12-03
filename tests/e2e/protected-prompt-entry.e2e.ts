@@ -294,4 +294,39 @@ describe('protected prompt entry', () => {
     expect(await browser.getWindowHandles()).toHaveLength(1)
     await scenario.assertComplete()
   })
+
+  it('still reviews a machine prompt when ordinary Send does not', async () => {
+    const text = 'Summarize the workspace with no changes.'
+    const mainHandle = (await browser.getWindowHandles())[0]
+    if (!mainHandle) throw new Error('Main window handle is missing')
+    await browser.execute(
+      ({ projectId, threadId, content }) => {
+        void window.api.agent
+          .runMachine({
+            projectId,
+            threadId,
+            operationId: 'default-machine-operation',
+            turnTreeId: 'default-machine-tree',
+            payload: JSON.stringify({ content }),
+            display: { content },
+          })
+          .then((result) => sessionStorage.setItem('default-machine-result', result))
+      },
+      { projectId: PROJECT, threadId: THREAD, content: text },
+    )
+    await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 2, {
+      timeout: 15_000,
+      timeoutMsg: 'Machine prompt review did not open with ordinary Send review off',
+    })
+    const reviewHandle = (await browser.getWindowHandles()).find((handle) => handle !== mainHandle)
+    if (!reviewHandle) throw new Error('Machine prompt review window handle is missing')
+    await browser.switchToWindow(reviewHandle)
+    await expect($('#protected-prompt-text')).toHaveValue(text)
+    await $('#protected-prompt-cancel').click()
+    await browser.switchToWindow(mainHandle)
+    await browser.waitUntil(
+      () => browser.execute(() => sessionStorage.getItem('default-machine-result') === 'cancelled'),
+      { timeout: 15_000, timeoutMsg: 'Machine prompt did not cancel' },
+    )
+  })
 })

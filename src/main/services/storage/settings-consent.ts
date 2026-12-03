@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { nativeConfirmationPages } from '../native-confirmation-pages.ts'
 
 /** Settings that only affect local presentation and notifications. */
 const PRESENTATION_SETTINGS = new Set([
@@ -92,11 +93,13 @@ function show(value: unknown): string {
   if (value === undefined) return '(unset)'
   // Native text layout must agree with the pager about line boundaries. Make
   // invisible format characters visible too, without changing the stored value.
-  return JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
-    character
-      .split('')
-      .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
-      .join(''),
+  return JSON.stringify(value).replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    (character) =>
+      character
+        .split('')
+        .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
+        .join(''),
   )
 }
 
@@ -191,6 +194,9 @@ export function settingsConsentDetail(
     diffLines(key, [], current(key), value, lines)
   }
   if (lines.length === 0) return null
-  const detail = lines.join('\n')
-  return `Allow these Copse setting changes?\n\n${detail}`
+  const detail = `Allow these Copse setting changes?\n\n${lines.join('\n')}`
+  if (nativeConfirmationPages(detail).length > 3) {
+    throw new Error('Too many settings to confirm at once. Save a smaller change.')
+  }
+  return detail
 }

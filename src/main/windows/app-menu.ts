@@ -137,7 +137,7 @@ export function buildAppMenu(windows: AppMenuWindowProvider, developerMode = fal
           },
         },
         {
-          label: 'Terminal',
+          label: 'Open Full-Access Terminal…',
           accelerator: 'CmdOrCtrl+`',
           click: (): void => {
             const win = windows.getFocusedWindow()

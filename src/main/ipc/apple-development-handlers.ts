@@ -21,11 +21,7 @@ import { getThreadMeta } from '../services/thread-store.ts'
 import { getProjectRoot } from '../services/workspace.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import { resolveThreadExecutionContext } from '../services/thread-execution-context.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import {
-  hostToolingConfirmation,
-  unsandboxedHostApprovals,
-} from '../services/high-risk-confirmations.ts'
+import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 
 async function confirmAppleHostAction(
   sender: WebContents,
@@ -34,14 +30,12 @@ async function confirmAppleHostAction(
   action: string,
 ): Promise<void> {
   const root = await realpath((await resolveThreadExecutionContext(projectId, threadId)).root)
-  if (!unsandboxedHostApprovals.has('apple-tooling', root)) {
-    const confirmed = await confirmHighRiskAction(
-      sender,
-      hostToolingConfirmation('apple', action, root),
-    )
-    if (!confirmed) throw new Error('Apple Development operation was not confirmed')
-    unsandboxedHostApprovals.add('apple-tooling', root)
-  }
+  const confirmed = await confirmNativeAction(sender, {
+    title: 'Run Apple tooling outside the sandbox?',
+    detail: `${action}\n\nCheckout: ${JSON.stringify(root)}\n\nXcode may run project build scripts with your account's access.`,
+    approveLabel: 'Continue',
+  })
+  if (!confirmed) throw new Error('Apple Development operation was not confirmed')
   if ((await realpath((await resolveThreadExecutionContext(projectId, threadId)).root)) !== root) {
     throw new Error('The Apple Development checkout changed during confirmation')
   }

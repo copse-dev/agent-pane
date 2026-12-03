@@ -345,8 +345,7 @@ export async function forkThreadHistory(
   // sidecar reads as main's own to an unattended restart continuation. Leave
   // it empty instead: the fork's first turn recovers the same history from the
   // copied transcript (for a side chat, from its parent through the anchor; see
-  // `recoverThreadHistory`), and a restart before that run commits asks a person (when Confirm outside
-  // the chat window is on; while it is off the continuation is accepted).
+  // `recoverThreadHistory`), and a restart before that run commits asks a person.
   await createThreadWithAgentHistory(
     projectId,
     stored,
