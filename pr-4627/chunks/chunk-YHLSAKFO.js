@@ -72448,7 +72448,7 @@ var init_experimental_markup = __esm({
       { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
-      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: true },
+      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
       { name: "orchestrationStrategyEnabled", kind: "checkbox", default: false, save: true },
       { name: DEVELOPER_MODE_SETTING, kind: "checkbox", default: false, save: true }
     ];
@@ -73129,6 +73129,20 @@ function mountSettingsDialog(store, api) {
         return;
       }
       if (changes.appIconVariant) await api.appIcon.apply();
+      if (savedDirty.has("protectedConfirmationsEnabled")) {
+        try {
+          await api.settings.set(
+            "protectedConfirmationsEnabled",
+            data.get("protectedConfirmationsEnabled") === "on"
+          );
+        } catch (error62) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return;
+          const detail = isConfirmationDeclined(error62) ? "Review before sending was not changed." : ipcErrorMessage(error62, "Could not save Review before sending.");
+          status.textContent = Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail;
+          status.hidden = false;
+          return;
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false);
         closeSettingsDialog();
