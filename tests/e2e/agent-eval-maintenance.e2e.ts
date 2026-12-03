@@ -147,6 +147,11 @@ describe('agent eval maintenance interactions', function () {
     await assertNoErrorToasts('eval branch selection')
     // Only this test's project and thread: nothing carried over from the last test.
     await expect($('.orphans-section')).not.toBeExisting()
+    // The deterministic Changes chip is fetched after idle; the fast composer
+    // path must not capture before that dirty-checkout summary has arrived.
+    await expect($('.follow-up-bubble-changes')).toBeDisplayed({ wait: 15_000 })
+    await expect($('.follow-up-bubble-changes .follow-up-stat-add')).toHaveText('+2')
+    await expect($('.follow-up-bubble-changes .follow-up-stat-del')).toHaveText('-0')
     await saveAppScreenshot('agent-eval-existing-branch.png')
   })
 })
