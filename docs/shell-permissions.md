@@ -268,11 +268,13 @@ Ordinary desktop Send uses the composer. Settings → Experimental → **Review 
 can enable the isolated message and context review for ordinary Send. It does not switch off
 any native action approval, delegated or machine prompt review, or interrupted-turn review.
 
-The Terminal toolbar opens a clean project-confined Bash when the local OS sandbox is active.
+On macOS, the Terminal toolbar opens a project-confined Bash when Seatbelt is active.
 It does not run host shell startup files or retain shared history, and does not fall back to
 full access if containment fails. The separate **View → Open Full-Access Terminal…** action
-uses the existing confirmation and the normal login shell on approval. Without a supported
-sandbox, or for remote or other full-access terminals, the existing prompts still apply.
+uses the existing confirmation and the normal login shell on approval. Linux retains its
+existing confirmation: its current writable sandbox can leave temporary mount points in the
+checkout while a terminal stays open. The existing prompts also apply to remote and other
+full-access terminals.
 
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client

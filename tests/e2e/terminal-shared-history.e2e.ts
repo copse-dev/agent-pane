@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
+import { approveUnsandboxedTerminalIfPrompted } from './helpers/terminal-approval.ts'
 import {
   e2eWorkspaceDir,
   resetUserData,
@@ -67,7 +68,7 @@ async function waitForShellReady(label: string): Promise<void> {
   )
 }
 
-describe('confined terminal command history across threads', function () {
+describe('terminal command history across threads', function () {
   this.timeout(120_000)
 
   before(async function () {
@@ -114,7 +115,7 @@ describe('confined terminal command history across threads', function () {
     resetUserData()
   })
 
-  it('keeps toolbar terminal history in that shell only', async function () {
+  it('isolates confined terminal history and preserves approved shell history', async function () {
     this.timeout(120_000)
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     const threadARow = await $(`.chat-row[data-thread-id="${THREAD_A_ID}"]`).getElement()
@@ -122,6 +123,8 @@ describe('confined terminal command history across threads', function () {
 
     const terminalBtn = await $('.titlebar-btn[aria-label="Open terminal"]').getElement()
     await terminalBtn.click()
+    const confined = process.platform === 'darwin'
+    if (!confined) await approveUnsandboxedTerminalIfPrompted()
 
     const shellA = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
     await shellA.waitForExist({ timeout: 30_000 })
@@ -134,7 +137,17 @@ describe('confined terminal command history across threads', function () {
       timeoutMsg: 'expected the marker echoed in thread A shell',
     })
     const historyPath = join(e2eWorkspaceDir(), PROJECT_ID, TERMINAL_HISTORY_FILENAME)
-    assert.ok(!existsSync(historyPath), 'the confined shell must not write the shared history file')
+    if (confined) {
+      assert.ok(
+        !existsSync(historyPath),
+        'the confined shell must not write the shared history file',
+      )
+    } else {
+      await browser.waitUntil(
+        () => existsSync(historyPath) && readFileSync(historyPath, 'utf8').includes(HISTORY_MARKER),
+        { timeout: 15_000, timeoutMsg: 'expected the approved shell to update its shared history' },
+      )
+    }
 
     // Simulate the user having been typing in the composer before switching
     // threads; `.chat-row` is a plain (non-focusable) div, so a native click on
@@ -152,6 +165,7 @@ describe('confined terminal command history across threads', function () {
     const threadBRow = await $(`.chat-row[data-thread-id="${THREAD_B_ID}"]`).getElement()
     await threadBRow.click()
     await expect(threadBRow).toHaveElementClass('selected')
+    if (!confined) await approveUnsandboxedTerminalIfPrompted()
     await expect(composerIsFocused()).resolves.toBe(true)
 
     const shellB = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
@@ -159,18 +173,23 @@ describe('confined terminal command history across threads', function () {
     await waitForShellReady('thread B')
     await expect(composerIsFocused()).resolves.toBe(true)
 
-    // The second shell is independently confined. Its first history recall must
-    // not display a command entered in the first shell.
     await activeTerminalScreen().click()
     await browser.keys(['\uE013'])
-    assert.ok(!(await activeTerminalText()).includes(HISTORY_MARKER))
-    assert.ok(!existsSync(historyPath))
+    if (confined) {
+      assert.ok(!(await activeTerminalText()).includes(HISTORY_MARKER))
+      assert.ok(!existsSync(historyPath))
+      return
+    }
+    await browser.waitUntil(async () => (await activeTerminalText()).includes(HISTORY_MARKER), {
+      timeout: 15_000,
+      timeoutMsg: "expected thread B's approved shell to recall thread A's command",
+    })
 
     // Leave the canvas cursor unfocused at its steady outline for capture.
     await $('.titlebar-btn[aria-label="Open terminal"]').execute((button) => {
       button.focus()
     })
     await expect($('.titlebar-btn[aria-label="Open terminal"]')).toBeFocused()
-    await saveAppScreenshot('terminal-confined-history-isolated.png')
+    await saveAppScreenshot('terminal-shared-history-recalled.png')
   })
 })

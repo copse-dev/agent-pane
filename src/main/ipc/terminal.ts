@@ -146,7 +146,12 @@ export function initTerminal(win: BrowserWindow): () => void {
           threadId: meta.threadId,
           root: execution.root,
         })
+      // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
+      // PTY currently leaves write-deny mount points visible to Git on the
+      // host. Preserve Linux's existing confirmed terminal until its sandbox
+      // can keep those mounts out of the working tree.
       const confined =
+        process.platform === 'darwin' &&
         !fromNativeMenu &&
         meta.executionTarget !== 'local' &&
         !!projectRoot &&

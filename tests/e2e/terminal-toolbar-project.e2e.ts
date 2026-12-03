@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
+import { approveUnsandboxedTerminalIfPrompted } from './helpers/terminal-approval.ts'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
 
 // Provisional shard weight follows the 3.1s focused macOS run.
@@ -26,13 +27,14 @@ describe('Terminal toolbar on a local project', () => {
     resetUserData()
   })
 
-  it('opens a working confined terminal directly from the toolbar', async () => {
+  it('opens a working toolbar terminal and confines it on macOS', async () => {
     const windows = await browser.getWindowHandles()
     const outsidePath = join(outside, 'must-not-exist')
     const insidePath = join(root, 'toolbar-confined-probe.txt')
     const quoted = (path: string): string => "'" + path.replaceAll("'", "'\\''") + "'"
 
     await $('.titlebar-btn[aria-label="Open terminal"]').click()
+    if (process.platform !== 'darwin') await approveUnsandboxedTerminalIfPrompted()
     const terminal = $('.terminal-container .xterm-screen')
     await terminal.waitForDisplayed({ timeout: 30_000 })
     await browser.waitUntil(
@@ -42,6 +44,7 @@ describe('Terminal toolbar on a local project', () => {
         ),
       { timeout: 10_000, timeoutMsg: 'Project terminal produced no shell output' },
     )
+    if (process.platform !== 'darwin') return
     const startup = await browser.execute(() => document.querySelector('.xterm-rows')?.textContent)
     expect(startup).not.toContain('The default interactive shell is now zsh')
     await saveAppScreenshot('terminal-toolbar-project.png')
