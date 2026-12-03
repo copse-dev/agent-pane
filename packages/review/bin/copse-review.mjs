@@ -31,6 +31,9 @@ const args = argv[0] === '--' ? argv.slice(1) : argv
 if (args[0] === 'pr') {
   const { localPullRequestMain } = await import('../src/local-pr.ts')
   process.exitCode = await localPullRequestMain(args.slice(1), io)
+} else if (args[0] === 'studio-advisory') {
+  const { studioAdvisoryMain } = await import('../src/studio-advisory.ts')
+  process.exitCode = await studioAdvisoryMain(args.slice(1), io)
 } else {
   process.exitCode = await main(argv, io)
 }

@@ -533,3 +533,35 @@ corpus of real pull requests large enough to test B8. See the plan's §Phases, �
 delivered and §What Phase 5 delivered. For the local shell: a measured local reviewer and
 challenger pair (Q11), and a run of `copse-review pr` and the conformance test on Apple
 hardware under both Docker-dialect engines and Apple container (§Local pull-request shell).
+
+## Optional Mac Studio advisory UX reviewer
+
+This is an additional one-shot review, not a replacement for Luna in CI and not
+a required merge check. It has no daemon, self-hosted runner, publication, or
+automatic hosted fallback.
+
+1. On the Studio, run LM Studio on loopback port 1234 and load
+   `google/gemma-4-31b` with 32,768 context tokens or more.
+2. Install the locked dependencies in a trusted Copse reviewer checkout. From a
+   local checkout containing the comparison commits, run that trusted CLI:
+
+   ```sh
+   node /trusted/copse/packages/review/bin/copse-review.mjs studio-advisory \
+     --base "$BASE_SHA" --head "$HEAD_SHA" > /tmp/copse-gemma-advisory.json
+   ```
+
+Both arguments are exact 40-character commit IDs. The target is treated as an
+untrusted diff: source inspection only, no build/test commands, no reproducer or
+challenger, and no remote or forge calls. The UX pass gets 24,000 diff characters,
+24 steps and an eight-minute deadline. A large diff may be truncated; the full
+report includes that coverage. No PR description, discussion or attached images
+are fetched. The underlying UX lens can open a supported changed image in the
+snapshots, but this command does **not** attest that pixels were inspected, does
+not render the app, and does not replace screenshot review.
+
+The local JSON is marked `studio-ux-advisory` and non-authoritative, with model,
+lens, requested revisions, and the underlying report (including actual merge
+base and reviewer completion). `completed` means a structured review finished,
+not that the change is safe or that every issue was found. `unavailable` or
+`incomplete` cannot be interpreted as a clean verdict. Keep the result separate
+from the normal CI reviewer and use it as a human review input.
