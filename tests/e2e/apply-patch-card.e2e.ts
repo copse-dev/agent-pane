@@ -7,7 +7,7 @@ import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/
 import { waitForAgentIdle } from './helpers.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
-import { E2E_SCREENSHOT_DIR, saveAppScreenshot } from './helpers/screenshot.ts'
+import { E2E_SCREENSHOT_DIR, parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 
 const PROJECT_ID = 'e2e-apply-patch-card'
 
@@ -142,6 +142,18 @@ describe('apply_patch tool card', () => {
     assert.ok(geometry.listRight <= geometry.cardRight + 1, 'file list stays inside the card')
     assert.ok(geometry.listHeight > 0, 'file list has height')
 
-    await saveAppScreenshot('apply-patch-card.png')
+    await saveAppScreenshot('apply-patch-card.png', undefined, async () => {
+      // Monaco fades its overlay scrollbar after pointer activity. Pin the same
+      // idle state as the other editor captures without hiding or disabling it.
+      await parkPointer()
+      await browser.waitUntil(
+        () =>
+          browser.execute(() => {
+            const bars = [...document.querySelectorAll('.monaco-container .scrollbar.horizontal')]
+            return bars.length > 0 && bars.every((bar) => getComputedStyle(bar).opacity === '0')
+          }),
+        { timeout: 3_000, timeoutMsg: 'Patch diff scrollbar did not fade before capture' },
+      )
+    })
   })
 })
