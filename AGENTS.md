@@ -52,6 +52,10 @@ rules. The linked docs hold the detail: read the relevant one before working in 
 
 ## Validation workflow
 
+Before opening a Copse PR, follow [Create a Copse pull request](.agents/skills/create-copse-pr/SKILL.md).
+It attempts a separate Gemma UX preflight for user-visible workflows when the Studio is available.
+The preflight does not replace required CI, Luna review, or screenshot inspection.
+
 Record observable acceptance criteria before editing; hand off exact results and remaining gaps
 ([convention](docs/agent-development.md#task-brief-and-completion-evidence)). A related
 implementation alone does not close an owning issue. Use the lowest useful tier, starting with
