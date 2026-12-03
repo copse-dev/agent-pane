@@ -310,7 +310,9 @@ describe('protected prompt entry', () => {
             payload: JSON.stringify({ content }),
             display: { content },
           })
-          .then((result) => sessionStorage.setItem('default-machine-result', result))
+          .then((result) => {
+            sessionStorage.setItem('default-machine-result', result)
+          })
       },
       { projectId: PROJECT, threadId: THREAD, content: text },
     )
