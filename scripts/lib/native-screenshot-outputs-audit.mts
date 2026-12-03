@@ -83,7 +83,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/paired-browser-chat.e2e.ts': {
-    sourceSha256: 'd0db24985d6ce031c57350f62c813f535c6c53307036c4296c9ab0d0f15e28d2',
+    sourceSha256: '4dbf866cb92f37b8ece07f1d145ab43f83e77e1f1e92a47e07cafcf3f140e994',
     filenames: [
       'paired-browser-approval-dark.png',
       'paired-browser-approval-light.png',
