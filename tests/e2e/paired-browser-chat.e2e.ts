@@ -547,7 +547,7 @@ describe('real paired browser chat with the desktop window closed', function () 
       async () => (await mobile().$('#decisions').getText()).includes('ls -la ~/.copse'),
       { timeout: 15_000, timeoutMsg: 'The phone never showed the pending profile read approval' },
     )
-    const resizePhone = async (height: number) => {
+    const resizePhone = async (height: number): Promise<void> => {
       await mobile().sendCommand('Emulation.setDeviceMetricsOverride', {
         width: 390,
         height,
@@ -558,7 +558,7 @@ describe('real paired browser chat with the desktop window closed', function () 
         mobile().execute((expected) => innerHeight === expected, height),
       )
     }
-    const approvalControlsVisible = async (height: number) =>
+    const approvalControlsVisible = async (height: number): Promise<boolean> =>
       mobile().execute((expectedHeight) => {
         const decisions = document.querySelector('#decisions')
         const buttons = [...document.querySelectorAll<HTMLButtonElement>('#decisions button')]
