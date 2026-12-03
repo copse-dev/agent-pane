@@ -8,12 +8,22 @@ function settingsSection(section: 'general' | 'experimental'): ReturnType<typeof
   return $(`.settings-section[data-section="${section}"]`)
 }
 
+async function openExperimentalSettings(): Promise<void> {
+  await $('.prompt-input').waitForExist({ timeout: 15_000 })
+  await $('[aria-label="Settings"]').click()
+  await $('.settings-nav-btn[data-section="experimental"]').click()
+}
+
 describe('experimental settings section', () => {
-  before(async () => {
+  before(() => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
+  })
+
+  beforeEach(async () => {
     resetUserData()
     seedEmptyProject(process.cwd(), 'e2e-settings-experimental')
     await browser.reloadSession()
+    await openExperimentalSettings()
   })
 
   after(() => {
@@ -21,14 +31,6 @@ describe('experimental settings section', () => {
   })
 
   it('hides the retired experimental toggles migrated to Settings > Plugins', async () => {
-    await $('.prompt-input').waitForExist({ timeout: 15_000 })
-    await $('[aria-label="Settings"]').click()
-
-    // The Experimental nav button switches to its section.
-    const navBtn = $('.settings-nav-btn[data-section="experimental"]')
-    await expect(navBtn).toBeDisplayed()
-    await navBtn.click()
-
     const experimental = settingsSection('experimental')
     await expect(experimental).toBeDisplayed()
 
@@ -221,8 +223,7 @@ describe('experimental settings section', () => {
     })
     assert.equal(await browser.execute((key) => window.api.settings.get(key), setting), false)
 
-    await $('[aria-label="Settings"]').click()
-    await $('.settings-nav-btn[data-section="experimental"]').click()
+    await openExperimentalSettings()
     await expect(checkbox).not.toBeChecked()
   })
 })
