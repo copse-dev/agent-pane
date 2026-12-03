@@ -483,7 +483,12 @@ export default ts.config(
     // `packages/*/bin/*.mjs` are the one-line executable shims a workspace
     // package's `bin` points at (`copse-review`): the same shape, for the same
     // reason.
-    files: ['tests/fixtures/*.mjs', 'tests/e2e/fixtures/*.mjs', 'packages/*/bin/*.mjs'],
+    files: [
+      'tests/fixtures/*.mjs',
+      'tests/e2e/fixtures/*.mjs',
+      'packages/*/bin/*.mjs',
+      'scripts/studio-pr-poller{,.test}.mjs',
+    ],
     extends: [ts.configs.disableTypeChecked],
     languageOptions: {
       sourceType: 'module',
