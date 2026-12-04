@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-QK7KRXFK.js";
+} from "./chunks/chunk-CLINCMXE.js";
 import "./chunks/chunk-X6JZSFJR.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -5993,6 +5993,7 @@ function createDemoApi(scenario2, options = {}) {
     },
     threadPrompts: {
       // Demo scenarios never dispatch native delegated work.
+      activateGrant: () => resolved("rejected"),
       canDispatch: () => resolved(false),
       canSubmit: () => resolved(true),
       onPrompt: () => () => {
@@ -6242,7 +6243,6 @@ function createDemoApi(scenario2, options = {}) {
       // crash leftover the moment the project loads (#1406's reconciliation).
       runningThreadIds: () => resolved(threads.filter((t) => t.status === "running").map((t) => t.id)),
       retryReview: resolvedVoid,
-      clearHistory: resolvedVoid,
       refreshModelContext: resolvedVoid,
       suggestTitle: () => resolved(null),
       suggestTerminalTitle: () => resolved(null),
@@ -6534,6 +6534,16 @@ function createDemoApi(scenario2, options = {}) {
         const thread = threads.find((candidate) => candidate.id === threadId);
         if (thread && !thread.messages.some((candidate) => candidate.id === message.id)) {
           thread.messages.push(message);
+        }
+        return resolvedVoid();
+      },
+      deleteQueuedMessage: (_projectId, threadId, messageId) => {
+        const thread = threads.find((candidate) => candidate.id === threadId);
+        if (thread) {
+          thread.messages = thread.messages.filter((message) => message.id !== messageId);
+          const pending = thread.pendingMessages?.filter((item) => item.messageId !== messageId);
+          if (pending?.length) thread.pendingMessages = pending;
+          else delete thread.pendingMessages;
         }
         return resolvedVoid();
       },
@@ -7679,7 +7689,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-DDYMZPSU.js").then(async (main) => {
+    void import("./chunks/main-TL7FD4YI.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
