@@ -27,6 +27,9 @@ export function lastExchange(store: AppStore, threadId: string): LastExchange | 
   const lastUser = userMessages.at(-1)
   const lastAssistant = assistantMessages.at(-1)
   if (!lastUser?.content.trim() || !lastAssistant) return null
+  // A submitted follow-up can be present before its reply. The previous
+  // answer must not be paired with that new prompt while it is waiting.
+  if (thread.messages.indexOf(lastAssistant) < thread.messages.indexOf(lastUser)) return null
 
   const toolNames = lastAssistant.toolCalls.map((tc) => tc.name)
   // Plan items still open at turn end feed the deterministic "continue the

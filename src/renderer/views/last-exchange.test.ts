@@ -15,6 +15,22 @@ function storeWithFinishedTurn(): { store: ReturnType<typeof createStore>; threa
   return { store, threadId }
 }
 
+describe('lastExchange turn boundaries', () => {
+  it('waits for the latest user message to have its own assistant reply', () => {
+    const { store, threadId } = storeWithFinishedTurn()
+    addMessage(store, threadId, 'user', 'Now explain the next step.')
+
+    assert.equal(lastExchange(store, threadId), null)
+
+    addMessage(store, threadId, 'assistant', 'Run the focused tests.')
+    assert.deepEqual(lastExchange(store, threadId)?.context, {
+      userMessage: 'Now explain the next step.',
+      assistantMessage: 'Run the focused tests.',
+      toolNames: [],
+    })
+  })
+})
+
 describe('lastExchange openTodos', () => {
   it('carries only pending/in_progress plan items at turn end', () => {
     const { store, threadId } = storeWithFinishedTurn()
