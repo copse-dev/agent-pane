@@ -1,7 +1,7 @@
 import {
   dompurifyBackend,
   init_sanitize_dompurify
-} from "./chunk-X6JZSFJR.js";
+} from "./chunk-D6VXI7H3.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-JSCSK6EX.js";
+} from "./chunk-DY6T5ROH.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -29400,7 +29400,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-V2WZFFYP.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-NPQKRTIC.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -71153,6 +71153,15 @@ var init_agent_markup = __esm({
                 here when you open Copse again. On by default. Turn off to stop them when Copse
                 closes.
               </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="schedulesRunWhileClosed" />
+                Keep running schedules after Copse closes
+              </label>
+              <p class="field-hint">
+                Your enabled automations keep firing on time in the background, and their runs are
+                here when you open Copse again. Anything a run would ask you waits for your review.
+                Off by default. Not available on Windows yet.
+              </p>
             </fieldset>
 
             <div id="settings-agent-profiles-host" class="settings-mount"></div>
@@ -71278,6 +71287,7 @@ var init_agent_markup = __esm({
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
       { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
+      { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
       { name: "skillExternalLinkWarnings", kind: "checkbox", default: true, save: true },
@@ -73091,6 +73101,11 @@ function mountSettingsDialog(store, api) {
       store.emit("settings_changed");
       window.dispatchEvent(new Event("copse:skills-changed"));
       await security.save(data, savedDirty);
+      if (savedDirty.has("schedulesRunWhileClosed")) {
+        const on2 = data.get("schedulesRunWhileClosed") === "on";
+        if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
+          inputControl(form, "schedulesRunWhileClosed").checked = false;
+      }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
         status.textContent = "Preferences saved. Review the search API key before saving again.";
