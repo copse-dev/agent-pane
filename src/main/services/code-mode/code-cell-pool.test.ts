@@ -160,6 +160,112 @@ describe('CodeCellPool', () => {
     await cells.disable()
   })
 
+  it('reserves capacity before simultaneous threads start their first cells', async () => {
+    const holding = Promise.withResolvers<undefined>()
+    const made: FakeContainer[] = []
+    const { pool: cells } = pool({
+      maxLeases: 2,
+      start: (): Promise<FakeContainer> => {
+        const container = new FakeContainer()
+        container.hold = holding.promise
+        made.push(container)
+        return Promise.resolve(container)
+      },
+    })
+    cells.enable()
+    await flush()
+    // Later containers must stay busy too, so even an over-admitted owner
+    // cannot finish and hide the peak number of leases from this assertion.
+    const outcomes = Array.from({ length: 5 }, (_, index) =>
+      cells.run({ projectId: 'p', threadId: `racing-${String(index)}` }, request()),
+    )
+    const settled = Promise.allSettled(outcomes)
+    try {
+      await flush()
+      const used = made.filter((container) => container.cells.length > 0)
+      assert.equal(used.length, 2, 'only two owners may receive a container')
+      assert.equal(made.length, 3, 'two leased containers and one warm spare')
+    } finally {
+      holding.resolve(undefined)
+      await settled
+      await cells.disable()
+    }
+    const results = await settled
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 2)
+    for (const result of results) {
+      if (result.status === 'rejected') assert.match(String(result.reason), /already running/)
+    }
+  })
+
+  it('shares a starting lease between simultaneous cells from the same owner', async () => {
+    const holding = Promise.withResolvers<undefined>()
+    const { pool: cells, made } = pool({ maxLeases: 1 })
+    cells.enable()
+    await flush()
+    const spare = made[0]
+    assert.ok(spare)
+    spare.hold = holding.promise
+    const runs = Promise.all([cells.run(threadA, request('a1')), cells.run(threadA, request('a2'))])
+    try {
+      await flush()
+      assert.deepEqual(spare.cells, ['a1', 'a2'])
+      assert.equal(made.filter((container) => container.cells.length > 0).length, 1)
+      await assert.rejects(cells.run(threadB, request()), /already running/)
+    } finally {
+      holding.resolve(undefined)
+      await runs
+      await cells.disable()
+    }
+  })
+
+  it('rechecks capacity after another owner takes the slot freed during eviction', async () => {
+    const stopping = Promise.withResolvers<undefined>()
+    const holding = Promise.withResolvers<undefined>()
+    const { pool: cells, made } = pool({ maxLeases: 1 })
+    cells.enable()
+    await cells.run(threadA, request('idle'))
+    const idle = made.find((container) => container.cells.includes('idle'))
+    assert.ok(idle)
+    idle.stopGate = stopping.promise
+    const evicting = assert.rejects(cells.run(threadB, request('waiting')), /already running/)
+    await flush()
+    const spare = made.find((container) => container.alive && container.cells.length === 0)
+    assert.ok(spare)
+    spare.hold = holding.promise
+    const racing = cells.run({ projectId: 'p', threadId: 'c' }, request('racing'))
+    try {
+      await flush()
+      stopping.resolve(undefined)
+      await evicting
+      assert.deepEqual(spare.cells, ['racing'])
+      assert.ok(made.every((container) => !container.cells.includes('waiting')))
+    } finally {
+      stopping.resolve(undefined)
+      holding.resolve(undefined)
+      await racing
+      await cells.disable()
+    }
+  })
+
+  it('releases admission capacity when the container cannot start', async () => {
+    let failing = true
+    const { pool: cells } = pool({
+      maxLeases: 1,
+      start: async () => {
+        if (failing) throw new Error('startup refused')
+        return new FakeContainer()
+      },
+    })
+    cells.enable()
+    try {
+      await assert.rejects(cells.run(threadA, request()), /startup refused/)
+      failing = false
+      assert.equal((await cells.run(threadB, request())).kind, 'result')
+    } finally {
+      await cells.disable()
+    }
+  })
+
   it('discards idle threads on its sweep', async () => {
     mock.timers.enable({ apis: ['setInterval'] })
     try {

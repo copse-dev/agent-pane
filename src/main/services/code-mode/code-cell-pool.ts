@@ -100,11 +100,6 @@ export class CodeCellPool {
     this.options = options
   }
 
-  /** Read fresh after an await: `disable` can run while a lease waits. */
-  private isOff(): boolean {
-    return !this.enabled
-  }
-
   /** Turn the pool on and start warming the spare. Idempotent. */
   enable(): void {
     if (this.enabled) return
@@ -160,22 +155,20 @@ export class CodeCellPool {
     return await this.startContainer()
   }
 
-  /** Discard idle leases past the limit, the least recently used first, to make room. */
+  /** Discard one least recently used idle lease; admission must recheck after it stops. */
   private async makeRoom(): Promise<void> {
     const max = this.options.maxLeases
-    while (this.leases.size >= max) {
-      let oldest: [string, Lease] | null = null
-      for (const entry of this.leases) {
-        if (entry[1].running > 0) continue
-        if (oldest === null || entry[1].lastUsed < oldest[1].lastUsed) oldest = entry
-      }
-      if (oldest === null) {
-        throw new Error(
-          `${String(max)} threads are already running code cells; wait for one to finish and try again.`,
-        )
-      }
-      await this.discardKey(oldest[0])
+    let oldest: [string, Lease] | null = null
+    for (const entry of this.leases) {
+      if (entry[1].running > 0) continue
+      if (oldest === null || entry[1].lastUsed < oldest[1].lastUsed) oldest = entry
     }
+    if (oldest === null) {
+      throw new Error(
+        `${String(max)} threads are already running code cells; wait for one to finish and try again.`,
+      )
+    }
+    await this.discardKey(oldest[0])
   }
 
   /**
@@ -194,10 +187,14 @@ export class CodeCellPool {
       if (this.leases.get(key) === existing) await this.discardKey(key)
       return await this.lease(owner)
     }
-    await this.makeRoom()
-    // Making room can take a while; code mode may have been turned off since.
-    if (this.isOff()) throw new Error('Code mode is off.')
-    if (this.leases.has(key)) return await this.lease(owner)
+    if (this.leases.size >= this.options.maxLeases) {
+      await this.makeRoom()
+      // Another caller can reserve the freed slot while teardown waits. Recheck
+      // the owner, capacity and enabled state before reserving anything.
+      return await this.lease(owner)
+    }
+    // Reserve a free slot without yielding: simultaneous new owners cannot all
+    // pass the capacity check before any of them is counted.
     const starting = new Starting(this.takeContainer())
     const lease: Lease = { starting, lastUsed: this.options.now(), running: 1 }
     this.leases.set(key, lease)

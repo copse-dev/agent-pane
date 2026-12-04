@@ -17,10 +17,15 @@ on:
   pull_request:
     paths:
       - 'src/main/services/container-runtime/**'
+      - 'src/main/services/code-mode/**'
+      - 'src/main/tools/run-code-tool*'
       - 'src/main/services/security/runtime-containment.ts'
       - 'src/shared/container-run-schema.ts'
       - 'src/shared/types/unattended-run.ts'
       - 'benchmarks/autonomy/**'
+      - 'scripts/lib/thread-container-worker-bundle.mts'
+      - 'scripts/main-bundles.mts'
+      - 'tests/env-gates.json'
       - '.github/workflows/thread-container.yml'
   schedule:
     - cron: '23 5 * * *'
@@ -57,6 +62,10 @@ jobs:
         env:
           COPSE_THREAD_CONTAINER_E2E: '1'
         run: npm test -- src/main/services/container-runtime/thread-container.integration.test.ts src/main/services/container-runtime/acp-container.integration.test.ts
+      - name: Run the code-cell Docker integration tests
+        env:
+          COPSE_CODE_CELL_E2E: '1'
+        run: npm test -- src/main/services/code-mode/code-cell.integration.test.ts
       - name: Build the autonomy eval image
         # Build only: running the eval needs a model. This catches the image falling out of step
         # with the repository's install (lockfile, workspace packages, patches).
