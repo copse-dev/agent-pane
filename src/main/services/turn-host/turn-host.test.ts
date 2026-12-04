@@ -10,7 +10,10 @@ import {
   type WriterLeaseEnvironment,
 } from '@copse/thread-store/writer-lease.ts'
 import type { Thread } from '@shared/types'
-import { defaultAgentDispatcherDependencies } from '../agent-dispatcher.ts'
+import {
+  type AgentDispatcherDependencies,
+  defaultAgentDispatcherDependencies,
+} from '../agent-dispatcher.ts'
 import { requestApproval } from '../approval.ts'
 import { storageSet } from '../storage/storage.ts'
 import { ToolRegistry } from '../tool-registry.ts'
@@ -86,6 +89,15 @@ function app(): { client: TurnHostClient; sent: HostToApp[]; joined: () => boole
     sent,
     joined: () => joined,
   }
+}
+
+/** The in-process dispatcher, its threads checked out in a worktree as a schedule's run needs. */
+const inWorktree: AgentDispatcherDependencies = {
+  ...defaultAgentDispatcherDependencies,
+  prepareExecutionContext: async (...args) => {
+    const context = await defaultAgentDispatcherDependencies.prepareExecutionContext(...args)
+    return context ? { ...context, checkoutMode: 'worktree' as const } : null
+  },
 }
 
 function host(overrides: Partial<ConstructorParameters<typeof TurnHost>[0]> = {}): {
@@ -984,8 +996,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
 
   it("runs a schedule's turn into the sink it was given, holding the thread meanwhile", async () => {
     await saveProjectThread('p1', idleThread('sched'))
-    const { host: turnHost, broadcast } = host()
+    const { host: turnHost, broadcast } = host({ dispatcher: inWorktree })
     const chunks: string[] = []
+    let claims = 0
     const run = turnHost.runScheduledTurn(
       {
         projectId: 'p1',
@@ -993,6 +1006,10 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
       },
       { emit: (_threadId, chunk) => chunks.push(chunk.type) },
+      () => {
+        claims += 1
+        return Promise.resolve(true)
+      },
     )
     assert.equal(turnHost.runsThread('p1', 'sched'), true)
     await assert.rejects(
@@ -1003,19 +1020,40 @@ describe('TurnHost', { timeout: 30_000 }, () => {
           payload: { userContent: 'Again', invokedSkills: [], priorTodos: [] },
         },
         { emit: () => undefined },
+        () => Promise.resolve(true),
       ),
       /busy|another/i,
     )
-    await run
+    assert.equal(await run, true)
+    assert.equal(claims, 1, 'the run claimed its one-use grant')
     assert.equal(turnHost.runsThread('p1', 'sched'), false)
     assert.ok(chunks.length > 0, 'the stream went to the sink')
     assert.ok(broadcast.some((m) => m.t === 'taken' && m.threadId === 'sched'))
     turnHost.dispose()
   })
 
+  it('runs nothing for a scheduled turn whose grant cannot be claimed', async () => {
+    await saveProjectThread('p1', idleThread('sched-unclaimed'))
+    const { host: turnHost } = host({ dispatcher: inWorktree })
+    const chunks: string[] = []
+    const accepted = await turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-unclaimed',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: (_threadId, chunk) => chunks.push(chunk.type) },
+      () => Promise.resolve(false),
+    )
+    assert.equal(accepted, false)
+    assert.deepEqual(chunks, [], 'a run that could not claim its grant streams nothing')
+    assert.equal(turnHost.runsThread('p1', 'sched-unclaimed'), false)
+    turnHost.dispose()
+  })
+
   it("fails a scheduled run's background command at once while no app is attached", async () => {
     await saveProjectThread('p1', idleThread('sched-bg'))
-    const { host: turnHost } = host()
+    const { host: turnHost } = host({ dispatcher: inWorktree })
     const run = turnHost.runScheduledTurn(
       {
         projectId: 'p1',
@@ -1023,6 +1061,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
       },
       { emit: () => undefined },
+      () => Promise.resolve(true),
     )
     await assert.rejects(
       turnHost.tasks.adoptRunning(

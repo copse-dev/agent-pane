@@ -338,7 +338,7 @@ async function startSchedules(host: TurnHost, userDataPath: string): Promise<Hos
   const runsHere = (projectId: string, threadId: string): boolean =>
     host.runsThread(projectId, threadId)
   automations.startWithoutWindow(
-    (request, sink): Promise<void> => host.runScheduledTurn(request, sink),
+    (request, sink, claim): Promise<boolean> => host.runScheduledTurn(request, sink, claim),
     runsHere,
     runsHere,
     // A schedule on a model this host can't run (a ChatGPT plan, a remote
