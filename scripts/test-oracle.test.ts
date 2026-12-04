@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from './lib/safe-json.mts'
+import { nativeScreenshotOutputs } from './lib/native-screenshot-outputs.mts'
 import {
   assignShards,
   computePlan,
@@ -13,6 +14,7 @@ import {
   computeSelection,
   computeUnitPlan,
   demoScreenshots,
+  extractSpecScreenshots,
   reachableFiles,
   selectDemoSpecs,
   type OracleFiles,
@@ -27,6 +29,16 @@ const ORACLE = resolve('scripts/test-oracle.mts')
 
 describe('area-specific native smoke', () => {
   const spec = 'tests/e2e/acp-inline-visualization.e2e.ts'
+
+  it('discovers both resize captures from the actual spec for oracle and native identity', () => {
+    const source = readFileSync(spec, 'utf8')
+    for (const outputs of [extractSpecScreenshots(source), nativeScreenshotOutputs(spec, source)])
+      for (const name of [
+        'browser-canvas-annotation-resized-narrow.png',
+        'browser-canvas-annotation-resized-expanded.png',
+      ])
+        assert.ok(outputs.includes(name), `${spec} must own ${name}`)
+  })
 
   it('selects browser and drawing changes but excludes unrelated prompt hashing in the CLI', () => {
     const outputSchema = z.object({ e2e: z.object({ selected: z.array(z.string()) }) })

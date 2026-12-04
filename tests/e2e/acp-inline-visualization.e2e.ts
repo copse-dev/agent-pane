@@ -595,8 +595,24 @@ describe('ACP inline visualization reference', () => {
     expect(initial.mark.height).toBeGreaterThan(60)
 
     for (const size of [
-      { deltaX: 120, height: 800, screenshot: 'browser-canvas-annotation-resized-narrow.png' },
-      { deltaX: -60, height: 900, screenshot: 'browser-canvas-annotation-resized-expanded.png' },
+      {
+        deltaX: 120,
+        height: 800,
+        capture: (): Promise<void> =>
+          saveFramedElementScreenshot(
+            '.browser-tab-panel.is-active',
+            'browser-canvas-annotation-resized-narrow.png',
+          ),
+      },
+      {
+        deltaX: -60,
+        height: 900,
+        capture: (): Promise<void> =>
+          saveFramedElementScreenshot(
+            '.browser-tab-panel.is-active',
+            'browser-canvas-annotation-resized-expanded.png',
+          ),
+      },
     ]) {
       await resizePane(size.deltaX, size.height)
       const resized = await readGeometry()
@@ -610,9 +626,7 @@ describe('ACP inline visualization reference', () => {
       }
       await expect($('.browser-tab-panel.is-active .annotation-send')).toBeClickable()
       await expect($('.browser-tab-panel.is-active [aria-label="Done"]')).toBeClickable()
-      await withCaptureFrame(async () => {
-        await saveFramedElementScreenshot('.browser-tab-panel.is-active', size.screenshot)
-      })
+      await withCaptureFrame(size.capture)
       expect(await readGeometry()).toEqual(resized)
     }
     await $('.browser-tab-panel.is-active [aria-label="Done"]').click()

@@ -818,9 +818,12 @@ const DISK_READERS: readonly {
   inputs: readonly RegExp[]
 }[] = [
   {
-    what: 'area-specific smoke selection',
+    what: 'area-specific smoke selection and resize evidence',
     tests: ['scripts/test-oracle.test.ts'],
-    inputs: [/^tests\/e2e\/smoke-inventory\.json$/],
+    inputs: [
+      /^tests\/e2e\/smoke-inventory\.json$/,
+      /^tests\/e2e\/acp-inline-visualization\.e2e\.ts$/,
+    ],
   },
   {
     what: 'the CI spec list',
