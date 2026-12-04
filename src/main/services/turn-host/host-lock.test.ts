@@ -74,13 +74,29 @@ describe('taking over a stale host lock', async () => {
     writeFileSync(takeover, '400\n')
     // The launcher taking over (400) is alive: leave the lock to it.
     assert.equal(await claimHostLock(path, 200, (pid) => pid !== 100), null)
-    // It crashed long enough ago: the next launch can take over.
+    // It crashed long enough ago, even with its pid now another live
+    // process's: this launch clears it and takes over.
     const old = new Date(Date.now() - 60_000)
     utimesSync(takeover, old, old)
-    const gone = (pid: number): boolean => pid !== 100 && pid !== 400
-    assert.equal(await claimHostLock(path, 200, gone), null)
+    assert.ok(await claimHostLock(path, 200, (pid) => pid !== 100))
     assert.equal(existsSync(takeover), false)
-    assert.ok(await claimHostLock(path, 200, gone))
+    assert.equal(readFileSync(path, 'utf8').trim(), '200')
+  })
+
+  it('leaves the fresh lock of a launcher that took over first', async () => {
+    const path = file()
+    assert.ok(await claimHostLock(path, 100, () => true))
+    // While this launcher (300) checks the stale pid, another (200) finishes
+    // taking over: the lock it removes must still be the one it read.
+    const alive = (pid: number): boolean => {
+      if (pid === 100) {
+        rmSync(path)
+        writeFileSync(path, '200\n')
+        return false
+      }
+      return pid === 200
+    }
+    assert.equal(await claimHostLock(path, 300, alive), null)
     assert.equal(readFileSync(path, 'utf8').trim(), '200')
   })
 })
