@@ -61,6 +61,8 @@ export interface AutomationSchedule {
   prompt: string
   model: string
   enabled: boolean
+  /** Conservative catalogue-priced model allowance for each new run, in USD. */
+  maxRunCostUsd?: number
   /** Maximum unresolved linked checkouts, or no retention cap. Defaults to 1. */
   maxLiveWorktrees?: AutomationLiveWorktreeLimit
   /** Exact tools/actions explicitly allowed to run unattended for this schedule. */
@@ -69,6 +71,10 @@ export interface AutomationSchedule {
   updatedAt: number
   lastRunAt?: number
   lastCreatedThreadId?: string
+  /** Main-owned digest of the exact prompt and model used to create the latest run. */
+  lastRunPromptDigest?: string
+  /** Main-owned one-time claim for that run's unattended permission scope. */
+  lastRunGrantClaimed?: boolean
   /** Most recent trigger skipped because retained worktrees filled the limit. */
   lastWorktreeLimitAt?: number
   /** The runs that held the worktree slots at that skip, so the user can act on them. */
@@ -113,6 +119,8 @@ export interface AutomationScheduleInput {
   prompt: string
   model: string
   enabled: boolean
+  /** null removes the limit for future runs; omission preserves an existing value. */
+  maxRunCostUsd?: number | null
   maxLiveWorktrees?: AutomationLiveWorktreeLimit
   permissions?: AutomationPermission[]
 }
