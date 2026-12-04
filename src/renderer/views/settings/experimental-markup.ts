@@ -113,6 +113,18 @@ export const experimentalMarkup = `
             </fieldset>
 
             <fieldset>
+              <legend>Review before sending</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="protectedConfirmationsEnabled" />
+                Review desktop messages in a separate window before sending
+              </label>
+              <p class="field-hint">
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Unattended container runs</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="containerRunsEnabled" />
@@ -217,6 +229,7 @@ export const experimentalFields: readonly SettingField[] = [
   { name: 'turnsRunInHost', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: false },
   { name: 'orchestrationStrategyEnabled', kind: 'checkbox', default: false, save: true },
   { name: DEVELOPER_MODE_SETTING, kind: 'checkbox', default: false, save: true },
 ]

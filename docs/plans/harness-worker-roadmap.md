@@ -474,8 +474,8 @@ Steps (planned 1 December 2026):
    window, and stays up while it holds a schedule. An app that attaches takes the clock
    back. The schedules' run records reach that app through step 1.
    _As built:_ `schedulesRunWhileClosed`, main-only: turning it on asks in a native dialog
-   (`settings:set-schedules-run-while-closed`), and a host may never write it. Not on
-   Windows. `host-schedules.ts` is the host's minute clock. It skips
+   (`settings:set-schedules-run-while-closed`), and a host may never write it.
+   `host-schedules.ts` is the host's minute clock. It skips
    any minute an app is open, attached or not (the profile's `SingletonLock` names a live
    app), and rereads the profile before each minute it runs. The automation service runs
    there through `startWithoutWindow`, and each run is a turn the host holds

@@ -43,6 +43,15 @@ shell startup variable cannot run code in the unsandboxed launcher.
    approval. User input that can activate those grants needs provenance from a trusted input
    surface or a fresh main-owned confirmation of the concrete privileged action.
 
+   Ordinary desktop Send now defaults to the composer without isolated review, to reduce
+   per-message modal friction. This deliberately leaves blocker 2 open in the default
+   configuration: a compromised renderer can forge a new ordinary Send and reuse remembered
+   grants, trusted commands and other standing authority. Native confirmations still guard
+   actions whose policy requires a prompt, but they do not revoke standing authority.
+   Enabling **Review before sending** restores the protected review for ordinary Send;
+   machine, delegated, recovery and agent-managed prompts continue to require it. This
+   usability choice does not claim complete renderer-XSS containment.
+
    The selected product direction is a protected message-entry surface. Main must own its
    `WebContents`, preload, submitted bytes, target thread, and one-use dispatch record. The
    ordinary app renderer may display the conversation but must not receive a token it can spend
