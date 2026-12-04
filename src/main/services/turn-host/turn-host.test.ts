@@ -409,6 +409,8 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         },
       ],
     )
+    await until(() => peer.sent.at(-1)?.t === 'attached', 'the end of the handover')
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
     // Kept until the app says it saved them: one that exits first loses none.
     assert.equal(pending.size, 1)
     turnHost.handle({ t: 'store-write-saved', seq: 1 }, other.client)
@@ -417,6 +419,27 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(pending.size, 0)
     assert.ok(!existsSync(file), 'handed over once')
     assert.ok(!broadcast.some((m) => m.t === 'store-write'))
+    turnHost.dispose()
+  })
+
+  it('ends the handover only once a scheduled minute under way has recorded its run', async () => {
+    const minute = Promise.withResolvers<undefined>()
+    const { host: turnHost, broadcast } = host({ schedulesSettled: () => minute.promise })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    // The run's records reach the attached app as it writes them.
+    turnHost.storeWrite('config', [{ key: 'automations', value: { lastRunAt: 1 } }])
+    // Every pending callback runs first, so a host that did not wait would have said it.
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.ok(!peer.sent.some((m) => m.t === 'attached'), 'not while the minute runs')
+    minute.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'attached'), 'the end of the handover')
+    assert.ok(
+      broadcast.some((m) => m.t === 'store-write'),
+      'sent before it, as it was written',
+    )
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
     turnHost.dispose()
   })
 

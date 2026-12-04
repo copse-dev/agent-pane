@@ -138,6 +138,12 @@ export interface TurnHostDependencies {
    * schedules it runs while the app is closed (R6 step 2).
    */
   holdsUp?: () => boolean
+  /**
+   * Settles once a schedule's minute this host has started has recorded its
+   * run. An attaching app is told `attached` only after it, so it never runs
+   * that minute again.
+   */
+  schedulesSettled?: () => Promise<void>
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -813,6 +819,16 @@ export class TurnHost {
         }
       }
     }
+    // After the kept writes, and after any scheduled minute this host is in
+    // the middle of (its records reach the app as it writes them): the app
+    // waits for this before it reads its schedules, so it never runs one again
+    // that ran here while it was closed.
+    const settled = this.deps.schedulesSettled?.() ?? Promise.resolve()
+    void settled
+      .catch(() => undefined)
+      .then(() => {
+        if (this.attachedClients.has(client)) client.send({ t: 'attached' })
+      })
     const byProject = new Map<string, string[]>()
     for (const turn of this.running.values()) {
       const threads = byProject.get(turn.projectId) ?? []

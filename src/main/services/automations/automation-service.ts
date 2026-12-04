@@ -390,6 +390,12 @@ export interface AutomationService {
   ): void
   /** Whether any project has an enabled schedule. */
   hasEnabledSchedules(): boolean
+  /**
+   * Run no schedule until `ready` settles: the profile's turn host may hold
+   * the records of runs it fired while the app was closed (R6), and a schedule
+   * read before they are saved could run the same minute again.
+   */
+  holdTicksUntil(ready: Promise<unknown>): void
   sync(): Promise<void>
   stop(): void
   /**
@@ -458,6 +464,7 @@ export function createAutomationService(
   dependencies: AutomationServiceDependencies,
 ): AutomationService {
   let notify: ((event: AutomationTriggerEvent) => void) | null = null
+  let ticksHeldUntil: Promise<void> = Promise.resolve()
   let notifiedWindowProjectId: (() => string | null) | null = null
   let dispatchHeadlessTurn: DispatchHeadlessTurn | null = null
   let isRunActive: AutomationRunLiveness | undefined
@@ -1475,6 +1482,12 @@ export function createAutomationService(
     hasEnabledSchedules() {
       return readSchedules().some((schedule) => schedule.enabled)
     },
+    holdTicksUntil(ready) {
+      ticksHeldUntil = ready.then(
+        () => undefined,
+        () => undefined,
+      )
+    },
     sync() {
       return ensureSupervisorTask()
     },
@@ -1493,6 +1506,7 @@ export function createAutomationService(
       modelCannotRun = undefined
     },
     async tick(scheduledFor) {
+      await ticksHeldUntil
       if (!dependencies.isPluginEnabled()) return
       const clock = dependencies.now()
       // Matching against the wall clock alone skips a schedule whenever the timer

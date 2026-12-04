@@ -474,8 +474,8 @@ Steps (planned 1 December 2026):
    window, and stays up while it holds a schedule. An app that attaches takes the clock
    back. The schedules' run records reach that app through step 1.
    _As built:_ `schedulesRunWhileClosed`, main-only: turning it on asks in a native dialog
-   (`settings:set-schedules-run-while-closed`), and a host may never write it. Not on
-   Windows. `host-schedules.ts` is the host's minute clock. It skips
+   (`settings:set-schedules-run-while-closed`), and a host may never write it.
+   `host-schedules.ts` is the host's minute clock. It skips
    any minute an app is open, attached or not (the profile's `SingletonLock` names a live
    app), and rereads the profile before each minute it runs. The automation service runs
    there through `startWithoutWindow`, and each run is a turn the host holds
@@ -485,10 +485,19 @@ Steps (planned 1 December 2026):
    and answers, follows and stops a run still going. A host holds `turn-host/host.pid`
    for its whole life, so a second one can't start while the first boots. A prompt a scheduled run's
    later turns raise (a staged diff, say) waits for the next app, as other host prompts do.
-   SSH hosts run no schedules.
+   SSH hosts run no schedules. Neither does a host on Windows, which has no profile lock
+   file to show it an app open without attaching, nor a host retiring for an app of
+   another version.
 3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
    host, relaunches, and finds the run's thread with its deferred items in the Context
    panel's review list (`deferred-approvals.md` D2, read-only today).
+   _As built:_ `tests/e2e/turn-host-schedules.e2e.ts` closes the window two to three minutes
+   before a schedule's one daily minute, so only the host can run it, and finds the run's
+   shell request queued as not run. It found one double run, now fixed: an app reopened in
+   the minute the host had just run a schedule read the schedule before the host's run
+   records reached it, and ran it again. The host now ends its answer to `attach` with
+   `attached`, after the writes it kept and after any scheduled minute it is in the middle of; the app's link counts as connected only then, and
+   the app's schedules wait for that (at most 15 seconds) before reading anything.
 
 Background commands for a host turn with no app attached (the task supervisor, H7) still
 refuse, so a scheduled turn that sends a command to the background fails that call; moving

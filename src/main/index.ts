@@ -524,6 +524,23 @@ function hostRunningThreadIds(): string[] {
   return turnHostLink?.runningThreadIds() ?? []
 }
 
+/** How long schedules wait at launch for the turn host to hand over what it ran. */
+const HOST_HANDOVER_WAIT_MS = 15_000
+
+/** `promise` settled, or `ms` passed: whichever is first. */
+function settledWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref()
+    void promise
+      .finally(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+      .catch(() => undefined)
+  })
+}
+
 let unattendedQuit = false
 /** This quit hands its turns to workers (set once the quit goes ahead). */
 let quitHandsOff = false
@@ -1175,6 +1192,8 @@ app
       })
       // Never awaited: turns run in main until the host answers.
       const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
+      // What the host ran while the app was closed is saved before a schedule is read.
+      getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
       // An e2e run's scripted scenarios are set in the host too, which claims
       // host turns' responses; a test waits for the host before it sends one.
       if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
@@ -1198,11 +1217,14 @@ app
       const link = createTurnHostLink(launch)
       // Set before it connects: a run it reports at once is followed on it.
       scheduleHostLink = link
-      void link.ensureConnected().then((up) => {
+      const attached = link.ensureConnected().then((up) => {
         if (up) return
         if (scheduleHostLink === link) scheduleHostLink = undefined
         link.close()
       })
+      // Its runs' records are saved before a schedule is read, or a run it
+      // made this minute would run again here.
+      getAutomationService().holdTicksUntil(settledWithin(attached, HOST_HANDOVER_WAIT_MS))
     }
     stopFollowingForeignTurns = (): void => {
       foreignTurns.stop()

@@ -321,7 +321,9 @@ in it, and folding container runs into it are separate steps, not part of this o
     keys (`apiKey`), every grant and permission setting, and anything that widens what runs.
     With no app attached a write waits on disk for the next app of the host's version, which
     is sent it when it attaches (`harness-worker-roadmap.md`, R6 step 1); the host keeps and
-    reads back only what the app would save.
+    reads back only what the app would save. The host then sends `attached`, and the app's
+    link counts as connected only once it has it, so an app that waits for the link reads
+    the profile with those writes saved.
   - So remembering an answer is not offered for host turns, as remembering an SSH secret
     already is not, and neither is keeping a folder readable for the project. Grants the
     host keeps in its own memory stay: reads outside the project allowed for the chat, and

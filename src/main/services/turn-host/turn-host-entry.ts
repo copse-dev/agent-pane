@@ -43,12 +43,15 @@ import {
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
 import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
+import { closeInheritedSockets } from './inherited-sockets.ts'
 
 function log(line: string): void {
   process.stderr.write(`[turn-host ${new Date().toISOString()}] ${line}\n`)
 }
 
 async function main(): Promise<number> {
+  // Before anything here opens a socket of its own.
+  closeInheritedSockets()
   quietWorkerEnvironment(process.env)
   const { values } = parseArgs({
     options: {
@@ -235,6 +238,7 @@ async function serveProfile(
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
     holdsUp: (): boolean => schedules?.holdsUp() === true,
+    schedulesSettled: (): Promise<void> => schedules?.settled() ?? Promise.resolve(),
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.
@@ -366,7 +370,9 @@ async function startSchedules(host: TurnHost, userDataPath: string): Promise<Hos
  */
 async function testScenarioDependency(): Promise<Pick<TurnHostDependencies, 'testScenario'>> {
   if (!__COPSE_TEST_SCENARIOS__ || process.env['COPSE_E2E'] !== '1') return {}
-  const { runTestScenarioOp } = await import('./turn-host-test-scenarios.ts')
+  const { runTestScenarioOp, seedTestScenarios } = await import('./turn-host-test-scenarios.ts')
+  const seeded = process.env['COPSE_E2E_HOST_SCENARIOS']
+  if (seeded) await seedTestScenarios(seeded)
   return { testScenario: runTestScenarioOp }
 }
 
