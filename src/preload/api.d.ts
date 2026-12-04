@@ -1178,6 +1178,8 @@ export interface ApiClient {
     }) => Promise<void>
     /** Turn "Keep running schedules after Copse closes" on (after a native confirm) or off. */
     setSchedulesRunWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
+    /** Turn "Keep the phone connected after Copse closes" on (after a native confirm) or off. */
+    setMobileConnectedWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
     /** Remove one folder a project approved for sandboxed reads. */
     revokeSandboxReadFolder: (projectRoot: string, folder: string) => Promise<void>
     getKey: (provider: string) => Promise<boolean>

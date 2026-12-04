@@ -39,6 +39,18 @@ export const experimentalMarkup = `
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -207,6 +219,8 @@ export const experimentalMarkup = `
 `
 
 export const experimentalFields: readonly SettingField[] = [
+  // Moved into the Mobile Companion section, which shows it only while that is on.
+  { name: 'mobileConnectedWhileClosed', kind: 'checkbox', default: false, save: false },
   { name: 'remoteSystemOneModelsEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'vncEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'modelClassifierEnabled', kind: 'checkbox', default: false, save: true },

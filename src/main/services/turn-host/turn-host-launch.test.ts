@@ -65,6 +65,7 @@ describe('applyHostStoreWrite', () => {
       { key: 'autoRunSandboxCommands[0]', value: true },
       { key: '.turnsRunInHost', value: true },
       { key: 'modelCardProbeCache.__proto__', value: { polluted: true } },
+      { key: 'mobileConnectedWhileClosed', value: true },
     ]
     await applyHostStoreWrite('settings', refused, (line) => log.push(line))
     await applyHostStoreWrite(
@@ -80,6 +81,7 @@ describe('applyHostStoreWrite', () => {
       'turnsRunInHost',
       'continueTurnsAfterQuit',
       'schedulesRunWhileClosed',
+      'mobileConnectedWhileClosed',
       'webAllowedOrigins',
       'hostWriteOrdinary',
     ])

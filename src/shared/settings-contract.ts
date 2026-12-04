@@ -89,6 +89,7 @@ export interface SettingsValues {
   localTodoItemsEnabled: boolean
   continueTurnsAfterQuit: boolean
   schedulesRunWhileClosed: boolean
+  mobileConnectedWhileClosed: boolean
   postTurnReviewMinChangedLines: number
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>
@@ -309,6 +310,8 @@ export const DEDICATED_SETTING_KEYS = [
   'sandboxReadProjectFolders',
   // Turned on only through a native confirm (`settings:set-schedules-run-while-closed`).
   'schedulesRunWhileClosed',
+  // Turned on only through a native confirm (`settings:set-mobile-connected-while-closed`).
+  'mobileConnectedWhileClosed',
 ] as const satisfies readonly (keyof SettingsValues)[]
 
 type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]

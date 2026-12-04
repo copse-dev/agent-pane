@@ -40,6 +40,11 @@ import {
   SCHEDULES_RUN_WHILE_CLOSED_SETTING,
   schedulesRunAfterQuit,
 } from './host-schedules.ts'
+import {
+  HostMobile,
+  MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
+  mobileServedAfterQuit,
+} from './host-mobile.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
 import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
@@ -214,6 +219,8 @@ async function serveProfile(
   const done = Promise.withResolvers<undefined>()
   // Schedules this host fires while the app is closed (R6 step 2); never on an SSH host.
   let schedules: HostSchedules | null = null
+  // Paired phones this host serves while the app is closed (R7 step 1); never on an SSH host.
+  let mobile: HostMobile | null = null
   const host = new TurnHost({
     registry: runtime.registry,
     log,
@@ -237,8 +244,10 @@ async function serveProfile(
     ...(await testScenarioDependency()),
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
-    holdsUp: (): boolean => schedules?.holdsUp() === true,
-    schedulesSettled: (): Promise<void> => schedules?.settled() ?? Promise.resolve(),
+    holdsUp: (): boolean => schedules?.holdsUp() === true || mobile?.holdsUp() === true,
+    handedBack: async (): Promise<void> => {
+      await Promise.all([schedules?.settled(), mobile?.handBack()])
+    },
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.
@@ -301,7 +310,10 @@ async function serveProfile(
     },
   )
   host.bindBroadcast(server.broadcast)
-  if (relay === undefined) schedules = await startSchedules(host, userDataPath)
+  if (relay === undefined) {
+    schedules = await startSchedules(host, userDataPath)
+    mobile = await startMobile(host, userDataPath)
+  }
   ready()
   log(`serving ${socketPath} (version ${version}, pid ${String(process.pid)})`)
 
@@ -311,6 +323,7 @@ async function serveProfile(
     return 0
   } finally {
     schedules?.stop()
+    await mobile?.stop()
     host.dispose()
     await server.close()
     await runtime.teardown()
@@ -362,6 +375,32 @@ async function startSchedules(host: TurnHost, userDataPath: string): Promise<Hos
   })
   schedules.start()
   return schedules
+}
+
+/**
+ * Serve the paired phones from here while no app is open and the user asked
+ * for it (R7 step 1). The app's own listener takes over when it attaches.
+ */
+async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMobile> {
+  const [{ getSetting }, { mobileCompanionEnabled, startHostMobileServer }] = await Promise.all([
+    import('../storage/settings.ts'),
+    import('../mobile/host-mobile-server.ts'),
+  ])
+  const mobile = new HostMobile({
+    // A retiring host serves no phone: the newer app it makes way for does.
+    wanted: (): boolean =>
+      !host.isRetiring &&
+      mobileServedAfterQuit({
+        setting: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
+        companionEnabled: mobileCompanionEnabled(),
+      }),
+    appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
+    refreshProfile: (): Promise<void> => host.refreshProfile(true),
+    serve: (): ReturnType<typeof startHostMobileServer> => startHostMobileServer(),
+    log,
+  })
+  mobile.start()
+  return mobile
 }
 
 /**

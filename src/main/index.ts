@@ -24,6 +24,11 @@ import {
   schedulesCanRunWhileClosed,
   schedulesRunAfterQuit,
 } from './services/turn-host/host-schedules.ts'
+import {
+  MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
+  mobileCanStayConnectedWhileClosed,
+  mobileServedAfterQuit,
+} from './services/turn-host/host-mobile.ts'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type { TurnHostLink } from './services/turn-host/turn-host-link.ts'
 import { keptStoreWritesPath } from './services/turn-host/pending-store-writes.ts'
@@ -986,7 +991,14 @@ app
       },
       developerMode,
     )
-    void resumeMobileCompanion()
+    // With the phones kept connected after a quit, a host may still hold their
+    // port: start once it has let go (R7 step 1), or after the wait.
+    void (
+      mobileCanStayConnectedWhileClosed() &&
+      getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true
+        ? settledWithin(mobileHostAnswered.promise, HOST_HANDOVER_WAIT_MS)
+        : Promise.resolve()
+    ).then(resumeMobileCompanion)
     initUpdatePrompt(win)
     initCloseConfirm(win)
     setCloseConfirmContainerRuns(() => getContainerRunService().activeThreadIds())
@@ -1105,8 +1117,6 @@ app
       attachedHostLink()?.subscribe(turn.threadId, onMessage, onClose) ??
       null
     const foreignTurns = new ForeignTurnFollower(foreignTurnDependencies)
-    // Keep launch options even when no host is needed at startup: the user
-    // can turn on schedules in Settings before this session's first quit.
     const launch = {
       execPath: process.execPath,
       hostPath: turnHostPath(),
@@ -1133,6 +1143,8 @@ app
       // A host turn's background commands keep their task records here (H7).
       callTaskSupervisor: runHostTaskCall,
     }
+    // Preparing launch data is inert: a first opt-in during this session can
+    // start the host at quit without opening a connection at launch.
     scheduleHostLaunch = launch
     if (getSetting<unknown>('turnsRunInHost', false) === true) {
       const hostedLaunch = {
@@ -1194,6 +1206,15 @@ app
       const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
       // What the host ran while the app was closed is saved before a schedule is read.
       getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
+      // Only a host already running can hold the phones' port: not one this launch starts.
+      void link.ensureConnected().then(
+        () => {
+          mobileHostAnswered.resolve(undefined)
+        },
+        () => {
+          mobileHostAnswered.resolve(undefined)
+        },
+      )
       // An e2e run's scripted scenarios are set in the host too, which claims
       // host turns' responses; a test waits for the host before it sends one.
       if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
@@ -1207,6 +1228,8 @@ app
       getSetting<unknown>('turnsRunInHost', false) !== true &&
       ((schedulesCanRunWhileClosed() &&
         getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true) ||
+        (mobileCanStayConnectedWhileClosed() &&
+          getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true) ||
         existsSync(keptStoreWritesPath(app.getPath('userData'))))
     ) {
       // A host left running to fire schedules while the app was closed
@@ -1225,6 +1248,10 @@ app
       // Its runs' records are saved before a schedule is read, or a run it
       // made this minute would run again here.
       getAutomationService().holdTicksUntil(settledWithin(attached, HOST_HANDOVER_WAIT_MS))
+      // A host serving the phones closes its listener before it says attached.
+      void attached.finally(() => {
+        mobileHostAnswered.resolve(undefined)
+      })
     }
     stopFollowingForeignTurns = (): void => {
       foreignTurns.stop()
@@ -2725,6 +2752,12 @@ function attachedHostLink(): TurnHostLink | undefined {
 }
 /** How to start the profile's host, for schedules after a quit the user chose. */
 let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
+/**
+ * Settles once a host already running at launch has answered `attach`, which
+ * it does only after closing a phone listener it held while the app was
+ * closed (R7 step 1), or once none answered.
+ */
+const mobileHostAnswered = Promise.withResolvers<undefined>()
 /** SSH projects' turn hosts, when `turnsRunInHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
@@ -2791,20 +2824,24 @@ async function cleanupBeforeQuit(): Promise<void> {
   perfDumpCounters('quit')
   flushPerfTrace()
   getAutomationService().stop()
-  // After a quit the user chose, the profile's host fires the schedules until
-  // the app is back, if the user asked (R6 step 2). Its own minute clock
-  // waits for this process to be gone.
+  // After a quit the user chose, the profile's host fires the schedules (R6
+  // step 2) and serves the paired phones (R7 step 1) until the app is back,
+  // if the user asked. It waits for this process to be gone before either.
   if (
     quitAttended &&
     !quitInstallsUpdate() &&
     scheduleHostLaunch !== undefined &&
     hostLink?.ready !== true &&
     scheduleHostLink?.ready !== true &&
-    schedulesRunAfterQuit({
+    (schedulesRunAfterQuit({
       setting: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
       pluginEnabled: getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
       hasEnabledSchedules: getAutomationService().hasEnabledSchedules(),
-    })
+    }) ||
+      mobileServedAfterQuit({
+        setting: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
+        companionEnabled: getMobileCompanionState().enabled,
+      }))
   ) {
     startTurnHost(scheduleHostLaunch)
   }

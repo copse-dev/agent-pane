@@ -2215,6 +2215,13 @@
           3
         ]
       },
+      "settings:set-mobile-connected-while-closed": {
+        "api": "settings.setMobileConnectedWhileClosed",
+        "args": [
+          1,
+          1
+        ]
+      },
       "settings:set-schedules-run-while-closed": {
         "api": "settings.setSchedulesRunWhileClosed",
         "args": [

@@ -2902,8 +2902,8 @@
       "bytes": 155692
     },
     "mobile-auth-pairing-stopped.png": {
-      "sha256": "9e436e721072cc0becb7587206c2be0a6ca575fd8630810b947fbc5d3cc4eb4e",
-      "bytes": 213248
+      "sha256": "bbaa25be716af433254e68cf2a2a971a3d770869d04f8d6de1e502dc7a52527f",
+      "bytes": 217752
     },
     "mobile-auth-pairing.png": {
       "sha256": "bb82d9b9731bf261c7036c9ade218cf47691a92c24949eab040af13bd84f1d18",
@@ -4866,8 +4866,8 @@
       "bytes": 111449
     },
     "settings-experimental.png": {
-      "sha256": "63cf6c4f24deb70e9d0b3f561a910df339aaaca2af25725e17a791cf2d9c7079",
-      "bytes": 306189
+      "sha256": "8c99af5c29fa0c7392c4c651a0431d90b46fa72baf6a45c5a59e48af366042e9",
+      "bytes": 310797
     },
     "settings-explainers-browse-recovery.png": {
       "sha256": "22ecdbdcefbdd19400d0891461e709882952afa241a7dbd0cbcfff5b543d45b7",
@@ -4998,8 +4998,8 @@
       "bytes": 31593
     },
     "settings-mobile-companion.png": {
-      "sha256": "d1d0024e092cc8ef2c267f7796c51ff49e6463d0dfefb9443ad881b038fd03d8",
-      "bytes": 80826
+      "sha256": "d25059ce392482e4a410de6bcf0cbe512b59bbcac47d0b396edd069851433e33",
+      "bytes": 90754
     },
     "settings-model-parameters-glm-4-7-flash-page-2.png": {
       "sha256": "ddff137d4353a82a78b67be0661584d24d6b3aa636ba50541ff628d7bc0dc6d6",
