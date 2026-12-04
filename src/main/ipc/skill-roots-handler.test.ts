@@ -25,6 +25,10 @@ function harness(): {
     reload: 'manual',
   }
   const handler = createSkillRootsHandler(win, {
+    confirmRoots: async (_event, roots) => {
+      effects.push('confirm')
+      return !roots.includes('/declined')
+    },
     setSetting: async (key, value) => {
       effects.push(key)
       saved = value
@@ -61,7 +65,14 @@ describe('skills:set-roots sender boundary', () => {
     assert.deepEqual(h.effects, [])
     assert.equal(await h.handler({ senderFrame: h.mainFrame }, [' /extra ', '/extra']), h.sources)
     assert.deepEqual(h.saved(), ['/extra'])
-    assert.deepEqual(h.effects, ['skillPluginPaths', 'refresh', 'list'])
+    assert.deepEqual(h.effects, ['confirm', 'skillPluginPaths', 'refresh', 'list'])
+  })
+
+  it('changes nothing when the person declines the native confirmation', async () => {
+    const h = harness()
+    await assert.rejects(h.handler({ senderFrame: h.mainFrame }, ['/declined']), /not confirmed/)
+    assert.deepEqual(h.saved(), ['/original'])
+    assert.deepEqual(h.effects, ['confirm'])
   })
 
   it('accepts another registered app frame without weakening unregistered sender rejection', async () => {
@@ -75,13 +86,14 @@ describe('skills:set-roots sender boundary', () => {
     }
     assert.deepEqual(h.saved(), [])
     await assert.rejects(h.handler({ senderFrame: additional }, ['/attacker']), IpcValidationError)
-    assert.deepEqual(h.effects, ['skillPluginPaths', 'refresh', 'list'])
+    assert.deepEqual(h.effects, ['confirm', 'skillPluginPaths', 'refresh', 'list'])
   })
 
   it('does not refresh discovery after a failed settings write', async () => {
     const mainFrame = ipcFrame()
     const win = { isDestroyed: (): boolean => false, webContents: { mainFrame } }
     const handler = createSkillRootsHandler(win, {
+      confirmRoots: async () => true,
       setSetting: async () => {
         throw new Error('disk failure')
       },

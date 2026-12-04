@@ -102,6 +102,8 @@ const ELECTRON_SURFACE = [
   'src/main/services/close-confirm.ts',
   'src/main/services/update-prompt.ts',
   'src/main/services/user-alerts-electron.ts',
+  // Native permission confirmation is a desktop-only OS dialog adapter.
+  'src/main/services/native-human-confirmation.ts',
   'src/main/services/plugins/plugin-browser-panel.ts',
   'src/main/services/ssh-workspace/ssh-workspace-ipc.ts',
   // DEBUG BRANCH: patches `ipcMain.handle` to time every channel. It is by
@@ -481,7 +483,12 @@ export default ts.config(
     // `packages/*/bin/*.mjs` are the one-line executable shims a workspace
     // package's `bin` points at (`copse-review`): the same shape, for the same
     // reason.
-    files: ['tests/fixtures/*.mjs', 'tests/e2e/fixtures/*.mjs', 'packages/*/bin/*.mjs'],
+    files: [
+      'tests/fixtures/*.mjs',
+      'tests/e2e/fixtures/*.mjs',
+      'packages/*/bin/*.mjs',
+      'scripts/studio-pr-poller{,.test}.mjs',
+    ],
     extends: [ts.configs.disableTypeChecked],
     languageOptions: {
       sourceType: 'module',

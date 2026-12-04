@@ -5,6 +5,7 @@ import { $, $$, browser, expect } from '@wdio/globals'
 import type { Thread } from '@shared/types'
 import { resetUserData, seedStableWorkspace, writeSeedConfig } from './helpers/seed-config.ts'
 import { waitForAgentIdle } from './helpers.ts'
+import { submitComposer } from './helpers/composer.ts'
 import { expectAssistantReply, prepareMockTurn } from './helpers/mock-scenario.ts'
 import { saveFramedElementScreenshot, withCaptureFrame } from './helpers/screenshot.ts'
 
@@ -45,6 +46,24 @@ async function tagRows(): Promise<void> {
       row.setAttribute(probe, row.querySelector('.chat-title')?.textContent ?? '')
     }
   }, PROBE)
+}
+
+/**
+ * Tag the rows once the sidebar has settled: startup reads (PR refs, change
+ * summaries) may still redraw every row, which is not what this spec checks.
+ */
+async function tagSettledRows(): Promise<void> {
+  await tagRows()
+  let steadyChecks = 0
+  await browser.waitUntil(
+    async () => {
+      if ((await keptRows()).length === 3) return ++steadyChecks >= 3
+      steadyChecks = 0
+      await tagRows()
+      return false
+    },
+    { timeout: 10_000, interval: 150, timeoutMsg: 'the seeded sidebar rows kept redrawing' },
+  )
 }
 
 /** Titles of the rows still carrying the tag, so the nodes that were kept. */
@@ -112,11 +131,12 @@ describe('sidebar rows update in place', () => {
     const turn = await prepareMockTurn('Keep refactoring the loader', [
       { waitFor: 'finish', text: 'The loader now reads settings once.' },
     ])
-    await tagRows()
+    await tagSettledRows()
     await $(`.chat-row*=${HOVERED_TITLE}`).moveTo()
     expect(await hoveredRowTitle()).toBe(HOVERED_TITLE)
 
-    await $('.submit-btn').click()
+    // A human prompt crosses the protected review before it dispatches.
+    await submitComposer()
     await turn.waitForHold('finish')
     await browser.waitUntil(async () => rowIsRunning(WORKING_TITLE), {
       timeout: 10_000,

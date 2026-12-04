@@ -30,6 +30,7 @@
           "keys?",
           "payload",
           "projectId",
+          "reviewed",
           "threadId"
         ],
         "hello": [
@@ -83,6 +84,9 @@
         ],
         "stop-all": [
           "reason"
+        ],
+        "store-write-saved": [
+          "seq"
         ],
         "task-call-answer": [
           "id",
@@ -203,6 +207,7 @@
         "stopped-all": [],
         "store-write": [
           "changes",
+          "seq?",
           "store"
         ],
         "taken": [

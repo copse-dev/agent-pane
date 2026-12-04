@@ -43,6 +43,7 @@ import {
 } from '../exec/background-completion-wake.ts'
 import { writeHostDispatchRecord } from './host-dispatch-record.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
+import type { PendingStoreWrites } from './pending-store-writes.ts'
 import {
   TURN_HOST_PROTOCOL,
   type AppToHost,
@@ -60,6 +61,7 @@ import {
   NO_CAPABILITIES,
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
+import { reviewedRequest } from './reviewed-request.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -104,6 +106,12 @@ export interface TurnHostDependencies {
   idleMs?: number
   /** Read the profile again; the app wrote it (decision 5). */
   reloadProfile?: () => Promise<void>
+  /**
+   * Where a shared-store write waits while no app is attached, for the next
+   * app of this version to apply (R6 step 1). Without it, such a write is
+   * kept in this process's memory only.
+   */
+  pendingStoreWrites?: Pick<PendingStoreWrites, 'add' | 'peek' | 'saved' | 'size'>
   /** The dispatcher's dependencies; the in-process defaults when absent. */
   dispatcher?: AgentDispatcherDependencies
   /**
@@ -388,6 +396,17 @@ export class TurnHost {
       case 'profile-changed':
         this.profileStale = true
         return
+      case 'store-write-saved': {
+        // Only an app this host hands its kept writes to can say it saved them.
+        const state = this.clients.get(client)
+        if (
+          state?.version === this.deps.version &&
+          !state.probe &&
+          this.attachedClients.has(client)
+        )
+          this.deps.pendingStoreWrites?.saved(message.seq)
+        return
+      }
       case 'test-scenario':
         client.send({ t: 'test-scenario-result', id: message.id, ...this.testScenario(message.op) })
         return
@@ -653,11 +672,13 @@ export class TurnHost {
 
   /**
    * A turn wrote a shared profile store. The app owns those files: an attached
-   * app applies the change. With none, it stays in this process's memory only.
+   * app applies the change. With none, it waits for the next app to attach.
    */
   storeWrite(store: string, changes: ProfileStoreChange[]): void {
     if (this.joined === 0) {
-      this.deps.log(`no app attached: kept a write to ${store}.json in memory only`)
+      const pending = this.deps.pendingStoreWrites
+      if (pending) pending.add(store, changes)
+      else this.deps.log(`no app attached: kept a write to ${store}.json in memory only`)
       return
     }
     this.broadcastTo({ t: 'store-write', store, changes })
@@ -689,8 +710,17 @@ export class TurnHost {
       // Model calls go only to an app of this host's version, never to one
       // that only asked which version serves here.
       const state = this.clients.get(client)
-      if (state?.version === this.deps.version && !state.probe)
+      if (state?.version === this.deps.version && !state.probe) {
         this.deps.inferenceRelay?.attach(client)
+        // What turns wrote while no app was here: this app saves it now, and
+        // says so; until then the writes stay kept for the next app.
+        const pending = this.deps.pendingStoreWrites
+        if (pending && pending.size > 0) {
+          for (const { seq, store, changes } of pending.peek()) {
+            client.send({ t: 'store-write', store, changes, seq })
+          }
+        }
+      }
     }
     const byProject = new Map<string, string[]>()
     for (const turn of this.running.values()) {
@@ -822,7 +852,7 @@ export class TurnHost {
     const settled = Promise.withResolvers<undefined>()
     try {
       await this.withPrompts(projectId, threadId, stopped.signal, () =>
-        this.dispatcher.dispatch({ projectId, threadId, payload }),
+        this.dispatcher.dispatch(reviewedRequest(projectId, threadId, payload, message.reviewed)),
       )
       accept()
       this.settling.set(turnKey, settled.promise)
