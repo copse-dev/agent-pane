@@ -24,7 +24,12 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
-import { namesOwners, refusesHostChange, refusesOwnerThreads } from './host-store-write-policy.ts'
+import {
+  namesOwners,
+  refusesHostChange,
+  refusesOwnerThreads,
+  spendHostStartedRuns,
+} from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
@@ -379,7 +384,7 @@ export async function applyHostStoreWrite(
     if (store === 'config') {
       try {
         if (deleted) storageDelete(change.key)
-        else storageSet(change.key, change.value)
+        else storageSet(change.key, spendHostStartedRuns(store, change.key, current, change.value))
       } catch (error) {
         saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
       }
