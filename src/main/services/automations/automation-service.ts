@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type {
   AutomationFailureCode,
@@ -27,9 +27,13 @@ import type { AgentDispatchRequest } from '../agent-dispatcher.ts'
 import { getPluginService } from '../plugins/plugin-service.ts'
 import { storageGet, storageUpdate } from '../storage/storage.ts'
 import {
+  appendScheduledFirstUserMessage,
   createThread,
   deleteProjectThread,
+  getLatestThreadPlan,
+  getProjectThread,
   getThreadMeta,
+  loadAgentHistory,
   loadProjectThreadMetas,
   updateMetaOrThrow,
 } from '../thread-store.ts'
@@ -53,6 +57,7 @@ import { parseMcpToolName } from '../mcp/mcp-config.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { cronMatches, validateCronExpression } from './cron.ts'
 import { reviewAutomationPreparation } from './preparation-permission.ts'
+import { createAutomationBudget } from './automation-budget.ts'
 import {
   getTaskSupervisor,
   type EnqueueSupervisedTaskInput,
@@ -233,6 +238,8 @@ function isSchedule(value: unknown): value is AutomationSchedule {
   const permissions = value['permissions']
   const lastProblem = value['lastProblem']
   const blockedBy = value['lastWorktreeLimitBlockedBy']
+  const lastRunPromptDigest = value['lastRunPromptDigest']
+  const lastRunGrantClaimed = value['lastRunGrantClaimed']
   return (
     typeof value['id'] === 'string' &&
     typeof value['projectId'] === 'string' &&
@@ -241,6 +248,14 @@ function isSchedule(value: unknown): value is AutomationSchedule {
     typeof value['prompt'] === 'string' &&
     typeof value['model'] === 'string' &&
     typeof value['enabled'] === 'boolean' &&
+    (lastRunPromptDigest === undefined ||
+      (typeof lastRunPromptDigest === 'string' && /^[a-f0-9]{64}$/.test(lastRunPromptDigest))) &&
+    (lastRunGrantClaimed === undefined || typeof lastRunGrantClaimed === 'boolean') &&
+    (value['maxRunCostUsd'] === undefined ||
+      (typeof value['maxRunCostUsd'] === 'number' &&
+        Number.isFinite(value['maxRunCostUsd']) &&
+        value['maxRunCostUsd'] >= 0.01 &&
+        value['maxRunCostUsd'] <= 10_000)) &&
     (maxLiveWorktrees === undefined ||
       maxLiveWorktrees === 'unlimited' ||
       (typeof maxLiveWorktrees === 'number' &&
@@ -289,6 +304,12 @@ function minuteStamp(timestamp: number): number {
   return Math.floor(timestamp / 60_000)
 }
 
+function runPromptDigest(prompt: string, model: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify([prompt, model]))
+    .digest('hex')
+}
+
 export interface AutomationService {
   list(projectId: string): AutomationSchedule[]
   permissionOptions(): AutomationPermissionOption[]
@@ -302,6 +323,16 @@ export interface AutomationService {
     threadId: string,
     automation: NonNullable<Thread['automation']>,
   ): boolean
+  /** Atomically consume the one unattended grant scope for the frozen first turn. */
+  claimRunGrant(
+    projectId: string,
+    threadId: string,
+    automation: NonNullable<Thread['automation']>,
+    prompt: string,
+    model: string,
+  ): Promise<boolean>
+  /** Fail closed when the latest pending run thread is intentionally deleted. */
+  retireRunGrant(projectId: string, threadId: string): Promise<void>
   permissionPreferenceForThread(
     projectId: string,
     threadId: string,
@@ -315,7 +346,11 @@ export interface AutomationService {
   ): Promise<boolean>
   upsert(projectId: string, input: AutomationScheduleInput): Promise<AutomationSchedule>
   remove(projectId: string, scheduleId: string): Promise<void>
-  runNow(projectId: string, scheduleId: string): Promise<AutomationTriggerEvent>
+  runNow(
+    projectId: string,
+    scheduleId: string,
+    reviewed?: AutomationSchedule,
+  ): Promise<AutomationTriggerEvent>
   /**
    * Release every finished run's checkout that is safe to remove, through the
    * same path the scheduler uses, and report the runs that must stay.
@@ -421,7 +456,8 @@ export interface AutomationServiceDependencies {
 export type DispatchHeadlessTurn = (
   request: AgentDispatchRequest,
   host: AgentHost<StreamChunk>,
-) => Promise<void>
+  claim: () => Promise<boolean>,
+) => Promise<boolean> | Promise<void>
 
 export function createAutomationService(
   dependencies: AutomationServiceDependencies,
@@ -516,7 +552,32 @@ export function createAutomationService(
 
   async function replaceSchedule(next: AutomationSchedule): Promise<void> {
     await updateSchedules((schedules) => {
-      return [...schedules.filter((schedule) => schedule.id !== next.id), next]
+      const latest = schedules.find(
+        (schedule) => schedule.id === next.id && schedule.projectId === next.projectId,
+      )
+      // An edit may have read the row before the first turn consumed its grant.
+      // Carry the run record from the serialized write, not the edit's snapshot.
+      const merged: AutomationSchedule = latest
+        ? {
+            ...next,
+            ...(latest.lastRunAt !== undefined ? { lastRunAt: latest.lastRunAt } : {}),
+            ...(latest.lastCreatedThreadId !== undefined
+              ? { lastCreatedThreadId: latest.lastCreatedThreadId }
+              : {}),
+            ...(latest.lastRunPromptDigest !== undefined
+              ? { lastRunPromptDigest: latest.lastRunPromptDigest }
+              : {}),
+            ...(latest.lastRunGrantClaimed !== undefined
+              ? { lastRunGrantClaimed: latest.lastRunGrantClaimed }
+              : {}),
+          }
+        : next
+      return [
+        ...schedules.filter(
+          (schedule) => schedule.id !== next.id || schedule.projectId !== next.projectId,
+        ),
+        merged,
+      ]
     })
   }
 
@@ -574,8 +635,11 @@ export function createAutomationService(
     scheduleId: string,
     triggeredAt: number,
     threadId: string,
+    prompt: string,
+    model: string,
     signal?: AbortSignal,
   ): Promise<void> {
+    const digest = runPromptDigest(prompt, model)
     await updateSchedules((schedules) => {
       signal?.throwIfAborted()
       return schedules.map((schedule) => {
@@ -585,6 +649,8 @@ export function createAutomationService(
           updatedAt: Math.max(schedule.updatedAt, triggeredAt),
           lastRunAt: triggeredAt,
           lastCreatedThreadId: threadId,
+          lastRunPromptDigest: digest,
+          lastRunGrantClaimed: false,
         }
         delete updated.lastWorktreeLimitAt
         delete updated.lastWorktreeLimitBlockedBy
@@ -747,9 +813,9 @@ export function createAutomationService(
           pending.automation.triggeredAt !== automation.triggeredAt
         )
           return
-        await run.appendUserMessage(prompt)
+        await appendScheduledFirstUserMessage(projectId, threadId, prompt, automation)
         await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
-        await dispatch(
+        const accepted = await dispatch(
           {
             projectId,
             threadId,
@@ -764,9 +830,34 @@ export function createAutomationService(
               priorTodos: [],
               model,
             },
+            // The pristine transcript was committed above by main. This is a
+            // first turn, so freeze empty prior provider context; the scheduled
+            // prompt remains the separately protected outgoing `userContent`.
+            protectedHistory: [],
+            protectedPlan: null,
           },
           run.host,
+          async () => {
+            const [thread, history, plan] = await Promise.all([
+              getProjectThread(projectId, threadId),
+              loadAgentHistory(projectId, threadId),
+              getLatestThreadPlan(projectId, threadId),
+            ])
+            if (
+              !thread ||
+              thread.messages.length !== 1 ||
+              thread.messages[0]?.role !== 'user' ||
+              thread.messages[0].content !== prompt ||
+              history.length !== 0 ||
+              plan !== null
+            ) {
+              return false
+            }
+            return service.claimRunGrant(projectId, threadId, automation, prompt, model)
+          },
         )
+        if (accepted === false)
+          throw new Error('The scheduled first-turn grant is no longer available')
         await run.flush()
         const current = await getThreadMeta(projectId, threadId)
         if (
@@ -1006,6 +1097,11 @@ export function createAutomationService(
         createdAt: triggeredAt,
         updatedAt: triggeredAt,
       }
+      // Persist before publishing the draft: both renderer and headless starts
+      // must find the same allowance, including Run now and later continuations.
+      if (schedule.maxRunCostUsd !== undefined) {
+        await createAutomationBudget(schedule.projectId, threadId, schedule.maxRunCostUsd)
+      }
       await dependencies.createProjectThread(schedule.projectId, thread)
       if (signal.aborted) {
         await abandonLateRun(schedule.projectId, threadId, provenance)
@@ -1014,7 +1110,15 @@ export function createAutomationService(
       // The user may edit or delete the schedule while the filesystem work
       // above is pending. Merge only the run metadata into the current row;
       // never restore the stale snapshot that started this run.
-      await recordScheduleRun(schedule.projectId, schedule.id, triggeredAt, threadId, signal)
+      await recordScheduleRun(
+        schedule.projectId,
+        schedule.id,
+        triggeredAt,
+        threadId,
+        schedule.prompt,
+        schedule.model,
+        signal,
+      )
       signal.throwIfAborted()
       const event = {
         projectId: schedule.projectId,
@@ -1069,6 +1173,37 @@ export function createAutomationService(
             schedule.lastRunAt === automation.triggeredAt,
         )
     },
+    async claimRunGrant(projectId, threadId, automation, prompt, model) {
+      let claimed = false
+      const digest = runPromptDigest(prompt, model)
+      await updateSchedules((schedules) =>
+        schedules.map((schedule) => {
+          if (
+            schedule.projectId !== projectId ||
+            schedule.id !== automation.scheduleId ||
+            schedule.lastCreatedThreadId !== threadId ||
+            schedule.lastRunAt !== automation.triggeredAt ||
+            schedule.lastRunPromptDigest !== digest ||
+            schedule.lastRunGrantClaimed !== false
+          )
+            return schedule
+          claimed = true
+          return { ...schedule, lastRunGrantClaimed: true }
+        }),
+      )
+      return claimed
+    },
+    async retireRunGrant(projectId, threadId) {
+      await updateSchedules((schedules) =>
+        schedules.map((schedule) =>
+          schedule.projectId === projectId &&
+          schedule.lastCreatedThreadId === threadId &&
+          schedule.lastRunGrantClaimed === false
+            ? { ...schedule, lastRunGrantClaimed: true }
+            : schedule,
+        ),
+      )
+    },
     permissionPreferenceForThread(projectId, threadId, automation, permission) {
       const schedule = service
         .list(projectId)
@@ -1110,6 +1245,15 @@ export function createAutomationService(
     },
     async upsert(projectId, input) {
       validateCronExpression(input.cron)
+      if (
+        input.maxRunCostUsd !== undefined &&
+        input.maxRunCostUsd !== null &&
+        (!Number.isFinite(input.maxRunCostUsd) ||
+          input.maxRunCostUsd < 0.01 ||
+          input.maxRunCostUsd > 10_000)
+      ) {
+        throw new Error('Model allowance must be between $0.01 and $10,000')
+      }
       const existing = input.id
         ? readSchedules().find(
             (schedule) => schedule.id === input.id && schedule.projectId === projectId,
@@ -1117,6 +1261,8 @@ export function createAutomationService(
         : undefined
       if (input.id && !existing) throw new Error('Automation schedule not found in this project')
       const now = dependencies.now()
+      const maxRunCostUsd =
+        input.maxRunCostUsd === undefined ? existing?.maxRunCostUsd : input.maxRunCostUsd
       const maxLiveWorktrees = input.maxLiveWorktrees ?? existing?.maxLiveWorktrees ?? 1
       const permissions = normalizePermissions(input.permissions ?? existing?.permissions ?? [])
       const selectable = new Set(
@@ -1147,6 +1293,7 @@ export function createAutomationService(
         prompt: input.prompt.trim(),
         model: input.model.trim(),
         enabled: input.enabled,
+        ...(maxRunCostUsd != null ? { maxRunCostUsd } : {}),
         maxLiveWorktrees,
         ...(permissions.length > 0 ? { permissions } : {}),
         createdAt: existing?.createdAt ?? now,
@@ -1154,6 +1301,12 @@ export function createAutomationService(
         ...(existing?.lastRunAt !== undefined ? { lastRunAt: existing.lastRunAt } : {}),
         ...(existing?.lastCreatedThreadId !== undefined
           ? { lastCreatedThreadId: existing.lastCreatedThreadId }
+          : {}),
+        ...(existing?.lastRunPromptDigest !== undefined
+          ? { lastRunPromptDigest: existing.lastRunPromptDigest }
+          : {}),
+        ...(existing?.lastRunGrantClaimed !== undefined
+          ? { lastRunGrantClaimed: existing.lastRunGrantClaimed }
           : {}),
         ...(existing?.lastWorktreeLimitAt !== undefined &&
         maxLiveWorktrees === (existing.maxLiveWorktrees ?? 1)
@@ -1207,10 +1360,13 @@ export function createAutomationService(
         healthListeners.delete(listener)
       }
     },
-    async runNow(projectId, scheduleId) {
+    async runNow(projectId, scheduleId, reviewed) {
       if (!dependencies.isPluginEnabled()) throw new Error('Enable the automations plugin first')
       const schedule = service.list(projectId).find((candidate) => candidate.id === scheduleId)
       if (!schedule) throw new Error('Automation schedule not found in this project')
+      if (reviewed && JSON.stringify(schedule) !== JSON.stringify(reviewed)) {
+        throw new Error('Automation changed during confirmation; review it again')
+      }
       return trigger(schedule, dependencies.now(), 'manual')
     },
     async cleanupRuns(projectId, scheduleId) {

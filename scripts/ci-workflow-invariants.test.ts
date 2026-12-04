@@ -2498,7 +2498,7 @@ describe('Copse Reviewer workflow invariants', () => {
     assert.match(modelBenchWorkflow, /REVIEW_PROVIDER=openrouter/)
     assert.match(
       modelBenchWorkflow,
-      /REVIEW_MODEL="openai\/gpt-6-\$\{REVIEW_PROFILE#openrouter-\}"/,
+      /if \[\[ "\$REVIEW_PROFILE" == openrouter-sol \]\]; then\s+REVIEW_MODEL=openai\/gpt-6\.2-sol\s+else\s+REVIEW_MODEL=openai\/gpt-6-luna\s+fi/,
     )
     assert.match(modelBenchWorkflow, /REVIEW_MAX_STEPS=12/)
     assert.match(modelBenchWorkflow, /REVIEW_MAX_VERIFY=3/)
