@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { nativeConfirmationPages } from './native-confirmation-pages.ts'
-import { workspaceTrustDetail } from './workspace-trust-detail.ts'
+import { reviewableWorkspaceTrustDetail, workspaceTrustDetail } from './workspace-trust-detail.ts'
 
 describe('native workspace trust detail', () => {
+  it('allows three complete pages and refuses a fourth before review', () => {
+    const allowed = reviewableWorkspaceTrustDetail(
+      '/project',
+      { command: 'x'.repeat(2500) },
+      [],
+      true,
+    )
+    assert.ok(allowed)
+    assert.equal(nativeConfirmationPages(allowed).length, 3)
+    assert.equal(
+      reviewableWorkspaceTrustDetail('/project', { command: 'x'.repeat(3000) }, [], true),
+      null,
+    )
+  })
+
   it('discloses account filesystem and network access when no sandbox is active', () => {
     const detail = workspaceTrustDetail('/workspace/project', [], [], false)
     assert.ok(detail.includes("Project configuration can run commands with your account's access."))

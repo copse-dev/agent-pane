@@ -1,3 +1,5 @@
+import { nativeConfirmationPages } from './native-confirmation-pages.ts'
+
 /** Main-owned trust copy: project-controlled values must remain visibly escaped. */
 export function workspaceTrustDetail(
   root: string,
@@ -25,4 +27,15 @@ export function workspaceTrustDetail(
     ),
     `MCP configuration: ${safeJson(configs)}`,
   ].join('\n')
+}
+
+/** Refuse oversized trust decisions before opening any native review page. */
+export function reviewableWorkspaceTrustDetail(
+  root: string,
+  configs: unknown,
+  hooks: readonly { event: string; command: string }[],
+  sandboxEnabled: boolean,
+): string | null {
+  const detail = workspaceTrustDetail(root, configs, hooks, sandboxEnabled)
+  return nativeConfirmationPages(detail).length <= 3 ? detail : null
 }

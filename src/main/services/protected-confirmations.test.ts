@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   PROTECTED_CONFIRMATIONS_SETTING,
+  ordinarySendSkipsReview,
   protectedConfirmationsEnabled,
 } from './protected-confirmations.ts'
 import { setSetting } from './storage/settings.ts'
@@ -14,6 +15,13 @@ import { parseRendererWritableSetting } from './storage/settings-writable.ts'
 import { refusesHostChange } from './turn-host/host-store-write-policy.ts'
 
 describe('protected confirmations', () => {
+  it('only skips ordinary Send review when opted out, never for agent-managed execution', () => {
+    assert.equal(ordinarySendSkipsReview(undefined, false), true)
+    assert.equal(ordinarySendSkipsReview(undefined, true), false)
+    assert.equal(ordinarySendSkipsReview('agent', false), false)
+    assert.equal(ordinarySendSkipsReview('agent', true), false)
+  })
+
   it('is off until the stored setting turns it on', async () => {
     const previous = process.env['COPSE_DIR']
     process.env['COPSE_DIR'] = mkdtempSync(join(tmpdir(), 'protected-confirmations-'))

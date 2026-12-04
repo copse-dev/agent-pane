@@ -464,7 +464,9 @@ describe('real paired browser chat with the desktop window closed', function () 
                   },
                 },
               ],
-              expectToolResults: [{ name: 'run_shell' }],
+              expectToolResults: [
+                { name: 'run_shell', includes: 'User rejected the run_shell tool call.' },
+              ],
             },
             {
               text: 'The phone declined the profile read.',

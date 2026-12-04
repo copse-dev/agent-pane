@@ -39,8 +39,7 @@ import {
 import { storageGet } from '../services/storage/storage.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { nativeConfirmationPages } from '../services/native-confirmation-pages.ts'
-import { workspaceTrustDetail } from '../services/workspace-trust-detail.ts'
+import { reviewableWorkspaceTrustDetail } from '../services/workspace-trust-detail.ts'
 import { isProjectSandboxEnabled } from '../project-sandbox/spawn.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import {
@@ -64,8 +63,8 @@ function workspaceTrustConfirmation(
   configs: unknown,
   hooks: readonly { event: string; command: string }[],
 ): { title: string; detail: string; approveLabel: string } {
-  const details = workspaceTrustDetail(root, configs, hooks, isProjectSandboxEnabled())
-  if (nativeConfirmationPages(details).length > 3)
+  const details = reviewableWorkspaceTrustDetail(root, configs, hooks, isProjectSandboxEnabled())
+  if (details === null)
     throw new IpcValidationError('Project trust details are too long to confirm safely')
   return { title: 'Trust this project?', detail: details, approveLabel: 'Trust project' }
 }

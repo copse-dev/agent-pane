@@ -162,14 +162,30 @@ function diffLines(
     (before ?? []).every(isPrimitive)
   ) {
     const prev = before ?? []
-    const added = after.filter((item) => !prev.some((old) => old === item))
-    const removed = prev.filter((item) => !after.some((now) => now === item))
-    // Lists may be ordered arguments or contain duplicates. If both sides
-    // have entries, show the complete sequence rather than a set-style delta.
-    if ((prev.length === 0 || after.length === 0) && (added.length > 0 || removed.length > 0)) {
-      for (const item of removed) out.push(`${label}: removed ${show(item)}`)
-      for (const item of added) out.push(`${label}: added ${show(item)}`)
-      return
+    // Describe one exact ordered splice. Unchanged prefixes/suffixes need
+    // not be re-confirmed; indices preserve duplicates and argument order.
+    if (prev.length > 0 && after.length > 0) {
+      let start = 0
+      while (start < prev.length && start < after.length && prev[start] === after[start]) start += 1
+      let beforeEnd = prev.length
+      let afterEnd = after.length
+      while (beforeEnd > start && afterEnd > start && prev[beforeEnd - 1] === after[afterEnd - 1]) {
+        beforeEnd -= 1
+        afterEnd -= 1
+      }
+      if (start > 0 || beforeEnd < prev.length || afterEnd < after.length) {
+        out.push(
+          `${label} (replace at index ${String(start)}): ${show(prev.slice(start, beforeEnd))} → ${show(after.slice(start, afterEnd))}`,
+        )
+        return
+      }
+    } else {
+      const items = prev.length > 0 ? prev : after
+      if (items.length > 0) {
+        const operation = prev.length > 0 ? 'removed' : 'added'
+        out.push(`${label}: ${operation} ${show(items.length === 1 ? items[0] : items)}`)
+        return
+      }
     }
   }
   out.push(`${label}: ${show(before)} → ${show(after)}`)

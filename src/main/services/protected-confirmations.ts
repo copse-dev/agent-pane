@@ -6,3 +6,11 @@ export const PROTECTED_CONFIRMATIONS_SETTING = 'protectedConfirmationsEnabled'
 export function protectedConfirmationsEnabled(): boolean {
   return getSetting<boolean>(PROTECTED_CONFIRMATIONS_SETTING, false)
 }
+
+/** The ordinary Send opt-out never applies to agent-managed execution. */
+export function ordinarySendSkipsReview(
+  executionMode: 'agent' | undefined,
+  reviewEnabled: boolean,
+): boolean {
+  return !reviewEnabled && executionMode !== 'agent'
+}

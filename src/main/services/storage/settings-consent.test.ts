@@ -16,6 +16,28 @@ function stored(values: Record<string, unknown>): (key: string) => unknown {
 }
 
 describe('settings consent boundary', () => {
+  it('keeps small edits and clearing an existing long allow-list reviewable', () => {
+    const before = Array.from({ length: 160 }, (_, index) => `cmd${String(index).padStart(4, '0')}`)
+    for (const after of [[...before, 'new-command'], before.slice(1), []]) {
+      assert.ok(settingsConsentDetail({ trustedShellCommands: after }, () => before))
+    }
+    assert.equal(
+      settingsConsentDetail({ trustedShellCommands: [...before, 'new-command'] }, () => before),
+      'Allow these Copse setting changes?\n\ntrustedShellCommands (replace at index 160): [] → ["new-command"]',
+    )
+    assert.equal(
+      settingsConsentDetail({ trustedShellCommands: before.slice(1) }, () => before),
+      'Allow these Copse setting changes?\n\ntrustedShellCommands (replace at index 0): ["cmd0000"] → []',
+    )
+  })
+
+  it('preserves duplicates and exact position when describing a list edit', () => {
+    assert.equal(
+      settingsConsentDetail({ trustedShellCommands: ['same'] }, () => ['same', 'same']),
+      'Allow these Copse setting changes?\n\ntrustedShellCommands (replace at index 1): ["same"] → []',
+    )
+  })
+
   it('allows presentation-only updates without a native prompt', () => {
     assert.equal(settingsConsentDetail({ theme: 'dark', fontSize: 16 }), null)
   })

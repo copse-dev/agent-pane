@@ -274,7 +274,10 @@ import {
   unreviewedPromptSubmission,
   withProtectedPromptText,
 } from './windows/protected-prompt-review.ts'
-import { protectedConfirmationsEnabled } from './services/protected-confirmations.ts'
+import {
+  ordinarySendSkipsReview,
+  protectedConfirmationsEnabled,
+} from './services/protected-confirmations.ts'
 import {
   consumeProtectedPromptMessageAppend,
   hasProtectedPromptMessageAppend,
@@ -2036,20 +2039,22 @@ app
             const protectedInputs = await freezeProtectedInputs(projectId, threadId, thread ?? null)
             // Default desktop Send does not show a second window. Machine,
             // delegated and recovery prompts still go through protected review.
-            const submission =
-              !protectedConfirmationsEnabled() && payload.executionMode !== 'agent'
-                ? unreviewedPromptSubmission(payload.userContent)
-                : await protectedPromptReview.review(win, {
-                    projectId,
-                    threadId,
-                    content: payload.userContent,
-                    ...(payload.model !== undefined ? { model: payload.model } : {}),
-                    ...(optimistic?.attachments !== undefined
-                      ? { attachments: optimistic.attachments }
-                      : {}),
-                    context: protectedPromptContext(payload, protectedInputs),
-                    kind: 'human',
-                  })
+            const submission = ordinarySendSkipsReview(
+              payload.executionMode,
+              protectedConfirmationsEnabled(),
+            )
+              ? unreviewedPromptSubmission(payload.userContent)
+              : await protectedPromptReview.review(win, {
+                  projectId,
+                  threadId,
+                  content: payload.userContent,
+                  ...(payload.model !== undefined ? { model: payload.model } : {}),
+                  ...(optimistic?.attachments !== undefined
+                    ? { attachments: optimistic.attachments }
+                    : {}),
+                  context: protectedPromptContext(payload, protectedInputs),
+                  kind: 'human',
+                })
             if (!submission) return 'cancelled'
             const reviewedContent = withProtectedPromptText(payload.userContent, submission.text)
             const preserveOptimisticDisplay =
