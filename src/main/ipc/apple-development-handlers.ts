@@ -34,14 +34,10 @@ async function confirmAppleHostAction(
   action: string,
 ): Promise<void> {
   const root = await realpath((await resolveThreadExecutionContext(projectId, threadId)).root)
-  if (!unsandboxedHostApprovals.has('apple-tooling', root)) {
-    const confirmed = await confirmHighRiskAction(
-      sender,
-      hostToolingConfirmation('apple', action, root),
-    )
-    if (!confirmed) throw new Error('Apple Development operation was not confirmed')
-    unsandboxedHostApprovals.add('apple-tooling', root)
-  }
+  const ask = (): Promise<boolean> =>
+    confirmHighRiskAction(sender, hostToolingConfirmation('apple', action, root))
+  if (!(await unsandboxedHostApprovals.confirm('apple-tooling', root, ask)))
+    throw new Error('Apple Development operation was not confirmed')
   if ((await realpath((await resolveThreadExecutionContext(projectId, threadId)).root)) !== root) {
     throw new Error('The Apple Development checkout changed during confirmation')
   }

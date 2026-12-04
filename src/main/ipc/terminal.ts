@@ -162,17 +162,11 @@ export function initTerminal(win: BrowserWindow): () => void {
         !resolveSshHostForWorkspaceRoot(projectRoot) &&
         !spawnRunsOnSshTarget(execution.root) &&
         isProjectSandboxEnabled()
-      // An unconfined PTY is a high-risk action, asked in Copse's own window
-      // once per folder per run. Once one is open the renderer can type into
-      // it, so asking again for a second tab in the same folder protects nothing.
-      if (!confined && !unsandboxedHostApprovals.has('terminal', execution.root)) {
-        const confirmed = await confirmHighRiskAction(
-          event.sender,
-          unsandboxedTerminalConfirmation(execution.root),
-        )
-        if (!confirmed) throw new Error('Terminal access was not confirmed')
-        unsandboxedHostApprovals.add('terminal', execution.root)
-      }
+      // Asked once per folder per run: an open terminal already takes typed input.
+      const ask = (): Promise<boolean> =>
+        confirmHighRiskAction(event.sender, unsandboxedTerminalConfirmation(execution.root))
+      if (!confined && !(await unsandboxedHostApprovals.confirm('terminal', execution.root, ask)))
+        throw new Error('Terminal access was not confirmed')
       const create = async (): Promise<{
         sessionId: string
         checkoutMode: Awaited<ReturnType<typeof resolveTerminalRoot>>['checkoutMode']

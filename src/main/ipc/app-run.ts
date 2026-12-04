@@ -38,14 +38,10 @@ export function initAppRun(win: BrowserWindow): () => void {
     action: string,
   ): Promise<void> {
     const root = await service.confirmationRoot(owner)
-    if (!unsandboxedHostApprovals.has('app-tooling', root)) {
-      const confirmed = await confirmHighRiskAction(
-        sender,
-        hostToolingConfirmation('app', action, root),
-      )
-      if (!confirmed) throw new Error('App operation was not confirmed')
-      unsandboxedHostApprovals.add('app-tooling', root)
-    }
+    const ask = (): Promise<boolean> =>
+      confirmHighRiskAction(sender, hostToolingConfirmation('app', action, root))
+    if (!(await unsandboxedHostApprovals.confirm('app-tooling', root, ask)))
+      throw new Error('App operation was not confirmed')
     if ((await service.confirmationRoot(owner)) !== root) {
       throw new Error('The app checkout changed during confirmation')
     }

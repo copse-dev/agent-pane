@@ -6,8 +6,8 @@ import { getAutomationService } from '../services/automations/automation-service
 import { getBranchCiAutomationService } from '../services/automations/branch-ci-automation-service.ts'
 import { getProjectRoot } from '../services/workspace.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import { automationGrantConfirmation } from '../services/high-risk-confirmations.ts'
+import { confirmStep } from '../windows/high-risk-confirm.ts'
+import { automationSaveStep } from '../services/high-risk-steps.ts'
 
 const zAutomationPermission = z.union([
   z.object({
@@ -143,31 +143,11 @@ export function registerAutomationHandlers(win: BrowserWindow): void {
       maxLiveWorktrees: input.maxLiveWorktrees ?? existing?.maxLiveWorktrees ?? 1,
       ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     }
-    const { prompt, ...reviewSummary } = reviewed
-    // An unattended automation that gains a tool grant uses it with no prompt,
-    // so a new grant is asked about in Copse's own window, which then stands
-    // in for the ordinary save confirmation.
-    const grant = automationGrantConfirmation(
-      reviewed.name,
-      existing?.permissions ?? [],
-      reviewed.permissions,
-      {
-        project: getProjectRoot(projectId) ?? projectId,
-        cron: reviewed.cron,
-        model: reviewed.model,
-        prompt,
-        maxLiveWorktrees: reviewed.maxLiveWorktrees,
-        maxRunCostUsd: reviewed.maxRunCostUsd,
-      },
-    )
-    const confirmed = grant
-      ? await confirmHighRiskAction(event.sender, grant)
-      : await confirmNativeAction(event.sender, {
-          title: 'Save automation?',
-          detail: `Project: ${JSON.stringify(getProjectRoot(projectId))}\n\nThis automation may run unattended. Confirm its schedule, prompt, model, permissions and model allowance:\n\n${JSON.stringify(reviewSummary, null, 2)}\n\nPrompt:\n${prompt}`,
-          approveLabel: 'Save automation',
-        })
-    if (!confirmed) throw new Error('Automation was not confirmed')
+    const step = automationSaveStep(reviewed, existing?.permissions ?? [], {
+      id: projectId,
+      root: getProjectRoot(projectId),
+    })
+    if (!(await confirmStep(event.sender, step))) throw new Error('Automation was not confirmed')
     return service.upsert(projectId, reviewed)
   })
   ipcMain.handle(

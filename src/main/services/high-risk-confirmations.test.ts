@@ -102,6 +102,20 @@ describe('high-risk confirmation text', () => {
     assert.equal(once.has('app-tooling', '/a'), false)
   })
 
+  it('asks once per run, remembering only a yes', async () => {
+    const once = new OncePerRun()
+    const answers = [false, true]
+    let asked = 0
+    const ask = (): Promise<boolean> => {
+      asked += 1
+      return Promise.resolve(answers.shift() ?? false)
+    }
+    assert.equal(await once.confirm('terminal', '/a', ask), false)
+    assert.equal(await once.confirm('terminal', '/a', ask), true)
+    assert.equal(await once.confirm('terminal', '/a', ask), true)
+    assert.equal(asked, 2)
+  })
+
   it('asks before turning a saved stdio server back on, not a remote one', () => {
     assert.deepEqual(
       enableMcpServerConfirmation({

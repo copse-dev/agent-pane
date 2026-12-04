@@ -5,12 +5,11 @@ import {
   settingsUpdateSchema,
   updateSettings,
 } from '../services/storage/settings-transaction.ts'
-import { settingsConsentDetail } from '../services/storage/settings-consent.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import { confirmHighRiskAction, confirmStep } from '../windows/high-risk-confirm.ts'
+import { providerSaveStep } from '../services/high-risk-steps.ts'
 import {
-  confirmHighRiskSettingChanges,
-  settingsOutsideHighRisk,
+  confirmSettingsWrite,
   trustedAcpAgentsWrite,
 } from '../services/storage/high-risk-settings.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
@@ -121,19 +120,6 @@ const SKILLS_RELOAD_KEYS = new Set([
 ])
 
 /**
- * The part of a settings write that could start code or send credentials
- * elsewhere is confirmed in Copse's own window (`high-risk-settings.ts`).
- */
-function confirmHighRiskSettings(
-  sender: WebContents,
-  changes: Record<string, unknown>,
-): Promise<boolean> {
-  return confirmHighRiskSettingChanges(changes, getRegisteredSetting, (confirmation) =>
-    confirmHighRiskAction(sender, confirmation),
-  )
-}
-
-/**
  * Ask the user to approve a renderer settings write. The prompt lists only what
  * the write changes against the stored values, so it is re-checked after the
  * answer: if another write landed while the dialog was open, the user is shown
@@ -144,17 +130,10 @@ async function confirmSettingsChange(
   title: string,
   changes: Record<string, unknown>,
 ): Promise<boolean> {
-  if (!(await confirmHighRiskSettings(sender, changes))) return false
-  // Keys just confirmed in Copse's own window are not asked about twice.
-  const rest = settingsOutsideHighRisk(changes, getRegisteredSetting)
-  let shown: string | null = null
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const detail = settingsConsentDetail(rest, getRegisteredSetting)
-    if (detail === null || detail === shown) return true
-    if (!(await confirmNativeAction(sender, { title, detail }))) return false
-    shown = detail
-  }
-  return settingsConsentDetail(rest, getRegisteredSetting) === shown
+  return confirmSettingsWrite(changes, getRegisteredSetting, {
+    window: (confirmation) => confirmHighRiskAction(sender, confirmation),
+    native: (detail) => confirmNativeAction(sender, { title, detail }),
+  })
 }
 
 export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegistry): void {
@@ -495,41 +474,8 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   ipcMain.handle('settings:save-extra-provider', async (event, record: unknown) => {
     assertMainFrameSender(event, win)
     const parsed = parseIpcArgs(storedExtraProviderSchema.partial({ slug: true }), [record])
-    // A new or changed endpoint receives prompts and the provider's stored API
-    // key, so it is confirmed in Copse's own window whatever the experimental
-    // switch says. Other provider edits (models, pricing, label) are not.
     const existing = parsed.slug === undefined ? null : getResolvedExtraProvider(parsed.slug)
-    if (
-      parsed.baseUrl !== undefined &&
-      parsed.baseUrl !== existing?.baseUrl &&
-      !(await confirmHighRiskAction(event.sender, {
-        title: existing ? 'Send this provider’s requests somewhere new?' : 'Add a model provider?',
-        summary:
-          'Copse will send prompts, and any API key saved for this provider, to this address. Only continue if you trust it.',
-        rows: [
-          {
-            label: 'Provider',
-            value: parsed.label ?? existing?.label ?? parsed.slug ?? 'New provider',
-          },
-          existing?.baseUrl
-            ? { label: 'Endpoint', value: parsed.baseUrl, previous: existing.baseUrl }
-            : { label: 'Endpoint', value: parsed.baseUrl },
-        ],
-        approveLabel: 'Save provider',
-      }))
-    )
-      throw new IpcValidationError('Provider endpoint was not confirmed')
-    // A changed endpoint was just confirmed in Copse's own window; ask the
-    // ordinary question only for edits that left the endpoint alone.
-    const endpointConfirmed = parsed.baseUrl !== undefined && parsed.baseUrl !== existing?.baseUrl
-    if (
-      !endpointConfirmed &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Save model provider?',
-        detail: `Save this provider configuration? Requests to its endpoint may include prompts and its stored API key.\n\n${JSON.stringify(parsed, null, 2)}`,
-        approveLabel: 'Save provider',
-      }))
-    )
+    if (!(await confirmStep(event.sender, providerSaveStep(parsed, existing))))
       throw new IpcValidationError('Provider configuration was not confirmed')
     const provider: Parameters<typeof saveExtraProvider>[0] = {}
     if (parsed.slug !== undefined) provider.slug = parsed.slug

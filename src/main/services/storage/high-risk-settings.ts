@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { HighRiskConfirmation, HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
 import { registeredAcpAgentsSchema } from './settings-writable.ts'
+import { settingsConsentDetail } from './settings-consent.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
 import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
 import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
@@ -439,4 +440,31 @@ export async function confirmHighRiskSettingChanges(
     shown = key
   }
   return JSON.stringify(highRiskSettingRows(changes, current)) === shown
+}
+
+/**
+ * Ask about a renderer settings write: its high-risk part in Copse's own
+ * window, then the rest with the ordinary native confirmation, so no key is
+ * asked about twice. The native detail lists only what the write changes
+ * against the stored values, so it is re-checked after each answer; after
+ * three rounds the write is allowed only if the last detail shown still stands.
+ */
+export async function confirmSettingsWrite(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+  ask: {
+    window: (confirmation: HighRiskConfirmation) => Promise<boolean>
+    native: (detail: string) => Promise<boolean>
+  },
+): Promise<boolean> {
+  if (!(await confirmHighRiskSettingChanges(changes, current, ask.window))) return false
+  const rest = settingsOutsideHighRisk(changes, current)
+  let shown: string | null = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const detail = settingsConsentDetail(rest, current)
+    if (detail === null || detail === shown) return true
+    if (!(await ask.native(detail))) return false
+    shown = detail
+  }
+  return settingsConsentDetail(rest, current) === shown
 }

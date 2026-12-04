@@ -232,7 +232,7 @@ export function environmentPermissionsConfirmation(
   }
 }
 
-type AutomationPermission =
+export type AutomationPermission =
   | { kind: 'copse-action' | 'mcp-tool'; toolName: string }
   | { kind: 'worktree-preparation'; toolName: 'prepare_worktree'; directory: string }
 
@@ -358,6 +358,14 @@ export class OncePerRun {
 
   add(scope: string, key: string): void {
     this.approved.add(`${scope}\0${key}`)
+  }
+
+  /** Ask unless already answered yes this run; a yes is remembered. */
+  async confirm(scope: string, key: string, ask: () => Promise<boolean>): Promise<boolean> {
+    if (this.has(scope, key)) return true
+    if (!(await ask())) return false
+    this.add(scope, key)
+    return true
   }
 }
 

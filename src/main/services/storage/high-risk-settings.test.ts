@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   confirmHighRiskSettingChanges,
+  confirmSettingsWrite,
   highRiskSettingRows,
   settingsOutsideHighRisk,
   trustedAcpAgentsWrite,
@@ -403,5 +404,40 @@ describe('settingsOutsideHighRisk', () => {
       settingsOutsideHighRisk({ mcpAutoAllowReadOnly: true, uiFontScale: 1.1 }, () => undefined),
       { uiFontScale: 1.1 },
     )
+  })
+})
+
+describe('confirmSettingsWrite', () => {
+  const changes = { mcpAutoAllowReadOnly: true, uiFontScale: 1.1 }
+
+  it('asks the high-risk keys in the window and never again natively', async () => {
+    const windows: string[][] = []
+    const details: string[] = []
+    const allowed = await confirmSettingsWrite(changes, () => undefined, {
+      window: (confirmation) => {
+        windows.push(confirmation.rows.map((row) => row.label))
+        return Promise.resolve(true)
+      },
+      native: (detail) => {
+        details.push(detail)
+        return Promise.resolve(true)
+      },
+    })
+    assert.equal(allowed, true)
+    assert.equal(windows.length, 1)
+    assert.ok(details.every((detail) => !detail.includes('mcpAutoAllowReadOnly')))
+  })
+
+  it('stops at a declined window without the native question', async () => {
+    let nativeAsked = false
+    const allowed = await confirmSettingsWrite(changes, () => undefined, {
+      window: () => Promise.resolve(false),
+      native: () => {
+        nativeAsked = true
+        return Promise.resolve(true)
+      },
+    })
+    assert.equal(allowed, false)
+    assert.equal(nativeAsked, false)
   })
 })

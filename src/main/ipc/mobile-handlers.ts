@@ -2,8 +2,8 @@ import { ipcMain, shell, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { assertMainFrameSender, IpcValidationError, parseIpcArgs } from './ipc-guards.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import { mobileControlConfirmation } from '../services/high-risk-confirmations.ts'
+import { confirmStep } from '../windows/high-risk-confirm.ts'
+import { mobileAccessStep, mobilePairingStep } from '../services/high-risk-steps.ts'
 import {
   mobileDeviceAccessArgsSchema,
   mobileInviteSchema,
@@ -53,22 +53,8 @@ export function registerMobileHandlers(win: BrowserWindow): void {
   ipcMain.handle('mobile:set-device-access', async (event, ...args) => {
     assertMainFrameSender(event, win)
     const [id, access] = parseIpcArgs(mobileDeviceAccessArgsSchema, args)
-    if (
-      access === 'control' &&
-      !(await confirmHighRiskAction(event.sender, mobileControlConfirmation('Paired phone')))
-    ) {
+    if (!(await confirmStep(event.sender, mobileAccessStep(id, access))))
       throw new IpcValidationError('Mobile device access was not confirmed')
-    }
-    if (
-      access !== 'control' &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Change mobile device access?',
-        detail: `Give device ${id} ${access} access to Copse?`,
-        approveLabel: 'Grant access',
-      }))
-    ) {
-      throw new IpcValidationError('Mobile device access was not confirmed')
-    }
     setMobileDeviceAccess(id, access)
   })
   ipcMain.handle('mobile:revoke-device', (event, rawId: unknown) => {
@@ -80,21 +66,9 @@ export function registerMobileHandlers(win: BrowserWindow): void {
     assertMainFrameSender(event, win)
     const [decision, code, pairingId, rootTrusted] = parseIpcArgs(mobilePairingArgsSchema, args)
     if (
-      decision === 'control' &&
-      !(await confirmHighRiskAction(event.sender, mobileControlConfirmation('New phone', code)))
-    ) {
+      !(await confirmStep(event.sender, mobilePairingStep(decision, code, pairingId, rootTrusted)))
+    )
       throw new IpcValidationError('Mobile pairing was not confirmed')
-    }
-    if (
-      decision === 'read' &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Pair mobile device?',
-        detail: `Pairing code: ${code}\nDevice request: ${pairingId}\nAccess: ${decision}\nLocal root acknowledged: ${rootTrusted === true ? 'yes' : 'no'}`,
-        approveLabel: 'Pair device',
-      }))
-    ) {
-      throw new IpcValidationError('Mobile pairing was not confirmed')
-    }
     respondToMobilePairing(decision, code, pairingId, rootTrusted === true)
   })
   ipcMain.handle('mobile:register-name', async (event, rawInvite: unknown) => {

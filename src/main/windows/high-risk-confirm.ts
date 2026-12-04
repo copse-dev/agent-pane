@@ -9,6 +9,8 @@ import {
   revealedConfirmation,
 } from '@shared/high-risk-confirm.ts'
 import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
+import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import type { ConfirmStep } from '../services/high-risk-steps.ts'
 
 /**
  * The few renderer-requested actions that a hijacked chat view could turn into
@@ -191,4 +193,12 @@ export async function confirmHighRiskAction(
     release()
     if (queue.pending === 0) queues.delete(sender)
   }
+}
+
+/** Ask a step's one question; a step that asks nothing is allowed. */
+export function confirmStep(sender: WebContents, step: ConfirmStep): Promise<boolean> {
+  if (step === null) return Promise.resolve(true)
+  return 'window' in step
+    ? confirmHighRiskAction(sender, step.window)
+    : confirmNativeAction(sender, step.native)
 }
