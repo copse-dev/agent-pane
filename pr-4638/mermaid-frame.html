@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/SU4lwYMBw/E+kqgsmUMMTX8GFzVUffvHB0z6mAcLPI='; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OR8eYj7lPqfSo6GIQYnqORxa8Jwn3BZqDYV5CDoUQQI='; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
 <title>Mermaid diagram</title>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -37610,7 +37610,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
               FORBID_ATTR: ["href", "xlink:href"],
               RETURN_DOM_FRAGMENT: true
             });
-            const math2 = fragment.querySelector("math");
+            const math2 = fragment?.querySelector("math");
             if (!math2) continue;
             const shape = label.parentElement?.querySelector("rect, ellipse, polygon");
             const box = (shape ?? label).getBBox();

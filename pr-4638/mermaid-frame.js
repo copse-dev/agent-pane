@@ -37575,7 +37575,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
               FORBID_ATTR: ["href", "xlink:href"],
               RETURN_DOM_FRAGMENT: true
             });
-            const math2 = fragment.querySelector("math");
+            const math2 = fragment?.querySelector("math");
             if (!math2) continue;
             const shape = label.parentElement?.querySelector("rect, ellipse, polygon");
             const box = (shape ?? label).getBBox();
