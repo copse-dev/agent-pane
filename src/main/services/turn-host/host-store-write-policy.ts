@@ -112,15 +112,17 @@ function scheduleRunChange(current: unknown, next: unknown): boolean {
     typeof next['prompt'] === 'string' &&
     typeof next['model'] === 'string' &&
     next['lastRunPromptDigest'] === runPromptDigest(next['prompt'], next['model']) &&
-    next['lastRunGrantClaimed'] === false
+    typeof next['lastRunGrantClaimed'] === 'boolean'
   )
 }
 
 /**
- * A host claims its own schedule runs in-process (`dispatchScheduled`), so the
- * app never needs to spend a grant a host's run record armed. A schedule row
- * a host write starts a new run on is saved already claimed: a host write can
- * record when a run started, never hand the app a run to start unattended.
+ * A host records its own schedule runs already claimed and spends their
+ * grants in memory (`dispatchScheduled`), so the app never needs to spend a
+ * grant a host's run record armed. A schedule row a host write starts a new
+ * run on (a new `lastRunAt` or thread) is saved claimed whatever it says: a
+ * host write can record when a run started, never hand the app a run to start
+ * unattended. Real host writes already say claimed, so they land as written.
  */
 export function spendHostStartedRuns(
   store: string,
@@ -132,7 +134,12 @@ export function spendHostStartedRuns(
   const before = rowsOf(current) ?? []
   return value.map((row: unknown, index) => {
     const prior: unknown = before[index]
-    if (!isRecord(row) || (isRecord(prior) && prior['lastRunAt'] === row['lastRunAt'])) return row
+    if (!isRecord(row)) return row
+    const sameRun =
+      isRecord(prior) &&
+      prior['lastRunAt'] === row['lastRunAt'] &&
+      prior['lastCreatedThreadId'] === row['lastCreatedThreadId']
+    if (sameRun) return row
     return { ...row, lastRunGrantClaimed: true }
   })
 }
