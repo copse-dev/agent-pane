@@ -11,6 +11,7 @@ import { setSetting } from './storage/settings.ts'
 import { settingsConsentDetail } from './storage/settings-consent.ts'
 import { settingsUpdateSchema } from './storage/settings-transaction.ts'
 import { parseRendererWritableSetting } from './storage/settings-writable.ts'
+import { refusesHostChange } from './turn-host/host-store-write-policy.ts'
 
 describe('protected confirmations', () => {
   it('is off until the stored setting turns it on', async () => {
@@ -40,5 +41,14 @@ describe('protected confirmations', () => {
     const off = parseRendererWritableSetting(PROTECTED_CONFIRMATIONS_SETTING, false)
     const detail = settingsConsentDetail({ [PROTECTED_CONFIRMATIONS_SETTING]: off })
     assert.ok(detail?.includes(PROTECTED_CONFIRMATIONS_SETTING))
+  })
+
+  it('does not let a turn host change or delete the ordinary-Send review preference', () => {
+    for (const change of [
+      { key: PROTECTED_CONFIRMATIONS_SETTING, value: false },
+      { key: PROTECTED_CONFIRMATIONS_SETTING, value: true },
+      { key: PROTECTED_CONFIRMATIONS_SETTING, deleted: true },
+    ])
+      assert.equal(refusesHostChange('settings', change, true), true)
   })
 })
