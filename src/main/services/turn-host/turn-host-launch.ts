@@ -23,7 +23,12 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
-import { namesOwners, refusesHostChange, refusesOwnerThreads } from './host-store-write-policy.ts'
+import {
+  namesOwners,
+  refusesHostChange,
+  refusesOwnerThreads,
+  spendHostStartedRuns,
+} from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
@@ -86,7 +91,8 @@ export function turnHostLogPath(userDataPath: string): string {
   return join(userDataPath, 'logs', 'turn-host.log')
 }
 
-function startHost(deps: TurnHostLaunchDependencies): void {
+/** Start the profile's host, detached; it outlives the app. */
+export function startTurnHost(deps: TurnHostLaunchDependencies): void {
   mkdirSync(join(deps.userDataPath, 'logs'), { recursive: true })
   const log = openSync(turnHostLogPath(deps.userDataPath), 'a', 0o600)
   const child = (deps.spawn ?? spawn)(
@@ -205,7 +211,7 @@ export async function connectOrStartTurnHost(
   deps: TurnHostLaunchDependencies,
 ): Promise<boolean> {
   if (await link.ensureConnected()) return true
-  startHost(deps)
+  startTurnHost(deps)
   const deadline = Date.now() + (deps.connectWithinMs ?? 60_000)
   while (Date.now() < deadline) {
     await delay(250)
@@ -360,7 +366,7 @@ export async function applyHostStoreWrite(
     if (store === 'config') {
       try {
         if (deleted) storageDelete(change.key)
-        else storageSet(change.key, change.value)
+        else storageSet(change.key, spendHostStartedRuns(store, change.key, current, change.value))
       } catch (error) {
         saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
       }
