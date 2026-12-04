@@ -48,6 +48,7 @@ import {
   isBlankThread,
   markThreadHasSavedPlan,
   normalizeBlankThreads,
+  setThreadDraftPrompt,
   switchThread,
 } from '@shared/store/thread-helpers.ts'
 import { storedToolImageUrl } from '@shared/threads/stored-tool-image.ts'
@@ -1034,6 +1035,36 @@ test('pagehide flush triggers a final reconcile', async () => {
       ['t1'],
     )
   } finally {
+    autosave.detach()
+  }
+})
+
+test('pagehide persists the composer edit still waiting for draft autosave', async () => {
+  __resetPersistenceForTest()
+  pagehideHandlers.clear()
+  const { api, calls } = fakeApi()
+  const store = createStore({ activeProjectId: 'p1', threads: [thread('t1')], projects: [] })
+  const autosave = attachAutosave(store, api)
+  const stop = store.on('composer_draft_flush', () => {
+    setThreadDraftPrompt(store, 't1', 'Keep the final edit.')
+  })
+
+  try {
+    await autosave.flush()
+    pagehideHandlers.forEach((handler) => {
+      handler()
+    })
+    await autosave.whenIdle()
+    assert.deepEqual(calls.metas.at(-1), {
+      projectId: 'p1',
+      threadId: 't1',
+      patch: {
+        draftPrompt: 'Keep the final edit.',
+        updatedAt: store.getState().threads[0]?.updatedAt,
+      },
+    })
+  } finally {
+    stop()
     autosave.detach()
   }
 })
