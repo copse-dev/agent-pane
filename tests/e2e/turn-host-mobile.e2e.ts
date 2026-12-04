@@ -347,11 +347,18 @@ describe('the phone after Copse closes, with turns in the host', function () {
     await expect($('.messages-list')).toHaveText(expect.stringContaining(REPLY))
     await expect($('.messages-list')).toHaveText(expect.stringContaining(PHONE_PROMPT))
     await scenario.waitForComplete(30_000)
-    await browser.waitUntil(() => reachable() !== null, {
-      timeout: 30_000,
-      interval: 500,
-      timeoutMsg: 'the relaunched app did not serve the phone',
-    })
+    // A new listener has a new session: the host's has closed and the app's answers.
+    await browser.waitUntil(
+      () => {
+        const served = reachable()
+        return served !== null && served !== sessionId
+      },
+      {
+        timeout: 30_000,
+        interval: 500,
+        timeoutMsg: 'the relaunched app did not take the phone back from the host',
+      },
+    )
     await saveAppScreenshot('turn-host-mobile-after-relaunch.png')
   })
 })
@@ -483,10 +490,17 @@ describe('the phone after Copse closes, with turns in the app', function () {
     await $(`.chat-row[data-thread-id="${threadId}"]`).waitForExist({ timeout: 60_000 })
     await $(`.chat-row[data-thread-id="${threadId}"]`).click()
     await expectAssistantReply(PHONE_COMMAND_REPLY)
-    await browser.waitUntil(() => reachable() !== null, {
-      timeout: 30_000,
-      interval: 500,
-      timeoutMsg: 'the relaunched app did not serve the phone',
-    })
+    // A new listener has a new session: the host's has closed and the app's answers.
+    await browser.waitUntil(
+      () => {
+        const served = reachable()
+        return served !== null && served !== sessionId
+      },
+      {
+        timeout: 30_000,
+        interval: 500,
+        timeoutMsg: 'the relaunched app did not take the phone back from the host',
+      },
+    )
   })
 })
