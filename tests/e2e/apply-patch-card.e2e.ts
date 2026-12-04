@@ -149,10 +149,15 @@ describe('apply_patch tool card', () => {
       await browser.waitUntil(
         () =>
           browser.execute(() => {
-            const bars = [...document.querySelectorAll('.monaco-container .scrollbar.horizontal')]
+            const bars = [
+              ...document.querySelectorAll('.git-diff-editor-wrap .scrollbar.horizontal'),
+            ].filter((bar) => {
+              const rect = bar.getBoundingClientRect()
+              return rect.width > 0 && rect.height > 0
+            })
             return bars.length > 0 && bars.every((bar) => getComputedStyle(bar).opacity === '0')
           }),
-        { timeout: 3_000, timeoutMsg: 'Patch diff scrollbar did not fade before capture' },
+        { timeout: 3_000, timeoutMsg: 'Visible Review diff scrollbar did not fade before capture' },
       )
     })
   })
