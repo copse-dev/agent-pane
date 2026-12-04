@@ -21,7 +21,7 @@
       __defProp(target, name, { get: all[name], enumerable: true });
   };
 
-  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-source.js
+  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-source.js
   function decodeMermaidHtmlEntities(text3) {
     return text3.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
   }
@@ -66,11 +66,11 @@
     return [...new Set([gentle, aggressive].filter(Boolean))];
   }
   var init_mermaid_source = __esm({
-    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-source.js"() {
+    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-source.js"() {
     }
   });
 
-  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
+  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
   function own(value, key) {
     return Object.hasOwn(value, key) ? Reflect.get(value, key) : void 0;
   }
@@ -107,7 +107,7 @@
   }
   var MAX_DIAGRAM_SOURCE_LENGTH, MERMAID_THEMES, MAX_FONT_BYTES, FONT_FAMILY_LIST, FONT_FAMILY_NAME;
   var init_mermaid_frame_protocol = __esm({
-    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
+    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
       MAX_DIAGRAM_SOURCE_LENGTH = 5e4;
       MERMAID_THEMES = ["default", "dark", "forest", "neutral"];
       MAX_FONT_BYTES = 4 * 1024 * 1024;
@@ -116,7 +116,7 @@
     }
   });
 
-  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-runtime.js
+  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-runtime.js
   function createMermaidRunner(mermaid, options = {}) {
     let initialized = false;
     return async (root) => {
@@ -235,7 +235,7 @@
     };
   }
   var init_mermaid_frame_runtime = __esm({
-    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-runtime.js"() {
+    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-runtime.js"() {
       init_mermaid_source();
       init_mermaid_frame_protocol();
     }
@@ -20817,7 +20817,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
     }
   });
 
-  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-pele.js
+  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-pele.js
   function createPeleDiagramRenderer(options = {}) {
     const settings = { ...options };
     return {
@@ -20835,7 +20835,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
   }
   var diagramSeq, peleDiagramRenderer;
   var init_mermaid_pele = __esm({
-    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-pele.js"() {
+    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-pele.js"() {
       diagramSeq = 0;
       peleDiagramRenderer = createPeleDiagramRenderer();
     }
@@ -35348,7 +35348,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
     }
   });
 
-  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/math-katex.js
+  // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/math-katex.js
   async function loadKatexLib() {
     if (katexLib)
       return katexLib;
@@ -35358,7 +35358,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
   }
   var katexLib, importKatexPeer, importKatex, katexMathRenderer;
   var init_math_katex = __esm({
-    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.0_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/math-katex.js"() {
+    "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/math-katex.js"() {
       katexLib = null;
       importKatexPeer = () => Promise.resolve().then(() => (init_katex(), katex_exports));
       importKatex = importKatexPeer;
@@ -35376,7 +35376,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
     }
   });
 
-  // node_modules/.pnpm/dompurify@3.5.0/node_modules/dompurify/dist/purify.es.mjs
+  // node_modules/.pnpm/dompurify@3.5.1/node_modules/dompurify/dist/purify.es.mjs
   function _OverloadYield(e, d3) {
     this.v = e, this.k = d3;
   }
@@ -35385,35 +35385,33 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
     for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e];
     return n;
   }
-  function _arrayWithHoles(r) {
-    if (Array.isArray(r)) return r;
-  }
-  function _iterableToArrayLimit(r, l) {
-    var t = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"];
-    if (null != t) {
-      var e, n, i3, u, a = [], f = true, o = false;
+  function _iterableToArrayLimit(r, t) {
+    var e = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"];
+    if (Array.isArray(r) && (null == e || e === ("undefined" != typeof Symbol && [][Symbol.iterator]) || e === []["@@iterator"])) return r;
+    if (null != e) {
+      var l, n, i3, a, u = [], o = true, f = false;
       try {
-        if (i3 = (t = t.call(r)).next, 0 === l) {
-          if (Object(t) !== t) return;
-          f = false;
-        } else for (; !(f = (e = i3.call(t)).done) && (a.push(e.value), a.length !== l); f = true) ;
+        if (i3 = (e = e.call(r)).next, 0 === t) {
+          if (Object(e) !== e) return;
+          o = false;
+        } else for (; !(o = (l = i3.call(e)).done) && (u.push(l.value), u.length !== t); o = true) ;
       } catch (r3) {
-        o = true, n = r3;
+        f = true, n = r3;
       } finally {
         try {
-          if (!f && null != t.return && (u = t.return(), Object(u) !== u)) return;
+          if (!o && null != e.return && (a = e.return(), Object(a) !== a)) return;
         } finally {
-          if (o) throw n;
+          if (f) throw n;
         }
       }
-      return a;
+      return u;
     }
   }
   function _nonIterableRest() {
     throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method.");
   }
   function _slicedToArray(r, e) {
-    return _arrayWithHoles(r) || _iterableToArrayLimit(r, e) || _unsupportedIterableToArray(r, e) || _nonIterableRest();
+    return _iterableToArrayLimit(r, e) || _unsupportedIterableToArray(r, e) || _nonIterableRest();
   }
   function _unsupportedIterableToArray(r, a) {
     if (r) {
@@ -35578,7 +35576,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
   function createDOMPurify() {
     let window2 = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : getGlobal();
     const DOMPurify = (root) => createDOMPurify(root);
-    DOMPurify.version = "3.5.0";
+    DOMPurify.version = "3.5.1";
     DOMPurify.removed = [];
     if (!window2 || !window2.document || window2.document.nodeType !== NODE_TYPE.document || !window2.Element) {
       DOMPurify.isSupported = false;
@@ -35587,9 +35585,8 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
     let document2 = window2.document;
     const originalDocument = document2;
     const currentScript = originalDocument.currentScript;
-    const HTMLTemplateElement = window2.HTMLTemplateElement, Node = window2.Node, Element = window2.Element, NodeFilter = window2.NodeFilter, DOMParser = window2.DOMParser, trustedTypes = window2.trustedTypes;
+    const HTMLTemplateElement = window2.HTMLTemplateElement, Node = window2.Node, Element = window2.Element, NodeFilter = window2.NodeFilter, DOMParser = window2.DOMParser, MutationObserver = window2.MutationObserver, trustedTypes = window2.trustedTypes;
     const ElementPrototype = Element.prototype;
-    const cloneNode = lookupGetter(ElementPrototype, "cloneNode");
     const remove = lookupGetter(ElementPrototype, "remove");
     const removeChild = lookupGetter(ElementPrototype, "removeChild");
     const removeAttributeNode = lookupGetter(ElementPrototype, "removeAttributeNode");
@@ -36059,6 +36056,24 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
       }, true);
       return nodes;
     };
+    const _observeMirrorTargets = function _observeMirrorTargets2(before) {
+      let observer = null;
+      if (!MutationObserver) return observer;
+      arrayForEach(before, (node) => {
+        if (_readNodeType(node) === NODE_TYPE.element && transformCaseFunc(_readNodeName(node)) === "selectedcontent") {
+          observer = observer || new MutationObserver(() => void 0);
+          observer.observe(node, { childList: true });
+        }
+      });
+      return observer;
+    };
+    const _neutralizeMirrorCopies = function _neutralizeMirrorCopies2(observer) {
+      arrayForEach(observer.takeRecords(), (record) => {
+        arrayForEach(record.addedNodes, _neutralizeSubtree);
+        arrayForEach(record.removedNodes, _neutralizeSubtree);
+      });
+      observer.disconnect();
+    };
     const _neutralizeEscapedElements = function _neutralizeEscapedElements2(root, before) {
       const reachable = setCreate();
       arrayForEach(_collectLiveNodes(root), (node) => {
@@ -36303,8 +36318,8 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
       if (_isNode(currentNode.firstElementChild)) return true;
       return literal && typeof currentNode.textContent === "string" && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.textContent);
     };
-    const _isUnsafeNode = function _isUnsafeNode2(currentNode, tagName, nodeType) {
-      if (SAFE_FOR_XML && nodeType === NODE_TYPE.element && currentNode.hasChildNodes() && !_isNode(currentNode.firstElementChild) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.textContent) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.innerHTML)) return true;
+    const _isUnsafeNode = function _isUnsafeNode2(currentNode, tagName, nodeType, root) {
+      if (SAFE_FOR_XML && nodeType === NODE_TYPE.element && !(tagName === "body" && getParentNode(currentNode) === root) && currentNode.hasChildNodes() && !_isNode(currentNode.firstElementChild) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.textContent) && regExpTest(ELEMENT_MARKUP_PROBE, currentNode.innerHTML)) return true;
       if (SAFE_FOR_XML && nodeType === NODE_TYPE.element && _isMalformedElement(currentNode, tagName)) return true;
       if (nodeType === NODE_TYPE.processingInstruction) return true;
       if (SAFE_FOR_XML && nodeType === NODE_TYPE.comment && regExpTest(COMMENT_UNSAFE, currentNode.data)) return true;
@@ -36323,12 +36338,9 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
       if (KEEP_CONTENT && !FORBID_CONTENTS[tagName] && !FORBID_CONTENTS[stringToLowerCase(tagName)]) {
         const parentNode = getParentNode(currentNode);
         const childNodes = getChildNodes(currentNode);
-        if (childNodes && parentNode) {
+        if (childNodes && parentNode && currentNode !== root) {
           const childCount = childNodes.length;
-          for (let i3 = childCount - 1; i3 >= 0; --i3) {
-            const hoisted = currentNode === root ? cloneNode(childNodes[i3], true) : childNodes[i3];
-            parentNode.insertBefore(hoisted, getNextSibling(currentNode));
-          }
+          for (let i3 = childCount - 1; i3 >= 0; --i3) parentNode.insertBefore(childNodes[i3], getNextSibling(currentNode));
         }
       }
       _forceRemove(currentNode);
@@ -36360,7 +36372,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
         allowedTags: ALLOWED_TAGS
       });
       if (_handleHookDetachedNode(currentNode, root)) return true;
-      if (_isUnsafeNode(currentNode, tagName, nodeType)) {
+      if (_isUnsafeNode(currentNode, tagName, nodeType, root)) {
         _forceRemove(currentNode);
         return true;
       }
@@ -36604,10 +36616,16 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
         IN_PLACE_RETURNS = mapCreate();
       } else if (_isNode(dirty)) {
         body = _initDocument("<!---->");
-        importedNode = body.ownerDocument.importNode(dirty, true);
-        if (importedNode.nodeType === NODE_TYPE.element && importedNode.nodeName === "BODY") body = importedNode;
-        else if (importedNode.nodeName === "HTML") body = importedNode;
-        else body.appendChild(importedNode);
+        const scratchDocument = body.ownerDocument;
+        importedNode = scratchDocument.importNode(dirty, true);
+        const isHtmlElement = importedNode.nodeType === NODE_TYPE.element && _readNamespaceURI(importedNode) === HTML_NAMESPACE;
+        if (isHtmlElement && scratchDocument.body && importedNode.nodeName === "BODY") {
+          scratchDocument.documentElement.replaceChild(importedNode, scratchDocument.body);
+          body = importedNode;
+        } else if (isHtmlElement && importedNode.nodeName === "HTML") {
+          scratchDocument.replaceChild(importedNode, scratchDocument.documentElement);
+          body = importedNode;
+        } else body.appendChild(importedNode);
         _sanitizeAttachedShadowRoots(body);
       } else {
         if (!RETURN_DOM && !SAFE_FOR_TEMPLATES && !WHOLE_DOCUMENT && dirty.indexOf("<") === -1) return _signOutput(dirty);
@@ -36616,8 +36634,12 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
       }
       if (body && FORCE_BODY) _forceRemove(body.firstChild);
       const walkRoot = inPlace ? dirty : body;
+      let mirrorObserver = null;
       try {
-        if (inPlace) _sanitizeAttachedShadowRoots(dirty);
+        if (inPlace) {
+          mirrorObserver = _observeMirrorTargets(inPlaceNodes);
+          _sanitizeAttachedShadowRoots(dirty);
+        }
         const nodeIterator = _createNodeIterator(walkRoot);
         while (currentNode = nodeIterator.nextNode()) _sanitizeNode(currentNode, walkRoot);
         if (inPlace) _sanitizeUnvisitedNodes(dirty, inPlaceNodes);
@@ -36625,6 +36647,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
         if (inPlace) _failClosed(dirty, inPlaceNodes);
         throw error;
       } finally {
+        if (mirrorObserver) _neutralizeMirrorCopies(mirrorObserver);
         IN_PLACE_VISITED = outerVisited;
         IN_PLACE_RETURNS = outerReturns;
       }
@@ -36712,7 +36735,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
   }
   var entries, objectKeys, setPrototypeOf, isFrozen, getPrototypeOf, getOwnPropertyDescriptor, freeze, seal, create, _ref, apply, construct, arrayForEach, arrayLastIndexOf, arrayPop, arrayPush, arraySlice, arraySplice, arrayIsArray, setCreate, setAdd, setHas, setDelete, mapCreate, mapGet, mapSet, stringToLowerCase, stringToString, stringMatch, stringReplace, stringIndexOf, stringTrim, numberToString, booleanToString, bigintToString, symbolToString, objectHasOwnProperty, objectToString, regExpTestRaw, regExpTest, typeErrorCreate, html$1, svg$1, svgFilters, svgDisallowed, mathMl$1, mathMlDisallowed, text2, html, svg, mathMl, xml, MUSTACHE_EXPR, ERB_EXPR, TMPLIT_EXPR, TMPL_MARKER, NON_WHITESPACE, NUL, DATA_ATTR, ARIA_ATTR, IS_ALLOWED_URI, IS_SCRIPT_OR_DATA, ATTR_WHITESPACE, DOCTYPE_NAME, CUSTOM_ELEMENT, ELEMENT_MARKUP_PROBE, COMMENT_MARKUP_PROBE, COMMENT_UNSAFE, FALLBACK_TAG_CLOSE, SELF_CLOSING_TAG, ATTR_VALUE_BREAKOUT, LEADING_WHITESPACE, NODE_TYPE, LITERAL_TEXT_ELEMENTS, ESCAPABLE_TEXT_ELEMENTS, VOID_ELEMENTS, getGlobal, _createTrustedTypesPolicy, _createHooksMap, _resolveSetOption, _resolveObjectOption, purify_default;
   var init_purify_es = __esm({
-    "node_modules/.pnpm/dompurify@3.5.0/node_modules/dompurify/dist/purify.es.mjs"() {
+    "node_modules/.pnpm/dompurify@3.5.1/node_modules/dompurify/dist/purify.es.mjs"() {
       AsyncGenerator.prototype["function" == typeof Symbol && Symbol.asyncIterator || "@@asyncIterator"] = function() {
         return this;
       }, AsyncGenerator.prototype.next = function(e) {
@@ -37552,7 +37575,7 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
               FORBID_ATTR: ["href", "xlink:href"],
               RETURN_DOM_FRAGMENT: true
             });
-            const math2 = fragment.querySelector("math");
+            const math2 = fragment?.querySelector("math");
             if (!math2) continue;
             const shape = label.parentElement?.querySelector("rect, ellipse, polygon");
             const box = (shape ?? label).getBBox();
@@ -37649,6 +37672,6 @@ but found: '${Qt(ve)}'`); (nr[tt[ve]] & qf) !== 0; ) ve++;
 /*! Bundled license information:
 
 dompurify/dist/purify.es.mjs:
-  (*! @license DOMPurify 3.5.0 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.5.0/LICENSE *)
+  (*! @license DOMPurify 3.5.1 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.5.1/LICENSE *)
   (*! regenerator-runtime -- Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE *)
 */
