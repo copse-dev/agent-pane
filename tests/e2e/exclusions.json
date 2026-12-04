@@ -4,12 +4,12 @@
     {
       "spec": "tests/e2e/continue-after-quit-visuals.e2e.ts",
       "category": "platform",
-      "reason": "Only the first-opt-in schedule-host quit case skips Windows: schedulesRunAfterQuit deliberately returns false there because the host cannot observe an unattached app through a profile lock. Existing visual cases remain enabled on Windows.",
+      "reason": "Two lifecycle cases skip Windows, where no profile lock lets the host observe an unattached app: the schedule-host first-opt-in quit case (schedulesRunAfterQuit returns false there) and the paired-phone first-opt-in case (phone serving after quit is unsupported there). Existing visual cases remain enabled on Windows.",
       "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
-      "ownerRole": "Main runtime and automations maintainer",
+      "ownerRole": "Turn-host, automations and Mobile Companion maintainer",
       "recordedOn": "2026-12-03",
-      "coverage": "The real Electron settings IPC and quit regression remains enabled in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses closed-app scheduling; no successful native run is claimed by this inventory.",
-      "markers": ["this.skip"],
+      "coverage": "The real Electron settings IPC, quit regression and phone listener handoff remain enabled in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses closed-app scheduling, and HostMobile and mobileServedAfterQuit unit tests cover the disabled and unsupported-platform decisions. No Windows acceptance is claimed.",
+      "markers": ["this.skip", "this.skip"],
       "lastVerified": null
     },
     {
@@ -164,17 +164,6 @@
       "recordedOn": "2026-11-17",
       "coverage": "Ran on macOS on 2026-11-17 (passing). Linux has no violation monitor, so the verified-block retry is not offered there yet.",
       "markers": ["describe.skip"],
-      "lastVerified": null
-    },
-    {
-      "spec": "tests/e2e/continue-after-quit-visuals.e2e.ts",
-      "category": "platform",
-      "reason": "Only the paired-phone first-opt-in lifecycle case skips Windows: phone serving after quit is unsupported there because no profile lock detects an unattached app. Existing visual cases still run.",
-      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
-      "ownerRole": "Turn-host and Mobile Companion maintainer",
-      "recordedOn": "2026-12-03",
-      "coverage": "HostMobile and mobileServedAfterQuit unit tests cover disabled and unsupported-platform decisions; this lifecycle case exercises first opt-in, attended quit and listener handoff on Linux/macOS. No Windows phone-after-quit acceptance is claimed.",
-      "markers": ["this.skip"],
       "lastVerified": null
     }
   ]
