@@ -67,25 +67,20 @@ async function createNaming(path: string, pid: number): Promise<boolean> {
  * Remove the lock file if it still says `stale`, as the only launcher doing so.
  * False when another launcher is taking it over.
  */
-async function takeOver(
-  path: string,
-  stale: string,
-  pid: number,
-  alive: (pid: number) => boolean,
-): Promise<boolean> {
+async function takeOver(path: string, stale: string, pid: number): Promise<boolean> {
   const key = pidIn(stale) ?? 'unreadable'
   const takeover = `${path}.takeover-${String(key)}`
   if (!(await createNaming(takeover, pid))) {
-    const maker = await holder(takeover)
-    if (maker === null || !alive(maker)) {
-      const made = await stat(takeover).then(
-        (info) => info.mtimeMs,
-        () => Date.now(),
-      )
-      // Left by a launcher that crashed mid-takeover: clear it for the next launch.
-      if (Date.now() - made > ABANDONED_TAKEOVER_MS) await rm(takeover, { force: true })
-    }
-    return false
+    // A takeover takes milliseconds, so one this old was left by a launcher
+    // that crashed mid-way, whoever holds its pid now. Clear it and take over
+    // here: the re-check below still stops a launcher that arrives late.
+    const made = await stat(takeover).then(
+      (info) => info.mtimeMs,
+      () => Date.now(),
+    )
+    if (Date.now() - made <= ABANDONED_TAKEOVER_MS) return false
+    await rm(takeover, { force: true })
+    if (!(await createNaming(takeover, pid))) return false
   }
   try {
     if ((await contents(path)) === stale) await rm(path, { force: true })
@@ -116,7 +111,7 @@ export async function claimHostLock(
     const current = pidIn(stale)
     if (current !== null && current !== pid && alive(current)) return null
     // Left by a host that is gone (or unreadable): take it over, once.
-    if (!(await takeOver(path, stale, pid, alive))) return null
+    if (!(await takeOver(path, stale, pid))) return null
   }
   return null
 }

@@ -511,7 +511,8 @@ export class TurnHost {
   async runScheduledTurn(
     request: AgentDispatchRequest,
     sink: AgentHost<StreamChunk>,
-  ): Promise<void> {
+    claim: () => Promise<boolean>,
+  ): Promise<boolean> {
     const { projectId, threadId } = request
     const turnKey = key(projectId, threadId)
     if (this.runsThread(projectId, threadId)) throw new AgentTurnBusyError(threadId)
@@ -524,8 +525,11 @@ export class TurnHost {
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
       this.dispatcher.forgetHistory(projectId, threadId)
-      await this.withPrompts(projectId, threadId, stopped.signal, () =>
-        this.dispatcher.dispatch(request, sink),
+      // The run's one-use unattended grant is claimed while this host holds
+      // the thread, as the app does, so a run that cannot claim it falls back
+      // to protected review instead of running unclaimed.
+      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+        this.dispatcher.dispatchScheduled(request, claim, sink),
       )
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)

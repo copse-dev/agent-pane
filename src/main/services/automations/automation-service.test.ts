@@ -964,7 +964,7 @@ describe('AutomationService', () => {
         (event) => {
           events.push(event)
         },
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       const schedule = await service.upsert('project-a', {
@@ -1088,7 +1088,7 @@ describe('AutomationService', () => {
       (event) => {
         events.push(event)
       },
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     const schedule = await service.upsert('project-a', {
@@ -1284,7 +1284,7 @@ describe('AutomationService', () => {
       (event) => {
         events.push(event)
       },
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     const schedule = await service.upsert('project-a', {
@@ -1481,7 +1481,7 @@ describe('AutomationService', () => {
 
     service.start(
       () => {},
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     await service.sync()
@@ -1520,7 +1520,7 @@ describe('AutomationService', () => {
     })
     service.start(
       () => {},
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     await service.sync()
@@ -1574,7 +1574,7 @@ describe('AutomationService', () => {
 
     service.start(
       () => {},
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     await service.sync()
@@ -1611,7 +1611,7 @@ describe('AutomationService', () => {
 
     service.start(
       () => {},
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     await service.sync()
@@ -1722,7 +1722,7 @@ describe('AutomationService', () => {
 
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
@@ -1740,7 +1740,7 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
@@ -1761,7 +1761,7 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
@@ -1784,7 +1784,7 @@ describe('AutomationService', () => {
       service.onHealthChange((health) => seen.push(`${health.state}:${health.message ?? ''}`))
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
@@ -1814,7 +1814,7 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
@@ -1835,7 +1835,7 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
@@ -1854,7 +1854,7 @@ describe('AutomationService', () => {
 
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
@@ -1996,7 +1996,7 @@ describe('AutomationService', () => {
     })
     service.start(
       (event) => events.push(event),
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     const schedule = await service.upsert('project-a', {
@@ -2066,7 +2066,7 @@ describe('AutomationService', () => {
     })
     service.start(
       (event) => events.push(event),
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     await service.upsert('project-a', {
@@ -2321,7 +2321,7 @@ describe('AutomationService', () => {
       const { created, service, supervisor } = setup(NINE + 70_000)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       const task = {
@@ -2439,11 +2439,14 @@ describe('AutomationService', () => {
           throw new Error('the host has no task supervisor of its own')
         },
       })
-      service.startWithoutWindow((request, host) => {
+      const claims: boolean[] = []
+      service.startWithoutWindow(async (request, host, claim) => {
+        // The host claims the run's one-use grant before running it, as the app does.
+        claims.push(await claim())
         dispatchCalls.push(request)
         host.emit(request.threadId, { type: 'done' } satisfies StreamChunk)
         dispatched.resolve(request.threadId)
-        return Promise.resolve()
+        return true
       })
       assert.equal(service.hasEnabledSchedules(), false)
       await service.upsert('project-a', {
@@ -2458,6 +2461,7 @@ describe('AutomationService', () => {
       const threadId = await dispatched.promise
       await waitForHeadlessTurn(dispatchCalls, 'project-a', threadId)
       assert.equal(dispatchCalls[0]?.payload.automationRun, true)
+      assert.deepEqual(claims, [true], "the host claimed the run's grant")
       assert.equal((await getThreadMeta('project-a', threadId))?.status, 'idle')
     })
 
@@ -2482,7 +2486,7 @@ describe('AutomationService', () => {
       service.startWithoutWindow(
         (request) => {
           dispatched.push(request.threadId)
-          return Promise.resolve()
+          return Promise.resolve(true)
         },
         undefined,
         undefined,

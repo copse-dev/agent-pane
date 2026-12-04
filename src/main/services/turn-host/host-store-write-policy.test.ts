@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { MAIN_ONLY_SETTING_SCHEMAS } from '../storage/settings-schema.ts'
 import { RENDERER_WRITABLE_SETTING_SCHEMAS } from '../storage/settings-writable.ts'
+import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 import { refusesHostChange, refusesOwnerThreads } from './host-store-write-policy.ts'
 
 /** Whether a host may set `key` at all (a value narrowed keys take). */
@@ -156,7 +157,7 @@ describe("a host's schedule run records", () => {
       updatedAt: 200,
       lastRunAt: 200,
       lastCreatedThreadId: 't2',
-      lastRunPromptDigest: 'b'.repeat(64),
+      lastRunPromptDigest: runPromptDigest('go', 'm'),
       lastRunGrantClaimed: false,
     }
     assert.equal(runs(schedule, started), false)
@@ -181,6 +182,51 @@ describe("a host's schedule run records", () => {
       runs(schedule, { ...schedule, lastRunAt: 300, lastRunPromptDigest: 'c'.repeat(64) }),
       true,
     )
+  })
+
+  it("arm a new run's grant only for the schedule's own prompt and model", () => {
+    const newRun = {
+      ...schedule,
+      lastRunAt: 300,
+      lastCreatedThreadId: 't3',
+      lastRunGrantClaimed: false,
+    }
+    // A claimed grant re-armed for another prompt, or with no real digest.
+    assert.equal(
+      runs(schedule, { ...newRun, lastRunPromptDigest: runPromptDigest('rm -rf', 'm') }),
+      true,
+    )
+    assert.equal(
+      runs(schedule, { ...newRun, lastRunPromptDigest: runPromptDigest('go', 'x') }),
+      true,
+    )
+    assert.equal(runs(schedule, { ...newRun, lastRunPromptDigest: 'not hex' }), true)
+    assert.equal(runs(schedule, { ...newRun, lastRunPromptDigest: 1 }), true)
+    const { lastRunAt: _at, lastRunPromptDigest: _d, lastRunGrantClaimed: _c, ...never } = schedule
+    assert.equal(
+      runs(never, { ...newRun, lastRunPromptDigest: runPromptDigest('rm -rf', 'm') }),
+      true,
+    )
+  })
+
+  it('claim only the grant the run was given, and only once', () => {
+    const unclaimed = {
+      ...schedule,
+      lastRunPromptDigest: runPromptDigest('go', 'm'),
+      lastRunGrantClaimed: false,
+    }
+    // A claim may not change the digest.
+    assert.equal(
+      runs(unclaimed, {
+        ...unclaimed,
+        lastRunPromptDigest: 'c'.repeat(64),
+        lastRunGrantClaimed: true,
+      }),
+      true,
+    )
+    // Only an unclaimed grant can be claimed: a flag that was not false stays as it was.
+    const { lastRunGrantClaimed: _c, ...unset } = unclaimed
+    assert.equal(runs(unset, { ...unset, lastRunGrantClaimed: true }), true)
   })
 
   it('change nothing else on a schedule', () => {
