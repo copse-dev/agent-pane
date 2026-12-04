@@ -1188,7 +1188,7 @@ app
       // Never awaited: turns run in main until the host answers.
       const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
       // What the host ran while the app was closed is saved before a schedule is read.
-      getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
+      void (settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
       // An e2e run's scripted scenarios are set in the host too, which claims
       // host turns' responses; a test waits for the host before it sends one.
       if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
@@ -1219,7 +1219,7 @@ app
       })
       // Its runs' records are saved before a schedule is read, or a run it
       // made this minute would run again here.
-      getAutomationService().holdTicksUntil(settledWithin(attached, HOST_HANDOVER_WAIT_MS))
+      void (settledWithin(attached, HOST_HANDOVER_WAIT_MS))
     }
     stopFollowingForeignTurns = (): void => {
       foreignTurns.stop()
