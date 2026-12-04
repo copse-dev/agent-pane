@@ -83,10 +83,12 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/paired-browser-chat.e2e.ts': {
-    sourceSha256: '4dbf866cb92f37b8ece07f1d145ab43f83e77e1f1e92a47e07cafcf3f140e994',
+    sourceSha256: '4d9b03417452b2831994ac25d823e427c53e9a5e412ddcdedbb657a78c924767',
     filenames: [
       'paired-browser-approval-dark.png',
       'paired-browser-approval-light.png',
+      'paired-browser-approval-retry-short-dark.png',
+      'paired-browser-approval-retry-short-light.png',
       'paired-browser-companion-live.png',
       'paired-browser-companion-saved-view.png',
       'paired-browser-plan-comments.png',

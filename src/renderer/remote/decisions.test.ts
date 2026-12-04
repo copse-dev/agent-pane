@@ -61,7 +61,7 @@ test('remote approval renders untrusted body as text and disables duplicate or d
   assert.equal(details.tabIndex, 0)
   assert.equal(details.querySelector('pre')?.textContent, '<img src=x onerror=alert(1)>')
   assert.deepEqual(
-    [...details.querySelectorAll('p')].map((node) => node.textContent),
+    [...details.querySelectorAll('p:not([role=alert])')].map((node) => node.textContent),
     ['Once only', 'No remembered grant'],
   )
   assert.equal(details.querySelector('button'), null)
@@ -77,4 +77,39 @@ test('remote approval renders untrusted body as text and disables duplicate or d
   mount.update([decision], false)
   deny.click()
   assert.equal(answers.length, 1)
+})
+
+test('a rejected approval shows its own alert in the scroll region and can be retried', async () => {
+  const root = document.createElement('div')
+  const attempts: DecisionAnswer[] = []
+  const mount = mountRemoteDecisions(root, async (answer) => {
+    attempts.push(answer)
+    if (attempts.length === 1) throw new Error('Could not send your response.')
+  })
+  const decision = remoteDecisionSchema.parse({
+    id: '11111111-1111-4111-8111-111111111111',
+    kind: 'approval',
+    title: 'Run command',
+    body: 'Permission details',
+  })
+  mount.update([decision], true)
+  const details = qsRequired(root, '.remote-approval-details')
+  const alert = qsRequired<HTMLParagraphElement>(details, '[role="alert"]')
+  assert.equal(alert.hidden, true)
+  details.scrollTop = 35
+  const deny = qsRequired<HTMLButtonElement>(root, '.remote-approval-actions button')
+  deny.click()
+  await Promise.resolve()
+  assert.equal(details.scrollTop, 0)
+  assert.equal(alert.hidden, false)
+  assert.equal(alert.textContent, 'Could not send your response.')
+  assert.equal(deny.disabled, false)
+
+  deny.click()
+  await Promise.resolve()
+  assert.equal(alert.hidden, true)
+  assert.deepEqual(attempts, [
+    { action: 'approval', decisionId: decision.id, approved: false },
+    { action: 'approval', decisionId: decision.id, approved: false },
+  ])
 })

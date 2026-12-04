@@ -656,7 +656,62 @@ describe('real paired browser chat with the desktop window closed', function () 
     } finally {
       await resizePhone(844)
     }
+    // Refuse the next decision before it reaches the Mac. The same decision
+    // must remain reachable and be accepted when the user tries again.
+    await mobile().execute(() => {
+      const original = window.fetch.bind(window)
+      window.fetch = async (input, init): Promise<Response> => {
+        if (input === '/api/action') {
+          window.fetch = original
+          return new Response(JSON.stringify({ error: 'Could not send your response.' }), {
+            status: 503,
+          })
+        }
+        return original(input, init)
+      }
+    })
     await mobile().$('button=Deny').click()
+    const decisionError = mobile().$('#decisions [role="alert"]:not([hidden])')
+    await decisionError.waitForDisplayed()
+    assert.equal(await decisionError.getText(), 'Could not send your response.')
+    assert.ok(await approvalControlsVisible(844), 'Retry controls are clipped at normal height')
+    await resizePhone(568)
+    try {
+      assert.ok(await approvalControlsVisible(568), 'Retry controls are clipped at short height')
+      assert.ok(await mobile().$('#plan-review').isDisplayed(), 'The reviewed plan must stay open')
+      assert.ok(
+        await mobile().execute(() => {
+          const queue = document.querySelector('.submit-btn')
+          if (!queue) return false
+          const { left, top, right, bottom } = queue.getBoundingClientRect()
+          return (
+            left >= 0 &&
+            right <= innerWidth &&
+            top >= 0 &&
+            bottom <= innerHeight &&
+            queue.contains(document.elementFromPoint((left + right) / 2, top + 2)) &&
+            queue.contains(document.elementFromPoint((left + right) / 2, bottom - 2))
+          )
+        }),
+        'The composer Queue button is clipped while the plan and retry alert are open',
+      )
+      for (const theme of ['light', 'dark'] as const) {
+        await mobile().sendCommand('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value: theme }],
+        })
+        await mobile().waitUntil(
+          async () => (await mobile().$('html').getAttribute('data-theme')) === theme,
+        )
+        await withFrozenAnimations(async () => {
+          await mobile().saveScreenshot(
+            join(shots, `paired-browser-approval-retry-short-${theme}.png`),
+          )
+        }, mobile())
+      }
+      await mobile().$('button=Deny').click()
+    } finally {
+      await resizePhone(844)
+    }
     await waitText('The phone declined the profile read.')
     assert.match(await mobile().$('#conversation').getText(), /The approved command completed\./)
     await scenario.assertComplete()
