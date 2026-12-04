@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {
   highRiskSettingRows,
   HIGH_RISK_SETTING_KEYS,
-  keepStoredModeCategories,
+  recordProbedConfigCategories,
+  trustedConfigCategories,
 } from './high-risk-settings.ts'
 import { isRendererWritableSettingKey, securitySettingsSchema } from './settings-writable.ts'
 
@@ -130,9 +131,9 @@ describe('highRiskSettingRows', () => {
       ),
       [{ label: 'Mode for “Claude”', value: 'bypassPermissions', previous: 'default' }],
     )
-    // Nor does a relabel saved first: the handler keeps the stored mode category,
+    // Nor does a relabel saved first: the handler keeps the stored category,
     // so the next write that loosens the mode is still asked about.
-    const saved = keepStoredModeCategories(write({ mode: 'default' }, relabelled), [before])
+    const saved = trustedConfigCategories(write({ mode: 'default' }, relabelled), [before])
     assert.deepEqual(saved, write({ mode: 'default' }))
     assert.deepEqual(
       highRiskSettingRows(
@@ -141,15 +142,21 @@ describe('highRiskSettingRows', () => {
       ),
       [{ label: 'Mode for “Claude”', value: 'bypassPermissions', previous: 'default' }],
     )
-    // An option the stored cache has never seen is not exempted by its new label.
-    const fresh = { ...before, availableConfigOptions: [] }
+    // An option first cached by the renderer as a model is not trusted either:
+    // without Copse's own probe saying so it is stored as `other`, and asked about.
+    const fresh = { ...before, availableConfigOptions: [], configOptions: {} }
+    const poisoned = trustedConfigCategories(write({}, relabelled), [fresh])
     assert.equal(
       highRiskSettingRows(
         { registeredAcpAgents: write({ mode: 'bypassPermissions' }, relabelled) },
-        stored({ registeredAcpAgents: [fresh] }),
+        stored({ registeredAcpAgents: poisoned }),
       ).length,
       1,
     )
+    // Copse's probe is the authority: what it reports is kept, even a relabel.
+    recordProbedConfigCategories(claude.id, relabelled)
+    assert.deepEqual(trustedConfigCategories(write({}, relabelled), [fresh]), write({}, relabelled))
+    recordProbedConfigCategories(claude.id, options)
   })
 
   it('shows how a new agent starts', () => {

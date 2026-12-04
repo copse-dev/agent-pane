@@ -10,7 +10,7 @@ import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
 import {
   highRiskSettingRows,
-  keepStoredModeCategories,
+  trustedConfigCategories,
 } from '../services/storage/high-risk-settings.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
 import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
@@ -126,7 +126,7 @@ const SKILLS_RELOAD_KEYS = new Set([
  * whatever the experimental switch says. Re-read after the answer, so a value
  * changed while the window was open is asked about again.
  */
-/** A renderer write cannot demote a stored ACP mode option (`keepStoredModeCategories`). */
+/** A renderer write cannot set an ACP config option's category (`trustedConfigCategories`). */
 const ACP_AGENTS_SETTING = 'registeredAcpAgents'
 
 async function confirmHighRiskSettings(
@@ -236,7 +236,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     const parsed = settingsUpdateSchema.parse(raw)
     if (parsed.registeredAcpAgents !== undefined) {
       parsed.registeredAcpAgents = registeredAcpAgentsSchema.parse(
-        keepStoredModeCategories(
+        trustedConfigCategories(
           parsed.registeredAcpAgents,
           getRegisteredSetting(ACP_AGENTS_SETTING),
         ),
@@ -257,7 +257,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     const parsed =
       k === ACP_AGENTS_SETTING
         ? registeredAcpAgentsSchema.parse(
-            keepStoredModeCategories(written, getRegisteredSetting(ACP_AGENTS_SETTING)),
+            trustedConfigCategories(written, getRegisteredSetting(ACP_AGENTS_SETTING)),
           )
         : written
     if (

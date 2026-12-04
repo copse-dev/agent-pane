@@ -174,8 +174,8 @@ const TUNING_CATEGORIES = new Set(['model', 'model_config', 'thought_level'])
  * before the first prompt. A `mode` option is the agent's own permission mode
  * (the successor to `permissionMode`), so choosing one is asked about; model
  * and reasoning picks are not. Only the cache stored before this write can
- * exempt an option, and a renderer write cannot demote a stored mode
- * ({@link keepStoredModeCategories}), so no write, now or later, can relabel a
+ * exempt an option, and a renderer write cannot set an option's category
+ * ({@link trustedConfigCategories}), so no write, now or later, can relabel a
  * mode as a model to skip this.
  */
 function configOptionRows(
@@ -203,38 +203,48 @@ function configOptionRows(
   return rows
 }
 
+/** Categories Copse's own probe saw this run, by agent id then `configId`. */
+const probedCategories = new Map<string, Map<string, string>>()
+
+/** Remember what Copse's probe reported, so a renderer write cannot restate it. */
+export function recordProbedConfigCategories(
+  agentId: string,
+  options: readonly { configId: string; category: string }[] | undefined,
+): void {
+  probedCategories.set(
+    agentId,
+    new Map((options ?? []).map((option) => [option.configId, option.category])),
+  )
+}
+
 /**
- * Copse's own probe (`acp-auto-setup.ts`) writes the config-option cache
- * directly. A renderer write may refresh it but not turn an option the stored
- * cache calls a mode into anything else, or a later write could change that
- * mode's selection unasked. A real relabel arrives with the next main-side
- * probe; until then the option is asked about, which only costs a prompt.
+ * The config-option cache is written by the renderer after it asks main to
+ * probe, but an option's category decides whether changing it is asked about,
+ * so the renderer's word is not taken for it. Each option keeps the category
+ * Copse's probe reported this run, else the one already stored, else `other`
+ * (which is asked about). A real relabel therefore arrives only from a probe.
  */
-export function keepStoredModeCategories(value: unknown, stored: unknown): unknown {
+export function trustedConfigCategories(value: unknown, stored: unknown): unknown {
   if (!Array.isArray(value)) return value
-  const modes = new Map<string, Set<string>>()
+  const storedById = new Map<string, Record<string, unknown>>()
   for (const item of Array.isArray(stored) ? stored : []) {
     const agent = asRecord(item)
-    if (!agent || typeof agent['id'] !== 'string') continue
-    const ids = new Set<string>()
-    for (const [id, option] of advertisedOptions(agent)) {
-      if (option.category === 'mode') ids.add(id)
-    }
-    if (ids.size > 0) modes.set(agent['id'], ids)
+    if (agent && typeof agent['id'] === 'string') storedById.set(agent['id'], agent)
   }
-  if (modes.size === 0) return value
   return value.map((item: unknown) => {
     const agent = asRecord(item)
-    const ids = typeof agent?.['id'] === 'string' ? modes.get(agent['id']) : undefined
     const options = agent?.['availableConfigOptions']
-    if (!agent || !ids || !Array.isArray(options)) return item
+    if (!agent || typeof agent['id'] !== 'string' || !Array.isArray(options)) return item
+    const probed = probedCategories.get(agent['id'])
+    const kept = advertisedOptions(storedById.get(agent['id']))
     return {
       ...agent,
       availableConfigOptions: options.map((entry: unknown) => {
         const option = asRecord(entry)
-        return option && typeof option['configId'] === 'string' && ids.has(option['configId'])
-          ? { ...option, category: 'mode' }
-          : entry
+        if (!option || typeof option['configId'] !== 'string') return entry
+        const id = option['configId']
+        const category = probed?.get(id) ?? kept.get(id)?.category ?? 'other'
+        return category === option['category'] ? entry : { ...option, category }
       }),
     }
   })
