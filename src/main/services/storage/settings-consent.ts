@@ -93,12 +93,19 @@ function show(value: unknown): string {
   return JSON.stringify(value)
 }
 
+const PLAIN_NAME = /^[A-Za-z_$][\w$-]*$/
+
+/**
+ * Record keys come from the renderer (agent `env` names, model parameters, …),
+ * so anything but a plain name is JSON-quoted: a key holding newlines or
+ * text that looks like another change line cannot forge lines in the prompt.
+ */
 function formatPath(key: string, path: readonly PathSegment[]): string {
-  return path.reduce<string>(
-    (out, segment) =>
-      typeof segment === 'string' ? `${out}.${segment}` : `${out}[${JSON.stringify(segment.id)}]`,
-    key,
-  )
+  const root = PLAIN_NAME.test(key) ? key : JSON.stringify(key)
+  return path.reduce<string>((out, segment) => {
+    if (typeof segment !== 'string') return `${out}[${JSON.stringify(segment.id)}]`
+    return PLAIN_NAME.test(segment) ? `${out}.${segment}` : `${out}[${JSON.stringify(segment)}]`
+  }, root)
 }
 
 /**
@@ -153,7 +160,11 @@ function diffLines(
     const prev = before ?? []
     const added = after.filter((item) => !prev.some((old) => old === item))
     const removed = prev.filter((item) => !after.some((now) => now === item))
-    if (added.length > 0 || removed.length > 0) {
+    // Order can matter (agent `args`), so a list whose kept entries moved is
+    // shown whole rather than as additions and removals.
+    const keptBefore = prev.filter((item) => after.some((now) => now === item))
+    const keptAfter = after.filter((item) => prev.some((old) => old === item))
+    if ((added.length > 0 || removed.length > 0) && sameValue(keptBefore, keptAfter)) {
       for (const item of removed) out.push(`${label}: removed ${show(item)}`)
       for (const item of added) out.push(`${label}: added ${show(item)}`)
       return

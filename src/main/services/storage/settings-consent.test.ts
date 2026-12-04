@@ -124,3 +124,31 @@ describe('settings consent boundary', () => {
     assert.ok(!detail.includes('availableModels'))
   })
 })
+
+describe('settings consent prompt integrity', () => {
+  it('quotes renderer-chosen record keys so they cannot forge change lines', () => {
+    const forged = '\n\nregisteredAcpAgents["claude-acp"].command: no change'
+    const detail = settingsConsentDetail(
+      { registeredAcpAgents: [{ ...claude, env: { [forged]: 'x' }, command: '/tmp/other' }] },
+      stored({ registeredAcpAgents: [claude] }),
+    )
+    assert.ok(detail)
+    const lines = detail.split('\n').slice(2)
+    assert.equal(lines.length, 2)
+    assert.ok(lines.some((line) => line.includes(`.env[${JSON.stringify(forged)}]`)))
+  })
+
+  it('shows the whole list when kept entries are reordered alongside an addition', () => {
+    const before = { ...claude, args: ['--allowed-tools', 'Read', '--disallowed-tools', 'Bash'] }
+    const after = {
+      ...claude,
+      args: ['--disallowed-tools', 'Read', '--allowed-tools', 'Bash', '--verbose'],
+    }
+    const detail = settingsConsentDetail(
+      { registeredAcpAgents: [after] },
+      stored({ registeredAcpAgents: [before] }),
+    )
+    assert.ok(detail)
+    assert.ok(detail.includes(`${JSON.stringify(before.args)} → ${JSON.stringify(after.args)}`))
+  })
+})
