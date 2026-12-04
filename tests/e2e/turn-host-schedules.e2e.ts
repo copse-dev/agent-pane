@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import { z } from 'zod'
 import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
+import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-json.ts'
 import { pressCloseButton } from './helpers/close-button.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { expectAssistantReply } from './helpers/mock-scenario.ts'
@@ -115,12 +116,11 @@ const savedScheduleSchema = z.object({
 
 /** The schedule as the profile's config records it. */
 function savedSchedule(): Record<string, unknown> | undefined {
-  const parsed = savedScheduleSchema.safeParse(
-    JSON.parse(readFileSync(join(copseUserDataDir(), 'config.json'), 'utf8')),
+  const saved = safeJsonParse(
+    readFileSync(join(copseUserDataDir(), 'config.json'), 'utf8'),
+    decodeWithSchema(savedScheduleSchema),
   )
-  return parsed.success
-    ? parsed.data.plugin.copse.automations.storage.find((row) => row.id === SCHEDULE_ID)
-    : undefined
+  return saved?.plugin.copse.automations.storage.find((row) => row.id === SCHEDULE_ID)
 }
 
 describe('schedules after Copse closes', function () {
