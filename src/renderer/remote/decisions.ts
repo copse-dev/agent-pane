@@ -70,17 +70,29 @@ export function mountRemoteDecisions(
             return node
           }
           if (decision.kind === 'approval') {
-            card.append(el('strong', {}, decision.title), el('pre', {}, decision.body))
-            if (decision.advice) card.append(el('p', {}, decision.advice))
-            if (decision.footer) card.append(el('p', {}, decision.footer))
+            card.classList.add('remote-approval')
+            const details = el(
+              'div',
+              {
+                class: 'remote-approval-details',
+                role: 'region',
+                'aria-label': 'Permission details',
+                tabindex: '0',
+              },
+              el('pre', {}, decision.body),
+            )
+            if (decision.advice) details.append(el('p', {}, decision.advice))
+            if (decision.footer) details.append(el('p', {}, decision.footer))
+            const actions = el('div', { class: 'remote-approval-actions' })
             for (const approved of [false, true])
-              card.append(
+              actions.append(
                 button(approved ? 'Approve' : 'Deny', () => ({
                   action: 'approval',
                   decisionId: decision.id,
                   approved,
                 })),
               )
+            card.append(el('strong', {}, decision.title), details, actions)
           } else {
             const inputs = decision.questions.map((question, index) => {
               const id = `remote-answer-${decision.id}-${String(index)}`
