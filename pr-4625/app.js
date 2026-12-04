@@ -39,8 +39,8 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-FRTCUHU4.js";
-import "./chunks/chunk-X6JZSFJR.js";
+} from "./chunks/chunk-3DFIRNZV.js";
+import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
   init_icons,
@@ -50,7 +50,7 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-LLCLRV74.js";
+} from "./chunks/chunk-YOU6KAJU.js";
 import "./chunks/chunk-WL34AAUC.js";
 import "./chunks/chunk-QFUPXTRM.js";
 import "./chunks/chunk-EMIRHVRH.js";
@@ -7681,7 +7681,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-PJWHBN34.js").then(async (main) => {
+    void import("./chunks/main-NQBATAZU.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
