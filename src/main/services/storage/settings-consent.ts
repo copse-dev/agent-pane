@@ -155,6 +155,13 @@ function diffLines(
     // Only `unset → []` falls through, so it is still shown as a change.
     if (afterList.length > 0 || beforeList.length > 0) return
   }
+  // Argument values derive their meaning from adjacent flags. Keep the full
+  // invocation context even when only one item changes; oversized writes still
+  // fail closed under the same native confirmation page limit.
+  if (path.at(-1) === 'args' && Array.isArray(after)) {
+    out.push(`${label}: ${show(before)} → ${show(after)}`)
+    return
+  }
   if (
     Array.isArray(after) &&
     (before === undefined || Array.isArray(before)) &&
@@ -163,7 +170,7 @@ function diffLines(
   ) {
     const prev = before ?? []
     // Describe one exact ordered splice. Unchanged prefixes/suffixes need
-    // not be re-confirmed; indices preserve duplicates and argument order.
+    // not be re-confirmed; indices preserve duplicates and list order.
     if (prev.length > 0 && after.length > 0) {
       let start = 0
       while (start < prev.length && start < after.length && prev[start] === after[start]) start += 1

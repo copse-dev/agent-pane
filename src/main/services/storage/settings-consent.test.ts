@@ -179,6 +179,37 @@ describe('settings consent boundary', () => {
     )
   })
 
+  it('retains flag context for every edit to an agent argument list', () => {
+    const args = ['--permission-mode', 'default', '--verbose']
+    for (const next of [
+      ['--permission-mode', 'acceptEdits', '--verbose'],
+      [...args, '--debug'],
+      args.slice(1),
+      [],
+    ]) {
+      const detail = settingsConsentDetail(
+        { registeredAcpAgents: [{ id: 'agent', args: next }] },
+        () => [{ id: 'agent', args }],
+      )
+      assert.equal(
+        detail,
+        `Allow these Copse setting changes?\n\nregisteredAcpAgents["agent"].args: ${JSON.stringify(args)} → ${JSON.stringify(next)}`,
+      )
+    }
+  })
+
+  it('refuses oversized argument context instead of abbreviating an invocation', () => {
+    const args = ['--permission-mode', 'default', 'x'.repeat(12_001)]
+    assert.throws(
+      () =>
+        settingsConsentDetail(
+          { registeredAcpAgents: [{ id: 'agent', args: [...args, '--debug'] }] },
+          () => [{ id: 'agent', args }],
+        ),
+      /Save a smaller change/,
+    )
+  })
+
   it('shows the exact before and after sequences for an edited ordered list', () => {
     const before = [{ id: 'agent', args: ['one', 'two'] }]
     const after = [{ id: 'agent', args: ['two', 'one', 'three'] }]
