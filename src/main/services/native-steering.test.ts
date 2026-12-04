@@ -40,6 +40,7 @@ import {
   prepareNativeSteeringNote,
   type PreparedNativeSteeringNote,
   type NativeSteeringApproval,
+  type NativeSteeringReview,
 } from './native-steering.ts'
 import { ProtectedPromptReviewQueue } from '../windows/protected-prompt-review.ts'
 
@@ -730,6 +731,19 @@ describe('native human steering boundary and durability', () => {
     assert.deepEqual(await loadUserSteeringReceipts('p', 't'), [])
     assert.equal((await getThreadMeta('p', 't'))?.pendingMessages?.[0]?.autoDispatch, false)
     await deleteQueuedMessage('p', 't', 'denied')
+  })
+
+  it('opens review again when a denied note is steered again in the same run', async () => {
+    await queue('retried')
+    let reviews = 0
+    const review: NativeSteeringReview = async () => {
+      reviews++
+      return null
+    }
+    assert.deepEqual(await session.enqueue('retried', review), { state: 'held' })
+    assert.deepEqual(await session.enqueue('retried', review), { state: 'held' })
+    assert.equal(reviews, 2)
+    await deleteQueuedMessage('p', 't', 'retried')
   })
 
   it('durably accepts the exact protected text before checkpoint and delivers once', async () => {
