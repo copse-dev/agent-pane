@@ -1,5 +1,6 @@
 import type { HighRiskConfirmation, HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
 import type { McpServerConfig } from '@shared/types/mcp.ts'
+import { maskSecret } from './storage/high-risk-settings.ts'
 
 /**
  * Text for the high-risk confirmations (`windows/high-risk-confirm.ts`). Each
@@ -82,6 +83,13 @@ export function enableMcpServerConfirmation(server: McpServerConfig): HighRiskCo
     { label: 'Command', value: mcpServerLine(server) },
   ]
   if (server.cwd) rows.push({ label: 'Folder', value: server.cwd })
+  const env = Object.entries(server.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  if (env.length > 0) {
+    rows.push({
+      label: 'Environment',
+      value: env.map(([key, value]) => `${key}=${maskSecret(key, value)}`).join('\n'),
+    })
+  }
   return {
     title: 'Start this MCP server?',
     summary:

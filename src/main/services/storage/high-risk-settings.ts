@@ -43,7 +43,7 @@ function commandLine(agent: Record<string, unknown>): string {
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
 
 /** Show a secret's shape, not the secret: the window must not become a way to read one. */
-function maskSecret(name: string, value: string): string {
+export function maskSecret(name: string, value: string): string {
   if (!SECRET_NAME.test(name) || value.length === 0) return value
   return value.length <= 8 ? '••••' : `••••${value.slice(-4)}`
 }

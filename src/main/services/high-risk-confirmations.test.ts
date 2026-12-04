@@ -81,6 +81,15 @@ describe('high-risk confirmation text', () => {
         { label: 'Command', value: 'npx -y fs-server' },
       ],
     )
+    assert.deepEqual(
+      enableMcpServerConfirmation({
+        name: 'files',
+        transport: 'stdio',
+        command: 'node',
+        env: { NODE_OPTIONS: '--require ./x.js', API_TOKEN: 'aaaaaaaa7890' },
+      })?.rows.at(-1),
+      { label: 'Environment', value: 'API_TOKEN=••••7890\nNODE_OPTIONS=--require ./x.js' },
+    )
     assert.equal(
       enableMcpServerConfirmation({ name: 'docs', transport: 'http', url: 'https://x.test/mcp' }),
       null,
