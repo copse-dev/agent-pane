@@ -161,6 +161,8 @@ describe("a host's schedule run records", () => {
       lastRunGrantClaimed: false,
     }
     assert.equal(runs(schedule, started), false)
+    // A host records its own runs already claimed.
+    assert.equal(runs(schedule, { ...started, lastRunGrantClaimed: true }), false)
     assert.equal(runs(started, { ...started, lastRunGrantClaimed: true }), false)
     const { lastRunAt: _at, lastRunPromptDigest: _d, lastRunGrantClaimed: _c, ...never } = schedule
     assert.equal(runs(never, { ...started }), false)
@@ -177,7 +179,7 @@ describe("a host's schedule run records", () => {
       }),
       true,
     )
-    // A new run never starts claimed.
+    // A new run's grant is the schedule's own, claimed or not.
     assert.equal(
       runs(schedule, { ...schedule, lastRunAt: 300, lastRunPromptDigest: 'c'.repeat(64) }),
       true,

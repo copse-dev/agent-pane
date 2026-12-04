@@ -207,6 +207,41 @@ describe('applyHostStoreWrite', () => {
       { kept: true },
     )
     assert.deepEqual(storageGet(key), [claimed])
+    // A kept start alone, with no claim after it, lands spent too.
+    storageSet(key, [schedule])
+    void applyHostStoreWrite(
+      'config',
+      [{ key, value: [started], prior: { value: [schedule] } }],
+      () => undefined,
+      { kept: true },
+    )
+    assert.deepEqual(storageGet(key), [claimed])
+    // So does a start on a second schedule, or one that moves only the thread.
+    const second = { ...schedule, id: 's2', lastRunAt: 200, lastRunGrantClaimed: false }
+    storageSet(key, [schedule, second])
+    void applyHostStoreWrite(
+      'config',
+      [
+        {
+          key,
+          value: [schedule, { ...second, lastCreatedThreadId: 't9', lastRunGrantClaimed: false }],
+        },
+      ],
+      () => undefined,
+    )
+    assert.deepEqual(storageGet(key), [
+      schedule,
+      { ...second, lastCreatedThreadId: 't9', lastRunGrantClaimed: true },
+    ])
+    // A host's own start says claimed already, and lands exactly as written.
+    storageSet(key, [schedule])
+    void applyHostStoreWrite(
+      'config',
+      [{ key, value: [claimed], prior: { value: [schedule] } }],
+      () => undefined,
+      { kept: true },
+    )
+    assert.deepEqual(storageGet(key), [claimed])
     // A row whose run did not move keeps the flag the host sent.
     const unclaimed = { ...schedule, lastRunGrantClaimed: false }
     storageSet(key, [unclaimed])
