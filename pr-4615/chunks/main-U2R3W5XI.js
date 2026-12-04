@@ -206,6 +206,7 @@ import {
   init_chatgpt_plan_section,
   init_clamp,
   init_composite_intellect,
+  init_confirmation_declined,
   init_context_menu,
   init_context_window_advice,
   init_copse_tool_call,
@@ -293,6 +294,7 @@ import {
   isAutomationPendingStart,
   isBestValueChatModel,
   isBlankThread,
+  isConfirmationDeclined,
   isCopseServerName,
   isCopseToolCall,
   isDynamicModel,
@@ -491,7 +493,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-T2YAUYWY.js";
+} from "./chunk-3PSAZ5XS.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -510,7 +512,7 @@ import {
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-PPGXMV7D.js";
+} from "./chunk-Z5QBOQQH.js";
 import {
   StreamingMarkdownRenderer,
   appLinkDecorator,
@@ -591,7 +593,7 @@ import {
   warningIcon,
   workspaceLinkTargetFromHref,
   zapIcon
-} from "./chunk-DY6T5ROH.js";
+} from "./chunk-YOU6KAJU.js";
 import {
   init_nullish,
   isDefined,
@@ -74158,6 +74160,10 @@ ${output}` : "Terminal output: (none)"
       }
     } catch (err) {
       if (!isTabOpen(tab)) return;
+      if (isConfirmationDeclined(err)) {
+        void removeTab(tab.id, { replace: false });
+        return;
+      }
       tab.pendingInput.length = 0;
       console.error("[terminals] could not start a shell:", err);
       tab.term.writeln(
@@ -74448,7 +74454,7 @@ ${output}` : "Terminal output: (none)"
     if (visible && terminalModeActive(store2)) void ensureSession(tab);
     return id;
   }
-  async function removeTab(tabId) {
+  async function removeTab(tabId, options) {
     const tab = tabs.get(tabId);
     if (!tab) return;
     tabs.delete(tabId);
@@ -74465,7 +74471,8 @@ ${output}` : "Terminal output: (none)"
       setActiveTab(lastRemaining.id);
     } else {
       activeTabId = null;
-      if (terminalModeActive(store2)) void ensureScopeTab({ automatic: true });
+      if (options?.replace !== false && terminalModeActive(store2))
+        void ensureScopeTab({ automatic: true });
     }
   }
   function onScopeSwitch() {
@@ -74629,6 +74636,11 @@ ${output}` : "Terminal output: (none)"
     store2.on("thread_checkout_changed", (threadId) => {
       void onThreadCheckoutChanged(threadId);
     }),
+    store2.on("request_full_access_terminal", () => {
+      void addTab({ activate: true, label: "Full-access terminal" }).then(() => {
+        store2.setState({ filesPaneOpen: true, rightPanelMode: "terminal" });
+      });
+    }),
     store2.on("request_terminal_command", (command2, options) => {
       void runCommandInNewShell(command2, options);
     }),
@@ -74680,6 +74692,7 @@ var xtermModules;
 var init_terminals_pane = __esm({
   "src/renderer/views/terminals-pane.ts"() {
     init_one_line_text();
+    init_confirmation_declined();
     init_xterm();
     init_helpers();
     init_icons();
@@ -94153,7 +94166,7 @@ async function boot() {
   });
   api.menu.onShowTerminal(() => {
     ensureLayout();
-    openRightPanelWithWorkspace(store, api, "terminal");
+    store.emit("request_full_access_terminal");
   });
   api.menu.onShowChanges(() => {
     ensureLayout();
