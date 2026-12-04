@@ -10,7 +10,9 @@ import {
   AgentDispatcher,
   defaultAgentDispatcherDependencies,
   type AgentDispatcherDependencies,
+  type AgentDispatchRequest,
 } from '../agent-dispatcher.ts'
+import type { AgentHost } from '@copse/agent/agent-host.ts'
 import { abortAgent } from '../agent-service.ts'
 import type { AcpToolContinuation } from '../acp/tool-completion.ts'
 import { runWithApprovalHandler } from '../approval.ts'
@@ -131,6 +133,11 @@ export interface TurnHostDependencies {
   releaseAgent?: (threadId: string) => Promise<boolean>
   /** Whether an external agent here still works (a turn it started itself, say). */
   agentsBusy?: () => boolean
+  /**
+   * Whether something else keeps the host up with no app and no turn: the
+   * schedules it runs while the app is closed (R6 step 2).
+   */
+  holdsUp?: () => boolean
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -190,9 +197,23 @@ export class TurnHost {
     this.broadcastTo(message)
   })
   /** Background commands' task records, which the app keeps (H7). */
-  readonly tasks = new HostTaskSupervisor((call) =>
-    this.approvals.callTaskSupervisor(...this.callOwner(call), call),
-  )
+  readonly tasks = new HostTaskSupervisor((call) => {
+    const [projectId, threadId] = this.callOwner(call)
+    // A scheduled run fired while Copse is closed has nobody to record its
+    // background command, so the command fails at once rather than wait all
+    // night with the thread held (an app that attaches answers later ones).
+    if (
+      call.op === 'adopt' &&
+      this.joined === 0 &&
+      this.scheduledRuns.has(key(projectId, threadId))
+    )
+      return Promise.resolve({
+        error: 'A scheduled run cannot start a background command while Copse is closed.',
+      })
+    return this.approvals.callTaskSupervisor(projectId, threadId, call)
+  })
+  /** Threads whose scheduled run this host fired, while it runs. */
+  private readonly scheduledRuns = new Set<string>()
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
@@ -447,6 +468,76 @@ export class TurnHost {
       command,
       signal,
     )
+  }
+
+  /** Why this host cannot run a model (what its hello says), or null when it can. */
+  cannotRunModel(model: string): string | null {
+    return modelCannotRunOn(this.deps.capabilities?.() ?? NO_CAPABILITIES, model)
+  }
+
+  /** Whether an app is attached; while one is, it runs the schedules itself. */
+  get appAttached(): boolean {
+    return this.joined > 0
+  }
+
+  /** Whether an app of another version came, so this host ends after its turns. */
+  get isRetiring(): boolean {
+    return this.retiring
+  }
+
+  /** Whether a turn of this thread runs here. */
+  runsThread(projectId: string, threadId: string): boolean {
+    const turnKey = key(projectId, threadId)
+    return this.running.has(turnKey) || this.claimed.has(turnKey)
+  }
+
+  /**
+   * Read the profile again if an app wrote it since the last read, or with
+   * `always`, in case an app that was never attached wrote it.
+   */
+  async refreshProfile(always = false): Promise<void> {
+    if ((!always && !this.profileStale) || !this.deps.reloadProfile) return
+    this.profileStale = false
+    await this.deps.reloadProfile().catch((error: unknown) => {
+      this.deps.log(`could not read the profile again: ${String(error)}`)
+    })
+  }
+
+  /**
+   * A schedule's run, started here while the app is closed (R6 step 2). The
+   * automation service made the thread and writes its transcript through
+   * `sink`; this host holds the thread for the turn, as for its own wakes.
+   */
+  async runScheduledTurn(
+    request: AgentDispatchRequest,
+    sink: AgentHost<StreamChunk>,
+    claim: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const { projectId, threadId } = request
+    const turnKey = key(projectId, threadId)
+    if (this.runsThread(projectId, threadId)) throw new AgentTurnBusyError(threadId)
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.scheduledRuns.add(turnKey)
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: scheduled run starting`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      this.dispatcher.forgetHistory(projectId, threadId)
+      // The run's one-use unattended grant is claimed while this host holds
+      // the thread, as the app does, so a run that cannot claim it falls back
+      // to protected review instead of running unclaimed.
+      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+        this.dispatcher.dispatchScheduled(request, claim, sink),
+      )
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.running.delete(turnKey)
+      this.scheduledRuns.delete(turnKey)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: scheduled run ended`)
+    }
   }
 
   /**
@@ -817,12 +908,7 @@ export class TurnHost {
       return
     }
     // Before the turn reads its settings: the app's writes since the last turn.
-    if (this.profileStale && this.deps.reloadProfile) {
-      this.profileStale = false
-      await this.deps.reloadProfile().catch((error: unknown) => {
-        this.deps.log(`could not read the profile again: ${String(error)}`)
-      })
-    }
+    await this.refreshProfile()
     // The thread's last turn here may still be writing its transcript: let it
     // land first, so this turn does not run beside it (or, refused, in the app).
     await this.settling.get(key(projectId, threadId))
@@ -934,7 +1020,12 @@ export class TurnHost {
       this.idleTimer = null
       // A background command a turn left running, or an agent still at work
       // on a turn it started itself, keeps the host up.
-      if (listBackgroundProcessPids().length > 0 || this.agentsStillBusy()) this.armIdle()
+      if (
+        listBackgroundProcessPids().length > 0 ||
+        this.agentsStillBusy() ||
+        this.deps.holdsUp?.() === true
+      )
+        this.armIdle()
       else this.deps.onIdle()
     }, this.deps.idleMs ?? TURN_HOST_IDLE_MS)
     this.idleTimer.unref()

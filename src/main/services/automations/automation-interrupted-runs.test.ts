@@ -104,6 +104,7 @@ describe('interrupted automations in a project that stays closed', () => {
       async (request, host) => {
         dispatches.push(request.threadId)
         host.emit(request.threadId, { type: 'done' })
+        return true
       },
       () => 'a-different-project',
       isActive,

@@ -33,9 +33,16 @@ import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.
 import { installReadOnlyProfile } from '../turn-worker/worker-profile.ts'
 import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
-import type { TurnHostDependencies } from './turn-host.ts'
+import type { TurnHost, TurnHostDependencies } from './turn-host.ts'
+import {
+  copseAppOpen,
+  HostSchedules,
+  SCHEDULES_RUN_WHILE_CLOSED_SETTING,
+  schedulesRunAfterQuit,
+} from './host-schedules.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import { PendingStoreWrites } from './pending-store-writes.ts'
+import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
+import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
 
 function log(line: string): void {
   process.stderr.write(`[turn-host ${new Date().toISOString()}] ${line}\n`)
@@ -79,15 +86,40 @@ async function main(): Promise<number> {
     log('another host already serves this profile')
     return 2
   }
+  // A host still booting does not answer yet: the lock covers it.
+  const lock = await claimHostLock(hostLockPath(userDataPath))
+  if (lock === null) {
+    ready()
+    log('another host is starting for this profile')
+    return 2
+  }
+  try {
+    return await serveProfile(values, userDataPath, version, socketPath, ready, lock)
+  } finally {
+    await lock.release()
+  }
+}
 
+/** The flags the rest of the boot reads. */
+interface HostArgs {
+  packaged: boolean
+  'relay-inference': boolean
+  'commands-unsandboxed': boolean
+}
+
+async function serveProfile(
+  values: HostArgs,
+  userDataPath: string,
+  version: string,
+  socketPath: string,
+  ready: () => void,
+  lock: HostLock,
+): Promise<number> {
   // The profile has to be in place before any module that opens a store loads,
   // so everything past this point is imported dynamically.
   // A turn's writes to shared stores go to the app once the host is up (decision 5).
   // With no app attached, a write waits on disk for the next one (R6 step 1).
-  const pending = await PendingStoreWrites.load(
-    join(userDataPath, 'turn-host', 'pending-store-writes.jsonl'),
-    log,
-  )
+  const pending = await PendingStoreWrites.load(keptStoreWritesPath(userDataPath), log)
   let forward: (store: string, changes: ProfileStoreChange[]) => void = (store, changes) => {
     pending.add(store, changes)
   }
@@ -177,6 +209,8 @@ async function main(): Promise<number> {
   }
 
   const done = Promise.withResolvers<undefined>()
+  // Schedules this host fires while the app is closed (R6 step 2); never on an SSH host.
+  let schedules: HostSchedules | null = null
   const host = new TurnHost({
     registry: runtime.registry,
     log,
@@ -200,6 +234,7 @@ async function main(): Promise<number> {
     ...(await testScenarioDependency()),
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
+    holdsUp: (): boolean => schedules?.holdsUp() === true,
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.
@@ -245,6 +280,13 @@ async function main(): Promise<number> {
   setShellOutputSink((chunk, taskId) => {
     host.shellOutput(chunk, taskId)
   })
+  // Serving takes the socket path over: only while this host still holds the lock.
+  if (!(await lock.held())) {
+    log('another host took this profile while this one started')
+    host.dispose()
+    await runtime.teardown()
+    return 2
+  }
   const server = await serveTurnHost(
     socketPath,
     (message, client) => {
@@ -255,6 +297,7 @@ async function main(): Promise<number> {
     },
   )
   host.bindBroadcast(server.broadcast)
+  if (relay === undefined) schedules = await startSchedules(host, userDataPath)
   ready()
   log(`serving ${socketPath} (version ${version}, pid ${String(process.pid)})`)
 
@@ -263,10 +306,58 @@ async function main(): Promise<number> {
     log('no turns and no app attached: exiting')
     return 0
   } finally {
+    schedules?.stop()
     host.dispose()
     await server.close()
     await runtime.teardown()
   }
+}
+
+/**
+ * Fire the profile's schedules from here while no app is attached and the
+ * user asked for it (R6 step 2). Runs are headless, as the app runs one for a
+ * project no window shows, and each is a turn this host holds.
+ */
+async function startSchedules(host: TurnHost, userDataPath: string): Promise<HostSchedules> {
+  const [
+    { getAutomationService },
+    { getSetting },
+    { getPluginService },
+    { AUTOMATIONS_PLUGIN_ID },
+  ] = await Promise.all([
+    import('../automations/automation-service.ts'),
+    import('../storage/settings.ts'),
+    import('../plugins/plugin-service.ts'),
+    import('@copse/agent/plugins/automations-plugin.ts'),
+  ])
+  const automations = getAutomationService()
+  const runsHere = (projectId: string, threadId: string): boolean =>
+    host.runsThread(projectId, threadId)
+  automations.startWithoutWindow(
+    (request, sink, claim): Promise<boolean> => host.runScheduledTurn(request, sink, claim),
+    runsHere,
+    runsHere,
+    // A schedule on a model this host can't run (a ChatGPT plan, a remote
+    // agent) is left for the app rather than run here anyway.
+    (model): string | null => host.cannotRunModel(model),
+  )
+  const schedules = new HostSchedules({
+    tick: (scheduledFor): Promise<void> => automations.tick(scheduledFor),
+    // A retiring host starts no run: the newer app it makes way for owns them.
+    wanted: (): boolean =>
+      !host.isRetiring &&
+      schedulesRunAfterQuit({
+        setting: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
+        pluginEnabled: getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
+        hasEnabledSchedules: automations.hasEnabledSchedules(),
+      }),
+    appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
+    // An app open without attaching may have changed the schedules: read them fresh.
+    refreshProfile: (): Promise<void> => host.refreshProfile(true),
+    log,
+  })
+  schedules.start()
+  return schedules
 }
 
 /**

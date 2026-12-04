@@ -127,6 +127,11 @@ export const MAIN_ONLY_SETTING_SCHEMAS = {
   // root (Settings → Permissions → Sandbox read access). Main-only: a folder is
   // added by answering a read prompt, never by the renderer, which may only
   // remove one through `settings:revoke-sandbox-read-folder`.
+  // Off by default: with it on, the background turn host keeps firing
+  // schedules after Copse closes (docs/plans/harness-worker-roadmap.md, R6).
+  // Main-only: turned on through `settings:set-schedules-run-while-closed`,
+  // which asks in a native dialog first.
+  schedulesRunWhileClosed: z.boolean(),
   sandboxReadProjectFolders: z.record(
     z.string().min(1).max(4096),
     z.array(z.string().min(1).max(4096)).max(MAX_SANDBOX_READ_FOLDERS_PER_PROJECT),
