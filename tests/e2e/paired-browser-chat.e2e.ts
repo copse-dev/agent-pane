@@ -464,7 +464,9 @@ describe('real paired browser chat with the desktop window closed', function () 
                   },
                 },
               ],
-              expectToolResults: [{ name: 'run_shell' }],
+              expectToolResults: [
+                { name: 'run_shell', includes: 'User rejected the run_shell tool call.' },
+              ],
             },
             {
               text: 'The phone declined the profile read.',
@@ -498,6 +500,10 @@ describe('real paired browser chat with the desktop window closed', function () 
       if (panel) panel.scrollTop = panel.scrollHeight
     })
     await mobile().saveScreenshot(join(planShots, 'paired-browser-plan-comments.png'))
+    await mobile().execute(() => {
+      const panel = document.querySelector<HTMLElement>('#plan-review')
+      if (panel) panel.scrollTop = 0
+    })
     assert.equal((await native('close')).visible, false, 'Idle close must keep phone access alive')
     // Lose the reply only after the real server has accepted the submission.
     // Retry must reuse its identity, not create a second turn or queued message.
@@ -543,6 +549,39 @@ describe('real paired browser chat with the desktop window closed', function () 
       async () => (await mobile().$('#decisions').getText()).includes('ls -la ~/.copse'),
       { timeout: 15_000, timeoutMsg: 'The phone never showed the pending profile read approval' },
     )
+    const resizePhone = async (height: number): Promise<void> => {
+      await mobile().sendCommand('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height,
+        deviceScaleFactor: 2,
+        mobile: true,
+      })
+      await mobile().waitUntil(() =>
+        mobile().execute((expected) => innerHeight === expected, height),
+      )
+    }
+    const approvalControlsVisible = async (height: number): Promise<boolean> =>
+      mobile().execute((expectedHeight) => {
+        const decisions = document.querySelector('#decisions')
+        const buttons = [...document.querySelectorAll<HTMLButtonElement>('#decisions button')]
+        return (
+          innerHeight === expectedHeight &&
+          scrollY === 0 &&
+          decisions?.scrollTop === 0 &&
+          buttons.map((button) => button.textContent).join(',') === 'Deny,Approve' &&
+          buttons.every((button) => {
+            const { left, top, right, bottom } = button.getBoundingClientRect()
+            return (
+              left >= 0 &&
+              right <= innerWidth &&
+              top >= 0 &&
+              bottom <= innerHeight &&
+              button.contains(document.elementFromPoint((left + right) / 2, top + 2)) &&
+              button.contains(document.elementFromPoint((left + right) / 2, bottom - 2))
+            )
+          })
+        )
+      }, height)
     // The earlier Approve click leaves the pointer where this card's Approve
     // button can land; move it off the controls so hover stays out of the shot.
     await mobile().action('pointer').move({ x: 1, y: 1 }).perform()
@@ -577,11 +616,104 @@ describe('real paired browser chat with the desktop window closed', function () 
         )
       })
       assert.equal(await mobile().$('.submit-btn').getText(), 'Queue')
+      assert.ok(await approvalControlsVisible(844), 'Both approval controls must be fully visible')
       await withFrozenAnimations(async () => {
         await mobile().saveScreenshot(join(shots, filename))
       }, mobile())
+      await resizePhone(568)
+      try {
+        assert.ok(
+          await approvalControlsVisible(568),
+          'Approval buttons are clipped on a short phone',
+        )
+        if (process.platform === 'darwin') {
+          await withFrozenAnimations(async () => {
+            await mobile().saveScreenshot(join(shots, `paired-browser-approval-short-${theme}.png`))
+          }, mobile())
+        }
+      } finally {
+        await resizePhone(844)
+      }
     }
+    // Exercise keyboard scrolling after the captures so every image starts with
+    // the same permission text position rather than racing Chromium's scroll.
+    await resizePhone(568)
+    try {
+      const canScrollDetails = await mobile().execute(() => {
+        const details = document.querySelector<HTMLElement>('.remote-approval-details')
+        details?.focus()
+        return !!details && details.scrollHeight > details.clientHeight
+      })
+      assert.ok(canScrollDetails, 'Long permission details should scroll independently')
+      await mobile().keys('End')
+      await mobile().waitUntil(() =>
+        mobile().execute(() => {
+          const details = document.querySelector('.remote-approval-details')
+          return !!details && details.scrollTop > 0
+        }),
+      )
+      await mobile().keys('Tab')
+      assert.equal(await mobile().execute(() => document.activeElement?.textContent), 'Deny')
+      assert.ok(await approvalControlsVisible(568))
+    } finally {
+      await resizePhone(844)
+    }
+    // Refuse the next decision before it reaches the Mac. The same decision
+    // must remain reachable and be accepted when the user tries again.
+    await mobile().execute(() => {
+      const original = window.fetch.bind(window)
+      window.fetch = async (input, init): Promise<Response> => {
+        if (input === '/api/action') {
+          window.fetch = original
+          return new Response(JSON.stringify({ error: 'Could not send your response.' }), {
+            status: 503,
+          })
+        }
+        return original(input, init)
+      }
+    })
     await mobile().$('button=Deny').click()
+    const decisionError = mobile().$('#decisions [role="alert"]:not([hidden])')
+    await decisionError.waitForDisplayed()
+    assert.equal(await decisionError.getText(), 'Could not send your response.')
+    assert.ok(await approvalControlsVisible(844), 'Retry controls are clipped at normal height')
+    await resizePhone(568)
+    try {
+      assert.ok(await approvalControlsVisible(568), 'Retry controls are clipped at short height')
+      assert.ok(await mobile().$('#plan-review').isDisplayed(), 'The reviewed plan must stay open')
+      assert.ok(
+        await mobile().execute(() => {
+          const queue = document.querySelector('.submit-btn')
+          if (!queue) return false
+          const { left, top, right, bottom } = queue.getBoundingClientRect()
+          return (
+            left >= 0 &&
+            right <= innerWidth &&
+            top >= 0 &&
+            bottom <= innerHeight &&
+            queue.contains(document.elementFromPoint((left + right) / 2, top + 2)) &&
+            queue.contains(document.elementFromPoint((left + right) / 2, bottom - 2))
+          )
+        }),
+        'The composer Queue button is clipped while the plan and retry alert are open',
+      )
+      for (const theme of ['light', 'dark'] as const) {
+        await mobile().sendCommand('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value: theme }],
+        })
+        await mobile().waitUntil(
+          async () => (await mobile().$('html').getAttribute('data-theme')) === theme,
+        )
+        await withFrozenAnimations(async () => {
+          await mobile().saveScreenshot(
+            join(shots, `paired-browser-approval-retry-short-${theme}.png`),
+          )
+        }, mobile())
+      }
+      await mobile().$('button=Deny').click()
+    } finally {
+      await resizePhone(844)
+    }
     await waitText('The phone declined the profile read.')
     assert.match(await mobile().$('#conversation').getText(), /The approved command completed\./)
     await scenario.assertComplete()

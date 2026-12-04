@@ -450,6 +450,28 @@ describe('terminal pane create/output ordering', () => {
     assert.equal(pane.output(1), '')
   })
 
+  it(
+    'closes a declined shell without opening one that would ask again',
+    { timeout: 5000 },
+    async () => {
+      const pane = await mountPendingTerminal()
+      const declined = await pane.nextCreate()
+      declined.reject(
+        new Error(
+          "Error invoking remote method 'terminal:create': Error: Terminal access was not confirmed",
+        ),
+      )
+      await setImmediate()
+      await setImmediate()
+      // The tab is gone and no replacement asked again; the user can still add one.
+      assert.equal(pane.createCount(), 1)
+      assert.equal(pane.output(), '')
+      pane.add()
+      await pane.nextCreate()
+      assert.equal(pane.createCount(), 2)
+    },
+  )
+
   it('destroys a create result arriving after its tab closes', { timeout: 5000 }, async () => {
     const pane = await mountPendingTerminal()
     const closed = await pane.nextCreate()

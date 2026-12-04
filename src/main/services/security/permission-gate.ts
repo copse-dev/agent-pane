@@ -2314,13 +2314,10 @@ async function checkBackgroundProcessPermission(
 }
 
 /**
- * User-initiated integrated terminals always spawn outside the project seatbelt
- * (see terminal-service.ts). On platforms without an OS sandbox boundary, or
- * when an SSH-backed PTY necessarily runs outside the local seatbelt, opening
- * one is an explicit user decision. A local integrated terminal is already
- * user-directed and unsandboxed, so an agent's process-global network scope does
- * not add a separate approval boundary. Agent shell confinement stays on
- * run_shell / run_background. (#662, #803, #812)
+ * Integrated-terminal admission before the caller chooses a confined local
+ * PTY or asks for full account access. SSH and platforms without an active
+ * project sandbox still need an explicit decision. Agent shell confinement
+ * remains separate on run_shell / run_background.
  */
 export async function ensureTerminalPermitted(opts: TerminalPermissionOptions): Promise<boolean> {
   if (!opts.projectRoot) throw new Error('No workspace open.')
