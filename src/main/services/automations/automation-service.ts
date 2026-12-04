@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type {
   AutomationFailureCode,
@@ -56,6 +56,7 @@ import { listMcpPermissionCandidates } from '../mcp/mcp-registry.ts'
 import { parseMcpToolName } from '../mcp/mcp-config.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { cronMatches, validateCronExpression } from './cron.ts'
+import { runPromptDigest } from './run-prompt-digest.ts'
 import { reviewAutomationPreparation } from './preparation-permission.ts'
 import { createAutomationBudget } from './automation-budget.ts'
 import {
@@ -304,12 +305,6 @@ function minuteStamp(timestamp: number): number {
   return Math.floor(timestamp / 60_000)
 }
 
-function runPromptDigest(prompt: string, model: string): string {
-  return createHash('sha256')
-    .update(JSON.stringify([prompt, model]))
-    .digest('hex')
-}
-
 export interface AutomationService {
   list(projectId: string): AutomationSchedule[]
   permissionOptions(): AutomationPermissionOption[]
@@ -463,7 +458,7 @@ export type DispatchHeadlessTurn = (
   request: AgentDispatchRequest,
   host: AgentHost<StreamChunk>,
   claim: () => Promise<boolean>,
-) => Promise<boolean> | Promise<void>
+) => Promise<boolean>
 
 export function createAutomationService(
   dependencies: AutomationServiceDependencies,
@@ -863,8 +858,7 @@ export function createAutomationService(
             return service.claimRunGrant(projectId, threadId, automation, prompt, model)
           },
         )
-        if (accepted === false)
-          throw new Error('The scheduled first-turn grant is no longer available')
+        if (!accepted) throw new Error('The scheduled first-turn grant is no longer available')
         await run.flush()
         const current = await getThreadMeta(projectId, threadId)
         if (
