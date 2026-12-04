@@ -1,4 +1,4 @@
-import { link, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
@@ -15,12 +15,24 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
  * says: only its maker may remove the stale file, and only while it still
  * says that, so two launchers that both saw it stale cannot each remove the
  * other's fresh lock.
+ *
+ * A pid alone cannot tell a live host from an unrelated process that reused a
+ * crashed host's pid. So the holder touches the file every few seconds for
+ * its whole life, and a file left untouched for a minute is stale whatever
+ * process has its pid now.
  */
 export interface HostLock {
   /** Whether the file still names this host: false once another took it. */
   held(): Promise<boolean>
+  /** Touch the file, as the holder does on its own every few seconds. */
+  refresh(): Promise<void>
   release(): Promise<void>
 }
+
+/** How often a holder touches its lock file. */
+const HEARTBEAT_MS = 5_000
+/** A lock file untouched this long has no live holder, whatever has its pid now. */
+const UNTOUCHED_MS = 60_000
 
 /** A takeover file this old whose maker is gone was left by a crash mid-takeover. */
 const ABANDONED_TAKEOVER_MS = 10_000
@@ -90,6 +102,15 @@ async function takeOver(path: string, stale: string, pid: number): Promise<boole
   return true
 }
 
+/** Whether the lock file has gone a minute without its holder touching it. */
+async function untouched(path: string): Promise<boolean> {
+  const touched = await stat(path).then(
+    (info) => info.mtimeMs,
+    () => Date.now(),
+  )
+  return Date.now() - touched > UNTOUCHED_MS
+}
+
 /** Take the profile's host lock, or null while a live host holds it. */
 export async function claimHostLock(
   path: string,
@@ -99,17 +120,29 @@ export async function claimHostLock(
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (await createNaming(path, pid)) {
+      const held = async (): Promise<boolean> => (await holder(path)) === pid
+      const refresh = async (): Promise<void> => {
+        if (!(await held())) return
+        const now = new Date()
+        await utimes(path, now, now).catch(() => undefined)
+      }
+      const heartbeat = setInterval(() => void refresh(), HEARTBEAT_MS)
+      heartbeat.unref()
       return {
-        held: async (): Promise<boolean> => (await holder(path)) === pid,
+        held,
+        refresh,
         release: async (): Promise<void> => {
-          if ((await holder(path)) === pid) await rm(path, { force: true })
+          clearInterval(heartbeat)
+          if (await held()) await rm(path, { force: true })
         },
       }
     }
     const stale = await contents(path)
     if (stale === undefined) continue
     const current = pidIn(stale)
-    if (current !== null && current !== pid && alive(current)) return null
+    if (current !== null && current !== pid && alive(current) && !(await untouched(path))) {
+      return null
+    }
     // Left by a host that is gone (or unreadable): take it over, once.
     if (!(await takeOver(path, stale, pid))) return null
   }
