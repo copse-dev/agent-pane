@@ -252,30 +252,6 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
           defaultId: 1,
           cancelId: 1,
           message: 'Keep your phones connected after Copse closes?',
-          detail:
-            'A background process stays on after you close Copse and keeps serving the phones you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns, and approve commands on this computer while nobody is at it.',
-        })
-        if (response !== 0) return 'declined'
-      }
-      await setSetting(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, on)
-      return 'saved'
-    },
-  )
-  // "Keep the phone connected after Copse closes" lets paired phones start
-  // turns and approve commands with nobody at the computer, so turning it on
-  // asks in a native dialog from main, as the schedules switch does.
-  ipcMain.handle(
-    'settings:set-mobile-connected-while-closed',
-    async (event, raw: unknown): Promise<'saved' | 'declined'> => {
-      assertMainFrameSender(event, win)
-      const on = parseIpcArgs(z.boolean(), [raw])
-      if (on && getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) !== true) {
-        const { response } = await dialog.showMessageBox(win, {
-          type: 'warning',
-          buttons: ['Keep connected', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1,
-          message: 'Keep your phones connected after Copse closes?',
           detail: `A background process stays on after you close Copse and keeps serving the phones you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns, and approve commands on this computer while nobody is at it.${process.platform === 'linux' ? ' Closing the window then quits Copse, unless something still needs it open.' : ''}`,
         })
         if (response !== 0) return 'declined'
