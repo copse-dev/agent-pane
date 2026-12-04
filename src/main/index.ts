@@ -26,6 +26,7 @@ import {
 } from './services/turn-host/host-schedules.ts'
 import {
   MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
+  mobileCanStayConnectedWhileClosed,
   mobileServedAfterQuit,
 } from './services/turn-host/host-mobile.ts'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
@@ -1001,6 +1002,7 @@ app
     // With the phones kept connected after a quit, a host may still hold their
     // port: start once it has let go (R7 step 1), or after the wait.
     void (
+      mobileCanStayConnectedWhileClosed() &&
       getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true
         ? settledWithin(mobileHostAnswered.promise, HOST_HANDOVER_WAIT_MS)
         : Promise.resolve()
@@ -1249,7 +1251,8 @@ app
       getSetting<unknown>('turnsRunInHost', false) !== true &&
       ((schedulesCanRunWhileClosed() &&
         getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true) ||
-        getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true ||
+        (mobileCanStayConnectedWhileClosed() &&
+          getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true) ||
         existsSync(keptStoreWritesPath(app.getPath('userData'))))
     ) {
       // A host left running to fire schedules while the app was closed
