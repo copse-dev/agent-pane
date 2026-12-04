@@ -322,8 +322,11 @@ describe('native parent steering through the real provider and IPC', function ()
               join(E2E_SCREENSHOT_DIR, 'native-steering-protected-review.png'),
             )
 
+            // The window itself never scrolls: the header and the message with
+            // its buttons stay on screen, and only the details between them scroll.
             const bottom = await browser.execute(async () => {
-              window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+              const details = document.querySelector<HTMLElement>('.protected-details')
+              if (details) details.scrollTop = details.scrollHeight
               const context = document.getElementById('protected-prompt-context')
               if (context) context.scrollTop = context.scrollHeight
               await new Promise<void>((resolve) =>
@@ -335,8 +338,9 @@ describe('native parent steering through the real provider and IPC', function ()
               if (!actions) throw new Error('Protected prompt actions are missing')
               return {
                 viewport: { width: window.innerWidth, height: window.innerHeight },
+                pageScrollable:
+                  document.documentElement.scrollHeight > document.documentElement.clientHeight + 1,
                 scrollY: window.scrollY,
-                scrollHeight: document.documentElement.scrollHeight,
                 actions: {
                   top: actions.top,
                   right: actions.right,
@@ -345,8 +349,8 @@ describe('native parent steering through the real provider and IPC', function ()
                 },
               }
             })
-            expect(bottom.scrollHeight).toBeGreaterThan(bottom.viewport.height)
-            expect(bottom.scrollY).toBeGreaterThan(0)
+            expect(bottom.pageScrollable).toBe(false)
+            expect(bottom.scrollY).toBe(0)
             expect(bottom.actions.top).toBeGreaterThanOrEqual(0)
             expect(bottom.actions.left).toBeGreaterThanOrEqual(0)
             expect(bottom.actions.right).toBeLessThanOrEqual(bottom.viewport.width)
