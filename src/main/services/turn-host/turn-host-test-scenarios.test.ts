@@ -44,6 +44,17 @@ describe('test scenarios for host turns', () => {
     }
   })
 
+  it('refuses a seed file that is not a list of scenarios', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-host-scenarios-'))
+    try {
+      const file = join(dir, 'scenarios.json')
+      writeFileSync(file, JSON.stringify({ scenarioId: 'seeded', scenario }))
+      await assert.rejects(seedTestScenarios(file), /Unreadable e2e host scenarios/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('sets a scenario here and in the host', async () => {
     const sent: TestScenarioOp[] = []
     setTestScenarioForwarder((op) => {

@@ -146,17 +146,13 @@ describe('new project flow', () => {
     // property, so `toHaveValue` reads undefined and can never match.
     await expect($('.prompt-input')).toHaveText(expect.stringContaining('Introduce this project'))
 
-    // Adding a project offers, once, to trust it; trust stays off unless accepted.
-    const trustOffer = $('#confirm-dialog')
-    await trustOffer.waitForDisplayed({ timeout: 10_000 })
-    await expect(trustOffer.$('.confirm-dialog-message')).toHaveText(`Trust “${projectName}”?`)
-    await expect(trustOffer.$('.confirm-dialog-cancel')).toHaveText('Not now')
-    // Nobody asked for this dialog, so Enter must decline rather than trust.
-    await expect(trustOffer.$('.confirm-dialog-cancel')).toBeFocused()
-    await saveAppScreenshot('new-project-trust-offer.png')
-    await trustOffer.$('.confirm-dialog-cancel').click()
-    await trustOffer.waitForDisplayed({ reverse: true, timeout: 5_000 })
-    expect(await browser.execute(() => window.api.workspace.isTrusted())).toBe(false)
+    // Electron's test harness approves the Main-owned confirmation. A duplicate
+    // renderer dialog would block that request and leave this project untrusted.
+    await browser.waitUntil(() => browser.execute(() => window.api.workspace.isTrusted()), {
+      timeout: 10_000,
+      timeoutMsg: 'Project setup did not reach the single Main trust prompt',
+    })
+    await expect($('#confirm-dialog')).not.toBeDisplayed()
     await saveAppScreenshot('new-project-active.png')
 
     // The folder was scaffolded under `<parent>/<name>` with AGENT.md + README.md
