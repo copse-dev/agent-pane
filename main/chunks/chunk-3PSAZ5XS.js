@@ -51037,7 +51037,7 @@ var init_about_section = __esm({
 });
 
 // src/renderer/views/setup/mobile-companion-section.ts
-function createMobileCompanionSection(api) {
+function createMobileCompanionSection(api, keepConnectedRow = null) {
   const status = el("span", { class: "mobile-companion-status" });
   const enabledInput = el("input", { type: "checkbox", name: "mobileCompanionEnabled" });
   const addressSelect = el("select", { name: "mobileCompanionAddress" });
@@ -51499,6 +51499,7 @@ function createMobileCompanionSection(api) {
   function applyState(state) {
     lastState = state;
     enabledInput.checked = state.enabled;
+    if (keepConnectedRow) keepConnectedRow.hidden = !state.enabled;
     renderAddresses(state);
     renderConnection(state);
     renderPublicName(state);
@@ -51583,9 +51584,10 @@ function createMobileCompanionSection(api) {
     el(
       "p",
       { class: "field-hint" },
-      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. Copse must stay open and this computer must stay awake."
+      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. This computer must stay awake, and Copse must stay open unless you keep the phone connected after it closes."
     ),
     el("label", { class: "checkbox-label" }, enabledInput, " Enable Mobile Companion"),
+    ...keepConnectedRow ? [keepConnectedRow] : [],
     el("label", {}, "Network ", addressSelect),
     addressHint,
     connectionInfo,
@@ -72283,6 +72285,18 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -72450,6 +72464,8 @@ var init_experimental_markup = __esm({
           </section>
 `;
     experimentalFields = [
+      // Moved into the Mobile Companion section, which shows it only while that is on.
+      { name: "mobileConnectedWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "remoteSystemOneModelsEnabled", kind: "checkbox", default: false, save: true },
       { name: "vncEnabled", kind: "checkbox", default: false, save: true },
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
@@ -72828,7 +72844,10 @@ function mountSettingsDialog(store, api) {
   qsRequired(overlay, "#settings-usage-host").append(usageSection.root);
   const aboutSection = createAboutSection(api);
   qsRequired(overlay, "#settings-about-host").append(aboutSection.root);
-  const mobileCompanionSection = createMobileCompanionSection(api);
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector('[data-testid="mobile-keep-connected"]')
+  );
   qsRequired(overlay, "#settings-mobile-companion-host").append(mobileCompanionSection.root);
   const form = qsRequired(overlay, "form");
   const status = qsRequired(overlay, "#settings-save-status");
@@ -73128,6 +73147,11 @@ function mountSettingsDialog(store, api) {
         const on2 = data.get("schedulesRunWhileClosed") === "on";
         if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
           inputControl(form, "schedulesRunWhileClosed").checked = false;
+      }
+      if (savedDirty.has("mobileConnectedWhileClosed")) {
+        const on2 = data.get("mobileConnectedWhileClosed") === "on";
+        if (await api.settings.setMobileConnectedWhileClosed(on2) === "declined")
+          inputControl(form, "mobileConnectedWhileClosed").checked = false;
       }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
