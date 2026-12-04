@@ -173,9 +173,10 @@ const TUNING_CATEGORIES = new Set(['model', 'model_config', 'thought_level'])
  * ACP session config options are applied with `session/set_config_option`
  * before the first prompt. A `mode` option is the agent's own permission mode
  * (the successor to `permissionMode`), so choosing one is asked about; model
- * and reasoning picks are not. The category is read from the cache stored
- * before this write, so the same write cannot relabel a mode as a model; a
- * write that relabels a stored mode is itself asked about.
+ * and reasoning picks are not. Only the cache stored before this write can
+ * exempt an option, and a renderer write cannot demote a stored mode
+ * ({@link keepStoredModeCategories}), so no write, now or later, can relabel a
+ * mode as a model to skip this.
  */
 function configOptionRows(
   name: string,
@@ -185,12 +186,6 @@ function configOptionRows(
   const rows: Rows = []
   const stored = advertisedOptions(old)
   const next = advertisedOptions(agent)
-  for (const [id, option] of stored) {
-    const now = next.get(id)
-    if (option.category === 'mode' && now && now.category !== 'mode') {
-      rows.push(row(`“${option.name}” for ${name} no longer treated as a mode`, now.category))
-    }
-  }
   const before = asRecord(old?.['configOptions']) ?? {}
   const after = asRecord(agent['configOptions']) ?? {}
   // A removed selection is a change to the agent's default, so include it.
@@ -199,18 +194,50 @@ function configOptionRows(
     const raw = after[id]
     const value = typeof raw === 'string' ? raw : '(agent default)'
     if (before[id] === raw || (raw === undefined && typeof before[id] !== 'string')) continue
-    const category = stored.get(id)?.category ?? next.get(id)?.category
-    if (
-      category !== undefined &&
-      TUNING_CATEGORIES.has(category) &&
-      next.get(id)?.category !== 'mode'
-    )
-      continue
+    const category = stored.get(id)?.category
+    if (category !== undefined && TUNING_CATEGORIES.has(category)) continue
     const label = stored.get(id)?.name ?? next.get(id)?.name ?? id
     const was = before[id]
     rows.push(row(`${label} for ${name}`, value, typeof was === 'string' ? was : undefined))
   }
   return rows
+}
+
+/**
+ * Copse's own probe (`acp-auto-setup.ts`) writes the config-option cache
+ * directly. A renderer write may refresh it but not turn an option the stored
+ * cache calls a mode into anything else, or a later write could change that
+ * mode's selection unasked. A real relabel arrives with the next main-side
+ * probe; until then the option is asked about, which only costs a prompt.
+ */
+export function keepStoredModeCategories(value: unknown, stored: unknown): unknown {
+  if (!Array.isArray(value)) return value
+  const modes = new Map<string, Set<string>>()
+  for (const item of Array.isArray(stored) ? stored : []) {
+    const agent = asRecord(item)
+    if (!agent || typeof agent['id'] !== 'string') continue
+    const ids = new Set<string>()
+    for (const [id, option] of advertisedOptions(agent)) {
+      if (option.category === 'mode') ids.add(id)
+    }
+    if (ids.size > 0) modes.set(agent['id'], ids)
+  }
+  if (modes.size === 0) return value
+  return value.map((item: unknown) => {
+    const agent = asRecord(item)
+    const ids = typeof agent?.['id'] === 'string' ? modes.get(agent['id']) : undefined
+    const options = agent?.['availableConfigOptions']
+    if (!agent || !ids || !Array.isArray(options)) return item
+    return {
+      ...agent,
+      availableConfigOptions: options.map((entry: unknown) => {
+        const option = asRecord(entry)
+        return option && typeof option['configId'] === 'string' && ids.has(option['configId'])
+          ? { ...option, category: 'mode' }
+          : entry
+      }),
+    }
+  })
 }
 
 /**

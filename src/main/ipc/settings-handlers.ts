@@ -8,7 +8,10 @@ import {
 import { settingsConsentDetail } from '../services/storage/settings-consent.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import { highRiskSettingRows } from '../services/storage/high-risk-settings.ts'
+import {
+  highRiskSettingRows,
+  keepStoredModeCategories,
+} from '../services/storage/high-risk-settings.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
 import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
 import {
@@ -49,6 +52,7 @@ import {
   isRendererWritableSettingKey,
   isSecretSettingKey,
   parseRendererWritableSetting,
+  registeredAcpAgentsSchema,
   securitySettingsSchema,
 } from '../services/storage/settings-writable.ts'
 import {
@@ -122,6 +126,9 @@ const SKILLS_RELOAD_KEYS = new Set([
  * whatever the experimental switch says. Re-read after the answer, so a value
  * changed while the window was open is asked about again.
  */
+/** A renderer write cannot demote a stored ACP mode option (`keepStoredModeCategories`). */
+const ACP_AGENTS_SETTING = 'registeredAcpAgents'
+
 async function confirmHighRiskSettings(
   sender: WebContents,
   changes: Record<string, unknown>,
@@ -227,6 +234,14 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   ipcMain.handle('settings:update', async (event, raw: unknown) => {
     assertMainFrameSender(event, win)
     const parsed = settingsUpdateSchema.parse(raw)
+    if (parsed.registeredAcpAgents !== undefined) {
+      parsed.registeredAcpAgents = registeredAcpAgentsSchema.parse(
+        keepStoredModeCategories(
+          parsed.registeredAcpAgents,
+          getRegisteredSetting(ACP_AGENTS_SETTING),
+        ),
+      )
+    }
     if (!(await confirmSettingsChange(event.sender, 'Change Copse settings?', parsed)))
       throw new IpcValidationError('Setting change was not confirmed')
     const changes = await updateSettings(parsed)
@@ -238,7 +253,13 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     if (!isRendererWritableSettingKey(k)) {
       throw new IpcValidationError(`Setting key not writable from renderer: ${k}`)
     }
-    const parsed = parseRendererWritableSetting(k, value)
+    const written = parseRendererWritableSetting(k, value)
+    const parsed =
+      k === ACP_AGENTS_SETTING
+        ? registeredAcpAgentsSchema.parse(
+            keepStoredModeCategories(written, getRegisteredSetting(ACP_AGENTS_SETTING)),
+          )
+        : written
     if (
       !(await confirmSettingsChange(event.sender, 'Change Copse setting?', {
         [k]: parsed,

@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { highRiskSettingRows, HIGH_RISK_SETTING_KEYS } from './high-risk-settings.ts'
+import {
+  highRiskSettingRows,
+  HIGH_RISK_SETTING_KEYS,
+  keepStoredModeCategories,
+} from './high-risk-settings.ts'
 import { isRendererWritableSettingKey, securitySettingsSchema } from './settings-writable.ts'
 
 // Not a catalog agent: its command line is the renderer's to choose.
@@ -119,12 +123,32 @@ describe('highRiskSettingRows', () => {
     const relabelled = options.map((option) =>
       option.configId === 'mode' ? { ...option, category: 'model' } : option,
     )
-    assert.equal(
+    assert.deepEqual(
       highRiskSettingRows(
         { registeredAcpAgents: write({ mode: 'bypassPermissions' }, relabelled) },
         current,
+      ),
+      [{ label: 'Mode for “Claude”', value: 'bypassPermissions', previous: 'default' }],
+    )
+    // Nor does a relabel saved first: the handler keeps the stored mode category,
+    // so the next write that loosens the mode is still asked about.
+    const saved = keepStoredModeCategories(write({ mode: 'default' }, relabelled), [before])
+    assert.deepEqual(saved, write({ mode: 'default' }))
+    assert.deepEqual(
+      highRiskSettingRows(
+        { registeredAcpAgents: write({ mode: 'bypassPermissions' }, relabelled) },
+        stored({ registeredAcpAgents: saved }),
+      ),
+      [{ label: 'Mode for “Claude”', value: 'bypassPermissions', previous: 'default' }],
+    )
+    // An option the stored cache has never seen is not exempted by its new label.
+    const fresh = { ...before, availableConfigOptions: [] }
+    assert.equal(
+      highRiskSettingRows(
+        { registeredAcpAgents: write({ mode: 'bypassPermissions' }, relabelled) },
+        stored({ registeredAcpAgents: [fresh] }),
       ).length,
-      2,
+      1,
     )
   })
 
