@@ -130,6 +130,15 @@ export class NativeSteeringSession {
         .catch(reject)
     })
     this.admissions.set(messageId, admission)
+    // A held or failed note stays in the queue and may be steered again in
+    // this run (the window clears its request when review is denied), so only
+    // an applied or still-open admission answers a repeat request.
+    const forget = (): void => {
+      if (this.admissions.get(messageId) === admission) this.admissions.delete(messageId)
+    }
+    admission.then((result) => {
+      if (result.state === 'held') forget()
+    }, forget)
     return admission
   }
 
