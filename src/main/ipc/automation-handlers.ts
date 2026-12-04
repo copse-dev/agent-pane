@@ -145,22 +145,29 @@ export function registerAutomationHandlers(win: BrowserWindow): void {
     }
     const { prompt, ...reviewSummary } = reviewed
     // An unattended automation that gains a tool grant uses it with no prompt,
-    // so a new grant is asked about in Copse's own window.
+    // so a new grant is asked about in Copse's own window, which then stands
+    // in for the ordinary save confirmation.
     const grant = automationGrantConfirmation(
       reviewed.name,
       existing?.permissions ?? [],
       reviewed.permissions,
+      {
+        project: getProjectRoot(projectId) ?? projectId,
+        cron: reviewed.cron,
+        model: reviewed.model,
+        prompt,
+        maxLiveWorktrees: reviewed.maxLiveWorktrees,
+        maxRunCostUsd: reviewed.maxRunCostUsd,
+      },
     )
-    if (grant && !(await confirmHighRiskAction(event.sender, grant)))
-      throw new Error('Automation was not confirmed')
-    if (
-      !(await confirmNativeAction(event.sender, {
-        title: 'Save automation?',
-        detail: `Project: ${JSON.stringify(getProjectRoot(projectId))}\n\nThis automation may run unattended. Confirm its schedule, prompt, model, permissions and model allowance:\n\n${JSON.stringify(reviewSummary, null, 2)}\n\nPrompt:\n${prompt}`,
-        approveLabel: 'Save automation',
-      }))
-    )
-      throw new Error('Automation was not confirmed')
+    const confirmed = grant
+      ? await confirmHighRiskAction(event.sender, grant)
+      : await confirmNativeAction(event.sender, {
+          title: 'Save automation?',
+          detail: `Project: ${JSON.stringify(getProjectRoot(projectId))}\n\nThis automation may run unattended. Confirm its schedule, prompt, model, permissions and model allowance:\n\n${JSON.stringify(reviewSummary, null, 2)}\n\nPrompt:\n${prompt}`,
+          approveLabel: 'Save automation',
+        })
+    if (!confirmed) throw new Error('Automation was not confirmed')
     return service.upsert(projectId, reviewed)
   })
   ipcMain.handle(

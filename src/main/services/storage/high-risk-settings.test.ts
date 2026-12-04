@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   confirmHighRiskSettingChanges,
   highRiskSettingRows,
+  settingsOutsideHighRisk,
   trustedAcpAgentsWrite,
   HIGH_RISK_SETTING_KEYS,
   recordProbedConfigCategories,
@@ -393,5 +394,14 @@ describe('trustedAcpAgentsWrite', () => {
     )
     assert.equal(saved[0]?.availableConfigOptions?.[0]?.category, 'mode')
     assert.throws(() => trustedAcpAgentsWrite([{ id: 1 }], () => undefined))
+  })
+})
+
+describe('settingsOutsideHighRisk', () => {
+  it('leaves out only the keys the high-risk window asked about', () => {
+    assert.deepEqual(
+      settingsOutsideHighRisk({ mcpAutoAllowReadOnly: true, uiFontScale: 1.1 }, () => undefined),
+      { uiFontScale: 1.1 },
+    )
   })
 })

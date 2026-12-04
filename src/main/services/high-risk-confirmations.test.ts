@@ -15,6 +15,20 @@ describe('high-risk confirmation text', () => {
     assert.equal(commandLine('sh', ['-c', "echo 'hi'; id"]), `sh -c 'echo '\\''hi'\\''; id'`)
   })
 
+  it('lists hooks outside the sandbox and says when no sandbox is active', () => {
+    const confirmation = workspaceTrustConfirmation(
+      '/repo',
+      [],
+      [{ event: 'PreToolUse', command: 'make check' }],
+      false,
+    )
+    assert.deepEqual(confirmation.rows.at(-1), {
+      label: 'Hook outside the sandbox (PreToolUse)',
+      value: 'make check',
+    })
+    assert.match(confirmation.summary, /no sandbox is active/)
+  })
+
   it('shows workspace MCP servers as commands and addresses, not JSON', () => {
     const confirmation = workspaceTrustConfirmation('/repo', [
       { name: 'db', transport: 'stdio', command: 'node', args: ['server.js'] },
@@ -57,6 +71,26 @@ describe('high-risk confirmation text', () => {
     assert.equal(
       automationGrantConfirmation('nightly', [git], [git, gh])?.rows.at(-1)?.value,
       'MCP tool gh_pr',
+    )
+    const rows = automationGrantConfirmation('nightly', [git], [git, gh], {
+      project: '/repo',
+      cron: '0 3 * * *',
+      model: 'm',
+      prompt: 'Tidy up',
+      maxLiveWorktrees: 1,
+    })?.rows
+    assert.deepEqual(
+      rows?.map((row) => row.label),
+      [
+        'Automation',
+        'Project',
+        'Schedule',
+        'Model',
+        'Worktrees at once',
+        'Prompt',
+        'Permissions it keeps',
+        'New permissions',
+      ],
     )
   })
 

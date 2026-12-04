@@ -60,25 +60,21 @@ export function registerMcpHandlers(win: BrowserWindow, registry: ToolRegistry):
       root && isWorkspaceTrusted(root) ? await readProjectMcpConsent(root) : null
     // A trusted project whose MCP configuration changed since it was approved
     // would start new repository-supplied commands: Copse's own window asks.
-    if (
-      projectConsent &&
+    // That window stands in for the ordinary reload question.
+    const changedProjectMcp =
+      projectConsent !== null &&
       projectConsent.configs.length > 0 &&
-      !isProjectMcpConfigApproved(projectConsent) &&
-      !(await confirmHighRiskAction(
-        event.sender,
-        projectMcpReloadConfirmation(projectConsent.root, projectConsent.configs),
-      ))
-    ) {
-      throw new Error('MCP reload was not confirmed')
-    }
-    if (
-      !(await confirmNativeAction(event.sender, {
-        title: 'Reload MCP servers?',
-        detail: `Reloading can start commands from enabled user and trusted project MCP configuration.${projectConsent ? `\n\nProject: ${projectConsent.root}\nProject MCP configuration:\n${JSON.stringify(projectConsent.configs, null, 2)}` : ''}`,
-      }))
-    ) {
-      throw new Error('MCP reload was not confirmed')
-    }
+      !isProjectMcpConfigApproved(projectConsent)
+    const confirmed = changedProjectMcp
+      ? await confirmHighRiskAction(
+          event.sender,
+          projectMcpReloadConfirmation(projectConsent.root, projectConsent.configs),
+        )
+      : await confirmNativeAction(event.sender, {
+          title: 'Reload MCP servers?',
+          detail: `Reloading can start commands from enabled user and trusted project MCP configuration.${projectConsent ? `\n\nProject: ${projectConsent.root}\nProject MCP configuration:\n${JSON.stringify(projectConsent.configs, null, 2)}` : ''}`,
+        })
+    if (!confirmed) throw new Error('MCP reload was not confirmed')
     if (getWorkspaceRoot() !== root) throw new Error('Workspace changed during confirmation')
     if (projectConsent) await approveProjectMcpConfig(projectConsent)
     const statuses = await reloadMcpServers(registry)

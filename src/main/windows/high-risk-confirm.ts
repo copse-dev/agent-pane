@@ -145,7 +145,8 @@ async function showWindow(
       if (!window.isDestroyed()) window.show()
     })
     contents.once('did-finish-load', () => {
-      if (!window.isDestroyed()) contents.send('high-risk-confirm:seed', revealedConfirmation(confirmation))
+      if (!window.isDestroyed())
+        contents.send('high-risk-confirm:seed', revealedConfirmation(confirmation))
     })
   })
   await window.loadFile(join(__dirname, '../renderer/high-risk-confirm.html'))

@@ -381,6 +381,22 @@ export const HIGH_RISK_SETTING_KEYS: readonly string[] = [
   ...Object.keys(ENDPOINTS),
 ]
 
+/**
+ * The part of a write the ordinary settings confirmation still asks about:
+ * every key whose change produced no high-risk row. A key that did is
+ * confirmed in Copse's own window instead, so it is not asked about twice.
+ */
+export function settingsOutsideHighRisk(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(changes).filter(
+      ([key, value]) => highRiskSettingRows({ [key]: value }, current).length === 0,
+    ),
+  )
+}
+
 /** A renderer's `registeredAcpAgents` write, with categories only Copse may set. */
 export function trustedAcpAgentsWrite(
   value: unknown,

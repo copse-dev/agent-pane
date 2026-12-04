@@ -10,6 +10,7 @@ import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
 import {
   confirmHighRiskSettingChanges,
+  settingsOutsideHighRisk,
   trustedAcpAgentsWrite,
 } from '../services/storage/high-risk-settings.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
@@ -144,14 +145,16 @@ async function confirmSettingsChange(
   changes: Record<string, unknown>,
 ): Promise<boolean> {
   if (!(await confirmHighRiskSettings(sender, changes))) return false
+  // Keys just confirmed in Copse's own window are not asked about twice.
+  const rest = settingsOutsideHighRisk(changes, getRegisteredSetting)
   let shown: string | null = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const detail = settingsConsentDetail(changes, getRegisteredSetting)
+    const detail = settingsConsentDetail(rest, getRegisteredSetting)
     if (detail === null || detail === shown) return true
     if (!(await confirmNativeAction(sender, { title, detail }))) return false
     shown = detail
   }
-  return settingsConsentDetail(changes, getRegisteredSetting) === shown
+  return settingsConsentDetail(rest, getRegisteredSetting) === shown
 }
 
 export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegistry): void {
@@ -517,7 +520,11 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       }))
     )
       throw new IpcValidationError('Provider endpoint was not confirmed')
+    // A changed endpoint was just confirmed in Copse's own window; ask the
+    // ordinary question only for edits that left the endpoint alone.
+    const endpointConfirmed = parsed.baseUrl !== undefined && parsed.baseUrl !== existing?.baseUrl
     if (
+      !endpointConfirmed &&
       !(await confirmNativeAction(event.sender, {
         title: 'Save model provider?',
         detail: `Save this provider configuration? Requests to its endpoint may include prompts and its stored API key.\n\n${JSON.stringify(parsed, null, 2)}`,

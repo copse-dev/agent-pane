@@ -303,11 +303,11 @@ export function registerWorkspaceHandlers(
       !(await confirmHighRiskAction(
         event.sender,
         workspaceTrustConfirmation(
-              root,
-              consent.configs,
-              unsandboxedHooks,
-              isProjectSandboxEnabled(),
-            ),
+          root,
+          consent.configs,
+          unsandboxedHooks,
+          isProjectSandboxEnabled(),
+        ),
       ))
     )
       throw new IpcValidationError('Workspace trust was not confirmed')

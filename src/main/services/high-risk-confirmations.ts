@@ -35,7 +35,7 @@ export function workspaceTrustConfirmation(
   return {
     title: 'Trust this project?',
     summary: sandboxEnabled
-      ? 'Copse will use its instructions and let its hooks and MCP servers run. Only trust folders you know.'
+      ? 'Copse will use its instructions and let its hooks and MCP servers run. Sandboxed commands can be approved automatically by your permissions. Only trust folders you know.'
       : 'Copse will use its instructions and let its hooks and MCP servers run with your full filesystem and network access, because no sandbox is active. Only trust folders you know.',
     rows: [
       { label: 'Folder', value: root },
@@ -248,22 +248,55 @@ function automationPermissionText(permission: AutomationPermission): string {
   return permission.kind === 'mcp-tool' ? `MCP tool ${permission.toolName}` : permission.toolName
 }
 
-/** An automation runs unattended; a grant it did not have before is asked about. */
+/** What the user reviews about an automation alongside its new grants. */
+export interface AutomationReviewDetails {
+  project: string
+  cron: string
+  model: string
+  prompt: string
+  maxLiveWorktrees: number | string
+  maxRunCostUsd?: number | null | undefined
+}
+
+/**
+ * An automation runs unattended; a grant it did not have before is asked about.
+ * The window then replaces the ordinary save confirmation, so it also shows the
+ * schedule, model and prompt the grants will run with.
+ */
 export function automationGrantConfirmation(
   name: string,
   before: readonly AutomationPermission[],
   after: readonly AutomationPermission[],
+  details?: AutomationReviewDetails,
 ): HighRiskConfirmation | null {
   const had = new Set(before.map(automationPermissionKey))
   const added = after.filter((permission) => !had.has(automationPermissionKey(permission)))
   if (added.length === 0) return null
+  const kept = after.filter((permission) => had.has(automationPermissionKey(permission)))
+  const rows: HighRiskConfirmRow[] = [{ label: 'Automation', value: name }]
+  if (details) {
+    rows.push(
+      { label: 'Project', value: details.project },
+      { label: 'Schedule', value: details.cron },
+      { label: 'Model', value: details.model },
+    )
+    if (details.maxRunCostUsd !== undefined && details.maxRunCostUsd !== null)
+      rows.push({ label: 'Model allowance per run', value: `$${String(details.maxRunCostUsd)}` })
+    rows.push(
+      { label: 'Worktrees at once', value: String(details.maxLiveWorktrees) },
+      { label: 'Prompt', value: details.prompt },
+    )
+    if (kept.length > 0)
+      rows.push({
+        label: 'Permissions it keeps',
+        value: kept.map(automationPermissionText).join('\n'),
+      })
+  }
+  rows.push({ label: 'New permissions', value: added.map(automationPermissionText).join('\n') })
   return {
     title: 'Let this automation act without asking?',
     summary: 'It runs unattended, and will use these tools without a prompt.',
-    rows: [
-      { label: 'Automation', value: name },
-      { label: 'New permissions', value: added.map(automationPermissionText).join('\n') },
-    ],
+    rows,
     approveLabel: 'Save automation',
   }
 }
