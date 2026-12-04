@@ -19,6 +19,7 @@ import type { McpUserServerSaveResult } from '@shared/types/mcp-user-servers.ts'
 import { XCODEBUILD_MCP_SERVER_NAME } from '../services/apple-development/xcodebuildmcp.ts'
 import { signInMcpServer, signOutMcpServer } from '../services/mcp/mcp-oauth.ts'
 import {
+  findActiveMcpServerConfig,
   getMcpServerStatuses,
   getMcpSignInTarget,
   onMcpStatusesChanged,
@@ -38,6 +39,7 @@ import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
 import {
+  enableMcpServerConfirmation,
   projectMcpReloadConfirmation,
   userMcpServerConfirmation,
 } from '../services/high-risk-confirmations.ts'
@@ -89,14 +91,16 @@ export function registerMcpHandlers(win: BrowserWindow, registry: ToolRegistry):
       name,
       enabled,
     ])
-    if (
-      parsedEnabled &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Enable MCP server?',
-        detail: `Enable ${parsedName} and reload MCP servers? Enabled servers may run commands or access external services.`,
-      }))
-    ) {
-      throw new Error('MCP server enablement was not confirmed')
+    if (parsedEnabled) {
+      const config = await findActiveMcpServerConfig(parsedName)
+      const highRisk = config ? enableMcpServerConfirmation(config) : null
+      const confirmed = highRisk
+        ? await confirmHighRiskAction(event.sender, highRisk)
+        : await confirmNativeAction(event.sender, {
+            title: 'Enable MCP server?',
+            detail: `Enable ${parsedName} and reload MCP servers? Enabled servers may run commands or access external services.`,
+          })
+      if (!confirmed) throw new Error('MCP server enablement was not confirmed')
     }
     await setMcpServerUserEnabled(parsedName, parsedEnabled)
     const statuses = await reloadMcpServers(registry)

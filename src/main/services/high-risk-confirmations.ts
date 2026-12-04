@@ -71,6 +71,26 @@ export function projectMcpReloadConfirmation(
   }
 }
 
+/**
+ * Turning a saved stdio server back on starts its command, which may have been
+ * saved before this window existed. A remote server needs no extra question.
+ */
+export function enableMcpServerConfirmation(server: McpServerConfig): HighRiskConfirmation | null {
+  if (server.transport === 'http' || server.url !== undefined) return null
+  const rows: HighRiskConfirmRow[] = [
+    { label: 'Server', value: server.name },
+    { label: 'Command', value: mcpServerLine(server) },
+  ]
+  if (server.cwd) rows.push({ label: 'Folder', value: server.cwd })
+  return {
+    title: 'Start this MCP server?',
+    summary:
+      'Copse will start this command now and whenever MCP servers load. It runs with your full account access.',
+    rows,
+    approveLabel: 'Enable and start',
+  }
+}
+
 interface SecretEntry {
   key: string
   value?: string | undefined

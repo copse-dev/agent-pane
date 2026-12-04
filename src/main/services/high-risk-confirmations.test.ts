@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   automationGrantConfirmation,
   commandLine,
+  enableMcpServerConfirmation,
   OncePerRun,
   userMcpServerConfirmation,
   workspaceTrustConfirmation,
@@ -65,5 +66,24 @@ describe('high-risk confirmation text', () => {
     assert.equal(once.has('terminal', '/a'), true)
     assert.equal(once.has('terminal', '/b'), false)
     assert.equal(once.has('app-tooling', '/a'), false)
+  })
+
+  it('asks before turning a saved stdio server back on, not a remote one', () => {
+    assert.deepEqual(
+      enableMcpServerConfirmation({
+        name: 'files',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', 'fs-server'],
+      })?.rows,
+      [
+        { label: 'Server', value: 'files' },
+        { label: 'Command', value: 'npx -y fs-server' },
+      ],
+    )
+    assert.equal(
+      enableMcpServerConfirmation({ name: 'docs', transport: 'http', url: 'https://x.test/mcp' }),
+      null,
+    )
   })
 })
