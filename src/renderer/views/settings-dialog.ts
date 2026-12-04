@@ -1,4 +1,5 @@
 import type { ApiClient } from '../../preload/api.d.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import type { AppStore } from '@shared/store/store.ts'
 import type { SettingsSnapshot, SettingsUpdate } from '@shared/settings-contract.ts'
 import type { ModelSettingsTarget } from '@shared/model-invalidation.ts'
@@ -505,6 +506,25 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
         return
       }
       if (changes.appIconVariant) await api.appIcon.apply()
+      if (savedDirty.has('protectedConfirmationsEnabled')) {
+        // Keep the versioned ordinary transaction's shape unchanged. This
+        // setting has its own native confirmation on the usual scalar route.
+        try {
+          await api.settings.set(
+            'protectedConfirmationsEnabled',
+            data.get('protectedConfirmationsEnabled') === 'on',
+          )
+        } catch (error: unknown) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return
+          const detail = isConfirmationDeclined(error)
+            ? 'Review before sending was not changed.'
+            : ipcErrorMessage(error, 'Could not save Review before sending.')
+          status.textContent =
+            Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail
+          status.hidden = false
+          return
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false)
         closeSettingsDialog()
@@ -512,7 +532,9 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
     })()
       .catch((error: unknown) => {
         if (mine !== openGeneration || !isSettingsDialogOpen()) return
-        status.textContent = ipcErrorMessage(error, 'Could not save settings. Please try again.')
+        status.textContent = isConfirmationDeclined(error)
+          ? 'Cancelled. The change you were asked to confirm was not saved.'
+          : ipcErrorMessage(error, 'Could not save settings. Please try again.')
         status.hidden = false
       })
       .finally(() => {

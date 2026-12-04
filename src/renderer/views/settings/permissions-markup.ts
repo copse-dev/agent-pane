@@ -290,9 +290,9 @@ export const permissionsMarkup = `
                 Share command history across the project
               </label>
               <p class="field-hint">
-                When on (the default), Bash and Zsh terminals in this project use the same history
+                When on (the default), full-access Bash and Zsh terminals in this project use the same history
                 file, so a command from one thread can be recalled in another. Fish keeps its normal
-                shell-managed history. Turn off to keep each terminal's history separate.
+                shell-managed history. Turn off to keep each terminal's history separate. Confined project terminals do not save command history.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="webAllowUserApproval" />

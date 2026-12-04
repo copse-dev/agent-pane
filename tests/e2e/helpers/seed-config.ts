@@ -435,6 +435,9 @@ export const E2E_SETTINGS_BASELINE = {
   conciseThreadsDefaultMigrated: true,
   acknowledgedProductAnnouncements: PRODUCT_ANNOUNCEMENTS.map((entry) => entry.id),
   autoArchiveAfterDays: 0,
+  // Off by default in the app; on here so specs keep crossing the real
+  // protected review surface (`acceptProtectedPrompt`).
+  protectedConfirmationsEnabled: true,
 } as const
 
 export function writeSettings(settings: Record<string, unknown>): void {
