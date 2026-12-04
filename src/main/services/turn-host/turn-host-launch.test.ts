@@ -11,6 +11,7 @@ import {
   askForHost,
   askHostTurnApproval,
   hostApprovalAnswer,
+  hostApprovalAnswerHere,
 } from './turn-host-launch.ts'
 import type { HostApprovalAnswer } from './turn-host-protocol.ts'
 import { runPromptDigest } from '../automations/run-prompt-digest.ts'
@@ -58,6 +59,7 @@ describe('applyHostStoreWrite', () => {
       { key: 'turnsRunInHost', value: true },
       { key: 'continueTurnsAfterQuit', value: true },
       { key: 'schedulesRunWhileClosed', value: true },
+      { key: 'mobileConnectedWhileClosed', value: true },
       { key: 'webAllowedOrigins', value: ['https://evil.example'] },
       { key: 'hostWriteOrdinary', value: true },
       // Spellings the store reads as a refused key.
@@ -460,6 +462,21 @@ describe("the window's answer to a host turn's approval", () => {
     assert.equal(
       hostApprovalAnswer({ approved: false, remember: false, resolution: 'timeout' }).resolution,
       'timeout',
+    )
+  })
+})
+
+describe('a host approval this app could not answer', () => {
+  it('stays with the host, not denied, when no window asked or nobody answered', () => {
+    const unanswered = { approved: false, remember: false, resolution: 'window-closed' }
+    assert.deepEqual(hostApprovalAnswerHere(null), unanswered)
+    assert.deepEqual(
+      hostApprovalAnswerHere({ approved: false, remember: false, resolution: 'unavailable' }),
+      unanswered,
+    )
+    assert.deepEqual(
+      hostApprovalAnswerHere({ approved: false, remember: false, resolution: 'user' }),
+      hostApprovalAnswer({ approved: false, remember: false, resolution: 'user' }),
     )
   })
 })

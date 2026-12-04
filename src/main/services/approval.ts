@@ -580,6 +580,11 @@ function recordApprovalDecision(
   })
 }
 
+/** Whether a prompt asked now has a window to go to. */
+export function canRequestApproval(): boolean {
+  return (scopedHandler.getStore()?.handler ?? handler) !== null
+}
+
 export function setApprovalHandler(next: ApprovalHandler | null): void {
   handler = next
   // Drop coalesced waiters when the transport is torn down (tests / shutdown) so

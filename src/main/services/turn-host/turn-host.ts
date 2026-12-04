@@ -29,7 +29,7 @@ import {
 import type { ThreadWriterClaimResult } from '../thread-writer-lease.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
 import { TurnTranscriptWriter } from '../turn-transcript-writer.ts'
-import { HostApprovals } from './host-approvals.ts'
+import { HostApprovals, type HostPhoneDecisions } from './host-approvals.ts'
 import { HostTaskSupervisor, type HostTaskCall } from './host-task-supervisor.ts'
 import {
   listBackgroundProcessPids,
@@ -139,12 +139,22 @@ export interface TurnHostDependencies {
    */
   holdsUp?: () => boolean
   /**
+   * Work the host accepted but has not started, such as a phone message
+   * waiting for its thread: it keeps even a retiring host up.
+   */
+  pendingWork?: () => boolean
+  /**
    * Settles once what the host did for a closed app is handed back: a
    * schedule's minute it started has recorded its run, and the phone listener
    * it held is closed. An attaching app is told `attached` only after it, so it
    * never runs that minute again and finds the phone port free.
    */
   handedBack?: () => Promise<void>
+  /**
+   * Where a paired phone the host serves while no app is open sees and
+   * answers this host's approvals and questions (R7).
+   */
+  phoneDecisions?: HostPhoneDecisions
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -200,9 +210,7 @@ export class TurnHost {
   /** The app wrote the profile since this host last read it. */
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
-  private readonly approvals = new HostApprovals((message) => {
-    this.broadcastTo(message)
-  })
+  private readonly approvals: HostApprovals
   /** Background commands' task records, which the app keeps (H7). */
   readonly tasks = new HostTaskSupervisor((call) => {
     const [projectId, threadId] = this.callOwner(call)
@@ -224,6 +232,13 @@ export class TurnHost {
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
+    this.approvals = new HostApprovals(
+      (message) => {
+        this.broadcastTo(message)
+      },
+      undefined,
+      deps.phoneDecisions,
+    )
     this.transcripts = new TurnTranscriptWriter({
       // The thread's files are the record; attached apps also get the stream.
       forward: (threadId, chunk, stamp): void => {
@@ -548,6 +563,45 @@ export class TurnHost {
   }
 
   /**
+   * A message a paired phone sent while no app is open (R7 step 3). The thread
+   * is claimed before `start` writes the message, so no other turn can take it
+   * in between, and an agent the app still holds for it is let go first.
+   * Resolves `busy`, having written nothing, when a turn already holds it.
+   */
+  async runPhoneTurn(
+    request: AgentDispatchRequest,
+    sink: AgentHost<StreamChunk>,
+    /** Writes the message once the thread is held; false, having written nothing, when it is busy elsewhere. */
+    start: () => Promise<boolean>,
+  ): Promise<'ran' | 'busy'> {
+    const { projectId, threadId } = request
+    const turnKey = key(projectId, threadId)
+    if (this.runsThread(projectId, threadId)) return 'busy'
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: phone message starting`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      // Busy elsewhere (the app's agent, or another process's turn): nothing
+      // is written, and the message waits to try again.
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'busy'
+      if (!(await start())) return 'busy'
+      this.dispatcher.forgetHistory(projectId, threadId)
+      await this.withPrompts(projectId, threadId, stopped.signal, () =>
+        this.dispatcher.dispatch(request, sink),
+      )
+      return 'ran'
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.running.delete(turnKey)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: phone message ended`)
+    }
+  }
+
+  /**
    * A host turn's background command finished and its turn asked to be woken.
    * The wake turn runs here, where the command and its turn ran, and every
    * attached app follows it; with none attached it still runs.
@@ -850,6 +904,11 @@ export class TurnHost {
    * (\`reason: 'quit'\`) ends it as the app's own quit ends an in-process turn:
    * still \`running\` on disk, so the next launch offers Retry.
    */
+  /** A user's Stop from somewhere other than an app's line: a paired phone. */
+  stopThread(threadId: string): void {
+    this.stop(threadId, undefined)
+  }
+
   private stop(threadId: string, reason: 'quit' | undefined): void {
     let found = false
     for (const turn of this.running.values()) {
@@ -1022,7 +1081,7 @@ export class TurnHost {
     // A retiring host has nothing more to wait for once its turns are over,
     // and its agents' turns they started themselves.
     if (this.retiring) {
-      if (!this.agentsStillBusy()) {
+      if (!this.agentsStillBusy() && this.deps.pendingWork?.() !== true) {
         this.deps.onIdle()
         return
       }
@@ -1041,6 +1100,7 @@ export class TurnHost {
       if (
         listBackgroundProcessPids().length > 0 ||
         this.agentsStillBusy() ||
+        this.deps.pendingWork?.() === true ||
         this.deps.holdsUp?.() === true
       )
         this.armIdle()
