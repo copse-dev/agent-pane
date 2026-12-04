@@ -44,11 +44,14 @@ describe('protected confirmations', () => {
   })
 
   it('does not let a turn host change or delete the ordinary-Send review preference', () => {
-    for (const change of [
-      { key: PROTECTED_CONFIRMATIONS_SETTING, value: false },
-      { key: PROTECTED_CONFIRMATIONS_SETTING, value: true },
-      { key: PROTECTED_CONFIRMATIONS_SETTING, deleted: true },
-    ])
-      assert.equal(refusesHostChange('settings', change, true), true)
+    for (const value of [false, true])
+      assert.equal(
+        refusesHostChange('settings', { key: PROTECTED_CONFIRMATIONS_SETTING, value }, true),
+        true,
+      )
+    assert.equal(
+      refusesHostChange('settings', { key: PROTECTED_CONFIRMATIONS_SETTING, deleted: true }, true),
+      true,
+    )
   })
 })
