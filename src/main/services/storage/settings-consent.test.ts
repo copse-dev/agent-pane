@@ -28,7 +28,7 @@ describe('settings consent boundary', () => {
       registeredAcpAgents: [{ id: 'agent', sandbox: false }],
     })
     assert.ok(detail)
-    assert.ok(detail.includes('trustedShellCommands: added "git"'))
+    assert.ok(detail.includes('trustedShellCommands: (unset) → ["git"]'))
     assert.ok(detail.includes('shellAutoApprovalLevel: (unset) → "remote-write"'))
     assert.ok(detail.includes('registeredAcpAgents: added "agent"'))
     assert.ok(detail.includes('registeredAcpAgents["agent"].sandbox: (unset) → false'))
@@ -150,5 +150,21 @@ describe('settings consent prompt integrity', () => {
     )
     assert.ok(detail)
     assert.ok(detail.includes(`${JSON.stringify(before.args)} → ${JSON.stringify(after.args)}`))
+  })
+})
+
+describe('settings consent for ordered values', () => {
+  it('shows a replaced flag value with its flag', () => {
+    const before = { ...claude, args: ['--permission-mode', 'default', '--verbose'] }
+    const after = { ...claude, args: ['--permission-mode', 'acceptEdits', '--verbose'] }
+    const detail = settingsConsentDetail(
+      { registeredAcpAgents: [after] },
+      stored({ registeredAcpAgents: [before] }),
+    )
+    assert.equal(
+      detail,
+      'Allow these Copse setting changes?\n\n' +
+        `registeredAcpAgents["claude-acp"].args: ${JSON.stringify(before.args)} → ${JSON.stringify(after.args)}`,
+    )
   })
 })

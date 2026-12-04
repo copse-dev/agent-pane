@@ -62,10 +62,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return parsed.success ? parsed.data : null
 }
 
-function isPrimitive(value: unknown): boolean {
-  return value === null || (typeof value !== 'object' && typeof value !== 'function')
-}
-
 function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -151,25 +147,8 @@ function diffLines(
     // Only `unset → []` falls through, so it is still shown as a change.
     if (afterList.length > 0 || beforeList.length > 0) return
   }
-  if (
-    Array.isArray(after) &&
-    (before === undefined || Array.isArray(before)) &&
-    after.every(isPrimitive) &&
-    (before ?? []).every(isPrimitive)
-  ) {
-    const prev = before ?? []
-    const added = after.filter((item) => !prev.some((old) => old === item))
-    const removed = prev.filter((item) => !after.some((now) => now === item))
-    // Order can matter (agent `args`), so a list whose kept entries moved is
-    // shown whole rather than as additions and removals.
-    const keptBefore = prev.filter((item) => after.some((now) => now === item))
-    const keptAfter = after.filter((item) => prev.some((old) => old === item))
-    if ((added.length > 0 || removed.length > 0) && sameValue(keptBefore, keptAfter)) {
-      for (const item of removed) out.push(`${label}: removed ${show(item)}`)
-      for (const item of added) out.push(`${label}: added ${show(item)}`)
-      return
-    }
-  }
+  // Lists of plain values are shown whole: entries such as agent `args` get
+  // their meaning from their neighbours, so added/removed entries alone mislead.
   out.push(`${label}: ${show(before)} → ${show(after)}`)
 }
 
