@@ -88,6 +88,7 @@ export interface SettingsValues {
   localSubagentsEnabled: boolean
   localTodoItemsEnabled: boolean
   continueTurnsAfterQuit: boolean
+  schedulesRunWhileClosed: boolean
   postTurnReviewMinChangedLines: number
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>
@@ -306,6 +307,8 @@ export const DEDICATED_SETTING_KEYS = [
   'openRouterPricing',
   'modelCardProbeCache',
   'sandboxReadProjectFolders',
+  // Turned on only through a native confirm (`settings:set-schedules-run-while-closed`).
+  'schedulesRunWhileClosed',
 ] as const satisfies readonly (keyof SettingsValues)[]
 
 type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]

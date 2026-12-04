@@ -484,6 +484,12 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
       store.emit('settings_changed')
       window.dispatchEvent(new Event('copse:skills-changed'))
       await security.save(data, savedDirty)
+      if (savedDirty.has('schedulesRunWhileClosed')) {
+        const on = data.get('schedulesRunWhileClosed') === 'on'
+        // Turning it on asks in a native dialog; a Cancel leaves it off.
+        if ((await api.settings.setSchedulesRunWhileClosed(on)) === 'declined')
+          inputControl(form, 'schedulesRunWhileClosed').checked = false
+      }
       if (!(await webSearchSection.saveKeys())) {
         nav.show('web-search')
         status.textContent = 'Preferences saved. Review the search API key before saving again.'

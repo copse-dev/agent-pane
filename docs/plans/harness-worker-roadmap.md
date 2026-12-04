@@ -466,13 +466,26 @@ Steps (planned 1 December 2026):
    is sent them in order and saves them. A host that exits first leaves the file for the
    next host to hand over.
    _As built:_ `pending-store-writes.ts`; `TurnHost.storeWrite` and `attach`.
-2. **Schedules fire from the host while the app is away.** One switch in Automations
-   settings, "Keep running schedules after Copse closes", off by default (the same shape as
+2. **Schedules fire from the host while the app is away.** One switch in Agent settings,
+   under "When Copse closes", "Keep running schedules after Copse closes", off by default (the same shape as
    the SSH host switch). With it on, a confirmed quit with an enabled schedule starts the
    profile's host if needed and hands it the schedules. The host runs the minute clock and
    the scheduled turns, headless and deferring, as the app does for a project with no
    window, and stays up while it holds a schedule. An app that attaches takes the clock
    back. The schedules' run records reach that app through step 1.
+   _As built:_ `schedulesRunWhileClosed`, main-only: turning it on asks in a native dialog
+   (`settings:set-schedules-run-while-closed`), and a host may never write it. Not on
+   Windows. `host-schedules.ts` is the host's minute clock. It skips
+   any minute an app is open, attached or not (the profile's `SingletonLock` names a live
+   app), and rereads the profile before each minute it runs. The automation service runs
+   there through `startWithoutWindow`, and each run is a turn the host holds
+   (`TurnHost.runScheduledTurn`). A schedule on a model the host can't run is skipped
+   there. With `turnsRunInHost` off, an app at launch whose switch is on, or whose profile
+   has kept writes, attaches to a host it finds, sends it no turns, gets the kept writes,
+   and answers, follows and stops a run still going. A host holds `turn-host/host.pid`
+   for its whole life, so a second one can't start while the first boots. A prompt a scheduled run's
+   later turns raise (a staged diff, say) waits for the next app, as other host prompts do.
+   SSH hosts run no schedules.
 3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
    host, relaunches, and finds the run's thread with its deferred items in the Context
    panel's review list (`deferred-approvals.md` D2, read-only today).

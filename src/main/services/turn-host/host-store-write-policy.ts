@@ -13,6 +13,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import { isRecord } from '@shared/unknown-value.ts'
+import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
 
 /**
@@ -77,6 +78,79 @@ const SCHEDULE_RUN_FIELDS: ReadonlySet<string> = new Set([
   'lastProblem',
 ])
 
+/**
+ * The unattended grant a run's permissions spend once: its prompt's digest and
+ * whether it was claimed. Starting a run sets both (a later `lastRunAt`, an
+ * unclaimed grant); the run then claims it. A host may not hand a run its grant
+ * back without starting a new run, and a new run's grant is only ever for the
+ * schedule's own prompt and model, which the host cannot change.
+ */
+const RUN_GRANT_FIELDS: ReadonlySet<string> = new Set([
+  ...SCHEDULE_RUN_FIELDS,
+  'lastRunPromptDigest',
+  'lastRunGrantClaimed',
+])
+
+function scheduleRunChange(current: unknown, next: unknown): boolean {
+  if (!sameExcept(current, next, RUN_GRANT_FIELDS) || !isRecord(current) || !isRecord(next)) {
+    return false
+  }
+  const grantSame =
+    current['lastRunPromptDigest'] === next['lastRunPromptDigest'] &&
+    current['lastRunGrantClaimed'] === next['lastRunGrantClaimed']
+  if (grantSame) return true
+  const claimed =
+    current['lastRunPromptDigest'] === next['lastRunPromptDigest'] &&
+    current['lastRunGrantClaimed'] === false &&
+    next['lastRunGrantClaimed'] === true
+  if (claimed) return true
+  const before = current['lastRunAt']
+  const after = next['lastRunAt']
+  return (
+    typeof after === 'number' &&
+    (before === undefined || (typeof before === 'number' && after > before)) &&
+    typeof next['prompt'] === 'string' &&
+    typeof next['model'] === 'string' &&
+    next['lastRunPromptDigest'] === runPromptDigest(next['prompt'], next['model']) &&
+    typeof next['lastRunGrantClaimed'] === 'boolean'
+  )
+}
+
+/**
+ * A host records its own schedule runs already claimed and spends their
+ * grants in memory (`dispatchScheduled`), so the app never needs to spend a
+ * grant a host's run record armed. A schedule row a host write starts a new
+ * run on (a new `lastRunAt` or thread) is saved claimed whatever it says: a
+ * host write can record when a run started, never hand the app a run to start
+ * unattended. Real host writes already say claimed, so they land as written.
+ */
+export function spendHostStartedRuns(
+  store: string,
+  key: string,
+  current: unknown,
+  value: unknown,
+): unknown {
+  if (store !== 'config' || key !== AUTOMATIONS_STORAGE_KEY || !Array.isArray(value)) return value
+  const before = rowsOf(current) ?? []
+  return value.map((row: unknown, index) => {
+    const prior: unknown = before[index]
+    if (!isRecord(row)) return row
+    const sameRun =
+      isRecord(prior) &&
+      prior['lastRunAt'] === row['lastRunAt'] &&
+      prior['lastCreatedThreadId'] === row['lastCreatedThreadId']
+    if (sameRun) return row
+    return { ...row, lastRunGrantClaimed: true }
+  })
+}
+
+/** The same schedules, in order, each changed only as a run changes it. */
+function scheduleRunsChange(current: unknown, next: unknown): boolean {
+  const before = rowsOf(current)
+  if (before === null || !Array.isArray(next) || next.length !== before.length) return false
+  return before.every((row, index) => scheduleRunChange(row, next[index]))
+}
+
 const PENDING_CREATION: ReadonlySet<string> = new Set(['pendingCreation'])
 
 const OWNER_FIELDS = ['projectId', 'parentThreadId', 'threadId', 'key'] as const
@@ -132,10 +206,7 @@ const HOST_SETTINGS: ReadonlyMap<string, NarrowCheck | null> = new Map<string, N
 /** Config keys a host turn writes, exactly. */
 const HOST_CONFIG: ReadonlyMap<string, NarrowCheck | null> = new Map<string, NarrowCheck | null>([
   // A schedule's run record, on the schedules there are.
-  [
-    AUTOMATIONS_STORAGE_KEY,
-    (current, next): boolean => rowsSameExcept(current, next, SCHEDULE_RUN_FIELDS),
-  ],
+  [AUTOMATIONS_STORAGE_KEY, scheduleRunsChange],
 ])
 
 function hostKey(store: string, key: string): { narrow: NarrowCheck | null } | null {
