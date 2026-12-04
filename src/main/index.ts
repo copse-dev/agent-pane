@@ -964,32 +964,38 @@ app
       attachedHostLink()?.subscribe(turn.threadId, onMessage, onClose) ??
       null
     const foreignTurns = new ForeignTurnFollower(foreignTurnDependencies)
+    // Keep launch options even when no host is needed at startup: the user
+    // can turn on schedules in Settings before this session's first quit.
+    const launch = {
+      execPath: process.execPath,
+      hostPath: turnHostPath(),
+      userDataPath: app.getPath('userData'),
+      appVersion: app.getVersion(),
+      packaged: app.isPackaged,
+      env: process.env,
+      log: (line: string): void => {
+        console.log(line)
+      },
+      onThreadTaken: (projectId: string, threadId: string): void => {
+        // The host writes this thread's history now: this process's cached
+        // copy goes stale, and the next turn run here reads it from disk.
+        agentDispatcher.forgetHistory(projectId, threadId)
+        void foreignTurns.follow({ projectId, threadId })
+      },
+      onShellOutput: (chunk: string, taskId: string | null): void => {
+        getMainWindow()?.webContents.send('agent:shell-output', chunk, taskId)
+      },
+      // Settings → Sources shows which nested instructions a host turn activated.
+      onInstructionActivation: recordForeignNestedActivation,
+      // A host turn's subthread start or peer prompt: this window submits it.
+      sendThreadPrompt,
+      // A host turn's background commands keep their task records here (H7).
+      callTaskSupervisor: runHostTaskCall,
+    }
+    scheduleHostLaunch = launch
     if (getSetting<unknown>('turnsRunInHost', false) === true) {
-      const launch = {
-        execPath: process.execPath,
-        hostPath: turnHostPath(),
-        userDataPath: app.getPath('userData'),
-        appVersion: app.getVersion(),
-        packaged: app.isPackaged,
-        env: process.env,
-        log: (line: string): void => {
-          console.log(line)
-        },
-        onThreadTaken: (projectId: string, threadId: string): void => {
-          // The host writes this thread's history now: this process's cached
-          // copy goes stale, and the next turn run here reads it from disk.
-          agentDispatcher.forgetHistory(projectId, threadId)
-          void foreignTurns.follow({ projectId, threadId })
-        },
-        onShellOutput: (chunk: string, taskId: string | null): void => {
-          getMainWindow()?.webContents.send('agent:shell-output', chunk, taskId)
-        },
-        // Settings → Sources shows which nested instructions a host turn activated.
-        onInstructionActivation: recordForeignNestedActivation,
-        // A host turn's subthread start or peer prompt: this window submits it.
-        sendThreadPrompt,
-        // A host turn's background commands keep their task records here (H7).
-        callTaskSupervisor: runHostTaskCall,
+      const hostedLaunch = {
+        ...launch,
         onUnfollowedChunk: ({
           threadId,
           chunk,
@@ -1002,7 +1008,8 @@ app
           getMainWindow()?.webContents.send('agent:chunk', threadId, chunk, stamp)
         },
       }
-      const link = createTurnHostLink(launch)
+      scheduleHostLaunch = hostedLaunch
+      const link = createTurnHostLink(hostedLaunch)
       turnHostLink = link
       // A turn of a thread that runs here has the host let the thread's agent go first.
       setAcpSessionElsewhere(async (threadId) => {
@@ -1018,7 +1025,7 @@ app
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
       sshTurnHosts = createSshTurnHosts(
-        launch,
+        hostedLaunch,
         (message) => {
           foreignTurnDependencies.deliver?.(message)
         },
@@ -1042,9 +1049,8 @@ app
           link.profileChanged()
         })
       })
-      scheduleHostLaunch = launch
       // Never awaited: turns run in main until the host answers.
-      const hostStarted = connectOrStartTurnHost(link, launch)
+      const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
       // An e2e run's scripted scenarios are set in the host too, which claims
       // host turns' responses; a test waits for the host before it sends one.
       if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
@@ -1064,30 +1070,6 @@ app
       // over what its runs wrote and leaves the schedules to this app. Turns
       // still run here; nothing is started when no host answers. A profile
       // that never turned the switch on, and has nothing kept, never connects.
-      const launch = {
-        execPath: process.execPath,
-        hostPath: turnHostPath(),
-        userDataPath: app.getPath('userData'),
-        appVersion: app.getVersion(),
-        packaged: app.isPackaged,
-        env: process.env,
-        log: (line: string): void => {
-          console.log(line)
-        },
-        // A scheduled run still going when the app opened: show it as it
-        // moves, and answer what it asks of a window, as for a host turn.
-        onThreadTaken: (projectId: string, threadId: string): void => {
-          agentDispatcher.forgetHistory(projectId, threadId)
-          void foreignTurns.follow({ projectId, threadId })
-        },
-        onShellOutput: (chunk: string, taskId: string | null): void => {
-          getMainWindow()?.webContents.send('agent:shell-output', chunk, taskId)
-        },
-        onInstructionActivation: recordForeignNestedActivation,
-        sendThreadPrompt,
-        callTaskSupervisor: runHostTaskCall,
-      }
-      scheduleHostLaunch = launch
       const link = createTurnHostLink(launch)
       // Set before it connects: a run it reports at once is followed on it.
       scheduleHostLink = link
