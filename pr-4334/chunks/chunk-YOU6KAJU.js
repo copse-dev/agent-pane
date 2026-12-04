@@ -10,6 +10,27 @@ import {
   __esm
 } from "./chunk-WW3EXSJD.js";
 
+// src/renderer/ipc-error-message.ts
+function unwrapIpcErrorText(text) {
+  let message = text;
+  for (; ; ) {
+    const next = message.trimStart().replace(/^Error:\s*/, "").replace(/^Error invoking remote method '[^']*':\s*/, "");
+    if (next === message) return message.trim();
+    message = next;
+  }
+}
+function ipcErrorMessage(err, fallback) {
+  if (!(err instanceof Error)) return fallback;
+  return unwrapIpcErrorText(err.message) || fallback;
+}
+function isUnavailableThreadCheckoutError(err) {
+  return err instanceof Error && /^ThreadWorktree(?:OnBaseBranch|Detached)Error:/.test(unwrapIpcErrorText(err.message));
+}
+var init_ipc_error_message = __esm({
+  "src/renderer/ipc-error-message.ts"() {
+  }
+});
+
 // src/renderer/dom/outline-icon.ts
 function outlineIcon(label, paths, className) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -354,27 +375,6 @@ var init_icons = __esm({
   "src/renderer/dom/icons.ts"() {
     init_outline_icon();
     DEFAULT = "ui-icon";
-  }
-});
-
-// src/renderer/ipc-error-message.ts
-function unwrapIpcErrorText(text) {
-  let message = text;
-  for (; ; ) {
-    const next = message.trimStart().replace(/^Error:\s*/, "").replace(/^Error invoking remote method '[^']*':\s*/, "");
-    if (next === message) return message.trim();
-    message = next;
-  }
-}
-function ipcErrorMessage(err, fallback) {
-  if (!(err instanceof Error)) return fallback;
-  return unwrapIpcErrorText(err.message) || fallback;
-}
-function isUnavailableThreadCheckoutError(err) {
-  return err instanceof Error && /^ThreadWorktree(?:OnBaseBranch|Detached)Error:/.test(unwrapIpcErrorText(err.message));
-}
-var init_ipc_error_message = __esm({
-  "src/renderer/ipc-error-message.ts"() {
   }
 });
 
@@ -9085,6 +9085,10 @@ var init_toast = __esm({
 });
 
 export {
+  unwrapIpcErrorText,
+  ipcErrorMessage,
+  isUnavailableThreadCheckoutError,
+  init_ipc_error_message,
   outlineIcon,
   init_outline_icon,
   playIcon,
@@ -9135,10 +9139,6 @@ export {
   trashIcon,
   historyIcon,
   init_icons,
-  unwrapIpcErrorText,
-  ipcErrorMessage,
-  isUnavailableThreadCheckoutError,
-  init_ipc_error_message,
   setDefaultConfig,
   escapeHtml,
   workspaceLinkTargetFromHref,
