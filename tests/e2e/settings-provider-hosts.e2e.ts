@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
-import { E2E_SCREENSHOT_DIR, saveAppScreenshot } from './helpers/screenshot.ts'
+import { E2E_SCREENSHOT_DIR, parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 import { saveSettingsSection } from './helpers/settings-scroll-capture.ts'
 import {
   resetUserData,
@@ -46,8 +46,17 @@ describe('provider host allowlist settings', () => {
   })
 
   it('shows a provider-host approval above the open settings dialog', async () => {
+    await $('.prompt-input').waitForExist({ timeout: 30_000 })
     const settings = $('#settings-dialog')
+    if (!(await settings.isDisplayed())) await $('[aria-label="Settings"]').click()
     await expect(settings).toBeDisplayed()
+    await settings.$('button[data-section="permissions"]').click()
+    await browser.execute(() => {
+      const content = document.querySelector('#settings-dialog .settings-content')
+      if (!content) throw new Error('Settings scrollport missing')
+      content.scrollTop = 0
+    })
+    await parkPointer()
 
     await browser.execute(() => {
       void window.api.settings
