@@ -40,6 +40,7 @@ import { storageGet } from '../services/storage/storage.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { nativeConfirmationPages } from '../services/native-confirmation-pages.ts'
+import { workspaceTrustDetail } from '../services/workspace-trust-detail.ts'
 import { isProjectSandboxEnabled } from '../project-sandbox/spawn.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import {
@@ -63,26 +64,7 @@ function workspaceTrustConfirmation(
   configs: unknown,
   hooks: readonly { event: string; command: string }[],
 ): { title: string; detail: string; approveLabel: string } {
-  const safeJson = (value: unknown): string =>
-    JSON.stringify(value).replace(
-      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
-      (char) =>
-        char
-          .split('')
-          .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
-          .join(''),
-    )
-  const details = [
-    `Folder: ${safeJson(root)}`,
-    'Trust only folders you know. Copse will use project instructions and allow project hooks and MCP servers to run.',
-    ...(isProjectSandboxEnabled()
-      ? ['Eligible sandboxed commands can be approved automatically according to your permissions.']
-      : []),
-    ...hooks.map(
-      ({ event, command }) => `Hook outside the sandbox (${safeJson(event)}): ${safeJson(command)}`,
-    ),
-    `MCP configuration: ${safeJson(configs)}`,
-  ].join('\n')
+  const details = workspaceTrustDetail(root, configs, hooks, isProjectSandboxEnabled())
   if (nativeConfirmationPages(details).length > 3)
     throw new IpcValidationError('Project trust details are too long to confirm safely')
   return { title: 'Trust this project?', detail: details, approveLabel: 'Trust project' }
