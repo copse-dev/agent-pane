@@ -256,6 +256,11 @@
       "smoke": null
     },
     {
+      "prefix": "src/renderer/drawing/",
+      "smoke": null,
+      "affectedSmoke": ["tests/e2e/acp-inline-visualization.e2e.ts"]
+    },
+    {
       "prefix": "src/renderer/main.ts",
       "smoke": ["tests/e2e/smoke.e2e.ts", "tests/e2e/theme-boot.e2e.ts"],
       "evidence": {
@@ -288,6 +293,7 @@
     {
       "prefix": "src/renderer/views/browser-pane.ts",
       "smoke": ["tests/e2e/browser-display.e2e.ts"],
+      "affectedSmoke": ["tests/e2e/acp-inline-visualization.e2e.ts"],
       "evidence": {
         "tests/e2e/browser-display.e2e.ts": "selector cls:browser-url-input, cls:browser-tabs-list-header, cls:browser-tabs-tab, cls:browser-tabs-tab-label, cls:browser-toolbar, cls:browser-nav-btn, txt:Back, cls:browser-tab-panel, cls:browser-webview-host, cls:browser-tabs-new-btn in src/renderer/views/browser-pane.ts"
       }
