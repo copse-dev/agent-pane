@@ -13,6 +13,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import { isRecord } from '@shared/unknown-value.ts'
+import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
 
 /**
@@ -81,7 +82,8 @@ const SCHEDULE_RUN_FIELDS: ReadonlySet<string> = new Set([
  * The unattended grant a run's permissions spend once: its prompt's digest and
  * whether it was claimed. Starting a run sets both (a later `lastRunAt`, an
  * unclaimed grant); the run then claims it. A host may not hand a run its grant
- * back, or move it to another prompt, without starting a new run.
+ * back without starting a new run, and a new run's grant is only ever for the
+ * schedule's own prompt and model, which the host cannot change.
  */
 const RUN_GRANT_FIELDS: ReadonlySet<string> = new Set([
   ...SCHEDULE_RUN_FIELDS,
@@ -107,7 +109,9 @@ function scheduleRunChange(current: unknown, next: unknown): boolean {
   return (
     typeof after === 'number' &&
     (before === undefined || (typeof before === 'number' && after > before)) &&
-    typeof next['lastRunPromptDigest'] === 'string' &&
+    typeof next['prompt'] === 'string' &&
+    typeof next['model'] === 'string' &&
+    next['lastRunPromptDigest'] === runPromptDigest(next['prompt'], next['model']) &&
     next['lastRunGrantClaimed'] === false
   )
 }
