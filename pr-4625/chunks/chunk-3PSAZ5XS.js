@@ -21675,6 +21675,7 @@ function createStore(initial) {
     composer_draft_flush: /* @__PURE__ */ new Set(),
     agent_task_selected: /* @__PURE__ */ new Set(),
     shell_tab_activated: /* @__PURE__ */ new Set(),
+    request_full_access_terminal: /* @__PURE__ */ new Set(),
     request_terminal_command: /* @__PURE__ */ new Set(),
     code_block_run_requested: /* @__PURE__ */ new Set(),
     code_block_run_finished: /* @__PURE__ */ new Set(),
@@ -28309,6 +28310,19 @@ var init_project_view_state = __esm({
   }
 });
 
+// src/renderer/confirmation-declined.ts
+function isConfirmationDeclined(err) {
+  return /\bwas not confirmed\.?$/.test(
+    unwrapIpcErrorText(errorMessage(err)).replace(/^\w*Error:\s*/, "")
+  );
+}
+var init_confirmation_declined = __esm({
+  "src/renderer/confirmation-declined.ts"() {
+    init_errors4();
+    init_ipc_error_message();
+  }
+});
+
 // packages/thread-store/src/github-pr-url.ts
 function parseGithubPrUrl(rawUrl) {
   const trimmed = rawUrl.trim();
@@ -29365,21 +29379,10 @@ async function createNewProject(store, api) {
 }
 async function offerProjectTrust(api, root) {
   try {
-    if (await api.workspace.isTrusted()) return;
-    const unsandboxedHooks = await api.workspace.unsandboxedProjectHooks(root).catch(() => []);
-    const { confirmProjectTrust } = await import("./workspace-trust-consent-IF5AN4PG.js");
-    const confirmed = await confirmProjectTrust({
-      projectName: basename(root),
-      unsandboxedHooks,
-      lead: "Copse keeps new projects untrusted and asks before running their commands. Only trust a folder whose contents you wrote or have reviewed.",
-      cancelLabel: "Not now",
-      // Nobody asked for this dialog, so Enter must not grant trust.
-      focusCancel: true
-    });
-    if (!confirmed || await api.workspace.get() !== root) return;
+    if (await api.workspace.get() !== root || await api.workspace.isTrusted()) return;
     await api.workspace.setTrusted(true, root);
   } catch (err) {
-    showErrorToast("Could not trust project", err);
+    if (!isConfirmationDeclined(err)) showErrorToast("Could not trust project", err);
   }
 }
 function lastProjectDirectory(store) {
@@ -29481,6 +29484,7 @@ var init_projects = __esm({
     init_message_queue();
     init_project_view_state();
     init_toast();
+    init_confirmation_declined();
     init_sidebar_thread();
     init_background_threads();
     init_workspace_connection_error();
@@ -30149,19 +30153,6 @@ var init_navigation = __esm({
     pendingSection = null;
     pendingPluginDetail = null;
     pendingModelTarget = null;
-  }
-});
-
-// src/renderer/confirmation-declined.ts
-function isConfirmationDeclined(err) {
-  return /\bwas not confirmed\.?$/.test(
-    unwrapIpcErrorText(errorMessage(err)).replace(/^\w*Error:\s*/, "")
-  );
-}
-var init_confirmation_declined = __esm({
-  "src/renderer/confirmation-declined.ts"() {
-    init_errors4();
-    init_ipc_error_message();
   }
 });
 
@@ -51046,7 +51037,7 @@ var init_about_section = __esm({
 });
 
 // src/renderer/views/setup/mobile-companion-section.ts
-function createMobileCompanionSection(api) {
+function createMobileCompanionSection(api, keepConnectedRow = null) {
   const status = el("span", { class: "mobile-companion-status" });
   const enabledInput = el("input", { type: "checkbox", name: "mobileCompanionEnabled" });
   const addressSelect = el("select", { name: "mobileCompanionAddress" });
@@ -51508,6 +51499,7 @@ function createMobileCompanionSection(api) {
   function applyState(state) {
     lastState = state;
     enabledInput.checked = state.enabled;
+    if (keepConnectedRow) keepConnectedRow.hidden = !state.enabled;
     renderAddresses(state);
     renderConnection(state);
     renderPublicName(state);
@@ -51592,9 +51584,10 @@ function createMobileCompanionSection(api) {
     el(
       "p",
       { class: "field-hint" },
-      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. Copse must stay open and this computer must stay awake."
+      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. This computer must stay awake, and Copse must stay open unless you keep the phone connected after it closes."
     ),
     el("label", { class: "checkbox-label" }, enabledInput, " Enable Mobile Companion"),
+    ...keepConnectedRow ? [keepConnectedRow] : [],
     el("label", {}, "Network ", addressSelect),
     addressHint,
     connectionInfo,
@@ -71603,9 +71596,9 @@ var init_permissions_markup = __esm({
                 Share command history across the project
               </label>
               <p class="field-hint">
-                When on (the default), Bash and Zsh terminals in this project use the same history
+                When on (the default), full-access Bash and Zsh terminals in this project use the same history
                 file, so a command from one thread can be recalled in another. Fish keeps its normal
-                shell-managed history. Turn off to keep each terminal's history separate.
+                shell-managed history. Turn off to keep each terminal's history separate. Confined project terminals do not save command history.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="webAllowUserApproval" />
@@ -72292,6 +72285,18 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -72354,17 +72359,14 @@ var init_experimental_markup = __esm({
             </fieldset>
 
             <fieldset>
-              <legend>Confirm outside the chat window</legend>
+              <legend>Review before sending</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="protectedConfirmationsEnabled" />
-                Review prompts and approvals in windows the chat cannot reach
+                Review desktop messages in a separate window before sending
               </label>
               <p class="field-hint">
-                Each message opens a separate review window showing the exact text, target model
-                and extra context, and only what you confirm there is sent. Tool approvals, setting
-                changes and other actions you start in the chat are asked again in a system
-                dialog. This stops a compromised chat view from acting as you, at the cost of an
-                extra step each time.
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
               </p>
             </fieldset>
 
@@ -72462,6 +72464,8 @@ var init_experimental_markup = __esm({
           </section>
 `;
     experimentalFields = [
+      // Moved into the Mobile Companion section, which shows it only while that is on.
+      { name: "mobileConnectedWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "remoteSystemOneModelsEnabled", kind: "checkbox", default: false, save: true },
       { name: "vncEnabled", kind: "checkbox", default: false, save: true },
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
@@ -72470,7 +72474,7 @@ var init_experimental_markup = __esm({
       { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
-      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: true },
+      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
       { name: "orchestrationStrategyEnabled", kind: "checkbox", default: false, save: true },
       { name: DEVELOPER_MODE_SETTING, kind: "checkbox", default: false, save: true }
     ];
@@ -72840,7 +72844,10 @@ function mountSettingsDialog(store, api) {
   qsRequired(overlay, "#settings-usage-host").append(usageSection.root);
   const aboutSection = createAboutSection(api);
   qsRequired(overlay, "#settings-about-host").append(aboutSection.root);
-  const mobileCompanionSection = createMobileCompanionSection(api);
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector('[data-testid="mobile-keep-connected"]')
+  );
   qsRequired(overlay, "#settings-mobile-companion-host").append(mobileCompanionSection.root);
   const form = qsRequired(overlay, "form");
   const status = qsRequired(overlay, "#settings-save-status");
@@ -73141,6 +73148,11 @@ function mountSettingsDialog(store, api) {
         if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
           inputControl(form, "schedulesRunWhileClosed").checked = false;
       }
+      if (savedDirty.has("mobileConnectedWhileClosed")) {
+        const on2 = data.get("mobileConnectedWhileClosed") === "on";
+        if (await api.settings.setMobileConnectedWhileClosed(on2) === "declined")
+          inputControl(form, "mobileConnectedWhileClosed").checked = false;
+      }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
         status.textContent = "Preferences saved. Review the search API key before saving again.";
@@ -73156,6 +73168,20 @@ function mountSettingsDialog(store, api) {
         return;
       }
       if (changes.appIconVariant) await api.appIcon.apply();
+      if (savedDirty.has("protectedConfirmationsEnabled")) {
+        try {
+          await api.settings.set(
+            "protectedConfirmationsEnabled",
+            data.get("protectedConfirmationsEnabled") === "on"
+          );
+        } catch (error62) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return;
+          const detail = isConfirmationDeclined(error62) ? "Review before sending was not changed." : ipcErrorMessage(error62, "Could not save Review before sending.");
+          status.textContent = Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail;
+          status.hidden = false;
+          return;
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false);
         closeSettingsDialog();
