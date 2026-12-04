@@ -1,7 +1,7 @@
 import {
   dompurifyBackend,
   init_sanitize_dompurify
-} from "./chunk-X6JZSFJR.js";
+} from "./chunk-QRSHZZIN.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-LLCLRV74.js";
+} from "./chunk-V2VAFTHV.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -29403,7 +29403,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-XKGPCXVH.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-2XH7L2MV.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
