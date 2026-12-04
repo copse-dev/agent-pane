@@ -130,7 +130,9 @@ describe('schedules after Copse closes', function () {
   let dueAt = 0
   let fixtureDir = ''
 
-  before(async () => {
+  before(async function () {
+    // Schedules never run while closed on Windows (schedulesCanRunWhileClosed).
+    if (process.platform === 'win32') this.skip()
     fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-schedules-'))
     const scenarios = join(fixtureDir, 'host-scenarios.json')
     writeFileSync(
