@@ -25,6 +25,49 @@ afterEach(() => {
 })
 
 describe('follow-up suggestions thread scope', () => {
+  it('does not request suggestions for a new prompt paired with the previous reply', async () => {
+    const store = createStore()
+    store.setState({ activeProjectId: 'project-1' })
+    const thread = createThread(store)
+    addMessage(store, thread, 'user', 'Explain the first step.')
+    addMessage(store, thread, 'assistant', 'Read the changes.')
+    addMessage(store, thread, 'user', 'What comes next?')
+    const contexts: string[] = []
+    const base = createFakeApi()
+    const api: ApiClient = {
+      ...base,
+      agent: {
+        ...base.agent,
+        suggestFollowUps: (_projectId, _threadId, context) => {
+          contexts.push(context)
+          return Promise.resolve([SUGGESTION])
+        },
+      },
+    }
+    const mount = mountFollowUpSuggestions(store, api, () => {})
+    document.body.append(mount.root)
+    try {
+      store.emit('threads_changed')
+      await flush()
+      assert.equal(contexts.length, 0)
+      assert.equal(mount.root.querySelector('.follow-up-bubble'), null)
+
+      addMessage(store, thread, 'assistant', 'Run the focused tests.')
+      store.emit('thread_status_changed', thread, 'idle')
+      await flush()
+      assert.deepEqual(contexts, [
+        JSON.stringify({
+          userMessage: 'What comes next?',
+          assistantMessage: 'Run the focused tests.',
+          toolNames: [],
+        }),
+      ])
+      assert.ok(mount.root.querySelector('.follow-up-bubble[data-id="run-tests"]'))
+    } finally {
+      mount.destroy()
+    }
+  })
+
   it('follows thread switches and does not refetch for renames', async () => {
     const store = createStore()
     store.setState({ activeProjectId: 'project-1' })
