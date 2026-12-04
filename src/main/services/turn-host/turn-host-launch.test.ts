@@ -14,6 +14,7 @@ import {
   hostApprovalAnswerHere,
 } from './turn-host-launch.ts'
 import type { HostApprovalAnswer } from './turn-host-protocol.ts'
+import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 
 const probe = (at: number): Record<string, { ok: boolean; at: number }> => ({
   'https://cards.example/m': { ok: true, at },
@@ -165,7 +166,60 @@ describe('applyHostStoreWrite', () => {
     assert.deepEqual(storageGet(key), [schedule])
     const ran = { ...schedule, updatedAt: 2, lastRunAt: 2, lastCreatedThreadId: 't' }
     void applyHostStoreWrite('config', [{ key, value: [ran] }], () => undefined)
-    assert.deepEqual(storageGet(key), [ran])
+    // A run a host starts is saved spent: the host claims its own runs.
+    assert.deepEqual(storageGet(key), [{ ...ran, lastRunGrantClaimed: true }])
+  })
+
+  it("saves a host's new schedule run already claimed, so the app never runs it unattended", () => {
+    const key = 'plugin.copse.automations.storage'
+    const schedule = {
+      id: 's',
+      projectId: 'p',
+      prompt: 'go',
+      model: 'm',
+      cron: '* * * * *',
+      enabled: true,
+      updatedAt: 1,
+      lastRunAt: 100,
+      lastCreatedThreadId: 't1',
+      lastRunPromptDigest: runPromptDigest('go', 'm'),
+      lastRunGrantClaimed: true,
+    }
+    storageSet(key, [schedule])
+    const started = {
+      ...schedule,
+      lastRunAt: 200,
+      lastCreatedThreadId: 't2',
+      lastRunGrantClaimed: false,
+    }
+    const claimed = { ...started, lastRunGrantClaimed: true }
+    // Live: the start lands spent, and the host's own claim then changes nothing.
+    void applyHostStoreWrite('config', [{ key, value: [started] }], () => undefined)
+    assert.deepEqual(storageGet(key), [claimed])
+    void applyHostStoreWrite('config', [{ key, value: [claimed] }], () => undefined)
+    assert.deepEqual(storageGet(key), [claimed])
+    // Kept: the start lands spent, and the claim is skipped on its prior.
+    storageSet(key, [schedule])
+    const log: string[] = []
+    void applyHostStoreWrite(
+      'config',
+      [
+        { key, value: [started], prior: { value: [schedule] } },
+        { key, value: [claimed], prior: { value: [started] } },
+      ],
+      (line) => log.push(line),
+      { kept: true },
+    )
+    assert.deepEqual(storageGet(key), [claimed])
+    // A row whose run did not move keeps the flag the host sent.
+    const unclaimed = { ...schedule, lastRunGrantClaimed: false }
+    storageSet(key, [unclaimed])
+    void applyHostStoreWrite(
+      'config',
+      [{ key, value: [{ ...unclaimed, lastProblem: 'x' }] }],
+      () => undefined,
+    )
+    assert.deepEqual(storageGet(key), [{ ...unclaimed, lastProblem: 'x' }])
   })
 
   it('saves a kept write only where the key still holds what the host saw', () => {

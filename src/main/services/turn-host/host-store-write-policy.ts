@@ -116,6 +116,27 @@ function scheduleRunChange(current: unknown, next: unknown): boolean {
   )
 }
 
+/**
+ * A host claims its own schedule runs in-process (`dispatchScheduled`), so the
+ * app never needs to spend a grant a host's run record armed. A schedule row
+ * a host write starts a new run on is saved already claimed: a host write can
+ * record when a run started, never hand the app a run to start unattended.
+ */
+export function spendHostStartedRuns(
+  store: string,
+  key: string,
+  current: unknown,
+  value: unknown,
+): unknown {
+  if (store !== 'config' || key !== AUTOMATIONS_STORAGE_KEY || !Array.isArray(value)) return value
+  const before = rowsOf(current) ?? []
+  return value.map((row: unknown, index) => {
+    const prior: unknown = before[index]
+    if (!isRecord(row) || (isRecord(prior) && prior['lastRunAt'] === row['lastRunAt'])) return row
+    return { ...row, lastRunGrantClaimed: true }
+  })
+}
+
 /** The same schedules, in order, each changed only as a run changes it. */
 function scheduleRunsChange(current: unknown, next: unknown): boolean {
   const before = rowsOf(current)
