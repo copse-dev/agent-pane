@@ -31,6 +31,34 @@ describe('the profile host lock', async () => {
     assert.equal(readFileSync(path, 'utf8').trim(), '200')
   })
 
+  it('takes over a lock its holder stopped touching, though another process has that pid', async () => {
+    const path = file()
+    const first = await claimHostLock(path, 100, () => true)
+    assert.ok(first)
+    // A fresh lock naming a live pid is held.
+    assert.equal(await claimHostLock(path, 200, () => true), null)
+    // Untouched for a minute: its host is gone, and pid 100 is now someone else's.
+    const old = new Date(Date.now() - 120_000)
+    utimesSync(path, old, old)
+    const next = await claimHostLock(path, 200, () => true)
+    assert.ok(next)
+    assert.equal(readFileSync(path, 'utf8').trim(), '200')
+    assert.equal(await first.held(), false)
+    await first.release()
+    await next.release()
+  })
+
+  it('keeps its own lock fresh while it holds it', async () => {
+    const path = file()
+    const lock = await claimHostLock(path, 100, () => true)
+    assert.ok(lock)
+    const old = new Date(Date.now() - 120_000)
+    utimesSync(path, old, old)
+    await lock.refresh()
+    assert.equal(await claimHostLock(path, 200, () => true), null)
+    await lock.release()
+  })
+
   it('tells a host it no longer holds a lock another took', async () => {
     const path = file()
     const lock = await claimHostLock(path, 100, () => true)
