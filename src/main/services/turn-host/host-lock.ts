@@ -1,12 +1,20 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
 
 /**
  * One turn host per profile, for the host's whole life. The socket check at
  * the start of boot misses a host still booting (it serves only once booted),
- * so each host also holds this file, made with `wx`, naming its pid. A file
- * naming a pid that is gone was left by a host that crashed, and is taken over.
+ * so each host also holds this file, naming its pid. A file naming a pid that
+ * is gone was left by a host that crashed, and is taken over.
+ *
+ * Files appear whole (written aside, then linked into place, which fails if
+ * the name exists), so a reader never sees a half-written pid. Taking over a
+ * stale file is serialized by a takeover file named for what the stale file
+ * says: only its maker may remove the stale file, and only while it still
+ * says that, so two launchers that both saw it stale cannot each remove the
+ * other's fresh lock.
  */
 export interface HostLock {
   /** Whether the file still names this host: false once another took it. */
@@ -14,17 +22,77 @@ export interface HostLock {
   release(): Promise<void>
 }
 
+/** A takeover file this old whose maker is gone was left by a crash mid-takeover. */
+const ABANDONED_TAKEOVER_MS = 10_000
+
 export function hostLockPath(userDataPath: string): string {
   return join(userDataPath, 'turn-host', 'host.pid')
 }
 
-async function holder(path: string): Promise<number | null> {
+/** The file's text, or undefined when there is no file. */
+async function contents(path: string): Promise<string | undefined> {
   try {
-    const pid = Number.parseInt((await readFile(path, 'utf8')).trim(), 10)
-    return Number.isSafeInteger(pid) && pid > 0 ? pid : null
-  } catch {
-    return null
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    return ''
   }
+}
+
+function pidIn(text: string | undefined): number | null {
+  const pid = Number.parseInt((text ?? '').trim(), 10)
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null
+}
+
+async function holder(path: string): Promise<number | null> {
+  return pidIn(await contents(path))
+}
+
+/** Create `path` naming `pid`, whole, or false when it already exists. */
+async function createNaming(path: string, pid: number): Promise<boolean> {
+  const aside = `${path}.${String(pid)}.${randomUUID()}.tmp`
+  await writeFile(aside, `${String(pid)}\n`, { mode: 0o600 })
+  try {
+    await link(aside, path)
+    return true
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return false
+    throw error
+  } finally {
+    await rm(aside, { force: true })
+  }
+}
+
+/**
+ * Remove the lock file if it still says `stale`, as the only launcher doing so.
+ * False when another launcher is taking it over.
+ */
+async function takeOver(
+  path: string,
+  stale: string,
+  pid: number,
+  alive: (pid: number) => boolean,
+): Promise<boolean> {
+  const key = pidIn(stale) ?? 'unreadable'
+  const takeover = `${path}.takeover-${String(key)}`
+  if (!(await createNaming(takeover, pid))) {
+    const maker = await holder(takeover)
+    if (maker === null || !alive(maker)) {
+      const made = await stat(takeover).then(
+        (info) => info.mtimeMs,
+        () => Date.now(),
+      )
+      // Left by a launcher that crashed mid-takeover: clear it for the next launch.
+      if (Date.now() - made > ABANDONED_TAKEOVER_MS) await rm(takeover, { force: true })
+    }
+    return false
+  }
+  try {
+    if ((await contents(path)) === stale) await rm(path, { force: true })
+  } finally {
+    await rm(takeover, { force: true })
+  }
+  return true
 }
 
 /** Take the profile's host lock, or null while a live host holds it. */
@@ -35,21 +103,20 @@ export async function claimHostLock(
 ): Promise<HostLock | null> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      await writeFile(path, `${String(pid)}\n`, { flag: 'wx', mode: 0o600 })
+    if (await createNaming(path, pid)) {
       return {
         held: async (): Promise<boolean> => (await holder(path)) === pid,
         release: async (): Promise<void> => {
           if ((await holder(path)) === pid) await rm(path, { force: true })
         },
       }
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
     }
-    const current = await holder(path)
+    const stale = await contents(path)
+    if (stale === undefined) continue
+    const current = pidIn(stale)
     if (current !== null && current !== pid && alive(current)) return null
     // Left by a host that is gone (or unreadable): take it over, once.
-    await rm(path, { force: true })
+    if (!(await takeOver(path, stale, pid, alive))) return null
   }
   return null
 }
