@@ -170,6 +170,7 @@ export interface SettingsValues {
   deferredWorktreesEnabled: boolean
   containerRunsEnabled: boolean
   turnsRunInHost: boolean
+  codeModeEnabled: boolean
   planModeEnabled: boolean
   githubCredentialBrokerEnabled: boolean
   advisorModel: string
