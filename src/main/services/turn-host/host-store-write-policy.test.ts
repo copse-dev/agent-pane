@@ -128,3 +128,64 @@ describe("a host's subthread owners", () => {
     )
   })
 })
+
+describe("a host's schedule run records", () => {
+  const schedule = {
+    id: 's',
+    projectId: 'p',
+    name: 'n',
+    cron: '* * * * *',
+    prompt: 'go',
+    model: 'm',
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+    lastRunAt: 100,
+    lastCreatedThreadId: 't1',
+    lastRunPromptDigest: 'a'.repeat(64),
+    lastRunGrantClaimed: true,
+  }
+  const runs = (current: unknown, next: unknown): boolean =>
+    refusesHostChange('config', { key: 'plugin.copse.automations.storage', value: [next] }, [
+      current,
+    ])
+
+  it('take a new run with its unclaimed grant, then its claim', () => {
+    const started = {
+      ...schedule,
+      updatedAt: 200,
+      lastRunAt: 200,
+      lastCreatedThreadId: 't2',
+      lastRunPromptDigest: 'b'.repeat(64),
+      lastRunGrantClaimed: false,
+    }
+    assert.equal(runs(schedule, started), false)
+    assert.equal(runs(started, { ...started, lastRunGrantClaimed: true }), false)
+    const { lastRunAt: _at, lastRunPromptDigest: _d, lastRunGrantClaimed: _c, ...never } = schedule
+    assert.equal(runs(never, { ...started }), false)
+  })
+
+  it('never give a run its grant back, or move it to another prompt, without a new run', () => {
+    assert.equal(runs(schedule, { ...schedule, lastRunGrantClaimed: false }), true)
+    assert.equal(runs(schedule, { ...schedule, lastRunPromptDigest: 'c'.repeat(64) }), true)
+    assert.equal(
+      runs(schedule, {
+        ...schedule,
+        lastRunPromptDigest: 'c'.repeat(64),
+        lastRunGrantClaimed: false,
+      }),
+      true,
+    )
+    // A new run never starts claimed.
+    assert.equal(
+      runs(schedule, { ...schedule, lastRunAt: 300, lastRunPromptDigest: 'c'.repeat(64) }),
+      true,
+    )
+  })
+
+  it('change nothing else on a schedule', () => {
+    assert.equal(runs(schedule, { ...schedule, prompt: 'other' }), true)
+    assert.equal(runs(schedule, { ...schedule, enabled: false }), true)
+    assert.equal(runs(schedule, { ...schedule, permissions: [] }), true)
+  })
+})

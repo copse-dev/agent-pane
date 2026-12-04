@@ -77,6 +77,48 @@ const SCHEDULE_RUN_FIELDS: ReadonlySet<string> = new Set([
   'lastProblem',
 ])
 
+/**
+ * The unattended grant a run's permissions spend once: its prompt's digest and
+ * whether it was claimed. Starting a run sets both (a later `lastRunAt`, an
+ * unclaimed grant); the run then claims it. A host may not hand a run its grant
+ * back, or move it to another prompt, without starting a new run.
+ */
+const RUN_GRANT_FIELDS: ReadonlySet<string> = new Set([
+  ...SCHEDULE_RUN_FIELDS,
+  'lastRunPromptDigest',
+  'lastRunGrantClaimed',
+])
+
+function scheduleRunChange(current: unknown, next: unknown): boolean {
+  if (!sameExcept(current, next, RUN_GRANT_FIELDS) || !isRecord(current) || !isRecord(next)) {
+    return false
+  }
+  const grantSame =
+    current['lastRunPromptDigest'] === next['lastRunPromptDigest'] &&
+    current['lastRunGrantClaimed'] === next['lastRunGrantClaimed']
+  if (grantSame) return true
+  const claimed =
+    current['lastRunPromptDigest'] === next['lastRunPromptDigest'] &&
+    current['lastRunGrantClaimed'] === false &&
+    next['lastRunGrantClaimed'] === true
+  if (claimed) return true
+  const before = current['lastRunAt']
+  const after = next['lastRunAt']
+  return (
+    typeof after === 'number' &&
+    (before === undefined || (typeof before === 'number' && after > before)) &&
+    typeof next['lastRunPromptDigest'] === 'string' &&
+    next['lastRunGrantClaimed'] === false
+  )
+}
+
+/** The same schedules, in order, each changed only as a run changes it. */
+function scheduleRunsChange(current: unknown, next: unknown): boolean {
+  const before = rowsOf(current)
+  if (before === null || !Array.isArray(next) || next.length !== before.length) return false
+  return before.every((row, index) => scheduleRunChange(row, next[index]))
+}
+
 const PENDING_CREATION: ReadonlySet<string> = new Set(['pendingCreation'])
 
 const OWNER_FIELDS = ['projectId', 'parentThreadId', 'threadId', 'key'] as const
@@ -132,10 +174,7 @@ const HOST_SETTINGS: ReadonlyMap<string, NarrowCheck | null> = new Map<string, N
 /** Config keys a host turn writes, exactly. */
 const HOST_CONFIG: ReadonlyMap<string, NarrowCheck | null> = new Map<string, NarrowCheck | null>([
   // A schedule's run record, on the schedules there are.
-  [
-    AUTOMATIONS_STORAGE_KEY,
-    (current, next): boolean => rowsSameExcept(current, next, SCHEDULE_RUN_FIELDS),
-  ],
+  [AUTOMATIONS_STORAGE_KEY, scheduleRunsChange],
 ])
 
 function hostKey(store: string, key: string): { narrow: NarrowCheck | null } | null {
