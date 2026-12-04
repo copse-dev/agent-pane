@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-json.ts'
 import { MOBILE_PORT as PORT } from '../../src/main/services/mobile/mobile-server.ts'
 import { copseDataRoot, copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
-import { composerText, setComposerValue, submitComposer } from './helpers/composer.ts'
+import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { pressCloseButton } from './helpers/close-button.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
@@ -215,28 +215,6 @@ async function seedProfile(
   await $('.prompt-input').waitForExist({ timeout: 60_000 })
 }
 
-/**
- * Submits the composer, choosing Continue here if the branch warning shows.
- * In CI the app can see the workspace on another branch than the thread
- * records once the first describe has run; that warning is not what this
- * test checks.
- */
-async function submitHere(): Promise<void> {
-  await $('.submit-btn').click()
-  const continueHere = $('.composer-branch-continue-btn')
-  await browser.waitUntil(
-    async () => {
-      if (await continueHere.isDisplayed()) {
-        await continueHere.click()
-        await continueHere.waitForDisplayed({ reverse: true })
-        await $('.submit-btn').click()
-      }
-      return (await composerText()).trim() === ''
-    },
-    { timeout: 30_000, interval: 100, timeoutMsg: 'The composer prompt did not submit' },
-  )
-}
-
 function cleanUp(): void {
   writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: undefined, COPSE_E2E_HOST_SCENARIOS: undefined })
   if (fixtureDir !== '') rmSync(fixtureDir, { recursive: true, force: true })
@@ -427,7 +405,7 @@ describe('the phone after Copse closes, with turns in the app', function () {
     const threadId = await row.getAttribute('data-thread-id')
     assert.ok(threadId, 'a thread is selected')
     await setComposerValue(FIRST_PROMPT)
-    await submitHere()
+    await submitComposer()
     await expectAssistantReply(FIRST_REPLY)
     await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 30_000 })
     // Checked now: the quit below takes the app's scenarios with it.
