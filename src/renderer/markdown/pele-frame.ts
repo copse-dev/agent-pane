@@ -25,7 +25,7 @@ export function createPeleFrameBackend(): FrameMermaid {
             FORBID_ATTR: ['href', 'xlink:href'],
             RETURN_DOM_FRAGMENT: true,
           })
-          const math = fragment.querySelector('math')
+          const math = fragment?.querySelector('math')
           // Invalid TeX keeps its inert source instead of losing the label.
           if (!math) continue
           const shape =
