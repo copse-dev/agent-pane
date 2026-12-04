@@ -174,6 +174,7 @@ export interface SettingsValues {
   turnsRunInHost: boolean
   planModeEnabled: boolean
   githubCredentialBrokerEnabled: boolean
+  protectedConfirmationsEnabled: boolean
   advisorModel: string
   orchestrationStrategyEnabled: boolean
   orchestrationWorkerModel: string
@@ -274,6 +275,7 @@ export const DEDICATED_SETTING_KEYS = [
   'trustedSshHosts',
   'trustedPackageRegistries',
   'productionTargets',
+  'protectedConfirmationsEnabled',
   'classifierProviders',
   'safetyScreeningClassifier',
   'backgroundClassifier',

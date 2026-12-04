@@ -5,6 +5,7 @@ import {
   releaseMockScenario,
   setMockScenario,
 } from '@copse/llm/mock-script.ts'
+import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
 import type {
@@ -51,7 +52,12 @@ const seededScenariosSchema = z.array(
  * `{ scenarioId, scenario }`). Unscoped, as a schedule's run is a new thread.
  */
 export async function seedTestScenarios(path: string): Promise<void> {
-  const seeded = seededScenariosSchema.parse(JSON.parse(await readFile(path, 'utf8')))
+  const seeded = safeJsonParse(
+    await readFile(path, 'utf8'),
+    decodeWithSchema(seededScenariosSchema),
+  )
+  // A broken seed file is the test's own mistake: fail the host's start loudly.
+  if (!seeded) throw new Error(`Unreadable e2e host scenarios in ${path}`)
   for (const { scenarioId, scenario } of seeded)
     runTestScenarioOp({ kind: 'set', scenarioId, scenario })
 }

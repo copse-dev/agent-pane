@@ -35,6 +35,7 @@ import {
   type ProjectViewStateRegistry,
 } from './project-view-state.ts'
 import { showErrorToast } from '../views/toast.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import { compactSidebarThread, type SidebarThread } from './sidebar-thread.ts'
 import {
   adoptBackgroundThreads,
@@ -1334,28 +1335,12 @@ export async function createNewProject(store: AppStore, api: ApiClient): Promise
  */
 async function offerProjectTrust(api: ApiClient, root: string): Promise<void> {
   try {
-    if (await api.workspace.isTrusted()) return
-    // Hooks are read from `root` itself, so a workspace switch while they load
-    // cannot put another project's hooks in this consent. The re-check after the
-    // dialog makes sure `setTrusted` (window workspace) still means `root`.
-    const unsandboxedHooks = await api.workspace.unsandboxedProjectHooks(root).catch(() => [])
-    const { confirmProjectTrust } = await import('../views/workspace-trust-consent.ts')
-    const confirmed = await confirmProjectTrust({
-      projectName: basename(root),
-      unsandboxedHooks,
-      lead: 'Copse keeps new projects untrusted and asks before running their commands. Only trust a folder whose contents you wrote or have reviewed.',
-      cancelLabel: 'Not now',
-      // Nobody asked for this dialog, so Enter must not grant trust.
-      focusCancel: true,
-    })
-    // Trust applies to the window's workspace. If the user switched projects
-    // while the dialog was open, the yes was about a project no longer shown.
-    if (!confirmed || (await api.workspace.get()) !== root) return
-    // Main re-checks the root at the moment it trusts, closing the gap between
-    // the check above and this call.
+    if ((await api.workspace.get()) !== root || (await api.workspace.isTrusted())) return
+    // Main owns the single confirmation and checks the expected root before
+    // asking and again before granting trust.
     await api.workspace.setTrusted(true, root)
   } catch (err: unknown) {
-    showErrorToast('Could not trust project', err)
+    if (!isConfirmationDeclined(err)) showErrorToast('Could not trust project', err)
   }
 }
 
