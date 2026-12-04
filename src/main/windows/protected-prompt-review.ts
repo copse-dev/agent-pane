@@ -221,6 +221,11 @@ export function reviewedTranscriptAttachments(
   })
 }
 
+/** The submission for a prompt accepted without the review window: its exact text. */
+export function unreviewedPromptSubmission(content: UserContent): ProtectedPromptSubmission {
+  return { text: promptText(content) }
+}
+
 /** True only when isolated review returned the exact text it was seeded with. */
 export function protectedPromptSubmissionIsUnchanged(
   content: UserContent,
