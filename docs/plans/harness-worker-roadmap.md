@@ -566,8 +566,8 @@ relayed to the app.
      already running, here or in another process, the message waits behind it, written
      only once it runs. A thread on a model the host can't run waits for the desktop.
      _As built:_ `host-phone-messages.ts` runs a phone message on an existing thread as a host
-     turn. It claims the thread before writing, refuses an archived thread, and holds at most
-     three messages waiting per thread; a host with one waiting stays up. A new thread and an
+     turn. It claims the thread before writing, refuses an archived thread, and takes at most
+     three phone messages per thread, waiting or running; a host with one stays up. A new thread and an
      image still need the desktop. Host writes to shared stores go through an allowlist
      (`host-store-write-policy.ts`): the while-closed switches, permission settings and the
      host's own switches are refused.
