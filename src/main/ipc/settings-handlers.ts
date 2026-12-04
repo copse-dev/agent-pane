@@ -13,7 +13,10 @@ import {
   SCHEDULES_RUN_WHILE_CLOSED_SETTING,
   setSchedulesRunWhileClosed,
 } from '../services/turn-host/host-schedules.ts'
-import { MOBILE_CONNECTED_WHILE_CLOSED_SETTING } from '../services/turn-host/host-mobile.ts'
+import {
+  MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
+  setMobileConnectedWhileClosed,
+} from '../services/turn-host/host-mobile.ts'
 import { z } from 'zod'
 import {
   assertMainFrameSender,
@@ -245,19 +248,21 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     async (event, raw: unknown): Promise<'saved' | 'declined'> => {
       assertMainFrameSender(event, win)
       const on = parseIpcArgs(z.boolean(), [raw])
-      if (on && getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) !== true) {
-        const { response } = await dialog.showMessageBox(win, {
-          type: 'warning',
-          buttons: ['Keep connected', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1,
-          message: 'Keep your phones connected after Copse closes?',
-          detail: `A background process stays on after you close Copse and keeps serving the phones you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns, and approve commands on this computer while nobody is at it.${process.platform === 'linux' ? ' Closing the window then quits Copse, unless something still needs it open.' : ''}`,
-        })
-        if (response !== 0) return 'declined'
-      }
-      await setSetting(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, on)
-      return 'saved'
+      return setMobileConnectedWhileClosed(on, {
+        current: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
+        confirm: async () => {
+          const { response } = await dialog.showMessageBox(win, {
+            type: 'warning',
+            buttons: ['Keep connected', 'Cancel'],
+            defaultId: 1,
+            cancelId: 1,
+            message: 'Keep your phones connected after Copse closes?',
+            detail: `A background process stays on after you close Copse and keeps serving the phones you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns, and approve commands on this computer while nobody is at it.${process.platform === 'linux' ? ' Closing the window then quits Copse, unless something still needs it open.' : ''}`,
+          })
+          return response === 0
+        },
+        save: (value) => setSetting(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, value),
+      })
     },
   )
   // Settings → Permissions → Sandbox read access lists the folders each project

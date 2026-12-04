@@ -173,6 +173,33 @@ export class HostMobile {
   }
 }
 
+/** Whether this platform can keep the phones connected after Copse closes (not Windows yet). */
+export function mobileCanStayConnectedWhileClosed(
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform !== 'win32'
+}
+
+/**
+ * Save the phone switch as the user set it. Turning it on asks `confirm` first
+ * (main's native dialog), unless it is on already; a Cancel saves nothing. On
+ * Windows, where no host serves the phones, it cannot be turned on.
+ */
+export async function setMobileConnectedWhileClosed(
+  on: boolean,
+  deps: {
+    current: unknown
+    confirm: () => Promise<boolean>
+    save: (on: boolean) => Promise<void>
+    platform?: NodeJS.Platform
+  },
+): Promise<'saved' | 'declined'> {
+  if (on && !mobileCanStayConnectedWhileClosed(deps.platform)) return 'declined'
+  if (on && deps.current !== true && !(await deps.confirm())) return 'declined'
+  await deps.save(on)
+  return 'saved'
+}
+
 /**
  * Whether a quit the user chose leaves the host serving the paired phones:
  * the setting is on and Mobile Companion is enabled. Not on Windows, where no
@@ -185,7 +212,7 @@ export function mobileServedAfterQuit(state: {
   platform?: NodeJS.Platform
 }): boolean {
   return (
-    (state.platform ?? process.platform) !== 'win32' &&
+    mobileCanStayConnectedWhileClosed(state.platform) &&
     state.setting === true &&
     state.companionEnabled
   )
