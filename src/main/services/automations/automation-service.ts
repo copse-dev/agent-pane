@@ -470,6 +470,19 @@ export function createAutomationService(
   let isRunActive: AutomationRunLiveness | undefined
   let ownsAgentWork: AutomationRunLiveness | undefined
   let modelCannotRun: ((model: string) => string | null) | undefined
+  /**
+   * Running with no window, as the turn host does, a run's one-use grant is
+   * held here in memory rather than left armed in the shared record: the run is
+   * recorded already claimed, and only this process can spend the grant.
+   */
+  let windowless = false
+  const heldGrants = new Map<string, { projectId: string; threadId: string }>()
+  const grantKey = (
+    projectId: string,
+    scheduleId: string,
+    triggeredAt: number,
+    threadId: string,
+  ): string => JSON.stringify([projectId, scheduleId, triggeredAt, threadId])
   let disposeSupervisorHandler: (() => void) | null = null
   let disposeSupervisorSubscription: (() => void) | null = null
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null
@@ -642,6 +655,12 @@ export function createAutomationService(
     signal?: AbortSignal,
   ): Promise<void> {
     const digest = runPromptDigest(prompt, model)
+    if (windowless) {
+      heldGrants.set(grantKey(projectId, scheduleId, triggeredAt, threadId), {
+        projectId,
+        threadId,
+      })
+    }
     await updateSchedules((schedules) => {
       signal?.throwIfAborted()
       return schedules.map((schedule) => {
@@ -652,7 +671,7 @@ export function createAutomationService(
           lastRunAt: triggeredAt,
           lastCreatedThreadId: threadId,
           lastRunPromptDigest: digest,
-          lastRunGrantClaimed: false,
+          lastRunGrantClaimed: windowless,
         }
         delete updated.lastWorktreeLimitAt
         delete updated.lastWorktreeLimitBlockedBy
@@ -1177,6 +1196,19 @@ export function createAutomationService(
     async claimRunGrant(projectId, threadId, automation, prompt, model) {
       let claimed = false
       const digest = runPromptDigest(prompt, model)
+      if (windowless) {
+        const key = grantKey(projectId, automation.scheduleId, automation.triggeredAt, threadId)
+        const recorded = service
+          .list(projectId)
+          .some(
+            (schedule) =>
+              schedule.id === automation.scheduleId &&
+              schedule.lastCreatedThreadId === threadId &&
+              schedule.lastRunAt === automation.triggeredAt &&
+              schedule.lastRunPromptDigest === digest,
+          )
+        return recorded && heldGrants.delete(key)
+      }
       await updateSchedules((schedules) =>
         schedules.map((schedule) => {
           if (
@@ -1195,6 +1227,9 @@ export function createAutomationService(
       return claimed
     },
     async retireRunGrant(projectId, threadId) {
+      for (const [key, held] of heldGrants) {
+        if (held.projectId === projectId && held.threadId === threadId) heldGrants.delete(key)
+      }
       await updateSchedules((schedules) =>
         schedules.map((schedule) =>
           schedule.projectId === projectId &&
@@ -1403,6 +1438,7 @@ export function createAutomationService(
       }
     },
     start(sender, dispatch, shownProjectId, runtimeIsActive, runtimeOwnsAgentWork) {
+      windowless = false
       notify = sender
       notifiedWindowProjectId = shownProjectId
       modelCannotRun = undefined
@@ -1441,6 +1477,7 @@ export function createAutomationService(
       dispatchHeadlessTurn = dispatch
       isRunActive = runtimeIsActive
       ownsAgentWork = runtimeOwnsAgentWork
+      windowless = true
     },
     hasEnabledSchedules() {
       return readSchedules().some((schedule) => schedule.enabled)
