@@ -24,17 +24,6 @@
       "lastVerified": null
     },
     {
-      "spec": "tests/e2e/turn-host-schedules.e2e.ts",
-      "category": "platform",
-      "reason": "Schedules never run while Copse is closed on Windows: schedulesCanRunWhileClosed returns false there, so the spec has nothing to exercise.",
-      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
-      "ownerRole": "Main runtime and automations maintainer",
-      "recordedOn": "2026-12-04",
-      "coverage": "The spec runs in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses the switch; no successful native run is claimed by this inventory.",
-      "markers": ["this.skip"],
-      "lastVerified": null
-    },
-    {
       "spec": "tests/e2e/acp-command-preflight.e2e.ts",
       "category": "platform",
       "reason": "The read-only executable preflight is POSIX-only; Windows retains normal agent startup. This recovery fixture uses a POSIX executable launcher.",
