@@ -21,6 +21,7 @@ import {
 } from './services/turn-host/turn-host-launch.ts'
 import {
   SCHEDULES_RUN_WHILE_CLOSED_SETTING,
+  schedulesCanRunWhileClosed,
   schedulesRunAfterQuit,
 } from './services/turn-host/host-schedules.ts'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
@@ -1180,7 +1181,8 @@ app
     }
     if (
       getSetting<unknown>('turnsRunInHost', false) !== true &&
-      (getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true ||
+      ((schedulesCanRunWhileClosed() &&
+        getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true) ||
         existsSync(keptStoreWritesPath(app.getPath('userData'))))
     ) {
       // A host left running to fire schedules while the app was closed
