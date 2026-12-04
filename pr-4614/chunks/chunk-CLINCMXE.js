@@ -21550,6 +21550,12 @@ var init_machine_dispatch = __esm({
   }
 });
 
+// src/shared/types/protected-prompt.ts
+var init_protected_prompt = __esm({
+  "src/shared/types/protected-prompt.ts"() {
+  }
+});
+
 // src/shared/types/external-sessions.ts
 var init_external_sessions = __esm({
   "src/shared/types/external-sessions.ts"() {
@@ -21578,6 +21584,7 @@ var init_types = __esm({
     init_automations();
     init_apple_development();
     init_machine_dispatch();
+    init_protected_prompt();
     init_external_sessions();
   }
 });
@@ -23391,7 +23398,9 @@ function normalizeBlankThreads(store) {
 }
 function createThread(store, draftPrompt, options) {
   const activate2 = options?.activate ?? true;
-  const id = randomUUID();
+  const id = options?.id ?? randomUUID();
+  if (store.getState().threads.some((thread) => thread.id === id))
+    throw new Error("Thread identity is already in use");
   const defaultModel = store.getState().settings?.model;
   const threads = [
     {
@@ -23607,6 +23616,7 @@ function addMessage(store, threadId, role, content = "", images, attachments, op
     ...opts?.origin !== void 0 ? { origin: opts.origin } : {},
     ...opts?.startingCommit !== void 0 ? { startingCommit: opts.startingCommit } : {},
     ...opts?.dirty !== void 0 ? { dirty: opts.dirty } : {},
+    ...opts?.promptRepresentation !== void 0 ? { promptRepresentation: opts.promptRepresentation } : {},
     toolCalls: [],
     createdAt: Date.now()
   };
@@ -23745,6 +23755,27 @@ function setMessageContent(store, messageId, content) {
     m2.content = content;
   });
   store.emit("message_token", messageId, content);
+}
+function setMessagePromptContent(store, threadId, messageId, content, images, attachments, promptRepresentation) {
+  const existing = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId
+  );
+  if (!existing) return;
+  const message = { ...existing, content };
+  if (images === void 0) delete message.images;
+  else message.images = images;
+  if (attachments === void 0) delete message.attachments;
+  else message.attachments = attachments.map((attachment) => ({ ...attachment }));
+  if (promptRepresentation === void 0) delete message.promptRepresentation;
+  else message.promptRepresentation = promptRepresentation;
+  patchThreadAnywhere(store, threadId, (thread) => ({
+    ...thread,
+    messages: thread.messages.map(
+      (candidate) => candidate.id === messageId ? message : candidate
+    )
+  }));
+  store.emit("message_token", messageId, content);
+  store.emit("threads_changed");
 }
 function addMessageCanvasArtefact(store, messageId, artefact) {
   updateMessage(store, messageId, (message) => {
@@ -24834,6 +24865,18 @@ async function loadPersistedThread(api, projectId, threadId) {
 }
 function awaitPendingThreadPersistence() {
   return activeAutosave?.whenIdle() ?? Promise.resolve();
+}
+function flushPendingThreadPersistence() {
+  return activeAutosave?.flush() ?? Promise.resolve();
+}
+function acknowledgeThreadDeletion(projectId, threadId) {
+  persistedMeta.get(projectId)?.delete(threadId);
+  const creations = unconfirmedCreates.get(projectId);
+  creations?.delete(threadId);
+  if (creations?.size === 0) unconfirmedCreates.delete(projectId);
+  const uncertainties = uncertainThreadWrites.get(projectId);
+  uncertainties?.delete(threadId);
+  if (uncertainties?.size === 0) uncertainThreadWrites.delete(projectId);
 }
 function afterPendingThreadPersistence(task) {
   queueMicrotask(() => {
@@ -27688,7 +27731,23 @@ function finishPendingDispatch(store, threadId) {
 function hasPendingDispatch(store, threadId) {
   return (pendingDispatches.get(store)?.get(threadId) ?? 0) > 0;
 }
+function protectedHumanTurnDisplay(store, threadId, messageId) {
+  const message = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId && candidate.role === "user"
+  );
+  if (!message) return void 0;
+  return {
+    messageId,
+    snapshot: {
+      content: message.content,
+      ...message.attachments !== void 0 ? { attachments: message.attachments.map((attachment) => ({ ...attachment })) } : {}
+    }
+  };
+}
 function dispatchAgentRun(store, api, threadId, payload, queued) {
+  dispatchAgentRunWithCharge(store, api, threadId, payload, queued);
+}
+function dispatchAgentRunWithCharge(store, api, threadId, payload, queued, charge) {
   const { activeProjectId, backgroundThreads } = store.getState();
   const projectId = backgroundThreads.find((entry) => entry.thread.id === threadId)?.projectId ?? activeProjectId;
   if (!projectId) throw new Error("Cannot run thread without an owning project");
@@ -27705,20 +27764,42 @@ function dispatchAgentRun(store, api, threadId, payload, queued) {
   const runPayload = JSON.stringify(refreshAgentRunPayload(store, threadId, payload, queued?.model));
   const run = afterThreadWrites(projectId, threadId, async () => {
     const parentThreadId = queued ? subthreadParentOf(queued) : void 0;
+    const display = queued ? protectedHumanTurnDisplay(store, threadId, queued.messageId) : void 0;
     if (!queued || parentThreadId === void 0) {
-      await api.agent.run(projectId, threadId, runPayload);
+      const result = await api.agent.run(
+        projectId,
+        threadId,
+        runPayload,
+        void 0,
+        display,
+        queued?.mobilePromptGrantId
+      );
+      if (result === "cancelled") {
+        if (queued) holdCancelledProtectedPrompt(store, threadId, queued, charge);
+        else setThreadStatus(store, threadId, "idle");
+      }
       return;
     }
     const authorized = await api.threadPrompts?.canDispatch(projectId, parentThreadId, threadId).catch(() => false);
     if (authorized) {
       try {
-        await api.agent.run(projectId, threadId, runPayload, { parentThreadId });
+        const result = await api.agent.run(
+          projectId,
+          threadId,
+          runPayload,
+          {
+            parentThreadId,
+            ...queued.threadPromptGrantId !== void 0 ? { promptGrantId: queued.threadPromptGrantId } : {}
+          },
+          display
+        );
+        if (result === "cancelled") holdCancelledProtectedPrompt(store, threadId, queued, charge);
         return;
       } catch (err) {
         if (!isSubthreadPromptHeldError(err)) throw err;
       }
     }
-    holdQueuedPrompt(store, threadId, queued);
+    holdQueuedPrompt(store, threadId, queued, charge);
   });
   const refused = (err) => {
     const reason = sshThreadRefusal(err);
@@ -27736,11 +27817,11 @@ function dispatchAgentRun(store, api, threadId, payload, queued) {
   }
   void run.catch((err) => {
     if (refused(err)) {
-      holdQueuedPrompt(store, threadId, queued);
+      holdQueuedPrompt(store, threadId, queued, charge);
       return;
     }
     if (!isAgentTurnBusyError(err)) throw err;
-    requeueBusyMessage(store, api, threadId, queued);
+    requeueBusyMessage(store, api, threadId, queued, charge);
   }).finally(() => {
     finishPendingDispatch(store, threadId);
     if (getThreadById(store, threadId)?.status === "idle") {
@@ -27752,11 +27833,27 @@ function subthreadParentOf(item) {
   const operationId = item.origin?.kind === "machine" ? item.origin.operationId : "";
   return operationId.startsWith(SUBTHREAD_OPERATION_PREFIX) ? operationId.slice(SUBTHREAD_OPERATION_PREFIX.length) : void 0;
 }
-function holdQueuedPrompt(store, threadId, item) {
+function refundedQueuedBudget(thread, charge) {
+  if (!charge || charge.chargedCount <= 0) return {};
+  if (charge.kind === "cross-thread") {
+    if (thread.crossThreadPromptCounts?.[charge.scope] !== charge.chargedCount) return {};
+    return {
+      crossThreadPromptCounts: {
+        ...thread.crossThreadPromptCounts,
+        [charge.scope]: charge.chargedCount - 1
+      }
+    };
+  }
+  if (thread.currentEpoch !== charge.epoch) return {};
+  if (charge.kind === "legacy-cross-thread")
+    return thread.crossThreadPromptsUsed === charge.chargedCount ? { crossThreadPromptsUsed: charge.chargedCount - 1 } : {};
+  return thread.continuationUsed === charge.chargedCount ? { continuationUsed: charge.chargedCount - 1 } : {};
+}
+function holdQueuedPrompt(store, threadId, item, charge) {
   patchThreadAnywhere(store, threadId, (thread) => ({
     ...thread,
     status: "idle",
-    continuationUsed: Math.max(0, (thread.continuationUsed ?? 0) - 1),
+    ...refundedQueuedBudget(thread, charge),
     pendingMessages: [{ ...item, autoDispatch: false }, ...thread.pendingMessages ?? []],
     updatedAt: Date.now()
   }));
@@ -27764,32 +27861,45 @@ function holdQueuedPrompt(store, threadId, item) {
   store.emit("message_queued", threadId, item.messageId);
   store.emit("threads_changed");
 }
-function requeueBusyMessage(store, api, threadId, item) {
+function requeueBusyMessage(store, api, threadId, item, charge) {
   patchThreadAnywhere(store, threadId, (t2) => {
     const pending = t2.pendingMessages ?? [];
     if (pending.some((entry) => entry.messageId === item.messageId)) return t2;
     const requeued = { ...t2, pendingMessages: [item, ...pending], updatedAt: Date.now() };
-    if (isCrossThreadPrompt(item)) {
-      if (item.origin?.kind === "machine" && item.origin.crossThreadScope !== void 0) {
-        const scope = item.origin.crossThreadScope;
-        return {
-          ...requeued,
-          crossThreadPromptCounts: {
-            ...t2.crossThreadPromptCounts,
-            [scope]: Math.max(0, (t2.crossThreadPromptCounts?.[scope] ?? 0) - 1)
-          }
-        };
-      }
-      return {
-        ...requeued,
-        crossThreadPromptsUsed: Math.max(0, (t2.crossThreadPromptsUsed ?? 0) - 1)
-      };
-    }
-    return isMachineContinuation(item) && (t2.continuationUsed ?? 0) > 0 ? { ...requeued, continuationUsed: (t2.continuationUsed ?? 0) - 1 } : requeued;
+    return { ...requeued, ...refundedQueuedBudget(t2, charge) };
   });
   store.emit("message_queued", threadId, item.messageId);
   store.emit("threads_changed");
   if (getThreadById(store, threadId)?.status === "idle") drainMessageQueue(store, api, threadId);
+}
+function holdCancelledProtectedPrompt(store, threadId, item, charge) {
+  patchThreadAnywhere(store, threadId, (thread) => {
+    const pending = thread.pendingMessages ?? [];
+    const {
+      mobilePromptGrantId: _mobilePromptGrantId,
+      threadPromptGrantId: _threadPromptGrantId,
+      ...heldItem
+    } = item;
+    const held = pending.some((entry) => entry.messageId === item.messageId) ? pending.map((entry) => {
+      if (entry.messageId !== item.messageId) return entry;
+      const {
+        mobilePromptGrantId: _mobileGrant,
+        threadPromptGrantId: _threadGrant,
+        ...rest
+      } = entry;
+      return { ...rest, autoDispatch: false };
+    }) : [{ ...heldItem, autoDispatch: false }, ...pending];
+    return {
+      ...thread,
+      ...refundedQueuedBudget(thread, charge),
+      status: "idle",
+      pendingMessages: held,
+      updatedAt: Date.now()
+    };
+  });
+  syncAgentActivity(store, threadId, false);
+  store.emit("message_queued", threadId, item.messageId);
+  store.emit("threads_changed");
 }
 function enqueueUserMessage(store, threadId, item) {
   const queued = item.model !== void 0 || isMachineContinuation(item) ? item : {
@@ -27883,7 +27993,20 @@ function drainMessageQueue(store, api, threadId) {
   if (heldByCrossThreadBudget.length > 0)
     addMessage(store, threadId, "error", crossThreadBudgetHeldNote());
   store.emit("threads_changed");
-  if (next) dispatchAgentRun(store, api, threadId, next.payload, next);
+  if (next) {
+    let charge;
+    if (isCrossThreadPrompt(next)) {
+      const scope = next.origin?.kind === "machine" ? next.origin.crossThreadScope : void 0;
+      charge = scope === void 0 ? {
+        kind: "legacy-cross-thread",
+        chargedCount: crossThreadUsed,
+        epoch: thread.currentEpoch
+      } : { kind: "cross-thread", chargedCount: crossThreadCounts[scope] ?? 0, scope };
+    } else if (isMachineContinuation(next)) {
+      charge = { kind: "continuation", chargedCount: used, epoch: thread.currentEpoch };
+    }
+    dispatchAgentRunWithCharge(store, api, threadId, next.payload, next, charge);
+  }
 }
 function movePendingUserMessagesToEnd(messages, pending) {
   const messagesById = new Map(messages.map((message) => [message.id, message]));
@@ -27961,15 +28084,21 @@ function updateQueuedMessageText(store, threadId, messageId, text) {
   const threads = store.getState().threads.map(
     (t2) => t2.id !== threadId ? t2 : {
       ...t2,
-      pendingMessages: (t2.pendingMessages ?? []).map(
-        (p2) => p2.messageId !== messageId ? p2 : {
-          ...p2,
+      pendingMessages: (t2.pendingMessages ?? []).map((p2) => {
+        if (p2.messageId !== messageId) return p2;
+        const {
+          mobilePromptGrantId: _mobilePromptGrantId,
+          threadPromptGrantId: _threadPromptGrantId,
+          ...editable
+        } = p2;
+        return {
+          ...editable,
           payload: { ...p2.payload, content: withPayloadText(p2.payload.content, text) },
           // Editing a hook-originated message keeps `kind: 'hook'` but
           // flips `editedByUser` so the spine stays honest (decision 10).
           ...p2.origin?.kind === "hook" ? { editedByUser: true } : {}
-        }
-      ),
+        };
+      }),
       updatedAt: Date.now()
     }
   );
@@ -27983,6 +28112,51 @@ function updateQueuedMessageText(store, threadId, messageId, text) {
     store.setState({ threads: withEdit });
   }
   store.emit("threads_changed");
+}
+function patchQueuedMessageOwner(store, projectId, threadId, patch) {
+  const state = store.getState();
+  if (state.activeProjectId === projectId) {
+    store.setState({
+      threads: state.threads.map((thread) => thread.id === threadId ? patch(thread) : thread)
+    });
+  } else {
+    store.setState({
+      backgroundThreads: state.backgroundThreads.map(
+        (entry) => entry.projectId === projectId && entry.thread.id === threadId ? { ...entry, thread: patch(entry.thread) } : entry
+      )
+    });
+  }
+  store.emit("threads_changed");
+}
+async function deleteQueuedMessage(store, api, threadId, messageId) {
+  const projectId = getThreadProjectId(store, threadId);
+  const thread = getThreadById(store, threadId);
+  if (!projectId || !thread?.pendingMessages?.some((item) => item.messageId === messageId)) return;
+  patchQueuedMessageOwner(store, projectId, threadId, (current) => ({
+    ...current,
+    pendingMessages: (current.pendingMessages ?? []).map(
+      (item) => item.messageId === messageId ? { ...item, autoDispatch: false } : item
+    )
+  }));
+  await flushPendingThreadPersistence();
+  await afterThreadWrites(
+    projectId,
+    threadId,
+    () => api.threads.deleteQueuedMessage(projectId, threadId, messageId)
+  );
+  if (store.getState().activeProjectId === projectId) {
+    removeQueuedMessage(store, threadId, messageId);
+  } else {
+    patchQueuedMessageOwner(store, projectId, threadId, (current) => {
+      const { pendingMessages: _removed, ...rest } = current;
+      const remaining = current.pendingMessages?.filter((item) => item.messageId !== messageId) ?? [];
+      return {
+        ...rest,
+        messages: current.messages.filter((message) => message.id !== messageId),
+        ...remaining.length ? { pendingMessages: remaining } : {}
+      };
+    });
+  }
 }
 function removeQueuedMessage(store, threadId, messageId) {
   const thread = store.getState().threads.find((t2) => t2.id === threadId);
@@ -68221,6 +68395,14 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     el("option", { value: "unlimited" }, "Unlimited")
   );
   const permissionsFieldset = el("fieldset", { class: "automation-permissions" });
+  const modelAllowanceInput = el("input", {
+    type: "number",
+    class: "automation-input automation-model-allowance-input",
+    min: "0.01",
+    max: "10000",
+    step: "0.01",
+    placeholder: "No limit"
+  });
   const permissionFilterInput = el("input", {
     type: "search",
     class: "automation-input automation-permission-filter",
@@ -68308,6 +68490,17 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
         "span",
         { class: "automation-hint" },
         "Higher limits let fresh runs start while older changes wait for review."
+      )
+    ),
+    el(
+      "label",
+      { class: "automation-label automation-model-allowance-label" },
+      "Model allowance per run (USD estimate)",
+      modelAllowanceInput,
+      el(
+        "span",
+        { class: "automation-hint" },
+        "Optional. Native Anthropic API models only. Requests, retries and helpers share this limit. Completed requests use reported usage; failed or interrupted requests keep their maximum-cost reservation. Tool spending is excluded."
       )
     ),
     permissionsFieldset,
@@ -68633,6 +68826,7 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     setScheduleControls(schedule?.cron ?? "0 9 * * 1-5");
     promptInput.value = schedule?.prompt ?? draft?.prompt ?? "";
     enabledInput.checked = schedule?.enabled ?? draft?.enabled ?? true;
+    modelAllowanceInput.value = schedule?.maxRunCostUsd === void 0 ? "" : String(schedule.maxRunCostUsd);
     const savedLimit = String(schedule?.maxLiveWorktrees ?? draft?.maxLiveWorktrees ?? 1);
     if (!Array.from(worktreeLimitSelect.options).some((option) => option.value === savedLimit)) {
       worktreeLimitSelect.append(
@@ -68946,7 +69140,8 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
       model: modelSelect.value,
       enabled: enabledInput.checked,
       maxLiveWorktrees: liveWorktreeLimit(worktreeLimitSelect.value),
-      permissions: selectedPermissions()
+      permissions: selectedPermissions(),
+      maxRunCostUsd: modelAllowanceInput.value.trim() ? Number(modelAllowanceInput.value) : null
     };
     void api.automations.upsert(projectId, input2).then(
       async () => {
@@ -76038,6 +76233,7 @@ export {
   appendAcpContentBlock,
   replaceAcpContentBlocks,
   setMessageContent,
+  setMessagePromptContent,
   addMessageCanvasArtefact,
   addMessageVisualEvidence,
   setMessageCommandSummary,
@@ -76092,6 +76288,8 @@ export {
   loadThreads,
   loadPersistedThread,
   awaitPendingThreadPersistence,
+  flushPendingThreadPersistence,
+  acknowledgeThreadDeletion,
   afterPendingThreadPersistence,
   attachAutosave,
   init_persistence,
@@ -76152,7 +76350,7 @@ export {
   queuedMessageIds,
   queuedPayloadText,
   updateQueuedMessageText,
-  removeQueuedMessage,
+  deleteQueuedMessage,
   sendQueuedMessageNow,
   enqueueHookMessage,
   releaseHeldMessage,
