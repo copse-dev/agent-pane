@@ -8,8 +8,11 @@ import {
   copseAppOpen,
   HostSchedules,
   schedulesRunAfterQuit,
+  setSchedulesRunWhileClosed,
   type HostSchedulesDependencies,
 } from './host-schedules.ts'
+import { isRendererWritableSettingKey } from '../storage/settings-writable.ts'
+import { updateSettings } from '../storage/settings-transaction.ts'
 
 const dirs: string[] = []
 after(() => {
@@ -104,6 +107,60 @@ describe('schedules the host fires while the app is closed', () => {
     assert.equal(schedulesRunAfterQuit({ ...on, hasEnabledSchedules: false }), false)
     assert.equal(schedulesRunAfterQuit({ ...on, platform: 'win32' }), false)
     assert.equal(schedulesRunAfterQuit({ ...on, platform: 'darwin' }), true)
+  })
+})
+
+describe('the switch that keeps schedules running after Copse closes', () => {
+  function attempt(
+    on: boolean,
+    current: unknown,
+    answer: boolean,
+    platform: NodeJS.Platform = 'darwin',
+  ): Promise<{ result: string; asked: number; saved: boolean[] }> {
+    let asked = 0
+    const saved: boolean[] = []
+    return setSchedulesRunWhileClosed(on, {
+      current,
+      confirm: () => {
+        asked += 1
+        return Promise.resolve(answer)
+      },
+      save: (value) => {
+        saved.push(value)
+        return Promise.resolve()
+      },
+      platform,
+    }).then((result) => ({ result, asked, saved }))
+  }
+
+  it('turns on only once the native confirm says so', async () => {
+    assert.deepEqual(await attempt(true, false, true), { result: 'saved', asked: 1, saved: [true] })
+    assert.deepEqual(await attempt(true, false, false), { result: 'declined', asked: 1, saved: [] })
+    // Already on, or turning off: nothing to confirm.
+    assert.deepEqual(await attempt(true, true, false), { result: 'saved', asked: 0, saved: [true] })
+    assert.deepEqual(await attempt(false, true, false), {
+      result: 'saved',
+      asked: 0,
+      saved: [false],
+    })
+  })
+
+  it('cannot be turned on on Windows', async () => {
+    assert.deepEqual(await attempt(true, false, true, 'win32'), {
+      result: 'declined',
+      asked: 0,
+      saved: [],
+    })
+    assert.deepEqual(await attempt(false, true, true, 'win32'), {
+      result: 'saved',
+      asked: 0,
+      saved: [false],
+    })
+  })
+
+  it('cannot be set through the ordinary settings calls', async () => {
+    assert.equal(isRendererWritableSettingKey('schedulesRunWhileClosed'), false)
+    await assert.rejects(updateSettings({ schedulesRunWhileClosed: true }))
   })
 })
 

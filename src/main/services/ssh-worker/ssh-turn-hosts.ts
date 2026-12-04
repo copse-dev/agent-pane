@@ -4,6 +4,7 @@ import { getAcpAgent } from '../acp/acp-agent-registry.ts'
 import { isAcpOverSshEnabled } from '../acp/acp-ssh-transport.ts'
 import { storageGet } from '../storage/storage.ts'
 import { isRecord } from '@shared/unknown-value.ts'
+import type { ReviewedTurn } from '../turn-host/reviewed-turn.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { getSshConnectionManager, type SshConnection } from '../ssh-workspace/connection-manager.ts'
@@ -243,6 +244,7 @@ export class SshTurnHosts {
     project: SeededProject,
     threadId: string,
     payload: string,
+    reviewed: ReviewedTurn,
     needs: TurnNeeds,
   ): Promise<TurnPlacement> {
     if (this.running.has(threadId) || this.heldThere.has(threadId)) {
@@ -263,7 +265,7 @@ export class SshTurnHosts {
     }
     this.running.set(threadId, thread)
     try {
-      return await this.runOnHost(thread, project, threadId, payload, needs)
+      return await this.runOnHost(thread, project, threadId, payload, reviewed, needs)
     } finally {
       this.running.delete(threadId)
     }
@@ -605,6 +607,7 @@ export class SshTurnHosts {
     project: SeededProject,
     threadId: string,
     payload: string,
+    reviewed: ReviewedTurn,
     needs: TurnNeeds,
   ): Promise<TurnPlacement> {
     const { hostId } = thread
@@ -655,7 +658,7 @@ export class SshTurnHosts {
     await this.note(project.id, threadId, thread.note)
     const unfollow = this.deps.follow(host.link, threadId)
     try {
-      const placement = await host.link.run(project.id, threadId, payload, needs, keys)
+      const placement = await host.link.run(project.id, threadId, payload, reviewed, needs, keys)
       if (placement === 'app') {
         thread.note = undefined
         await this.note(project.id, threadId, null)

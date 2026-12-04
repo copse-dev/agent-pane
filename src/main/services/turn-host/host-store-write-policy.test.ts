@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { MAIN_ONLY_SETTING_SCHEMAS } from '../storage/settings-schema.ts'
 import { RENDERER_WRITABLE_SETTING_SCHEMAS } from '../storage/settings-writable.ts'
-import { refusesHostChange } from './host-store-write-policy.ts'
+import { refusesHostChange, refusesOwnerThreads } from './host-store-write-policy.ts'
 
 /** Whether a host may set `key` at all (a value narrowed keys take). */
 const refuses = (store: string, key: string, value: unknown = []): boolean =>
@@ -33,10 +33,10 @@ describe('what a turn host may write', () => {
     ])
       assert.equal(refuses('config', key), false, key)
     for (const key of [
-      'trustedWorkspaces',
+      'trustedWorkspaceRoots',
       'acp-remembered-grants',
       'mcp-remembered-grants',
-      'remotePins',
+      'scopedNetworkRemotePins',
       'workspaceRoot',
       'pluginDisabled',
       'plugin.copse.todos.storage',
@@ -68,6 +68,62 @@ describe('what a turn host may write', () => {
     )
     assert.equal(
       refusesHostChange('config', { key: 'remote-agent-session:t', deleted: true }, 'x'),
+      false,
+    )
+  })
+})
+
+describe("a host's subthread owners", () => {
+  const owner = { projectId: 'p', parentThreadId: 'a', threadId: 'b', key: 'k' }
+  const child = { ...owner, threadId: 'c', pendingCreation: true as const }
+  const { pendingCreation: _pending, ...committed } = child
+  const owners = (current: unknown, value: unknown): boolean =>
+    refusesHostChange('settings', { key: 'threadSubthreadOwners', value }, current)
+
+  it('only grow by a reservation for a thread no row names', () => {
+    assert.equal(owners([owner], [owner, child]), false)
+    // Added already committed, or naming a thread a row has.
+    assert.equal(owners([owner], [owner, committed]), true)
+    assert.equal(owners([owner], [owner, { ...child, threadId: 'b' }]), true)
+    assert.equal(owners([owner], [owner, child, child]), true)
+    assert.equal(owners([owner], [owner, { ...child, key: 1 }]), true)
+  })
+
+  it('commit a reservation by dropping its mark, and nothing else', () => {
+    assert.equal(owners([owner, child], [owner, committed]), false)
+    assert.equal(owners([owner, child], [owner, { ...committed, parentThreadId: 'z' }]), true)
+    assert.equal(owners([owner, child], [owner, { ...committed, key: 'other' }]), true)
+  })
+
+  it('reserve only a thread the project does not have yet, and commit one it has', async () => {
+    const threads = new Map([
+      ['p/used', { messages: 3 }],
+      ['p/fresh', { messages: 0 }],
+    ])
+    const lookup = (projectId: string, threadId: string): Promise<{ messages: number } | null> => {
+      if (threadId.includes('/')) return Promise.reject(new Error('outside the project'))
+      return Promise.resolve(threads.get(`${projectId}/${threadId}`) ?? null)
+    }
+    const refuses = (current: unknown[], value: unknown[]): Promise<boolean> =>
+      refusesOwnerThreads('settings', { key: 'threadSubthreadOwners', value }, current, lookup)
+    const reserve = (threadId: string): Promise<boolean> =>
+      refuses([owner], [owner, { ...child, threadId }])
+    assert.equal(await reserve('new'), false)
+    // Created by the host as the reservation reached the app.
+    assert.equal(await reserve('fresh'), false)
+    assert.equal(await reserve('used'), true)
+    assert.equal(await reserve('../used'), true)
+    const commit = (threadId: string): Promise<boolean> =>
+      refuses([owner, { ...child, threadId }], [owner, { ...committed, threadId }])
+    assert.equal(await commit('fresh'), false)
+    assert.equal(await commit('new'), true)
+    // Rows already there, and other keys, are not looked up.
+    assert.equal(
+      await refuses([{ ...owner, threadId: 'gone' }], [{ ...owner, threadId: 'gone' }]),
+      false,
+    )
+    assert.equal(
+      await refusesOwnerThreads('settings', { key: 'openRouterPricing', value: [] }, [], lookup),
       false,
     )
   })
