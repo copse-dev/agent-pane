@@ -101,6 +101,14 @@ async function sessionReplies(): Promise<string[]> {
 
 async function idle(): Promise<void> {
   await $('.stop-btn').waitForDisplayed({ reverse: true, timeout: 60_000 })
+  // The window can show the turn done before the app hears it ended; until
+  // then submitComposer takes the next prompt for a queued one and leaves its
+  // protected review unanswered.
+  await browser.waitUntil(
+    async () =>
+      (await browser.execute(async () => window.api.agent.runningThreadIds())).length === 0,
+    { timeout: 30_000, timeoutMsg: 'the app still counts the turn as running' },
+  )
 }
 
 /**

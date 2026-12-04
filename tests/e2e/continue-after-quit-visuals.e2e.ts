@@ -1,9 +1,23 @@
 import { submitComposer } from './helpers/composer.ts'
 import { prepareMockTurn } from './helpers/mock-scenario.ts'
-import { mkdirSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
-import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
+import {
+  resetUserData,
+  readSeededSettings,
+  seedEmptyProject,
+  seedStableWorkspace,
+  writeSeedConfig,
+  writeSettings,
+} from './helpers/seed-config.ts'
 import { E2E_SCREENSHOT_DIR, saveElementScreenshot } from './helpers/screenshot.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
+import { turnHostPids } from './helpers/turn-host-processes.ts'
+import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
 
 /**
  * What a user sees of work that carries on after Copse closes: the Settings
@@ -174,5 +188,123 @@ describe('work that carries on after Copse closes', function () {
     await toast.waitForDisplayed({ timeout: 15_000 })
     await saveElementScreenshot('.container-run-banner', 'container-run-stopped-banner.png')
     await saveElementScreenshot('.toast-host', 'container-run-stopped-toast.png')
+  })
+})
+
+/** The first opt-in must work without first relaunching the app with it saved. */
+describe('enabling schedules during the session before the first quit', function () {
+  this.timeout(120_000)
+  let fixtureDir = ''
+
+  beforeEach(async function () {
+    if (process.platform === 'win32') this.skip()
+    fixtureDir = mkdtempSync(join(tmpdir(), 'copse-schedules-first-quit-'))
+    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir })
+    resetUserData()
+    rmSync(join(copseUserDataDir(), 'logs', 'turn-host.log'), { force: true })
+    const workspace = seedStableWorkspace()
+    seedEmptyProject(workspace, PROJECT_ID, {
+      turnsRunInHost: false,
+    })
+    writeSettings({ ...readSeededSettings(), schedulesRunWhileClosed: false })
+    writeSeedConfig({
+      projects: [{ id: PROJECT_ID, path: workspace, name: 'workspace' }],
+      activeProjectId: PROJECT_ID,
+      [`threads:${PROJECT_ID}`]: [],
+      pluginDisabled: [],
+      pluginMigration: { automationsEnablement: true },
+      plugin: {
+        copse: {
+          automations: {
+            storage: [
+              {
+                id: 'first-quit-schedule',
+                projectId: PROJECT_ID,
+                name: 'First-quit schedule',
+                // Enabled so it keeps the host up, but not due in this test.
+                cron: '0 0 29 2 *',
+                prompt: 'Review the project.',
+                model: 'claude-sonnet-4-6',
+                enabled: true,
+                createdAt: 1_786_000_000_000,
+                updatedAt: 1_786_000_000_000,
+              },
+            ],
+          },
+        },
+      },
+    })
+    await browser.reloadSession()
+    await $('.prompt-input').waitForExist({ timeout: 30_000 })
+    assert.deepEqual(turnHostPids(copseUserDataDir()), [], 'no host is started before opt-in')
+  })
+
+  afterEach(() => {
+    if (process.platform === 'win32') return
+    // Only this isolated profile's host, recorded by the host itself.
+    for (const pid of turnHostPids(copseUserDataDir())) {
+      try {
+        process.kill(pid, 'SIGTERM')
+      } catch {
+        // The host may already have stopped.
+      }
+    }
+    writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: undefined })
+    resetUserData()
+    if (fixtureDir) rmSync(fixtureDir, { recursive: true, force: true })
+  })
+
+  it('starts the schedule host after opt-in without starting one before the quit', async () => {
+    assert.equal(
+      await browser.execute(async () => window.api.settings.get('schedulesRunWhileClosed')),
+      false,
+    )
+    const mainPid = await browser.execute(
+      async () =>
+        (await window.api.processManager.snapshot()).processes.find((entry) => entry.type === 'App')
+          ?.pid ?? null,
+    )
+    assert.ok(mainPid !== null && mainPid > 1)
+    // Exercise the real settings IPC and its native confirmation. Only the
+    // OS dialog answer is injected in the Electron shell fixture.
+    writeFileSync(join(fixtureDir, 'message-box-response.json'), JSON.stringify({ response: 0 }))
+    assert.equal(
+      await browser.execute(async () => window.api.settings.setSchedulesRunWhileClosed(true)),
+      'saved',
+    )
+    assert.equal(
+      await browser.execute(async () => window.api.settings.get('schedulesRunWhileClosed')),
+      true,
+    )
+    const events = readFileSync(join(fixtureDir, 'events.jsonl'), 'utf8')
+    assert.match(events, /"message":"Keep running schedules after Copse closes\?","response":0/)
+    assert.deepEqual(turnHostPids(copseUserDataDir()), [], 'opt-in alone starts no host')
+
+    writeFileSync(
+      join(fixtureDir, 'request.json'),
+      JSON.stringify({ id: 'first-quit', action: 'quit' }),
+    )
+    await browser.waitUntil(
+      () => {
+        const result = spawnSync('ps', ['-o', 'stat=', '-p', String(mainPid)], {
+          encoding: 'utf8',
+        })
+        if (result.error) throw result.error
+        return result.status === 1 || result.stdout.trim().startsWith('Z')
+      },
+      { timeout: 60_000, interval: 200, timeoutMsg: 'the attended quit did not exit Copse' },
+    )
+    const logPath = join(copseUserDataDir(), 'logs', 'turn-host.log')
+    await browser.waitUntil(
+      () =>
+        existsSync(logPath) &&
+        /serving .+\(version .+, pid \d+\)/.test(readFileSync(logPath, 'utf8')),
+      {
+        timeout: 45_000,
+        interval: 200,
+        timeoutMsg: 'the first opt-in quit did not start the host',
+      },
+    )
+    assert.equal(turnHostPids(copseUserDataDir()).length, 1, 'the quit dispatched one host')
   })
 })
