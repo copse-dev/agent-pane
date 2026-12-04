@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { HostMobile, mobileServedAfterQuit, type HostMobileServer } from './host-mobile.ts'
+import {
+  HostMobile,
+  mobileServedAfterQuit,
+  setMobileConnectedWhileClosed,
+  type HostMobileServer,
+} from './host-mobile.ts'
+import { isRendererWritableSettingKey } from '../storage/settings-writable.ts'
+import { updateSettings } from '../storage/settings-transaction.ts'
 
 interface State {
   open: boolean
@@ -249,5 +256,59 @@ describe('mobileServedAfterQuit', () => {
       mobileServedAfterQuit({ setting: true, companionEnabled: true, platform: 'win32' }),
       false,
     )
+  })
+})
+
+describe('the switch that keeps the phones connected after Copse closes', () => {
+  function attempt(
+    on: boolean,
+    current: unknown,
+    answer: boolean,
+    platform: NodeJS.Platform = 'darwin',
+  ): Promise<{ result: string; asked: number; saved: boolean[] }> {
+    let asked = 0
+    const saved: boolean[] = []
+    return setMobileConnectedWhileClosed(on, {
+      current,
+      confirm: () => {
+        asked += 1
+        return Promise.resolve(answer)
+      },
+      save: (value) => {
+        saved.push(value)
+        return Promise.resolve()
+      },
+      platform,
+    }).then((result) => ({ result, asked, saved }))
+  }
+
+  it('turns on only once the native confirm says so', async () => {
+    assert.deepEqual(await attempt(true, false, true), { result: 'saved', asked: 1, saved: [true] })
+    assert.deepEqual(await attempt(true, false, false), { result: 'declined', asked: 1, saved: [] })
+    // Already on, or turning off: nothing to confirm.
+    assert.deepEqual(await attempt(true, true, false), { result: 'saved', asked: 0, saved: [true] })
+    assert.deepEqual(await attempt(false, true, false), {
+      result: 'saved',
+      asked: 0,
+      saved: [false],
+    })
+  })
+
+  it('cannot be turned on on Windows, where no host serves the phones', async () => {
+    assert.deepEqual(await attempt(true, false, true, 'win32'), {
+      result: 'declined',
+      asked: 0,
+      saved: [],
+    })
+    assert.deepEqual(await attempt(false, true, true, 'win32'), {
+      result: 'saved',
+      asked: 0,
+      saved: [false],
+    })
+  })
+
+  it('cannot be set through the ordinary settings calls', async () => {
+    assert.equal(isRendererWritableSettingKey('mobileConnectedWhileClosed'), false)
+    await assert.rejects(updateSettings({ mobileConnectedWhileClosed: true }))
   })
 })
