@@ -2443,6 +2443,8 @@ describe('AutomationService', () => {
       service.startWithoutWindow(async (request, host, claim) => {
         // The host claims the run's one-use grant before running it, as the app does.
         claims.push(await claim())
+        // The grant is held in memory: one use only.
+        claims.push(await claim())
         dispatchCalls.push(request)
         host.emit(request.threadId, { type: 'done' } satisfies StreamChunk)
         dispatched.resolve(request.threadId)
@@ -2461,7 +2463,11 @@ describe('AutomationService', () => {
       const threadId = await dispatched.promise
       await waitForHeadlessTurn(dispatchCalls, 'project-a', threadId)
       assert.equal(dispatchCalls[0]?.payload.automationRun, true)
-      assert.deepEqual(claims, [true], "the host claimed the run's grant")
+      assert.deepEqual(claims, [true, false], "the host claimed the run's grant, once")
+      // The shared record never holds an armed grant another process could spend.
+      const [recorded] = service.list('project-a')
+      assert.equal(recorded?.lastCreatedThreadId, threadId)
+      assert.equal(recorded.lastRunGrantClaimed, true)
       assert.equal((await getThreadMeta('project-a', threadId))?.status, 'idle')
     })
 
