@@ -9,8 +9,8 @@ import { settingsConsentDetail } from '../services/storage/settings-consent.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
 import {
-  highRiskSettingRows,
-  trustedConfigCategories,
+  confirmHighRiskSettingChanges,
+  trustedAcpAgentsWrite,
 } from '../services/storage/high-risk-settings.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
 import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
@@ -52,7 +52,6 @@ import {
   isRendererWritableSettingKey,
   isSecretSettingKey,
   parseRendererWritableSetting,
-  registeredAcpAgentsSchema,
   securitySettingsSchema,
 } from '../services/storage/settings-writable.ts'
 import {
@@ -122,38 +121,15 @@ const SKILLS_RELOAD_KEYS = new Set([
 
 /**
  * The part of a settings write that could start code or send credentials
- * elsewhere (`high-risk-settings.ts`) is confirmed in Copse's own window,
- * whatever the experimental switch says. Re-read after the answer, so a value
- * changed while the window was open is asked about again.
+ * elsewhere is confirmed in Copse's own window (`high-risk-settings.ts`).
  */
-/** A renderer write cannot set an ACP config option's category (`trustedConfigCategories`). */
-const ACP_AGENTS_SETTING = 'registeredAcpAgents'
-
-async function confirmHighRiskSettings(
+function confirmHighRiskSettings(
   sender: WebContents,
   changes: Record<string, unknown>,
 ): Promise<boolean> {
-  let shown: string | null = null
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const rows = highRiskSettingRows(changes, getRegisteredSetting)
-    const key = JSON.stringify(rows)
-    if (rows.length === 0 || key === shown) return true
-    const confirmed = await confirmHighRiskAction(sender, {
-      title: highRiskSettingsTitle(rows),
-      summary:
-        'This lets Copse run commands or send credentials in a new way. Only continue if you made this change.',
-      rows,
-      approveLabel: 'Apply change',
-    })
-    if (!confirmed) return false
-    shown = key
-  }
-  return JSON.stringify(highRiskSettingRows(changes, getRegisteredSetting)) === shown
-}
-
-function highRiskSettingsTitle(rows: readonly { label: string }[]): string {
-  if (rows.every((row) => /for (new agent )?“/.test(row.label))) return 'Change how an agent runs?'
-  return rows.length === 1 ? 'Allow this security change?' : 'Allow these security changes?'
+  return confirmHighRiskSettingChanges(changes, getRegisteredSetting, (confirmation) =>
+    confirmHighRiskAction(sender, confirmation),
+  )
 }
 
 /**
@@ -235,11 +211,9 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     assertMainFrameSender(event, win)
     const parsed = settingsUpdateSchema.parse(raw)
     if (parsed.registeredAcpAgents !== undefined) {
-      parsed.registeredAcpAgents = registeredAcpAgentsSchema.parse(
-        trustedConfigCategories(
-          parsed.registeredAcpAgents,
-          getRegisteredSetting(ACP_AGENTS_SETTING),
-        ),
+      parsed.registeredAcpAgents = trustedAcpAgentsWrite(
+        parsed.registeredAcpAgents,
+        getRegisteredSetting,
       )
     }
     if (!(await confirmSettingsChange(event.sender, 'Change Copse settings?', parsed)))
@@ -255,11 +229,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     }
     const written = parseRendererWritableSetting(k, value)
     const parsed =
-      k === ACP_AGENTS_SETTING
-        ? registeredAcpAgentsSchema.parse(
-            trustedConfigCategories(written, getRegisteredSetting(ACP_AGENTS_SETTING)),
-          )
-        : written
+      k === 'registeredAcpAgents' ? trustedAcpAgentsWrite(written, getRegisteredSetting) : written
     if (
       !(await confirmSettingsChange(event.sender, 'Change Copse setting?', {
         [k]: parsed,

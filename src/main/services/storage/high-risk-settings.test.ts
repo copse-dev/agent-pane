@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  confirmHighRiskSettingChanges,
   highRiskSettingRows,
+  trustedAcpAgentsWrite,
   HIGH_RISK_SETTING_KEYS,
   recordProbedConfigCategories,
   trustedConfigCategories,
@@ -312,5 +314,84 @@ describe('highRiskSettingRows', () => {
         `${key} is not renderer-writable, so it can never reach this check`,
       )
     }
+  })
+})
+
+describe('confirmHighRiskSettingChanges', () => {
+  const loosen = { mcpAutoAllowReadOnly: true }
+
+  it('does not ask when nothing high-risk changes', async () => {
+    let asked = 0
+    const ok = await confirmHighRiskSettingChanges(
+      { uiFontScale: 1.1 },
+      () => undefined,
+      () => {
+        asked += 1
+        return Promise.resolve(true)
+      },
+    )
+    assert.equal(ok, true)
+    assert.equal(asked, 0)
+  })
+
+  it('applies only what was shown, and refuses when declined', async () => {
+    const titles: string[] = []
+    assert.equal(
+      await confirmHighRiskSettingChanges(
+        loosen,
+        () => undefined,
+        (confirmation) => {
+          titles.push(confirmation.title)
+          return Promise.resolve(true)
+        },
+      ),
+      true,
+    )
+    assert.deepEqual(titles, ['Allow this security change?'])
+    assert.equal(
+      await confirmHighRiskSettingChanges(
+        loosen,
+        () => undefined,
+        () => Promise.resolve(false),
+      ),
+      false,
+    )
+  })
+
+  it('asks again when the stored value moved while the window was open', async () => {
+    let stored: unknown = ['make']
+    let asked = 0
+    const ok = await confirmHighRiskSettingChanges(
+      { mcpAutoAllowReadOnly: true, trustedShellCommands: ['make'] },
+      (key) => (key === 'trustedShellCommands' ? stored : undefined),
+      () => {
+        asked += 1
+        stored = []
+        return Promise.resolve(true)
+      },
+    )
+    assert.equal(ok, true)
+    assert.equal(asked, 2)
+  })
+})
+
+describe('trustedAcpAgentsWrite', () => {
+  it('validates the write and keeps stored option categories', () => {
+    const option = {
+      configId: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      currentValue: 'default',
+      choices: [],
+    }
+    const stored = [
+      { id: 'x', title: 'X', command: 'x', enabled: true, availableConfigOptions: [option] },
+    ]
+    const written = [{ ...stored[0], availableConfigOptions: [{ ...option, category: 'model' }] }]
+    const saved = trustedAcpAgentsWrite(written, (key) =>
+      key === 'registeredAcpAgents' ? stored : undefined,
+    )
+    assert.equal(saved[0]?.availableConfigOptions?.[0]?.category, 'mode')
+    assert.throws(() => trustedAcpAgentsWrite([{ id: 1 }], () => undefined))
   })
 })

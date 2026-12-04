@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import type { HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
+import type { HighRiskConfirmation, HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
+import { registeredAcpAgentsSchema } from './settings-writable.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
 import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
 import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
@@ -379,3 +380,47 @@ export const HIGH_RISK_SETTING_KEYS: readonly string[] = [
   ...Object.keys(ALLOW_LISTS),
   ...Object.keys(ENDPOINTS),
 ]
+
+/** A renderer's `registeredAcpAgents` write, with categories only Copse may set. */
+export function trustedAcpAgentsWrite(
+  value: unknown,
+  current: (key: string) => unknown,
+): z.infer<typeof registeredAcpAgentsSchema> {
+  return registeredAcpAgentsSchema.parse(
+    trustedConfigCategories(value, current('registeredAcpAgents')),
+  )
+}
+
+function highRiskSettingsTitle(rows: readonly { label: string }[]): string {
+  if (rows.every((row) => /for (new agent )?“/.test(row.label))) return 'Change how an agent runs?'
+  return rows.length === 1 ? 'Allow this security change?' : 'Allow these security changes?'
+}
+
+/**
+ * Ask about the high-risk part of a settings write, whatever the experimental
+ * switch says. Rows are re-read after each answer, so a value changed while
+ * the window was open is asked about again; after three rounds the write is
+ * allowed only if the last rows shown still stand.
+ */
+export async function confirmHighRiskSettingChanges(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+  ask: (confirmation: HighRiskConfirmation) => Promise<boolean>,
+): Promise<boolean> {
+  let shown: string | null = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const rows = highRiskSettingRows(changes, current)
+    const key = JSON.stringify(rows)
+    if (rows.length === 0 || key === shown) return true
+    const confirmed = await ask({
+      title: highRiskSettingsTitle(rows),
+      summary:
+        'This lets Copse run commands or send credentials in a new way. Only continue if you made this change.',
+      rows,
+      approveLabel: 'Apply change',
+    })
+    if (!confirmed) return false
+    shown = key
+  }
+  return JSON.stringify(highRiskSettingRows(changes, current)) === shown
+}
