@@ -6,6 +6,7 @@ import { saveSettingsSection } from './helpers/settings-scroll-capture.ts'
 import {
   resetUserData,
   seedEmptyProject,
+  seedStableWorkspace,
   readSeededSettings,
   writeSettings,
 } from './helpers/seed-config.ts'
@@ -83,7 +84,12 @@ describe('provider host allowlist settings', () => {
       (_, index) => `h${String(index).padStart(4, '0')}.test`,
     )
     resetUserData()
-    seedEmptyProject(process.cwd(), 'e2e-settings-provider-hosts-long')
+    seedEmptyProject(
+      seedStableWorkspace({
+        files: { 'README.md': '# Provider hosts\n' },
+      }),
+      'e2e-settings-provider-hosts-long',
+    )
     writeSettings({ ...readSeededSettings(), approvedProviderHosts: hosts })
     await browser.reloadSession()
     await $('.prompt-input').waitForDisplayed({ timeout: 30_000 })
