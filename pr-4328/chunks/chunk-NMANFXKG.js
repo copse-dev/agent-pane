@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-DY6T5ROH.js";
+} from "./chunk-YOU6KAJU.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -21675,6 +21675,7 @@ function createStore(initial) {
     composer_draft_flush: /* @__PURE__ */ new Set(),
     agent_task_selected: /* @__PURE__ */ new Set(),
     shell_tab_activated: /* @__PURE__ */ new Set(),
+    request_full_access_terminal: /* @__PURE__ */ new Set(),
     request_terminal_command: /* @__PURE__ */ new Set(),
     code_block_run_requested: /* @__PURE__ */ new Set(),
     code_block_run_finished: /* @__PURE__ */ new Set(),
@@ -28607,6 +28608,19 @@ var init_project_view_state = __esm({
   }
 });
 
+// src/renderer/confirmation-declined.ts
+function isConfirmationDeclined(err) {
+  return /\bwas not confirmed\.?$/.test(
+    unwrapIpcErrorText(errorMessage(err)).replace(/^\w*Error:\s*/, "")
+  );
+}
+var init_confirmation_declined = __esm({
+  "src/renderer/confirmation-declined.ts"() {
+    init_errors4();
+    init_ipc_error_message();
+  }
+});
+
 // packages/thread-store/src/github-pr-url.ts
 function parseGithubPrUrl(rawUrl) {
   const trimmed = rawUrl.trim();
@@ -29663,21 +29677,10 @@ async function createNewProject(store, api) {
 }
 async function offerProjectTrust(api, root) {
   try {
-    if (await api.workspace.isTrusted()) return;
-    const unsandboxedHooks = await api.workspace.unsandboxedProjectHooks(root).catch(() => []);
-    const { confirmProjectTrust } = await import("./workspace-trust-consent-IF5AN4PG.js");
-    const confirmed = await confirmProjectTrust({
-      projectName: basename(root),
-      unsandboxedHooks,
-      lead: "Copse keeps new projects untrusted and asks before running their commands. Only trust a folder whose contents you wrote or have reviewed.",
-      cancelLabel: "Not now",
-      // Nobody asked for this dialog, so Enter must not grant trust.
-      focusCancel: true
-    });
-    if (!confirmed || await api.workspace.get() !== root) return;
+    if (await api.workspace.get() !== root || await api.workspace.isTrusted()) return;
     await api.workspace.setTrusted(true, root);
   } catch (err) {
-    showErrorToast("Could not trust project", err);
+    if (!isConfirmationDeclined(err)) showErrorToast("Could not trust project", err);
   }
 }
 function lastProjectDirectory(store) {
@@ -29698,7 +29701,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-NPQKRTIC.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-VQOQUUWH.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -29779,6 +29782,7 @@ var init_projects = __esm({
     init_message_queue();
     init_project_view_state();
     init_toast();
+    init_confirmation_declined();
     init_sidebar_thread();
     init_background_threads();
     init_workspace_connection_error();
@@ -53287,8 +53291,13 @@ function createAcpAgentsSection(api, opts = {}) {
     formHost
   );
   async function persist(next) {
+    try {
+      await api.settings.set("registeredAcpAgents", next);
+    } catch (err) {
+      if (isConfirmationDeclined(err)) return;
+      throw err;
+    }
     agents = next;
-    await api.settings.set("registeredAcpAgents", agents);
     render();
   }
   async function scan() {
@@ -53733,6 +53742,7 @@ var AGENT_DATA_POLICY_URLS, ID_RE;
 var init_acp_agents_section = __esm({
   "src/renderer/views/setup/acp-agents-section.ts"() {
     init_acp_retention();
+    init_confirmation_declined();
     init_acp();
     init_acp_known_agents();
     init_helpers();
@@ -71882,9 +71892,9 @@ var init_permissions_markup = __esm({
                 Share command history across the project
               </label>
               <p class="field-hint">
-                When on (the default), Bash and Zsh terminals in this project use the same history
+                When on (the default), full-access Bash and Zsh terminals in this project use the same history
                 file, so a command from one thread can be recalled in another. Fish keeps its normal
-                shell-managed history. Turn off to keep each terminal's history separate.
+                shell-managed history. Turn off to keep each terminal's history separate. Confined project terminals do not save command history.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="webAllowUserApproval" />
@@ -72633,6 +72643,18 @@ var init_experimental_markup = __esm({
             </fieldset>
 
             <fieldset>
+              <legend>Review before sending</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="protectedConfirmationsEnabled" />
+                Review desktop messages in a separate window before sending
+              </label>
+              <p class="field-hint">
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Unattended container runs</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="containerRunsEnabled" />
@@ -72734,6 +72756,7 @@ var init_experimental_markup = __esm({
       { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
+      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
       { name: "orchestrationStrategyEnabled", kind: "checkbox", default: false, save: true },
       { name: DEVELOPER_MODE_SETTING, kind: "checkbox", default: false, save: true }
     ];
@@ -73419,13 +73442,27 @@ function mountSettingsDialog(store, api) {
         return;
       }
       if (changes.appIconVariant) await api.appIcon.apply();
+      if (savedDirty.has("protectedConfirmationsEnabled")) {
+        try {
+          await api.settings.set(
+            "protectedConfirmationsEnabled",
+            data.get("protectedConfirmationsEnabled") === "on"
+          );
+        } catch (error62) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return;
+          const detail = isConfirmationDeclined(error62) ? "Review before sending was not changed." : ipcErrorMessage(error62, "Could not save Review before sending.");
+          status.textContent = Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail;
+          status.hidden = false;
+          return;
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false);
         closeSettingsDialog();
       }
     })().catch((error62) => {
       if (mine !== openGeneration || !isSettingsDialogOpen()) return;
-      status.textContent = ipcErrorMessage(error62, "Could not save settings. Please try again.");
+      status.textContent = isConfirmationDeclined(error62) ? "Cancelled. The change you were asked to confirm was not saved." : ipcErrorMessage(error62, "Could not save settings. Please try again.");
       status.hidden = false;
     }).finally(() => {
       submitting2 = false;
@@ -73453,6 +73490,7 @@ function mountSettingsDialog(store, api) {
 }
 var init_settings_dialog = __esm({
   "src/renderer/views/settings-dialog.ts"() {
+    init_confirmation_declined();
     init_dialog_shell();
     init_helpers();
     init_icons();
@@ -76281,12 +76319,14 @@ export {
   init_zod,
   mountProductAnnouncements,
   init_product_announcement_dialog,
-  memberOf,
-  init_member_of,
-  init_member_of2,
   errorMessage,
   init_errors3 as init_errors,
   init_errors4 as init_errors2,
+  isConfirmationDeclined,
+  init_confirmation_declined,
+  memberOf,
+  init_member_of,
+  init_member_of2,
   clamp,
   init_clamp,
   LMSTUDIO_MODEL_PREFIX,
