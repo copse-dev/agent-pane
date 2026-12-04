@@ -55,6 +55,7 @@ const SAMPLES = [
   'scripts/check-node-version.cjs',
   'tests/fixtures/acp-bridge-identity-agent.mjs',
   'packages/review/bin/copse-review.mjs',
+  'scripts/studio-pr-poller.mjs',
   'benchmarks/shell-scope/scripts/lib/acp-text-judge.mts',
   'benchmarks/shell-scope/scripts/acp-transport.mjs',
   'benchmarks/escalation-review/regression/run.mjs',

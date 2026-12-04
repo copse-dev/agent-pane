@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { requestApproval, runWithApprovalHandler, runWithApprovalOwner } from '../approval.ts'
 import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
+import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
+import { KEEP_FOR_PROJECT_READ_FOOTER } from '@shared/sandbox-read-access.ts'
 import { getSetting, setSetting } from '../storage/settings.ts'
 import { storageGet, storageSet } from '../storage/storage.ts'
 import {
@@ -11,6 +13,7 @@ import {
   hostApprovalAnswer,
   hostApprovalAnswerHere,
 } from './turn-host-launch.ts'
+import type { HostApprovalAnswer } from './turn-host-protocol.ts'
 
 const probe = (at: number): Record<string, { ok: boolean; at: number }> => ({
   'https://cards.example/m': { ok: true, at },
@@ -63,6 +66,7 @@ describe('applyHostStoreWrite', () => {
       { key: 'autoRunSandboxCommands[0]', value: true },
       { key: '.turnsRunInHost', value: true },
       { key: 'modelCardProbeCache.__proto__', value: { polluted: true } },
+      { key: 'mobileConnectedWhileClosed', value: true },
     ]
     await applyHostStoreWrite('settings', refused, (line) => log.push(line))
     await applyHostStoreWrite(
@@ -137,13 +141,15 @@ describe('applyHostStoreWrite', () => {
       [{ key: 'threadSubthreadOwners', value: [owner, child] }],
       () => undefined,
     )
+    assert.deepEqual(getSetting('threadSubthreadOwners', []), [owner, child])
+    // Committed only once the app has the thread, which it has not.
     const { pendingCreation: _pending, ...committed } = child
     await applyHostStoreWrite(
       'settings',
       [{ key: 'threadSubthreadOwners', value: [owner, committed] }],
-      () => undefined,
+      (line) => log.push(line),
     )
-    assert.deepEqual(getSetting('threadSubthreadOwners', []), [owner, committed])
+    assert.deepEqual(getSetting('threadSubthreadOwners', []), [owner, child])
 
     const key = 'plugin.copse.automations.storage'
     const schedule = { id: 's', projectId: 'p', prompt: 'hi', cron: '* * * * *', updatedAt: 1 }
@@ -296,6 +302,66 @@ describe("the window's answer to a host turn's approval", () => {
     ])
       assert.ok(!(field in asked), field)
     assert.ok('allowTurnTreeLease' in asked)
+  })
+
+  async function askedAndAnswer(
+    request: Parameters<typeof askHostTurnApproval>[1],
+    remember: boolean,
+  ): Promise<{ asked: Record<string, unknown>; answer: HostApprovalAnswer }> {
+    let asked: Record<string, unknown> = {}
+    const answer = await runWithApprovalHandler(
+      (shown) => {
+        asked = { ...shown }
+        return Promise.resolve({ approved: true, remember })
+      },
+      () =>
+        askHostTurnApproval(
+          { projectId: 'p1', threadId: 't1' },
+          request,
+          new AbortController().signal,
+        ),
+    )
+    return { asked, answer }
+  }
+
+  const readOutside = {
+    type: 'shell',
+    title: 'Read outside the project',
+    body: '',
+    cause: 'shell-read-outside-project',
+    approveLabel: 'Allow reads for this chat',
+    approveOnceLabel: 'Approve this command',
+  } as const
+
+  it('keeps a read outside the project for the chat, which the host holds', async () => {
+    const chat = await askedAndAnswer(readOutside, true)
+    assert.equal(chat.asked['approveOnceLabel'], 'Approve this command')
+    assert.equal(chat.answer.remember, true)
+    const once = await askedAndAnswer(readOutside, false)
+    assert.equal(once.answer.remember, false)
+  })
+
+  it('does not offer to keep a folder readable for the project', async () => {
+    const { asked, answer } = await askedAndAnswer(
+      {
+        ...readOutside,
+        bodyFooter: KEEP_FOR_PROJECT_READ_FOOTER,
+        allowTurnTreeLease: true,
+        turnTreeLeaseLabel: 'Keep this folder readable in every chat in this project',
+        turnTreeLeaseSubject: 'project-read:/srv/data',
+      },
+      true,
+    )
+    for (const field of [
+      'allowTurnTreeLease',
+      'turnTreeLeaseLabel',
+      'turnTreeLeaseDefault',
+      'turnTreeLeaseSubject',
+    ])
+      assert.ok(!(field in asked), field)
+    assert.equal(asked['bodyFooter'], READ_OUTSIDE_THREAD_FOOTER)
+    assert.equal(asked['approveOnceLabel'], 'Approve this command')
+    assert.equal(answer.remember, true)
   })
 
   it('goes back with how it settled and which device answered', () => {

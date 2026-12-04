@@ -30,6 +30,7 @@
           "keys?",
           "payload",
           "projectId",
+          "reviewed",
           "threadId"
         ],
         "hello": [

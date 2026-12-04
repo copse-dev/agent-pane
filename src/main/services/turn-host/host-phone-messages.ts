@@ -9,7 +9,7 @@
  * image. Archived threads are refused, as the app refuses them.
  */
 
-import type { MobileChatCommand, MobileChatResult } from '../../../shared/mobile-chat.ts'
+import type { MobileChatRequest, MobileChatResult } from '../../../shared/mobile-chat.ts'
 
 /** How long the host waits before trying again on a thread a turn still holds. */
 const BUSY_RETRY_MS = 1_000
@@ -36,7 +36,8 @@ export interface HostPhoneMessageDependencies {
   wait?: (ms: number) => Promise<void>
 }
 
-type PhoneMessage = Omit<MobileChatCommand, 'id' | 'expiresAt'>
+/** What the phone sent, as the mobile server hands it to the host. */
+type PhoneMessage = MobileChatRequest
 
 const REFUSALS: Record<Exclude<ThreadRefusal, null>, string> = {
   missing: 'That thread is not on this computer.',

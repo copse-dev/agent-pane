@@ -124,6 +124,31 @@ export function copseAppOpen(userDataPath: string, attached: () => boolean): () 
   }
 }
 
+/** Whether this platform can keep schedules running after Copse closes (not Windows yet). */
+export function schedulesCanRunWhileClosed(platform: NodeJS.Platform = process.platform): boolean {
+  return platform !== 'win32'
+}
+
+/**
+ * Save the switch as the user set it. Turning it on asks `confirm` first
+ * (main's native dialog), unless it is on already; a Cancel saves nothing. On
+ * Windows it cannot be turned on.
+ */
+export async function setSchedulesRunWhileClosed(
+  on: boolean,
+  deps: {
+    current: unknown
+    confirm: () => Promise<boolean>
+    save: (on: boolean) => Promise<void>
+    platform?: NodeJS.Platform
+  },
+): Promise<'saved' | 'declined'> {
+  if (on && !schedulesCanRunWhileClosed(deps.platform)) return 'declined'
+  if (on && deps.current !== true && !(await deps.confirm())) return 'declined'
+  await deps.save(on)
+  return 'saved'
+}
+
 /**
  * Whether a quit the user chose leaves the host running the schedules: the
  * setting is on, the Automations plugin is enabled, and a schedule is. Not on
@@ -137,7 +162,7 @@ export function schedulesRunAfterQuit(state: {
   platform?: NodeJS.Platform
 }): boolean {
   return (
-    (state.platform ?? process.platform) !== 'win32' &&
+    schedulesCanRunWhileClosed(state.platform) &&
     state.setting === true &&
     state.pluginEnabled &&
     state.hasEnabledSchedules
