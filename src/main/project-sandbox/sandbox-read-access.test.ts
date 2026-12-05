@@ -215,6 +215,8 @@ describe('approved folder credential names', () => {
       'Local State',
       'login.keyring',
       'kdewallet.kwl',
+      'Cookies.binarycookies',
+      'Extension Cookies',
       'login.keychain-db',
     ]) {
       assert.ok(isApprovedFolderSecretName(name), `Linux denies ${name}`)
@@ -373,6 +375,14 @@ describe('approvedFolderStillSafe', () => {
         '.local/share/kwalletd',
         '.kde/share/apps/kwallet',
         '.kde4/share/apps/kwallet',
+        '.thunderbird/abc.default-release',
+        '.config/opera/Default',
+        '.config/google-chrome-beta/Default',
+        '.librewolf/abc.default',
+        'Library/Application Support/Google/Chrome Canary/Default',
+        'Library/Application Support/com.operasoftware.Opera',
+        'Library/Thunderbird/Profiles/abc',
+        'Library/Mail',
         'Library/Application Support/Google/Chrome/Default',
         'Library/Application Support/Firefox/Profiles/abc',
         'Library/Safari',
