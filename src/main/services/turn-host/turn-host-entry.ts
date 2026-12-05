@@ -48,7 +48,8 @@ import {
   MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
   mobileServedAfterQuit,
 } from './host-mobile.ts'
-import { HostPhoneMessages, type ThreadRefusal } from './host-phone-messages.ts'
+import { HostPhoneMessages, NewThreadRefused, type ThreadRefusal } from './host-phone-messages.ts'
+import { fallbackThreadTitle } from '../../../shared/thread-title.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
 import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
@@ -471,18 +472,39 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     const model = getSetting<unknown>('model', undefined)
     return typeof model === 'string' ? model : undefined
   }
+  // A blank thread gets its checkout before its first message, as the app's does.
+  const prepareBlankThread = async (
+    projectId: string,
+    threadId: string,
+    prompt: string,
+  ): Promise<void> => {
+    const thread = await getProjectThread(projectId, threadId)
+    if (thread?.worktreeChoice !== undefined || thread?.messages.length !== 0) return
+    await prepareThreadCheckout({
+      projectId,
+      threadId,
+      prompt,
+      choice: 'automatic',
+      ...(thread.model !== undefined ? { model: thread.model } : {}),
+    })
+  }
   const messages = new HostPhoneMessages({
     busy: (projectId, threadId): boolean => host.runsThread(projectId, threadId),
     accepting: (): boolean => !host.isRetiring,
     refusal,
-    // A new chat from the phone or the shared chat, as the app's phone path makes one.
-    create: async (projectId): Promise<string> => {
+    startRefusal: (): ThreadRefusal => {
+      const model = defaultModel()
+      return model !== undefined && host.cannotRunModel(model) !== null ? 'model-elsewhere' : null
+    },
+    // A new chat from the phone, as the app's phone path makes one: its checkout
+    // is ready before the sender hears it was sent.
+    create: async (projectId, prompt): Promise<string> => {
       const threadId = randomUUID()
       const model = defaultModel()
       const now = Date.now()
       const created = await createThreadWithResult(projectId, {
         id: threadId,
-        title: 'New Thread',
+        title: fallbackThreadTitle(prompt),
         status: 'idle',
         messages: [],
         usage: { inputTokens: 0, outputTokens: 0 },
@@ -491,6 +513,11 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
         updatedAt: now,
       })
       if (!created) throw new Error('the new thread already exists')
+      try {
+        await prepareBlankThread(projectId, threadId, prompt)
+      } catch (error) {
+        throw new NewThreadRefused(error instanceof Error ? error.message : String(error))
+      }
       return threadId
     },
     run: async (projectId, threadId, { text, image, planReview }): Promise<'ran' | 'busy'> => {
@@ -527,16 +554,15 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
             // Checked again now the thread is held: it may have changed while the message waited.
             const refused = await refusal(projectId, threadId, planReview)
             if (refused !== null) throw new Error(`the thread is ${refused}`)
-            // A blank thread gets its checkout first, as the app's first message does.
-            const thread = await getProjectThread(projectId, threadId)
-            if (thread?.worktreeChoice === undefined && thread?.messages.length === 0)
-              await prepareThreadCheckout({
-                projectId,
-                threadId,
-                prompt: text,
-                choice: 'automatic',
-                ...(thread.model !== undefined ? { model: thread.model } : {}),
-              })
+            // A blank thread gets its checkout first. The sender heard it was
+            // sent, so a failed checkout keeps the message and fails the turn.
+            try {
+              await prepareBlankThread(projectId, threadId, text)
+            } catch (error) {
+              written.started = true
+              await run.appendUserMessage(text, image === undefined ? undefined : [image])
+              throw error
+            }
             written.started = true
             await run.appendUserMessage(text, image === undefined ? undefined : [image])
             await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
