@@ -649,6 +649,14 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    Refusals are logged on the machine and shown in its row, with a one-click grant. Cloud
    metadata addresses and private networks are refused whatever the grants say.
 
+   _As built:_ the machine's row lists what it may reach, each with Remove, and what its
+   gateway refused lately, newest first and once per destination, with Allow for an
+   allowlist refusal. Allowing asks natively, because anything on the machine can then
+   connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
+   at most 64. When a turn on a machine is given keys (its while-closed switch), the HTTPS
+   endpoints of those keys' providers are admitted before the turn takes them
+   (`observeSshHostKeyLeases`). The gateway rereads its rules on SIGHUP.
+
 3. **Cost limits and teardown.**
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
      4 hours with no turn (the user can change this), the machine stops itself.

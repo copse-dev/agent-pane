@@ -120,8 +120,75 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
         `${state} · up ${since(machine.createdAt, now)} · SSH on 127.0.0.1:${String(machine.sshPort)}`,
       ),
       ...(machine.error ? [el('p', { class: 'field-hint' }, machine.error)] : []),
-      el('p', { class: 'field-hint' }, `Allowed out: ${machine.egressRules.join(', ')}`),
+      egress(machine),
       actions,
+    )
+  }
+
+  /**
+   * What the machine may reach, each removable, and what its gateway refused
+   * lately, each with Allow: a build that needs a registry shows up here as
+   * a refusal the first time it tries.
+   */
+  const egress = (machine: CopseMachineView): HTMLElement => {
+    const allowed = el('ul', { class: 'copse-machine-allowed' })
+    for (const rule of machine.egressRules) {
+      const remove = el(
+        'button',
+        {
+          type: 'button',
+          class: 'ui-btn ui-btn-ghost ui-btn-compact copse-machine-disallow',
+          'aria-label': `Stop allowing ${rule}`,
+        },
+        'Remove',
+      )
+      remove.addEventListener('click', () => {
+        void act('Saving…', () => api.copseMachines.disallow(machine.id, rule))
+      })
+      allowed.append(el('li', {}, el('code', {}, rule), ' ', remove))
+    }
+    const refused = el('ul', { class: 'copse-machine-refused' })
+    const refusedBlock = el(
+      'div',
+      { hidden: true },
+      el('p', { class: 'field-hint' }, 'Refused lately:'),
+      refused,
+    )
+    if (machine.state === 'running') {
+      void api.copseMachines.refusals(machine.id).then((refusals) => {
+        refused.replaceChildren(
+          ...refusals.map((refusal) => {
+            const allow = el(
+              'button',
+              {
+                type: 'button',
+                class: 'ui-btn ui-btn-secondary ui-btn-compact copse-machine-allow',
+              },
+              'Allow',
+            )
+            allow.addEventListener('click', () => {
+              void act('Allowing…', () => api.copseMachines.allow(machine.id, refusal.target))
+            })
+            // Only an allowlist refusal can be allowed; the gateway refuses the rest whatever the rules say.
+            const allowable = refusal.reason.includes('allowlist')
+            return el(
+              'li',
+              {},
+              el('code', {}, refusal.target),
+              ` ${refusal.reason} `,
+              ...(allowable ? [allow] : []),
+            )
+          }),
+        )
+        refusedBlock.hidden = refusals.length === 0
+      })
+    }
+    return el(
+      'div',
+      { class: 'copse-machine-egress' },
+      el('p', { class: 'field-hint' }, 'Allowed out:'),
+      allowed,
+      refusedBlock,
     )
   }
 
