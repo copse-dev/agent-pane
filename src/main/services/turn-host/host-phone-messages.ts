@@ -9,7 +9,11 @@
  * image. Archived threads are refused, as the app refuses them.
  */
 
-import type { MobileChatRequest, MobileChatResult } from '../../../shared/mobile-chat.ts'
+import type {
+  MobileChatRequest,
+  MobileChatResult,
+  MobilePlanReview,
+} from '../../../shared/mobile-chat.ts'
 
 /** How long the host waits before trying again on a thread a turn still holds. */
 const BUSY_RETRY_MS = 1_000
@@ -17,20 +21,39 @@ const BUSY_RETRY_MS = 1_000
 const PER_THREAD_LIMIT = 3
 
 /** Why the host leaves a thread to the desktop, or null when it can run the message. */
-export type ThreadRefusal = 'missing' | 'archived' | 'needs-checkout' | 'model-elsewhere' | null
+export type ThreadRefusal =
+  | 'missing'
+  | 'archived'
+  | 'needs-checkout'
+  | 'model-elsewhere'
+  | 'plan-changed'
+  | null
 
 export interface HostPhoneMessageDependencies {
   /** Whether a turn holds the thread now. */
   busy: (projectId: string, threadId: string) => boolean
   /** Whether the host can take messages at all: not while it is retiring. */
   accepting: () => boolean
-  /** Whether the host can run a message on this thread. */
-  refusal: (projectId: string, threadId: string) => Promise<ThreadRefusal>
+  /**
+   * Whether the host can run a message on this thread. `planReview` is the plan
+   * revision the sender reviewed, which must still be the thread's, as the app
+   * checks it (`admitReviewedMobilePlan`).
+   */
+  refusal: (
+    projectId: string,
+    threadId: string,
+    planReview: MobilePlanReview | undefined,
+  ) => Promise<ThreadRefusal>
   /**
    * Claim the thread, then write the message and run the turn it starts.
    * Resolves `busy`, having written nothing, when a turn took the thread first.
    */
-  run: (projectId: string, threadId: string, text: string) => Promise<'ran' | 'busy'>
+  run: (
+    projectId: string,
+    threadId: string,
+    text: string,
+    planReview: MobilePlanReview | undefined,
+  ) => Promise<'ran' | 'busy'>
   log: (line: string) => void
   /** Tests replace it. */
   wait?: (ms: number) => Promise<void>
@@ -43,6 +66,7 @@ const REFUSALS: Record<Exclude<ThreadRefusal, null>, string> = {
   missing: 'That thread is not on this computer.',
   archived: 'Thread unavailable.',
   'needs-checkout': 'Open Copse on the desktop to start this thread.',
+  'plan-changed': 'The thread plan changed. Refresh it on your phone and review it before sending.',
   'model-elsewhere': "Open Copse on the desktop to use this thread's model.",
 }
 
@@ -74,7 +98,7 @@ export class HostPhoneMessages {
       return { ok: false, error: 'Open Copse on the desktop to start a new thread.' }
     if (message.image !== undefined)
       return { ok: false, error: 'Open Copse on the desktop to send an image.' }
-    const refusal = await this.deps.refusal(projectId, threadId)
+    const refusal = await this.deps.refusal(projectId, threadId, message.planReview)
     if (refusal !== null) return { ok: false, error: REFUSALS[refusal] }
     const key = `${projectId}\0${threadId}`
     const before = this.tails.get(key)
@@ -85,7 +109,7 @@ export class HostPhoneMessages {
       }
     const queued = before !== undefined || this.deps.busy(projectId, threadId)
     const tail = (before?.tail ?? Promise.resolve())
-      .then(() => this.runWhenFree(projectId, threadId, text))
+      .then(() => this.runWhenFree(projectId, threadId, text, message.planReview))
       .catch((error: unknown) => {
         this.deps.log(
           `thread ${threadId}: phone message failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -103,11 +127,16 @@ export class HostPhoneMessages {
   }
 
   /** Run once no turn holds the thread: a schedule or a wake may be running there. */
-  private async runWhenFree(projectId: string, threadId: string, text: string): Promise<void> {
+  private async runWhenFree(
+    projectId: string,
+    threadId: string,
+    text: string,
+    planReview: MobilePlanReview | undefined,
+  ): Promise<void> {
     const wait = this.deps.wait ?? delay
     for (;;) {
       if (!this.deps.busy(projectId, threadId)) {
-        if ((await this.deps.run(projectId, threadId, text)) === 'ran') return
+        if ((await this.deps.run(projectId, threadId, text, planReview)) === 'ran') return
       }
       await wait(BUSY_RETRY_MS)
     }
