@@ -79,7 +79,8 @@ revisiting this document, not silently diverging in an implementation PR.
    send-now and ordinary completion retain same-task retry authority. A new human
    turn tree still cannot inherit that authority. No mid-turn injection
    path exists for async hooks; late results are therefore safe by construction.
-5. **One auto-continuation budget.** Persistent subthreads are a bounded delegation
+5. **One self-continuation budget, plus a separate cross-thread allowance.** Persistent
+   subthreads are a bounded delegation
    exception: a parent may start at most four children over its lifetime and keep at
    most two unarchived children. Owned children cannot orchestrate grandchildren.
    Each child retains its own continuation budget; this explicitly permits bounded
@@ -88,8 +89,26 @@ revisiting this document, not silently diverging in an implementation PR.
    Queued delegated prompts recheck ownership and the parent's grant before dispatch,
    including after restart; revoked prompts are held and never auto-drain.
    This exception does not change hook or background-wake accounting.
-   Otherwise, a single counter per **turn tree** (everything
-   descending from one human-originated submission). Change acceptance wakes the
+   Otherwise, a single self-continuation counter per **turn tree** (everything
+   descending from one human-originated submission). Incoming cross-thread prompts
+   (`send_thread_prompt`; delegated subthread prompts stay on the counter above) have an
+   independent cap of five per destination, per sending thread's user turn. Each new human or
+   scheduled automation root in the sender gives it five fresh prompts for every
+   destination. A sender run without a human root (a headless scheduled automation's
+   turn) is charged to a fallback scope keyed on the sender thread from main's
+   active-run identity, never on tool arguments (amended 20 November 2026). A turn the
+   ACP agent starts itself in a thread whose epoch a dispatch established is not such a
+   run: it is bound to the turn tree of the task it resumes (below), so it is charged to
+   that tree like the human turn it continues. In a thread without one, such as a
+   headless automation's thread, there is no human turn to continue: the self-start
+   binds no turn tree and uses that thread's fallback scope like the headless run
+   (amended 21 November 2026). Every scheduled automation run starts in a new thread,
+   so each gets its own five; machine runs of one thread share that scope, cannot mint
+   another, and only a human release at the destination resets it. The fallback grants
+   nothing else: it binds no turn tree, gives the destination no epoch and owns no
+   lease, wake or task tracking. Incoming prompts neither spend nor reset the self-continuation
+   counter. Human release permits a held prompt to run. This keeps authorized coordination
+   usable after local continuations are exhausted without unbounding thread-to-thread loops. Change acceptance wakes the
    proposing thread after successful GUI application, at most once per approval batch
    and originating epoch. The wake waits until the thread runs no turn and no machine
    wake already dispatched to it; approvals for the same epoch made while it waits
@@ -102,7 +121,8 @@ revisiting this document, not silently diverging in an implementation PR.
    follow-ups, bounded background-task completion wakes (including explicit `run_shell`
    foreground yields), change-acceptance wakes, durable CI status-change wakes,
    long-horizon task wakes (`long-task-wake.ts`, dispatched through `dispatchMachine` on the
-   originating turn tree), ACP agent self-resumes (below), ACP unfinished-turn recovery, post-turn remediation cycles,
+   originating turn tree), ACP agent self-resumes (below), ACP unfinished-turn recovery, restart resumes
+   of turns an update relaunch or crash cut off and local turn worker continuations (below), post-turn remediation cycles,
    pre-review todo attempts, and todo-closeout turns. Agent-managed external-agent
    turns leave unfinished-turn recovery to the agent, so they spend no recovery
    continuation. **In-loop nudges do not count**
@@ -118,7 +138,16 @@ revisiting this document, not silently diverging in an implementation PR.
    `min(loop_limit, global remaining)`; `loop_limit: null` (unlimited) is clamped to the
    global cap with a warning — human-in-the-loop is the floor. Continuations are granted
    first-come in completion order. Each granted turn is a fresh run with its own
-   step/LLM-call caps and deadline, as today. **The budget is enforced at dispatch
+   step/LLM-call caps and deadline, as today. A turn main starts runs on the thread's own
+   model and reasoning dial, read from its metadata at dispatch the way a renderer send
+   reads them from the chat; it never falls through to the global default while the chat
+   names a model. A turn main dispatches on its own always runs Copse managed (amended
+   29 November 2026): the metadata that names a thread's execution mode is renderer-writable
+   and main keeps no record of a mode the user confirmed, so the dispatcher drops any mode
+   such a turn's payload names. Human sends, the renderer's own machine runs, and queue
+   drains the renderer sends through `agent:run` (hook follow-ups, send-now, cross-thread
+   prompts) still carry the chat's mode.
+   **The budget is enforced at dispatch
    time**: plain queued messages auto-drain once the thread idles (`drainMessageQueue`),
    so a hook-originated message consumes budget when it _drains_, not when it enqueues.
    A drain that the main process turns away because another turn still owns the thread
@@ -129,6 +158,12 @@ revisiting this document, not silently diverging in an implementation PR.
    entirely; only an explicit human action (send-now / release) submits it, and that
    human action starts a fresh turn tree with a reset budget. Plus a visible thread
    note. `COPSE_HOOK_DEPTH` env guard prevents hook→Copse recursion.
+   Deleting a queued item first holds it against draining and flushes metadata,
+   then awaits main's atomic retirement of the saved queued user-message ID.
+   Failure leaves the note held and visible. Successful deletion survives stale
+   metadata/full saves and appends; retry after interrupted metadata cleanup is
+   idempotent. This does not edit accepted provider history or grant a new turn,
+   append receipt, epoch or budget. See [queued-message deletion](../thread-store-format.md#queued-message-deletion-type-queued_message_deleted).
    An ACP agent can resume itself after its prompt returned (a background-task notification
    re-enters the model; the adapter tags the turn `_claude/origin: task-notification`), so Copse
    never dispatched that turn. The update pump (`startAcpUpdatePump`) treats agent work arriving
@@ -158,7 +193,53 @@ revisiting this document, not silently diverging in an implementation PR.
    for HTTP tool calls. Clearing the context clears the snapshot; a legacy run
    without an explicit human epoch cannot synthesize one from its thread id.
    Bounded background tasks launched through ACP therefore use the same wake
-   budget and stale-epoch checks as native launches.
+   budget and stale-epoch checks as native launches. A self-resume budget grant
+   returns that epoch for binding the bridge only when a dispatch established it,
+   and the lease must not drop it. The thread-id fallback the grant charges, and
+   persists, in a thread without one is no epoch: the grant names no turn tree,
+   so the bridge stays unbound and that self-start requests no wake.
+   Approving a parked approval requests one host-native continuation to retry the
+   exact call through the ordinary gate; rejecting it requests none, so a refusal
+   never restarts autonomous work. A consumed, expired or revoked answer
+   suppresses that wake at dispatch time. A bridged operation that returns after
+   its caller detaches or its turn completes normally saves the textual result
+   as a private `bridge-result` decision detail before requesting continuation.
+   Recovery delivers output and never executes the tool again. Bridge execution
+   ids deduplicate delivery. Stop, send-now interruption, failed turns and
+   session closure do not request result recovery; missing epochs permit no
+   synthesized wake. Send-now still keeps parked answers for the same task
+   (decision 4), so the agent's own exact retry can use them. Saved
+   results remain inspectable when delivery is stale or budget-exhausted.
+   This does not introduce automatic recovery after app restart.
+   Turns themselves are the one thing that does resume after a restart (amended 25 November
+   2026). A quit, update relaunch or crash ends the process that runs a turn and leaves its
+   thread `running` on disk with no outcome. Only an update relaunch or a crash is continued: a
+   quit the user chose (the menu, a confirmed close, a signal) stops the run, as the close dialog
+   says, so it is a refusal under this decision and its threads keep the manual Continue card.
+   Two edge cases follow the same record on purpose. A quit after an uncaught exception or lost
+   stdio goes through the orderly quit path and counts as a quit, so a turn that may have caused
+   the fault is not rerun unattended. A Windows shutdown or logoff skips `before-quit`, leaves
+   no ending and is continued like a crash; on Linux the same shutdown arrives as SIGTERM and
+   counts as a quit. "Restart now" for an update marks its own quit as an update relaunch, and
+   the mark is cleared again if the updater fails, so a later quit is still the user's.
+   With "Continue turns after Copse closes" on, a quit the user confirmed hands each running
+   turn to a local turn worker instead (`local-turn-worker.md`), whose dialog says so, and is
+   recorded as `hand-off`; the next launch continues whatever no worker took. Signal and fault
+   quits, and a close the dialog let through with nobody's answer, never hand off and stay
+   `quit`.
+   `last-run.ts` records how each run ended, and only threads the previous run started are
+   continued, so a thread cut off further back is never picked up. On the next launch, once tools and MCP servers are
+   back, `interrupted-turn-resume.ts` dispatches one `dispatchMachine` continuation per such
+   thread with the fixed `INTERRUPTED_TURN_CONTINUATION` prompt the manual Continue button
+   sends, on the thread's persisted turn tree, so the stale-epoch and budget checks above apply
+   and a resume costs one unit. It resumes once per interruption: a thread whose newest prompt is
+   already a restart continuation (`restart-resume:` operation id on its machine origin) is left
+   for the human, so a turn that crashes the app cannot relaunch itself in a loop. Each continuation
+   carries the thread's own model and reasoning level and runs Copse managed, like every turn
+   main dispatches on its own (above). Archived
+   threads, side chats, scheduled automations (their own run recovery), threads with queued
+   follow-ups (the window's drain continues them) and `/name` invocations are never resumed.
+   No tool call is replayed; the prompt tells the agent to inspect state first.
    Each in-run grant carries its bounded mechanism reason
    (`todo-closeout`, `pre-review-todo`, or `post-review-remediation`) for reporting;
    the reason does not change first-come ordering or the shared count. When the limit
@@ -172,6 +253,11 @@ revisiting this document, not silently diverging in an implementation PR.
    never an automatic budget reset. Deadline stops use the same checkpoint action
    with a time-limit explanation. These outcomes do not raise any run or continuation
    allowance or replay a completed tool call.
+   The run-limit notice, like the loop's other fixed notices (incomplete run,
+   reasoning give-up, refusal fallback, context overflow, still-open plan), streams
+   as `{ type: 'text', author: 'loop' }`: it renders and persists like the model's
+   text, but a host that reports what the model said (a headless review's reviewer
+   summary) leaves it out rather than presenting the loop's words as the model's.
    Existing bounded pre-review reconciliation may still close the primary plan before
    the host's terminal outcome. A successful reconciliation with a closed plan clears
    the primary loop's stale `max_steps`; an unfinished continuation retains it.
@@ -422,8 +508,24 @@ revisiting this document, not silently diverging in an implementation PR.
     one when absent). OpenAI-compatible transport is not evidence of role support:
     LM Studio / MLX selections always take the conservative path even when their id
     resembles GPT or Claude. There is no `<system-reminder>` user-message fallback.
-    Trailing operator messages remain turn-local and are excluded from persisted
-    history. Leading-system fallback deliberately trades away prefix-cache stability
+    (Amended 1 December 2026, #4457:) A trailing `developer` message is
+    **persisted in place** in provider history, so
+    each GPT request is a strict prefix-extension of the previous one across turn
+    boundaries; stripping it after the turn made the next turn diverge right after
+    the prior user message and resend that turn's tool work uncached (measured
+    ~40% cached input on a long ChatGPT-plan thread). It is never moved or
+    rewritten later, so superseded copies (an earlier `## Current plan` snapshot)
+    stay in place until the next server-side compaction. Ahead of a compaction item
+    only the newest copy is replayed (`instructionsAheadOfCompaction`), so steering
+    does not pile up across compactions. That copy stays when newer steering follows
+    the item, so the first turn after a compaction still extends the previous
+    request's prefix; the newer copy after the item is the one the model reads last
+    When the thread continues on a model whose placement
+    is not `trailing-developer`, the run's first request drops every prior developer
+    message from the replayed history, and the turn's persisted history is saved
+    without them, so they are gone from `agent-history.json` too (Anthropic rejects
+    the role, and the model switch has already broken the cache). Trailing `system` messages remain turn-local and are excluded from
+    persisted history. Leading-system fallback deliberately trades away prefix-cache stability
     when steering changes in exchange for validity and system authority on strict
     templates.
 23. **Delayed artifact preservation is an opt-in `stepBoundary` policy, not a
@@ -579,6 +681,31 @@ revisiting this document, not silently diverging in an implementation PR.
     suite re-run when nothing that could change the workspace ran since — is a
     tool-result substitution beside the duplicate-call guard, not a nudge, and stays
     in the loop with it (Phase E).
+
+33. **An empty turn is answered with a nudge; pinned benchmark profiles keep the replay.** A stream that ends
+    with no visible text and no tool call, and that no other post-stream outcome
+    claims (truncation, runaway cut, soft-budget cut, malformed call, refusal,
+    context overflow), used to `continue` with history unchanged. Reasoning never
+    lands in history, so the next request was byte-identical: a thinking model
+    reviewing an isolated-guest edit replayed one 6-message review request eight
+    times and spent about a quarter of a 100,000-token grant. The loop now sets
+    `emptyTurn` on the `postStream` payload, the first-party `empty-turn` hook
+    selects a "your reply had no answer or tool call; answer or call one tool"
+    text, and the harness applies it as a `tool-enabled-message` through the
+    applied-nudge path. It is applied at the top of the next iteration, after the
+    step/call budget check (and any extension) passes, so a run that the budget
+    ends never keeps an unanswered nudge in history. A pending empty-turn nudge
+    counts as a stuck signal when the budget runs out, so such a run earns no
+    adaptive extension: empty turns add nothing to the tool-progress window, and
+    without this a run stuck on them kept earning grants on the strength of the
+    calls it made before it got stuck. Beyond that it adds no bound of its own:
+    the existing step and LLM-call caps and the run deadline still limit how many
+    empty turns a run can take, and it creates no turn and consumes no
+    `ContinuationGrant` (decision 5). The text-only finalize, forced and closeout
+    turns keep their existing empty-turn handling. `emptyTurnRecoveryStrategy:
+    'replay-v1'` keeps the old unchanged retry; the Terminal-Bench host passes it
+    for every profile, because each was defined before the nudge existed and its
+    pinned loop fingerprint must not move.
 
 ## Target architecture
 
@@ -889,7 +1016,7 @@ fail closed, while explicit Cursor `failClosed: false` pins the compatibility mo
 | #     | Issue                             | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ----- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | H1 ✅ | `updatedInput` on tool gates      | Sequential pipeline across hooks in registration order; **rewritten input re-runs `analyzeShellCommand` / policy matrix**; flagged in spine + card. **Landed:** the sequential pipeline lives in the registry (`packages/agent/hooks/hook-registry.ts`) so it is Electron-free and covers **both** executor kinds — `HookRegistry.emit` now threads each hook's `updatedInput` into `payload.input` **between hooks** (function hooks then command hooks, registration order) via `threadUpdatedInput`, so the next hook (and the next command hook's marshalled stdin) sees the prior rewrite; a partial rewrite **merges** into the input (untouched fields preserved), matching `mergeBlockingOutcomes`. `toolGate` is the only event that carries `input` and the only outcome that sets `updatedInput` (decisions 4 & 11 keep it off async outcomes at the type level), so threading is a no-op for every other event. `runToolGateHooks` (`src/main/services/hooks/tool-gate.ts`) surfaces the **final** threaded `payload.input` as `HookGateDecision.updatedInput` only when the pipeline actually rewrote it. **Policy re-run (security-critical), host-side:** `permission-gate.ts` `applyToolGateHooks` returns the rewrite; `ensureToolPermitted` applies it **in place** to `check.args` (ToolRegistry passes a fresh parsed-args object, so the mutation both carries the rewrite to `execute()` and makes the downstream gates re-run on it) so `checkShellPermission` → `ensureShellCommandPermitted` → `decideShellPermission` → `analyzeShellCommand` re-analyse the **rewritten** command — a rewrite that turns a contained command into an external one is caught by the matrix, never auto-allowed (a rewrite is never applied without re-analysis). **Cursor dialect:** `CursorHookResponse` accepts `updated_input` (snake_case vendor field; camelCase `updatedInput` also honoured); `outcomeFromResponse` maps a **non-null object** rewrite (arrays/scalars ignored so a stray value can't blank the input) onto the canonical `updatedInput` and stamps `spineDecision.updatedInput = true`. The gated tool input is already marshalled onto the hook's stdin (`command` / `tool_input`) by B4, so a Cursor shell hook reads it and returns `updated_input`. **Spine flag:** the existing `SpineHookRunDecision.updatedInput?: boolean` is now set for both command hooks (via the Cursor interpretation's `spineDecision`) and function hooks (`decisionFromOutcome`), so a rewrite is visible in the `hook_run` line; the dedicated hook **card** stays G1 (not built here). Contract tests: `hook-registry.test.ts` (sequential threading across hooks — each sees the prior rewrite + final payload; partial-rewrite merge; no-rewrite leaves the payload untouched), `cursor-adapter.test.ts` (interprets `updated_input` → canonical; ignores a non-object rewrite; **threads the rewrite into the next command hook's stdin**; flags the rewrite in the `hook_run` spine decision), `permission-gate-hooks.test.ts` (**a rewrite to an external command re-runs the shell policy and prompts on the rewritten `curl …`, not the original; the rewrite is applied to the executed args**; no-rewrite leaves the input untouched). H2/H3/H4 and G1 cards are out of scope.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| H2 ✅ | Current-turn context injection    | `injectContext` from blocking hooks at fire point (system-reminder block); 10k cap with blob spillover; async → queued message (decision 11). **Landed:** the pure formatting + capping half is Electron-free in `packages/agent/hooks/inject-context.ts` — `buildInjectedContextBlock` wraps a hook's `injectContext` in a `<system-reminder>…</system-reminder>` block (the out-of-band instruction convention H2 introduces — no prior in-code system-reminder pattern existed), capped at `INJECT_CONTEXT_CHAR_CAP` (10 000); on overflow the block is truncated and ends with a note surfacing the true full length, and **`capInjectContext` returns the `overflow`** so nothing is lost — the full raw text already lives in the command hook's stdout blob (decision 6 / A3), which is the "blob spillover" (the spine `hook_run` decision also records `injectContextChars` = full pre-cap length). **Adapters map vendor `additionalContext` → canonical `injectContext`:** the Cursor adapter accepts `additionalContext` / `additional_context` on both the `toolGate` response (`outcomeFromResponse`) and the `beforeSubmitPrompt` response (`beforeSubmitOutcomeFromResponse`); the Claude adapter maps `hookSpecificOutput.additionalContext` on `PreToolUse` (vendor ✅, rides alongside any `permissionDecision`). Each stamps `injectContextChars` on the `hook_run` spine decision. **Two blocking fire points inject into the current turn** (not just `turnStart` assembly): (1) **`toolGate`** — `runToolGateHooks` (`tool-gate.ts`) reduces the merged `injectContext` through `buildInjectedContextBlock` and surfaces it as `HookGateDecision.injectContext` (only on a proceeding gate — a `deny` drops the tool, so nothing to inject into); `permission-gate.ts` (`applyToolGateHooks` → `ensureToolPermitted`) stamps it onto the `PermissionCheck` (a gate-populated **output** field, mirroring H1's in-place `updatedInput` application on the same object), and `ToolRegistry.execute` reads it back off the check and **appends the block to the tool's result** (string or structured, edit stats preserved) so the model reads it in the current turn right after the tool output. (2) **`beforeSubmitPrompt`** — the compose-path decision carries `injectContext`, which `runBeforeSubmitPrompt` (`agent-service.ts`) appends to the local turn as a **trailing `role: 'system'` message** alongside the `turnStart` steering (ACP / remote paths compose out-of-process and have no equivalent injection point — honoured on the local agent-loop path, the compose-path hook's home). It was originally folded into `messages[0]`; that put per-turn text at the front of the prompt and invalidated the whole cached prefix on every turn steering fired, so it now rides the operator channel _after_ the last cache breakpoint instead (#1286, `docs/prompt-caching.md`). Placement is owned by `appendOperatorInstruction` (`inject-context.ts`) rather than inlined at the call site, since it is a caching invariant worth pinning in one tested place. Still turn-local: the `role !== 'system'` filter on the returned messages strips it from persisted history exactly as before. **Async cannot inject (decision 11):** the `AsyncHookOutcome` type already excludes `injectContext` (type-level `@ts-expect-error` pinned in `async-outcome-type-excludes-decisions.test.ts`); the runtime companion `async-cannot-inject.test.ts` proves the async command interpretations (`interpretAfterToolUse`, `interpretSubagentStop`) never surface `injectContext` even when a hook prints `additionalContext` — an async follow-up is converted to a `queueMessage` (Claude's `asyncRewake` mid-turn injection is exactly the path we refuse). Contract tests: `inject-context.test.ts` (cap + spillover + system-reminder formatting), `cursor-adapter.test.ts` (additionalContext → block on toolGate incl. snake_case, 10k cap + truncation note, dropped on deny, `injectContextChars` on the spine line), `claude-adapter.test.ts` (PreToolUse additionalContext, alongside allow), `before-submit-prompt.test.ts` (additionalContext → block, dropped on halt), `permission-gate-hooks.test.ts` (block stamped onto the check on allow), `tool-registry.test.ts` (block appended to string + structured results), `async-cannot-inject.test.ts`. H3 (`haltRun` abort path) and G1 hook cards remain out of scope.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| H2 ✅ | Current-turn context injection    | `injectContext` from blocking hooks at fire point (system-reminder block); 10k cap with blob spillover; async → queued message (decision 11). **Landed:** the pure formatting + capping half is Electron-free in `packages/agent/hooks/inject-context.ts` — `buildInjectedContextBlock` wraps a hook's `injectContext` in a `<system-reminder>…</system-reminder>` block (the out-of-band instruction convention H2 introduces — no prior in-code system-reminder pattern existed), capped at `INJECT_CONTEXT_CHAR_CAP` (10 000); on overflow the block is truncated and ends with a note surfacing the true full length, and **`capInjectContext` returns the `overflow`** so nothing is lost — the full raw text already lives in the command hook's stdout blob (decision 6 / A3), which is the "blob spillover" (the spine `hook_run` decision also records `injectContextChars` = full pre-cap length). **Adapters map vendor `additionalContext` → canonical `injectContext`:** the Cursor adapter accepts `additionalContext` / `additional_context` on both the `toolGate` response (`outcomeFromResponse`) and the `beforeSubmitPrompt` response (`beforeSubmitOutcomeFromResponse`); the Claude adapter maps `hookSpecificOutput.additionalContext` on `PreToolUse` (vendor ✅, rides alongside any `permissionDecision`). Each stamps `injectContextChars` on the `hook_run` spine decision. **Two blocking fire points inject into the current turn** (not just `turnStart` assembly): (1) **`toolGate`** — `runToolGateHooks` (`tool-gate.ts`) reduces the merged `injectContext` through `buildInjectedContextBlock` and surfaces it as `HookGateDecision.injectContext` (only on a proceeding gate — a `deny` drops the tool, so nothing to inject into); `permission-gate.ts` (`applyToolGateHooks` → `ensureToolPermitted`) stamps it onto the `PermissionCheck` (a gate-populated **output** field, mirroring H1's in-place `updatedInput` application on the same object), and `ToolRegistry.execute` reads it back off the check and **appends the block to the tool's result** (string or structured, edit stats preserved) so the model reads it in the current turn right after the tool output. (2) **`beforeSubmitPrompt`** — the compose-path decision carries `injectContext`, which `runBeforeSubmitPrompt` (`agent-service.ts`) appends to the local turn as a **trailing `role: 'system'` message** alongside the `turnStart` steering (ACP / remote paths compose out-of-process and have no equivalent injection point — honoured on the local agent-loop path, the compose-path hook's home). It was originally folded into `messages[0]`; that put per-turn text at the front of the prompt and invalidated the whole cached prefix on every turn steering fired, so it now rides the operator channel _after_ the last cache breakpoint instead (#1286, `docs/prompt-caching.md`). Placement is owned by `appendOperatorInstruction` (`inject-context.ts`) rather than inlined at the call site, since it is a caching invariant worth pinning in one tested place. A trailing `system` instruction is still turn-local (the `role !== 'system'` filter strips it from persisted history); a GPT `developer` instruction is persisted in place for prefix-cache stability (decision 22, `turn-prefix-stability.test.ts`). **Async cannot inject (decision 11):** the `AsyncHookOutcome` type already excludes `injectContext` (type-level `@ts-expect-error` pinned in `async-outcome-type-excludes-decisions.test.ts`); the runtime companion `async-cannot-inject.test.ts` proves the async command interpretations (`interpretAfterToolUse`, `interpretSubagentStop`) never surface `injectContext` even when a hook prints `additionalContext` — an async follow-up is converted to a `queueMessage` (Claude's `asyncRewake` mid-turn injection is exactly the path we refuse). Contract tests: `inject-context.test.ts` (cap + spillover + system-reminder formatting), `cursor-adapter.test.ts` (additionalContext → block on toolGate incl. snake_case, 10k cap + truncation note, dropped on deny, `injectContextChars` on the spine line), `claude-adapter.test.ts` (PreToolUse additionalContext, alongside allow), `before-submit-prompt.test.ts` (additionalContext → block, dropped on halt), `permission-gate-hooks.test.ts` (block stamped onto the check on allow), `tool-registry.test.ts` (block appended to string + structured results), `async-cannot-inject.test.ts`. H3 (`haltRun` abort path) and G1 hook cards remain out of scope.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | H3 ✅ | Halt-run semantics                | `haltRun` through the abort path, allowed from async hooks (decision 12); **stale-epoch `haltRun` is a suppressed no-op** (decision 16); `stopReason` on a hook card; spine-recorded. **Landed:** halt routing is a host concern (it owns the run's `AbortController`), so it lives in `src/main/services/hooks/halt-run.ts` (execution-guidance rule 4; `packages/agent` only _carries_ the epoch on every async dispatch — C1). A run registers itself as the thread's **abort target** (`registerHaltTarget(threadId, turnTreeId, abort)`) alongside `abortMap.set` in `agent-service.ts`'s local path and clears it in the `finally` (`clearHaltTarget`, epoch-guarded like `clearActiveRunThread`), so at most one target — the _current_ turn tree — exists per thread. **Async halt (decision 12 + 16):** `requestAsyncHaltRun(record, threadId)` compares the record's emitting epoch (C1's `turnTreeId`) against the registered target; a match routes through `target.abort(reason)` (the same `controller.abort()` the Stop button uses) and returns `halted`, a mismatch — or no active run — is a **suppressed no-op** (`suppressed-stale`), never aborting a newer unrelated human turn. It reaches the abort path through the existing async outcome sink: `hookQueueOutcomeSink` (`hook-queue-channel.ts`) now routes `record.outcome.haltRun` to `requestAsyncHaltRun` (in addition to `queueMessage` → the C2 queue), and `after-tool-use.ts` wires that sink (a first-party async function hook on the mid-turn `afterToolUse` can halt; Cursor's notification-only after-events produce no `haltRun`, so it stays a no-op for them). **Blocking halt (consistent semantics):** a `toolGate` hook's `haltRun` now surfaces on `HookGateDecision.haltRun = { reason, hookId }` (attributed to the first halting hook), and `permission-gate.ts` routes it through `haltRunFromBlockingHook` (aborts the active run via `getActiveRunThread()`) **in addition** to denying the tool — a blocking hook fires synchronously in-run so it is current by construction (no epoch to be stale against). `beforeSubmitPrompt`'s `continue: false` (B1) still blocks the _submit_ before any run exists, so there is nothing to abort there — the abort path is for halts that land while a run is in flight. **`stopReason` (data ready for the G1 card):** the abort callback stashes the hook's reason; the local path's terminal `done` chunk carries it as `stopReason` via `withHookHaltStopReason` (fills only when a hook halted and the loop reported no `stopReason` of its own — never clobbering a real `end_turn`/`max_tokens`). **Spine-recorded (decision 6):** `recordHaltRun` (`hook-run-recorder.ts`) appends a zero-duration `hook_run` _effect_ line — `SpineHookRunDecision` gained `haltApplied` / `haltSuppressedStale` / `stopReason` (bounded) — distinct from the hook's own execution line's `haltRun: true` ("asked to halt"), so an applied abort and a suppressed-stale no-op are both visible in the transcript, never silent (the recorder is injectable for contract tests). The dedicated hook **card** stays G1 (not built here). Contract tests: `halt-run.test.ts` (async current-epoch halt aborts + spine `applied`; stale-epoch + no-active-run halts are suppressed no-ops + spine `suppressed`; no-`haltRun` outcome does nothing; blocking halt aborts the active run + spine `applied`; the sink routes current-epoch halt to abort and suppresses stale). H4 and G1 cards are out of scope.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | H4 ✅ | Per-hook timeout + `sessionStart` | Vendor timeout defaults per dialect; blocking host waits pause idle and hard deadlines; `sessionStart` fire-and-forget with `sessionEnv` propagation. **Landed:** **(1) Vendor timeout defaults per dialect (decision 13).** Copse's historical fixed 5s (`DEFAULT_HOOK_TIMEOUT_MS`, now only a last-resort spawn fallback) would kill real hooks. Each adapter now owns its vendor default, applied at discovery when a hook config omits `timeout`, with a per-hook `timeout` override honoured (both dialects express `timeout` in **seconds** on the wire, normalized to ms): Cursor → `CURSOR_DEFAULT_HOOK_TIMEOUT_MS` = **30_000** (vendor docs, https://cursor.com/docs/hooks); Claude → `CLAUDE_DEFAULT_HOOK_TIMEOUT_MS` = **600_000** (10-min vendor default, https://code.claude.com/docs/en/hooks). `normalizeTimeoutField` / `normalizeClaudeTimeout` parse the field (positive finite seconds → ms; else undefined → fall back to the dialect default); `DiscoveredCursorHook` / `DiscoveredClaudeHook` carry `timeoutMs`, and every `CommandHook` build site uses `h.timeoutMs ?? <dialect default>`. The Cursor test override (`setCursorHookTimeoutForTest`) resets to the vendor default. **(2) Blocking host waits pause the idle deadline and hard cap (decision 13).** `AgentRunDeadline.pause/resume` (`packages/agent/agent-loop-limits.ts`) remains **reference-counted** for the idle clock (`pauseDepth`), while `pauseForHostWait/resumeForHostWait` independently records time excluded from the hard cap; a blocking hook nested inside an already-paused tool-execution region therefore discounts only the host wait from the hard cap without re-arming the idle clock early. The deadline lives in the loop but the blocking hooks fire from host code, so a host-side registry (`src/main/services/hooks/run-deadline.ts`, mirroring `halt-run.ts`) bridges the gap: the run `registerRunDeadline(threadId, runAbort.deadline)` at start and clears it (identity-guarded) in the `finally`, and each blocking fire site wraps its `registry.emit` in `withRunDeadlinePaused(agentSession?.conversationId, …)` — `tool-gate.ts`, `before-submit-prompt.ts`, `subagent.ts`, `after-file-edit.ts`. A fire site with no registered deadline (e.g. the compose-path `beforeSubmitPrompt` before the run exists) is a transparent pass-through. **(3) `sessionStart` fire-and-forget + `sessionEnv` propagation (decision 3).** The fire site is `src/main/services/hooks/session-start.ts` (`fireSessionStartHook`, called at the top of `runAgent` gated on `cursorHooksEnabled` + `firstTurn = priorMessages.length === 0`); it dispatches through the shared detached executor via `HookRegistry.emitAsync` (per-thread cap + FIFO; carries `turnTreeId`) and is never awaited. A `sessionStart` hook's `env` output flows: adapter `interpretSessionStart` → `DialectInterpretation.sessionEnv` → `CommandHookResult.sessionEnv` → `emitAsync`'s `onAsyncOutcome` → `sessionStartOutcomeSink` → `mergeSessionEnv(threadId, env)` in the per-session store (`session-env.ts`), and the command-hook runner reads `getSessionEnv(conversationId)` and passes it to `spawnHookProcess`, which layers it onto the scrubbed child env (`hook-spawn.ts`, re-applying `COPSE_HOOK_DEPTH` last so a session var can never clobber the recursion guard) — so every **later** hook process spawned in the session inherits it. `fireSessionStartHook` `clearSessionEnv`s first so a prior conversation's vars never leak. **Cursor** parses `{ "env": {…} }` (string values only) and marshals `session_id` / `is_background_agent` / `composer_mode`; **Claude** (B4 readiness) marshals `SessionStart` with `source: 'startup'` and the **optional `model`** slug (its one agent-session event with a model field) — Claude's file-based `$CLAUDE_ENV_FILE` env path is **deferred** (only Cursor's `env` output feeds the store today). `sessionStart` is `async`/fire-and-forget, so it never yields a control-flow outcome; a crash/timeout is spine-recorded only (`SpineHookRunDecision.sessionEnvKeys` records how many vars an env-propagating start exported). `CURSOR_HOOK_EVENTS` / `CURSOR_WIRED_HOOK_EVENTS` gained `sessionStart`. Contract tests: `agent-loop-limits.test.ts` (nested ref-counted pause; unbalanced resume is a no-op), `run-deadline.test.ts` (registry host-wait pause/resume incl. throw-safety, pass-through, identity-guarded clear, and a `toolGate` blocking hook pausing the registered deadline for its whole wait), `hook-timeout-defaults.test.ts` (Cursor 30s / Claude 600s defaults + per-hook override + invalid-timeout fallback), `session-start.test.ts` (fires with session id on stdin; detached/no-drain; `env` collected; **propagates into a later hook spawn's env**; session isolation), `claude-adapter.test.ts` (SessionStart discovery + matcher source + optional-`model` marshalling). G1 cards and the F1 Copse dialect schema stay out of scope. |
 
@@ -1093,8 +1220,9 @@ Collected from design review — each of these was _almost_ a bug in the plan it
   streams a **reasoning-suppressed, tool-enabled** recovery turn — `LLMStreamOptions.suppressReasoning`
   (a best-effort provider hint: `OpenAIProvider` sends its `reasoningSuppressionBody`, set only by
   `createLocalOpenAIProvider` and the Terminal-Bench providers as `reasoning_effort: 'none'` +
-  `chat_template_kwargs.enable_thinking: false`; the native LM Studio SDK, Anthropic and hosted
-  OpenAI ignore it) under `reasoningRunawaySuppressedOutputTokens` (default 1K; tool calls are
+  `chat_template_kwargs.enable_thinking: false`; `LMStudioProvider`, whose native SDK has no such
+  field, sends that one call through the `createLocalOpenAIProvider` route `createLMStudioProvider`
+  gives it; Anthropic and hosted OpenAI ignore it) under `reasoningRunawaySuppressedOutputTokens` (default 1K; tool calls are
   exempt, so a bare tool call always lands) and a checkpoint hard max clamped to match; cut 3 ends
   the run with the give-up message and `done.stopReason = 'reasoning_runaway_exhausted'`
   (`REASONING_RUNAWAY_EXHAUSTED_STOP_REASON`), which the bench harness records as its stop reason.
@@ -1152,6 +1280,35 @@ Collected from design review — each of these was _almost_ a bug in the plan it
   streak/give-up path apply. It is disarmed while a runaway streak is active and never replaces
   the runaway path (a cross-turn circle still wins). Opt-in: the product policy does not set it;
   Terminal-Bench reports it as an explicit runtime override (`COPSE_TERMINAL_REASONING_SOFT_*`, default 768 tokens); the immutable baseline profile continues to declare no soft budget.
+- **A measured request size does not include what came after it.** The provider's input count
+  for a request covers that request only; the model's reply, the tool results and any nudge the
+  loop appends afterwards were never measured. Sizing by that count alone let the soft trim, the
+  `TRIM_CRITICAL_FILL` deferral check and the pressure signals the `stepBoundary` nudges read lag
+  one step, so a step's tool results went out untrimmed (a code review on a 65K LM Studio load
+  sent 58,757 tokens against a 49,152-token trim line). The loop therefore records each
+  measurement with the last history message its request carried (`InputMeasurement`), and
+  sizing adds the estimates of every message after it; when that message is no longer in the
+  history (trimmed, or the measurement came from a concurrent subagent's loop) sizing falls back
+  to the estimate. Pressure therefore reads one step earlier than before — it was undercounting
+  by exactly that step — so `loop-nudge` and `stuck-finalize` may fire a step sooner under real
+  pressure. Thresholds, the deferral rule and the once-per-run flags are unchanged. The
+  stuck-finalize forced turn still runs before the soft trim, so that one request can exceed the
+  trim line by a step's results.
+- **A context window given for trimming also turns on the pressure nudges.** `maxContextTokens`
+  does two things: it trims history, and it makes the pre-stream `stepBoundary` carry the
+  escalation signals `loop-nudge` and `stuck-finalize` select on. Some of their thresholds count
+  tool steps alone, whatever the fill. When headless review turns started passing a local model's
+  loaded context, so the server would not cut an oversized request from the middle, every
+  reviewer, challenger and reproducer began to get the chat agent's "Exploration is over" after
+  about 12 tool steps and a forced tool-free turn after about 18 (at a 65K load). That ended a lens
+  partway through its 20–24 steps. A Mac Studio review showed the first nudge quoted in a lens's
+  reasoning, and the trimming test sent both without failing. A host that wants the trimming
+  without the nudges passes `conversationPressureNudges: false`. The pre-stream `stepBoundary`
+  then carries no `escalation`, exactly as for a host without a window: `loop-nudge` can still
+  fire on its explore-without-read signal, `stuck-finalize` never fires, and trimming is
+  unchanged. The review's turns (`packages/review/src/turn.ts`) pass it, because each role's step
+  budget is its own. The default is unchanged for every other host, and nothing here touches the
+  continuation budget (decision 5).
 
 ## Codebase impact
 
@@ -1163,6 +1320,10 @@ modules). Complexity redistributes out of the three worst files:
   gone; the run emits one terminal `done` after the awaited post-turn orchestration). The
   dispatcher separately delays publication of that final chunk until its already-completed
   history commit and per-thread ownership release, so a renderer follow-up cannot race them.
+  Accepted transcript closing writes settle inside that ownership boundary too. A saving deadline
+  fails the caller without publishing success; issued writes retain the lease and exclude retries
+  until they actually settle. A timeout is not filesystem cancellation. An attaching window uses
+  the matching pre-terminal runtime checkpoint until held terminal chunks are published.
 - `run-agent-loop.ts` loses inline nudge conditions/injection at ~6 points (E1) and
   becomes a cleaner state machine.
 - `permission-gate.ts` stops accreting per-consumer integrations (#879's
@@ -1197,12 +1358,38 @@ Git hook process's sandbox. See `docs/shell-permissions.md#native-commits-and-si
 
 `send_thread_prompt` is a machine submission surface, authorized by a separate durable
 send grant on the source thread. It enters the destination's pending-message queue with
-`kind: 'machine'` provenance. These queued items consume the same continuation budget as
-hook-originated items (decision 5), never start a human turn tree, never interrupt an
+`kind: 'machine'` provenance and the reserved `thread:<sourceThreadId>` operation namespace.
+These items carry a host-bound sender scope and consume a separate allowance of
+five prompts per destination, per sender user turn (decision 5, amended 1 November 2026).
+Main computes the scope in `peerPromptSender` from its own run identity: the sender's
+turn-tree ID, or `null` with the sender thread as the fallback for a run without one
+(decision 5, amended 20 November 2026). A self-started ACP turn carries the turn tree of
+the task it resumes when a dispatch established the thread's epoch. In a thread without
+one, such as a headless automation's, it carries none and uses the same fallback as the
+headless run: `claimAgentInitiatedTurn` never returns the thread-id key it charges as a
+turn tree (amended 21 November 2026).
+Metadata `crossThreadPromptCounts` keys each count by the JSON-encoded sender ID and
+sender turn-tree ID; it survives reloads and destination human submissions. Each sender
+and new sender root has its own allowance for every destination. Charging happens at drain
+time; busy rejections and cancelled protected entry refund only that drain's recorded
+charge in the same scope. Direct/manual submissions without a charge never refund
+other spend, and a changed count or self-continuation epoch is not refunded by a late
+failure. Legacy prompts without a sender epoch
+retain the old `crossThreadPromptsUsed` destination counter. Exhaustion holds further
+prompts from that sender turn with an allowance-specific note; new sender turns can drain
+past those held prompts. Human release resets only the selected scope. Neither reloads
+nor interleaved old/new sender prompts replenish an existing scope. Hooks and human
+prompts may still drain. A destination without any epoch inherits the sender's existing
+root so machine runs cannot mint fresh outgoing allowances; a fallback-scoped prompt has
+no root to give, so the destination stays without one. Incoming prompts never reset
+self-continuation spend or replace an existing destination epoch, never interrupt an
 active run, and respect held/paused queues. The renderer remains the queue writer; the
 turn a drained item starts is written by main like any dispatched turn (`client-server-split.md`
 step 1a).
 Sending does not transfer the source's read or send grants to the destination.
+Delegated subthread prompts use the `subthread:<parentThreadId>` namespace instead. They
+carry no sender turn-tree ID, inherit no epoch and stay on the destination's
+self-continuation budget, including its refund when a revoked prompt is held.
 
 ### Mobile human submissions (26 September 2026)
 

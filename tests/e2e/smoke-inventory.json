@@ -105,6 +105,10 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/credential-broker/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/isolated-desktop/",
       "smoke": null
     },
@@ -126,6 +130,14 @@
     },
     {
       "prefix": "src/main/services/exec/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/execution-runtime/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/external-sessions/",
       "smoke": null
     },
     {
@@ -189,6 +201,10 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/ssh-worker/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/ssh-workspace/",
       "smoke": null
     },
@@ -208,6 +224,14 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/turn-host/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/turn-worker/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/video/",
       "smoke": null
     },
@@ -221,6 +245,10 @@
     },
     {
       "prefix": "src/main/services/web-search/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/worker-protocol/",
       "smoke": null
     },
     {
@@ -297,7 +325,7 @@
       "prefix": "src/renderer/views/pr-pane.ts",
       "smoke": ["tests/e2e/pr-panel-activity.e2e.ts"],
       "evidence": {
-        "tests/e2e/pr-panel-activity.e2e.ts": "selector txt:Open pull requests, cls:pr-detail-section, txt:comments, cls:pr-viewer-title, cls:pr-open-external-btn, cls:pr-activity, cls:code-block-copy, cls:pr-section-count, cls:pr-viewer-description, cls:pr-viewer-files, txt:checks, cls:pr-list-title, cls:pr-pane-refresh-btn in src/renderer/views/pr-pane.ts"
+        "tests/e2e/pr-panel-activity.e2e.ts": "selector cls:pr-detail-section, txt:comments, cls:pr-viewer-title, cls:pr-activity, cls:pr-open-external-btn, cls:code-block-copy, cls:pr-section-count, cls:pr-viewer-description, cls:pr-viewer-files, txt:checks, cls:pr-list-title, cls:pr-pane-refresh-btn in src/renderer/views/pr-pane.ts"
       }
     },
     {

@@ -1,3 +1,4 @@
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import type { AcpTranscriptCheckpoint } from './acp-transcript-checkpoint.ts'
 import type { AcpAgentSpawnConfig, AcpTransportFactory, OpenAcpSession } from './acp-client.ts'
 import {
@@ -23,6 +24,7 @@ import { perfSpan } from '../diagnostics/perf-trace.ts'
 import { acpSessionActivity } from './acp-session-activity.ts'
 import { registerAcpSessionProcess } from './acp-process-registry.ts'
 import { errorMessage } from '@shared/errors.ts'
+import type { AcpTurnEndReason } from './turn-end.ts'
 
 /**
  * Per-thread pool of persistent ACP sessions (issue #605).
@@ -82,6 +84,27 @@ export interface AcquireAcpSessionOptions {
   createTransport?: AcpTransportFactory | undefined
   /** Cancels run-owned startup prompts while opening a fresh transport. */
   signal?: AbortSignal | undefined
+  /**
+   * The thread's durable link to an agent session that this run of Copse has
+   * not attached yet, such as a session imported from the agent's own CLI.
+   * Consulted only when the pool has no live or remembered session for the
+   * thread.
+   */
+  storedSession?: AcpStoredSession | undefined
+}
+
+/** A thread's saved link to an agent session, kept beside the thread. */
+export interface AcpStoredSession {
+  load: () => Promise<{
+    sessionId: string
+    cwd: string
+    /** How much of the thread's history the session holds; absent when unknown. */
+    transcriptCheckpoint?: AcpTranscriptCheckpoint
+  } | null>
+  /** The agent took the session back: keep the link, under the id it now uses. */
+  keep: (sessionId: string) => Promise<void>
+  /** The agent could not take it back: forget the link and go on from the transcript. */
+  drop: () => Promise<void>
 }
 
 const IDLE_MS = 10 * 60 * 1000
@@ -92,10 +115,12 @@ const MAX_WARM_IDLE_SESSIONS = 4
 const WARM_IDLE_GRACE_MS = 60 * 1000
 
 /**
- * How long an agent process must run before descriptor exhaustion reads as
- * something it did to itself. Past this age it plausibly leaked its way to the
- * ceiling, so a replacement — starting from an empty descriptor table — is
- * worth spawning. Under it, the process was in trouble almost from birth.
+ * How long an agent process must have run when it reports descriptor
+ * exhaustion for the fault to read as something it did to itself. Past this
+ * age it plausibly leaked its way to the ceiling, so a replacement — starting
+ * from an empty descriptor table — is worth spawning. Under it, the process was
+ * in trouble almost from birth. Measured at the fault, not at the next turn:
+ * turns are usually minutes apart, which would make every fault look old.
  */
 const FAULT_REPLACE_MIN_AGE_MS = 60 * 1000
 
@@ -103,8 +128,9 @@ const FAULT_REPLACE_MIN_AGE_MS = 60 * 1000
  * Threads whose last agent process was replaced over a fault it hit young, and
  * so must not be replaced again for the same thing: a fresh process was already
  * tried and did no better, which means the ceiling both started from is the
- * problem and respawning is just churn. Cleared whenever a process survives
- * past {@link FAULT_REPLACE_MIN_AGE_MS}, so a slow leak keeps being repaired.
+ * problem and respawning is just churn. Cleared whenever a process faults only
+ * after surviving past {@link FAULT_REPLACE_MIN_AGE_MS}, so a slow leak keeps
+ * being repaired.
  */
 const youngFaultReplaced = new Set<string>()
 
@@ -346,15 +372,26 @@ async function acquireAcpSessionUnlocked(
     // resume path below hands the same agent session to the fresh process, so
     // the descriptors come back without the thread losing the agent's memory.
     const fault = existing.open.resourceFault()
-    const leakedIntoIt = Date.now() - existing.openedAt >= FAULT_REPLACE_MIN_AGE_MS
+    const leakedIntoIt =
+      fault !== null && fault.observedAt - existing.openedAt >= FAULT_REPLACE_MIN_AGE_MS
+    // Work the process is still doing dies with it: a background tool the last
+    // turn started, or a turn the agent began on its own. The idle reaper
+    // protects the same work, so the swap waits for a turn where it is quiet.
+    const busy = fault !== null && sessionHasActiveTurn(existing)
     // A faulted process never serves another turn if a fresh one could do
     // better — the user's next prompt would go to an agent that cannot open a
     // file. The one case where it is kept is when a replacement was already
     // tried for this thread and ran out just as fast: nothing Copse spawns will
     // clear that, so the alternative to reusing it is refusing to run at all.
-    const replaceable = fault !== null && (leakedIntoIt || !youngFaultReplaced.has(opts.threadId))
+    const replaceable =
+      fault !== null && !busy && (leakedIntoIt || !youngFaultReplaced.has(opts.threadId))
     if (leakedIntoIt) youngFaultReplaced.delete(opts.threadId)
-    if (fault && !replaceable) {
+    if (fault && busy) {
+      console.warn(
+        `[acp-pool] keeping thread ${opts.threadId}'s agent process for now: it reported ` +
+          `${fault.code}, but work it started is still running`,
+      )
+    } else if (fault && !replaceable) {
       noteUnrepairableOpenFileFault(opts.config.command, fault)
       if (!ceilingWarned) {
         ceilingWarned = true
@@ -391,8 +428,33 @@ async function acquireAcpSessionUnlocked(
   // A different agent (or host) never inherits the session: that is a
   // conversation handed to someone else, which the transcript preamble covers.
   const candidate = carryOverCandidates.get(opts.threadId)
-  const carryOver = candidate?.lineage === lineage ? candidate : undefined
+  let carryOver: CarryOverCandidate | undefined =
+    candidate?.lineage === lineage ? candidate : undefined
   if (candidate && !carryOver) carryOverCandidates.delete(opts.threadId)
+  // Nothing in memory: the thread may still be linked to a session from before
+  // this run (an imported CLI session). A remote agent's sessions live on its
+  // host, which a local link cannot name.
+  let fromStoredSession = false
+  if (!candidate && opts.storedSession && spawnConfigSshTarget(opts.config) === null) {
+    const stored = await opts.storedSession.load().catch((err: unknown) => {
+      console.warn(
+        `[acp-pool] could not read thread ${opts.threadId}'s saved agent session: ${errorMessage(err)}`,
+      )
+      return null
+    })
+    if (stored) {
+      carryOver = {
+        lineage,
+        sessionId: stored.sessionId,
+        cwd: stored.cwd,
+        hasHistory: true,
+        ...(stored.transcriptCheckpoint
+          ? { transcriptCheckpoint: stored.transcriptCheckpoint }
+          : {}),
+      }
+      fromStoredSession = true
+    }
+  }
 
   // Bridge before spawn: a sandboxed agent's seatbelt profile must include
   // loopback at spawn time when the bridge will be offered (#602). The abort
@@ -402,7 +464,8 @@ async function acquireAcpSessionUnlocked(
   // exists (#771): the bridge listens on THIS machine's loopback, which the
   // remote host cannot reach, and handing its URL + bearer token to the remote
   // process would expose the token to whatever listens on that port there.
-  const remote = spawnConfigSshTarget(opts.config) !== null
+  // So does one Copse's worker on an SSH host runs: it is on that host too.
+  const remote = spawnConfigSshTarget(opts.config) !== null || sshHostWorkerLabel() !== null
   const shareNetworkScope = !remote && willSandboxAcpAgent(opts.config.sandbox)
   // A bridge that fails to start used to resolve to null silently, which is
   // indistinguishable from an agent that simply was not offered one — the
@@ -490,6 +553,16 @@ async function acquireAcpSessionUnlocked(
     throw err
   }
   carryOverCandidates.delete(opts.threadId)
+  if (fromStoredSession && opts.storedSession) {
+    const stored = opts.storedSession
+    await (open.resumed ? stored.keep(open.session.sessionId) : stored.drop()).catch(
+      (err: unknown) => {
+        console.warn(
+          `[acp-pool] could not update thread ${opts.threadId}'s saved agent session: ${errorMessage(err)}`,
+        )
+      },
+    )
+  }
 
   const unregisterProcess = registerAcpSessionProcess({
     threadId: opts.threadId,
@@ -515,7 +588,7 @@ async function acquireAcpSessionUnlocked(
       // reap, acquire or checkout change asks again, and so either confirms
       // the writer stopped or reports why it still cannot.
       if (disposal) return disposal
-      open.agentInitiated?.end()
+      open.agentInitiated?.end('session-closed')
       const agentDisposal = open.dispose()
       bridgeAbort.abort()
       disposal = Promise.all([agentDisposal, bridge?.close() ?? Promise.resolve()])
@@ -578,13 +651,14 @@ export type IdleAcpSessionResult<T> = { status: 'busy' } | { status: 'released';
 export function withIdleAcpSession<T>(
   threadId: string,
   operation: () => Promise<T>,
+  options: { toolsStaleAfterMs?: number } = {},
 ): Promise<IdleAcpSessionResult<T>> {
   // Startup can be waiting for a user. An automatic cleanup must neither wait
   // for that approval nor queue an unconditional close behind it.
   if (threadOperations.has(threadId)) return Promise.resolve({ status: 'busy' })
   return runThreadOperation(threadId, async () => {
     const entry = pool.get(threadId)
-    if (entry && sessionHasActiveTurn(entry)) return { status: 'busy' }
+    if (entry && sessionHasActiveTurn(entry, options.toolsStaleAfterMs)) return { status: 'busy' }
     // The guard and connection close run synchronously, before the first
     // disposal await. No update can start a turn between them.
     if (entry) {
@@ -597,23 +671,37 @@ export function withIdleAcpSession<T>(
   })
 }
 
-function sessionHasActiveTurn(entry: PooledAcpSession): boolean {
+/**
+ * Whether the session still works. `toolsStaleAfterMs` stops counting tool
+ * calls it reported once it has been quiet that long: an agent can leave one
+ * unsettled for good, and another process must not be shut out for good.
+ */
+function sessionHasActiveTurn(entry: PooledAcpSession, toolsStaleAfterMs?: number): boolean {
+  const tools = acpSessionActivity(entry.open)
   return (
     entry.open.updates.hasPendingUpdates() ||
     entry.open.turnStop !== null ||
     entry.open.agentInitiated?.isActive() === true ||
     entry.open.agentInitiatedCancel !== undefined ||
-    acpSessionActivity(entry.open).hasPendingTools
+    (tools.hasPendingTools &&
+      (toolsStaleAfterMs === undefined || Date.now() - tools.lastUpdateAt < toolsStaleAfterMs))
   )
 }
+
+/** How long a quiet agent's unsettled tool calls hold it for another process. */
+export const ACP_TOOLS_STALE_MS = 30 * 60_000
 
 /**
  * Stop the turn a thread's agent started on its own, if one is running. Stop
  * otherwise only reaches runs Copse dispatched. Returns whether one was stopped.
+ * Pass `'send-now'` when send-now, not Stop, interrupts it.
  */
-export function cancelAgentInitiatedAcpTurn(threadId: string): boolean {
+export function cancelAgentInitiatedAcpTurn(
+  threadId: string,
+  reason: AcpTurnEndReason = 'stopped',
+): boolean {
   const entry = pool.get(threadId)
-  return entry ? cancelAgentInitiatedTurn(entry.open) : false
+  return entry ? cancelAgentInitiatedTurn(entry.open, undefined, reason) : false
 }
 
 /** Runtime ownership includes self-started turns and tools reported between prompts. */
@@ -621,6 +709,41 @@ export function hasActiveAcpTurn(threadId: string): boolean {
   if (threadOperations.has(threadId)) return true
   const entry = pool.get(threadId)
   return entry !== undefined && sessionHasActiveTurn(entry)
+}
+
+/**
+ * Let the thread's agent go unless it still works: for a turn of the thread
+ * that runs in another process (`acp-session-owner.ts`). Whether none is left.
+ */
+export async function releaseIdleAcpSession(threadId: string): Promise<boolean> {
+  // A reap or an eviction may be under way; one waiting on the user (an
+  // agent's startup approval) is not waited out.
+  const pending = threadOperations.get(threadId)
+  if (pending !== undefined) {
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      pending,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RELEASE_SETTLE_MS)
+      }),
+    ])
+    clearTimeout(timer)
+  }
+  const released = await withIdleAcpSession(threadId, () => Promise.resolve(), {
+    toolsStaleAfterMs: ACP_TOOLS_STALE_MS,
+  })
+  return released.status === 'released'
+}
+
+/** How long a release waits for the thread's agent operation under way. */
+const RELEASE_SETTLE_MS = 2_000
+
+/** Whether any pooled agent still works: a turn, one it started itself, or tools it reported. */
+export function anyActiveAcpTurn(): boolean {
+  if (threadOperations.size > 0) return true
+  for (const entry of pool.values())
+    if (sessionHasActiveTurn(entry, ACP_TOOLS_STALE_MS)) return true
+  return false
 }
 
 /** Revoke every self-started turn's bridge authority before app teardown awaits IO. */

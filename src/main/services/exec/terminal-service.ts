@@ -299,24 +299,38 @@ function attachPtyHandlers(
   session.listeners = { onData, onExit }
 }
 
+type TerminalConfinement = 'project' | 'unconfined'
+
 async function spawnShell(
   owner: TerminalOwner,
   cols: number,
   rows: number,
-  meta?: TerminalSessionMeta,
-  executionRoot?: string,
+  meta: TerminalSessionMeta | undefined,
+  executionRoot: string | undefined,
+  confinement: TerminalConfinement,
 ): Promise<TerminalSession> {
-  const shell = defaultShell()
+  const confined = confinement === 'project'
+  // A project terminal does not run the user's host shell startup scripts.
+  // The native full-access terminal still uses their selected login shell.
+  const shell = confined ? '/bin/bash' : defaultShell()
   const cwd = meta?.executionTarget === 'local' ? homedir() : sessionCwd(executionRoot)
+  const env = {
+    ...envForRendererChildProcess(),
+    ...(confined
+      ? { BASH_SILENCE_DEPRECATION_WARNING: '1', HISTFILE: '/dev/null' }
+      : terminalHistoryEnv(shell, meta?.projectId)),
+  }
   const ptyProcess = await spawnPtyInProjectSandbox(shell, {
     cols,
     rows,
     cwd,
-    ...(meta?.executionTarget === 'local' ? { executionTarget: { kind: 'local' } } : {}),
-    env: { ...envForRendererChildProcess(), ...terminalHistoryEnv(shell, meta?.projectId) },
-    // User-initiated Shells tabs run outside the project seatbelt; agent shell
-    // confinement stays on run_shell / run_background (#662, #812).
-    unsandboxed: true,
+    ...(confined || meta?.executionTarget === 'local'
+      ? { executionTarget: { kind: 'local' } }
+      : {}),
+    env,
+    ...(confined ? { shellArgs: ['--noprofile', '--norc', '-i'] } : {}),
+    requireSandbox: confined,
+    unsandboxed: !confined,
   })
 
   const session: TerminalSession = {
@@ -342,8 +356,9 @@ export async function createTerminalSession(
   rows = DEFAULT_ROWS,
   meta?: TerminalSessionMeta,
   executionRoot?: string,
+  confinement: TerminalConfinement = 'unconfined',
 ): Promise<string> {
-  const session = await spawnShell(owner, cols, rows, meta, executionRoot)
+  const session = await spawnShell(owner, cols, rows, meta, executionRoot, confinement)
   // First session for this owner becomes active until the UI focuses another.
   if (!activeByOwner.has(owner.id)) activeByOwner.set(owner.id, session.id)
   return session.id

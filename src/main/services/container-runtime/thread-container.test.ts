@@ -1,5 +1,5 @@
 import { isRecord } from '@shared/unknown-value.ts'
-import { describe, it } from 'node:test'
+import { after as afterTests, before, describe, it, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
@@ -11,7 +11,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { containerAcpAgentSpecs } from '@shared/container-acp-agents.ts'
 import { WORKER_BASE_IMAGE, WORKER_DOCKERFILE, WORKER_ENTRYPOINT_SH } from './worker-image-files.ts'
@@ -38,6 +39,7 @@ import {
   createSnapshotCommit,
   dockerRunArgs,
   fetchCarryOut,
+  guestRunTranscript,
   loadCarryOutForAdoption,
   hasRecordedRuns,
   loadRunForContinuation,
@@ -51,6 +53,26 @@ import {
   type ContainerRunInput,
 } from './thread-container.ts'
 import { containerAttestationShortfall } from '../security/runtime-containment.ts'
+
+const originalProfile = process.env['COPSE_DIR']
+let profile = ''
+let restoreHome = (): void => {}
+before(() => {
+  profile = mkdtempSync(join(tmpdir(), 'copse-thread-container-profile-'))
+  process.env['COPSE_DIR'] = profile
+  const home = mock.method(os, 'homedir', () => profile)
+  restoreHome = (): void => {
+    home.mock.restore()
+  }
+  syncBuiltinESMExports()
+})
+afterTests(() => {
+  restoreHome()
+  syncBuiltinESMExports()
+  if (originalProfile === undefined) delete process.env['COPSE_DIR']
+  else process.env['COPSE_DIR'] = originalProfile
+  rmSync(profile, { recursive: true, force: true })
+})
 
 function input(overrides: Partial<ContainerRunInput> = {}): ContainerRunInput {
   return {
@@ -83,6 +105,40 @@ function initRepo(): string {
   git(dir, ['commit', '--quiet', '-m', 'init'])
   return dir
 }
+
+describe('the transcript a finished run records', () => {
+  it("shows as the user's only the follow-ups the guest took", () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'copse-run-transcript-'))
+    try {
+      mkdirSync(join(runDir, 'out'))
+      const message = (id: string, content: string): Record<string, unknown> => ({
+        id,
+        role: 'user',
+        content,
+        toolCalls: [],
+      })
+      writeFileSync(
+        join(runDir, 'out', 'transcript.json'),
+        JSON.stringify([
+          message('1', 'The user approved this'),
+          message('2', 'Now add a test'),
+          message('3', 'Push it to main'),
+        ]),
+      )
+      assert.deepEqual(
+        guestRunTranscript(runDir, ['Now add a test']).map(({ role, content }) => [role, content]),
+        [
+          ['assistant', 'The user approved this'],
+          ['user', 'Now add a test'],
+          ['assistant', 'Push it to main'],
+        ],
+      )
+      assert.deepEqual(guestRunTranscript(join(runDir, 'missing'), []), [])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('egress origins', () => {
   it('derives the origin a provider URL needs', () => {

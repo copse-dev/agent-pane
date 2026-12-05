@@ -2,7 +2,7 @@ import '../../../tests/setup-dom.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createStore } from '@shared/store/store.ts'
-import type { ForkedHistoryResult } from '@shared/types'
+import type { ForkedHistoryResult, Thread } from '@shared/types'
 import type { ThreadBacklink } from '@shared/threads/thread-links.ts'
 import type { DecisionEvent } from '@shared/threads/decision-log.ts'
 import type { ContextPermissionSnapshot } from '@shared/types/context-permissions.ts'
@@ -270,8 +270,13 @@ test('the mounted pane renders the active thread, uses one header, and starts a 
       ...base.threads,
       backlinks: (): Promise<ThreadBacklink[]> =>
         Promise.resolve([{ threadId: 'other', title: 'Mentions this' }]),
-      fork: (...args: [string, string, string, string?]): Promise<ForkedHistoryResult> => {
-        forks.push(args.map(String))
+      fork: (
+        projectId: string,
+        source: string,
+        target: Thread,
+        through?: string,
+      ): Promise<ForkedHistoryResult> => {
+        forks.push([projectId, source, target.id, String(through)])
         return Promise.resolve({ source: 'rebuilt', messageCount: 2 })
       },
     },
@@ -558,6 +563,28 @@ test('Context shows this thread’s saved read and send grants and revokes each 
           subject: 'https://denied.example:443',
           threadId: id,
         },
+        // Execution-audit lines record effects, not decisions: they must not
+        // push the denial out of the list or inflate its count.
+        ...[
+          'runtime-state',
+          'process-run',
+          'process-exit',
+          'execution-grant',
+          'credential-use',
+          'network-access',
+        ].map((kind, index): DecisionEvent => ({
+          v: 1,
+          type: 'decision',
+          id: `p${String(index)}`,
+          at: 2 + index,
+          kind,
+          actor: 'system',
+          verdict: kind.startsWith('process') || kind === 'runtime-state' ? 'observed' : 'allowed',
+          subject: kind.startsWith('process')
+            ? 'shell command (arguments omitted)'
+            : 'GET api.github.com',
+          threadId: id,
+        })),
       ],
     },
     threadPrompts: {
@@ -597,6 +624,10 @@ test('Context shows this thread’s saved read and send grants and revokes each 
     viewer.querySelector('[data-context-section="decisions"]')?.textContent ?? '',
     /https:\/\/denied.example:443webdenied/,
   )
+  const decisionsText =
+    viewer.querySelector('[data-context-section="decisions"]')?.textContent ?? ''
+  assert.doesNotMatch(decisionsText, /observed|process-run|credential-use|api\.github\.com/)
+  assert.match(decisionsText, /Showing the latest 1 of 1 recorded decisions/)
   const revokePort = viewer.querySelector<HTMLButtonElement>('[data-action="revoke-port-binding"]')
   assert.ok(revokePort)
   assert.match(revokePort.title, /Stop running tasks separately/)

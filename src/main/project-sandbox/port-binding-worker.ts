@@ -1,7 +1,8 @@
 /**
- * Own ASRT for one approved loopback-binding background task. ASRT's proxy
- * allowlist is process-global, so the task must not share the main process's
- * manager with unrelated, already-running contained commands.
+ * Own ASRT for one approved loopback-binding background task, or for one
+ * network-scoped command (`network-scoped-shell.ts`). ASRT's proxy allowlist is
+ * process-global, so either must not share the main process's manager with
+ * unrelated, already-running contained commands.
  *
  * The worker and its command stay in one process group. The parent's normal
  * background-task stop/timeout signal therefore reaches the complete tree.
@@ -9,8 +10,12 @@
 import { spawn } from 'node:child_process'
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime'
 import { errorMessage } from '@shared/errors.ts'
-import { envForRendererChildProcess } from '../services/exec/child-process-env.ts'
-import { baseSandboxConfig, ensureWorkspaceTmpDir } from './config.ts'
+import {
+  envForContainedChildProcess,
+  envForRendererChildProcess,
+} from '../services/exec/child-process-env.ts'
+import { scopedNetworkEnv } from '../services/security/scoped-network-env.ts'
+import { baseSandboxConfig } from './config.ts'
 import { acquireSandboxNetworkScope } from './network-scope.ts'
 import { isSpawnableWorkingDirectory } from './spawn-cwd.ts'
 import {
@@ -69,12 +74,16 @@ async function main(): Promise<void> {
     {
       domains: network.allowedDomains,
       allowLocalBinding: network.allowLocalBinding,
-      label: `background task: ${request.command}`,
+      label: network.allowLocalBinding
+        ? `background task: ${request.command}`
+        : `network-scoped command: ${request.command}`,
     },
     { logChanges: false },
   )
   try {
-    const tmpDir = sandboxTmpDirFor(overlay, ensureWorkspaceTmpDir())
+    // The host cannot reconstruct main's thread assignment. Reuse main's choice
+    // when the overlay permits it; read-only overlays keep ASRT's fallback.
+    const tmpDir = sandboxTmpDirFor(overlay, request.tmpDir)
     const { argv, env } = await withSandboxWrapTmpDir(tmpDir, () =>
       SandboxManager.wrapWithSandboxArgv(
         request.command,
@@ -94,14 +103,35 @@ async function main(): Promise<void> {
       if (key === PORT_BINDING_REQUEST_ENV || key === 'ELECTRON_RUN_AS_NODE') continue
       baseEnv[key] = value
     }
+    // Strip inherited and arbitrary caller credentials first. Rebuild only the
+    // separately parsed Main-owned Git scope after that boundary; generic env
+    // fields cannot preserve a token or generated credential-helper config.
+    const scopedGitEnv = request.scopedGit
+      ? scopedNetworkEnv(
+          {
+            github: request.scopedGit.githubToken !== null,
+            disableGitHooks: request.scopedGit.disableGitHooks,
+            hooksPath: request.scopedGit.hooksPath,
+            programs: request.scopedGit.usesGh ? ['gh', 'git'] : ['git'],
+            githubRepos: request.scopedGit.githubRepos,
+          },
+          { githubToken: request.scopedGit.githubToken },
+        )
+      : {}
     const child = spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
       cwd: request.cwd,
       env: withSandboxShellPath(
-        withSandboxTmpEnv({ ...envForRendererChildProcess(baseEnv), ...request.env }, tmpDir),
+        withSandboxTmpEnv(
+          {
+            ...envForContainedChildProcess(envForRendererChildProcess(baseEnv), request.env),
+            ...scopedGitEnv,
+          },
+          tmpDir,
+        ),
       ),
       // Keep stdin open for watchers such as esbuild that exit on EOF. The
       // worker never forwards user input; this pipe carries no data.
-      stdio: ['pipe', 'inherit', 'inherit'],
+      stdio: [request.closeStdin === true ? 'ignore' : 'pipe', 'inherit', 'inherit'],
       detached: false,
     })
     let exiting = false

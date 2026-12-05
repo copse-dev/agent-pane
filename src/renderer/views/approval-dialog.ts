@@ -2,7 +2,11 @@ import { renderMarkdown } from '@copse/streaming-markdown'
 import { el, qsRequired } from '../dom/helpers.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
 import { sameItems, type AppStore } from '@shared/store/store.ts'
-import { isSettingsDialogOpen, onSettingsDialogClose } from './settings-dialog.ts'
+import {
+  closeSettingsDialog,
+  isSettingsDialogOpen,
+  onSettingsDialogClose,
+} from './settings-dialog.ts'
 import { setAttentionThreads } from '../controller/attention.ts'
 import { attentionThreadId, proposingThreadId, threadRelationsKey } from '../controller/projects.ts'
 import { sideChatPromptOrigin } from '../controller/side-chat.ts'
@@ -232,6 +236,20 @@ export function mountApprovalDialog(
     el('input', { type: 'checkbox', class: 'approval-remember-input' }),
     'Always allow this tool',
   )
+  // Shown when workspace trust is the only reason a shell prompt is asking, so
+  // the user can see why and fix the cause instead of answering every command.
+  const trustOfferText = el('span', { class: 'approval-trust-offer-text' })
+  const trustOfferButton = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary approval-trust-offer-btn' },
+    'Trust project…',
+  )
+  const trustOffer = el(
+    'div',
+    { class: 'approval-trust-offer', hidden: '' },
+    trustOfferText,
+    trustOfferButton,
+  )
   const turnTreeLeaseLabel = el(
     'label',
     { class: 'approval-remember approval-turn-tree' },
@@ -274,6 +292,7 @@ export function mountApprovalDialog(
     heading,
     origin,
     items,
+    trustOffer,
     rememberLabel,
     turnTreeLeaseLabel,
     uiActions(approveOnceButton, approveButton, rejectButton, {
@@ -287,6 +306,18 @@ export function mountApprovalDialog(
   // isolation have no app shell, so body is the harmless fallback host.
   const chatPane = document.getElementById('pane-chat') ?? document.body
   chatPane.append(chatScrim, dialog)
+  const settingsPending = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary approval-settings-pending', hidden: '' },
+    'Review approval',
+  )
+  const settingsDialog = document.getElementById('settings-dialog')
+  settingsDialog
+    ?.querySelector('.settings-header')
+    ?.insertBefore(settingsPending, settingsDialog.querySelector('#settings-close'))
+  settingsPending.addEventListener('click', () => {
+    closeSettingsDialog()
+  })
 
   const rememberInput = qsRequired<HTMLInputElement>(rememberLabel, '.approval-remember-input')
   const turnTreeLeaseInput = qsRequired<HTMLInputElement>(
@@ -323,6 +354,7 @@ export function mountApprovalDialog(
     turnTreeLeaseLabel: string | undefined
     turnTreeLeaseDefault: boolean | undefined
     turnTreeLeaseSubject: string | undefined
+    workspaceTrustOffer: { root: string } | undefined
     receivedAt: number
     /** Arrival order; the clock alone ties within a millisecond. */
     arrival: number
@@ -346,6 +378,10 @@ export function mountApprovalDialog(
   let cancelSettle: (() => void) | null = null
   /** Whether the user expanded a collapsed body on the open prompt. */
   let detailsExpanded = false
+  /** Project roots trusted from a prompt in this window, so the offer turns into a confirmation. */
+  const trustedFromPrompt = new Set<string>()
+  /** True while a trust-from-prompt request is in flight. */
+  let trustingFromPrompt = false
   function closeDialog(): void {
     dialog.close()
     chatScrim.hidden = true
@@ -408,8 +444,22 @@ export function mountApprovalDialog(
     // A side chat's request flags its parent: the side chat has no sidebar row.
     const waiting = queue
       .map((req) => (req.threadId ? attentionThreadId(store, req.threadId) : undefined))
-      .filter((id): id is string => !!id && (hidden || id !== activeThreadId))
+      .filter(
+        (id): id is string => !!id && (hidden || isSettingsDialogOpen() || id !== activeThreadId),
+      )
     setAttentionThreads(store, 'approval', waiting)
+    // Requests that would surface over the thread on screen (see isShowable),
+    // including those from a thread it proposed, but Settings is holding back.
+    const hiddenBySettings = queue.filter(
+      (req) =>
+        !req.showWhileSettingsOpen &&
+        (!req.threadId ||
+          attentionThreadId(store, req.threadId) === activeThreadId ||
+          (activeThreadId !== null && proposingThreadId(store, req.threadId) === activeThreadId)),
+    ).length
+    settingsPending.hidden = !isSettingsDialogOpen() || hiddenBySettings === 0
+    settingsPending.textContent =
+      hiddenBySettings === 1 ? 'Review approval' : `Review ${String(hiddenBySettings)} approvals`
     // Every queue/batch mutation ends here, so this is the one place the
     // pending set is announced to other surfaces.
     for (const listener of [...changeListeners]) listener()
@@ -597,6 +647,14 @@ export function mountApprovalDialog(
     const showOnce = onceLabel !== '' && (!collapseDetails || detailsExpanded)
     approveOnceButton.hidden = !showOnce
     if (showOnce) approveOnceButton.textContent = onceLabel
+    // When both scopes are visible, emphasize the narrower, once-only answer.
+    // Collapsed read-access prompts keep their sole visible action primary.
+    approveOnceButton.classList.toggle('ui-btn-primary', showOnce)
+    approveOnceButton.classList.toggle('ui-btn-secondary', !showOnce)
+    approveButton.classList.toggle('ui-btn-primary', !showOnce)
+    approveButton.classList.toggle('ui-btn-secondary', showOnce)
+
+    renderTrustOffer()
 
     // A two-tier prompt owns the remember channel through its buttons, so the
     // checkbox stays out of the way rather than offering a second, conflicting
@@ -631,6 +689,60 @@ export function mountApprovalDialog(
       // Sandboxed approval includes bounded retries by default. Outside-sandbox
       // retries remain explicit, and mixed-command batches hide the grant above.
       turnTreeLeaseInput.checked = batch.every((request) => request.turnTreeLeaseDefault === true)
+    }
+  }
+
+  /**
+   * The offer to trust a project is shown only when every request on screen
+   * carries it for the same root: one button trusts one project, and a mixed
+   * batch would otherwise imply trusting fixes prompts it does not.
+   */
+  function sharedTrustOffer(): { id: string; root: string } | null {
+    const first = batch[0]
+    const root = first?.workspaceTrustOffer?.root
+    if (!first || root === undefined) return null
+    return batch.every((req) => req.workspaceTrustOffer?.root === root)
+      ? { id: first.id, root }
+      : null
+  }
+
+  function renderTrustOffer(): void {
+    const offer = sharedTrustOffer()
+    trustOffer.hidden = offer === null
+    if (offer === null) return
+    const trusted = trustedFromPrompt.has(offer.root)
+    trustOfferText.textContent = trusted
+      ? 'Project trusted. Commands like this will run without asking from now on; approve or reject this one.'
+      : "Copse is asking because this project isn't trusted. In a trusted project, commands like this run without asking."
+    trustOfferButton.hidden = trusted
+    trustOfferButton.disabled = trustingFromPrompt
+  }
+
+  async function trustFromPrompt(): Promise<void> {
+    const offer = sharedTrustOffer()
+    if (offer === null || trustingFromPrompt) return
+    // Main reads the name and `sandbox: false` hooks from the root this prompt
+    // would trust, not from whichever project another window last opened.
+    const details = await api.workspace.trustOfferDetails(offer.id).catch(() => null)
+    if (details === null) return
+    const { confirmProjectTrust } = await import('./workspace-trust-consent.ts')
+    const confirmed = await confirmProjectTrust({
+      projectName: details.name,
+      unsandboxedHooks: details.unsandboxedHooks,
+      lead: 'Only trust a folder whose contents you wrote or have reviewed.',
+    })
+    if (!confirmed) return
+    trustingFromPrompt = true
+    renderTrustOffer()
+    try {
+      // Main trusts the root it attached to this prompt; the prompt stays open.
+      await api.workspace.trustFromApproval(offer.id)
+      trustedFromPrompt.add(offer.root)
+    } catch {
+      // The prompt was answered or withdrawn meanwhile; nothing was trusted.
+    } finally {
+      trustingFromPrompt = false
+      if (active) renderTrustOffer()
     }
   }
 
@@ -851,6 +963,7 @@ export function mountApprovalDialog(
       turnTreeLeaseLabel,
       turnTreeLeaseDefault,
       turnTreeLeaseSubject,
+      workspaceTrustOffer,
     }) => {
       if (queue.some((request) => request.id === id) || batch.some((request) => request.id === id))
         return
@@ -876,6 +989,7 @@ export function mountApprovalDialog(
         turnTreeLeaseLabel,
         turnTreeLeaseDefault,
         turnTreeLeaseSubject,
+        workspaceTrustOffer,
         receivedAt: Date.now(),
         arrival: arrivals++,
       }
@@ -951,6 +1065,11 @@ export function mountApprovalDialog(
     } else show()
   })
 
+  settingsDialog?.addEventListener('settings-open', () => {
+    withdrawUnshowable()
+    syncAttention()
+  })
+
   // Requests that arrived while the user was in Settings were held back by the
   // settings guard; surface them now that settings is closed.
   onSettingsDialogClose(() => {
@@ -961,8 +1080,8 @@ export function mountApprovalDialog(
     // The settle guard disables the button, but honour it defensively in case a
     // click is dispatched anyway (e.g. keyboard activation during the window).
     if (approveButton.disabled) return
-    // On a two-tier prompt the primary button IS the grant — the checkbox is
-    // hidden there, and the secondary button carries the once-only answer.
+    // On a two-tier prompt this explicit scope action IS the grant; the checkbox
+    // is hidden, and the separate once-only action never remembers consent.
     resolve(true, approveOnceGrant() !== '' ? true : rememberInput.checked)
   })
   approveOnceButton.addEventListener('click', () => {
@@ -971,6 +1090,9 @@ export function mountApprovalDialog(
   })
   rejectButton.addEventListener('click', () => {
     resolve(false, false)
+  })
+  trustOfferButton.addEventListener('click', () => {
+    void trustFromPrompt()
   })
 
   return {

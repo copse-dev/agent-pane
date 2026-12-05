@@ -23,8 +23,7 @@ import { mountRightPanelLayout } from './views/right-panel-layout.ts'
 import { mountTerminalsPane } from './views/terminals-pane.ts'
 import { mountAgentTasks } from './views/agent-tasks.ts'
 import { mountSupervisedTasks } from './views/supervised-tasks.ts'
-import { mountGitChangesPane } from './views/git-changes-pane.ts'
-import { mountPrPane } from './views/pr-pane.ts'
+import { mountReviewPane } from './views/review-pane.ts'
 import { mountMemoriesPane } from './views/memories-pane.ts'
 import { mountThreadContextPane } from './views/thread-context-panel.ts'
 import { mountSideChatPane } from './views/side-chat-panel.ts'
@@ -110,6 +109,8 @@ import {
   markNavigationRestored,
   suspendNavigationWrites,
 } from './controller/persistence.ts'
+import { deleteThreadAfterNativeReview } from './controller/delete-thread.ts'
+import { ipcErrorMessage } from './ipc-error-message.ts'
 import { begin as perfBegin, mark as perfMark } from './perf.ts'
 import { startPerfAutopilot } from './perf-autopilot.ts'
 import { attachThreadHydration } from './controller/thread-hydration.ts'
@@ -456,7 +457,7 @@ async function boot(): Promise<void> {
   })
   api.menu.onShowTerminal(() => {
     ensureLayout()
-    openRightPanelWithWorkspace(store, api, 'terminal')
+    store.emit('request_full_access_terminal')
   })
   api.menu.onShowChanges(() => {
     ensureLayout()
@@ -727,20 +728,7 @@ function mountFullLayout(): void {
     api,
   )
   void monacoReady.then((monaco) => {
-    mountGitChangesPane(
-      requireElement('git-changes-host'),
-      requireElement('git-diff-viewer-host'),
-      store,
-      api,
-      monaco,
-    )
-    mountPrPane(
-      requireElement('pr-list-host'),
-      requireElement('pr-viewer-host'),
-      store,
-      api,
-      monaco,
-    )
+    mountReviewPane(requireElement('pane-files'), store, api, monaco)
     mountContextPanel(requireElement('file-viewer'), store, api, monaco)
   })
 
@@ -877,18 +865,13 @@ async function confirmDeleteThread(): Promise<void> {
   ) {
     return
   }
-  void api.agent.clearHistory(activeProjectId, activeThreadId)
-  const index = threads.findIndex((t) => t.id === activeThreadId)
-  const remaining = threads.filter((t) => t.id !== activeThreadId)
-  const newActive = remaining[Math.min(index, remaining.length - 1)]?.id ?? null
-  store.setState({
-    threads: remaining,
-    activeThreadId: newActive,
-    openFile: null,
-    activeDiff: null,
-    stagedDiffs: [],
-  })
-  store.emit('threads_changed')
+  try {
+    await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId)
+  } catch (error) {
+    if (!ipcErrorMessage(error, 'Deletion failed').toLowerCase().includes('cancelled')) {
+      showErrorToast('Could not delete conversation', error)
+    }
+  }
 }
 
 function switchToPrevThread(): void {

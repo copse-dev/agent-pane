@@ -1,6 +1,8 @@
 import type { ClassifierProfile } from '@copse/llm/classifiers/types.ts'
+import type { AgentProfile } from './agent-profiles.ts'
 import type { MachineSharing, SharedMachineModel } from './machines.ts'
 import type { ReleaseChannel } from './release-channel.mts'
+import type { ThreadSortMode } from './types/state.ts'
 
 /** Validated, nonsecret persisted preferences. Host schemas verify this wire contract. */
 export interface SettingsValues {
@@ -24,7 +26,7 @@ export interface SettingsValues {
   chatGptPlanWelcomeSeen: boolean
   theme: 'system' | 'light' | 'dark'
   updateChannel: ReleaseChannel
-  sidebarThreadSort: 'activity' | 'created' | 'title'
+  sidebarThreadSort: ThreadSortMode
   sidebarThreadSortReverse: boolean
   sidebarThreadGroup: 'project' | 'status' | 'none'
   fontSize: number
@@ -85,8 +87,10 @@ export interface SettingsValues {
   openRouterFreeMode: boolean
   localSubagentsEnabled: boolean
   localTodoItemsEnabled: boolean
+  continueTurnsAfterQuit: boolean
+  schedulesRunWhileClosed: boolean
+  mobileConnectedWhileClosed: boolean
   postTurnReviewMinChangedLines: number
-  claudePlanMonthlyFeeUsd: number | null
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>
   skillsEnabled: boolean
@@ -155,13 +159,22 @@ export interface SettingsValues {
   acpAutoApproveNativeBridgeTools: boolean
   worktreeAutoApproveEdits: boolean
   backgroundDefaultBranchFetch: boolean
+  sandboxReadToolchains: boolean
+  sandboxReadCaches: boolean
+  sandboxReadApprovedFolders: boolean
+  sandboxReadWorkspaceOnly: boolean
+  sandboxReadProjectFolders: Record<string, Array<string>>
+  guardedYoloContainFirst: boolean
   autoArchiveAfterDays: number
   modelClassifierEnabled: boolean
   nextStepSuggestionEnabled: boolean
   conciseThreadsEnabled: boolean
   deferredWorktreesEnabled: boolean
   containerRunsEnabled: boolean
+  turnsRunInHost: boolean
   planModeEnabled: boolean
+  githubCredentialBrokerEnabled: boolean
+  protectedConfirmationsEnabled: boolean
   advisorModel: string
   orchestrationStrategyEnabled: boolean
   orchestrationWorkerModel: string
@@ -169,6 +182,7 @@ export interface SettingsValues {
   shareTerminalHistoryEnabled: boolean
   developerMode: boolean
   customInstructions: string
+  agentProfiles: AgentProfile[]
   onboardingCompleted: boolean
   envKeyAutoDetectEnabled: boolean
   sshStrictHostKeys: 'accept-new' | 'strict'
@@ -256,42 +270,51 @@ export interface SettingsValues {
 export type SettingsSnapshot = { [K in keyof SettingsValues]?: SettingsValues[K] | undefined }
 
 /** Dedicated credential, security and host-owned values are never ordinary updates. */
-type DedicatedSettingKey =
-  | 'machineConnections'
-  | 'trustedSshHosts'
-  | 'trustedPackageRegistries'
-  | 'productionTargets'
-  | 'classifierProviders'
-  | 'safetyScreeningClassifier'
-  | 'backgroundClassifier'
-  | 'windowBounds'
-  | 'localServerUrl'
-  | 'safetyClassifierEnabled'
-  | 'safetyExternalDenyThreshold'
-  | 'safetyModel'
-  | 'reviewModel'
-  | 'autoRunSandboxCommands'
-  | 'shellAutoApprovalLevel'
-  | 'trustedShellCommands'
-  | 'mcpAutoAllowReadOnly'
-  | 'toolPermissionOverrides'
-  | 'threadReadAccess'
-  | 'threadSendAccess'
-  | 'threadSubthreadAccess'
-  | 'threadSubthreadOwners'
-  | 'cursorHooksEnabled'
-  | 'defaultReadonlyMode'
-  | 'safeInstallEnabled'
-  | 'mockFollowUps'
-  | 'webAllowedOrigins'
-  | 'webAllowUserApproval'
-  | 'browserAllowUserApproval'
-  | 'desktopControlAllowedApps'
-  | 'approvedProviderHosts'
-  | 'providerAllowUserApproval'
-  | 'extraProviders'
-  | 'openRouterPricing'
-  | 'modelCardProbeCache'
+export const DEDICATED_SETTING_KEYS = [
+  'machineConnections',
+  'trustedSshHosts',
+  'trustedPackageRegistries',
+  'productionTargets',
+  'protectedConfirmationsEnabled',
+  'classifierProviders',
+  'safetyScreeningClassifier',
+  'backgroundClassifier',
+  'windowBounds',
+  'localServerUrl',
+  'safetyClassifierEnabled',
+  'safetyExternalDenyThreshold',
+  'safetyModel',
+  'reviewModel',
+  'autoRunSandboxCommands',
+  'shellAutoApprovalLevel',
+  'trustedShellCommands',
+  'mcpAutoAllowReadOnly',
+  'toolPermissionOverrides',
+  'threadReadAccess',
+  'threadSendAccess',
+  'threadSubthreadAccess',
+  'threadSubthreadOwners',
+  'cursorHooksEnabled',
+  'defaultReadonlyMode',
+  'safeInstallEnabled',
+  'mockFollowUps',
+  'webAllowedOrigins',
+  'webAllowUserApproval',
+  'browserAllowUserApproval',
+  'desktopControlAllowedApps',
+  'approvedProviderHosts',
+  'providerAllowUserApproval',
+  'extraProviders',
+  'openRouterPricing',
+  'modelCardProbeCache',
+  'sandboxReadProjectFolders',
+  // Turned on only through a native confirm (`settings:set-schedules-run-while-closed`).
+  'schedulesRunWhileClosed',
+  // Turned on only through a native confirm (`settings:set-mobile-connected-while-closed`).
+  'mobileConnectedWhileClosed',
+] as const satisfies readonly (keyof SettingsValues)[]
+
+type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]
 
 /** Ordinary preferences only. Role assignments merge with the latest saved role map. */
 export type SettingsUpdate = {

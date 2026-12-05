@@ -1,5 +1,8 @@
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import { checkpointAcpTranscript, unseenAcpTranscript } from './acp-transcript-checkpoint.ts'
 import { canonicalAcpAgentId } from '@shared/acp-known-agents.ts'
+import { abortedTurnEndReason, AcpTurnEnded } from './turn-end.ts'
+import { normalizeStopReason } from '@copse/agent/headless-contract.ts'
 import { AGENT_EXECUTION_GUIDANCE } from '../agent-execution-guidance.ts'
 import * as fsp from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -41,6 +44,7 @@ import {
 import { CHARS_PER_TOKEN } from '@copse/agent/token-estimate.ts'
 import {
   ACP_CANCEL_GRACE_MS,
+  cancelAgentInitiatedTurn,
   runAcpSessionPrompt,
   willSandboxAcpAgent,
   type AcpAgentProbe,
@@ -57,7 +61,10 @@ import {
 import { resolveAcpAgentTurnEnv } from './acp-agent-config-dir.ts'
 import { probeAcpAgentIsolated } from './acp-probe-host.ts'
 import { acquireAcpSession, disposeAcpSession, type PooledAcpSession } from './acp-session-pool.ts'
-import { createAgentInitiatedTurnLease } from './agent-initiated-turn.ts'
+import { recordStoredSessionCheckpoint, threadAcpStoredSession } from './acp-stored-session.ts'
+import { releaseAcpSessionElsewhere } from './acp-session-owner.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { createAgentInitiatedTurnLease, type AgentTurnBridge } from './agent-initiated-turn.ts'
 import { requestUserAnswers } from '../ask-user.ts'
 import { runWithActiveRunIdentity } from '../active-run-identity.ts'
 import { acpSessionHandoverNotice } from './acp-session-reattach.ts'
@@ -110,8 +117,10 @@ import {
   awaitStagedDiffDecision,
   captureWorktreeBaseline,
   listWorktreeChangesSince,
+  listWorktreeGitContentStates,
   stageDiff,
 } from '../diff-queue.ts'
+import { auditablePaths, formatBypassedWriteAudit, type BypassedWrite } from './acp-edit-audit.ts'
 import type { WorktreeBaseline } from '../diff-queue.ts'
 import { beginWorktreeWriter } from '../worktree-writers.ts'
 import { networkDenialMarker, networkDenialsSince } from '../../project-sandbox/network-scope.ts'
@@ -129,7 +138,8 @@ import { ensureShellCommandPermitted } from '../security/permission-gate.ts'
 import { currentRunIsUnattendedContainer } from '../security/unattended-run.ts'
 import { recordDecision } from '../security/decision-log-store.ts'
 import { chatReadRootsForThread } from '../security/thread-access.ts'
-import { getActiveRunThread } from '../thread-models.ts'
+import { getActiveRunThread, setActiveRunTurnTreeId } from '../thread-models.ts'
+import { asTurnTreeId } from '@copse/agent/hooks/turn-tree.ts'
 import { isStructurallyReadOnlyShellCommand } from '../security/permission-policy.ts'
 import { detectLanguage } from '../language.ts'
 import { getActiveWorkspaceFs } from '../workspace-fs/get-workspace-fs.ts'
@@ -458,6 +468,15 @@ export async function runWithAcpRetry<T>(
   }
 }
 
+/** The lease's bridge hooks for a session that has no bridge. */
+function noBridge<TContext>(): AgentTurnBridge<TContext> {
+  return {
+    setExecutionContext: () => undefined,
+    setTurnSignal: () => undefined,
+    setPendingExecutionContext: () => undefined,
+  }
+}
+
 /**
  * Run one ACP turn. A turn that starts on a read-only view of the user's
  * checkout (a deferred worktree) may end with the thread owning a worktree: the
@@ -479,32 +498,41 @@ function installAgentInitiatedTurnLease(
   cwd: string,
 ): void {
   const bridge = entry.bridge
-  if (!bridge || !projectId || entry.open.agentInitiated) return
+  if (!projectId || entry.open.agentInitiated) return
   entry.open.agentInitiated = createAgentInitiatedTurnLease({
     projectId,
     threadId,
-    bridge: {
-      setExecutionContext: (context) => {
-        if (!context) {
-          bridge.setExecutionContext(null)
-          return
-        }
-        // The bridge captures per-thread scopes from the async context at bind time.
-        runWithThreadExecutionContext(context, () => {
-          runWithActiveRunIdentity(threadId, () => {
-            bridge.setExecutionContext(context)
-          })
-        })
-      },
-      setTurnSignal: (signal) => {
-        bridge.setTurnSignal(signal)
-      },
-      setPendingExecutionContext: (pending) => {
-        bridge.setPendingExecutionContext(pending)
-      },
-    },
+    // A session with no bridge (an agent on an SSH host) has no bridged calls
+    // to bind, but its own turns are still seen, charged, stopped and refused.
+    bridge:
+      bridge === null
+        ? noBridge()
+        : {
+            setExecutionContext: (context, turnTreeId): void => {
+              if (!context) {
+                bridge.setExecutionContext(null)
+                return
+              }
+              // The bridge captures per-thread scopes from the async context at bind time.
+              runWithThreadExecutionContext(context, () => {
+                runWithActiveRunIdentity(threadId, () => {
+                  if (turnTreeId !== undefined) setActiveRunTurnTreeId(asTurnTreeId(turnTreeId))
+                  bridge.setExecutionContext(context)
+                })
+              })
+            },
+            setTurnSignal: (signal): void => {
+              bridge.setTurnSignal(signal)
+            },
+            setPendingExecutionContext: (pending): void => {
+              bridge.setPendingExecutionContext(pending)
+            },
+          },
     resolveContext: resolveThreadExecutionContext,
     beginWriter: () => beginWorktreeWriter(cwd),
+    cancel: () => {
+      cancelAgentInitiatedTurn(entry.open)
+    },
     confirmContinue: async () => {
       // Outside any turn: name the thread's project so the question is filed
       // with it, not with whichever project the window shows.
@@ -843,10 +871,11 @@ async function runAcpAgentTurn(
     offeredBridge && acpBridgeToolLoss(offeredBridge) === null
       ? (offeredBridge.listedToolNames() ?? [])
       : []
-  // Once per session: tell the thread its agent never connected to Copse's tools.
-  const noteBridgeUnavailable = (bridge: AcpNativeBridge): boolean => {
+  // Once per session: tell the thread its agent never connected to Copse's
+  // tools. `quiet` records it without the thread notice.
+  const noteBridgeUnavailable = (bridge: AcpNativeBridge, quiet = false): boolean => {
     if (!markAcpBridgeUnavailable(bridge)) return false
-    options.onChunk({ type: 'text', text: acpBridgeUnavailableNotice(agent.title) })
+    if (!quiet) options.onChunk({ type: 'text', text: acpBridgeUnavailableNotice(agent.title) })
     return true
   }
   const handlers: AcpClientHandlers = {
@@ -920,6 +949,11 @@ async function runAcpAgentTurn(
     options.onChunk({ type: 'text', text: notice })
   }
 
+  // The thread's agent lives in one process: one the turn host still holds goes
+  // first. `runAgent` asks before recording the turn; this covers other callers.
+  if (!(await releaseAcpSessionElsewhere(options.threadId, options.signal)))
+    throw new AgentTurnBusyError(options.threadId, 'the background turn host')
+
   // One attempt = acquire (reuse the thread's live session, or open a fresh
   // one), install this turn's handlers, prompt. History is replayed only into
   // a FRESH session — a reused or resumed one already has its own memory of
@@ -941,7 +975,17 @@ async function runAcpAgentTurn(
           },
           () =>
             acquireAcpSession({
-              ...(executionContext ? { projectId: executionContext.projectId } : {}),
+              ...(executionContext
+                ? {
+                    projectId: executionContext.projectId,
+                    storedSession: threadAcpStoredSession(
+                      executionContext.projectId,
+                      options.threadId,
+                      agent.id,
+                      { claudeConfigDir: env?.['CLAUDE_CONFIG_DIR'] },
+                    ),
+                  }
+                : {}),
               threadId: options.threadId,
               config: spawnConfig,
               registry: options.registry,
@@ -961,9 +1005,7 @@ async function runAcpAgentTurn(
       options.onChunk({ type: 'text', text: acpSessionHandoverNotice(handover, agent.title) })
     }
     const sessionBridge =
-      !remote && entry.bridge !== null && entry.open.mcpCapabilities?.http === true
-        ? entry.bridge
-        : null
+      !remote && entry.bridge !== null && entry.open.bridgeServerName !== null ? entry.bridge : null
     offeredBridge = sessionBridge
     // An offer is not a mount (#4144): the agent has Copse's tools only once
     // it lists them. It normally does so while its session opens; give it the
@@ -1002,7 +1044,11 @@ async function runAcpAgentTurn(
       // mount: the prompt below is never sent, and the next turn decides.
       sessionBridge &&
       bridgeMount === 'unlisted' &&
-      noteBridgeUnavailable(sessionBridge)
+      // An agent without http MCP was offered the bridge over the stdio relay.
+      // One that silently ignores it reads as it did before that offer
+      // existed: no thread notice. Its own report of a failed relay start
+      // (`onBridgeStartupFailure`) still gets one, and so does an http offer.
+      noteBridgeUnavailable(sessionBridge, entry.open.mcpCapabilities?.http !== true)
     ) {
       console.warn(
         `[acp-bridge] thread ${options.threadId}'s agent never listed the native tools it was offered; they are unavailable this session`,
@@ -1039,7 +1085,9 @@ async function runAcpAgentTurn(
     entry.bridge?.setSkillActivationTurn(skillContext.activation)
     entry.bridge?.setAdvisorContext(options.advisorContext ?? null)
     entry.bridge?.setExecutionContext(executionContext)
-    entry.bridge?.setTurnSignal(options.bridgeTurnSignal ?? options.signal)
+    const promptEnd = new AbortController()
+    const parentSignal = options.bridgeTurnSignal ?? options.signal
+    entry.bridge?.setTurnSignal(AbortSignal.any([parentSignal, promptEnd.signal]))
     entry.bridge?.setWorkspaceWriteObserver((path) => queueWrites.add(auditKey(path)))
     entry.open.handlers.current = handlers
     // Issue #831: only attach image content blocks when the agent advertised
@@ -1052,31 +1100,33 @@ async function runAcpAgentTurn(
         'This coding agent does not support image prompts. Add text, or use an agent that accepts images.',
       )
     }
-    const promptBlocks = buildAcpPromptContent(
-      options.userPrompt,
-      fresh
-        ? options.priorMessages
-        : unseenAcpTranscript(options.priorMessages, entry.transcriptCheckpoint),
-      {
-        sandboxed,
-        contained,
-        // The tools the agent actually listed (#4144), not the ones offered:
-        // the notes steer to Copse's tools only when there are some, and the
-        // GitHub steer names them, or says plainly that GitHub is out of reach
-        // when there are none, offered-but-never-connected included.
-        bridgeToolNames: listedToolNames,
-        readonlyCheckout,
-        includeNotes: fresh && options.executionMode !== 'agent',
-        ...(bridgeMounted && sessionBridge && options.executionMode !== 'agent'
-          ? { copseServer: sessionBridge.serverName }
-          : {}),
-        ...(copseToolsNote && options.executionMode !== 'agent' ? { copseToolsNote } : {}),
-        includeImages,
-        ...(operatorInstructions ? { operatorInstructions } : {}),
-        ...(skillContext.prompt ? { skills: skillContext.prompt } : {}),
-      },
-    )
+    const transcript = fresh
+      ? options.priorMessages
+      : await unseenAcpTranscript(options.priorMessages, entry.transcriptCheckpoint)
+    const promptBlocks = buildAcpPromptContent(options.userPrompt, transcript, {
+      sandboxed,
+      contained,
+      // The tools the agent actually listed (#4144), not the ones offered:
+      // the notes steer to Copse's tools only when there are some, and the
+      // GitHub steer names them, or says plainly that GitHub is out of reach
+      // when there are none, offered-but-never-connected included.
+      bridgeToolNames: listedToolNames,
+      readonlyCheckout,
+      includeNotes: fresh && options.executionMode !== 'agent',
+      ...(bridgeMounted && sessionBridge && options.executionMode !== 'agent'
+        ? { copseServer: sessionBridge.serverName }
+        : {}),
+      ...(copseToolsNote && options.executionMode !== 'agent' ? { copseToolsNote } : {}),
+      includeImages,
+      ...(operatorInstructions ? { operatorInstructions } : {}),
+      ...(skillContext.prompt ? { skills: skillContext.prompt } : {}),
+    })
     lastPrompt = promptBlocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
+    // Hashed while the agent works: the delivered prefix is known before the
+    // prompt goes out, and a large history takes a while to hash.
+    const deliveredCheckpoint = checkpointAcpTranscript(options.priorMessages, options.userPrompt)
+    // Settled here too, so a prompt that fails first leaves no unhandled rejection.
+    deliveredCheckpoint.catch(() => undefined)
     try {
       perfMark('ttft:acp-prompt-start', { fresh })
       const outcome = await runAcpSessionPrompt(
@@ -1091,18 +1141,43 @@ async function runAcpAgentTurn(
       // the last confirmed prefix on cancellation or a transport failure so a
       // retry conservatively includes context the agent may never have seen.
       if (outcome.stopReason !== 'cancelled') {
-        entry.transcriptCheckpoint = checkpointAcpTranscript(
-          options.priorMessages,
-          options.userPrompt,
-        )
+        const checkpoint = await deliveredCheckpoint
+        entry.transcriptCheckpoint = checkpoint
+        // A saved session link keeps it too, so the first turn after a relaunch
+        // resumes without resending what the session already holds.
+        if (executionContext) {
+          void recordStoredSessionCheckpoint(
+            executionContext.projectId,
+            options.threadId,
+            agent.id,
+            checkpoint,
+          ).catch((err: unknown) => {
+            console.warn(
+              `[acp] could not save thread ${options.threadId}'s session checkpoint: ${acpErrorMessage(err)}`,
+            )
+          })
+        }
       }
+      promptEnd.abort(
+        new AcpTurnEnded(
+          options.signal.aborted
+            ? abortedTurnEndReason(options.signal)
+            : normalizeStopReason(outcome.stopReason.toLowerCase()) === 'end_turn'
+              ? 'completed'
+              : 'failed',
+        ),
+      )
       return outcome
     } catch (err) {
+      promptEnd.abort(
+        new AcpTurnEnded(options.signal.aborted ? abortedTurnEndReason(options.signal) : 'failed'),
+      )
       await disposeAcpSession(options.threadId, {
         preserveForResume: isAcpConnectionDropped(err),
       })
       throw err
     } finally {
+      promptEnd.abort(new AcpTurnEnded('failed'))
       entry.bridge?.setSkillActivationTurn(null)
       entry.bridge?.setAdvisorContext(null)
       entry.bridge?.setExecutionContext(null)
@@ -1281,7 +1356,10 @@ export function resolveAcpRunContainment(input: {
   localSandbox: boolean
   unattendedContainer: boolean
 }): AcpRunContainment {
-  if (spawnConfigSshTarget(input)) return { sandboxed: false, contained: false, remote: true }
+  // An agent Copse's worker on an SSH host runs is on that host as one the
+  // app starts there over SSH is, and gated the same way.
+  if (spawnConfigSshTarget(input) || sshHostWorkerLabel() !== null)
+    return { sandboxed: false, contained: false, remote: true }
   // Inside an unattended container the container is the sandbox
   // (`docs/plans/thread-in-container.md`, decision A5): the agent spawns
   // without a seatbelt of its own, but for every decision that asks "is this
@@ -1491,8 +1569,9 @@ async function respondToPermission(
   // and network or external mutations still prompt there. Delegate only on
   // adapter-authored provenance that agrees across the request and the
   // agent's earlier reports of the same call (#1446), and only when this
-  // session really mounted the bridge — a remote agent, or one without HTTP
-  // MCP, has nothing that would re-gate a call that merely claims to be ours.
+  // session was offered its own bridge, over http or the stdio relay. A remote
+  // agent gets neither, so nothing would re-gate a call that merely claims to
+  // be ours.
   // This session's bridge, narrowed to what is still offered now (a plugin can
   // be disabled mid-session).
   const stillOffered = new Set(bridgedNativeToolsOffered())
@@ -1716,17 +1795,25 @@ async function emitBypassedWriteAudit(
   queueWrites: ReadonlySet<string>,
   onChunk: (chunk: StreamChunk) => void,
 ): Promise<void> {
-  let bypassed: string[]
+  let bypassed: BypassedWrite[]
   try {
-    bypassed = (await listWorktreeChangesSince(baseline)).filter((p) => !queueWrites.has(p))
+    bypassed = (await listWorktreeChangesSince(baseline)).filter((c) => !queueWrites.has(c.path))
   } catch {
     return
   }
   if (bypassed.length === 0) return
+  // Whether git holds each file's content is extra detail; without it the
+  // card still names the files.
+  const auditable = auditablePaths(bypassed)
+  const states = auditable ? await listWorktreeGitContentStates(auditable).catch(() => null) : null
   const id = `acp-edit-audit-${randomUUID()}`
   onChunk({
     type: 'tool_call',
-    toolCall: { id, name: 'workspace_edit_audit', args: { files: bypassed } },
+    toolCall: {
+      id,
+      name: 'workspace_edit_audit',
+      args: { files: bypassed.map((c) => c.path) },
+    },
   })
   // Warn, don't revert: the change may be legitimate (the agent's own shell, a
   // formatter it ran) or external (another editor mid-turn) — the audit can't
@@ -1734,12 +1821,7 @@ async function emitBypassedWriteAudit(
   onChunk({
     type: 'tool_result',
     toolCallId: id,
-    result:
-      'Warning: these files changed on disk during the agent’s turn outside the approved ' +
-      "sphere — no diff was reviewed for them. The write came from the agent's own " +
-      'tools (e.g. its shell) or from something else entirely:\n' +
-      bypassed.map((p) => `- ${p}`).join('\n') +
-      '\nReview them (e.g. git diff) before relying on the workspace state.',
+    result: formatBypassedWriteAudit(bypassed, states),
     isError: false,
   })
 }

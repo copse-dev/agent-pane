@@ -1,10 +1,11 @@
 {
   "name": "copse-panel",
-  "version": "0.1.0-beta.16",
+  "version": "0.1.0-beta.17",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "Jonathan Kingston",
   "description": "Copse — AI coding assistant desktop app",
+  "desktopName": "copse.desktop",
   "main": "dist/main/index.js",
   "type": "commonjs",
   "scripts": {
@@ -15,6 +16,7 @@
     "check:screenshots": "node scripts/check-screenshots.mts",
     "check:e2e-syntax": "node scripts/check-e2e-syntax.mts",
     "check:e2e-exclusions": "node scripts/check-e2e-exclusions.mts",
+    "check:env-gates": "node scripts/check-env-gates.mts",
     "check:a11y-baseline": "node scripts/check-a11y-baseline.mts",
     "check:flake-risks": "node scripts/check-flake-risks.mts",
     "filter:screenshots": "node scripts/filter-screenshots.mts",
@@ -46,7 +48,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && pnpm run typecheck:e2e && pnpm run typecheck:demo",
     "typecheck:e2e": "tsc --noEmit -p tsconfig.e2e.json",
     "typecheck:demo": "tsc --noEmit -p tsconfig.demo.json",
-    "type-coverage": "type-coverage --strict --project tsconfig.node.json --at-least 99.9 && type-coverage --strict --project tsconfig.web.json --at-least 99.92",
+    "type-coverage": "node --max-old-space-size=4096 node_modules/type-coverage/bin/type-coverage --strict --project tsconfig.node.json --at-least 99.9 && node --max-old-space-size=4096 node_modules/type-coverage/bin/type-coverage --strict --project tsconfig.web.json --at-least 99.92",
     "lint": "node scripts/run-lint.mts --pass-on-unpruned-suppressions",
     "lint:prune": "eslint . --prune-suppressions",
     "check:dead-code": "node scripts/check-dead-code.mts",
@@ -90,6 +92,7 @@
     "bench:swe-tasks": "node scripts/fetch-swe-bench-subset.mts",
     "gen:headless-schema": "node scripts/gen-headless-schema.mts",
     "gen:api-protocol": "node scripts/gen-api-protocol.mts",
+    "gen:worker-protocol": "node scripts/gen-worker-protocol.mts",
     "validate:browser-tools": "node scripts/validate-browser-tools.mts",
     "runners:burst": "node scripts/burst-runners.mts",
     "runners:burst:scw": "node scripts/burst-runners.mts scaleway",
@@ -99,7 +102,7 @@
     "e2e:remote": "node scripts/remote-e2e.mts",
     "test:e2e": "node scripts/run-e2e.mts wdio.conf.ts",
     "test:e2e:coordination": "node scripts/run-e2e.mts wdio.conf.ts --spec tests/e2e/agent-coordination.e2e.ts",
-    "test:demo": "wdio run wdio.demo.conf.ts",
+    "test:demo": "node scripts/run-demo.mts",
     "test:e2e:ci": "node scripts/run-e2e.mts wdio.ci.conf.ts",
     "test:e2e:agent-eval": "node scripts/run-e2e.mts wdio.eval.conf.ts",
     "test:e2e:quarantine": "node scripts/run-e2e.mts wdio.quarantine.conf.ts",
@@ -129,9 +132,11 @@
     "sync:gortex-licenses": "node scripts/sync-gortex-licenses.mts",
     "prepare:gortex:mac": "node scripts/prepare-macos-gortex.mts",
     "pack:mac": "pnpm run build:release && pnpm run icons:mac && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir",
+    "pack:linux": "pnpm run build:release && electron-builder --linux dir -c.npmRebuild=false",
+    "dist:linux": "pnpm run build:release && electron-builder --linux -c.npmRebuild=false --publish never",
     "dist:mac": "pnpm run prepare:gortex:mac && pnpm run build:release && pnpm run generate:icon && electron-builder --mac -c.publish.channel=$(node scripts/release-channel.mts --channel) --publish never && node scripts/finalize-release-metadata.mts",
     "release:dry": "set -a; [ -f .env ] && . ./.env; set +a; pnpm run prepare:gortex:mac && pnpm run build:release && pnpm run generate:icon && electron-builder --mac -c.mac.notarize=true -c.publish.channel=$(node scripts/release-channel.mts --channel) --publish never && node scripts/finalize-release-metadata.mts",
-    "check:local": "pnpm run check:e2e-syntax && pnpm run typecheck && pnpm run type-coverage && pnpm run lint && pnpm run format:check && pnpm run demo:site:check && pnpm run check:dead-code && pnpm run check:oracle && pnpm run check:e2e-exclusions && pnpm run check:a11y-baseline && pnpm run check:flake-risks",
+    "check:local": "node scripts/check-local.mts",
     "check": "pnpm run check:local && pnpm test",
     "backlog:snapshot": "node scripts/backlog-snapshot.mts",
     "screenshots:review": "node scripts/screenshot-review.mts",
@@ -238,6 +243,50 @@
           "path": "/Applications"
         }
       ]
+    },
+    "linux": {
+      "icon": "assets/icons/rose/icon-512.png",
+      "executableName": "copse",
+      "category": "Development",
+      "synopsis": "AI coding assistant",
+      "artifactName": "${productName}-${version}-linux-${arch}.${ext}",
+      "maintainer": "Jonathan Kingston",
+      "syncDesktopName": true,
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "bubblewrap",
+        "socat"
+      ]
     }
   },
   "dependencies": {
@@ -305,7 +354,7 @@
     "bonjour-service": "^1.4.4",
     "c8": "^12.0.0",
     "diff": "^9.0.0",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "electron": "^44.9.3",
     "electron-builder": "^26.17.0",
     "electron-chromedriver": "^44.9.3",
@@ -322,6 +371,8 @@
     "monaco-editor": "^0.57.0",
     "openai": "^7.32.0",
     "oxfmt": "^0.72.0",
+    "oxlint": "^1.94.0",
+    "oxlint-tsgolint": "^7.0.2007",
     "pele": "^1.6.0",
     "perfect-freehand": "1.2.3",
     "picomatch": "^4.0.7",
@@ -330,7 +381,7 @@
     "protobufjs": "^8.8.1",
     "qrcode": "^1.5.4",
     "semver": "7.8.5",
-    "tar": "^7.5.22",
+    "tar": "^8.0.5",
     "tldts": "^7.4.18",
     "type-coverage": "2.30.3",
     "typescript": "^6.0.3",
@@ -338,7 +389,7 @@
     "undici": "6.29.1",
     "vscode-material-icons": "^0.1.1",
     "webdriverio": "^10.0.0",
-    "ws": "^8.22.0",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "packageManager": "pnpm@10.34.5",

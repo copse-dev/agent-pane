@@ -17,6 +17,7 @@ import {
   type AcpTransport,
 } from './acp-client.ts'
 import { ToolRegistry } from '../tool-registry.ts'
+import { setSshHostWorker } from './acp-host-worker.ts'
 import { setSetting } from '../storage/settings.ts'
 import { storageSet } from '../storage/storage.ts'
 import { checkpointAcpTranscript } from './acp-transcript-checkpoint.ts'
@@ -36,8 +37,11 @@ import {
   cancelAllAgentInitiatedAcpTurns,
   hasActiveAcpTurn,
   reapIdleAcpSessions,
+  releaseIdleAcpSession,
+  ACP_TOOLS_STALE_MS,
   withIdleAcpSession,
 } from './acp-session-pool.ts'
+import { noteAcpSessionActivity } from './acp-session-activity.ts'
 
 /**
  * Persistent per-thread ACP sessions (issue #605), tested against Copse's own
@@ -196,6 +200,28 @@ describe('acp-session-pool', () => {
       assert.equal(entry.open.isClosed(), false)
     })
   }
+
+  it('lets another process have an agent whose unsettled tool call went quiet long ago', async (context) => {
+    const { entry } = await acquireAcpSession({
+      threadId: 'dangling-tool',
+      config: CONFIG,
+      createTransport: makeTransportFactory({ spawns: 0, promptSessions: [] }),
+    })
+    noteAcpSessionActivity(entry.open, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'never-settled',
+      title: 'Run a command',
+      status: 'in_progress',
+    })
+    // Its own checkout cleanup still waits on it, and so does another process, for now.
+    assert.deepEqual(await withIdleAcpSession('dangling-tool', async () => 'unsafe'), {
+      status: 'busy',
+    })
+    assert.equal(await releaseIdleAcpSession('dangling-tool'), false)
+    context.mock.timers.enable({ apis: ['Date'], now: Date.now() + ACP_TOOLS_STALE_MS })
+    assert.equal(await releaseIdleAcpSession('dangling-tool'), true)
+    assert.equal(entry.open.isClosed(), true)
+  })
 
   it('refuses automatic checkout changes while a prompt is outstanding', async () => {
     const entered = Promise.withResolvers<undefined>()
@@ -854,7 +880,7 @@ describe('acp-session-pool', () => {
     const first = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
     first.entry.open.handlers.current = sink([])
     await runAcpSessionPrompt(first.entry.open, 'one', undefined)
-    const checkpoint = checkpointAcpTranscript([], 'one')
+    const checkpoint = await checkpointAcpTranscript([], 'one')
     first.entry.transcriptCheckpoint = checkpoint
     const originalSessionId = first.entry.open.session.sessionId
 
@@ -1049,8 +1075,9 @@ describe('acp-session-pool', () => {
     const log: AgentLog = { spawns: 0, promptSessions: [] }
     const fault: AcpAgentResourceFault = {
       code: 'EMFILE',
-      detail: 'Settings watcher error: EMFILE: too many open files, watch',
+      detail: "EMFILE: too many open files, open '/tmp/pool-test/package.json'",
       limitLabel: 'inherited open-file limit 10240 soft / 10240 hard',
+      observedAt: Date.now(),
     }
     // Only the first process is out of descriptors; its replacement is healthy.
     const createTransport = makeResumableTransportFactory(log, (spawn) =>
@@ -1092,8 +1119,9 @@ describe('acp-session-pool', () => {
     // start — the inherited-ceiling case, where no replacement is any better.
     const createTransport = makeResumableTransportFactory(log, () => ({
       code: 'EMFILE',
-      detail: 'EMFILE: too many open files, watch',
+      detail: 'EMFILE: too many open files, open',
       limitLabel: 'inherited open-file limit 256 soft / 256 hard',
+      observedAt: Date.now(),
     }))
 
     // A known-faulted process is never simply handed the next turn: the first
@@ -1109,8 +1137,8 @@ describe('acp-session-pool', () => {
     assert.equal(third.entry, second.entry)
     assert.equal(log.spawns, 2)
 
-    // …until one survives long enough that exhaustion reads as accumulation
-    // again, which a replacement really can clear.
+    // …until a process reports it only after running long enough that it
+    // reads as accumulation again, which a replacement really can clear.
     second.entry.openedAt = Date.now() - 10 * 60_000
     const fourth = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
     assert.notEqual(fourth.entry, second.entry)
@@ -1122,8 +1150,9 @@ describe('acp-session-pool', () => {
     const log: AgentLog = { spawns: 0, promptSessions: [] }
     const createTransport = makeResumableTransportFactory(log, () => ({
       code: 'EMFILE',
-      detail: 'EMFILE: too many open files, watch',
+      detail: 'EMFILE: too many open files, open',
       limitLabel: 'inherited open-file limit 256 soft / 256 hard',
+      observedAt: Date.now(),
     }))
     await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
     await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
@@ -1137,6 +1166,79 @@ describe('acp-session-pool', () => {
     assert.equal(stuck.fault.code, 'EMFILE')
     assert.equal(stuck.fault.limitLabel, 'inherited open-file limit 256 soft / 256 hard')
     clearUnrepairableOpenFileFault()
+  })
+
+  it('stops respawning startup faults even when the turns are minutes apart', async () => {
+    clearUnrepairableOpenFileFault()
+    const log: AgentLog = { spawns: 0, promptSessions: [] }
+    const faults: AcpAgentResourceFault[] = []
+    // Every process runs out moments after it starts, which a replacement
+    // cannot fix. The age that tells this apart from a leak is the process's
+    // age at the fault, not at the user's next turn.
+    const createTransport = makeResumableTransportFactory(log, () => {
+      const fault: AcpAgentResourceFault = {
+        code: 'EMFILE',
+        detail: 'EMFILE: too many open files, open',
+        limitLabel: 'inherited open-file limit 256 soft / 256 hard',
+        observedAt: Date.now(),
+      }
+      faults.push(fault)
+      return fault
+    })
+    const waitTenMinutes = (entry: { openedAt: number }): void => {
+      entry.openedAt -= 10 * 60_000
+      for (const fault of faults) fault.observedAt -= 10 * 60_000
+    }
+
+    const first = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
+    waitTenMinutes(first.entry)
+    const second = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
+    assert.notEqual(second.entry, first.entry, 'one fresh process is still worth trying')
+    waitTenMinutes(second.entry)
+    const third = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
+    assert.equal(third.entry, second.entry, 'the replacement faulted at startup too')
+    assert.equal(log.spawns, 2)
+    assert.ok(unrepairableOpenFileFault())
+    clearUnrepairableOpenFileFault()
+  })
+
+  it('does not replace a faulted process under an unfinished background tool', async () => {
+    const log: AgentLog = { spawns: 0, promptSessions: [] }
+    const fault: AcpAgentResourceFault = {
+      code: 'EMFILE',
+      detail: 'EMFILE: too many open files, open',
+      limitLabel: 'inherited open-file limit 10240 soft / 10240 hard',
+      observedAt: Date.now(),
+    }
+    const createTransport = makeResumableTransportFactory(log, (spawn) =>
+      spawn === 1 ? fault : null,
+    )
+    const first = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
+    // A long-running process that leaked to its limit: worth replacing, but
+    // not while the helper it started last turn is still running in it.
+    first.entry.openedAt = Date.now() - 10 * 60_000
+    first.entry.open.updates.enqueue({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'helper',
+      title: 'Background helper',
+      status: 'in_progress',
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+
+    const during = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
+    assert.equal(during.entry, first.entry, 'replacing it now would kill the helper')
+    assert.equal(log.spawns, 1)
+
+    first.entry.open.updates.enqueue({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'helper',
+      status: 'completed',
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const after = await acquireAcpSession({ threadId: 't1', config: CONFIG, createTransport })
+    assert.notEqual(after.entry, first.entry)
+    assert.equal(log.spawns, 2)
+    assert.equal(after.fresh, false, 'the replacement resumes the same agent session')
   })
 
   it('a disposed session reports closed so acquire never reuses it', async () => {
@@ -1303,5 +1405,22 @@ describe('acp-session-pool native bridge on SSH workspaces', () => {
     const servers = offered[0]?.mcpServers ?? []
     assert.equal(servers.length, 1)
     assert.match(JSON.stringify(servers[0]), /Bearer /)
+  })
+
+  it("offers an agent in Copse's worker on an SSH host no bridge either", async () => {
+    const offered: NewSessionRequest[] = []
+    setSshHostWorker('dev box')
+    try {
+      const { entry } = await acquireAcpSession({
+        threadId: 'worker-bridge',
+        config: CONFIG,
+        createTransport: httpCapableAgent(offered),
+        registry: registryWithOneTool(),
+      })
+      assert.equal(entry.bridge, null)
+      assert.deepEqual(offered[0]?.mcpServers, [])
+    } finally {
+      setSshHostWorker(null)
+    }
   })
 })
