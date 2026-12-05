@@ -7,8 +7,9 @@ import {
 } from '../../../shared/remote-interface.ts'
 import { getSetting } from '../storage/settings.ts'
 import { storageGet } from '../storage/storage.ts'
-import { loadProjectThreadMetas, loadThreadMessages } from '../thread-store.ts'
+import { loadProjectThreadMetas, loadThreadMessages, threadReadRevision } from '../thread-store.ts'
 import { mobileProjects } from './mobile-activity.ts'
+import { MobileThreadReads } from './mobile-thread-reads.ts'
 import { RemoteInterface } from './remote-interface.ts'
 
 /**
@@ -37,31 +38,31 @@ export interface HostRemoteChatDependencies {
   running: () => string[]
 }
 
+/** Watched threads the shared chat keeps folded at once, as the remote interface caps them. */
+const WATCHED_TRANSCRIPTS = 8
+
 export const defaultHostRemoteChatDependencies = (
   running: () => string[],
-): HostRemoteChatDependencies => ({
-  projects: mobileProjects,
-  threads: (projectId) => loadProjectThreadMetas(projectId),
-  messages: loadThreadMessages,
-  setting: (key) => getSetting<unknown>(key, undefined),
-  storage: storageGet,
-  running,
-})
-
-/**
- * A thread's `updatedAt` while it is settled, or null while its turn runs: a
- * running turn can rewrite its last message without moving `updatedAt`.
- */
-function settledAt(meta: object): unknown {
-  if ('status' in meta && meta.status === 'running') return null
-  return 'updatedAt' in meta && meta.updatedAt !== undefined ? meta.updatedAt : null
+): HostRemoteChatDependencies => {
+  // A watched transcript is read from disk again only when the store says it
+  // changed: a read goes through the project's store queue, where the host's
+  // own turns write.
+  const reads = new MobileThreadReads(threadReadRevision, loadThreadMessages, {
+    limit: WATCHED_TRANSCRIPTS,
+  })
+  return {
+    projects: mobileProjects,
+    threads: (projectId) => loadProjectThreadMetas(projectId),
+    messages: (projectId, threadId) => reads.read(projectId, threadId),
+    setting: (key) => getSetting<unknown>(key, undefined),
+    storage: storageGet,
+    running,
+  }
 }
 
 export class HostRemoteChat {
   readonly remote = new RemoteInterface()
   private readonly published = new Map<string, string>()
-  /** Watched transcripts as last read, with the thread's `updatedAt` then. */
-  private readonly transcripts = new Map<string, { updatedAt: unknown; messages: unknown[] }>()
   private refreshing: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private readonly detach: () => void
@@ -138,9 +139,7 @@ export class HostRemoteChat {
         (entry) => entry.projectId === projectId && entry.threadId === threadId,
       )
       const messages =
-        open && typeof threadId === 'string'
-          ? await this.transcript(projectId, threadId, settledAt(meta))
-          : []
+        open && typeof threadId === 'string' ? await this.deps.messages(projectId, threadId) : []
       const parsed = remoteThreadSchema.safeParse({
         ...meta,
         messages,
@@ -149,26 +148,6 @@ export class HostRemoteChat {
       if (parsed.success) threads.push(parsed.data)
     }
     return { projectId, threads }
-  }
-
-  /**
-   * A watched thread's transcript, read from disk again only when its
-   * `updatedAt` moved or its turn runs: a read goes through the project's store
-   * queue, where the host's own turns write.
-   */
-  private async transcript(
-    projectId: string,
-    threadId: string,
-    updatedAt: unknown,
-  ): Promise<unknown[]> {
-    const key = `${projectId}/${threadId}`
-    const cached = this.transcripts.get(key)
-    if (cached !== undefined && updatedAt !== null && cached.updatedAt === updatedAt) {
-      return cached.messages
-    }
-    const messages = await this.deps.messages(projectId, threadId)
-    this.transcripts.set(key, { updatedAt, messages })
-    return messages
   }
 
   /** Whether a client's project id is one of this profile's projects. */
