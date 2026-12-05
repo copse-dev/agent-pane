@@ -98,6 +98,8 @@ export class HostPhoneMessages {
   private readonly tails = new Map<string, { tail: Promise<void>; count: number }>()
   /** Threads this started for a new chat whose messages are still waiting or running. */
   private readonly newChats = new Set<string>()
+  /** New chats still being made: counted against the limit before their checkout. */
+  private starting = 0
 
   constructor(deps: HostPhoneMessageDependencies) {
     this.deps = deps
@@ -123,19 +125,23 @@ export class HostPhoneMessages {
     if (message.threadId === null) {
       const refused = this.deps.startRefusal(projectId)
       if (refused !== null) return { ok: false, error: REFUSALS[refused] }
-      if (this.newChats.size >= NEW_CHAT_LIMIT)
+      if (this.newChats.size + this.starting >= NEW_CHAT_LIMIT)
         return {
           ok: false,
           error: 'New chats you started are still running. Try again once one has finished.',
         }
     }
-    const created = message.threadId === null ? await this.newThread(projectId, input.text) : null
+    const created =
+      message.threadId === null ? await this.reserveNewThread(projectId, input.text) : null
     if (created !== null && 'error' in created) return { ok: false, error: created.error }
     const threadId = created?.threadId ?? message.threadId
     if (threadId === null) return { ok: false, error: NEW_THREAD_FAILED }
-    const refusal = await this.deps.refusal(projectId, threadId, message.planReview)
-    if (refusal !== null) return { ok: false, error: REFUSALS[refusal] }
     const key = `${projectId}\0${threadId}`
+    const refusal = await this.deps.refusal(projectId, threadId, message.planReview)
+    if (refusal !== null) {
+      this.newChats.delete(key)
+      return { ok: false, error: REFUSALS[refusal] }
+    }
     const before = this.tails.get(key)
     if ((before?.count ?? 0) >= PER_THREAD_LIMIT)
       return {
@@ -152,7 +158,6 @@ export class HostPhoneMessages {
       })
     const entry = { tail, count: (before?.count ?? 0) + 1 }
     this.tails.set(key, entry)
-    if (created !== null) this.newChats.add(key)
     void tail.then(() => {
       const current = this.tails.get(key)
       if (current === undefined) return
@@ -162,6 +167,22 @@ export class HostPhoneMessages {
       } else current.count--
     })
     return { ok: true, threadId, queued }
+  }
+
+  /** {@link newThread}, holding a place under the limit while its checkout is made. */
+  private async reserveNewThread(
+    projectId: string,
+    prompt: string,
+  ): Promise<{ threadId: string } | { error: string }> {
+    this.starting++
+    try {
+      const created = await this.newThread(projectId, prompt)
+      // Counted as running from here, before the slot is given back.
+      if ('threadId' in created) this.newChats.add(`${projectId}\0${created.threadId}`)
+      return created
+    } finally {
+      this.starting--
+    }
   }
 
   /** A new thread with its checkout, or what to tell the sender, who keeps their draft. */
