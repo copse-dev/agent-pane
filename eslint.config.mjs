@@ -488,6 +488,7 @@ export default ts.config(
       'tests/e2e/fixtures/*.mjs',
       'packages/*/bin/*.mjs',
       'scripts/studio-pr-poller{,.test}.mjs',
+      'scripts/studio-screenshot-review{,.test}.mjs',
     ],
     extends: [ts.configs.disableTypeChecked],
     languageOptions: {
