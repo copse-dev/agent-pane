@@ -543,10 +543,20 @@ relayed to the app.
    - **Pairing stays in the app.** Pairing a new device needs the desktop to approve it, so
      the host serves only devices already paired. It rechecks revocation from the profile
      before each reply.
+     _As built:_ `mobileConnectedWhileClosed`, main-only like the schedules switch: turning it
+     on asks in a native dialog (`settings:set-mobile-connected-while-closed`), and a host may
+     never write it. `host-mobile.ts` checks every 2 seconds and serves the phone
+     (`mobile/host-mobile-server.ts`) only while no app is open. The host serves the local
+     network only: the relay tunnel stays with the app, because holding it would put the
+     sealed device key in the host's memory. The host closes its listener before it sends
+     `attached`, and the app starts Mobile Companion again once that arrives (it waits at most
+     15 seconds).
 2. **Reads from the host.** Activity, projects and saved threads read the profile as they do
    now. Running threads, the live transcript and pending decisions come from the host's own
    turns, through the same functions, because the host runs the same services. The phone gets
    nothing about a thread that the app would not send it.
+   _As built:_ `host-approvals.ts` puts the host's prompts where the phone reads decisions,
+   answered once only, and takes each away when it settles.
 3. **Writes to the host.**
    - Stop ends the host's turn.
    - An approval or an answer settles the host prompt that is waiting for the next app. The
@@ -555,12 +565,25 @@ relayed to the app.
      approvals and questions go to the phone rather than being deferred. If a turn is
      already running, here or in another process, the message waits behind it, written
      only once it runs. A thread on a model the host can't run waits for the desktop.
+     _As built:_ `host-phone-messages.ts` runs a phone message on an existing thread as a host
+     turn. It claims the thread before writing, refuses an archived thread, and takes at most
+     three phone messages per thread, waiting or running; a host with one stays up. A new thread and an
+     image still need the desktop. Host writes to shared stores go through an allowlist
+     (`host-store-write-policy.ts`): the while-closed switches, permission settings and the
+     host's own switches are refused.
 4. **Exit gate.** An e2e on an isolated profile:
    1. Pairs a client.
    2. Starts a turn that waits on an approval.
    3. Quits the app.
    4. From the client, streams the turn's output, approves, and sees the turn finish.
    5. Relaunches the app and finds the phone's decision in the thread.
+      _As built:_ `tests/e2e/turn-host-mobile.e2e.ts` runs this twice: once with turns in the
+      host, and once with turns in the app, where the host starts at the quit and runs the
+      phone's message and its approval itself. After each relaunch it waits for a phone
+      session other than the host's, so it fails if the host doesn't hand the phone back.
+      It does not yet check the decision log's mobile source or live streaming. The host
+      serves no phone on Windows, and this spec has no Windows skip yet (CI runs no Windows
+      e2e).
 
 ### R8. A worker on a cloud machine
 
