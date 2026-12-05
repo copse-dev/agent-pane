@@ -70,7 +70,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:start', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [provider] = parseIpcArgs(zStartArgs, rawArgs)
+    const [provider] = parsePositionalIpcArgs(zStartArgs, rawArgs)
     try {
       const service = machines()
       if (provider === 'scaleway') {
@@ -96,7 +96,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:set-scaleway', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [settings, secretKey] = parseIpcArgs(zScalewaySettings, rawArgs)
+    const [settings, secretKey] = parsePositionalIpcArgs(zScalewaySettings, rawArgs)
     try {
       machines().setScalewaySettings(settings, secretKey)
       return { ok: true as const }
