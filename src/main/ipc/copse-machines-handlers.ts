@@ -2,7 +2,8 @@ import type { BrowserWindow } from 'electron'
 import { ipcMain, Notification } from 'electron'
 import { z } from 'zod'
 import type { CopseMachinesView } from '@shared/copse-machines.ts'
-import { assertMainFrameSender, parseIpcArgs } from './ipc-guards.ts'
+import { assertMainFrameSender } from './ipc-guards.ts'
+import { parsePositionalIpcArgs } from './ipc-handler.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { getSetting } from '../services/storage/settings.ts'
 import { dockerDaemonReachable } from '../services/container-runtime/container-engine.ts'
@@ -117,7 +118,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:stop', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     try {
       await machines().stop(id)
       return { ok: true as const }
@@ -128,7 +129,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:resume', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     try {
       await machines().resume(id)
       return { ok: true as const }
@@ -139,7 +140,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:refusals', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     try {
       return await machines().refusals(id)
     } catch {
@@ -150,7 +151,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
   // Widening what a machine may reach is asked natively, so a page cannot do it alone.
   ipcMain.handle('copse-machines:allow', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id, rule] = parseIpcArgs(zMachineRule, rawArgs)
+    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
     const confirmed = await confirmNativeAction(event.sender, {
       title: `Let this Copse machine reach ${rule}?`,
       detail:
@@ -168,7 +169,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:disallow', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id, rule] = parseIpcArgs(zMachineRule, rawArgs)
+    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
     try {
       await machines().disallow(id, rule)
       return { ok: true as const }
@@ -179,7 +180,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:teardown', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     const confirmed = await confirmNativeAction(event.sender, {
       title: 'Tear down this Copse machine?',
       detail:
