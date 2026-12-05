@@ -10,7 +10,11 @@ describe('which threads may move to a machine', () => {
   ]
 
   it('takes a project on this computer, and no SSH or missing one', () => {
-    assert.deepEqual(localProject(projects, 'here'), { id: 'here', name: 'Here' })
+    assert.deepEqual(localProject(projects, 'here'), {
+      id: 'here',
+      name: 'Here',
+      path: '/a',
+    })
     assert.equal(localProject(projects, 'ssh'), null)
     assert.equal(localProject(projects, 'gone'), null)
     assert.equal(localProject(projects, 'other'), null)

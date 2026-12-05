@@ -6,6 +6,7 @@ import {
   moveThreadToHost,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
+import { CheckoutCarryRefused, type CarriedCheckout } from './thread-checkout-carry.ts'
 import type { ThreadPlacement } from './thread-placements.ts'
 
 interface World {
@@ -14,13 +15,23 @@ interface World {
   reachable: boolean
   held: boolean
   seedFails?: Error
+  carryInFails?: Error
+  carryOutFails?: Error
   /** What happened on the host, in order. */
   steps: string[]
   /** Set busy as the copy lands, as a turn started meanwhile would. */
   busyAfterSeed?: boolean
 }
 
-const PROJECT = { id: 'p1', name: 'Project' }
+const PROJECT = { id: 'p1', name: 'Project', path: '/work/project' }
+
+const CHECKOUT: CarriedCheckout = {
+  workspace: '/work/project',
+  branch: 'work',
+  base: 'a'.repeat(40),
+  snapshot: 'b'.repeat(40),
+  setAside: 'b'.repeat(40),
+}
 
 function deps(world: World): ThreadHandOffDependencies<string, string> {
   return {
@@ -43,6 +54,20 @@ function deps(world: World): ThreadHandOffDependencies<string, string> {
     },
     prepareRoot: (_host, projectId, threadId) =>
       Promise.resolve(`/home/copse/checkouts/${projectId}/${threadId}`),
+    carryIn: (_host, project, _threadId, root): Promise<CarriedCheckout> => {
+      if (world.carryInFails) return Promise.reject(world.carryInFails)
+      world.steps.push(`carry ${project.path} to ${root}`)
+      return Promise.resolve(CHECKOUT)
+    },
+    uncarry: (carried, threadId): Promise<void> => {
+      world.steps.push(`uncarry ${threadId} ${carried.workspace}`)
+      return Promise.resolve()
+    },
+    carryOut: (_host, placed): Promise<void> => {
+      if (world.carryOutFails) return Promise.reject(world.carryOutFails)
+      world.steps.push(`carry back ${placed.root} to ${placed.checkout.workspace}`)
+      return Promise.resolve()
+    },
     seed: (_host, project, threadId): Promise<void> => {
       if (world.seedFails) return Promise.reject(world.seedFails)
       world.steps.push(`seed ${threadId} at ${project.path}`)
@@ -78,6 +103,7 @@ describe('moving a thread to a machine', () => {
     const w = world()
     assert.deepEqual(await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a'), { ok: true })
     assert.deepEqual(w.steps, [
+      'carry /work/project to /home/copse/checkouts/p1/t1',
       'seed t1 at /home/copse/checkouts/p1/t1',
       'record t1 /home/copse/checkouts/p1/t1',
     ])
@@ -88,6 +114,7 @@ describe('moving a thread to a machine', () => {
         hostId: 'machine-a',
         root: '/home/copse/checkouts/p1/t1',
         placedAt: 42,
+        checkout: CHECKOUT,
       },
     ])
   })
@@ -121,6 +148,18 @@ describe('moving a thread to a machine', () => {
     const w = world({ seedFails: new Error('disk full') })
     const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
     assert.deepEqual(moved, { ok: false, error: 'Copse could not copy the thread there.' })
+    assert.deepEqual(w.steps, [
+      'carry /work/project to /home/copse/checkouts/p1/t1',
+      'retire t1',
+      'uncarry t1 /work/project',
+    ])
+    assert.deepEqual(w.placements, [])
+  })
+
+  it('says why a checkout cannot go, changing nothing', async () => {
+    const w = world({ carryInFails: new CheckoutCarryRefused('Not on a branch.') })
+    const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
+    assert.deepEqual(moved, { ok: false, error: 'Not on a branch.' })
     assert.deepEqual(w.steps, ['retire t1'])
     assert.deepEqual(w.placements, [])
   })
@@ -129,7 +168,12 @@ describe('moving a thread to a machine', () => {
     const w = world({ busyAfterSeed: true })
     const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
     assert.equal(moved.ok, false)
-    assert.deepEqual(w.steps, ['seed t1 at /home/copse/checkouts/p1/t1', 'retire t1'])
+    assert.deepEqual(w.steps, [
+      'carry /work/project to /home/copse/checkouts/p1/t1',
+      'seed t1 at /home/copse/checkouts/p1/t1',
+      'retire t1',
+      'uncarry t1 /work/project',
+    ])
     assert.deepEqual(w.placements, [])
   })
 
@@ -148,15 +192,37 @@ describe('bringing a thread back', () => {
   const placed = (): World =>
     world({
       placements: [
-        { projectId: 'p1', threadId: 't1', hostId: 'machine-a', root: '/r', placedAt: 1 },
+        {
+          projectId: 'p1',
+          threadId: 't1',
+          hostId: 'machine-a',
+          root: '/r',
+          placedAt: 1,
+          checkout: CHECKOUT,
+        },
       ],
     })
 
   it('takes the machine’s copy, clears it there, then forgets the placement', async () => {
     const w = placed()
     assert.deepEqual(await bringThreadBack(deps(w), 'p1', 't1'), { ok: true })
-    assert.deepEqual(w.steps, ['catch up t1', 'retire t1', 'forget t1'])
+    assert.deepEqual(w.steps, [
+      'catch up t1',
+      'carry back /r to /work/project',
+      'retire t1',
+      'forget t1',
+    ])
     assert.deepEqual(w.placements, [])
+  })
+
+  it('keeps the thread there when its checkout cannot come back, and says why', async () => {
+    const w = { ...placed(), carryOutFails: new CheckoutCarryRefused('Folder changed here.') }
+    assert.deepEqual(await bringThreadBack(deps(w), 'p1', 't1'), {
+      ok: false,
+      error: 'Folder changed here.',
+    })
+    assert.deepEqual(w.steps, ['catch up t1'])
+    assert.equal(w.placements.length, 1)
   })
 
   it('does nothing the second time', async () => {
