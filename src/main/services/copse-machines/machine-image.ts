@@ -64,7 +64,7 @@ case "\${1:-}" in
     exec node /opt/copse/watchdog.cjs
     ;;
   gateway)
-    # The container runs as nobody with every capability dropped (docker-machines.ts).
+    # The container runs as nobody, with no root privileges at all (docker-machines.ts).
     exec node /opt/copse/gateway.cjs
     ;;
   *)
@@ -74,7 +74,7 @@ case "\${1:-}" in
 esac
 `
 
-export const MACHINE_DOCKERFILE = `# A Copse machine (docs/plans/harness-worker-roadmap.md, R8).
+export const MACHINE_DOCKERFILE = `# A Copse machine (R8 of the run-anywhere worker roadmap).
 ARG BASE_IMAGE=${WORKER_BASE_IMAGE}
 FROM \${BASE_IMAGE}
 ENV DEBIAN_FRONTEND=noninteractive
