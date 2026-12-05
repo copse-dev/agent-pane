@@ -780,6 +780,17 @@ followed by a move out.
    waits for a boundary on the machine, takes the machine's copy if it is ahead
    (`catchUpFromHost`), and clears the placement. The machine refuses writes for a thread
    it no longer holds, so a late write from a turn that outlived the move cannot fork it.
+   _As built:_ `ssh-worker/thread-placements.ts` keeps placements in the profile's
+   `threadPlacements` store, and `sshTurnPlaceOf` answers where a thread's turns run: its SSH
+   project's host, or the machine it was placed on, as a project rooted at the thread's
+   folder there (`profile/checkouts/<project>/<thread>`). `ssh-worker/thread-hand-off.ts` moves
+   a thread only to a Copse machine and only one thread of a project per machine, since the
+   worker there sees one folder per project. A turn that starts during the copy wins and
+   the copy is removed. Taking a thread back removes the machine's copy of its history,
+   refused while a turn holds it there, so no later turn can start from a stale copy. A placed
+   thread whose machine cannot be reached does not run here: the turn is refused, and a
+   continuation is cancelled. IPC: `copse-machines:move-thread`, `:bring-thread-back` and
+   `:thread-placements`. Bringing back works with the machines switch off.
 2. **The checkout travels.** The machine has no clone, and its egress may not reach the
    repository. Moving out carries the thread's checkout in as a git bundle, the container
    run's carry-in: the branch, its commits, and a snapshot of uncommitted changes, unpacked

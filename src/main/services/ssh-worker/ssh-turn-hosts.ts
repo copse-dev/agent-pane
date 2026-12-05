@@ -88,6 +88,12 @@ export function observeSshHostLetGo(observer: LetGoObserver | null): void {
 export interface SshTurnHostDependencies {
   start: (hostId: string) => Promise<SshWorkerStart>
   connection: (hostId: string) => SshConnection | null
+  /**
+   * Connect to the host when nothing has yet. A turn's project is connected
+   * when it opens; a thread moving there (R10) belongs to a project on this
+   * computer, so nothing else connects first. Tests leave it out.
+   */
+  connect?: (hostId: string) => Promise<unknown>
   /** The app's settings now, which the worker is given the shareable part of. */
   settings: () => Promise<Record<string, unknown>>
   /** A link to the worker at the end of this forwarded socket. */
@@ -440,6 +446,28 @@ export class SshTurnHosts {
       this.running.delete(threadId)
     }
     if (letGo) this.deps.letGo?.(project.id, threadId)
+  }
+
+  /**
+   * The host with its worker started, for a thread's hand-off (R10): null
+   * when it cannot be reached or started.
+   */
+  async reach(hostId: string): Promise<{ connection: SshConnection; node: RemoteNode } | null> {
+    if (this.deps.connection(hostId) === null && this.deps.connect !== undefined)
+      try {
+        await this.deps.connect(hostId)
+      } catch (error) {
+        this.deps.log(`[ssh-worker] could not connect to ${hostId}: ${String(error)}`)
+        return null
+      }
+    const host = await this.host(hostId)
+    const connection = this.deps.connection(hostId)
+    return host === null || connection === null ? null : { connection, node: host.node }
+  }
+
+  /** The settings a worker is given, as a turn there would be. */
+  workerSettings(): Promise<Record<string, unknown>> {
+    return this.deps.settings()
   }
 
   /** Threads whose turn runs on an SSH host now. */
@@ -894,6 +922,7 @@ export function createSshTurnHosts(
   const turnHosts: SshTurnHosts = new SshTurnHosts({
     start: (hostId) => startSshWorker(hostId, workerDeps),
     connection: workerDeps.connection,
+    connect: (hostId) => getSshConnectionManager().connect(hostId),
     settings: async () => (await readProfileStores(launch.userDataPath)).get('settings') ?? {},
     hostAgent: (model) => sshHostAgentFor(model),
     link: (hostId, elsewhere) =>
