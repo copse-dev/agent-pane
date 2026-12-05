@@ -1,7 +1,7 @@
 import {
   dompurifyBackend,
   init_sanitize_dompurify
-} from "./chunk-X6JZSFJR.js";
+} from "./chunk-D6VXI7H3.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-JSCSK6EX.js";
+} from "./chunk-YOU6KAJU.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -21550,6 +21550,12 @@ var init_machine_dispatch = __esm({
   }
 });
 
+// src/shared/types/protected-prompt.ts
+var init_protected_prompt = __esm({
+  "src/shared/types/protected-prompt.ts"() {
+  }
+});
+
 // src/shared/types/external-sessions.ts
 var init_external_sessions = __esm({
   "src/shared/types/external-sessions.ts"() {
@@ -21578,6 +21584,7 @@ var init_types = __esm({
     init_automations();
     init_apple_development();
     init_machine_dispatch();
+    init_protected_prompt();
     init_external_sessions();
   }
 });
@@ -21668,6 +21675,7 @@ function createStore(initial) {
     composer_draft_flush: /* @__PURE__ */ new Set(),
     agent_task_selected: /* @__PURE__ */ new Set(),
     shell_tab_activated: /* @__PURE__ */ new Set(),
+    request_full_access_terminal: /* @__PURE__ */ new Set(),
     request_terminal_command: /* @__PURE__ */ new Set(),
     code_block_run_requested: /* @__PURE__ */ new Set(),
     code_block_run_finished: /* @__PURE__ */ new Set(),
@@ -23391,7 +23399,9 @@ function normalizeBlankThreads(store) {
 }
 function createThread(store, draftPrompt, options) {
   const activate2 = options?.activate ?? true;
-  const id = randomUUID();
+  const id = options?.id ?? randomUUID();
+  if (store.getState().threads.some((thread) => thread.id === id))
+    throw new Error("Thread identity is already in use");
   const defaultModel = store.getState().settings?.model;
   const threads = [
     {
@@ -23607,6 +23617,7 @@ function addMessage(store, threadId, role, content = "", images, attachments, op
     ...opts?.origin !== void 0 ? { origin: opts.origin } : {},
     ...opts?.startingCommit !== void 0 ? { startingCommit: opts.startingCommit } : {},
     ...opts?.dirty !== void 0 ? { dirty: opts.dirty } : {},
+    ...opts?.promptRepresentation !== void 0 ? { promptRepresentation: opts.promptRepresentation } : {},
     toolCalls: [],
     createdAt: Date.now()
   };
@@ -23745,6 +23756,27 @@ function setMessageContent(store, messageId, content) {
     m2.content = content;
   });
   store.emit("message_token", messageId, content);
+}
+function setMessagePromptContent(store, threadId, messageId, content, images, attachments, promptRepresentation) {
+  const existing = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId
+  );
+  if (!existing) return;
+  const message = { ...existing, content };
+  if (images === void 0) delete message.images;
+  else message.images = images;
+  if (attachments === void 0) delete message.attachments;
+  else message.attachments = attachments.map((attachment) => ({ ...attachment }));
+  if (promptRepresentation === void 0) delete message.promptRepresentation;
+  else message.promptRepresentation = promptRepresentation;
+  patchThreadAnywhere(store, threadId, (thread) => ({
+    ...thread,
+    messages: thread.messages.map(
+      (candidate) => candidate.id === messageId ? message : candidate
+    )
+  }));
+  store.emit("message_token", messageId, content);
+  store.emit("threads_changed");
 }
 function addMessageCanvasArtefact(store, messageId, artefact) {
   updateMessage(store, messageId, (message) => {
@@ -24834,6 +24866,18 @@ async function loadPersistedThread(api, projectId, threadId) {
 }
 function awaitPendingThreadPersistence() {
   return activeAutosave?.whenIdle() ?? Promise.resolve();
+}
+function flushPendingThreadPersistence() {
+  return activeAutosave?.flush() ?? Promise.resolve();
+}
+function acknowledgeThreadDeletion(projectId, threadId) {
+  persistedMeta.get(projectId)?.delete(threadId);
+  const creations = unconfirmedCreates.get(projectId);
+  creations?.delete(threadId);
+  if (creations?.size === 0) unconfirmedCreates.delete(projectId);
+  const uncertainties = uncertainThreadWrites.get(projectId);
+  uncertainties?.delete(threadId);
+  if (uncertainties?.size === 0) uncertainThreadWrites.delete(projectId);
 }
 function afterPendingThreadPersistence(task) {
   queueMicrotask(() => {
@@ -27688,7 +27732,23 @@ function finishPendingDispatch(store, threadId) {
 function hasPendingDispatch(store, threadId) {
   return (pendingDispatches.get(store)?.get(threadId) ?? 0) > 0;
 }
+function protectedHumanTurnDisplay(store, threadId, messageId) {
+  const message = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId && candidate.role === "user"
+  );
+  if (!message) return void 0;
+  return {
+    messageId,
+    snapshot: {
+      content: message.content,
+      ...message.attachments !== void 0 ? { attachments: message.attachments.map((attachment) => ({ ...attachment })) } : {}
+    }
+  };
+}
 function dispatchAgentRun(store, api, threadId, payload, queued) {
+  dispatchAgentRunWithCharge(store, api, threadId, payload, queued);
+}
+function dispatchAgentRunWithCharge(store, api, threadId, payload, queued, charge) {
   const { activeProjectId, backgroundThreads } = store.getState();
   const projectId = backgroundThreads.find((entry) => entry.thread.id === threadId)?.projectId ?? activeProjectId;
   if (!projectId) throw new Error("Cannot run thread without an owning project");
@@ -27705,20 +27765,42 @@ function dispatchAgentRun(store, api, threadId, payload, queued) {
   const runPayload = JSON.stringify(refreshAgentRunPayload(store, threadId, payload, queued?.model));
   const run = afterThreadWrites(projectId, threadId, async () => {
     const parentThreadId = queued ? subthreadParentOf(queued) : void 0;
+    const display = queued ? protectedHumanTurnDisplay(store, threadId, queued.messageId) : void 0;
     if (!queued || parentThreadId === void 0) {
-      await api.agent.run(projectId, threadId, runPayload);
+      const result = await api.agent.run(
+        projectId,
+        threadId,
+        runPayload,
+        void 0,
+        display,
+        queued?.mobilePromptGrantId
+      );
+      if (result === "cancelled") {
+        if (queued) holdCancelledProtectedPrompt(store, threadId, queued, charge);
+        else setThreadStatus(store, threadId, "idle");
+      }
       return;
     }
     const authorized = await api.threadPrompts?.canDispatch(projectId, parentThreadId, threadId).catch(() => false);
     if (authorized) {
       try {
-        await api.agent.run(projectId, threadId, runPayload, { parentThreadId });
+        const result = await api.agent.run(
+          projectId,
+          threadId,
+          runPayload,
+          {
+            parentThreadId,
+            ...queued.threadPromptGrantId !== void 0 ? { promptGrantId: queued.threadPromptGrantId } : {}
+          },
+          display
+        );
+        if (result === "cancelled") holdCancelledProtectedPrompt(store, threadId, queued, charge);
         return;
       } catch (err) {
         if (!isSubthreadPromptHeldError(err)) throw err;
       }
     }
-    holdQueuedPrompt(store, threadId, queued);
+    holdQueuedPrompt(store, threadId, queued, charge);
   });
   const refused = (err) => {
     const reason = sshThreadRefusal(err);
@@ -27736,11 +27818,11 @@ function dispatchAgentRun(store, api, threadId, payload, queued) {
   }
   void run.catch((err) => {
     if (refused(err)) {
-      holdQueuedPrompt(store, threadId, queued);
+      holdQueuedPrompt(store, threadId, queued, charge);
       return;
     }
     if (!isAgentTurnBusyError(err)) throw err;
-    requeueBusyMessage(store, api, threadId, queued);
+    requeueBusyMessage(store, api, threadId, queued, charge);
   }).finally(() => {
     finishPendingDispatch(store, threadId);
     if (getThreadById(store, threadId)?.status === "idle") {
@@ -27752,11 +27834,27 @@ function subthreadParentOf(item) {
   const operationId = item.origin?.kind === "machine" ? item.origin.operationId : "";
   return operationId.startsWith(SUBTHREAD_OPERATION_PREFIX) ? operationId.slice(SUBTHREAD_OPERATION_PREFIX.length) : void 0;
 }
-function holdQueuedPrompt(store, threadId, item) {
+function refundedQueuedBudget(thread, charge) {
+  if (!charge || charge.chargedCount <= 0) return {};
+  if (charge.kind === "cross-thread") {
+    if (thread.crossThreadPromptCounts?.[charge.scope] !== charge.chargedCount) return {};
+    return {
+      crossThreadPromptCounts: {
+        ...thread.crossThreadPromptCounts,
+        [charge.scope]: charge.chargedCount - 1
+      }
+    };
+  }
+  if (thread.currentEpoch !== charge.epoch) return {};
+  if (charge.kind === "legacy-cross-thread")
+    return thread.crossThreadPromptsUsed === charge.chargedCount ? { crossThreadPromptsUsed: charge.chargedCount - 1 } : {};
+  return thread.continuationUsed === charge.chargedCount ? { continuationUsed: charge.chargedCount - 1 } : {};
+}
+function holdQueuedPrompt(store, threadId, item, charge) {
   patchThreadAnywhere(store, threadId, (thread) => ({
     ...thread,
     status: "idle",
-    continuationUsed: Math.max(0, (thread.continuationUsed ?? 0) - 1),
+    ...refundedQueuedBudget(thread, charge),
     pendingMessages: [{ ...item, autoDispatch: false }, ...thread.pendingMessages ?? []],
     updatedAt: Date.now()
   }));
@@ -27764,32 +27862,45 @@ function holdQueuedPrompt(store, threadId, item) {
   store.emit("message_queued", threadId, item.messageId);
   store.emit("threads_changed");
 }
-function requeueBusyMessage(store, api, threadId, item) {
+function requeueBusyMessage(store, api, threadId, item, charge) {
   patchThreadAnywhere(store, threadId, (t2) => {
     const pending = t2.pendingMessages ?? [];
     if (pending.some((entry) => entry.messageId === item.messageId)) return t2;
     const requeued = { ...t2, pendingMessages: [item, ...pending], updatedAt: Date.now() };
-    if (isCrossThreadPrompt(item)) {
-      if (item.origin?.kind === "machine" && item.origin.crossThreadScope !== void 0) {
-        const scope = item.origin.crossThreadScope;
-        return {
-          ...requeued,
-          crossThreadPromptCounts: {
-            ...t2.crossThreadPromptCounts,
-            [scope]: Math.max(0, (t2.crossThreadPromptCounts?.[scope] ?? 0) - 1)
-          }
-        };
-      }
-      return {
-        ...requeued,
-        crossThreadPromptsUsed: Math.max(0, (t2.crossThreadPromptsUsed ?? 0) - 1)
-      };
-    }
-    return isMachineContinuation(item) && (t2.continuationUsed ?? 0) > 0 ? { ...requeued, continuationUsed: (t2.continuationUsed ?? 0) - 1 } : requeued;
+    return { ...requeued, ...refundedQueuedBudget(t2, charge) };
   });
   store.emit("message_queued", threadId, item.messageId);
   store.emit("threads_changed");
   if (getThreadById(store, threadId)?.status === "idle") drainMessageQueue(store, api, threadId);
+}
+function holdCancelledProtectedPrompt(store, threadId, item, charge) {
+  patchThreadAnywhere(store, threadId, (thread) => {
+    const pending = thread.pendingMessages ?? [];
+    const {
+      mobilePromptGrantId: _mobilePromptGrantId,
+      threadPromptGrantId: _threadPromptGrantId,
+      ...heldItem
+    } = item;
+    const held = pending.some((entry) => entry.messageId === item.messageId) ? pending.map((entry) => {
+      if (entry.messageId !== item.messageId) return entry;
+      const {
+        mobilePromptGrantId: _mobileGrant,
+        threadPromptGrantId: _threadGrant,
+        ...rest
+      } = entry;
+      return { ...rest, autoDispatch: false };
+    }) : [{ ...heldItem, autoDispatch: false }, ...pending];
+    return {
+      ...thread,
+      ...refundedQueuedBudget(thread, charge),
+      status: "idle",
+      pendingMessages: held,
+      updatedAt: Date.now()
+    };
+  });
+  syncAgentActivity(store, threadId, false);
+  store.emit("message_queued", threadId, item.messageId);
+  store.emit("threads_changed");
 }
 function enqueueUserMessage(store, threadId, item) {
   const queued = item.model !== void 0 || isMachineContinuation(item) ? item : {
@@ -27883,7 +27994,20 @@ function drainMessageQueue(store, api, threadId) {
   if (heldByCrossThreadBudget.length > 0)
     addMessage(store, threadId, "error", crossThreadBudgetHeldNote());
   store.emit("threads_changed");
-  if (next) dispatchAgentRun(store, api, threadId, next.payload, next);
+  if (next) {
+    let charge;
+    if (isCrossThreadPrompt(next)) {
+      const scope = next.origin?.kind === "machine" ? next.origin.crossThreadScope : void 0;
+      charge = scope === void 0 ? {
+        kind: "legacy-cross-thread",
+        chargedCount: crossThreadUsed,
+        epoch: thread.currentEpoch
+      } : { kind: "cross-thread", chargedCount: crossThreadCounts[scope] ?? 0, scope };
+    } else if (isMachineContinuation(next)) {
+      charge = { kind: "continuation", chargedCount: used, epoch: thread.currentEpoch };
+    }
+    dispatchAgentRunWithCharge(store, api, threadId, next.payload, next, charge);
+  }
 }
 function movePendingUserMessagesToEnd(messages, pending) {
   const messagesById = new Map(messages.map((message) => [message.id, message]));
@@ -27961,15 +28085,21 @@ function updateQueuedMessageText(store, threadId, messageId, text) {
   const threads = store.getState().threads.map(
     (t2) => t2.id !== threadId ? t2 : {
       ...t2,
-      pendingMessages: (t2.pendingMessages ?? []).map(
-        (p2) => p2.messageId !== messageId ? p2 : {
-          ...p2,
+      pendingMessages: (t2.pendingMessages ?? []).map((p2) => {
+        if (p2.messageId !== messageId) return p2;
+        const {
+          mobilePromptGrantId: _mobilePromptGrantId,
+          threadPromptGrantId: _threadPromptGrantId,
+          ...editable
+        } = p2;
+        return {
+          ...editable,
           payload: { ...p2.payload, content: withPayloadText(p2.payload.content, text) },
           // Editing a hook-originated message keeps `kind: 'hook'` but
           // flips `editedByUser` so the spine stays honest (decision 10).
           ...p2.origin?.kind === "hook" ? { editedByUser: true } : {}
-        }
-      ),
+        };
+      }),
       updatedAt: Date.now()
     }
   );
@@ -27983,6 +28113,51 @@ function updateQueuedMessageText(store, threadId, messageId, text) {
     store.setState({ threads: withEdit });
   }
   store.emit("threads_changed");
+}
+function patchQueuedMessageOwner(store, projectId, threadId, patch) {
+  const state = store.getState();
+  if (state.activeProjectId === projectId) {
+    store.setState({
+      threads: state.threads.map((thread) => thread.id === threadId ? patch(thread) : thread)
+    });
+  } else {
+    store.setState({
+      backgroundThreads: state.backgroundThreads.map(
+        (entry) => entry.projectId === projectId && entry.thread.id === threadId ? { ...entry, thread: patch(entry.thread) } : entry
+      )
+    });
+  }
+  store.emit("threads_changed");
+}
+async function deleteQueuedMessage(store, api, threadId, messageId) {
+  const projectId = getThreadProjectId(store, threadId);
+  const thread = getThreadById(store, threadId);
+  if (!projectId || !thread?.pendingMessages?.some((item) => item.messageId === messageId)) return;
+  patchQueuedMessageOwner(store, projectId, threadId, (current) => ({
+    ...current,
+    pendingMessages: (current.pendingMessages ?? []).map(
+      (item) => item.messageId === messageId ? { ...item, autoDispatch: false } : item
+    )
+  }));
+  await flushPendingThreadPersistence();
+  await afterThreadWrites(
+    projectId,
+    threadId,
+    () => api.threads.deleteQueuedMessage(projectId, threadId, messageId)
+  );
+  if (store.getState().activeProjectId === projectId) {
+    removeQueuedMessage(store, threadId, messageId);
+  } else {
+    patchQueuedMessageOwner(store, projectId, threadId, (current) => {
+      const { pendingMessages: _removed, ...rest } = current;
+      const remaining = current.pendingMessages?.filter((item) => item.messageId !== messageId) ?? [];
+      return {
+        ...rest,
+        messages: current.messages.filter((message) => message.id !== messageId),
+        ...remaining.length ? { pendingMessages: remaining } : {}
+      };
+    });
+  }
 }
 function removeQueuedMessage(store, threadId, messageId) {
   const thread = store.getState().threads.find((t2) => t2.id === threadId);
@@ -28132,6 +28307,19 @@ var init_project_view_state = __esm({
       rightPanelSplitMode: null,
       panelTab: "file"
     };
+  }
+});
+
+// src/renderer/confirmation-declined.ts
+function isConfirmationDeclined(err) {
+  return /\bwas not confirmed\.?$/.test(
+    unwrapIpcErrorText(errorMessage(err)).replace(/^\w*Error:\s*/, "")
+  );
+}
+var init_confirmation_declined = __esm({
+  "src/renderer/confirmation-declined.ts"() {
+    init_errors4();
+    init_ipc_error_message();
   }
 });
 
@@ -29191,21 +29379,10 @@ async function createNewProject(store, api) {
 }
 async function offerProjectTrust(api, root) {
   try {
-    if (await api.workspace.isTrusted()) return;
-    const unsandboxedHooks = await api.workspace.unsandboxedProjectHooks(root).catch(() => []);
-    const { confirmProjectTrust } = await import("./workspace-trust-consent-IF5AN4PG.js");
-    const confirmed = await confirmProjectTrust({
-      projectName: basename(root),
-      unsandboxedHooks,
-      lead: "Copse keeps new projects untrusted and asks before running their commands. Only trust a folder whose contents you wrote or have reviewed.",
-      cancelLabel: "Not now",
-      // Nobody asked for this dialog, so Enter must not grant trust.
-      focusCancel: true
-    });
-    if (!confirmed || await api.workspace.get() !== root) return;
+    if (await api.workspace.get() !== root || await api.workspace.isTrusted()) return;
     await api.workspace.setTrusted(true, root);
   } catch (err) {
-    showErrorToast("Could not trust project", err);
+    if (!isConfirmationDeclined(err)) showErrorToast("Could not trust project", err);
   }
 }
 function lastProjectDirectory(store) {
@@ -29226,7 +29403,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-V2WZFFYP.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-VQOQUUWH.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -29307,6 +29484,7 @@ var init_projects = __esm({
     init_message_queue();
     init_project_view_state();
     init_toast();
+    init_confirmation_declined();
     init_sidebar_thread();
     init_background_threads();
     init_workspace_connection_error();
@@ -50859,7 +51037,7 @@ var init_about_section = __esm({
 });
 
 // src/renderer/views/setup/mobile-companion-section.ts
-function createMobileCompanionSection(api) {
+function createMobileCompanionSection(api, keepConnectedRow = null) {
   const status = el("span", { class: "mobile-companion-status" });
   const enabledInput = el("input", { type: "checkbox", name: "mobileCompanionEnabled" });
   const addressSelect = el("select", { name: "mobileCompanionAddress" });
@@ -51321,6 +51499,7 @@ function createMobileCompanionSection(api) {
   function applyState(state) {
     lastState = state;
     enabledInput.checked = state.enabled;
+    if (keepConnectedRow) keepConnectedRow.hidden = !state.enabled;
     renderAddresses(state);
     renderConnection(state);
     renderPublicName(state);
@@ -51405,9 +51584,10 @@ function createMobileCompanionSection(api) {
     el(
       "p",
       { class: "field-hint" },
-      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. Copse must stay open and this computer must stay awake."
+      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. This computer must stay awake, and Copse must stay open unless you keep the phone connected after it closes."
     ),
     el("label", { class: "checkbox-label" }, enabledInput, " Enable Mobile Companion"),
+    ...keepConnectedRow ? [keepConnectedRow] : [],
     el("label", {}, "Network ", addressSelect),
     addressHint,
     connectionInfo,
@@ -52815,8 +52995,13 @@ function createAcpAgentsSection(api, opts = {}) {
     formHost
   );
   async function persist(next) {
+    try {
+      await api.settings.set("registeredAcpAgents", next);
+    } catch (err) {
+      if (isConfirmationDeclined(err)) return;
+      throw err;
+    }
     agents = next;
-    await api.settings.set("registeredAcpAgents", agents);
     render();
   }
   async function scan() {
@@ -53261,6 +53446,7 @@ var AGENT_DATA_POLICY_URLS, ID_RE;
 var init_acp_agents_section = __esm({
   "src/renderer/views/setup/acp-agents-section.ts"() {
     init_acp_retention();
+    init_confirmation_declined();
     init_acp();
     init_acp_known_agents();
     init_helpers();
@@ -68219,6 +68405,14 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     el("option", { value: "unlimited" }, "Unlimited")
   );
   const permissionsFieldset = el("fieldset", { class: "automation-permissions" });
+  const modelAllowanceInput = el("input", {
+    type: "number",
+    class: "automation-input automation-model-allowance-input",
+    min: "0.01",
+    max: "10000",
+    step: "0.01",
+    placeholder: "No limit"
+  });
   const permissionFilterInput = el("input", {
     type: "search",
     class: "automation-input automation-permission-filter",
@@ -68306,6 +68500,17 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
         "span",
         { class: "automation-hint" },
         "Higher limits let fresh runs start while older changes wait for review."
+      )
+    ),
+    el(
+      "label",
+      { class: "automation-label automation-model-allowance-label" },
+      "Model allowance per run (USD estimate)",
+      modelAllowanceInput,
+      el(
+        "span",
+        { class: "automation-hint" },
+        "Optional. Native Anthropic API models only. Requests, retries and helpers share this limit. Completed requests use reported usage; failed or interrupted requests keep their maximum-cost reservation. Tool spending is excluded."
       )
     ),
     permissionsFieldset,
@@ -68631,6 +68836,7 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     setScheduleControls(schedule?.cron ?? "0 9 * * 1-5");
     promptInput.value = schedule?.prompt ?? draft?.prompt ?? "";
     enabledInput.checked = schedule?.enabled ?? draft?.enabled ?? true;
+    modelAllowanceInput.value = schedule?.maxRunCostUsd === void 0 ? "" : String(schedule.maxRunCostUsd);
     const savedLimit = String(schedule?.maxLiveWorktrees ?? draft?.maxLiveWorktrees ?? 1);
     if (!Array.from(worktreeLimitSelect.options).some((option) => option.value === savedLimit)) {
       worktreeLimitSelect.append(
@@ -68944,7 +69150,8 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
       model: modelSelect.value,
       enabled: enabledInput.checked,
       maxLiveWorktrees: liveWorktreeLimit(worktreeLimitSelect.value),
-      permissions: selectedPermissions()
+      permissions: selectedPermissions(),
+      maxRunCostUsd: modelAllowanceInput.value.trim() ? Number(modelAllowanceInput.value) : null
     };
     void api.automations.upsert(projectId, input2).then(
       async () => {
@@ -70958,6 +71165,15 @@ var init_agent_markup = __esm({
                 here when you open Copse again. On by default. Turn off to stop them when Copse
                 closes.
               </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="schedulesRunWhileClosed" />
+                Keep running schedules after Copse closes
+              </label>
+              <p class="field-hint">
+                Your enabled automations keep firing on time in the background, and their runs are
+                here when you open Copse again. Anything a run would ask you waits for your review.
+                Off by default. Not available on Windows yet.
+              </p>
             </fieldset>
 
             <div id="settings-agent-profiles-host" class="settings-mount"></div>
@@ -71083,6 +71299,7 @@ var init_agent_markup = __esm({
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
       { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
+      { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
       { name: "skillExternalLinkWarnings", kind: "checkbox", default: true, save: true },
@@ -71379,9 +71596,9 @@ var init_permissions_markup = __esm({
                 Share command history across the project
               </label>
               <p class="field-hint">
-                When on (the default), Bash and Zsh terminals in this project use the same history
+                When on (the default), full-access Bash and Zsh terminals in this project use the same history
                 file, so a command from one thread can be recalled in another. Fish keeps its normal
-                shell-managed history. Turn off to keep each terminal's history separate.
+                shell-managed history. Turn off to keep each terminal's history separate. Confined project terminals do not save command history.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="webAllowUserApproval" />
@@ -72068,6 +72285,18 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -72126,6 +72355,18 @@ var init_experimental_markup = __esm({
                 over HTTPS, SSH workspaces, and Linux commands inside the sandbox.
                 A command you approve outside the sandbox does not go through Copse: its
                 <code>gh</code> uses your gh login from disk.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Review before sending</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="protectedConfirmationsEnabled" />
+                Review desktop messages in a separate window before sending
+              </label>
+              <p class="field-hint">
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
               </p>
             </fieldset>
 
@@ -72223,6 +72464,8 @@ var init_experimental_markup = __esm({
           </section>
 `;
     experimentalFields = [
+      // Moved into the Mobile Companion section, which shows it only while that is on.
+      { name: "mobileConnectedWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "remoteSystemOneModelsEnabled", kind: "checkbox", default: false, save: true },
       { name: "vncEnabled", kind: "checkbox", default: false, save: true },
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
@@ -72231,6 +72474,7 @@ var init_experimental_markup = __esm({
       { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
+      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
       { name: "orchestrationStrategyEnabled", kind: "checkbox", default: false, save: true },
       { name: DEVELOPER_MODE_SETTING, kind: "checkbox", default: false, save: true }
     ];
@@ -72600,7 +72844,10 @@ function mountSettingsDialog(store, api) {
   qsRequired(overlay, "#settings-usage-host").append(usageSection.root);
   const aboutSection = createAboutSection(api);
   qsRequired(overlay, "#settings-about-host").append(aboutSection.root);
-  const mobileCompanionSection = createMobileCompanionSection(api);
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector('[data-testid="mobile-keep-connected"]')
+  );
   qsRequired(overlay, "#settings-mobile-companion-host").append(mobileCompanionSection.root);
   const form = qsRequired(overlay, "form");
   const status = qsRequired(overlay, "#settings-save-status");
@@ -72896,6 +73143,16 @@ function mountSettingsDialog(store, api) {
       store.emit("settings_changed");
       window.dispatchEvent(new Event("copse:skills-changed"));
       await security.save(data, savedDirty);
+      if (savedDirty.has("schedulesRunWhileClosed")) {
+        const on2 = data.get("schedulesRunWhileClosed") === "on";
+        if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
+          inputControl(form, "schedulesRunWhileClosed").checked = false;
+      }
+      if (savedDirty.has("mobileConnectedWhileClosed")) {
+        const on2 = data.get("mobileConnectedWhileClosed") === "on";
+        if (await api.settings.setMobileConnectedWhileClosed(on2) === "declined")
+          inputControl(form, "mobileConnectedWhileClosed").checked = false;
+      }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
         status.textContent = "Preferences saved. Review the search API key before saving again.";
@@ -72911,13 +73168,27 @@ function mountSettingsDialog(store, api) {
         return;
       }
       if (changes.appIconVariant) await api.appIcon.apply();
+      if (savedDirty.has("protectedConfirmationsEnabled")) {
+        try {
+          await api.settings.set(
+            "protectedConfirmationsEnabled",
+            data.get("protectedConfirmationsEnabled") === "on"
+          );
+        } catch (error62) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return;
+          const detail = isConfirmationDeclined(error62) ? "Review before sending was not changed." : ipcErrorMessage(error62, "Could not save Review before sending.");
+          status.textContent = Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail;
+          status.hidden = false;
+          return;
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false);
         closeSettingsDialog();
       }
     })().catch((error62) => {
       if (mine !== openGeneration || !isSettingsDialogOpen()) return;
-      status.textContent = ipcErrorMessage(error62, "Could not save settings. Please try again.");
+      status.textContent = isConfirmationDeclined(error62) ? "Cancelled. The change you were asked to confirm was not saved." : ipcErrorMessage(error62, "Could not save settings. Please try again.");
       status.hidden = false;
     }).finally(() => {
       submitting2 = false;
@@ -72945,6 +73216,7 @@ function mountSettingsDialog(store, api) {
 }
 var init_settings_dialog = __esm({
   "src/renderer/views/settings-dialog.ts"() {
+    init_confirmation_declined();
     init_dialog_shell();
     init_helpers();
     init_icons();
@@ -75773,12 +76045,14 @@ export {
   init_zod,
   mountProductAnnouncements,
   init_product_announcement_dialog,
-  memberOf,
-  init_member_of,
-  init_member_of2,
   errorMessage,
   init_errors3 as init_errors,
   init_errors4 as init_errors2,
+  isConfirmationDeclined,
+  init_confirmation_declined,
+  memberOf,
+  init_member_of,
+  init_member_of2,
   clamp,
   init_clamp,
   LMSTUDIO_MODEL_PREFIX,
@@ -75999,6 +76273,7 @@ export {
   appendAcpContentBlock,
   replaceAcpContentBlocks,
   setMessageContent,
+  setMessagePromptContent,
   addMessageCanvasArtefact,
   addMessageVisualEvidence,
   setMessageCommandSummary,
@@ -76053,6 +76328,8 @@ export {
   loadThreads,
   loadPersistedThread,
   awaitPendingThreadPersistence,
+  flushPendingThreadPersistence,
+  acknowledgeThreadDeletion,
   afterPendingThreadPersistence,
   attachAutosave,
   init_persistence,
@@ -76113,7 +76390,7 @@ export {
   queuedMessageIds,
   queuedPayloadText,
   updateQueuedMessageText,
-  removeQueuedMessage,
+  deleteQueuedMessage,
   sendQueuedMessageNow,
   enqueueHookMessage,
   releaseHeldMessage,
