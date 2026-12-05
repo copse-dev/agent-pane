@@ -14,6 +14,9 @@ uncertain delivery must reuse its request identity, and stale runs/prompts must 
 The machine-readable companion, `remote-client-capabilities.json`, accounts for **every wire
 channel** in the generated API manifest. `scripts/lib/remote-capabilities.test.ts` fails on
 unclassified additions/removals, on overlap, and if transport read/action allowlists drift.
+Its `shellPlumbing` lists the few preload channels outside `ApiClient` that a non-Electron
+shell's renderer still calls; with the manifest they are that shell's WebSocket allowlist
+(`scripts/lib/shell-channels.mts`).
 This is an inventory, not permission to expose desktop IPC. Adding support requires a narrow
 validated operation, access checks, UI availability and behavioral tests.
 

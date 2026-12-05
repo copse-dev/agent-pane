@@ -517,5 +517,10 @@
       "vnc:status",
       "workspace:opened"
     ]
+  },
+  "shellPlumbing": {
+    "description": "Preload channels outside ApiClient that a non-Electron shell's renderer still uses. With the manifest's invoke and send channels they make the WebSocket transport's allowlist (scripts/lib/shell-channels.mts). Test and protected-prompt channels stay off it.",
+    "invoke": ["remote:reply"],
+    "send": ["diagnostics:ipc-large-call", "perf:record", "plugins:browser-tab-ready"]
   }
 }
