@@ -808,11 +808,18 @@
           1
         ]
       },
+      "copse-machines:set-scaleway": {
+        "api": "copseMachines.setScaleway",
+        "args": [
+          1,
+          2
+        ]
+      },
       "copse-machines:start": {
         "api": "copseMachines.start",
         "args": [
           0,
-          0
+          1
         ]
       },
       "copse-machines:stop": {

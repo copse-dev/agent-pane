@@ -1,8 +1,5 @@
-import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
+import { tarFiles } from './machine-tar.ts'
 import {
   MACHINE_CONFIG_DIR,
   MACHINE_GATEWAY_ALIAS,
@@ -30,22 +27,66 @@ import {
  * what is there first, and tearing down what is gone succeeds.
  */
 
-const execFileAsync = promisify(execFile)
-
 export const MACHINE_LABEL = 'dev.copse.machine'
 export const MACHINE_PROFILE_LABEL = 'dev.copse.machine-profile'
 
-/** Runs the engine CLI; tests replace it. */
-export type DockerRunner = (args: string[], options?: { timeoutMs?: number }) => Promise<string>
-
-export const runDocker: DockerRunner = async (args, options = {}) => {
-  const { stdout } = await execFileAsync('docker', args, {
-    maxBuffer: 16 * 1024 * 1024,
-    timeout: options.timeoutMs ?? 60_000,
-    killSignal: 'SIGKILL',
-  })
-  return stdout.trim()
+export interface DockerRunOptions {
+  timeoutMs?: number
+  /** Bytes for the command's stdin (a tar for `docker cp -` and `docker build -`). */
+  stdin?: Buffer
 }
+
+/** Runs the engine CLI, here or on a machine over SSH; tests replace it. */
+export type DockerRunner = (args: string[], options?: DockerRunOptions) => Promise<string>
+
+/** An error carrying the command's stderr, which `isMissing` reads. */
+export class CommandError extends Error {
+  readonly stderr: string
+  constructor(message: string, stderr: string) {
+    super(message)
+    this.stderr = stderr
+  }
+}
+
+/** Run `command` with `args`, feeding `stdin`, and resolve its trimmed stdout. */
+export function runCommand(
+  command: string,
+  args: string[],
+  options: DockerRunOptions = {},
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let size = 0
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size <= 16 * 1024 * 1024) out.push(chunk)
+    })
+    child.stderr.on('data', (chunk: Buffer) => err.push(chunk))
+    const timer = setTimeout(() => child.kill('SIGKILL'), options.timeoutMs ?? 60_000)
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once('close', (code, signal) => {
+      clearTimeout(timer)
+      const stderr = Buffer.concat(err).toString('utf8')
+      if (code === 0) resolve(Buffer.concat(out).toString('utf8').trim())
+      else
+        reject(
+          new CommandError(
+            `${command} ${args.slice(0, 2).join(' ')} failed (${signal ?? String(code)}): ${stderr.trim().slice(0, 500)}`,
+            stderr,
+          ),
+        )
+    })
+    child.stdin.on('error', () => {})
+    child.stdin.end(options.stdin)
+  })
+}
+
+export const runDocker: DockerRunner = (args, options) => runCommand('docker', args, options)
 
 export function machineNetwork(id: string): string {
   return `copse-m-${id}`
@@ -70,8 +111,10 @@ export interface DockerMachineFiles {
 export interface DockerMachineSpec {
   id: string
   profileId: string
-  /** The port on this computer's loopback the gateway's SSH is published on. */
+  /** The port the gateway's SSH is published on. */
   sshPort: number
+  /** Where it is published: this computer's loopback (the default), or every address on a cloud VM. */
+  publishAddress?: string
   image: string
   files: DockerMachineFiles
   /** Held on the machine by its watchdog (`machine-watchdog-script.ts`). */
@@ -129,22 +172,20 @@ export async function ensureMachineImage(
   } catch {
     // Not built yet.
   }
-  const context = await mkdtemp(join(tmpdir(), 'copse-machine-image-'))
-  try {
-    for (const [name, content] of Object.entries(files)) {
-      await writeFile(join(context, name), content, {
-        mode: name === 'entrypoint.sh' ? 0o755 : 0o644,
-      })
-    }
-    const args = ['build', '--tag', tag, '--label', `${MACHINE_LABEL}-image=1`]
-    if (options.baseImage) args.push('--build-arg', `BASE_IMAGE=${options.baseImage}`)
-    if (options.buildNetwork) args.push('--network', options.buildNetwork)
-    args.push(context)
-    await docker(args, { timeoutMs: 15 * 60_000 })
-    return tag
-  } finally {
-    await rm(context, { recursive: true, force: true })
-  }
+  const context = tarFiles(
+    Object.fromEntries(
+      Object.entries(files).map(([name, content]) => [
+        name,
+        { content, mode: name === 'entrypoint.sh' ? 0o755 : 0o644 },
+      ]),
+    ),
+  )
+  const args = ['build', '--tag', tag, '--label', `${MACHINE_LABEL}-image=1`]
+  if (options.baseImage) args.push('--build-arg', `BASE_IMAGE=${options.baseImage}`)
+  if (options.buildNetwork) args.push('--network', options.buildNetwork)
+  args.push('-')
+  await docker(args, { timeoutMs: 15 * 60_000, stdin: context })
+  return tag
 }
 
 /**
@@ -158,16 +199,10 @@ async function copyIn(
   files: Record<string, string>,
   mode = 0o600,
 ): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), 'copse-machine-'))
-  try {
-    for (const [name, content] of Object.entries(files)) {
-      const path = join(dir, name)
-      await writeFile(path, content, { mode })
-      await docker(['cp', path, `${container}:${MACHINE_CONFIG_DIR}/${name}`])
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  const archive = tarFiles(
+    Object.fromEntries(Object.entries(files).map(([name, content]) => [name, { content, mode }])),
+  )
+  await docker(['cp', '-', `${container}:${MACHINE_CONFIG_DIR}`], { stdin: archive })
 }
 
 /** Make and start a machine. A half-made one with the same id is removed first. */
@@ -213,7 +248,7 @@ export async function createDockerMachine(
       '--name',
       gateway,
       '--publish',
-      `127.0.0.1:${String(spec.sshPort)}:${String(MACHINE_GATEWAY_SSH_PORT)}`,
+      `${spec.publishAddress ?? '127.0.0.1'}:${String(spec.sshPort)}:${String(MACHINE_GATEWAY_SSH_PORT)}`,
       // A machine that stops itself (idle, or at its lifetime) exits 0 and stays stopped.
       '--restart',
       'on-failure:5',

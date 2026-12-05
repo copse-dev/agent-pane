@@ -1,5 +1,9 @@
 import type { ApiClient } from '../../../preload/api.d.ts'
-import type { CopseMachineView, CopseMachinesView } from '@shared/copse-machines.ts'
+import {
+  SCALEWAY_MACHINE_ZONES,
+  type CopseMachineView,
+  type CopseMachinesView,
+} from '@shared/copse-machines.ts'
 import { el } from '../../dom/helpers.ts'
 import { setInlineStatus } from '../../dom/inline-status.ts'
 
@@ -23,9 +27,23 @@ function since(createdAt: number, now: number): string {
   return `${String(hours)} h ${String(minutes % 60)} min`
 }
 
-/** When a machine stops on its own, and what it costs: nothing, on this computer's Docker. */
+/** What a machine costs: nothing on this computer's Docker; Scaleway's hourly price for a VM. */
+export function costText(
+  machine: Pick<CopseMachineView, 'provider' | 'scaleway' | 'createdAt'>,
+  now: number,
+): string {
+  if (machine.provider === 'docker') return "No charge on this computer's Docker"
+  const hourly = machine.scaleway?.hourlyPrice
+  if (hourly === null || hourly === undefined) {
+    return 'Billed by Scaleway until Copse deletes it, halted or not'
+  }
+  const sofar = (hourly * Math.max(0, now - machine.createdAt)) / 3_600_000
+  return `About €${hourly.toFixed(3)} an hour, €${sofar.toFixed(2)} so far. Billed until Copse deletes it, halted or not`
+}
+
+/** When a machine stops on its own, and what it costs. */
 export function limitsText(
-  machine: Pick<CopseMachineView, 'idleMinutes' | 'endsAt'>,
+  machine: Pick<CopseMachineView, 'idleMinutes' | 'endsAt' | 'provider' | 'scaleway' | 'createdAt'>,
   now: number,
 ): string {
   const idleHours = machine.idleMinutes / 60
@@ -33,7 +51,92 @@ export function limitsText(
     ? `${String(idleHours)} h`
     : `${String(machine.idleMinutes)} min`
   const left = machine.endsAt > 0 ? `, and ends in ${since(now, machine.endsAt)}` : ''
-  return `Stops after ${idle} idle${left} · No charge on this computer's Docker`
+  return `Stops after ${idle} idle${left} · ${costText(machine, now)}`
+}
+
+function machineTitle(machine: CopseMachineView): string {
+  if (machine.provider === 'docker') return 'Copse machine (Docker)'
+  const where = [machine.scaleway?.commercialType, machine.scaleway?.zone].filter(Boolean)
+  return `Copse machine (Scaleway${where.length > 0 ? `, ${where.join(' in ')}` : ''})`
+}
+
+/**
+ * The Scaleway project, zone and size machines start with, and the secret key,
+ * which is kept encrypted like an API key and never shown again.
+ */
+function scalewayForm(): {
+  root: HTMLElement
+  fill: (settings: CopseMachinesView['scaleway']) => void
+  read: () => { projectId: string; zone: string; commercialType: string; secretKey: string }
+  save: HTMLButtonElement
+  status: HTMLElement
+} {
+  const projectId = el('input', {
+    type: 'text',
+    class: 'ui-input copse-scaleway-project',
+    placeholder: 'Project ID',
+    'aria-label': 'Scaleway project ID',
+    spellcheck: 'false',
+  })
+  const zone = el(
+    'select',
+    { class: 'ui-input copse-scaleway-zone', 'aria-label': 'Scaleway zone' },
+    ...SCALEWAY_MACHINE_ZONES.map((value) => el('option', { value }, value)),
+  )
+  zone.value = 'fr-par-2'
+  const commercialType = el('input', {
+    type: 'text',
+    class: 'ui-input copse-scaleway-type',
+    value: 'PLAY2-MICRO',
+    'aria-label': 'Scaleway server size',
+    spellcheck: 'false',
+  })
+  const secretKey = el('input', {
+    type: 'password',
+    class: 'ui-input copse-scaleway-secret',
+    placeholder: 'Secret key',
+    'aria-label': 'Scaleway secret key',
+    autocomplete: 'off',
+  })
+  const save = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary copse-scaleway-save' },
+    'Save',
+  )
+  const status = el('div', { class: 'copse-scaleway-status', role: 'status' })
+  const root = el(
+    'details',
+    { class: 'copse-scaleway' },
+    el('summary', {}, 'Scaleway'),
+    el(
+      'p',
+      { class: 'field-hint' },
+      'Machines on Scaleway are billed to your account. The secret key is kept encrypted on this computer and never reaches the machine.',
+    ),
+    el('div', { class: 'copse-scaleway-fields' }, projectId, zone, commercialType, secretKey),
+    el('div', { class: 'provider-actions' }, save),
+    status,
+  )
+  let filled = false
+  return {
+    root,
+    save,
+    status,
+    fill: (settings): void => {
+      secretKey.placeholder = settings?.hasSecretKey ? 'Secret key (saved)' : 'Secret key'
+      if (filled || settings === null) return
+      filled = true
+      projectId.value = settings.projectId
+      zone.value = settings.zone
+      commercialType.value = settings.commercialType
+    },
+    read: () => ({
+      projectId: projectId.value.trim(),
+      zone: zone.value,
+      commercialType: commercialType.value.trim(),
+      secretKey: secretKey.value.trim(),
+    }),
+  }
 }
 
 export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>): {
@@ -48,6 +151,12 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     { type: 'button', class: 'ui-btn ui-btn-primary copse-machine-start' },
     'Start a machine',
   )
+  const startScaleway = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary copse-machine-start-scaleway' },
+    'Start on Scaleway',
+  )
+  const scaleway = scalewayForm()
   const root = el(
     'fieldset',
     { class: 'copse-machines-section', 'data-testid': 'copse-machines', hidden: true },
@@ -55,12 +164,13 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     el(
       'p',
       { class: 'settings-fieldset-desc' },
-      'A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub.',
+      'A machine Copse starts on Docker or Scaleway and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub.',
     ),
     list,
     orphans,
-    el('div', { class: 'provider-actions' }, start),
+    el('div', { class: 'provider-actions' }, start, startScaleway),
     status,
+    scaleway.root,
   )
   let busy = false
 
@@ -126,11 +236,11 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     return el(
       'div',
       { class: 'copse-machine-row', 'data-machine-id': machine.id },
-      el('strong', {}, 'Copse machine (Docker)'),
+      el('strong', {}, machineTitle(machine)),
       el(
         'p',
         { class: 'field-hint' },
-        `${state} · up ${since(machine.createdAt, now)} · SSH on 127.0.0.1:${String(machine.sshPort)}`,
+        `${state} · up ${since(machine.createdAt, now)} · SSH on ${machine.scaleway?.address ?? '127.0.0.1'}:${String(machine.sshPort)}`,
       ),
       el('p', { class: 'field-hint copse-machine-limits' }, limitsText(machine, now)),
       ...(machine.error ? [el('p', { class: 'field-hint' }, machine.error)] : []),
@@ -212,7 +322,10 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     const now = Date.now()
     list.replaceChildren(...view.machines.map((machine) => row(machine, now)))
     start.disabled = busy || !view.docker || view.machines.length > 0
-    if (!view.docker && !busy)
+    startScaleway.disabled =
+      busy || view.machines.length > 0 || view.scaleway === null || !view.scaleway.hasSecretKey
+    scaleway.fill(view.scaleway)
+    if (!view.docker && !busy && view.scaleway === null)
       setInlineStatus(status, 'error', 'Docker is not running on this computer.')
     orphans.replaceChildren()
     if (view.orphans.length > 0) {
@@ -247,10 +360,32 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     render(view)
   }
 
+  startScaleway.addEventListener('click', () => {
+    void act(
+      'Starting a Scaleway machine. Making the server, installing Docker and building the image takes several minutes…',
+      () => api.copseMachines.start('scaleway'),
+    )
+  })
+
   start.addEventListener('click', () => {
     void act('Starting a machine. The first one builds its image, which takes a few minutes…', () =>
       api.copseMachines.start(),
     )
+  })
+
+  scaleway.save.addEventListener('click', () => {
+    const { secretKey, ...settings } = scaleway.read()
+    void act('Saving…', async () => {
+      const result = await api.copseMachines.setScaleway(
+        settings,
+        secretKey.length > 0 ? secretKey : undefined,
+      )
+      if (result.ok) {
+        const input = scaleway.root.querySelector<HTMLInputElement>('.copse-scaleway-secret')
+        if (input) input.value = ''
+      }
+      return result
+    })
   })
 
   return { root, refresh }

@@ -695,6 +695,23 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      it runs, by the profile's tags. A halted Scaleway server still bills until it is
      deleted, so the machine's row and the quit notice say so, and the row names the
      machine to delete in Scaleway's console if this computer stays away.
+
+   _As built:_ `scaleway-api.ts` makes the few Instance, Block and Marketplace calls over
+   Scaleway's HTTP API, so the app needs no `scw`. `scaleway-machines.ts` makes a routed IP,
+   a security group that drops everything inbound but ports 22 and 2222, and an Ubuntu VM
+   whose cloud-init installs Docker, pins the VM host key Copse made, admits only the admin
+   key Copse made for root, and runs a halt watcher. The app then makes the same two
+   containers over that admin login: `remote-docker.ts` runs each Docker call through `ssh`,
+   and files and the image context now go to Docker as a tar on stdin (`machine-tar.ts`), so
+   one path serves both. The gateway's SSH forward is published on the VM's port 2222 for
+   turns. The secret key is kept like an API key (refused without a keyring); the project,
+   zone and size sit with the machine records. Starting asks natively, naming the size, zone
+   and Scaleway's hourly price. Deleting powers the VM off, deletes it, then its volume, IP
+   and security group. Every machine's resources carry its id, profile and end time as tags,
+   and the app deletes any past their end time when Settings looks and every 15 minutes.
+   Tested against a fake Scaleway, and the Docker-over-SSH path against a real `sshd`; no run
+   against Scaleway itself yet, which needs an account key in CI.
+
 5. **Exit gate.** An e2e on a Docker machine:
    1. Starts a turn whose scripted model call and tool call each wait on a hold.
    2. Kills the app during the model call, then restarts the worker container.

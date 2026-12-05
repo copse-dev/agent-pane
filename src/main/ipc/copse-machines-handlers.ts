@@ -17,6 +17,15 @@ import { copseMachinesFor, type CopseMachines } from '../services/copse-machines
 const machineId = z.string().regex(/^[a-z0-9]{8,32}$/)
 const zMachineId = z.tuple([machineId])
 const zMachineRule = z.tuple([machineId, z.string().min(3).max(260)])
+const zStartArgs = z.tuple([z.enum(['docker', 'scaleway']).optional()])
+const zScalewaySettings = z.tuple([
+  z.object({
+    projectId: z.string().max(64),
+    zone: z.string().max(32),
+    commercialType: z.string().max(40),
+  }),
+  z.string().max(64).optional(),
+])
 const ENABLED_SETTING = 'copseMachinesEnabled'
 
 /**
@@ -45,33 +54,66 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
   ipcMain.handle('copse-machines:view', async (event): Promise<CopseMachinesView> => {
     assertMainFrameSender(event, win)
     if (!getSetting<boolean>(ENABLED_SETTING, false)) {
-      return { enabled: false, docker: false, machines: [], orphans: [] }
+      return { enabled: false, docker: false, machines: [], orphans: [], scaleway: null }
     }
     const service = copseMachinesFor(userDataPath)
     const docker = await dockerDaemonReachable()
-    if (!docker) {
-      return {
-        enabled: true,
-        docker,
-        machines: service.list().map((record) => ({ ...record, worker: null, gateway: null })),
-        orphans: [],
-      }
-    }
     // A machine past its lifetime has stopped itself; remove it now Copse is looking.
     await service.sweepExpired().catch(() => [])
-    const [machines, orphans] = await Promise.all([service.status(), service.orphans()])
-    return { enabled: true, docker, machines, orphans }
+    const [machines, orphans] = await Promise.all([
+      service.status(),
+      service.orphans().catch(() => []),
+    ])
+    return { enabled: true, docker, machines, orphans, scaleway: service.scalewaySettings() }
   })
 
-  ipcMain.handle('copse-machines:start', async (event) => {
+  ipcMain.handle('copse-machines:start', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
+    const [provider] = parseIpcArgs(zStartArgs, rawArgs)
     try {
-      await machines().start()
+      const service = machines()
+      if (provider === 'scaleway') {
+        // A cloud machine bills the user's account, so starting one is asked natively.
+        const quote = await service.scalewayQuote()
+        const price =
+          quote.hourlyPrice === null
+            ? "at Scaleway's price for that size"
+            : `at about €${quote.hourlyPrice.toFixed(3)} an hour`
+        const confirmed = await confirmNativeAction(event.sender, {
+          title: `Start a ${quote.commercialType} in ${quote.zone}?`,
+          detail: `It is billed to your Scaleway account ${price}, until Copse deletes it: when you tear it down, or after 24 hours. Idle for 4 hours, it halts itself, and a halted server still bills until it is deleted.`,
+          approveLabel: 'Start',
+        })
+        if (!confirmed) return { ok: false as const, error: 'declined' }
+      }
+      await service.start(provider ?? 'docker')
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }
     }
   })
+
+  ipcMain.handle('copse-machines:set-scaleway', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [settings, secretKey] = parseIpcArgs(zScalewaySettings, rawArgs)
+    try {
+      machines().setScalewaySettings(settings, secretKey)
+      return { ok: true as const }
+    } catch (error) {
+      return { ok: false as const, error: errorText(error) }
+    }
+  })
+
+  // The backstop for a VM that halted itself and still bills: delete it once past its end time.
+  const sweep = setInterval(() => {
+    if (!getSetting<boolean>(ENABLED_SETTING, false)) return
+    void copseMachinesFor(userDataPath)
+      .sweepExpired()
+      .catch((error: unknown) => {
+        console.warn('[copse-machines] sweep failed:', errorText(error))
+      })
+  }, 15 * 60_000)
+  sweep.unref()
 
   ipcMain.handle('copse-machines:stop', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)

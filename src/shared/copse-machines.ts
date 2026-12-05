@@ -1,7 +1,34 @@
+/** Scaleway's zones a Copse machine can start in. */
+export const SCALEWAY_MACHINE_ZONES = [
+  'fr-par-1',
+  'fr-par-2',
+  'fr-par-3',
+  'nl-ams-1',
+  'nl-ams-2',
+  'nl-ams-3',
+  'pl-waw-1',
+  'pl-waw-2',
+  'pl-waw-3',
+  'it-mil-1',
+] as const
+
 /** What Settings shows of Copse machines (`docs/plans/harness-worker-roadmap.md`, R8). */
 export interface CopseMachineView {
   id: string
-  provider: 'docker'
+  provider: 'docker' | 'scaleway'
+  /** A Scaleway machine's VM: where it is, its size, and its price when it started. */
+  scaleway?:
+    | {
+        zone?: string | undefined
+        address?: string | undefined
+        commercialType?: string | undefined
+        /** Euros an hour. */
+        hourlyPrice?: number | null | undefined
+        serverId?: string | undefined
+        ipId?: string | undefined
+        securityGroupId?: string | undefined
+      }
+    | undefined
   createdAt: number
   sshPort: number
   hostId: string
@@ -24,13 +51,23 @@ export interface CopseMachinesView {
   machines: CopseMachineView[]
   /** Machines this profile made that Copse no longer has a record of. */
   orphans: string[]
+  /** The Scaleway project, zone and size saved, and whether a secret key is kept; null when none. */
+  scaleway: (CopseScalewaySettings & { hasSecretKey: boolean }) | null
+}
+
+export interface CopseScalewaySettings {
+  projectId: string
+  zone: string
+  commercialType: string
 }
 
 export type CopseMachineResult = { ok: true } | { ok: false; error: string }
 
 export interface CopseMachinesClient {
   view(): Promise<CopseMachinesView>
-  start(): Promise<CopseMachineResult>
+  start(provider?: 'docker' | 'scaleway'): Promise<CopseMachineResult>
+  /** Save the Scaleway project, zone and size; the secret key too when one is given. */
+  setScaleway(settings: CopseScalewaySettings, secretKey?: string): Promise<CopseMachineResult>
   stop(id: string): Promise<CopseMachineResult>
   resume(id: string): Promise<CopseMachineResult>
   teardown(id: string): Promise<CopseMachineResult>
