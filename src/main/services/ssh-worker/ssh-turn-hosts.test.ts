@@ -178,6 +178,34 @@ describe("an SSH thread's turns on its host", () => {
     assert.deepEqual(ran, ['stores', 'state', 'state', 'state'])
   })
 
+  it('connects to a host nothing has connected yet before reaching it for a hand-off', async () => {
+    const { connection: conn } = connection()
+    const { deps } = hosts(conn, 'host')
+    let connected = false
+    const asked: string[] = []
+    const reaching = new SshTurnHosts({
+      ...deps,
+      connection: (): SshConnection | null => (connected ? conn : null),
+      connect: (hostId): Promise<void> => {
+        asked.push(hostId)
+        connected = true
+        return Promise.resolve()
+      },
+    })
+    const reached = await reaching.reach('dev')
+    assert.deepEqual(asked, ['dev'])
+    assert.equal(reached?.connection, conn)
+    assert.equal(await reaching.reach('dev').then((again) => again?.connection), conn)
+    assert.deepEqual(asked, ['dev'], 'a connected host is not connected again')
+
+    const failing = new SshTurnHosts({
+      ...deps,
+      connection: (): null => null,
+      connect: (): Promise<never> => Promise.reject(new Error('no route to host')),
+    })
+    assert.equal(await failing.reach('dev'), null)
+  })
+
   it('leases the turn the keys the user gave its host, for its models and time limit', async () => {
     const { deps, events } = hosts(connection().connection, 'host')
     const asked: string[] = []
