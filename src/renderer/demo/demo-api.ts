@@ -1364,8 +1364,10 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       onUiScaleReset: subscribe,
     },
     copseMachines: {
-      view: () => resolved({ enabled: false, docker: false, machines: [], orphans: [] }),
+      view: () =>
+        resolved({ enabled: false, docker: false, machines: [], orphans: [], scaleway: null }),
       start: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      setScaleway: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
       stop: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
       resume: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
       teardown: () => resolved({ ok: false as const, error: 'Not available in the demo' }),

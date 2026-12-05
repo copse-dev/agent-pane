@@ -1369,7 +1369,12 @@ const api: ApiClient = {
   },
   copseMachines: {
     view: () => ipcRenderer.invoke('copse-machines:view'),
-    start: () => ipcRenderer.invoke('copse-machines:start'),
+    start: (provider?: 'docker' | 'scaleway') =>
+      ipcRenderer.invoke('copse-machines:start', provider),
+    setScaleway: (
+      settings: import('@shared/copse-machines.ts').CopseScalewaySettings,
+      secretKey?: string,
+    ) => ipcRenderer.invoke('copse-machines:set-scaleway', settings, secretKey),
     stop: (id: string) => ipcRenderer.invoke('copse-machines:stop', id),
     resume: (id: string) => ipcRenderer.invoke('copse-machines:resume', id),
     teardown: (id: string) => ipcRenderer.invoke('copse-machines:teardown', id),
