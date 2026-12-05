@@ -556,12 +556,6 @@ describe('the shared chat in a browser after Copse closes', function () {
     if (scenarios !== '') rmSync(dirname(scenarios), { recursive: true, force: true })
   })
 
-  /** The open chat shows this one user message, once; says what it shows otherwise. */
-  function expectOnlyUserMessage(shown: string[], text: string): void {
-    assert.equal(shown.length, 1, `user messages shown: ${JSON.stringify(shown)}`)
-    assert.ok(shown[0]?.includes(text), `user messages shown: ${JSON.stringify(shown)}`)
-  }
-
   /** The user messages the open chat shows, in order. */
   async function userMessages(): Promise<string[]> {
     return browser.execute(() =>
@@ -597,6 +591,10 @@ describe('the shared chat in a browser after Copse closes', function () {
     await expectAssistantReply(FIRST_REPLY)
     await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 30_000 })
     await firstTurn.assertComplete()
+    // The profile carries the earlier chats' turns on this thread; what it shows now must
+    // come back exactly so, the new prompt once.
+    const before = await userMessages()
+    assert.ok(before.some((text) => text.startsWith(FIRST_PROMPT)))
 
     const mainPid = await browser.execute(
       async () =>
@@ -679,10 +677,15 @@ describe('the shared chat in a browser after Copse closes', function () {
     await $(`.chat-row[data-thread-id="${newThreadId}"]`).waitForExist({ timeout: 60_000 })
     await $(`.chat-row[data-thread-id="${newThreadId}"]`).click()
     await expectAssistantReply(NEW_CHAT_REPLY)
-    expectOnlyUserMessage(await userMessages(), NEW_CHAT_PROMPT)
+    const fresh = await userMessages()
+    assert.equal(fresh.length, 1, `user messages shown: ${JSON.stringify(fresh)}`)
+    assert.ok(
+      fresh[0]?.startsWith(NEW_CHAT_PROMPT),
+      `user messages shown: ${JSON.stringify(fresh)}`,
+    )
     await $(`.chat-row[data-thread-id="${threadId}"]`).click()
     await expectAssistantReply(FIRST_REPLY)
-    expectOnlyUserMessage(await userMessages(), FIRST_PROMPT)
+    assert.deepEqual(await userMessages(), before)
     await saveAppScreenshot('turn-host-shared-chat-after-relaunch.png')
   })
 })
