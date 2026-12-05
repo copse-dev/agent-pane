@@ -39,8 +39,8 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-I2LZFGQC.js";
-import "./chunks/chunk-X6JZSFJR.js";
+} from "./chunks/chunk-3PSAZ5XS.js";
+import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
   init_icons,
@@ -50,7 +50,7 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-JSCSK6EX.js";
+} from "./chunks/chunk-YOU6KAJU.js";
 import "./chunks/chunk-WL34AAUC.js";
 import "./chunks/chunk-QFUPXTRM.js";
 import "./chunks/chunk-EMIRHVRH.js";
@@ -2899,6 +2899,13 @@ var init_demo_scenarios = __esm({
                 }
               ],
               createdAt: FIXED_TIME + 6e4
+            },
+            {
+              id: "follow-up-1",
+              role: "user",
+              content: "Leave the suppressions in the test helpers alone.",
+              toolCalls: [],
+              createdAt: FIXED_TIME + 3 * 6e4
             },
             {
               id: "guest-2",
@@ -5986,6 +5993,7 @@ function createDemoApi(scenario2, options = {}) {
     },
     threadPrompts: {
       // Demo scenarios never dispatch native delegated work.
+      activateGrant: () => resolved("rejected"),
       canDispatch: () => resolved(false),
       canSubmit: () => resolved(true),
       onPrompt: () => () => {
@@ -6139,6 +6147,7 @@ function createDemoApi(scenario2, options = {}) {
       }),
       stopRun: () => resolved(null),
       attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () => resolved({
         applied: [
           "a1b2c3d fix(lint): remove unused imports across src/main",
@@ -6234,7 +6243,6 @@ function createDemoApi(scenario2, options = {}) {
       // crash leftover the moment the project loads (#1406's reconciliation).
       runningThreadIds: () => resolved(threads.filter((t) => t.status === "running").map((t) => t.id)),
       retryReview: resolvedVoid,
-      clearHistory: resolvedVoid,
       refreshModelContext: resolvedVoid,
       suggestTitle: () => resolved(null),
       suggestTerminalTitle: () => resolved(null),
@@ -6529,6 +6537,16 @@ function createDemoApi(scenario2, options = {}) {
         }
         return resolvedVoid();
       },
+      deleteQueuedMessage: (_projectId, threadId, messageId) => {
+        const thread = threads.find((candidate) => candidate.id === threadId);
+        if (thread) {
+          thread.messages = thread.messages.filter((message) => message.id !== messageId);
+          const pending = thread.pendingMessages?.filter((item) => item.messageId !== messageId);
+          if (pending?.length) thread.pendingMessages = pending;
+          else delete thread.pendingMessages;
+        }
+        return resolvedVoid();
+      },
       annotateMessage: (_projectId, threadId, messageId, annotation) => {
         const message = threads.find((candidate) => candidate.id === threadId)?.messages.find((candidate) => candidate.id === messageId);
         if (message) Object.assign(message, annotation);
@@ -6760,6 +6778,14 @@ function createDemoApi(scenario2, options = {}) {
         return resolvedVoid();
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on) => {
+        settings.set("schedulesRunWhileClosed", on);
+        return resolved("saved");
+      },
+      setMobileConnectedWhileClosed: (on) => {
+        settings.set("mobileConnectedWhileClosed", on);
+        return resolved("saved");
+      },
       revokeSandboxReadFolder: (projectRoot, folder) => {
         const key = "sandboxReadProjectFolders";
         const current = settings.get(key);
@@ -7663,7 +7689,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-GGSKHWBE.js").then(async (main) => {
+    void import("./chunks/main-U2R3W5XI.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
