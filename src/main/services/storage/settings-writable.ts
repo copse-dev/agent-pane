@@ -426,6 +426,7 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // Defer eligible new threads across projects until their first write. Off by default.
   deferredWorktreesEnabled: z.boolean(),
   containerRunsEnabled: z.boolean(),
+  copseMachinesEnabled: z.boolean(),
   // Run each turn in the resident turn host, outside the app's main process, so
   // a crash of the app does not interrupt it (docs/plans/local-turn-worker.md,
   // "Every turn in a turn host"). Off by default while it is experimental.
@@ -497,6 +498,8 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
         user: z.string().max(256).optional(),
         identityFile: z.string().max(4096).optional(),
         forwardAgent: z.boolean().optional(),
+        knownHostsFile: z.string().max(4096).optional(),
+        copseMachineId: z.string().regex(/^[a-z0-9]{8,32}$/).optional(),
       }),
     )
     .max(64),

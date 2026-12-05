@@ -780,6 +780,41 @@
           1
         ]
       },
+      "copse-machines:resume": {
+        "api": "copseMachines.resume",
+        "args": [
+          1,
+          1
+        ]
+      },
+      "copse-machines:start": {
+        "api": "copseMachines.start",
+        "args": [
+          0,
+          0
+        ]
+      },
+      "copse-machines:stop": {
+        "api": "copseMachines.stop",
+        "args": [
+          1,
+          1
+        ]
+      },
+      "copse-machines:teardown": {
+        "api": "copseMachines.teardown",
+        "args": [
+          1,
+          1
+        ]
+      },
+      "copse-machines:view": {
+        "api": "copseMachines.view",
+        "args": [
+          0,
+          0
+        ]
+      },
       "cursor-plugins:list": {
         "api": "cursorPlugins.list",
         "args": [
