@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { ipcMain } from 'electron'
+import { ipcMain, Notification } from 'electron'
 import { z } from 'zod'
 import type { CopseMachinesView } from '@shared/copse-machines.ts'
 import { assertMainFrameSender, parseIpcArgs } from './ipc-guards.ts'
@@ -18,6 +18,17 @@ const machineId = z.string().regex(/^[a-z0-9]{8,32}$/)
 const zMachineId = z.tuple([machineId])
 const zMachineRule = z.tuple([machineId, z.string().min(3).max(260)])
 const ENABLED_SETTING = 'copseMachinesEnabled'
+
+/**
+ * Quitting with a machine running says so (R8 step 3): the machine is not
+ * stopped by a quit, and holds its own idle and lifetime limits.
+ */
+export function noticeCopseMachinesOnQuit(userDataPath: string): void {
+  if (!getSetting<boolean>(ENABLED_SETTING, false)) return
+  const body = copseMachinesFor(userDataPath).quitNotice()
+  if (body === null || !Notification.isSupported()) return
+  new Notification({ title: 'Copse machine still running', body, silent: true }).show()
+}
 
 function errorText(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
@@ -46,6 +57,8 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
         orphans: [],
       }
     }
+    // A machine past its lifetime has stopped itself; remove it now Copse is looking.
+    await service.sweepExpired().catch(() => [])
     const [machines, orphans] = await Promise.all([service.status(), service.orphans()])
     return { enabled: true, docker, machines, orphans }
   })

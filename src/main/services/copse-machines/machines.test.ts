@@ -8,6 +8,8 @@ import { MACHINE_LABEL, MACHINE_PROFILE_LABEL, type DockerRunner } from './docke
 import {
   CopseMachines,
   DEFAULT_EGRESS_RULES,
+  DEFAULT_IDLE_MINUTES,
+  DEFAULT_LIFETIME_MS,
   machineHostId,
   profileIdFor,
   type MachinesDependencies,
@@ -38,6 +40,7 @@ describe('Copse machines', () => {
   let hosts: SshWorkspaceHost[]
   let forgotten: string[]
   let records: Map<string, unknown>
+  let clock: number
 
   function machines(docker: DockerRunner): CopseMachines {
     const deps: MachinesDependencies = {
@@ -53,12 +56,13 @@ describe('Copse machines', () => {
       forgetHostKeys: (hostId) => {
         forgotten.push(hostId)
       },
-      now: () => 1_000,
+      now: () => clock,
     }
     return new CopseMachines(deps)
   }
 
   beforeEach(() => {
+    clock = 1_000
     dir = mkdtempSync(join(tmpdir(), 'copse-machines-'))
     hosts = [{ id: 'mine', label: 'Mine', host: 'example.org' }]
     forgotten = []
@@ -176,6 +180,26 @@ describe('Copse machines', () => {
     })
     const service = machines(docker)
     assert.deepEqual(await service.orphans(), ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
+  })
+
+  it('gives the machine its idle and lifetime limits, and tears it down once past its lifetime', async () => {
+    const { docker, calls } = fakeDocker()
+    const service = machines(docker)
+    const record = await service.start()
+    assert.equal(record.idleMinutes, DEFAULT_IDLE_MINUTES)
+    assert.equal(record.endsAt, 1_000 + DEFAULT_LIFETIME_MS)
+    const create = calls.find((args) => args[0] === 'create' && args.includes('worker'))
+    assert.ok(create)
+    assert.ok(create.includes(`COPSE_IDLE_MINUTES=${String(DEFAULT_IDLE_MINUTES)}`))
+    assert.ok(create.includes(`COPSE_ENDS_AT=${String(record.endsAt)}`))
+    assert.match(service.quitNotice() ?? '', /keeps running after Copse closes.*4 h/)
+
+    assert.deepEqual(await service.sweepExpired(), [])
+    clock = record.endsAt
+    assert.equal(service.quitNotice(), null)
+    await assert.rejects(service.resume(record.id), /reached its lifetime/)
+    assert.deepEqual(await service.sweepExpired(), [record.id])
+    assert.deepEqual(service.list(), [])
   })
 
   it('refuses to tear down something that is not a machine id', async () => {

@@ -128,6 +128,32 @@ describe('a Copse machine on Docker', { skip: !E2E }, () => {
       )
       assert.equal(direct, 'no route')
 
+      // The watchdog holds the limits on the machine, and a machine that stops itself stays stopped.
+      const worker = `copse-m-${record.id}-worker`
+      const { stdout: pid1 } = await execFileAsync('docker', [
+        'exec',
+        worker,
+        'cat',
+        '/proc/1/cmdline',
+      ])
+      assert.match(pid1, /watchdog\.cjs/)
+      const { stdout: env } = await execFileAsync('docker', [
+        'inspect',
+        '--format',
+        '{{json .Config.Env}}',
+        worker,
+      ])
+      assert.ok(env.includes(`COPSE_ENDS_AT=${String(record.endsAt)}`), env)
+      await execFileAsync('docker', ['exec', worker, 'kill', '-TERM', '1'])
+      await execFileAsync('docker', ['wait', worker])
+      const { stdout: after } = await execFileAsync('docker', [
+        'inspect',
+        '--format',
+        '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}',
+        worker,
+      ])
+      assert.equal(after.trim(), 'exited 0 0')
+
       await machines.teardown(record.id)
       assert.deepEqual(await listDockerMachines(profileIdFor(dir)), [])
     },

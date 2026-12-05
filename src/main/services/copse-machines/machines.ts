@@ -54,6 +54,11 @@ export const DEFAULT_EGRESS_RULES: readonly string[] = [
   '*.githubusercontent.com:443',
 ]
 
+/** A machine stops itself after this long idle (R8 step 3). */
+export const DEFAULT_IDLE_MINUTES = 240
+/** And is torn down this long after it started, whatever it is doing. */
+export const DEFAULT_LIFETIME_MS = 24 * 60 * 60_000
+
 const machineRecordSchema = z.object({
   id: z.string().regex(/^[a-z0-9]{8,32}$/),
   provider: z.literal('docker'),
@@ -63,6 +68,10 @@ const machineRecordSchema = z.object({
   state: z.enum(['starting', 'running', 'stopped', 'failed']),
   error: z.string().optional(),
   egressRules: z.array(z.string()),
+  /** Stops itself after this long with no SSH connection and no turn writing. */
+  idleMinutes: z.number().int().min(1).default(DEFAULT_IDLE_MINUTES),
+  /** Stops at this time (epoch ms) whatever runs, and is torn down when Copse next looks. */
+  endsAt: z.number().default(0),
 })
 export type MachineRecord = z.infer<typeof machineRecordSchema>
 
@@ -207,6 +216,8 @@ export class CopseMachines {
         hostId,
         state: 'starting',
         egressRules: [...DEFAULT_EGRESS_RULES],
+        idleMinutes: DEFAULT_IDLE_MINUTES,
+        endsAt: this.deps.now() + DEFAULT_LIFETIME_MS,
       }
       this.save([...this.list(), record])
 
@@ -228,6 +239,7 @@ export class CopseMachines {
             profileId: this.profileId,
             sshPort,
             image,
+            limits: { idleMinutes: record.idleMinutes, endsAt: record.endsAt },
             files: {
               authorizedKey: login.publicKey,
               hostPrivateKey: hostKey.privateKey,
@@ -267,7 +279,10 @@ export class CopseMachines {
 
   resume(id: string): Promise<void> {
     return this.serial(async () => {
-      this.require(id)
+      const record = this.require(id)
+      if (record.endsAt > 0 && this.deps.now() >= record.endsAt) {
+        throw new Error('This machine has reached its lifetime. Tear it down and start a new one.')
+      }
       await startDockerMachine(id, this.deps.docker)
       this.update(id, { state: 'running' })
     })
@@ -286,6 +301,29 @@ export class CopseMachines {
       await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
       this.save(this.list().filter((record) => record.id !== id))
     })
+  }
+
+  /**
+   * What quitting says when a machine is running: it keeps running, until its
+   * idle or lifetime limit. Null when none is.
+   */
+  quitNotice(): string | null {
+    const now = this.deps.now()
+    const running = this.list().filter(
+      (record) => record.state === 'running' && (record.endsAt === 0 || now < record.endsAt),
+    )
+    const first = running.at(0)
+    if (first === undefined) return null
+    const hours = Math.max(1, Math.round(first.idleMinutes / 60))
+    return `Your Copse machine keeps running after Copse closes. It stops itself after ${String(hours)} h with nothing to do, or you can stop it in Settings → Machines.`
+  }
+
+  /** Tear down every machine past its lifetime; returns the ids torn down. */
+  async sweepExpired(): Promise<string[]> {
+    const now = this.deps.now()
+    const expired = this.list().filter((record) => record.endsAt > 0 && now >= record.endsAt)
+    for (const record of expired) await this.teardown(record.id)
+    return expired.map((record) => record.id)
   }
 
   /** Replace a machine's allowlist. Each rule is `host:port` or `*.suffix:port`. */
