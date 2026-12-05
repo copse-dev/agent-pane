@@ -52,12 +52,22 @@ export async function startMachine(): Promise<void> {
 /** Approve the app's own question to run its worker on the machine, asked once per app run. */
 export async function approveWorker(): Promise<void> {
   const dialog = $('#approval-dialog')
-  await browser.waitUntil(
-    async () =>
-      (await dialog.isDisplayed()) &&
-      /^Run Copse's worker on /.test(await dialog.$('.approval-heading').getText()),
-    { timeout: 120_000, timeoutMsg: 'the app never asked to run its worker on the machine' },
-  )
+  try {
+    await browser.waitUntil(
+      async () =>
+        (await dialog.isDisplayed()) &&
+        /^Run Copse's worker on /.test(await dialog.$('.approval-heading').getText()),
+      { timeout: 120_000 },
+    )
+  } catch {
+    // Say what the app said instead, from its toasts.
+    const toasts = await browser.execute(() =>
+      Array.from(document.querySelectorAll('.toast'), (node) => node.textContent.trim()),
+    )
+    throw new Error(
+      `the app never asked to run its worker on the machine; toasts: ${JSON.stringify(toasts)}`,
+    )
+  }
   await dialog.$('.approval-approve').click()
 }
 
