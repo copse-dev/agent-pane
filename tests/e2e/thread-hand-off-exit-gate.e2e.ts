@@ -159,11 +159,21 @@ describe('moving a thread to a Copse machine and back', function () {
     // That turn ran in this computer's turn host, so the app's copy of its
     // scenario was never claimed. The machine's turns get their scripted
     // responses through the app, which would claim that copy first: clear it.
-    await browser.execute(async () => {
-      const bridge = window.__copseE2e
-      if (!bridge) throw new Error('The test scenario bridge is unavailable')
-      await bridge.clearMockScenarios()
-    })
+    // The host may hold the thread a moment after the reply shows; clearing waits for it.
+    await browser.waitUntil(
+      () =>
+        browser.execute(async () => {
+          const bridge = window.__copseE2e
+          if (!bridge) throw new Error('The test scenario bridge is unavailable')
+          try {
+            await bridge.clearMockScenarios()
+            return true
+          } catch {
+            return false
+          }
+        }),
+      { timeout: 60_000, interval: 500, timeoutMsg: "the first turn's scenario never cleared" },
+    )
 
     // The worktree gets a commit of its own and a change left uncommitted.
     const worktree = threadWorktree(repo)
