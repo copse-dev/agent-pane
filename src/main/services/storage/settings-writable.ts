@@ -499,7 +499,10 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
         identityFile: z.string().max(4096).optional(),
         forwardAgent: z.boolean().optional(),
         knownHostsFile: z.string().max(4096).optional(),
-        copseMachineId: z.string().regex(/^[a-z0-9]{8,32}$/).optional(),
+        copseMachineId: z
+          .string()
+          .regex(/^[a-z0-9]{8,32}$/)
+          .optional(),
       }),
     )
     .max(64),
