@@ -481,7 +481,13 @@ export async function seedSshWorker(
     if (isRecord(error) && error['code'] === 'ENOENT') return {}
     throw error
   }
-  const history = packageFromArchive(packArchive(entries))
+  const history = packageFromArchive(
+    packArchive(
+      entries.map((entry) =>
+        entry.path === 'meta.json' ? { ...entry, data: metaForHost(entry.data) } : entry,
+      ),
+    ),
+  )
   const copied = await connection.execArgv(replaceHistoryArgv(node, remote, history.hash), {
     stdin: history.archive.toString('base64'),
     timeoutMs: 600_000,
@@ -589,6 +595,32 @@ export async function pullThreadMirror(
       })
   })
   return true
+}
+
+/** Fields naming this computer's checkout of a thread, which mean nothing on the host. */
+const LAPTOP_CHECKOUT_FIELDS = ['worktree', 'deferredWorktree'] as const
+
+/**
+ * The thread's meta as the host is given it: without this computer's worktree,
+ * so a thread moved there from its own worktree (R10) runs in the checkout it
+ * was given there, its project's root. The copy back keeps this computer's
+ * fields ({@link LAPTOP_META_FIELDS}), so nothing is lost here.
+ */
+export function metaForHost(data: Buffer): Buffer {
+  let meta: unknown
+  try {
+    meta = JSON.parse(data.toString('utf8'))
+  } catch {
+    return data
+  }
+  if (!isRecord(meta) || !LAPTOP_CHECKOUT_FIELDS.some((field) => Object.hasOwn(meta, field)))
+    return data
+  const host = Object.fromEntries(
+    Object.entries(meta)
+      .filter(([field]) => !LAPTOP_CHECKOUT_FIELDS.some((laptop) => laptop === field))
+      .map(([field, value]) => [field, field === 'worktreeChoice' ? 'shared' : value]),
+  )
+  return Buffer.from(JSON.stringify(host))
 }
 
 /**
