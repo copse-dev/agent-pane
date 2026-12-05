@@ -150,13 +150,10 @@ export class HostRemoteChat {
     return { projectId, threads }
   }
 
-  /** Whether a client's project id is one of this profile's projects. */
-  private knownProject(projectId: unknown): projectId is string {
-    return (
-      typeof projectId === 'string' &&
-      SAFE_ID.test(projectId) &&
-      this.deps.projects().some((project) => project.id === projectId)
-    )
+  /** A client's project id when it is one of this profile's projects, else null. */
+  private knownProject(projectId: unknown): string | null {
+    if (typeof projectId !== 'string' || !SAFE_ID.test(projectId)) return null
+    return this.deps.projects().some((project) => project.id === projectId) ? projectId : null
   }
 
   /** The shared chat's reads, from this profile's stores. */
@@ -169,13 +166,14 @@ export class HostRemoteChat {
       case 'storage:get':
         return typeof first === 'string' ? this.deps.storage(first) : undefined
       case 'threads:load-messages':
-        if (!this.knownProject(first) || typeof second !== 'string' || !SAFE_ID.test(second)) {
-          return []
-        }
-        return this.deps.messages(first, second)
-      case 'threads:load-project':
-        if (!this.knownProject(first)) return []
-        return (await this.view(first, [])).threads
+      case 'threads:load-project': {
+        const projectId = this.knownProject(first)
+        if (projectId === null) return []
+        if (request.channel === 'threads:load-project')
+          return (await this.view(projectId, [])).threads
+        if (typeof second !== 'string' || !SAFE_ID.test(second)) return []
+        return this.deps.messages(projectId, second)
+      }
       case 'agent:running-thread-ids':
         return this.deps.running()
       default:
