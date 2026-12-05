@@ -131,6 +131,8 @@ function phoneText(path: string, body?: object): string {
   return execFileSync('/usr/bin/curl', [...args, `${origin}${path}`], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
+    // The page's script bundle is several megabytes.
+    maxBuffer: 64 * 1024 * 1024,
     ...(body ? { input: JSON.stringify(body) } : {}),
   })
 }
