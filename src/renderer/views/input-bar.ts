@@ -1,3 +1,8 @@
+import {
+  onThreadPlacementsChange,
+  refreshThreadPlacements,
+  threadPlacedOn,
+} from './thread-machine-placement.ts'
 import { mountClientActionOffers, type OfferedClientAction } from './client-action-offers.ts'
 import { lastExchange } from './last-exchange.ts'
 import { mountThreadPlanControl } from './thread-plan-dialog.ts'
@@ -470,13 +475,38 @@ export function mountInputBar(
   checkoutMenu.append(sharedCheckoutBtn, isolatedCheckoutBtn)
   checkoutHost.append(checkoutBtn, checkoutMenu)
   const branchHost = el('div', { class: 'footer-branch-host' })
+  // Where a placed thread's turns run (R10): on its Copse machine, not here.
+  const placementChip = el(
+    'span',
+    {
+      class: 'footer-placement',
+      hidden: '',
+      title: 'This thread lives on a Copse machine. Bring it back from its menu in the sidebar.',
+    },
+    'Runs on a Copse machine',
+  )
+  const updatePlacementChip = (): void => {
+    const { activeProjectId, activeThreadId } = store.getState()
+    placementChip.hidden =
+      activeProjectId === null ||
+      activeThreadId === null ||
+      threadPlacedOn(activeProjectId, activeThreadId) === null
+  }
+  updatePlacementChip()
   const usageGroup = el('div', { class: 'footer-usage-group' })
   const queueIndicator = el('span', { class: 'footer-queue', hidden: '', 'aria-live': 'polite' })
   const contextWheel = createContextWheel()
   // Appends its chip first, so it sits left of the wheel/queue/usage widgets.
   const indexStatusChip = mountFooterIndexStatus(usageGroup, api)
   usageGroup.append(contextWheel.root, queueIndicator)
-  footer.append(modelHost, executionMode.element, checkoutHost, branchHost, planControl.button)
+  footer.append(
+    modelHost,
+    executionMode.element,
+    checkoutHost,
+    branchHost,
+    placementChip,
+    planControl.button,
+  )
   footerOverflow = mountFooterOverflow(footer, [
     {
       label: executionMode.menuLabel,
@@ -3228,7 +3258,10 @@ export function mountInputBar(
     store.on('context_updated', (tid) => {
       if (tid === getActiveThreadId()) updateFooter()
     }),
+    store.select(activeProjectThreadOf, updatePlacementChip),
+    onThreadPlacementsChange(updatePlacementChip),
     store.on('settings_changed', () => {
+      void refreshThreadPlacements(api)
       void refreshContainerRunsSetting()
       void refreshPlanModeSetting()
       modelPicker.refresh()

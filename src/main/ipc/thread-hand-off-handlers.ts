@@ -56,7 +56,7 @@ export function initThreadHandOffIpc<Connection, Node>(
 
   ipcMain.handle('copse-machines:thread-placements', (event): CopseThreadPlacement[] => {
     assertMainFrameSender(event, win)
-    if (!enabled()) return []
+    // Listed with the switch off too, so a placed thread can always come back.
     return threadPlacements().map(({ projectId, threadId, hostId: host, placedAt }) => ({
       projectId,
       threadId,

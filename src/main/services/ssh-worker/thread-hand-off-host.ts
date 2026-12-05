@@ -24,6 +24,7 @@ import {
   packCheckoutArgv,
   readPackedCheckout,
   restoreSetAside,
+  restoreSetAsideIfUnchanged,
   setAsideChanges,
   unpackCheckoutArgv,
 } from './thread-checkout-carry.ts'
@@ -150,4 +151,27 @@ export function sshThreadHandOffDependencies(input: {
     now: Date.now,
     log: input.log,
   }
+}
+
+/**
+ * A machine was torn down with threads still on it: they come back to this
+ * computer as it last saw them, with what was set aside here put back where
+ * the folder allows. Resolves how many came back.
+ */
+export async function releaseThreadsOnHost(
+  hostId: string,
+  log: (line: string) => void,
+): Promise<number> {
+  const placed = threadPlacements().filter((entry) => entry.hostId === hostId)
+  for (const entry of placed) {
+    if (entry.checkout !== undefined) {
+      const restored = await restoreSetAsideIfUnchanged(entry.checkout, entry.threadId).catch(
+        () => false,
+      )
+      if (!restored)
+        log(`[hand-off] ${entry.threadId}: its changes stay under refs/copse/set-aside`)
+    }
+    await forgetThreadPlacement(entry.projectId, entry.threadId)
+  }
+  return placed.length
 }

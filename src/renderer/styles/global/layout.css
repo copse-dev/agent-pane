@@ -761,6 +761,16 @@
 .chat-thread-age {
   flex: none;
 }
+/* A thread living on a Copse machine for now (R10). */
+.chat-placement-badge {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
 .chats-list .chat-thread-details .chat-thread-owner {
   display: block;
   flex: 1 1 auto;

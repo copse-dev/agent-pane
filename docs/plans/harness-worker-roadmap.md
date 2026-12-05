@@ -819,6 +819,16 @@ followed by a move out.
    machine…" (listing running machines) and "Bring back to this computer". The thread row
    and the composer say where the turn will run. Tearing down a machine that holds a
    thread asks to bring it back first.
+   _As built:_ `renderer/views/thread-machine-placement.ts` keeps the placements and the
+   machines switch for the sidebar and the composer, read again on focus, on a settings
+   change and after each move. The thread menu offers "Move to machine…" (running machines,
+   one already holding a thread of the project greyed) for a thread of a project on this
+   computer with machines on, and "Bring back to this computer" for a placed thread, with
+   machines off too; placements are listed whatever the switch. A placed thread's row has a
+   "Machine" badge and the composer says "Runs on a Copse machine". Tearing a machine down
+   in Settings brings its threads back first; one that cannot come back is named in the
+   native ask, and after the teardown it comes back as this computer last saw it, with what
+   was set aside here put back when the folder is unchanged (`releaseThreadsOnHost`).
 4. **Exit gate.** On a Docker machine (`COPSE_MACHINE_E2E`): a local thread with a commit
    and an uncommitted change moves to the machine; a turn there makes a commit; the thread
    comes back. Here, the transcript has every message once, the branch has the machine's
