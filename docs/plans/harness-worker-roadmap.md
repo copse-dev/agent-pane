@@ -567,8 +567,8 @@ relayed to the app.
      only once it runs. A thread on a model the host can't run waits for the desktop.
      _As built:_ `host-phone-messages.ts` runs a phone message on an existing thread as a host
      turn. It claims the thread before writing, refuses an archived thread, and takes at most
-     three phone messages per thread, waiting or running; a host with one stays up. A new thread and an
-     image still need the desktop. Host writes to shared stores go through an allowlist
+     three phone messages per thread, waiting or running; a host with one stays up. New threads
+     and images followed in R9 step 2. Host writes to shared stores go through an allowlist
      (`host-store-write-policy.ts`): the while-closed switches, permission settings and the
      host's own switches are refused.
 4. **Exit gate.** An e2e on an isolated profile:
@@ -622,6 +622,10 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
 2. **New chats and images from the tab.** R7 left these to the desktop. The host starts a
    new thread in an existing project for the tab's first message, and takes the one
    validated image the companion already accepts.
+   _As built:_ a message with no thread makes one (`New Thread`, the default model) through
+   the thread store, as the app's phone path does. A blank thread gets its checkout from
+   `prepareThreadCheckout` (`automatic`) once the host holds it, before the first message is
+   written. The image goes into the turn's content and the stored message.
 3. **The browser transport's allowlist comes from the schema.** `scripts/build-tauri.mts`
    reads which channels a non-Electron renderer may call from
    `schemas/api-protocol.manifest.json` and `docs/remote-client-capabilities.json`, not from

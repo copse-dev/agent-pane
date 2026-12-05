@@ -24,6 +24,7 @@
  * profile; 1 it could not start.
  */
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
+import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { hostname } from 'node:os'
@@ -423,10 +424,17 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     { mobileCompanionEnabled, startHostMobileServer },
     { defaultHostRemoteChatDependencies },
     { setMobileChatSubmitter },
-    { getProjectThread, getThreadMeta, threadDirectoryPath, updateMetaOrThrow },
+    {
+      createThreadWithResult,
+      getProjectThread,
+      getThreadMeta,
+      threadDirectoryPath,
+      updateMetaOrThrow,
+    },
     { createHeadlessAutomationRun },
     { loadThreadSelection },
     { currentWriterLeaseOwner, readWriterLease },
+    { prepareThreadCheckout },
   ] = await Promise.all([
     import('../storage/settings.ts'),
     import('../mobile/host-mobile-server.ts'),
@@ -436,6 +444,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     import('../automations/headless-message-assembler.ts'),
     import('../agent-dispatcher.ts'),
     import('@copse/thread-store/writer-lease.ts'),
+    import('../thread-checkout-transaction.ts'),
   ])
   // A message from the phone runs here as a turn the host holds, as a
   // schedule's does; its approvals and questions go to the phone.
@@ -443,24 +452,39 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     const meta = await getThreadMeta(projectId, threadId)
     if (meta === null) return 'missing'
     if (meta.archivedAt !== undefined) return 'archived'
-    // A thread with no messages and no checkout yet is set up by the app.
-    if (
-      meta.worktreeChoice === undefined &&
-      (await getProjectThread(projectId, threadId))?.messages.length === 0
-    )
-      return 'needs-checkout'
     // A model this host can't run (a ChatGPT plan, a remote agent) waits for the desktop.
     const chosen = (await loadThreadSelection(projectId, threadId))?.model
-    const fallback = getSetting<unknown>('model', undefined)
-    const model = chosen ?? (typeof fallback === 'string' ? fallback : undefined)
+    const model = chosen ?? defaultModel()
     if (model !== undefined && host.cannotRunModel(model) !== null) return 'model-elsewhere'
     return null
+  }
+  const defaultModel = (): string | undefined => {
+    const model = getSetting<unknown>('model', undefined)
+    return typeof model === 'string' ? model : undefined
   }
   const messages = new HostPhoneMessages({
     busy: (projectId, threadId): boolean => host.runsThread(projectId, threadId),
     accepting: (): boolean => !host.isRetiring,
     refusal,
-    run: async (projectId, threadId, text): Promise<'ran' | 'busy'> => {
+    // A new chat from the phone or the shared chat, as the app's phone path makes one.
+    create: async (projectId): Promise<string> => {
+      const threadId = randomUUID()
+      const model = defaultModel()
+      const now = Date.now()
+      const created = await createThreadWithResult(projectId, {
+        id: threadId,
+        title: 'New Thread',
+        status: 'idle',
+        messages: [],
+        usage: { inputTokens: 0, outputTokens: 0 },
+        ...(model !== undefined ? { model } : {}),
+        createdAt: now,
+        updatedAt: now,
+      })
+      if (!created) throw new Error('the new thread already exists')
+      return threadId
+    },
+    run: async (projectId, threadId, { text, image }): Promise<'ran' | 'busy'> => {
       const run = createHeadlessAutomationRun(projectId, threadId)
       // The chat's model and reasoning, as the renderer would send them. No
       // execution mode: the chat's mode lives in the window, so a turn sent
@@ -472,7 +496,18 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
           {
             projectId,
             threadId,
-            payload: { userContent: text, invokedSkills: [], priorTodos: [], ...selection },
+            payload: {
+              userContent:
+                image === undefined
+                  ? text
+                  : [
+                      { type: 'image', dataUrl: image },
+                      { type: 'text', text },
+                    ],
+              invokedSkills: [],
+              priorTodos: [],
+              ...selection,
+            },
           },
           run.host,
           async (): Promise<boolean> => {
@@ -483,8 +518,18 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
             // Checked again now the thread is held: it may have changed while the message waited.
             const refused = await refusal(projectId, threadId)
             if (refused !== null) throw new Error(`the thread is ${refused}`)
+            // A blank thread gets its checkout first, as the app's first message does.
+            const thread = await getProjectThread(projectId, threadId)
+            if (thread?.worktreeChoice === undefined && thread?.messages.length === 0)
+              await prepareThreadCheckout({
+                projectId,
+                threadId,
+                prompt: text,
+                choice: 'automatic',
+                ...(thread.model !== undefined ? { model: thread.model } : {}),
+              })
             written.started = true
-            await run.appendUserMessage(text)
+            await run.appendUserMessage(text, image === undefined ? undefined : [image])
             await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
             return true
           },

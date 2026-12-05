@@ -4,9 +4,10 @@
  * a turn on the thread it names, after any turn already running there, so the
  * phone can keep a conversation going with no desktop window.
  *
- * What the app's own phone path does first stays with the app: starting a new
- * thread or a thread with no checkout yet (the app prepares it), and sending an
- * image. Archived threads are refused, as the app refuses them.
+ * A message with no thread starts a new one in the project, and a blank
+ * thread gets its checkout before the first message, as the app's phone path
+ * does (R9 step 2). One image may come with the text. Archived threads are
+ * refused, as the app refuses them.
  */
 
 import type { MobileChatRequest, MobileChatResult } from '../../../shared/mobile-chat.ts'
@@ -17,7 +18,14 @@ const BUSY_RETRY_MS = 1_000
 const PER_THREAD_LIMIT = 3
 
 /** Why the host leaves a thread to the desktop, or null when it can run the message. */
-export type ThreadRefusal = 'missing' | 'archived' | 'needs-checkout' | 'model-elsewhere' | null
+export type ThreadRefusal = 'missing' | 'archived' | 'model-elsewhere' | null
+
+/** What one phone message carries into a turn. */
+export interface PhoneTurnInput {
+  text: string
+  /** A validated `data:image/...` URL, as the mobile server accepts it. */
+  image?: string
+}
 
 export interface HostPhoneMessageDependencies {
   /** Whether a turn holds the thread now. */
@@ -26,11 +34,13 @@ export interface HostPhoneMessageDependencies {
   accepting: () => boolean
   /** Whether the host can run a message on this thread. */
   refusal: (projectId: string, threadId: string) => Promise<ThreadRefusal>
+  /** Start a new thread in the project for a message that names none; resolves its id. */
+  create: (projectId: string) => Promise<string>
   /**
    * Claim the thread, then write the message and run the turn it starts.
    * Resolves `busy`, having written nothing, when a turn took the thread first.
    */
-  run: (projectId: string, threadId: string, text: string) => Promise<'ran' | 'busy'>
+  run: (projectId: string, threadId: string, input: PhoneTurnInput) => Promise<'ran' | 'busy'>
   log: (line: string) => void
   /** Tests replace it. */
   wait?: (ms: number) => Promise<void>
@@ -42,7 +52,6 @@ type PhoneMessage = MobileChatRequest
 const REFUSALS: Record<Exclude<ThreadRefusal, null>, string> = {
   missing: 'That thread is not on this computer.',
   archived: 'Thread unavailable.',
-  'needs-checkout': 'Open Copse on the desktop to start this thread.',
   'model-elsewhere': "Open Copse on the desktop to use this thread's model.",
 }
 
@@ -67,13 +76,16 @@ export class HostPhoneMessages {
   }
 
   async submit(message: PhoneMessage): Promise<MobileChatResult> {
-    const { projectId, threadId, text } = message
+    const { projectId } = message
     if (!this.deps.accepting())
       return { ok: false, error: 'Open the Copse desktop window to send a message.' }
+    const input: PhoneTurnInput = {
+      text: message.text || 'Please look at this image.',
+      ...(message.image === undefined ? {} : { image: message.image }),
+    }
+    const threadId = message.threadId ?? (await this.newThread(projectId))
     if (threadId === null)
-      return { ok: false, error: 'Open Copse on the desktop to start a new thread.' }
-    if (message.image !== undefined)
-      return { ok: false, error: 'Open Copse on the desktop to send an image.' }
+      return { ok: false, error: 'Copse could not start a new thread. Try sending again.' }
     const refusal = await this.deps.refusal(projectId, threadId)
     if (refusal !== null) return { ok: false, error: REFUSALS[refusal] }
     const key = `${projectId}\0${threadId}`
@@ -85,7 +97,7 @@ export class HostPhoneMessages {
       }
     const queued = before !== undefined || this.deps.busy(projectId, threadId)
     const tail = (before?.tail ?? Promise.resolve())
-      .then(() => this.runWhenFree(projectId, threadId, text))
+      .then(() => this.runWhenFree(projectId, threadId, input))
       .catch((error: unknown) => {
         this.deps.log(
           `thread ${threadId}: phone message failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -102,12 +114,27 @@ export class HostPhoneMessages {
     return { ok: true, threadId, queued }
   }
 
+  private async newThread(projectId: string): Promise<string | null> {
+    try {
+      return await this.deps.create(projectId)
+    } catch (error) {
+      this.deps.log(
+        `project ${projectId}: could not start a phone thread: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return null
+    }
+  }
+
   /** Run once no turn holds the thread: a schedule or a wake may be running there. */
-  private async runWhenFree(projectId: string, threadId: string, text: string): Promise<void> {
+  private async runWhenFree(
+    projectId: string,
+    threadId: string,
+    input: PhoneTurnInput,
+  ): Promise<void> {
     const wait = this.deps.wait ?? delay
     for (;;) {
       if (!this.deps.busy(projectId, threadId)) {
-        if ((await this.deps.run(projectId, threadId, text)) === 'ran') return
+        if ((await this.deps.run(projectId, threadId, input)) === 'ran') return
       }
       await wait(BUSY_RETRY_MS)
     }

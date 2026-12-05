@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { HostPhoneMessages, type ThreadRefusal } from './host-phone-messages.ts'
+import {
+  HostPhoneMessages,
+  type PhoneTurnInput,
+  type ThreadRefusal,
+} from './host-phone-messages.ts'
 
 interface State {
   busy: boolean
@@ -10,6 +14,8 @@ interface State {
   takenOnce?: boolean
   /** Whether a running message holds its thread; default true. */
   holds?: boolean
+  /** The id `create` gives a new thread; it throws when unset. */
+  created?: string
 }
 
 function messages(state: State): {
@@ -26,7 +32,12 @@ function messages(state: State): {
     accepting: (): boolean => state.accepting ?? true,
     refusal: (_projectId: string, threadId: string): Promise<ThreadRefusal> =>
       Promise.resolve(state.refusals?.[threadId] ?? null),
-    run: (_projectId: string, threadId: string, text: string): Promise<'ran' | 'busy'> => {
+    create: (): Promise<string> =>
+      state.created === undefined
+        ? Promise.reject(new Error('disk full'))
+        : Promise.resolve(state.created),
+    run: (_projectId: string, threadId: string, input: PhoneTurnInput): Promise<'ran' | 'busy'> => {
+      const text = input.image === undefined ? input.text : `${input.text}+image`
       if (state.takenOnce === true) {
         state.takenOnce = false
         return Promise.resolve('busy')
@@ -124,27 +135,54 @@ describe('HostPhoneMessages', () => {
     await settle()
   })
 
-  it('leaves to the desktop what the app sets up, and refuses archived threads', async () => {
+  it('refuses missing and archived threads', async () => {
     const { phone, runs } = messages({
       busy: false,
-      refusals: { gone: 'missing', old: 'archived', fresh: 'needs-checkout' },
+      refusals: { gone: 'missing', old: 'archived', remote: 'model-elsewhere' },
     })
-    const error = async (threadId: string | null, image?: string): Promise<string | null> => {
-      const result = await phone.submit({
-        projectId: 'p1',
-        threadId,
-        text: 'hi',
-        ...(image !== undefined ? { image } : {}),
-      })
+    const error = async (threadId: string): Promise<string | null> => {
+      const result = await phone.submit({ projectId: 'p1', threadId, text: 'hi' })
       return result.ok ? null : result.error
     }
-    assert.equal(await error(null), 'Open Copse on the desktop to start a new thread.')
-    assert.equal(await error('t1', 'data:'), 'Open Copse on the desktop to send an image.')
     assert.equal(await error('gone'), 'That thread is not on this computer.')
     assert.equal(await error('old'), 'Thread unavailable.')
-    assert.equal(await error('fresh'), 'Open Copse on the desktop to start this thread.')
+    assert.equal(await error('remote'), "Open Copse on the desktop to use this thread's model.")
     await settle()
     assert.deepEqual(runs, [])
+  })
+
+  it('starts a new thread for a message that names none', async () => {
+    const { phone, runs } = messages({ busy: false, created: 'new1' })
+    assert.deepEqual(await phone.submit({ projectId: 'p1', threadId: null, text: 'hello' }), {
+      ok: true,
+      threadId: 'new1',
+      queued: false,
+    })
+    await settle()
+    assert.deepEqual(runs, ['new1:hello'])
+  })
+
+  it('says so when a new thread cannot be made, and runs nothing', async () => {
+    const { phone, runs, logs } = messages({ busy: false })
+    const result = await phone.submit({ projectId: 'p1', threadId: null, text: 'hello' })
+    assert.deepEqual(result, {
+      ok: false,
+      error: 'Copse could not start a new thread. Try sending again.',
+    })
+    await settle()
+    assert.deepEqual(runs, [])
+    assert.match(logs.join('\n'), /disk full/)
+  })
+
+  it('carries an image into the turn, with a default text when none came', async () => {
+    const { phone, runs } = messages({ busy: false })
+    const image = 'data:image/png;base64,AAAA'
+    assert.equal(
+      (await phone.submit({ projectId: 'p1', threadId: 't1', text: '', image })).ok,
+      true,
+    )
+    await settle()
+    assert.deepEqual(runs, ['t1:Please look at this image.+image'])
   })
 
   it('takes nothing while the host is retiring', async () => {
