@@ -7,7 +7,7 @@ import { parsePositionalIpcArgs } from './ipc-handler.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { getSetting } from '../services/storage/settings.ts'
 import { dockerDaemonReachable } from '../services/container-runtime/container-engine.ts'
-import { CopseMachines, defaultMachinesDependencies } from '../services/copse-machines/machines.ts'
+import { copseMachinesFor, type CopseMachines } from '../services/copse-machines/machines.ts'
 
 /**
  * Settings → Machines → Copse machines (R8 step 1). Every lifecycle change
@@ -15,15 +15,10 @@ import { CopseMachines, defaultMachinesDependencies } from '../services/copse-ma
  * because a thread's turns on it go with it.
  */
 
-const zMachineId = z.tuple([z.string().regex(/^[a-z0-9]{8,32}$/)])
+const machineId = z.string().regex(/^[a-z0-9]{8,32}$/)
+const zMachineId = z.tuple([machineId])
+const zMachineRule = z.tuple([machineId, z.string().min(3).max(260)])
 const ENABLED_SETTING = 'copseMachinesEnabled'
-
-let service: CopseMachines | null = null
-
-export function getCopseMachines(userDataPath: string): CopseMachines {
-  service ??= new CopseMachines(defaultMachinesDependencies(userDataPath))
-  return service
-}
 
 function errorText(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
@@ -34,7 +29,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     if (!getSetting<boolean>(ENABLED_SETTING, false)) {
       throw new Error('Copse machines are off. Turn them on in Settings → Experimental.')
     }
-    return getCopseMachines(userDataPath)
+    return copseMachinesFor(userDataPath)
   }
 
   ipcMain.handle('copse-machines:view', async (event): Promise<CopseMachinesView> => {
@@ -42,7 +37,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     if (!getSetting<boolean>(ENABLED_SETTING, false)) {
       return { enabled: false, docker: false, machines: [], orphans: [] }
     }
-    const service = getCopseMachines(userDataPath)
+    const service = copseMachinesFor(userDataPath)
     const docker = await dockerDaemonReachable()
     if (!docker) {
       return {
@@ -88,6 +83,46 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     }
   })
 
+  ipcMain.handle('copse-machines:refusals', async (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
+    try {
+      return await machines().refusals(id)
+    } catch {
+      return []
+    }
+  })
+
+  // Widening what a machine may reach is asked natively, so a page cannot do it alone.
+  ipcMain.handle('copse-machines:allow', async (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
+    const confirmed = await confirmNativeAction(event.sender, {
+      title: `Let this Copse machine reach ${rule}?`,
+      detail:
+        'Anything running on the machine, including commands an agent runs there, will be able to connect to it.',
+      approveLabel: 'Allow',
+    })
+    if (!confirmed) return { ok: false as const, error: 'declined' }
+    try {
+      await machines().allow(id, rule)
+      return { ok: true as const }
+    } catch (error) {
+      return { ok: false as const, error: errorText(error) }
+    }
+  })
+
+  ipcMain.handle('copse-machines:disallow', async (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
+    try {
+      await machines().disallow(id, rule)
+      return { ok: true as const }
+    } catch (error) {
+      return { ok: false as const, error: errorText(error) }
+    }
+  })
+
   ipcMain.handle('copse-machines:teardown', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
     const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
@@ -99,7 +134,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     })
     if (!confirmed) return { ok: false as const, error: 'declined' }
     try {
-      await getCopseMachines(userDataPath).teardown(id)
+      await copseMachinesFor(userDataPath).teardown(id)
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }

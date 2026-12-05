@@ -100,6 +100,26 @@ describe('a Copse machine on Docker', { skip: !E2E }, () => {
       assert.match(await probe('https://example.com/'), /^refused/)
       const refusals = await dockerMachineRefusals(record.id)
       assert.ok(refusals.some((refusal) => refusal.target === 'example.com:443'))
+      assert.deepEqual(
+        (await machines.refusals(record.id)).map((refusal) => refusal.target),
+        ['example.com:443'],
+      )
+
+      // Allowed, the gateway rereads its rules and lets the same request through.
+      await machines.allow(record.id, 'example.com:443')
+      await probe('https://example.com/')
+      const { stdout: log } = await execFileAsync('docker', [
+        'logs',
+        `copse-m-${record.id}-gateway`,
+      ])
+      // The allowlist no longer stands in the way. Whether the name then resolves is the network's.
+      const last = log
+        .trim()
+        .split('\n')
+        .filter((line) => line.includes('"target":"example.com:443"'))
+        .at(-1)
+      assert.ok(last !== undefined && !last.includes('allowlist'), last ?? 'no event')
+      assert.deepEqual(await machines.refusals(record.id), [])
 
       // The worker has no route of its own: with the proxy unset, nothing resolves or connects.
       const direct = await ssh(

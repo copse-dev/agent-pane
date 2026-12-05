@@ -30,4 +30,15 @@ export interface CopseMachinesClient {
   stop(id: string): Promise<CopseMachineResult>
   resume(id: string): Promise<CopseMachineResult>
   teardown(id: string): Promise<CopseMachineResult>
+  /** What the machine's gateway refused lately, newest first, one per destination. */
+  refusals(id: string): Promise<CopseMachineRefusal[]>
+  allow(id: string, rule: string): Promise<CopseMachineResult>
+  disallow(id: string, rule: string): Promise<CopseMachineResult>
+}
+
+export interface CopseMachineRefusal {
+  /** `host:port` as the worker asked for it. */
+  target: string
+  reason: string
+  at: string
 }
