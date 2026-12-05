@@ -1,4 +1,5 @@
 import { afterEach, describe, it } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
 import type { AcpAgentConfig } from '@shared/types/acp.ts'
@@ -9,6 +10,7 @@ import {
   installAcpPackageChanges,
   planAcpAutoSetup,
   requestAcpPackageInstallApproval,
+  revalidateStaleAcpModels,
   runAcpAutoSetup,
   updateCurrentAcpAgentModels,
   type AcpAutoSetupInput,
@@ -465,5 +467,46 @@ describe('updateCurrentAcpAgentModels', () => {
         enabled: false,
       },
     ])
+  })
+})
+
+describe('workspace ACP model refresh', () => {
+  afterEach(() => setWorkspaceRootForTest(null))
+
+  it('keeps other presets on their established workspace probe and does not launch custom Claude', async () => {
+    const previous = [{ value: 'old', label: 'Old' }]
+    await setSetting('registeredAcpAgents', [
+      {
+        id: 'gemini',
+        title: 'Gemini',
+        command: 'gemini',
+        enabled: true,
+        availableModels: previous,
+      },
+      {
+        id: 'claude-acp',
+        title: 'Custom Claude',
+        command: '/custom/claude',
+        enabled: true,
+        availableModels: previous,
+      },
+    ])
+    setWorkspaceRootForTest(process.cwd())
+    const otherCalls: string[] = []
+    const choices = [{ value: 'new', label: 'New' }]
+    const probes = {
+      managed: async () => assert.fail('do not launch a custom Claude runner on workspace open'),
+      other: async (id: string) => {
+        otherCalls.push(id)
+        return { models: { configId: 'model', currentValue: 'new', choices }, modes: null }
+      },
+    }
+    revalidateStaleAcpModels(Date.now(), probes)
+    revalidateStaleAcpModels(Date.now(), probes)
+    await setImmediate()
+
+    assert.deepEqual(otherCalls, ['gemini'])
+    assert.deepEqual(listAcpAgents()[0]?.availableModels, choices)
+    assert.deepEqual(listAcpAgents()[1]?.availableModels, previous)
   })
 })

@@ -129,11 +129,10 @@ export function createModelsAgentsList(
   let configured: AcpAgentConfig[] = []
   let detected = new Map<string, DetectedAcpAgent>()
   let auth = new Map<string, AcpAuthState>()
-  // Session probes are explicit: opening Settings never starts an agent loop.
-  // Each verified agent maps to the CLI's sign-in status when it was verified;
-  // `auth` keeps what the CLI reports, which an API-key user may see as signed out.
-  const verified = new Map<string, AcpAuthState | undefined>()
-  const verifying = new Map<string, symbol>()
+  // Last successful session check for this connection, held only in this
+  // window. A CLI sign-in result or a model catalogue is not a verified session.
+  const verified = new Map<string, string>()
+  const verifying = new Map<string, { fingerprint: string }>()
   const verificationErrors = new Set<string>()
   /** Providers with a key stored in Settings. */
   const storedKeys = new Set<string>()
@@ -156,15 +155,44 @@ export function createModelsAgentsList(
     if (loaded && !activeSignal?.aborted) render()
   }
 
+  function connectionFingerprint(id: string): string {
+    const saved = configured.find((agent) => agent.id === id)
+    const device = detected.get(id)
+    // Never persist/expose this comparison. It includes the configured launch
+    // environment so switching credentials or binaries invalidates old results.
+    return JSON.stringify([
+      saved?.enabled,
+      saved?.command,
+      saved?.args ?? [],
+      Object.entries(saved?.env ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+      saved?.sandbox,
+      device?.installed,
+      device?.path,
+      auth.get(id),
+    ])
+  }
+
+  function forgetChangedVerifications(): void {
+    for (const [id, fingerprint] of verified) {
+      if (fingerprint !== connectionFingerprint(id)) verified.delete(id)
+    }
+    for (const [id, request] of verifying) {
+      if (request.fingerprint !== connectionFingerprint(id)) verifying.delete(id)
+    }
+  }
+
   const agentsPanel = createAcpAgentsSection(api, {
     embedded: true,
     hideRescanAction: true,
     onChanged: () => {
+      const mine = generation
       void api.settings
         .get('registeredAcpAgents')
         .then((value) => {
+          if (mine !== generation || activeSignal?.aborted) return
           const previousIds = new Set(configured.map((agent) => agent.id))
           configured = parseAcpAgentConfigs(value)
+          forgetChangedVerifications()
           const added = configured.find((agent) => !previousIds.has(agent.id))
           if (added && menuOpen) {
             openId = `agent:${added.id}`
@@ -295,7 +323,7 @@ export function createModelsAgentsList(
     rescan.disabled = true
     scanStatus.textContent = 'Scanning…'
     try {
-      const pending = refresh(undefined, activeSignal)
+      const pending = refresh(undefined, activeSignal, true)
       const mine = generation
       await pending
       if (mine !== generation || activeSignal?.aborted || !loaded) return
@@ -382,14 +410,15 @@ export function createModelsAgentsList(
     pendingLabel: string,
     command: string,
     cls: string,
+    agentId: string,
   ): HTMLButtonElement {
     const b = el('button', { type: 'button', class: cls, title: command }, label)
     if (launched.has(command)) b.textContent = opts.runInTerminal ? pendingLabel : 'Copied'
     b.addEventListener('click', () => {
       launched.add(command)
       if (opts.runInTerminal) {
-        verified.clear()
-        verifying.clear()
+        verified.delete(agentId)
+        verifying.delete(agentId)
         b.textContent = pendingLabel
         opts.runInTerminal(command)
       } else {
@@ -419,14 +448,20 @@ export function createModelsAgentsList(
       'button',
       {
         type: 'button',
-        class: 'ui-btn',
+        class: model.chip === 'ready' || model.chip === 'signed-in' ? 'acp-link' : 'ui-btn',
         title: 'Open a temporary agent session without sending a prompt.',
       },
-      verifying.has(model.id) ? 'Verifying…' : 'Verify connection',
+      verifying.has(model.id)
+        ? 'Verifying…'
+        : verified.has(model.id)
+          ? 'Recheck connection'
+          : model.chip === 'signed-in'
+            ? 'Check connection'
+            : 'Verify connection',
     )
     verify.disabled = verifying.has(model.id)
     verify.addEventListener('click', () => {
-      const request = Symbol()
+      const request = { fingerprint: connectionFingerprint(model.id) }
       verifying.set(model.id, request)
       verified.delete(model.id)
       verificationErrors.delete(model.id)
@@ -434,7 +469,7 @@ export function createModelsAgentsList(
       void api.acp.probeAgent(model.id).then(
         () => {
           if (verifying.get(model.id) !== request || activeSignal?.aborted) return
-          verified.set(model.id, auth.get(model.id))
+          verified.set(model.id, request.fingerprint)
           verifying.delete(model.id)
           repaint()
         },
@@ -454,6 +489,7 @@ export function createModelsAgentsList(
           'Opened in a terminal…',
           model.signInCommand,
           'ui-btn ui-btn-primary',
+          model.id,
         ),
       )
     }
@@ -462,9 +498,11 @@ export function createModelsAgentsList(
     const chips =
       model.chip === 'ready'
         ? [chip('Ready', 'ok')]
-        : model.chip === 'needs-sign-in'
-          ? [chip('Needs sign-in', 'warn')]
-          : [chip('Not verified', 'warn')]
+        : model.chip === 'signed-in'
+          ? [chip('Signed in', '')]
+          : model.chip === 'needs-sign-in'
+            ? [chip('Needs sign-in', 'warn')]
+            : [chip('Not verified', 'warn')]
     const r = row(
       rowId,
       logoTile(model.id, model.title),
@@ -690,6 +728,7 @@ export function createModelsAgentsList(
           'Installing in a terminal…',
           known.install,
           'ui-btn ui-btn-secondary',
+          known.id,
         ),
       )
     }
@@ -850,37 +889,27 @@ export function createModelsAgentsList(
 
   // ---- Data ------------------------------------------------------------------
 
-  /** Device scan + sign-in check, without repainting. */
-  async function scanDevice(): Promise<void> {
+  /** Read-only detection and CLI sign-in status; no agent session is opened. */
+  async function scanDevice(mine: number): Promise<void> {
+    let nextDetected = detected
     try {
-      const found = await api.acp.detectAgents()
-      for (const id of new Set([...verified.keys(), ...verifying.keys()])) {
-        const next = found.find((agent) => agent.id === id)
-        const prev = detected.get(id)
-        // Only a change invalidates: custom agents are never in the device scan.
-        if (next?.installed !== prev?.installed || next?.path !== prev?.path) {
-          verified.delete(id)
-          verifying.delete(id)
-        }
-      }
-      detected = new Map(found.map((d) => [d.id, d]))
+      nextDetected = new Map((await api.acp.detectAgents()).map((agent) => [agent.id, agent]))
     } catch {
-      detected = new Map()
-      verified.clear()
-      verifying.clear()
+      // A failed scan is not evidence that previously detected agents vanished.
     }
-    const ids = KNOWN_ACP_AGENTS.filter((k) => detected.get(k.id)?.installed).map((k) => k.id)
+    if (mine !== generation || activeSignal?.aborted) return
+    const ids = KNOWN_ACP_AGENTS.filter((k) => nextDetected.get(k.id)?.installed).map((k) => k.id)
+    let nextAuth = auth
     try {
       const statuses = ids.length ? await api.acp.authStatus(ids) : []
-      const next = new Map(statuses.map((s) => [s.id, s.state]))
-      for (const [id, seen] of verified) {
-        if (next.get(id) !== seen) verified.delete(id)
-      }
-      auth = next
+      nextAuth = new Map(statuses.map((status) => [status.id, status.state]))
     } catch {
-      auth = new Map()
-      verified.clear()
+      // Retain the last known status until another check actually reports one.
     }
+    if (mine !== generation || activeSignal?.aborted) return
+    detected = nextDetected
+    auth = nextAuth
+    forgetChangedVerifications()
   }
 
   /** Saved-key status: the key panel's own, plus Cursor and at-rest encryption. */
@@ -950,20 +979,28 @@ export function createModelsAgentsList(
     if (changed && !openId && !addForm) repaint()
   }
 
-  async function refresh(snapshot?: SettingsSnapshot, signal?: AbortSignal): Promise<void> {
-    verified.clear()
+  async function refresh(
+    snapshot?: SettingsSnapshot,
+    signal?: AbortSignal,
+    waitForDevice = false,
+  ): Promise<void> {
     verifying.clear()
     verificationErrors.clear()
     activeSignal = signal
     const mine = ++generation
     if (signal?.aborted) return
     try {
-      configured = parseAcpAgentConfigs(await api.settings.get('registeredAcpAgents'))
+      const saved = await api.settings.get('registeredAcpAgents')
+      if (signal?.aborted || mine !== generation) return
+      configured = parseAcpAgentConfigs(saved)
+      forgetChangedVerifications()
     } catch {
-      configured = []
+      // A failed read doesn't supersede the last known saved configuration.
     }
+    if (signal?.aborted || mine !== generation) return
+    const checkingDevice = quietRescan(mine)
     await Promise.all([
-      scanDevice(),
+      ...(waitForDevice ? [checkingDevice] : []),
       keysPanel.refresh(snapshot, signal),
       serversPanel.refresh(snapshot, signal),
       tier.refresh(snapshot, signal),
@@ -992,15 +1029,15 @@ export function createModelsAgentsList(
    * Re-scan agents quietly and repaint only when something changed, so a
    * launched command's label and an open Options form are not disturbed.
    */
-  let quietScanRunning = false
-  async function quietRescan(): Promise<void> {
-    if (activeSignal?.aborted || !loaded || quietScanRunning) return
-    quietScanRunning = true
+  let quietScanGeneration: number | undefined
+  async function quietRescan(mine = generation): Promise<void> {
+    if (activeSignal?.aborted || quietScanGeneration === mine) return
+    quietScanGeneration = mine
     try {
-      const mine = generation
       const before = signature()
-      await scanDevice()
+      await scanDevice(mine)
       if (
+        loaded &&
         !activeSignal?.aborted &&
         mine === generation &&
         signature() !== before &&
@@ -1009,7 +1046,7 @@ export function createModelsAgentsList(
       )
         render()
     } finally {
-      quietScanRunning = false
+      if (quietScanGeneration === mine) quietScanGeneration = undefined
     }
   }
 
@@ -1040,7 +1077,6 @@ export function createModelsAgentsList(
   window.addEventListener('focus', onFocus)
 
   function reset(): void {
-    verified.clear()
     verifying.clear()
     verificationErrors.clear()
     generation += 1

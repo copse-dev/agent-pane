@@ -45,6 +45,7 @@ import { CHARS_PER_TOKEN } from '@copse/agent/token-estimate.ts'
 import {
   ACP_CANCEL_GRACE_MS,
   cancelAgentInitiatedTurn,
+  modelSelectorFrom,
   runAcpSessionPrompt,
   willSandboxAcpAgent,
   type AcpAgentProbe,
@@ -60,6 +61,7 @@ import {
 } from './acp-agent-registry.ts'
 import { resolveAcpAgentTurnEnv } from './acp-agent-config-dir.ts'
 import { probeAcpAgentIsolated } from './acp-probe-host.ts'
+import { isAcpCatalogAgent, rememberAcpCatalog } from './acp-model-catalog.ts'
 import { acquireAcpSession, disposeAcpSession, type PooledAcpSession } from './acp-session-pool.ts'
 import { recordStoredSessionCheckpoint, threadAcpStoredSession } from './acp-stored-session.ts'
 import { releaseAcpSessionElsewhere } from './acp-session-owner.ts'
@@ -1137,6 +1139,23 @@ async function runAcpAgentTurn(
         ACP_CANCEL_GRACE_MS,
         { onStaleModel },
       )
+      // A successful ordinary local turn already has the adapter's model
+      // catalog. Cache it without starting another agent or changing the
+      // selected model. Older pooled sessions must not supersede newer data.
+      if (
+        !remote &&
+        !contained &&
+        !options.signal.aborted &&
+        options.executionMode !== 'agent' &&
+        normalizeStopReason(outcome.stopReason.toLowerCase()) === 'end_turn' &&
+        isAcpCatalogAgent(agent) &&
+        (agent.modelsProbedAt ?? -1) < entry.openedAt
+      ) {
+        const models = modelSelectorFrom(entry.open.session.response)
+        void rememberAcpCatalog(agent, { models, modes: null }, entry.openedAt).catch(
+          () => undefined,
+        )
+      }
       // Stop may cancel a model/config switch before any prompt is sent. Keep
       // the last confirmed prefix on cancellation or a transport failure so a
       // retry conservatively includes context the agent may never have seen.

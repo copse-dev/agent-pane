@@ -200,7 +200,7 @@ describe('Coding agents list in Settings', () => {
     await $('[data-testid="connections-add-toggle"]').click()
   })
 
-  it('requires connection verification after the adapter-bundled Codex CLI reports sign-in', async function () {
+  it('shows sign-in immediately and remembers an optional connection check across Settings opens', async function () {
     this.timeout(60_000)
     // The npm adapter installs no `codex` on PATH; its bundled CLI is the one
     // the agent runs on, so its signed-in answer is the one that counts.
@@ -210,8 +210,9 @@ describe('Coding agents list in Settings', () => {
     const fieldset = $('[data-testid="models-agents-fieldset"]')
     await fieldset.$('button=Re-scan').click()
     const codex = $('[data-testid="models-agents-list"] .acp-row[data-agent="codex-acp"]')
-    await expect(codex.$('.acp-row-chip')).toHaveText('Not verified', { wait: 15_000 })
-    await codex.$('button=Verify connection').click()
+    await expect(codex.$('.acp-row-chip')).toHaveText('Signed in', { wait: 15_000 })
+    await expect(codex.$('button=Sign in')).not.toExist()
+    await codex.$('button=Check connection').click()
     await expect(codex.$('.acp-row-chip')).toHaveText('Ready', { wait: 15_000 })
     await expect(codex.$('button=Sign in')).not.toExist()
     await expect(fieldset.$('[data-testid="connections-scan-status"]')).toHaveText(
@@ -226,6 +227,14 @@ describe('Coding agents list in Settings', () => {
       '[data-testid="models-agents-fieldset"]',
       'settings-acp-agents-list-codex-ready.png',
     )
+
+    await $('#settings-close').click()
+    await $('#settings-dialog').waitForDisplayed({ reverse: true })
+    await $('[aria-label="Settings"]').click()
+    await $('#settings-dialog').waitForDisplayed()
+    await $('.settings-nav-btn[data-section="general"]').click()
+    await expect(codex.$('.acp-row-chip')).toHaveText('Ready', { wait: 15_000 })
+    await expect(codex.$('button=Recheck connection')).toBeDisplayed()
   })
   it('offers the bundled sign-in command when the adapter alone reports signed out', async function () {
     this.timeout(60_000)
