@@ -134,6 +134,8 @@ describe('moving a thread to a Copse machine and back', function () {
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
       turnsRunInHost: true,
+      // Every shell command asks, sandbox or not, so the approval is deterministic.
+      autoRunSandboxCommands: false,
     })
     await browser.reloadSession()
     await $('.chat-row.selected').waitForExist({ timeout: 60_000 })
@@ -195,14 +197,26 @@ describe('moving a thread to a Copse machine and back', function () {
     await setComposerValue(MACHINE_PROMPT)
     await submitComposer()
     const dialog = $('#approval-dialog')
-    await browser.waitUntil(
-      async () =>
-        (await dialog.isDisplayed()) &&
-        /^Run (shell command|without sandbox)\?$/.test(
-          await dialog.$('.approval-heading').getText(),
-        ),
-      { timeout: 120_000, timeoutMsg: 'the turn on the machine never asked to run its command' },
-    )
+    try {
+      await browser.waitUntil(
+        async () =>
+          (await dialog.isDisplayed()) &&
+          /^Run (shell command|without sandbox)\?$/.test(
+            await dialog.$('.approval-heading').getText(),
+          ),
+        { timeout: 120_000 },
+      )
+    } catch {
+      // Say what the window shows instead: the transcript's end and any toasts.
+      const shown = await browser.execute(() => ({
+        transcript: (document.querySelector('.messages-list')?.textContent ?? '').slice(-1500),
+        toasts: Array.from(document.querySelectorAll('.toast'), (node) => node.textContent),
+        dialog: document.querySelector('#approval-dialog .approval-heading')?.textContent ?? null,
+      }))
+      throw new Error(
+        `the turn on the machine never asked to run its command: ${JSON.stringify(shown)}`,
+      )
+    }
     const refused = await bringBack(threadId)
     assert.equal(refused.ok, false, 'a thread whose turn runs does not come back')
     await dialog.$('.approval-approve').click()
