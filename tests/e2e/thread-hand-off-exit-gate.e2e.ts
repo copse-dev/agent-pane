@@ -278,7 +278,9 @@ describe('moving a thread to a Copse machine and back', function () {
     )
     const replies = await $$('.msg-assistant .message-text').map((node) => node.getText())
     expect(replies.filter((text) => text.includes(MACHINE_REPLY))).toHaveLength(1)
-    expect(await $('.messages-list').getText()).toContain('machine-commit-ok')
+    // The command's card, once; its output is folded away, and the commit above shows it ran.
+    const shown = await $('.messages-list').getText()
+    expect(shown.split('git add machine.txt')).toHaveLength(2)
     await saveAppScreenshot('thread-hand-off-back.png')
   })
 })
