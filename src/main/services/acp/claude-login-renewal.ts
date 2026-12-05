@@ -145,7 +145,10 @@ function claudeLoginRenewalEligible(
  */
 export async function claudeLoginRenewalTarget(
   input: ClaudeLoginRenewalInput,
-  deps: Pick<ClaudeLoginRenewalDeps, 'platform' | 'resolveBinary' | 'findAdapterDir' | 'renewalDir'>,
+  deps: Pick<
+    ClaudeLoginRenewalDeps,
+    'platform' | 'resolveBinary' | 'findAdapterDir' | 'renewalDir'
+  >,
 ): Promise<ClaudeLoginRenewalTarget | null> {
   const sandbox = input.sandbox
   if (!sandbox || !claudeLoginRenewalEligible(input, deps.platform)) return null
