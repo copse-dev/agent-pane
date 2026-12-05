@@ -205,6 +205,7 @@ export interface ApiClient {
     reply: (id: string, accepted: boolean) => Promise<void>
   }
   threadPrompts: {
+    activateGrant: (id: string, messageId: string) => Promise<'activated' | 'rejected'>
     canDispatch: (projectId: string, parentId: string, childId: string) => Promise<boolean>
     canSubmit: (id: string) => Promise<boolean>
     revokeAccess: (threadId: string, access: 'read' | 'send' | 'orchestrate') => Promise<void>
@@ -398,16 +399,19 @@ export interface ApiClient {
   }
   agent: {
     /**
-     * Start a turn. With `delegation`, main starts it only while the parent
-     * still owns the child and holds orchestration, rechecked as it dispatches;
-     * otherwise it rejects with `SubthreadPromptHeldError` and runs nothing.
+     * Start a turn. A delegated machine prompt also carries Main's one-use,
+     * exact command grant. Main rechecks parent ownership at dispatch; missing
+     * or altered grants use protected human review instead.
      */
     run: (
       projectId: string,
       threadId: string,
       prompt: string,
       delegation?: import('@shared/thread-prompt.ts').SubthreadRunDelegation,
-    ) => Promise<void>
+      display?: import('@shared/types').ProtectedHumanTurnDisplay,
+      /** Opaque one-use authority minted by authenticated Mobile Companion input. */
+      mobilePromptGrantId?: string,
+    ) => Promise<unknown>
     runMachine: (request: MachineAgentRunRequest) => Promise<MachineDispatchResult>
     describeImages: (
       projectId: string,
@@ -447,12 +451,23 @@ export interface ApiClient {
     abort: (threadId: string, reason?: 'send_now') => Promise<void>
     runningThreadIds: () => Promise<string[]>
     retryReview: (projectId: string, threadId: string, payload: string) => Promise<void>
-    clearHistory: (projectId: string, threadId: string) => Promise<void>
     refreshModelContext: () => Promise<void>
-    suggestTitle: (text: string) => Promise<string | null>
-    suggestTerminalTitle: (text: string) => Promise<string | null>
-    suggestCommandSummary: (commands: string[]) => Promise<string | null>
-    suggestToolTurnSummary: (actions: string[]) => Promise<string | null>
+    suggestTitle: (text: string, projectId: string, threadId: string) => Promise<string | null>
+    suggestTerminalTitle: (
+      text: string,
+      projectId: string | null,
+      threadId: string | null,
+    ) => Promise<string | null>
+    suggestCommandSummary: (
+      commands: string[],
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
+    suggestToolTurnSummary: (
+      actions: string[],
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
     suggestFollowUps: (
       projectId: string,
       threadId: string,
@@ -470,7 +485,11 @@ export interface ApiClient {
       contextJson: string,
     ) => Promise<string | null>
     /** Tab-completable next step for the composer placeholder; null = no obvious step. */
-    suggestNextStep: (contextJson: string) => Promise<string | null>
+    suggestNextStep: (
+      contextJson: string,
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
     /**
      * `stamp` is present when main has already persisted this chunk's turn; the
      * window then draws it with main's message ids and writes nothing itself.
@@ -824,6 +843,8 @@ export interface ApiClient {
       threadId: string,
       message: import('@shared/types').Message,
     ) => Promise<void>
+    /** Delete a persisted queued message before removing it from the local queue. */
+    deleteQueuedMessage: (projectId: string, threadId: string, messageId: string) => Promise<void>
     /** Merge a window-derived label into a message main owns, and persist it. */
     annotateMessage: (
       projectId: string,
@@ -872,7 +893,7 @@ export interface ApiClient {
     fork: (
       projectId: string,
       sourceThreadId: string,
-      targetThreadId: string,
+      targetThread: import('@shared/types').Thread,
       throughMessageId?: string,
     ) => Promise<import('@shared/types').ForkedHistoryResult>
     /** Active threads that link to a URL or another thread (recorded links only). */
@@ -1155,6 +1176,10 @@ export interface ApiClient {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => Promise<void>
+    /** Turn "Keep running schedules after Copse closes" on (after a native confirm) or off. */
+    setSchedulesRunWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
+    /** Turn "Keep the phone connected after Copse closes" on (after a native confirm) or off. */
+    setMobileConnectedWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
     /** Remove one folder a project approved for sandboxed reads. */
     revokeSandboxReadFolder: (projectRoot: string, folder: string) => Promise<void>
     getKey: (provider: string) => Promise<boolean>

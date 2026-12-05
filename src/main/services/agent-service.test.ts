@@ -2251,7 +2251,18 @@ it('queued primary turns remain stoppable from mobile without launching a provid
     )
     assert.equal(agentService.mobileRunId(threadId), runId)
     assert.equal(agentService.stopMobileRun(threadId, 'stale-id'), false)
-    assert.equal(agentService.stopMobileRun(threadId, runId), true)
+    // A turn host ends the turn its own way (its Stop also ends a staged edit's wait).
+    const stopped: string[] = []
+    agentService.setMobileRunStopper((id) => {
+      stopped.push(id)
+      agentService.abortAgent(id)
+    })
+    try {
+      assert.equal(agentService.stopMobileRun(threadId, runId), true)
+    } finally {
+      agentService.setMobileRunStopper(null)
+    }
+    assert.deepEqual(stopped, [threadId])
     const result = await pending
     assert.deepEqual(chunks, [
       { type: 'text', text: AGENT_TURN_QUEUE_NOTICE },

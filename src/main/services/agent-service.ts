@@ -1,6 +1,7 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
+import { assertAutomationBudgetModel } from './automations/automation-budget.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
 import { runWithInlineCanvas } from './inline-canvas-context.ts'
@@ -961,6 +962,7 @@ async function runAgentWithInlineCanvas(
     if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
   }
   let model = resolved.model
+  assertAutomationBudgetModel(model)
   recordThreadModel(threadId, model)
   // Persist the resolved model so a turn that fails before any usage (e.g. a
   // provider rejecting the model) still leaves the concrete id in meta.json —
@@ -3319,9 +3321,19 @@ export function mobileRunId(threadId: string): string | null {
   return id
 }
 
+let mobileRunStopper: ((threadId: string) => void) | null = null
+
+/**
+ * How a phone's Stop ends a turn. A turn host sets its own, so the Stop ends
+ * a host turn as the app's Stop does (a staged edit waiting included).
+ */
+export function setMobileRunStopper(next: ((threadId: string) => void) | null): void {
+  mobileRunStopper = next
+}
+
 export function stopMobileRun(threadId: string, runId: string): boolean {
   if (mobileRunId(threadId) !== runId) return false
-  abortAgent(threadId)
+  ;(mobileRunStopper ?? abortAgent)(threadId)
   return true
 }
 

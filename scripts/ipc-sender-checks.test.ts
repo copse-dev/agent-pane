@@ -53,6 +53,9 @@ describe('audited IPC sender checks', () => {
                 : (statement?.getText(source) ?? '')
             if (BROWSER_DELEGATES.has(name)) {
               assert.match(first, /interactiveBrowserContents\(event, rawId\)/, name)
+            } else if (file === 'src/main/windows/protected-prompt-review.ts') {
+              // Its sender is the review window it opened, not the app window.
+              assert.equal(first, 'const pending = this.assertReviewSender(event)', name)
             } else if (file === 'src/main/services/clients/client-action-ipc.ts') {
               assert.equal(first, 'assertOwner(event)', name)
             } else {
