@@ -16,8 +16,10 @@ import {
   threadWith,
 } from '@shared/store/transcript-stream.test-support.ts'
 import { AgentDispatcher, type AgentDispatcherDependencies } from './agent-dispatcher.ts'
+import { recoverAgentHistory } from './history-recovery.ts'
 import type { ThreadExecutionContext } from './thread-execution-context.ts'
 import {
+  acceptReviewedUserMessage,
   appendMessage,
   createThread,
   getProjectThread,
@@ -25,7 +27,13 @@ import {
   updateMeta,
 } from './thread-store.ts'
 import { ToolRegistry } from './tool-registry.ts'
-import { TurnTranscriptWriter } from './turn-transcript-writer.ts'
+import {
+  TRANSCRIPT_SETTLEMENT_TIMEOUT_MS,
+  TranscriptSettlementTimeoutError,
+  TurnTranscriptWriter,
+  type TurnTranscriptWriterDependencies,
+} from './turn-transcript-writer.ts'
+import { claimThreadWriter } from './thread-writer-lease.ts'
 
 const PROJECT = 'project-1'
 const writeErrors: unknown[] = []
@@ -51,6 +59,8 @@ function harness(
   chunks: () => StreamChunk[],
   forward: (delivery: Delivery) => void = () => undefined,
   snapshot: (snapshot: TranscriptSnapshot) => void = () => undefined,
+  overrides: Partial<AgentDispatcherDependencies> = {},
+  writerOverrides: Partial<TurnTranscriptWriterDependencies> = {},
 ): {
   dispatcher: AgentDispatcher
   writer: TurnTranscriptWriter
@@ -73,6 +83,7 @@ function harness(
     onError: (error): void => {
       writeErrors.push(error)
     },
+    ...writerOverrides,
   })
   // What the window would receive for chunks main does not own.
   const windowHost: AgentHost<StreamChunk> = {
@@ -93,6 +104,7 @@ function harness(
     prepareExecutionContext: async () => context,
     isScheduledAutomationRun: () => false,
     transcriptLength: async () => 0,
+    loadThreadSelection: async () => null,
     run: async (threadId, userContent, priorMessages, host) => {
       for (const chunk of chunks()) host.emit(threadId, chunk)
       return {
@@ -100,6 +112,7 @@ function harness(
         messages: [...priorMessages, { role: 'user', content: userContent }],
       }
     },
+    ...overrides,
   }
   return {
     dispatcher: new AgentDispatcher(windowHost, new ToolRegistry(), dependencies, writer),
@@ -147,6 +160,425 @@ describe('TurnTranscriptWriter', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('makes the completed transcript durable before releasing its writer lease', async () => {
+    const observed: { status: string; reply: string | undefined; doneDelivered: boolean }[] = []
+    let doneDelivered = false
+    const turn = harness(
+      () => [],
+      ({ chunk }) => {
+        if (chunk.type === 'done') doneDelivered = true
+      },
+      () => undefined,
+      {
+        claimWriter: async (projectId, threadId, onLost) => {
+          const result = await claimThreadWriter(projectId, threadId, { onLost })
+          assert.equal(result.status, 'claimed')
+          return {
+            status: 'claimed',
+            claim: {
+              lease: result.claim.lease,
+              release: async (): Promise<void> => {
+                assert.match(
+                  readFileSync(join(threadDirectoryPath(PROJECT, THREAD), 'meta.json'), 'utf8'),
+                  /"status"\s*:\s*"idle"/,
+                  'observe physical disk before joining the store read queue',
+                )
+                const thread = await stored()
+                observed.push({
+                  status: thread.status,
+                  reply: thread.messages.at(-1)?.content,
+                  doneDelivered,
+                })
+                await result.claim.release()
+              },
+            },
+          }
+        },
+        run: async (threadId, _content, messages, host) => {
+          await turn.writer.attach(PROJECT, [THREAD])
+          assert.equal((await stored()).status, 'running')
+          host.emit(threadId, { type: 'text', text: 'The plan is complete.' })
+          host.emit(threadId, { type: 'done' })
+          return { usage: { inputTokens: 0, outputTokens: 0 }, messages }
+        },
+      },
+    )
+    await dispatch(turn)
+    assert.deepEqual(
+      observed,
+      [
+        {
+          status: 'idle',
+          reply: 'The plan is complete.',
+          doneDelivered: false,
+        },
+      ],
+      'a released lease must mean the final disk snapshot is settled; done waits for admission',
+    )
+    assert.equal(doneDelivered, true)
+  })
+
+  for (const failed of [false, true]) {
+    it(`holds writer ownership until the ${failed ? 'failed' : 'completed'} turn's closing write lands`, async () => {
+      const closingStarted = Promise.withResolvers<undefined>()
+      const releaseClosing = Promise.withResolvers<undefined>()
+      let released = false
+      let metadataAtRelease = ''
+      const failure = new Error('provider run failed')
+      const turn = harness(
+        () => [],
+        () => undefined,
+        () => undefined,
+        {
+          claimWriter: async (projectId, threadId, onLost) => {
+            const result = await claimThreadWriter(projectId, threadId, { onLost })
+            assert.equal(result.status, 'claimed')
+            return {
+              status: 'claimed',
+              claim: {
+                lease: result.claim.lease,
+                release: async (): Promise<void> => {
+                  metadataAtRelease = readFileSync(
+                    join(threadDirectoryPath(PROJECT, THREAD), 'meta.json'),
+                    'utf8',
+                  )
+                  released = true
+                  await result.claim.release()
+                },
+              },
+            }
+          },
+          run: async (threadId, _content, messages, host) => {
+            await turn.writer.attach(PROJECT, [THREAD])
+            await stored()
+            host.emit(threadId, { type: 'text', text: 'Accepted output.' })
+            if (failed) throw failure
+            host.emit(threadId, { type: 'done' })
+            return { usage: { inputTokens: 0, outputTokens: 0 }, messages }
+          },
+        },
+        {
+          updateMeta: async (projectId, threadId, patch): Promise<void> => {
+            if (patch.status === 'idle') {
+              closingStarted.resolve(undefined)
+              await releaseClosing.promise
+            }
+            await updateMeta(projectId, threadId, patch)
+          },
+        },
+      )
+      const running = turn.dispatcher.dispatch({
+        projectId: PROJECT,
+        threadId: THREAD,
+        payload: { userContent: 'Finish.', invokedSkills: [], priorTodos: [] },
+      })
+      void running.catch(() => undefined)
+      try {
+        await closingStarted.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        assert.equal(released, false, 'an issued closing write still owns the physical lease')
+        assert.equal(turn.dispatcher.isActive(PROJECT, THREAD), true)
+        assert.match(
+          readFileSync(join(threadDirectoryPath(PROJECT, THREAD), 'meta.json'), 'utf8'),
+          /"status"\s*:\s*"running"/,
+        )
+      } finally {
+        releaseClosing.resolve(undefined)
+        if (failed) await assert.rejects(running, failure)
+        else await running
+        await turn.writer.settled(THREAD)
+      }
+      assert.equal(released, true)
+      assert.match(metadataAtRelease, /"status"\s*:\s*"idle"/)
+      assert.equal((await stored()).messages.at(-1)?.content, 'Accepted output.')
+    })
+  }
+
+  it('abandons an unwritten stalled seed without letting its late read touch a later turn', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const seedStarted = Promise.withResolvers<undefined>()
+    const releaseSeed = Promise.withResolvers<undefined>()
+    const leaseReleased = Promise.withResolvers<undefined>()
+    let loads = 0
+    let turns = 0
+    let releases = 0
+    const turn = harness(
+      () => [
+        { type: 'text', text: ++turns === 1 ? 'Old queued output.' : 'New answer.' },
+        { type: 'done' },
+      ],
+      () => undefined,
+      () => undefined,
+      {
+        claimWriter: async (projectId, threadId, onLost) => {
+          const result = await claimThreadWriter(projectId, threadId, { onLost })
+          assert.equal(result.status, 'claimed')
+          return {
+            status: 'claimed',
+            claim: {
+              lease: result.claim.lease,
+              release: async (): Promise<void> => {
+                await result.claim.release()
+                releases += 1
+                leaseReleased.resolve(undefined)
+              },
+            },
+          }
+        },
+      },
+      {
+        loadThread: async (projectId, threadId) => {
+          if (++loads === 1) {
+            seedStarted.resolve(undefined)
+            await releaseSeed.promise
+          }
+          return getProjectThread(projectId, threadId)
+        },
+      },
+    )
+    const request = {
+      projectId: PROJECT,
+      threadId: THREAD,
+      payload: { userContent: 'Finish.', invokedSkills: [], priorTodos: [] },
+    }
+    const running = turn.dispatcher.dispatch(request)
+    void running.catch(() => undefined)
+    try {
+      await seedStarted.promise
+      turn.writer.interruptThreadForShutdown(THREAD)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      t.mock.timers.tick(TRANSCRIPT_SETTLEMENT_TIMEOUT_MS)
+      await assert.rejects(running, TranscriptSettlementTimeoutError)
+      await leaseReleased.promise
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.equal(turn.dispatcher.isActive(PROJECT, THREAD), false)
+      assert.equal(releases, 1)
+      await turn.dispatcher.dispatch(request)
+      releaseSeed.resolve(undefined)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await turn.writer.settled(THREAD)
+      assert.deepEqual(
+        (await stored()).messages
+          .filter((message) => message.role === 'assistant')
+          .map((message) => message.content),
+        ['New answer.'],
+      )
+      assert.equal((await stored()).status, 'idle')
+    } finally {
+      t.mock.timers.reset()
+      releaseSeed.resolve(undefined)
+      await running.catch(() => undefined)
+      await turn.writer.settled(THREAD)
+    }
+  })
+
+  it('fails stalled closing callers promptly but retains ownership until issued writes settle', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const closingStarted = Promise.withResolvers<undefined>()
+    const releaseClosing = Promise.withResolvers<undefined>()
+    const leaseReleased = Promise.withResolvers<undefined>()
+    const deliveries: StreamChunk[] = []
+    let released = false
+    let historyWrites = 0
+    const turn = harness(
+      () => [],
+      ({ chunk }) => deliveries.push(chunk),
+      () => undefined,
+      {
+        claimWriter: async (projectId, threadId, onLost) => {
+          const result = await claimThreadWriter(projectId, threadId, { onLost })
+          assert.equal(result.status, 'claimed')
+          return {
+            status: 'claimed',
+            claim: {
+              lease: result.claim.lease,
+              release: async (): Promise<void> => {
+                await result.claim.release()
+                released = true
+                leaseReleased.resolve(undefined)
+              },
+            },
+          }
+        },
+        run: async (threadId, _content, messages, host) => {
+          await turn.writer.attach(PROJECT, [THREAD])
+          await stored()
+          host.emit(threadId, { type: 'text', text: 'Accepted output.' })
+          host.emit(threadId, { type: 'done' })
+          return { usage: { inputTokens: 0, outputTokens: 0 }, messages }
+        },
+      },
+      {
+        updateMeta: async (projectId, threadId, patch): Promise<void> => {
+          if (patch.status === 'idle') {
+            closingStarted.resolve(undefined)
+            await releaseClosing.promise
+          }
+          await updateMeta(projectId, threadId, patch)
+        },
+      },
+    )
+    const request = {
+      projectId: PROJECT,
+      threadId: THREAD,
+      payload: { userContent: 'Finish.', invokedSkills: [], priorTodos: [] },
+    }
+    const running = turn.dispatcher.dispatch(request)
+    void running.catch(() => undefined)
+    try {
+      await closingStarted.promise
+      const waiting = turn.dispatcher.waitForIdle(PROJECT, THREAD)
+      void waiting.catch(() => undefined)
+      const waitingHistory = turn.dispatcher.withExclusiveHistory(PROJECT, THREAD, async () => {
+        historyWrites += 1
+      })
+      void waitingHistory.catch(() => undefined)
+      t.mock.timers.tick(TRANSCRIPT_SETTLEMENT_TIMEOUT_MS)
+      await assert.rejects(running, TranscriptSettlementTimeoutError)
+      await assert.rejects(waiting, TranscriptSettlementTimeoutError)
+      await assert.rejects(waitingHistory, TranscriptSettlementTimeoutError)
+      await assert.rejects(
+        turn.dispatcher.waitForIdle(PROJECT, THREAD),
+        TranscriptSettlementTimeoutError,
+      )
+      await assert.rejects(turn.dispatcher.dispatch(request), TranscriptSettlementTimeoutError)
+      await assert.rejects(
+        turn.dispatcher.withExclusiveHistory(PROJECT, THREAD, async () => {
+          historyWrites += 1
+        }),
+        TranscriptSettlementTimeoutError,
+      )
+      assert.equal(historyWrites, 0, 'a review exchange cannot bypass pending transcript ownership')
+      assert.equal(turn.dispatcher.beginThreadHistoryEdit(PROJECT, THREAD), false)
+      assert.equal(turn.dispatcher.isActive(PROJECT, THREAD), true)
+      assert.equal(released, false, 'a timeout cannot cancel an already-issued write')
+      assert.equal(
+        deliveries.some((chunk) => chunk.type === 'done'),
+        false,
+      )
+    } finally {
+      t.mock.timers.reset()
+      releaseClosing.resolve(undefined)
+      await running.catch(() => undefined)
+      await turn.writer.settled(THREAD)
+      await leaseReleased.promise
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    assert.equal(turn.dispatcher.isActive(PROJECT, THREAD), false)
+    assert.equal(
+      deliveries.some((chunk) => chunk.type === 'done'),
+      false,
+    )
+    assert.equal(turn.dispatcher.beginThreadHistoryEdit(PROJECT, THREAD), true)
+    turn.dispatcher.endThreadHistoryEdit(PROJECT, THREAD)
+    await turn.dispatcher.withExclusiveHistory(PROJECT, THREAD, async () => {
+      historyWrites += 1
+    })
+    assert.equal(historyWrites, 1)
+    await turn.dispatcher.dispatch(request)
+  })
+
+  it('admits an immediate next turn when the sealed completion is published', async () => {
+    let followUp: Promise<void> | undefined
+    let completions = 0
+    const turn = harness(
+      () => [{ type: 'text', text: 'Complete.' }, { type: 'done' }],
+      ({ chunk }) => {
+        if (chunk.type !== 'done') return
+        completions += 1
+        if (completions !== 1) return
+        assert.equal(turn.dispatcher.isActive(PROJECT, THREAD), false)
+        followUp = turn.dispatcher.dispatch({
+          projectId: PROJECT,
+          threadId: THREAD,
+          payload: { userContent: 'Next.', invokedSkills: [], priorTodos: [] },
+        })
+        void followUp.catch(() => undefined)
+      },
+      () => undefined,
+      {
+        claimWriter: (projectId, threadId, onLost) =>
+          claimThreadWriter(projectId, threadId, { onLost }),
+      },
+    )
+    await turn.dispatcher.dispatch({
+      projectId: PROJECT,
+      threadId: THREAD,
+      payload: { userContent: 'First.', invokedSkills: [], priorTodos: [] },
+    })
+    assert.ok(followUp)
+    await followUp
+    await turn.writer.settled(THREAD)
+    assert.equal(completions, 2)
+    assert.equal((await stored()).status, 'idle')
+    assert.deepEqual(
+      (await stored()).messages
+        .filter((message) => message.role === 'assistant')
+        .map((message) => message.content),
+      ['Complete.', 'Complete.'],
+    )
+  })
+
+  it('does not publish buffered completion after losing its lease during closing writes', async () => {
+    const closingStarted = Promise.withResolvers<undefined>()
+    const releaseClosing = Promise.withResolvers<undefined>()
+    const received: StreamChunk[] = []
+    const writer = new TurnTranscriptWriter({
+      forward: (_threadId, chunk): void => {
+        received.push(chunk)
+      },
+      loadThread: getProjectThread,
+      appendMessage,
+      updateMeta: async (projectId, threadId, patch): Promise<void> => {
+        if (patch.status === 'idle') {
+          closingStarted.resolve(undefined)
+          await releaseClosing.promise
+        }
+        await updateMeta(projectId, threadId, patch)
+      },
+      defaultModel: (): string | undefined => undefined,
+      createId: (): string => 'answer',
+    })
+    const transcript = writer.begin(PROJECT, THREAD)
+    await writer.attach(PROJECT, [THREAD])
+    transcript.emit({ type: 'text', text: 'Complete.' })
+    const closing = transcript.seal([{ type: 'done' }])
+    await closingStarted.promise
+    assert.equal(
+      received.some((chunk) => chunk.type === 'done'),
+      false,
+    )
+    transcript.fence()
+    releaseClosing.resolve(undefined)
+    const publish = await closing
+    publish()
+    publish()
+    assert.equal(
+      received.some((chunk) => chunk.type === 'done'),
+      false,
+    )
+  })
+
+  it('keeps a quit-interrupted turn recoverable when sealing its closing chunks', async () => {
+    const received: StreamChunk[] = []
+    const { writer } = harness(
+      () => [],
+      ({ chunk }) => received.push(chunk),
+    )
+    const transcript = writer.begin(PROJECT, THREAD)
+    await writer.attach(PROJECT, [THREAD])
+    transcript.emit({ type: 'text', text: 'Partial answer.' })
+    writer.interruptThreadForShutdown(THREAD)
+    const publish = await transcript.seal([{ type: 'done' }])
+    publish()
+    assert.equal((await stored()).status, 'running')
+    assert.equal((await stored()).messages.at(-1)?.content, 'Partial answer.')
+    assert.equal(
+      received.some((chunk) => chunk.type === 'done'),
+      false,
+    )
+  })
+
   it('persists running status before any output or window is attached', async () => {
     await updateMeta(PROJECT, THREAD, { status: 'idle' })
     const { writer } = harness(() => [])
@@ -159,6 +591,31 @@ describe('TurnTranscriptWriter', () => {
       await writer.settled(THREAD)
     }
     assert.equal((await stored()).status, 'idle')
+  })
+
+  it('writes nothing more once the turn is fenced, not even its closing status', async () => {
+    await updateMeta(PROJECT, THREAD, { status: 'idle' })
+    const forwarded: Delivery[] = []
+    const { writer } = harness(
+      () => [],
+      (delivery) => forwarded.push(delivery),
+    )
+    const transcript = writer.begin(PROJECT, THREAD)
+    transcript.fence()
+    transcript.emit({ type: 'text', text: 'Written by a turn that lost its lease.' })
+    transcript.emit({ type: 'done' })
+    transcript.end()
+    await writer.settled(THREAD)
+    const thread = await stored()
+    assert.equal(thread.status, 'idle')
+    assert.deepEqual(
+      thread.messages.map((message) => message.id),
+      ['u1'],
+    )
+    assert.deepEqual(
+      forwarded.filter((delivery) => delivery.chunk.type === 'text'),
+      [],
+    )
   })
 
   it('does not restore an old interruption in an ordinary human turn snapshot', async () => {
@@ -210,6 +667,102 @@ describe('TurnTranscriptWriter', () => {
       'usage from both calls',
     )
     assert.equal(thread.todos?.[0]?.content, 'Ship it')
+  })
+
+  it('persists the accepted main identity when protected review cannot reuse a bubble', async () => {
+    const turn = harness(() => [{ type: 'done' }])
+    let acceptedId = ''
+    await turn.dispatcher.dispatch({
+      projectId: PROJECT,
+      threadId: THREAD,
+      payload: { userContent: 'Reviewed exact prompt', invokedSkills: [], priorTodos: [] },
+      protectedHumanStart: {
+        content: 'Reviewed exact prompt',
+        acceptMessageId: async () => {
+          acceptedId = await acceptReviewedUserMessage(PROJECT, THREAD)
+          return acceptedId
+        },
+      },
+    })
+    await turn.writer.settled(THREAD)
+
+    assert.match(acceptedId, /^[0-9a-f-]{36}$/)
+    const accepted = (await stored()).messages.find((message) => message.id === acceptedId)
+    assert.ok(accepted)
+    assert.equal(accepted.role, 'user')
+    assert.equal(accepted.content, 'Reviewed exact prompt')
+  })
+
+  it('persists reviewed text while forwarding an unchanged optimistic display hint', async () => {
+    const optimistic = humanPrompt('u1', 'Unreviewed renderer text')
+    optimistic.attachments = [
+      {
+        kind: 'paste',
+        placement: 'inline',
+        label: 'Reviewed notes',
+        content: 'exact snapshot',
+      },
+    ]
+    await appendMessage(PROJECT, THREAD, optimistic)
+    const deliveries: Delivery[] = []
+    const turn = harness(
+      () => [{ type: 'done' }],
+      (delivery) => deliveries.push(delivery),
+    )
+    await turn.dispatcher.dispatch({
+      projectId: PROJECT,
+      threadId: THREAD,
+      payload: { userContent: 'Reviewed safe text', invokedSkills: [], priorTodos: [] },
+      protectedHumanStart: {
+        content: 'Reviewed safe text',
+        preserveOptimisticDisplay: true,
+        attachments: [
+          {
+            kind: 'paste',
+            placement: 'inline',
+            label: 'Reviewed notes',
+            content: 'exact snapshot',
+            projection: 'canonical-block',
+          },
+        ],
+        acceptMessageId: async () => 'u1',
+      },
+    })
+    await turn.writer.settled(THREAD)
+
+    const accepted = (await stored()).messages.find((message) => message.id === 'u1')
+    assert.ok(accepted)
+    assert.equal(accepted.content, 'Reviewed safe text')
+    assert.equal(accepted.promptRepresentation, 'canonical-provider')
+    assert.deepEqual(accepted.attachments, [
+      {
+        kind: 'paste',
+        placement: 'inline',
+        label: 'Reviewed notes',
+        content: 'exact snapshot',
+        projection: 'canonical-block',
+      },
+    ])
+    assert.deepEqual(recoverAgentHistory([accepted, humanPrompt('pending', 'Continue')]), [
+      { role: 'user', content: 'Reviewed safe text' },
+    ])
+    const start = deliveries.find(({ chunk }) => chunk.type === 'protected_human_turn_start')
+    assert.deepEqual(start?.chunk, {
+      type: 'protected_human_turn_start',
+      content: 'Reviewed safe text',
+      messageId: 'u1',
+      promptRepresentation: 'canonical-provider',
+      preserveOptimisticDisplay: true,
+      attachments: [
+        {
+          kind: 'paste',
+          placement: 'inline',
+          label: 'Reviewed notes',
+          content: 'exact snapshot',
+          projection: 'canonical-block',
+        },
+      ],
+    })
   })
 
   for (const retryId of ['call_0', 'retry_1']) {
@@ -310,6 +863,22 @@ describe('TurnTranscriptWriter', () => {
     assert.equal(thread.status, 'running', 'restart must detect an interrupted turn')
     assert.equal(thread.messages.at(-1)?.content, 'Saved checkpoint.')
     assert.throws(() => turn.writer.begin(PROJECT, 'late-thread'), /closing/)
+  })
+
+  it("keeps one thread's turn recoverable when a quit stops it in the host", async () => {
+    const turn = harness(() => [])
+    const transcript = turn.writer.begin(PROJECT, THREAD)
+    transcript.emit({ type: 'text', text: 'Saved checkpoint.' })
+    turn.writer.interruptThreadForShutdown(THREAD)
+    transcript.emit({ type: 'text', text: 'Late output must not complete the turn.' })
+    transcript.emit({ type: 'done', stopReason: 'cancelled' })
+    transcript.end()
+    await turn.writer.settled(THREAD)
+    const thread = await stored()
+    assert.equal(thread.status, 'running', 'restart must detect an interrupted turn')
+    assert.equal(thread.messages.at(-1)?.content, 'Saved checkpoint.')
+    // The host stays up: the thread's next turn ends as usual.
+    assert.doesNotThrow(() => turn.writer.begin(PROJECT, 'next-thread'))
   })
 
   it('labels a user Stop the way the window does, on disk and on the wire', async () => {
@@ -555,6 +1124,60 @@ describe('TurnTranscriptWriter', () => {
     )
     assert.equal(getThreadById(window, THREAD)?.messages.length, 2)
   })
+
+  for (const failed of [false, true]) {
+    it(`attaches between ${failed ? 'failed' : 'completed'} transcript settlement and publication without duplicating an outcome`, async () => {
+      const window = createStore({ threads: [threadWith(THREAD)] })
+      let ids: string[] = []
+      let fallbackId = 0
+      const reducer = createTranscriptReducer(window, {
+        createMessageId: () => ids.shift() ?? `window-${String(++fallbackId)}`,
+      })
+      let attached = false
+      const turn = harness(
+        () => [],
+        ({ threadId, chunk, stamp }) => {
+          if (!attached) return
+          ids = [...(stamp?.messageIds ?? [])]
+          reducer.apply(threadId, chunk)
+        },
+        (snapshot) => {
+          if (!attached) return
+          window.setState({ threads: [snapshot.thread] })
+          reducer.restore(THREAD, snapshot.checkpoint)
+        },
+      )
+      const transcript = turn.writer.begin(PROJECT, THREAD)
+      transcript.emit({ type: 'text', text: 'One answer.' })
+      const publish = await transcript.seal([
+        {
+          type: 'turn_outcome',
+          outcome: {
+            status: failed ? 'failed' : 'completed',
+            stopReason: failed ? 'error' : 'end_turn',
+            source: 'provider',
+            executor: 'local',
+            provider: 'mock',
+            model: 'mock',
+            endedAt: 20,
+            ...(failed ? { error: { message: 'One provider error.' } } : {}),
+          },
+        },
+        { type: 'done' },
+      ])
+      attached = true
+      await turn.writer.attach(PROJECT, [THREAD])
+      publish()
+      publish()
+      transcript.end()
+      assert.deepEqual(
+        comparable(getThreadById(window, THREAD)?.messages ?? []),
+        comparable((await stored()).messages),
+      )
+      assert.equal(getThreadById(window, THREAD)?.messages.length, 2)
+      assert.equal(fallbackId, 0, 'terminal delivery reuses the restored streaming identity')
+    })
+  }
 
   it('persists context and resolved model metadata without a renderer', async () => {
     await updateMeta(PROJECT, THREAD, {

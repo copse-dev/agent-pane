@@ -55,11 +55,18 @@ import type {
   UnattendedRunBudgets,
 } from '@shared/types/unattended-run.ts'
 import type { ThreadContainerRecord } from '@shared/types/container-run.ts'
+import type { SubagentMessage } from '@shared/types'
 import { isRecord } from '@shared/unknown-value.ts'
 import { safeJsonParse } from '@shared/safe-json.ts'
 import { z } from 'zod'
 import { decodeWorkerPhase, type WorkerPhase } from './worker-events.ts'
 import { EgressBroker, hostLocalAliasRefusal } from './egress-broker.ts'
+import {
+  attributeUserMessages,
+  HostRunControl,
+  NOBODY_ATTENDS,
+  type RunAttendance,
+} from './run-control.ts'
 import { HostInference } from './host-inference.ts'
 import { HOST_INFERENCE_TARGET } from './host-inference-wire.ts'
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
@@ -1181,6 +1188,19 @@ export async function teardownRuntime(
   return engine === 'apple' ? teardownAppleRuntime(runtimeId) : teardownDockerRuntime(runtimeId)
 }
 
+/**
+ * Clean up after a run whose host process is gone (`run-host.ts`): what the
+ * runner's own `finally` would have removed, the staged copy of the user's
+ * sign-in, and the container, which the sweep leaves alone while it runs.
+ */
+export async function teardownLostRuntime(
+  runtimeId: string,
+  engine?: ThreadContainerEngine,
+): Promise<'removed' | 'already-gone' | 'failed'> {
+  removeStagedLogin(join(copseDataRoot(), 'runtimes', runtimeId))
+  return teardownRuntime(runtimeId, engine)
+}
+
 async function teardownDockerRuntime(
   runtimeId: string,
 ): Promise<'removed' | 'already-gone' | 'failed'> {
@@ -1341,7 +1361,7 @@ export async function listManagedVolumes(
 export interface OrphanSweep {
   /** Runtimes whose container and volume are gone now. */
   removed: string[]
-  /** Runtimes still running — another app instance's, or one this host lost and that is winding itself down. */
+  /** Runtimes still running — another app instance's or run host's, or one whose host is gone and that is winding itself down. */
   skipped: string[]
   /** Runtimes Docker would not let go of. */
   failed: string[]
@@ -1865,9 +1885,34 @@ export interface RunThreadOptions {
   signal?: AbortSignal
   /** Host-side canary value; defaults to a random marker exported to the child env. */
   canary?: string
+  /**
+   * Who answers the guest's questions while the run goes (R5). Without it, or
+   * while nobody attends, the guest defers them.
+   */
+  attendance?: RunAttendance
+  /** What the guest's turn has come to so far, about once a second while it moves (R5). */
+  onTranscript?: (messages: SubagentMessage[]) => void
+  /**
+   * Handed the way to send the running guest a follow-up once its link
+   * exists, and `null` once it is gone (R5 step 3). The sender resolves true
+   * when the guest took it for its next turn.
+   */
+  onFollowUps?: (send: ((text: string) => Promise<boolean>) | null) => void
 }
 
 const STOPPED_BEFORE_START = 'Stopped by you before the container started'
+
+/**
+ * The transcript the guest wrote for a finished run. The guest writes it, so
+ * only the follow-ups the host sent and the guest took show as the user's.
+ */
+export function guestRunTranscript(
+  runDir: string,
+  followUpsTaken: readonly string[],
+): SubagentMessage[] {
+  const written = readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript)
+  return relocateTranscript(attributeUserMessages(written ?? [], followUpsTaken))
+}
 
 /** Provision → carry in → run → carry out → record → tear down. */
 export async function runThreadInContainer(
@@ -2058,6 +2103,7 @@ async function runThreadInContainerLeased(
   let teardown: ThreadContainerRecord['teardown']
   let cleanupError: string | null = null
   let attached: ChildProcess | null = null
+  let control: HostRunControl | null = null
   try {
     if (options.signal?.aborted) throw new Error(STOPPED_BEFORE_START)
     options.onPhase?.('running')
@@ -2101,6 +2147,23 @@ async function runThreadInContainerLeased(
         log(`[guest] ${line}`)
       },
     })
+    // The link exists once the container is attached: say who answers, and
+    // hear what the turn has come to (which is otherwise left unheard).
+    if (broker.attached()) {
+      control = new HostRunControl(
+        (payload) => {
+          broker.control(payload)
+        },
+        options.attendance ?? NOBODY_ATTENDS,
+        log,
+        options.onTranscript,
+      )
+      const host = control
+      broker.listenControl((payload) => {
+        host.receive(payload)
+      })
+      options.onFollowUps?.((text) => host.followUp(text))
+    }
     await untilStarted(engine, containerName(runtimeId), attached)
     const waited = await waitForContainer(
       containerName(runtimeId),
@@ -2112,6 +2175,8 @@ async function runThreadInContainerLeased(
     if (waited.timedOut) log('[thread-container] wall-clock budget reached; container stopped')
     if (cleanupError !== null) log(`[thread-container] cleanup problem: ${cleanupError}`)
   } finally {
+    if (control) options.onFollowUps?.(null)
+    control?.close()
     inference?.stop()
     broker.stop()
     try {
@@ -2153,6 +2218,7 @@ async function runThreadInContainerLeased(
       log(`[thread-container] carry-out fetch FAILED: ${carryOut.error}`)
     }
   }
+  const followUpsTaken: readonly string[] = control?.takenFollowUps() ?? []
   const record: ThreadContainerRecord = {
     runtimeId,
     threadId: request.threadId ?? guestThreadId,
@@ -2163,9 +2229,8 @@ async function runThreadInContainerLeased(
     attestation,
     egress: broker.log(),
     result,
-    transcript: relocateTranscript(
-      readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript) ?? [],
-    ),
+    transcript: guestRunTranscript(runDir, followUpsTaken),
+    userAttributed: true,
     carryIn: { sha: carryIn.sha, dirty: carryIn.dirty },
     carryOut,
     containerExit,

@@ -45,7 +45,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['git-changes-thread-retention.png'],
   },
   'tests/e2e/light-contrast-controls.e2e.ts': {
-    sourceSha256: '240a52b0880ea99752298904df4adb0f5961829f4485ca2b9d8cb904c8517188',
+    sourceSha256: '08cafe06a857e461d698ce2d3a5ae07f4d0b8fa25a8345a7ad397121fd686993',
     filenames: [
       'light-contrast-changes-badge-dark.png',
       'light-contrast-changes-badge-light.png',
@@ -72,7 +72,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/new-thread-default-branch.e2e.ts': {
-    sourceSha256: '92888b33dcea51894f3b9ccf9442ac2d7c5f8eed42131b08fc3c7ebda33f6bdb',
+    sourceSha256: '262e65948bffa964ef2736fde280405d5e730c0607620b06cff8e2c7d8011126',
     filenames: [
       'new-thread-default-branch-explicit-sent.png',
       'new-thread-default-branch-shared-picker.png',
@@ -83,12 +83,16 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/paired-browser-chat.e2e.ts': {
-    sourceSha256: '8f8c363a1ff461e644263bc5097fad85396c6f422f3e00009fc9da9257c24fe6',
+    sourceSha256: '9624f7de979588b96c1095de19170948f723c6d435dc5a23a9755550eb5e9d85',
     filenames: [
       'paired-browser-approval-dark.png',
       'paired-browser-approval-light.png',
+      'paired-browser-approval-retry-short-dark.png',
+      'paired-browser-approval-retry-short-light.png',
       'paired-browser-companion-live.png',
       'paired-browser-companion-saved-view.png',
+      'paired-browser-plan-comments.png',
+      'paired-browser-plan-review.png',
     ],
   },
   'tests/e2e/pane-loading.e2e.ts': {
@@ -116,15 +120,19 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['pr-native-provenance-offline-restart.png', 'pr-native-provenance.png'],
   },
   'tests/e2e/queued-held.e2e.ts': {
-    sourceSha256: '8baf3b531458e0f0cc6306eea841f5f75f5f7c266c83b1d18486608011b19945',
-    filenames: ['queued-held-contrast-dark.png', 'queued-held-contrast-light.png'],
+    sourceSha256: '1c465319b5be3acb86c84bc31b45eb7201871cdffa87ae28f3f0712ee9f0e3ac',
+    filenames: [
+      'queued-held-contrast-dark.png',
+      'queued-held-contrast-light.png',
+      'queued-reviewed-canonical-row.png',
+    ],
   },
   'tests/e2e/queued-message-delete.e2e.ts': {
-    sourceSha256: '17a68f9014690da1c32f6e8369f3cd4553d83444f7096d9f2f70c1b8042316e3',
+    sourceSha256: 'f30a414089427ffb02b9592a4a6d14eebaf08ba01cd971b3f34228ddf595d144',
     filenames: ['queued-actions-row-hover-dark.png', 'queued-actions-row-hover-light.png'],
   },
   'tests/e2e/scroll-to-bottom.e2e.ts': {
-    sourceSha256: 'b5c562017e76b4c57c88c39489b7f9c2a410863dbfa8aa0fc930a7d894bde849',
+    sourceSha256: '4e43aafa2dad5d4cd36d2d6ac797622a0c1e3d7cd9d09b806b92372a9d03f179',
     filenames: ['scroll-to-bottom-dark.png', 'scroll-to-bottom-light.png'],
   },
   'tests/e2e/settings-acp-agents-list.e2e.ts': {
@@ -172,8 +180,13 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/settings-provider-hosts.e2e.ts': {
-    sourceSha256: '5d93e4c4bc1f3d05bc4013c85a11157d90a22449000ad5a649af645743726b04',
-    filenames: ['settings-provider-hosts-page-2.png', 'settings-provider-hosts.png'],
+    sourceSha256: '71e7eb052280f9c1f2596e8a96c0729efaa0e5b5611334061f33c012785584e2',
+    filenames: [
+      'settings-provider-hosts-page-2.png',
+      'settings-provider-hosts.png',
+      'settings-provider-hosts-long-list.png',
+      'settings-provider-hosts-long-list-page-2.png',
+    ],
   },
   'tests/e2e/settings-sources-cursor-hooks.e2e.ts': {
     sourceSha256: 'dacbd35c017f031fd4aee1207bf92ee413b35033d164e5f8b04fd1166b7c20e5',
@@ -201,7 +214,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['terminal-copse-strong-dark.png', 'terminal-copse-strong-light.png'],
   },
   'tests/e2e/thread-explainer-drawing.e2e.ts': {
-    sourceSha256: 'd59d6be0466396a4050109f4c07d15d878218f9ac78221778038e7e5480292f4',
+    sourceSha256: '7d150b044981049f6060b9a2ef38b0abd5bd9e4c8119fd116f99a75f05f05f44',
     filenames: [
       'explainer-drawing-1-player.png',
       'explainer-drawing-1.png',
@@ -223,7 +236,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/thread-explainer.e2e.ts': {
-    sourceSha256: 'be1245a3f59821e2e7e4d0607bbb020870cd2a789aca065aa8a4e8ccc8fa9996',
+    sourceSha256: 'f682b677eb11d19326b3046ea7a3edfb1dff28442fe8274ea8e17dddd2994dc8',
     filenames: ['thread-explainer-player.png'],
   },
 }

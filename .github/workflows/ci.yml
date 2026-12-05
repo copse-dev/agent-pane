@@ -371,6 +371,23 @@ jobs:
       - run: npm run format:check
       - run: npm run check:dead-code
       - run: npm run check:e2e-exclusions
+      - run: npm run check:env-gates
+      - run: npm run check:e2e-syntax
+      - run: npm run demo:site:check
+      # Type coverage builds a whole TypeScript program per project, like
+      # typecheck; the script sets its own 4 GB heap (the node project aborts
+      # at V8's default). Same retry-on-137 as typecheck for the fleet cgroup.
+      - name: Type coverage
+        run: |
+          set +e
+          npm run type-coverage
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if [ "$status" -ne 137 ]; then exit "$status"; fi
+          echo "::warning::type-coverage OOM-killed (137); retrying once"
+          sleep 10
+          npm run type-coverage
       # Burn-in admission (docs/testing-strategy.md): select the e2e specs this
       # PR adds, modifies or restores. An over-cap plan is not a precheck
       # failure; the `e2e-burn-in` job reports it. An unreadable registry or a
@@ -1075,6 +1092,20 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --unshare-all --dev-bind / / --die-with-parent true
+      # The real-toolchain preparation fixtures (Cargo, Go, uv, pip, rustup)
+      # skip on a host without the tool, so nothing showed whether CI ran them
+      # (#4387). The hosted image ships Go, rustup, Python and pip; uv is the
+      # one missing. With it installed, COPSE_REQUIRE_TOOL_FIXTURES below turns
+      # a missing tool into a failure instead of a silent skip.
+      - name: Install uv for the real-toolchain fixtures
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        run: |
+          set -euxo pipefail
+          pipx install uv
+          uv --version
+          go version
+          "$HOME/.cargo/bin/cargo" --version
+          python3 -m pip --version
       # Unit suite under c8 + coverage-baseline.json ratchet (replaces the
       # separate coverage job — same tests, no duplicate npm test run).
       #
@@ -1105,6 +1136,9 @@ jobs:
           # the whole suite had passed. ubuntu-24.04 has 16 GB, and only this
           # one process is live at that point.
           NODE_OPTIONS: --max-old-space-size=8192
+          # Only where the step above provisioned every tool: a self-hosted or
+          # macOS runner keeps the skip.
+          COPSE_REQUIRE_TOOL_FIXTURES: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && '1' || '' }}
           UNIT_MODE: ${{ needs.precheck.outputs.unit_mode }}
           UNIT_SPECS: ${{ needs.precheck.outputs.unit_specs }}
           # True only for a PR stacked on another PR's branch. `push`, tags and
@@ -1146,6 +1180,15 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+      # Bundles the turn host as `npm run build` does and runs two turns
+      # against the mock provider (about 5 s). Opt-in so the default unit run
+      # skips the bundle; recorded in tests/env-gates.json. It runs after the
+      # TAP upload, because it rewrites the root unit-tests.tap.
+      - name: Turn host integration test
+        if: needs.precheck.outputs.unit_mode != 'skip'
+        env:
+          COPSE_TURN_HOST_E2E: '1'
+        run: npm test -- src/main/services/turn-host/turn-host.integration.test.ts
       # Diagnostic HTML only — coverage:ci / coverage-gate already decided pass/fail.
       # Org artifact-storage quota must not fail the merge gate after a green suite
       # (seen on #1074: CreateArtifact quota error after 0 unit failures).
@@ -1557,6 +1600,14 @@ jobs:
       # this tier and attached its immutable render evidence.
       - name: Build browser reference app
         run: npm run build:demo
+        if: needs.precheck.outputs.mode != 'skip'
+      # Install the pinned Chrome for Testing build from zips checked against the
+      # sha256 values in scripts/lib/demo-chrome.mts, and export
+      # COPSE_DEMO_CHROME_BINARY / COPSE_DEMO_CHROMEDRIVER_BINARY for the render
+      # steps. WebdriverIO's own install verifies no hash, and a self-hosted
+      # runner could otherwise reuse a browser an earlier job left in its tmpdir.
+      - name: Install checksum-verified browser tier Chrome
+        run: node scripts/install-demo-chrome.mts
         if: needs.precheck.outputs.mode != 'skip'
       # Keep the frame-by-frame motion eval off the other Chrome workers: CPU
       # contention delays RAF callbacks and creates catch-up scroll steps that

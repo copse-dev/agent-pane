@@ -24,7 +24,7 @@ export const agentMarkup = `
                 <textarea
                   name="customInstructions"
                   rows="4"
-                  placeholder="Always-on guidance added to every conversation (e.g. preferred style, conventions)."
+                  placeholder="e.g. Prefer small commits. Use British spelling."
                 ></textarea>
                 <span class="field-hint">
                   Added to every conversation, in every project. A project
@@ -41,6 +41,30 @@ export const agentMarkup = `
                 secrets when it adds an API call.
               </p>
             </fieldset>
+
+            <fieldset data-testid="continue-after-quit-settings">
+              <legend>When Copse closes</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="continueTurnsAfterQuit" />
+                Keep running turns and container runs going after Copse closes
+              </label>
+              <p class="field-hint">
+                A thread that is mid-turn, or a container run, carries on in the background and is
+                here when you open Copse again. On by default. Turn off to stop them when Copse
+                closes.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="schedulesRunWhileClosed" />
+                Keep running schedules after Copse closes
+              </label>
+              <p class="field-hint">
+                Your enabled automations keep firing on time in the background, and their runs are
+                here when you open Copse again. Anything a run would ask you waits for your review.
+                Off by default. Not available on Windows yet.
+              </p>
+            </fieldset>
+
+            <div id="settings-agent-profiles-host" class="settings-mount"></div>
 
             <fieldset>
               <legend>Helpers</legend>
@@ -163,6 +187,8 @@ export const agentFields: readonly SettingField[] = [
     save: true,
   },
   { name: 'localTodoItemsEnabled', kind: 'checkbox', default: true, save: true },
+  { name: 'continueTurnsAfterQuit', kind: 'checkbox', default: true, save: true },
+  { name: 'schedulesRunWhileClosed', kind: 'checkbox', default: false, save: false },
   { name: 'postTurnReviewMinChangedLines', kind: 'number', default: 1, save: true },
   { name: 'bundledCursorSkillsEnabled', kind: 'checkbox', default: true, save: true },
   { name: 'skillExternalLinkWarnings', kind: 'checkbox', default: true, save: true },

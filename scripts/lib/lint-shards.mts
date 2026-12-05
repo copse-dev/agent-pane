@@ -2,7 +2,8 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
- * One sequential ESLint invocation of `pnpm run lint` (scripts/run-lint.mts).
+ * One ESLint invocation of `pnpm run lint`. scripts/run-lint.mts runs the
+ * shards in sequence; scripts/check-local.mts may run them side by side.
  *
  * Paths are repo-relative directories or files, never globs, so that the
  * catch-all below can ignore exactly what a named shard owns.
@@ -71,15 +72,10 @@ function ignorePatternFor(root: string, path: string): string {
   return statSync(join(root, path)).isDirectory() ? `${path}/**` : path
 }
 
-/** The `--ignore-pattern` values that keep `shard` off paths another shard owns. */
-export function shardIgnorePatterns(shard: LintShard, root: string): string[] {
-  return (shard.except ?? []).map((path) => ignorePatternFor(root, path))
-}
-
 /** The ESLint CLI arguments that lint exactly `shard`. */
 export function shardEslintArgs(shard: LintShard, root: string): string[] {
   return [
-    ...shardIgnorePatterns(shard, root).flatMap((pattern) => ['--ignore-pattern', pattern]),
+    ...(shard.except ?? []).flatMap((path) => ['--ignore-pattern', ignorePatternFor(root, path)]),
     ...shard.paths,
   ]
 }

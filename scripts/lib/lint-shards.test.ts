@@ -6,7 +6,9 @@
  * CI, and an undefined global and two unparseable test files sat unnoticed.
  *
  * ESLint decides per file (config `files`, global ignores, `--ignore-pattern`),
- * so the test asks ESLint rather than re-deriving its matching rules.
+ * so the test asks ESLint rather than re-deriving its matching rules. It reads
+ * each shard from the argv `shardEslintArgs` gives run-lint.mts, not from the
+ * shard table, so it checks what the runner actually passes.
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -14,7 +16,7 @@ import { statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { ESLint } from 'eslint'
-import { LINT_SHARDS, shardIgnorePatterns, type LintShard } from './lint-shards.mts'
+import { LINT_SHARDS, shardEslintArgs } from './lint-shards.mts'
 
 const root = resolve(import.meta.dirname, '../..')
 
@@ -41,10 +43,35 @@ async function lintedFiles(eslint: ESLint, files: readonly string[]): Promise<st
   return linted
 }
 
-async function lintedByShard(shard: LintShard, files: readonly string[]): Promise<string[]> {
-  const eslint = new ESLint({ cwd: root, ignorePatterns: shardIgnorePatterns(shard, root) })
-  const inShardPaths = files.filter((file) => shard.paths.some((path) => contains(path, file)))
-  return lintedFiles(eslint, inShardPaths)
+/**
+ * What ESLint's CLI makes of a shard's argv: positional paths to walk, minus
+ * `--ignore-pattern` values. Any other flag fails, so a new one must be modelled here.
+ */
+function parseShardArgv(argv: readonly string[]): { paths: string[]; ignorePatterns: string[] } {
+  const paths: string[] = []
+  const ignorePatterns: string[] = []
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] ?? ''
+    if (arg === '--ignore-pattern') {
+      const pattern = argv[++index]
+      assert.ok(pattern !== undefined, '--ignore-pattern without a value')
+      ignorePatterns.push(pattern)
+    } else {
+      assert.ok(!arg.startsWith('-'), `unmodelled ESLint flag in a shard's argv: ${arg}`)
+      paths.push(arg)
+    }
+  }
+  return { paths, ignorePatterns }
+}
+
+async function lintedByShardArgv(
+  argv: readonly string[],
+  files: readonly string[],
+): Promise<string[]> {
+  const { paths, ignorePatterns } = parseShardArgv(argv)
+  const eslint = new ESLint({ cwd: root, ignorePatterns })
+  const walked = files.filter((file) => paths.some((path) => contains(path, file)))
+  return lintedFiles(eslint, walked)
 }
 
 describe('lint shards', () => {
@@ -58,7 +85,7 @@ describe('lint shards', () => {
 
     const owners = new Map<string, string[]>()
     for (const shard of LINT_SHARDS) {
-      for (const file of await lintedByShard(shard, files)) {
+      for (const file of await lintedByShardArgv(shardEslintArgs(shard, root), files)) {
         owners.set(file, [...(owners.get(file) ?? []), shard.label])
       }
     }

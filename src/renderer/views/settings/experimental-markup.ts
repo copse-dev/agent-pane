@@ -39,6 +39,18 @@ export const experimentalMarkup = `
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -65,6 +77,50 @@ export const experimentalMarkup = `
                 your checkout first and get an isolated worktree before writing. Explicit worktree
                 choices and agents installed on this device still create one up front. Existing
                 threads, and projects with worktrees off, keep their checkout.
+              </p>
+            </fieldset>
+
+            <fieldset data-testid="turns-run-in-host-settings">
+              <legend>Background turn host</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="turnsRunInHost" />
+                Run each turn in a background process, so a crash of Copse does not stop it
+              </label>
+              <p class="field-hint">
+                Turns run in a separate Copse process that keeps going if this window or the app
+                quits or crashes, and Copse follows them when it opens again. Its approvals, staged
+                edits and SSH questions come to this window as usual. ChatGPT plan models, external
+                coding agents and automations still run in the app. Takes effect when Copse next
+                starts.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Brokered GitHub credentials</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="githubCredentialBrokerEnabled" />
+                Keep your GitHub token out of agent commands
+              </label>
+              <p class="field-hint">
+                Agent shell commands and background tasks on this computer no longer receive
+                <code>GH_TOKEN</code> or <code>GITHUB_TOKEN</code>. Inside the sandbox, their
+                <code>gh</code> calls can only read and go through Copse instead, which adds your
+                GitHub login for <code>api.github.com</code> only. Not covered: <code>git</code>
+                over HTTPS, SSH workspaces, and Linux commands inside the sandbox.
+                A command you approve outside the sandbox does not go through Copse: its
+                <code>gh</code> uses your gh login from disk.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Review before sending</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="protectedConfirmationsEnabled" />
+                Review desktop messages in a separate window before sending
+              </label>
+              <p class="field-hint">
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
               </p>
             </fieldset>
 
@@ -163,12 +219,17 @@ export const experimentalMarkup = `
 `
 
 export const experimentalFields: readonly SettingField[] = [
+  // Moved into the Mobile Companion section, which shows it only while that is on.
+  { name: 'mobileConnectedWhileClosed', kind: 'checkbox', default: false, save: false },
   { name: 'remoteSystemOneModelsEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'vncEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'modelClassifierEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'deferredWorktreesEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'containerRunsEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'turnsRunInHost', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: false },
   { name: 'orchestrationStrategyEnabled', kind: 'checkbox', default: false, save: true },
   { name: DEVELOPER_MODE_SETTING, kind: 'checkbox', default: false, save: true },
 ]

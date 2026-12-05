@@ -40,14 +40,17 @@ import { dismissReviewFinding, dismissReviewReport, startReview } from './review
 import type { ApiClient } from '../../preload/api.d.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 import { optionalRecord } from '@shared/unknown-value.ts'
+import { deleteQueuedMessage } from './message-queue.ts'
 import { startProposedThread } from './thread-proposals.ts'
 import {
   createThread,
+  getThreadById,
   isBlankThread,
   markThreadHasSavedPlan,
   normalizeBlankThreads,
   switchThread,
 } from '@shared/store/thread-helpers.ts'
+import { storedToolImageUrl } from '@shared/threads/stored-tool-image.ts'
 
 // attachAutosave registers a pagehide listener; provide a minimal window stub
 // (node test env has no DOM).
@@ -869,6 +872,70 @@ test('flush() awaits an in-flight new-thread create started by threads_changed',
     store.emit('threads_changed')
     await autosave.flush()
     assert.equal(resolved, true)
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('points a copied thread at its own stored images once main has created it', async () => {
+  __resetPersistenceForTest()
+  const created: Thread[] = []
+  let land = (): void => undefined
+  const { api } = fakeApi({
+    create: (_projectId, value) => {
+      created.push(value)
+      return new Promise<void>((resolve) => {
+        land = resolve
+      })
+    },
+  })
+  const image = { ref: 'blobs/a1.tool-0-img-0.dataurl', sha256: 'a'.repeat(64) }
+  const source = storedToolImageUrl({ projectId: 'p1', threadId: 'source', ...image })
+  const own = storedToolImageUrl({
+    projectId: 'p1',
+    threadId: 'fork',
+    ref: 'blobs/m1.tool-0-img-0.dataurl',
+    sha256: image.sha256,
+  })
+  const copied: Message = {
+    id: 'm1',
+    role: 'assistant',
+    content: '',
+    createdAt: 1,
+    toolCalls: [
+      {
+        id: 'c1',
+        name: 'image_gen',
+        args: {},
+        status: 'done',
+        result: null,
+        images: [{ dataUrl: source }],
+        content: [
+          { type: 'content', content: { type: 'image', dataUrl: source, mimeType: 'image/png' } },
+        ],
+      },
+    ],
+  }
+  const shown = (): string[] =>
+    (getThreadById(store, 'fork')?.messages[0]?.toolCalls[0]?.content ?? []).flatMap((item) =>
+      item.type === 'content' && item.content.type === 'image' ? [item.content.dataUrl] : [],
+    )
+  const store = createStore({
+    activeProjectId: 'p1',
+    threads: [thread('fork', { messages: [copied] })],
+    projects: [],
+  })
+  const autosave = attachAutosave(store, api)
+
+  try {
+    store.emit('threads_changed')
+    // Main reads the source's images to create the copy, so they stay until it has.
+    assert.equal(created[0]?.messages[0]?.toolCalls[0]?.images?.[0]?.dataUrl, source)
+    assert.deepEqual(shown(), [source])
+    land()
+    await awaitPendingThreadPersistence()
+    assert.equal(getThreadById(store, 'fork')?.messages[0]?.toolCalls[0]?.images?.[0]?.dataUrl, own)
+    assert.deepEqual(shown(), [own])
   } finally {
     autosave.detach()
   }
@@ -1969,4 +2036,36 @@ test('afterPendingThreadPersistence waits for a create the same write starts', a
   assert.deepEqual(ran, [['t1']], 'runs once the create has landed')
   unsubscribe()
   autosave.detach()
+})
+
+test('queued deletion flushes held metadata through autosave before main admission', async () => {
+  __resetPersistenceForTest()
+  const value = thread('queued-delete-flush', {
+    messages: [userMsg('queued')],
+    pendingMessages: [{ messageId: 'queued', payload: { content: 'hi' }, createdAt: 1 }],
+  })
+  await seedPersistedThread('p', value)
+  const store = createStore({ activeProjectId: 'p', threads: [value] })
+  const { api, calls } = fakeApi()
+  let deleted = false
+  api.threads.deleteQueuedMessage = async (projectId, threadId, messageId): Promise<void> => {
+    assert.deepEqual([projectId, threadId, messageId], ['p', value.id, 'queued'])
+    const last = calls.metas.at(-1)
+    assert.ok(last)
+    const patch = expectRecord(last.patch)
+    assert.deepEqual(patch['pendingMessages'], [
+      { messageId: 'queued', payload: { content: 'hi' }, createdAt: 1, autoDispatch: false },
+    ])
+    deleted = true
+  }
+  const autosave = attachAutosave(store, api)
+  try {
+    await deleteQueuedMessage(store, api, value.id, 'queued')
+    assert.equal(deleted, true)
+    assert.deepEqual(store.getState().threads[0]?.messages, [])
+    await autosave.flush()
+  } finally {
+    autosave.detach()
+    __resetPersistenceForTest()
+  }
 })

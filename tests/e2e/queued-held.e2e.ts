@@ -5,6 +5,7 @@ import { $, browser, expect } from '@wdio/globals'
 import {
   e2eWorkspaceDir,
   resetUserData,
+  seedEmptyProject,
   seedHeldQueueFixture,
   seedStableWorkspace,
   writeSeedConfig,
@@ -14,7 +15,7 @@ import { E2E_VIEWPORT, saveAppScreenshot, saveElementScreenshot } from './helper
 import { AA_BODY_TEXT, fillContrast } from './helpers/fill-contrast.ts'
 import { switchTheme } from './helpers/theme.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
-import { setComposerValue, submitComposer } from './helpers/composer.ts'
+import { acceptProtectedPrompt, setComposerValue, submitComposer } from './helpers/composer.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 
 const ROW_SELECTOR = '.conversation-queued .msg-held .message-queued-actions'
@@ -99,7 +100,7 @@ async function waitForHeldCaptureGeometry(): Promise<void> {
 
 // C2 held-state visual eval (decisions 5 & 16). A hook-originated queued message
 // that was held (`autoDispatch: false`) renders in the pinned queue panel with a
-// distinct "HELD" badge and a "Release" action instead of the plain queued
+// distinct "Held" badge and a "Release" action instead of the plain queued
 // "Send now" — the drain loop skips it, so only an explicit human release submits
 // it. Drain-skip + release semantics are unit-tested in
 // controller/message-queue.test.ts; the DOM shape in views/queued-held.test.ts.
@@ -183,7 +184,7 @@ describe('held cross-thread prompt', function () {
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     const held = $('.conversation-queued .msg-queued.msg-held')
     await held.waitForDisplayed({ timeout: 10_000 })
-    await expect($('.msg-held .message-queued-badge')).toHaveText('HELD')
+    await expect($('.msg-held .message-queued-badge')).toHaveText('Held')
     await expect($('.msg-held .queued-release')).toBeDisplayed()
     await expect($('.msg-held .queued-send-now')).not.toBeExisting()
     await expect($('body')).toHaveText(expect.stringContaining(note))
@@ -220,7 +221,7 @@ describe('held hook message in the queue', function () {
     const heldItem = await $('.conversation-queued .msg-queued.msg-held').getElement()
     await heldItem.waitForExist({ timeout: 10_000 })
 
-    await expect($('.msg-held .message-queued-badge')).toHaveText('HELD')
+    await expect($('.msg-held .message-queued-badge')).toHaveText('Held')
     await expect($('.msg-held .queued-release')).toBeExisting()
     // A held item is released, not "Send now"-ed like a plain queued message.
     await expect($('.msg-held .queued-send-now')).not.toBeExisting()
@@ -307,7 +308,7 @@ describe('held hook message in the queue', function () {
     await saveElementScreenshot(ROW_SELECTOR, 'queued-held-actions-row.png')
   })
 
-  it('keeps the HELD badge and Release labels readable in both themes, hovered too', async function () {
+  it('keeps the Held badge and Release labels readable in both themes, hovered too', async function () {
     resetUserData()
     seedHeldQueueFixture(seedHeldQueueWorkspace())
     await browser.reloadSession()
@@ -340,6 +341,102 @@ describe('held hook message in the queue', function () {
     }
   })
 
+  it('repaints a released user row with the reviewed canonical prompt while running', async () => {
+    resetUserData()
+    const projectId = 'e2e-reviewed-release'
+    const first = 'Inspect the lifecycle API before the follow-up.'
+    const original = 'Preserve the lifecycle API draft.'
+    const reviewed = 'Keep the API stable after explicit follow-up.'
+    const reply = 'The API review is complete.'
+    seedEmptyProject(seedHeldQueueWorkspace(), projectId, {
+      model: 'claude-sonnet-4-6',
+      subagentsEnabled: false,
+    })
+    await browser.reloadSession()
+    const scenario = await installMockScenario({
+      title: 'Reviewed release display',
+      turns: [
+        {
+          user: first,
+          allowAbort: true,
+          responses: [{ waitFor: 'first-turn', text: 'The initial inspection is complete.' }],
+        },
+        {
+          user: reviewed,
+          responses: [{ waitFor: 'reviewed-row', text: reply }],
+        },
+      ],
+    })
+    try {
+      await setComposerValue(first)
+      await submitComposer()
+      await scenario.waitForHold('first-turn')
+      await setComposerValue(original)
+      await submitComposer()
+      await expect($('.conversation-queued .message-text')).toHaveText(original)
+
+      // Cancel the first protected review so Main holds this real renderer-
+      // appended message. Releasing it below exercises the supported path with
+      // the append receipt needed to preserve its identity.
+      const mainHandle = await browser.getWindowHandle()
+      const handlesBefore = await browser.getWindowHandles()
+      await $('.conversation-queued .queued-send-now').click()
+      await browser.waitUntil(
+        async () =>
+          (await browser.getWindowHandles()).some((handle) => !handlesBefore.includes(handle)),
+        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not open for Send now' },
+      )
+      const cancelledHandle = (await browser.getWindowHandles()).find(
+        (handle) => !handlesBefore.includes(handle),
+      )
+      if (!cancelledHandle) throw new Error('Protected prompt window handle is missing')
+      await browser.switchToWindow(cancelledHandle)
+      await $('#protected-prompt-cancel').click()
+      await browser.waitUntil(
+        async () => !(await browser.getWindowHandles()).includes(cancelledHandle),
+        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not close after cancelling' },
+      )
+      await browser.switchToWindow(mainHandle)
+      await $('.conversation-queued .msg-held .queued-release').waitForDisplayed({
+        timeout: 15_000,
+      })
+
+      const releaseHandles = await browser.getWindowHandles()
+      await $('.conversation-queued .msg-held .queued-release').click()
+      await browser.waitUntil(
+        async () =>
+          (await browser.getWindowHandles()).some((handle) => !releaseHandles.includes(handle)),
+        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not open after Release' },
+      )
+      const protectedHandle = (await browser.getWindowHandles()).find(
+        (handle) => !releaseHandles.includes(handle),
+      )
+      if (!protectedHandle) throw new Error('Protected prompt window handle is missing')
+      await browser.switchToWindow(protectedHandle)
+      await expect($('#protected-prompt-text')).toHaveValue(original)
+      await $('#protected-prompt-text').setValue(reviewed)
+      await $('#protected-prompt-send').click()
+      await browser.waitUntil(
+        async () => !(await browser.getWindowHandles()).includes(protectedHandle),
+        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not close after sending' },
+      )
+      await browser.switchToWindow(mainHandle)
+      const userMessages = await $$('.messages-list .msg-user .message-text').getElements()
+      const releasedMessage = userMessages.at(-1)
+      if (!releasedMessage) throw new Error('Released user message is missing')
+      await expect(releasedMessage).toHaveText(reviewed)
+      await expect(releasedMessage).not.toHaveText(original)
+      await expect($('.conversation-queued .msg-queued')).not.toBeExisting()
+      await saveElementScreenshot('.messages-list', 'queued-reviewed-canonical-row.png')
+      await scenario.release('reviewed-row')
+      await expectAssistantReply(reply)
+      await scenario.assertComplete()
+    } finally {
+      await scenario.release('first-turn')
+      await scenario.release('reviewed-row')
+    }
+  })
+
   it('holds an already queued hook when human Send now starts another task', async () => {
     resetUserData()
     const projectId = 'e2e-queue-task-boundary'
@@ -352,7 +449,7 @@ describe('held hook message in the queue', function () {
     writeSeedConfig({
       projects: [
         { id: 'queue-fixture-lobby', path: process.cwd(), name: 'Copse' },
-        { id: projectId, path: seedStableWorkspace(), name: 'workspace' },
+        { id: projectId, path: seedHeldQueueWorkspace(), name: 'workspace' },
       ],
       // Recovery intentionally clears saved queue pauses. Keep this project
       // unopened until its scoped model hold is installed instead.
@@ -430,15 +527,17 @@ describe('held hook message in the queue', function () {
     )
     try {
       await $(`.project-entry[data-project-id="${projectId}"] .project-row`).click()
+      await acceptProtectedPrompt()
       await scenario.waitForHold('auth-review')
-      await expect($(hookSelector).$('.message-queued-badge')).toHaveText('QUEUED')
+      await expect($(hookSelector).$('.message-queued-badge')).toHaveText('Queued')
       await setComposerValue(humanPrompt)
       await submitComposer()
       const humanSelector = '.conversation-queued .msg-queued:not(.msg-hook-origin)'
       await expect($(humanSelector).$('.message-text')).toHaveText(humanPrompt)
       await $(humanSelector).$('.queued-send-now').click()
+      await acceptProtectedPrompt()
       await expectAssistantReply(reply)
-      await expect($(hookSelector).$('.message-queued-badge')).toHaveText('HELD')
+      await expect($(hookSelector).$('.message-queued-badge')).toHaveText('Held')
       await expect($(hookSelector).$('.message-text')).toHaveText(hookPrompt)
       await expect($(hookSelector).$('.queued-release')).toBeDisplayed()
       await expect($(hookSelector).$('.queued-send-now')).not.toBeExisting()
