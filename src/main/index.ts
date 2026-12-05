@@ -387,8 +387,8 @@ import { setExecutionAuditSink } from './services/execution-runtime/audit.ts'
 import { recordExecutionObservation } from './services/execution-runtime/audit-recorder.ts'
 import { setLocalGitHubBroker } from './project-sandbox/local-runtime.ts'
 import {
+  containedCommandGetsGitHubGrant,
   createLocalGitHubBroker,
-  githubGrantStillPermitted,
 } from './services/credential-broker/local-github-broker.ts'
 import { setContainedBrokeredCredentials } from './services/security/runtime-prompt.ts'
 import {
@@ -1316,7 +1316,7 @@ app
     // up. Only contained macOS commands are brokered (Linux bubblewrap blocks
     // the broker's socket).
     setContainedBrokeredCredentials(() =>
-      process.platform === 'darwin' && githubGrantStillPermitted() ? ['github'] : [],
+      process.platform === 'darwin' && containedCommandGetsGitHubGrant() ? ['github'] : [],
     )
     // Contained changes to host-run configuration that Copse reverted.
     setWorkspaceIntegritySink(recordWorkspaceIntegrityReport)
