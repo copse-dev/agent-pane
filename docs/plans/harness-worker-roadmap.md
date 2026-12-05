@@ -671,6 +671,20 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      estimated cost, and Stop and Tear down.
    - **At most one running machine** by default.
    - **Quitting** with a machine running says so, and the machine keeps running.
+
+   _As built:_ the worker's first process is a watchdog (`machine-watchdog-script.ts`) that
+   runs `sshd` and holds both limits on the machine. It counts the machine idle while no
+   SSH connection is open and nothing under the worker's home is written; after 4 hours of
+   that, or at the machine's end time (24 hours after it started), it stops `sshd` and
+   exits 0. The containers restart only `on-failure`, so a machine that stopped itself
+   stays stopped, while `sshd` dying on its own is restarted. The gateway exits too once
+   its worker has been gone for three minutes. The app tears down a machine past its end
+   time the next time Settings looks, and will not start it again. Each row shows the
+   limits, the time left, and the cost, which on this computer's Docker is nothing. A
+   confirmed quit with a machine running shows a notification that it keeps running and
+   when it stops. Changing the idle limit from Settings waits for the cloud provider, where
+   it matters for cost.
+
 4. **A machine in the cloud.** The same two containers on a cloud VM, started by
    cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
    terminate calls; that script stays CLI-only. Provider credentials are kept like API

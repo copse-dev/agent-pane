@@ -74,6 +74,8 @@ export interface DockerMachineSpec {
   sshPort: number
   image: string
   files: DockerMachineFiles
+  /** Held on the machine by its watchdog (`machine-watchdog-script.ts`). */
+  limits: { idleMinutes: number; endsAt: number }
 }
 
 export interface DockerMachineState {
@@ -189,10 +191,15 @@ export async function createDockerMachine(
       network,
       '--network-alias',
       MACHINE_WORKER_ALIAS,
+      // A machine that stops itself (idle, or at its lifetime) exits 0 and stays stopped.
       '--restart',
-      'unless-stopped',
+      'on-failure:5',
       '--cap-drop',
       'NET_RAW',
+      '--env',
+      `COPSE_IDLE_MINUTES=${String(spec.limits.idleMinutes)}`,
+      '--env',
+      `COPSE_ENDS_AT=${String(spec.limits.endsAt)}`,
       ...labels(spec),
       spec.image,
       'worker',
@@ -207,8 +214,9 @@ export async function createDockerMachine(
       gateway,
       '--publish',
       `127.0.0.1:${String(spec.sshPort)}:${String(MACHINE_GATEWAY_SSH_PORT)}`,
+      // A machine that stops itself (idle, or at its lifetime) exits 0 and stays stopped.
       '--restart',
-      'unless-stopped',
+      'on-failure:5',
       '--user',
       '65534:65534',
       '--cap-drop',
