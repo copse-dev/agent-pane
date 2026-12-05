@@ -208,6 +208,7 @@ import {
   awaitSshHostTurnsAtLaunch,
   createSshTurnHosts,
   observeSshHostKeyLeases,
+  observeSshHostLetGo,
   sshProjectOf,
   type SshTurnHosts,
 } from './services/ssh-worker/ssh-turn-hosts.ts'
@@ -284,7 +285,10 @@ import {
   withReviewedSelection,
   type AgentDispatchPayload,
   type AgentDispatchRequest,
+  type MachineAgentDispatchRequest,
 } from './services/agent-dispatcher.ts'
+import type { MachineDispatchResult } from '@shared/types/machine-dispatch.ts'
+import { hostMachineDispatch } from './services/turn-host/reviewed-request.ts'
 import {
   protectedPromptMessageMatches,
   reviewedTranscriptAttachments,
@@ -402,6 +406,7 @@ import { getBranchCiAutomationService } from './services/automations/branch-ci-a
 import { getTaskSupervisor } from './services/supervisor/task-supervisor.ts'
 import { installLongTaskWakeConsumer } from './services/supervisor/long-task-wake.ts'
 import {
+  continueAfterHostLetGo,
   defaultInterruptedTurnResumeDependencies,
   resumeInterruptedTurns,
 } from './services/interrupted-turn-resume.ts'
@@ -2733,13 +2738,57 @@ app
               }
             },
           )
-          return resumeInterruptedTurns({
+          const resumeDeps = {
             ...resume,
-            isRunning: (threadId) =>
+            isRunning: (threadId: string): boolean =>
               resume.isRunning(threadId) ||
               foreignTurns.isFollowing(threadId) ||
               sshTurnHosts?.runningThreadIds().includes(threadId) === true,
+          }
+          // A turn an SSH host let go of unfinished (its worker was cut off)
+          // is continued there, as a crash here would be (R8 step 5).
+          // ...on the host that let go of it, not here over SSH.
+          const onHostDeps = {
+            ...resumeDeps,
+            dispatchMachine: async (
+              request: MachineAgentDispatchRequest,
+            ): Promise<MachineDispatchResult> => {
+              const ssh =
+                sshTurnHosts === undefined
+                  ? null
+                  : sshProjectOf(storageGet('projects'), request.projectId)
+              if (ssh === null || sshTurnHosts === undefined)
+                return resumeDeps.dispatchMachine(request)
+              const frozen =
+                request.protectedHistory !== undefined && request.protectedPlan !== undefined
+                  ? { history: request.protectedHistory, plan: request.protectedPlan }
+                  : await freezeProtectedInputs(
+                      request.projectId,
+                      request.threadId,
+                      await getProjectThread(request.projectId, request.threadId),
+                    )
+              const onHost = hostMachineDispatch(request, frozen)
+              if (onHost === null) return resumeDeps.dispatchMachine(request)
+              const placement = await sshTurnHosts.run(
+                ssh.hostId,
+                ssh.project,
+                request.threadId,
+                onHost.payload,
+                onHost.reviewed,
+                {
+                  ...(await turnNeeds(request.projectId, request.threadId, request.payload.model)),
+                  sandbox: false,
+                },
+              )
+              return placement === 'host' ? 'completed' : resumeDeps.dispatchMachine(request)
+            },
+          }
+          observeSshHostLetGo((projectId, threadId) => {
+            void continueAfterHostLetGo(onHostDeps, projectId, threadId).catch((error: unknown) => {
+              console.error('[resume] could not continue a turn its host let go of:', error)
+            })
           })
+          return resumeInterruptedTurns(resumeDeps)
         })
       })
     disposeTerminal = disposeTerminalHandlers

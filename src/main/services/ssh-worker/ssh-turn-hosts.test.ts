@@ -455,6 +455,10 @@ describe("an SSH thread's turns on its host", () => {
       events.push(`repaint ${threadId}`)
       return Promise.resolve()
     }
+    // Told once the thread is free here, so a turn the host was cut off in is continued.
+    deps.letGo = (_projectId, threadId): void => {
+      events.push(`let go ${threadId}`)
+    }
     // Waiting for the host: running as far as the window knows, but nothing
     // the host asks for this thread is answered yet.
     turnHosts.awaitHost('dev', PROJECT, 't1', {
@@ -500,7 +504,7 @@ describe("an SSH thread's turns on its host", () => {
       await new Promise<void>((resolve) => {
         queueMicrotask(resolve)
       })
-    assert.deepEqual(events.slice(-3), ['settle t1', 'repaint t1', 'unfollow'])
+    assert.deepEqual(events.slice(-4), ['settle t1', 'repaint t1', 'unfollow', 'let go t1'])
     assert.deepEqual(cleared, ['t1'])
     assert.equal(turnHosts.admits('dev', 't1'), false)
   })

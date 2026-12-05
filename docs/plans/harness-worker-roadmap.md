@@ -724,6 +724,27 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    5. Finds one finished turn, one model call per step, one run of the tool, and no
       doubled entry in the thread.
 
+   _As built:_ `tests/e2e/copse-machine-exit-gate.e2e.ts` starts a machine from the app and
+   puts the project on it. The first hold is the turn's question before its command, not a
+   model call: model calls are relayed to the app in e2e, so a turn whose model call was in
+   flight when the app died ends there with "the app went away", and only a turn waiting on
+   something of its own is cut off by the worker restart. "Killed" is the app, its own turn
+   host and its SSH connection masters, as a dead battery would. What the gate found, now
+   fixed:
+   - A turn the machine let go of unfinished was not continued at all. `SshTurnHosts` now
+     says when a followed turn comes back still running, and the app continues it as it
+     would one a crash here cut off (`continueAfterHostLetGo`).
+   - That continuation ran in the app, over SSH, so the next kill ended it. Main's machine
+     turns can now be sent to a host (`ReviewedTurn.machine`): the host runs them as machine
+     turns, under its own copy's turn tree and budget, with main's transcript line.
+   - The worker on a restarted machine could not start for a minute: its last lock named a
+     pid that a new process took at once. The lock now names the holder's start time too,
+     and a lock whose holder exited (a zombie included) is taken over at once.
+   - The single-argument machine IPC calls (stop, resume, refusals, teardown, start) failed
+     validation; they now parse by position.
+
+   Passes four runs in four against Docker here.
+
 ### R9. Other shells as clients
 
 _Unlocks:_ a lighter desktop shell or a browser tab, with nothing to port in the runtime.

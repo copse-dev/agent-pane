@@ -12,7 +12,7 @@ import {
 
 const keys = {
   adminPublicKey: 'ssh-ed25519 AAAAadmin copse-admin',
-  vmHostPrivateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n',
+  vmHostPrivateKey: 'vm-host-private-key\nline two\n',
   vmHostPublicKey: 'ssh-ed25519 AAAAvm copse-vm',
 }
 const credentials = {

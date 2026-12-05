@@ -14,6 +14,7 @@ import { INTERRUPTED_TURN_CONTINUATION } from '@shared/turn-recovery.ts'
 import type { MachineAgentDispatchRequest } from './agent-dispatcher.ts'
 import type { LastRunRecord } from './last-run.ts'
 import {
+  continueAfterHostLetGo,
   RESTART_RESUME_DISPLAY,
   RESTART_RESUME_OPERATION_PREFIX,
   resumeInterruptedTurns,
@@ -611,5 +612,49 @@ describe('resumeInterruptedTurns', () => {
       ['failed'],
     )
     assert.equal(errors.length, 2)
+  })
+})
+
+describe('continueAfterHostLetGo', () => {
+  const cutOff = transcript((add) => add('user', 'fix it'))
+
+  it("continues a thread its host's worker was cut off in, whatever the last quit was", async () => {
+    const { deps, dispatched } = harness(
+      { p: [meta({ id: 't' })] },
+      { t: cutOff },
+      { previous: { startedAt: PREVIOUS_START, ended: 'quit' } },
+    )
+    const resumed = await continueAfterHostLetGo(deps, 'p', 't')
+    assert.equal(resumed?.result, 'completed')
+    assert.deepEqual(dispatched[0]?.display, { content: RESTART_RESUME_DISPLAY })
+  })
+
+  it('leaves a turn the host finished, one running here, and a continuation cut off again', async () => {
+    const finished = transcript((add) => {
+      add('user', 'fix it')
+      add('assistant', 'Fixed.')
+    })
+    const { deps, dispatched } = harness(
+      {
+        p: [meta({ id: 'done', status: 'idle' }), meta({ id: 'busy' }), meta({ id: 'again' })],
+      },
+      {
+        done: finished,
+        busy: cutOff,
+        again: transcript((add) => {
+          add('user', 'fix it')
+          add('user', INTERRUPTED_TURN_CONTINUATION, {
+            kind: 'machine',
+            operationId: `${RESTART_RESUME_OPERATION_PREFIX}x`,
+          })
+        }),
+      },
+      { running: ['busy'] },
+    )
+    assert.equal(await continueAfterHostLetGo(deps, 'p', 'done'), null)
+    assert.equal(await continueAfterHostLetGo(deps, 'p', 'busy'), null)
+    assert.equal(await continueAfterHostLetGo(deps, 'p', 'again'), null)
+    assert.equal(await continueAfterHostLetGo(deps, 'p', 'missing'), null)
+    assert.deepEqual(dispatched, [])
   })
 })
