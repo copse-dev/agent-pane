@@ -450,8 +450,8 @@
       "bytes": 383545
     },
     "agent-avatars-motion-disabled.png": {
-      "sha256": "08deb3c8c709be16f0df91c13de17c7680cc5c3e941779fc24b4e028f8f87ec4",
-      "bytes": 386813
+      "sha256": "f03c60dd4d01f4b3c9ab4264340bcac21036f3ad3e253a5c5d00e30e28c14f4c",
+      "bytes": 384122
     },
     "agent-avatars-reduced-motion.png": {
       "sha256": "273bc0047cddc96ac206dd24afea4f4aa1dde2bac10097469b6e543571179dee",
@@ -2074,8 +2074,8 @@
       "bytes": 100801
     },
     "footer-branch-bisect-in-progress.png": {
-      "sha256": "8f71b9bb53be4011b2121979a052dce3c1416d157e0f5347a0e8c98c53f8e580",
-      "bytes": 35775
+      "sha256": "18572a2e5276556be37e745447b9dea9c8731102f4479d242de84d61068c0c84",
+      "bytes": 29742
     },
     "footer-branch-detached-worktree.png": {
       "sha256": "518d87a419a9545d8d66b1372abee9b5c8a12a036be3fb0b9f701ef61f2b4d7d",
@@ -2094,8 +2094,8 @@
       "bytes": 18419
     },
     "footer-branch-on-base-branch.png": {
-      "sha256": "3c2405abb5daaa1c5ab4d5c9021d9b5ff84a3cfa47fc774b69d46c5ffbaa5038",
-      "bytes": 24020
+      "sha256": "69873fb76a9ba3bcb1c85f60caffef9cacac6472de4906b8cfd3f358cc905154",
+      "bytes": 23362
     },
     "footer-branch-picker-compact-220.png": {
       "sha256": "7620a9902b86a2c328e9cc249ed3b066a183ded727bc79f68b94b8dbcab20c60",
@@ -2386,8 +2386,8 @@
       "bytes": 54496
     },
     "guarded-yolo-hard-deny.png": {
-      "sha256": "6cd59411e04bfbe6f88cc456ddfa14566b6743199a351323d0d25d513a6dca28",
-      "bytes": 1876608
+      "sha256": "251513ecdd57617520be6740f30cfe6d0afc6265efa186220eb0d04aca90dd4b",
+      "bytes": 1828053
     },
     "guarded-yolo-harm-prompt.png": {
       "sha256": "b2ebe62cb5d764c888614fdfc9f54d29d39a9c2e0da2d96a2811f0f78f38c7b6",
@@ -2910,16 +2910,16 @@
       "bytes": 40416
     },
     "mobile-controls-finished-desktop.png": {
-      "sha256": "1d5186e240a37bc6af97570657f18f411103b7f15f7fb8d8b71c6d54b2770d39",
-      "bytes": 289105
+      "sha256": "ec044bf3375bcef0547a221a302a00be36453e0b7498f0071d56e6754b2d5e45",
+      "bytes": 307716
     },
     "mobile-controls-queued-desktop.png": {
-      "sha256": "8d7ed3cb8ceea1290fd954bd16e33be153ff8f22fd98ca9ed37a62975e3e7f97",
-      "bytes": 255088
+      "sha256": "551ffa9a8b70aec6c684f37e21406115bc7dd191b3872a5bbc69e45921d749f8",
+      "bytes": 251000
     },
     "mobile-controls-stopped-desktop.png": {
-      "sha256": "89291d549316e3d1d63df970e0c832b5a7152ad679f8fb164ef598d52d17a237",
-      "bytes": 336849
+      "sha256": "9833d056756184f683a276655e27cb9f1bec346c4927600fe9c92d7706753d05",
+      "bytes": 312145
     },
     "mobile-trusted-name-connection.png": {
       "sha256": "a53fd19c8aa34e01cb44fad0d1207972f24aeebd36c38e2e036b1644dbfd6c62",
@@ -3010,12 +3010,12 @@
       "bytes": 297342
     },
     "native-readonly-workers-cancelled.png": {
-      "sha256": "a6cdaee58c6f4891cbaa75b9bf43976e1e8e1ec9838a97cec6ed6f8690811860",
-      "bytes": 321634
+      "sha256": "0f83ad6ea80b12c2e36badc3befb5105fae9564f241197552c85a52545a7651c",
+      "bytes": 254850
     },
     "native-readonly-workers-running.png": {
-      "sha256": "dd3fccd35ba9e817b14d4861e92ee5466cb00d89d9d797ed4c54c935c2331968",
-      "bytes": 336730
+      "sha256": "04867b5cf2e9d9aedb1aec42fde2e264faf27060089389cce1a01d005d2857ec",
+      "bytes": 286074
     },
     "native-readonly-workers.png": {
       "sha256": "03b7f5874edd115e2b52b643db2e71218b7121fdbff6374a68cfefb5a83f5950",
@@ -3817,6 +3817,10 @@
       "sha256": "1a43f401ae9a5f8cd2f3e6bf0620834a646143e91f9e00d050843c77aa79d43c",
       "bytes": 288371
     },
+    "queued-message-delete-reloaded.png": {
+      "sha256": "7cf06850696cd7c979165f738c967148d8ae5602ceb6facc7b9e68a0fd00506c",
+      "bytes": 273755
+    },
     "queued-model-picker-menu.png": {
       "sha256": "78759000768932ba99bc3bb5144652ef2605ec3745c4ac02382d77db79e7da8b",
       "bytes": 14354
@@ -3828,6 +3832,10 @@
     "queued-pinned-scrolled-top.png": {
       "sha256": "df78f666efb12f0240634b2f8c04c8d5ceddb7d7816d0e23670c983b2134696c",
       "bytes": 400549
+    },
+    "queued-reviewed-canonical-row.png": {
+      "sha256": "94e5e6f20f983d0172087d7dd935bdf9b2b0cb9574f83730891025e648d58c7b",
+      "bytes": 119164
     },
     "read-explored-expanded.png": {
       "sha256": "b4634553118cc29fec14c373addda2f2da6956fb35773a83d0092a75ea93f716",
@@ -5614,8 +5622,8 @@
       "bytes": 296045
     },
     "source-app-version.png": {
-      "sha256": "7f2a62708de20afcc90740bbbd80a78c7f5bf6dd9ea10dfb222b781eec042b81",
-      "bytes": 24786
+      "sha256": "89d7cb7a5341fb120f2e766e4b690a3f3085b342fc13da5578c06a49fa2c1360",
+      "bytes": 24443
     },
     "ssh-config-alias-collision.png": {
       "sha256": "e3765ac2f04ed5b83b63a362e19f44be447c330cbd17111141e1758d1171ef70",
