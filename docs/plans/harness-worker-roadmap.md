@@ -606,6 +606,34 @@ _Owner:_ `client-server-split.md` steps 2 to 4 and `tauri-servo-migration.md`.
 Once every turn lives in a worker, the app's main process is a client plus window chrome. A
 Tauri or browser shell implements the same client and nothing else.
 
+The first other shell is a browser tab. It is already a client: the paired browser's shared
+chat (`/remote/`, `docs/remote-client-capabilities.md`) runs the desktop renderer's chat
+over HTTPS. What it is not yet is a client of the worker. Its state is published by the
+desktop's own renderer, so it stops when Copse quits, while the companion page beside it
+keeps working from the turn host since R7. R9 moves the shared chat onto the worker:
+
+1. **The host publishes the shared chat.** With the app quit and the phone kept connected
+   (R7's switch), the turn host answers `/api/remote/state` and `/api/remote/read` itself,
+   from its own stores, in the `RemoteState` shape the renderer publishes: the project and
+   thread list, and the transcripts of the chats a page is watching. It stays a read-only
+   snapshot, as now: the tab never runs a dispatcher or writes the runtime's transcript.
+   Sending, queueing, stopping, answering and approving from the shared chat use R7's host
+   phone path, so a turn started from the tab is a host turn like any other.
+2. **New chats and images from the tab.** R7 left these to the desktop. The host starts a
+   new thread in an existing project for the tab's first message, and takes the one
+   validated image the companion already accepts.
+3. **The browser transport's allowlist comes from the schema.** `scripts/build-tauri.mts`
+   reads which channels a non-Electron renderer may call from
+   `schemas/api-protocol.manifest.json` and `docs/remote-client-capabilities.json`, not from
+   a regular expression over the preload sources (`client-server-split.md` step 3).
+4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
+   an existing chat and starts a new one, sends a message, approves the command it asks to
+   run, and sees the answer. Copse, launched again, shows both chats with each message once.
+
+Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
+client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
+`tauri-servo-migration.md`), and splitting the repository (step 4), which is the user's call.
+
 ### R10. Moving a live thread between workers
 
 _Unlocks:_ hand a thread from the laptop to a cloud worker and back. _Owner:_
