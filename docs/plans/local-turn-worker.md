@@ -259,8 +259,9 @@ in it, and folding container runs into it are separate steps, not part of this o
    same rule, which closes the gap where password-only SSH hosts fail in a worker.
 5. **The app owns shared stores; the host asks it.** Decision 4 still holds: the host never
    writes `config.json`. While attached, a write a turn makes to a shared store (settings,
-   projects, memory, todos) is sent to the app, which applies it. With no app, it is kept in
-   memory and logged, as a worker does today. Writes the app makes reach the host as a
+   projects, memory, todos) is sent to the app, which applies it only where the host write
+   allowlist takes it (H4); a grant or a key is never saved from a host. With no app, it is
+   kept for the next app and logged. Writes the app makes reach the host as a
    `profile-changed` notice, and the host re-reads the profile before its next turn starts.
    Settings that change the registry (plugins, MCP servers, custom tools) rebuild it between
    turns, never under a running one.
@@ -309,11 +310,26 @@ in it, and folding container runs into it are separate steps, not part of this o
   through `updateSetting`) and `ssh-credentials`. A turn's own records (transcript, meta,
   dispatch record) are per-thread files already, its todos live in memory for the run, and
   project memory is files in the project. So:
-  - A host turn's write to `config` or `settings` reaches the app as `store-write`, and the
-    app saves it through `storageSet` or `setSetting` (with the setting's schema). With no
-    app attached it stays in the host's memory and is logged.
-  - A write to a key (`apiKey`) or to `ssh-credentials` is refused: keys stay with the app,
-    and remembering an SSH secret is still not offered for host turns.
+  - A host turn's write to `config` or `settings` reaches the app as `store-write`. Nothing
+    on the line proves who sent it, so the app saves only what
+    `host-store-write-policy.ts` allows (#4617), through `storageSet` or `setSetting` (with
+    the setting's schema): caches (`modelCardProbeCache`, `openRouterPricing`), a thread's
+    own session records, and, checked against what each holds, a schedule's run record, a
+    new subthread under its parent (reserved for a thread the project does not have yet, and
+    committed once it has it), and the models a probe found for an existing ACP agent.
+    Keys are matched in their plain spelling only. Everything else is refused and logged:
+    keys (`apiKey`), every grant and permission setting, and anything that widens what runs.
+    With no app attached a write waits on disk for the next app of the host's version, which
+    is sent it when it attaches (`harness-worker-roadmap.md`, R6 step 1); the host keeps and
+    reads back only what the app would save. The host then sends `attached`, and the app's
+    link counts as connected only once it has it, so an app that waits for the link reads
+    the profile with those writes saved.
+  - So remembering an answer is not offered for host turns, as remembering an SSH secret
+    already is not, and neither is keeping a folder readable for the project. Grants the
+    host keeps in its own memory stay: reads outside the project allowed for the chat, and
+    a command's turn-tree lease. Having the app save the remembered grant itself, from the
+    answer given in its window, is the follow-up.
+  - A write to `ssh-credentials` is refused.
   - Every write the app makes sends `profile-changed` (once per tick). The host reads the
     profile again before its next turn starts, under every store already open, and drops
     their cached values.

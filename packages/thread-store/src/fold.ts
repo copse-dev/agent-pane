@@ -57,6 +57,7 @@ interface MessageLike {
   id: string
   role: 'user' | 'assistant' | 'error'
   content: string
+  promptRepresentation?: 'canonical-provider'
   toolCalls: ToolCall[]
   createdAt?: number
   reasoning?: string
@@ -367,6 +368,7 @@ function explodeToolCall(
         : {}),
       ...(tc.subagent.agentName !== undefined ? { agentName: tc.subagent.agentName } : {}),
       ...(tc.subagent.agentColor !== undefined ? { agentColor: tc.subagent.agentColor } : {}),
+      ...(tc.subagent.userAttributed === true ? { userAttributed: true } : {}),
     }
   }
 
@@ -444,6 +446,9 @@ function explodeOne(msg: MessageLike, hash: HashFn): ExplodedMessage {
   if (msg.commandSummary !== undefined) line.commandSummary = msg.commandSummary
   if (msg.toolSummary !== undefined) line.toolSummary = msg.toolSummary
   if (msg.runSummary !== undefined) line.runSummary = msg.runSummary
+  if (msg.promptRepresentation !== undefined) {
+    line.promptRepresentation = msg.promptRepresentation
+  }
   if (msg.attachments !== undefined && msg.attachments.length > 0) {
     line.attachments = msg.attachments.map((attachment, i) => {
       const { content, ...metadata } = attachment
@@ -836,6 +841,7 @@ function foldSubagent(
     ...(ref.localFallback !== undefined ? { localFallback: ref.localFallback } : {}),
     ...(ref.agentName !== undefined ? { agentName: ref.agentName } : {}),
     ...(ref.agentColor !== undefined ? { agentColor: ref.agentColor } : {}),
+    ...(ref.userAttributed === true ? { userAttributed: true } : {}),
   }
 }
 
@@ -891,6 +897,9 @@ function foldOne(line: SpineMessageLine, resolve: RefResolver, ctx: FoldContext)
   if (line.commandSummary !== undefined) msg.commandSummary = line.commandSummary
   if (line.toolSummary !== undefined) msg.toolSummary = line.toolSummary
   if (line.runSummary !== undefined) msg.runSummary = line.runSummary
+  if (line.promptRepresentation !== undefined) {
+    msg.promptRepresentation = line.promptRepresentation
+  }
   if (line.attachments !== undefined) {
     msg.attachments = line.attachments.map((attachment) => {
       const { content, ...metadata } = attachment
@@ -935,6 +944,9 @@ export function foldMessage(
     ...(m.commandSummary !== undefined ? { commandSummary: m.commandSummary } : {}),
     ...(m.toolSummary !== undefined ? { toolSummary: m.toolSummary } : {}),
     ...(m.runSummary !== undefined ? { runSummary: m.runSummary } : {}),
+    ...(m.promptRepresentation !== undefined
+      ? { promptRepresentation: m.promptRepresentation }
+      : {}),
     ...(m.attachments !== undefined ? { attachments: m.attachments } : {}),
     ...(m.model !== undefined ? { model: m.model } : {}),
     ...(m.requestedModel !== undefined ? { requestedModel: m.requestedModel } : {}),

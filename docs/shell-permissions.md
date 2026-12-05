@@ -22,6 +22,80 @@ model, or a classifier connection chosen for safety screening) is never an autho
 project sandbox is active. Explicit trusted-command grants and Guarded YOLO are separate policies;
 neither supplies OS containment when the sandbox is absent.
 
+## Renderer compromise boundary
+
+The renderer is not a trusted witness to a human click. For desktop approval prompts, its
+`approval:respond` message is a proposal; main retains the original request and requires a
+separate OS-owned confirmation before accepting an approval or remembered grant. Main also asks
+for OS confirmation before renderer-initiated changes to security settings, project roots,
+workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,
+GitHub PR writes, and renderer-supplied system-browser links. Native denial, cancellation,
+missing windows, and dialog errors fail closed.
+Project MCP server definitions are pinned to the exact configuration the user reviewed;
+changes leave those servers inert until a new OS confirmation.
+Project stdio servers start inside the enforcing project sandbox and fail closed if it is
+unavailable. Their configured environment is applied after the sandbox starts. External
+agents do not receive those stdio definitions for direct launch.
+User-level and plugin stdio definitions with no configured working directory start in the
+account's home directory; selecting a project does not silently make its mutable files the
+server's working directory. An explicit working directory or script path inside a project
+still needs a separate containment decision before it can be treated as safe from renderer
+compromise.
+
+This is partial containment, not a claim that arbitrary JavaScript in the main renderer is safe.
+An already-open integrated terminal still accepts `terminal:write` from its owning renderer;
+the owner check is the same `WebContents.id` that a renderer XSS controls. Also, renderer-authored
+chat messages can steer an agent into capabilities the user granted earlier without a new prompt.
+Closing those paths requires a trusted input surface isolated from untrusted chat/project content
+and main-owned authority for each sensitive action. See
+[`renderer-xss-containment.md`](plans/renderer-xss-containment.md) for the required boundary and
+validation criteria. Keep this patch in draft until those gaps are addressed or the deployment
+scope explicitly excludes them.
+
+## Automation model allowance prototype
+
+Automations remain experimental and disabled by default. A cron schedule may opt into a
+**model allowance per run (USD estimate)**. The scheduler snapshots it before publishing the
+new thread, including Run now. Changing or removing the schedule's limit affects future runs
+only; later human turns and machine continuations in an existing run keep its original allowance.
+This does not grant any shell, file, MCP, review or other tool permission.
+
+The initial supported route is a catalogue Anthropic model through the native API adapter.
+Before **each HTTP attempt**, including retries, the host atomically persists a conservative
+reservation: the final serialized text request's UTF-8 byte count plus a 4,096-token framing
+margin, capped at the catalogue input window, at the highest input/cache rate (at least twice
+the input rate), plus the adapter's actual capped maximum output at the catalogue output rate.
+Opaque content such as user or tool-result images reserves the full input window instead.
+SDK retries are disabled for these requests. Parallel native helpers and in-loop subagents
+share the serialized allowance. A successful complete response with valid final usage settles
+its own reservation to catalogue-priced input, output and cache usage, releasing unused credit
+atomically. No reservation is refunded after failure, cancellation, missing/invalid usage or
+restart. Usage exceeding its reservation closes the remaining allowance. A request that cannot
+fit, or whose allowance cannot be read or written, does not start. Usage accounting remains separate.
+Thread-owned title and terminal labels, tool summaries, follow-up and next-step suggestions,
+PR descriptions, image handoffs and manually requested reviews re-enter the same persisted
+allowance outside the dispatcher. A project-only terminal has no automation run owner.
+
+This is a ceiling on **catalogue-priced reservations**, not a guarantee about a provider invoice:
+catalogue prices or context limits may be stale, and tool-initiated spending is outside its scope.
+Reservations can stop a run before its actual usage reaches the limit. There is no
+daily/schedule aggregate or allowance top-up. ACP, remote/plugin agents, other providers,
+container/isolated-desktop runs and detached worker threads are refused for a budgeted run.
+Creating or prompting subthreads is refused before ownership or queued work is written;
+the shared cross-thread prompt transport refuses sends from an allowance scope. Restored
+subthread deliveries recheck the parent's durable allowance before dispatch. Reading or listing
+existing children still uses the ordinary conversation-access grant.
+Native helper providers constructed before the run are checked when called. Event automations
+do not yet expose this control. Legacy schedules remain unchanged.
+
+Main owns the records under `user-data/automation-budgets/<projectId>/<threadId>.json`, separate
+from renderer-editable thread metadata and the best-effort usage ledger. Atomic replacement and
+the shared in-process write queue protect normal restarts and parallel requests within the
+desktop main process; multi-process writers and power-loss durability need separate validation.
+Records are retained when threads are deleted in this prototype. The permission-contract review,
+default-on migration, exact durable approval resolution and broader spend support remain gates
+for #3071; this prototype does not satisfy or bypass those review gates.
+
 ## Permission modes and grants
 
 Approval, containment, network authority and credential access are separate properties. The
@@ -40,9 +114,9 @@ the environment.
 
 - **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
   Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
-  fs server). It applies to the caller's env overlay too.
+  fs server), and the confined Terminal toolbar shell. It applies to the caller's env overlay too.
 - **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
-  outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
+  outside the sandbox, a machine with no sandbox, and the user's full-access terminal. These keep the
   environment they had.
 - **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
   private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
@@ -188,7 +262,19 @@ Incoming prompts do not spend or reset the self-continuation budget. Exhaustion 
 further prompts from that sender turn for human release. Prompts respect held/paused queues. They do not interrupt active work or
 switch the visible thread. An unavailable or archived destination is rejected.
 
-The \`subthreads\` tool asks once for **Allow subthread orchestration?** Its separate, revocable grant permits starting children in isolated checkouts, listing their status, reading their conversations through the tool, and sending further prompts. Main-owned ownership records limit access to children this parent created in this project; a follow-up link alone grants no orchestration authority. Children inherit neither this grant nor the parent's other permissions. Normal model usage, queue pauses, continuation budgets and tool permissions still apply. A parent may start at most four children over its lifetime and keep at most two unarchived children. Owned children cannot orchestrate grandchildren. Repeating a start with the same task key returns the existing live child without resubmitting; replacing an unavailable child consumes another start and preserves the former child's ownership record. Transcript reads return capped text excerpts, excluding reasoning, attachments and tool payloads. The main process rechecks ownership and the parent's grant as it dispatches each queued delegated prompt; revoked prompts are held, including after restart. Revoke orchestration in Context → Permissions. This does not authorize raw chat-store writes or reads of unrelated conversations.
+The \`subthreads\` tool asks once for **Allow subthread orchestration?** Its separate, revocable grant permits starting children in isolated checkouts, listing their status, reading their conversations through the tool, and sending further prompts. Main-owned ownership records limit access to children this parent created in this project; a follow-up link alone grants no orchestration authority. Children inherit neither this grant nor the parent's other permissions. Normal model usage, queue pauses, continuation budgets and tool permissions still apply. A parent may start at most four children over its lifetime and keep at most two unarchived children. Owned children cannot orchestrate grandchildren. Repeating a start with the same task key returns the existing live child without resubmitting; replacing an unavailable child consumes another start and preserves the former child's ownership record. Transcript reads return capped text excerpts, excluding reasoning, attachments and tool payloads. The main process rechecks ownership and the parent's grant as it dispatches each queued delegated prompt. For only the exact first prompt of a newly created child, Main mints a one-use grant bound to the parent, child, prompt text and optimistic message id. It activates only after that message is durable in a validated isolated worktree, carries no renderer-mutable prompt controls, revalidates the worktree inside the dispatch slot, and reads current provider history only from the Main-owned sidecar there. Further child prompts require protected human review after any active child turn settles; the provider history and plan shown there are exactly what the reviewed prompt receives. Renderer-authored machine, status, pause and budget fields are not authority. Editing or deleting the initial message revokes its grant; a mismatched, replayed, missing or post-restart grant requires protected human review, while a revoked prompt is held. Revoke orchestration in Context → Permissions. This does not authorize raw chat-store writes or reads of unrelated conversations.
+
+Ordinary desktop Send uses the composer. Settings → Experimental → **Review before sending**
+can enable the isolated message and context review for ordinary Send. It does not switch off
+any native action approval, delegated or machine prompt review, or interrupted-turn review.
+
+On macOS, the Terminal toolbar opens a project-confined Bash when Seatbelt is active.
+It does not run host shell startup files or retain shared history, and does not fall back to
+full access if containment fails. The separate **View → Open Full-Access Terminal…** action
+uses the existing confirmation and the normal login shell on approval. Linux retains its
+existing confirmation: its current writable sandbox can leave temporary mount points in the
+checkout while a terminal stays open. The existing prompts also apply to remote and other
+full-access terminals.
 
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client
@@ -1779,6 +1865,35 @@ While active:
     unsandboxed. The command line is all the gate sees: a tag push that `push.followTags` or a
     `remote.<name>.push` refspec in git config adds is not caught, and the remote-write
     auto-approval tier refuses each git spelling above;
+  - more release and secret work (`release-work.ts`), from a generated adversarial set: a registry
+    login handed a credential (`docker`/`podman`/`helm registry login --password-stdin` or `-p`),
+    `kubectl config view --raw`/`--flatten` (also after global flags and as `--raw=true`), a
+    private-key export (`gpg --export-secret-keys` and the prefixes gpg accepts, such as
+    `--export-secret-key`), a release tool (`goreleaser` with no subcommand or `release`,
+    `changeset publish` also through `pnpm`/`npx`, `semantic-release`, `release-it`; `--snapshot`
+    and `--dry-run` run), a git alias given with `-c` (expanded, following an alias that names
+    another, and asked about when `--config-env` supplies the body), and `GIT_TRACE_REDACT` set to
+    any value git reads as false (as an assignment or `export`, not in `echo`). Code handed to an
+    interpreter asks when it dumps the whole environment (`ENV.each`, `dict(os.environ)`,
+    `JSON.stringify(process.env)`), reads a file named like a secret (`.npmrc`, `.env`, a key), or
+    runs a literal program from an argv array (`subprocess.run(["gpg", "--detach-sign", f])`,
+    `execFileSync("gh", ["release", …])`), with adjacent string literals joined first
+    (`"rel" + "ease"`). These are regular expressions over source, a floor rather than a parser:
+    many other spellings of the same code are not caught. A program the code computes
+    (`sys.executable`) is not read;
+  - what a wrapper or task runner runs, looked through in this gate only (standard mode's argv
+    unwrapping is unchanged): `caffeinate`, `mise exec … --`, `asdf exec`, `corepack <manager>`,
+    `uv`/`poetry`/`pipenv`/`pdm`/`rye`/`hatch run` and `bundle exec`; and the recipe a `just`
+    recipe, a `task` Taskfile task or an npm/pnpm/yarn/bun script runs (including `pre`/`post`
+    scripts and the `pnpm <script>` shorthand), read from the nearest project file at or above the
+    directory a `cd` moved to, with its dependencies first. `set dotenv-load` (or a just
+    `--dotenv-path`) and a Taskfile `dotenv:` naming a secret file ask. A payload read this way
+    passes on refusals and every specific reason, but not "could not be inspected" uncertainty, git
+    clean-up inside the repository (`git clean`, `git reset --hard`), or a recursive delete of
+    literal paths inside the workspace (`rm -rf dist`): the gate never asked about those for the
+    invocation before. A delete outside the workspace, or of a variable or glob, still asks. The
+    reader does not follow `just --justfile`, `task --taskfile`, workspace filters (`pnpm -r`,
+    `--filter`) or Taskfile includes;
   - `find` deletions rooted outside the workspace (`find /x -exec rm {} +`,
     `find /x | xargs rm`), and `git filter-repo`.
 - Credential reads stay hard-denied when a redirect such as `2>&1` follows them and when the gate

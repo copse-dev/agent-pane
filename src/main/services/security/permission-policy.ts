@@ -304,9 +304,9 @@ export type TerminalPermissionDecision =
     }
 
 /**
- * Integrated terminals are user-directed and run outside the project seatbelt on
- * macOS. A local PTY can therefore open without prompting when the sandbox is
- * available; SSH remains an explicit remote boundary.
+ * A local project PTY can open directly when the project sandbox is available.
+ * Full account access is separately authorized by the terminal IPC handler.
+ * SSH remains an explicit remote boundary.
  *
  * The two sandbox-less reasons are told apart because the prompt has to say
  * something true. `sandbox-unsupported` is a platform with no ASRT backend at

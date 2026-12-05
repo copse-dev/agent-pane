@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SubagentMessage } from '@shared/types'
 import type { StreamChunk } from '@shared/types'
-import { decodeGuestTranscript, foldGuestTranscript } from './guest-transcript.ts'
+import { decodeGuestTranscript, foldGuestTranscript, type GuestTurn } from './guest-transcript.ts'
 import { HostRunControl, NOBODY_ATTENDS } from './run-control.ts'
 import {
   GuestStreamWatch,
@@ -16,6 +16,11 @@ import {
   recentChunks,
   type Schedule,
 } from './run-watch.ts'
+
+/** A run of one turn. */
+function oneTurn(chunks: StreamChunk[]): GuestTurn[] {
+  return [{ followUp: null, chunks }]
+}
 
 /** One message of a turn, as a guest would send it. */
 function said(content: string): SubagentMessage {
@@ -99,14 +104,39 @@ describe('watching a container run', () => {
     assert.equal(kept.length, 2, 'the reply after the tool is its own message')
   })
 
-  it('cuts a newest message too large to send whole, rather than sending nothing', () => {
-    const cut = liveTranscript([
-      { type: 'text', text: 'writing' },
-      {
-        type: 'tool_call',
-        toolCall: { id: 'c1', name: 'write_file', args: { content: 'z'.repeat(2_000_000) } },
+  it('shows a follow-up from the window as the start of the next turn', () => {
+    let kept: SubagentMessage[] = []
+    const watch = new GuestStreamWatch(
+      (messages) => {
+        kept = messages
       },
-    ])
+      (): (() => void) => () => undefined,
+    )
+    watch.add({ type: 'text', text: 'Fixed the lint.' })
+    watch.followUp('Now add a test')
+    watch.add({ type: 'text', text: 'Added the test.' })
+    watch.close()
+    assert.deepEqual(
+      kept.map((message) => [message.role, message.content]),
+      [
+        ['assistant', 'Fixed the lint.'],
+        ['user', 'Now add a test'],
+        ['assistant', 'Added the test.'],
+      ],
+    )
+    assert.equal(new Set(kept.map((message) => message.id)).size, 3, 'ids stay distinct')
+  })
+
+  it('cuts a newest message too large to send whole, rather than sending nothing', () => {
+    const cut = liveTranscript(
+      oneTurn([
+        { type: 'text', text: 'writing' },
+        {
+          type: 'tool_call',
+          toolCall: { id: 'c1', name: 'write_file', args: { content: 'z'.repeat(2_000_000) } },
+        },
+      ]),
+    )
     assert.equal(cut.length, 1)
     assert.equal(cut[0]?.content, 'writing')
     assert.ok(JSON.stringify(cut).length <= LIVE_SNAPSHOT_LIMIT)
@@ -115,23 +145,27 @@ describe('watching a container run', () => {
 
   it('keeps a snapshot to the recent end of the run, and under the size it may cross in', () => {
     const many = liveTranscript(
-      Array.from({ length: LIVE_MESSAGE_LIMIT * 2 }, (_, index) => [
-        { type: 'text' as const, text: `step ${String(index)}` },
-        {
-          type: 'tool_call' as const,
-          toolCall: { id: `c${String(index)}`, name: 'run', args: {} },
-        },
-      ]).flat(),
+      oneTurn(
+        Array.from({ length: LIVE_MESSAGE_LIMIT * 2 }, (_, index) => [
+          { type: 'text' as const, text: `step ${String(index)}` },
+          {
+            type: 'tool_call' as const,
+            toolCall: { id: `c${String(index)}`, name: 'run', args: {} },
+          },
+        ]).flat(),
+      ),
     )
     assert.equal(many.length, LIVE_MESSAGE_LIMIT + 1, 'the recent messages and a marker')
     assert.match(many[0]?.content ?? '', /earlier messages not carried/)
     assert.equal(many.at(-1)?.content, `step ${String(LIVE_MESSAGE_LIMIT * 2 - 1)}`)
 
-    const huge = liveTranscript([
-      { type: 'text', text: 'a'.repeat(LIVE_SNAPSHOT_LIMIT) },
-      { type: 'tool_call', toolCall: { id: 'c1', name: 'run', args: {} } },
-      { type: 'text', text: 'done' },
-    ])
+    const huge = liveTranscript(
+      oneTurn([
+        { type: 'text', text: 'a'.repeat(LIVE_SNAPSHOT_LIMIT) },
+        { type: 'tool_call', toolCall: { id: 'c1', name: 'run', args: {} } },
+        { type: 'text', text: 'done' },
+      ]),
+    )
     assert.ok(JSON.stringify(huge).length <= LIVE_SNAPSHOT_LIMIT)
     assert.equal(huge.at(-1)?.content, 'done')
   })
@@ -227,9 +261,9 @@ describe('watching a container run', () => {
   it('shows arguments nested too deep as such, on both ends, and never throws into the link', () => {
     let deep: unknown = {}
     for (let depth = 0; depth < 20_000; depth += 1) deep = { a: deep }
-    const shown = liveTranscript([
-      { type: 'tool_call', toolCall: { id: 'c1', name: 'run', args: deep } },
-    ])
+    const shown = liveTranscript(
+      oneTurn([{ type: 'tool_call', toolCall: { id: 'c1', name: 'run', args: deep } }]),
+    )
     assert.equal(shown.at(0)?.toolCalls.at(0)?.args, '(arguments nested too deep to show)')
 
     const heard: SubagentMessage[][] = []

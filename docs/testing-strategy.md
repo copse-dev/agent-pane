@@ -666,6 +666,14 @@ Cost-cutting must **not** close the local-model path. The self-hosted fleet is
 also where we can run real on-machine LLM evals against **LM Studio** — agent
 loops driven by an actual local model rather than the mock:
 
+- The real-model jobs in `ci.yml` (`*-model`, `bench-agent-model`) stay in the
+  workflow but run only when the `LM_EVAL_RUNNER` repository variable names a
+  self-hosted runner. As of 2 December 2026 none is provisioned, by decision (#4387):
+  the lane is recorded as dark, the scripts it would run are listed as `manual` in
+  `tests/env-gates.json`, and real-model evals are run by hand on a machine with
+  LM Studio. Provisioning a runner means setting that variable to the runner's label
+  after following [CI runner security](ci-runner-security.md); move the `manual`
+  entries back to `workflows` in the same change.
 - Without a model host, `.github/workflows/agent-eval-smoke.yml` (advisory, outside
   `CI Passed`) drives the same harness with the scripted mock model
   (`COPSE_EVAL_USE_MOCK=1`) and runs `validate:browser-tools` under Xvfb. It runs

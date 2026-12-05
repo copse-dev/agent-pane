@@ -5,6 +5,7 @@ import {
   decodeGuestTranscript,
   finalGuestText,
   foldGuestTranscript,
+  foldGuestTurns,
   relocateGuestPaths,
   relocateTranscript,
 } from './guest-transcript.ts'
@@ -223,6 +224,30 @@ describe('relocateGuestPaths', () => {
     assert.deepEqual(
       message.toolCalls.map((tc) => tc.result),
       ['c.ts', null],
+    )
+  })
+})
+
+describe('a run of several turns', () => {
+  it('reads each follow-up as the user, between the turns, and reports the last turn', () => {
+    const messages = foldGuestTurns([
+      { followUp: null, chunks: [{ type: 'text', text: 'Fixed the lint.' }] },
+      { followUp: 'Now add a test', chunks: [{ type: 'text', text: 'Added the test.' }] },
+    ])
+    assert.deepEqual(
+      messages.map((message) => [message.role, message.content]),
+      [
+        ['assistant', 'Fixed the lint.'],
+        ['user', 'Now add a test'],
+        ['assistant', 'Added the test.'],
+      ],
+    )
+    assert.equal(new Set(messages.map((message) => message.id)).size, 3)
+    assert.equal(finalGuestText(messages), 'Added the test.')
+    assert.equal(
+      finalGuestText(messages.slice(0, 2)),
+      'Fixed the lint.',
+      'a follow-up is not the report',
     )
   })
 })
