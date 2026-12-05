@@ -98,7 +98,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:refusals', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     try {
       return await machines().refusals(id)
     } catch {
@@ -109,7 +109,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
   // Widening what a machine may reach is asked natively, so a page cannot do it alone.
   ipcMain.handle('copse-machines:allow', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id, rule] = parseIpcArgs(zMachineRule, rawArgs)
+    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
     const confirmed = await confirmNativeAction(event.sender, {
       title: `Let this Copse machine reach ${rule}?`,
       detail:
@@ -127,7 +127,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:disallow', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id, rule] = parseIpcArgs(zMachineRule, rawArgs)
+    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
     try {
       await machines().disallow(id, rule)
       return { ok: true as const }
