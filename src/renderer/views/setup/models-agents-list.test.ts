@@ -299,7 +299,9 @@ describe('Models & agents list', () => {
         ...base.acp,
         authStatus: () =>
           new Promise((resolve) => {
-            finishStatus = (): void => resolve([{ id: 'codex-acp', state: 'signed-in' }])
+            finishStatus = (): void => {
+              resolve([{ id: 'codex-acp', state: 'signed-in' }])
+            }
           }),
         probeAgent: () => assert.fail('Settings must not open a session to check status'),
       },
