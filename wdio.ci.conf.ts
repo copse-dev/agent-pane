@@ -16,6 +16,8 @@ const ciExclude = [
   // A Copse machine's exit gate builds a machine image on Docker and launches the
   // app three times (about five minutes): it runs in the copse-machines workflow.
   './tests/e2e/copse-machine-exit-gate.e2e.ts',
+  // Moving a thread to a Copse machine and back needs one too (R10's exit gate).
+  './tests/e2e/thread-hand-off-exit-gate.e2e.ts',
 ]
 
 const outcomes = outcomeHooks(

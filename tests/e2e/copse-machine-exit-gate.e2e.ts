@@ -9,6 +9,13 @@ import { INTERRUPTED_TURN_CONTINUATION } from '@shared/turn-recovery.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { turnHostPids } from './helpers/turn-host-processes.ts'
+import {
+  approveWorker,
+  docker,
+  dockerWorks,
+  removeMachine,
+  startMachine,
+} from './helpers/copse-machine.ts'
 import { sshControlDir } from '../../src/main/services/ssh-workspace/ssh-paths.ts'
 import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
 import {
@@ -51,20 +58,6 @@ const COMMAND = [
   'echo ran >> tool.log',
   'echo machine-check-ok',
 ].join('; ')
-
-function dockerWorks(): boolean {
-  if (process.platform !== 'linux') return false
-  try {
-    execFileSync('docker', ['version', '--format', '{{.Server.Version}}'], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-}
-
-function docker(...args: string[]): string {
-  return execFileSync('docker', args, { encoding: 'utf8' }).trim()
-}
 
 /** A process and every process under it, read from `ps`. */
 function processTree(root: number): number[] {
@@ -138,44 +131,6 @@ function running(pid: number): boolean {
   }
 }
 
-const resultSchema = z.object({ ok: z.boolean(), error: z.string().optional() })
-
-/** Start a Copse machine from the app, as Settings does. */
-async function startMachine(): Promise<void> {
-  await browser.execute(() => {
-    window.__machineStart = undefined
-    void window.api.copseMachines.start().then(
-      (value) => {
-        window.__machineStart = value
-      },
-      (error: unknown) => {
-        window.__machineStart = { ok: false, error: String(error) }
-      },
-    )
-  })
-  await browser.waitUntil(
-    async () => {
-      const parsed = resultSchema.safeParse(await browser.execute(() => window.__machineStart))
-      if (!parsed.success) return false
-      assert.equal(parsed.data.ok, true, parsed.data.error ?? '')
-      return true
-    },
-    { timeout: 20 * 60_000, interval: 1_000, timeoutMsg: 'the machine never started' },
-  )
-}
-
-/** Approve the app's own question to run its worker on the machine, asked once per app run. */
-async function approveWorker(): Promise<void> {
-  const dialog = $('#approval-dialog')
-  await browser.waitUntil(
-    async () =>
-      (await dialog.isDisplayed()) &&
-      /^Run Copse's worker on /.test(await dialog.$('.approval-heading').getText()),
-    { timeout: 120_000, timeoutMsg: 'the app never asked to run its worker on the machine' },
-  )
-  await dialog.$('.approval-approve').click()
-}
-
 /** Wait for the turn's question before it runs the command. */
 async function waitForCommandQuestion(): Promise<void> {
   const dialog = $('#approval-dialog')
@@ -236,20 +191,8 @@ describe('a turn on a Copse machine through kills and a worker restart', functio
     if (!dockerWorks()) this.skip()
   })
 
-  after(async () => {
-    if (machineId !== '') {
-      for (const name of [`copse-m-${machineId}-gateway`, `copse-m-${machineId}-worker`])
-        try {
-          docker('rm', '--force', name)
-        } catch {
-          // already gone
-        }
-      try {
-        docker('network', 'rm', `copse-m-${machineId}`)
-      } catch {
-        // already gone
-      }
-    }
+  after(() => {
+    removeMachine(machineId)
     resetUserData()
   })
 

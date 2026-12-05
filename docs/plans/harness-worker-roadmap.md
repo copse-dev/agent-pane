@@ -835,6 +835,12 @@ followed by a move out.
    commit, and the uncommitted change is still there. A move while a turn runs is refused,
    and moving back twice does nothing the second time.
 
+   _As built:_ `tests/e2e/thread-hand-off-exit-gate.e2e.ts`, the second step of the
+   copse-machines workflow's exit-gate job (the machine helpers it shares with R8's gate are
+   in `tests/e2e/helpers/copse-machine.ts`). The thread starts in its own worktree, moves
+   and comes back from its sidebar menu, and the refused move is a bring-back asked for
+   while the machine's turn waits on its command approval.
+
 ## Dependencies at a glance
 
 ```text
