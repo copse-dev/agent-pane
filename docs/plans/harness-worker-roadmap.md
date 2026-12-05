@@ -614,7 +614,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    - **Two containers per machine.** A `worker` container runs `sshd` and Node for the R3
      worker, on an internal Docker network with no route out. A `gateway` container sits
      on that network and the default one. It forwards one port in, to the worker's SSH,
-     and is the worker's only way out.
+     published on this computer's loopback only (Docker's plain `-p` would bind every
+     interface and put the machine's SSH on the LAN), and is the worker's only way out.
    - **A key per machine.** Copse makes the SSH key pair, keeps the private key in the
      profile (owner-only), and gives the worker only the public key. The host key is
      pinned when the machine is made, so the first connect never asks.
@@ -638,8 +639,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
      4 hours with no turn (the user can change this), the machine stops itself.
    - **A hard limit.** Each machine also has a total lifetime (default 24 hours), after
-     which it is torn down. A cloud machine also carries the provider-side shutdown
-     backstop `cloud-hosts.mts` uses.
+     which it is torn down. A cloud machine also has a backstop that needs no account key
+     on the machine (see step 4).
    - **A status row** per machine: provider, size, uptime, the time left on each limit, an
      estimated cost, and Stop and Tear down.
    - **At most one running machine** by default.
@@ -650,6 +651,13 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    keys, encrypted in the profile, and never reach the machine. The first provider is
    Scaleway (chosen 5 December 2026), whose launch code `cloud-hosts.mts` already has; AWS
    follows.
+   - **Backstop without the account key.** `cloud-hosts.mts` deletes a Scaleway server from
+     the server itself by writing the account's secret key onto it (`scalewayTtlSnippet`).
+     Copse machines do not copy that. At its limits the machine halts itself, and the app
+     deletes every machine it made past its end time, at launch and every 15 minutes while
+     it runs, by the profile's tags. A halted Scaleway server still bills until it is
+     deleted, so the machine's row and the quit notice say so, and the row names the
+     machine to delete in Scaleway's console if this computer stays away.
 5. **Exit gate.** An e2e on a Docker machine:
    1. Starts a turn whose scripted model call and tool call each wait on a hold.
    2. Kills the app during the model call, then restarts the worker container.
