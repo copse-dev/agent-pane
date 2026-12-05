@@ -581,8 +581,9 @@ relayed to the app.
       host, and once with turns in the app, where the host starts at the quit and runs the
       phone's message and its approval itself. After each relaunch it waits for a phone
       session other than the host's, so it fails if the host doesn't hand the phone back.
-      It does not yet check the decision log's mobile source or live streaming, and the
-      turn-host specs skip on Windows.
+      It does not yet check the decision log's mobile source or live streaming. The host
+      serves no phone on Windows, and this spec has no Windows skip yet (CI runs no Windows
+      e2e).
 
 ### R8. A worker on a cloud machine
 
