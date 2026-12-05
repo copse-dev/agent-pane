@@ -61,6 +61,10 @@ const NEW_CHAT_COMMAND = 'echo browser-chat-approved'
 const NEW_CHAT_REPLY = 'The check printed browser-chat-approved.'
 
 const token = randomBytes(32).toString('hex')
+/** A second paired device, allowed only to read. */
+const readOnlyToken = randomBytes(32).toString('hex')
+/** A device whose pairing was revoked: its token is no longer on the list. */
+const revokedToken = randomBytes(32).toString('hex')
 const lan = join(copseDataRoot(), 'lan')
 let origin = ''
 let fixtureDir = ''
@@ -129,6 +133,41 @@ function phoneText(path: string, body?: object): string {
     stdio: ['pipe', 'pipe', 'pipe'],
     ...(body ? { input: JSON.stringify(body) } : {}),
   })
+}
+
+/** One request with this device's token: its HTTP status and body, whatever the status. */
+function requestWith(
+  deviceToken: string,
+  path: string,
+  body?: object,
+): { status: number; body: string } {
+  const args = [
+    '--silent',
+    '--noproxy',
+    '*',
+    '--max-time',
+    '20',
+    '--write-out',
+    '\n%{http_code}',
+    '--cacert',
+    join(lan, 'ca.crt'),
+    '-H',
+    `Authorization: Bearer ${deviceToken}`,
+    '-H',
+    `Origin: ${origin}`,
+  ]
+  if (body) args.push('-H', 'Content-Type: application/json', '--data-binary', '@-')
+  const out = execFileSync('/usr/bin/curl', [...args, `${origin}${path}`], {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    ...(body ? { input: JSON.stringify(body) } : {}),
+  })
+  const split = out.lastIndexOf('\n')
+  return { status: Number(out.slice(split + 1)), body: out.slice(0, split) }
+}
+
+function statusWith(deviceToken: string, path: string, body?: object): number {
+  return requestWith(deviceToken, path, body).status
 }
 
 /** One request from the paired phone; throws when nothing answers. */
@@ -220,6 +259,13 @@ async function seedProfile(
         tokenHash: createHash('sha256').update(token).digest('hex'),
         createdAt: Date.now(),
         access: 'control',
+      },
+      {
+        id: randomUUID(),
+        label: 'Read-only test browser',
+        tokenHash: createHash('sha256').update(readOnlyToken).digest('hex'),
+        createdAt: Date.now(),
+        access: 'read',
       },
     ]),
     { mode: 0o600 },
@@ -671,6 +717,43 @@ describe('the shared chat in a browser after Copse closes', function () {
         timeoutMsg: `the new chat's answer did not reach the shared chat (${state()})`,
       },
     )
+
+    // Still closed, the host keeps the app's checks: a message against a plan the
+    // sender reviewed that is no longer the thread's is refused in the app's words,
+    // a read-only device cannot act or read a transcript, and a revoked one gets nothing.
+    const stale = requestWith(
+      token,
+      '/api/action',
+      action(sessionId, {
+        action: 'message',
+        threadId,
+        text: 'Sent against an old plan.',
+        planReview: {
+          planId: 'gone',
+          revision: 1,
+          contentHash: 'a'.repeat(64),
+          authorityHash: 'b'.repeat(64),
+        },
+      }),
+    )
+    assert.equal(stale.status, 409, stale.body)
+    assert.match(
+      stale.body,
+      /The thread plan changed\. Refresh it on your phone and review it before sending\./,
+    )
+    const transcript = {
+      version: 1,
+      channel: 'threads:load-messages',
+      args: [PROJECT_ID, threadId],
+    }
+    const blocked = action(sessionId, { action: 'message', threadId, text: 'Read-only send.' })
+    assert.equal(statusWith(readOnlyToken, '/api/activity'), 200)
+    assert.equal(statusWith(readOnlyToken, '/api/action', blocked), 403)
+    assert.equal(statusWith(readOnlyToken, '/api/remote/read', transcript), 403)
+    assert.equal(statusWith(revokedToken, '/api/activity'), 401)
+    assert.equal(statusWith(revokedToken, '/api/remote/read', transcript), 401)
+    assert.equal(statusWith(revokedToken, '/api/action', blocked), 401)
+    await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 10_000 })
 
     // The relaunched app shows both chats, each message once.
     await browser.reloadSession()

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { MobilePlanReview } from '../../../shared/mobile-chat.ts'
 import {
   HostPhoneMessages,
   type PhoneTurnInput,
@@ -16,6 +17,8 @@ interface State {
   holds?: boolean
   /** The id `create` gives a new thread; it throws when unset. */
   created?: string
+  /** The revision of the plan each thread has now. */
+  planRevisions?: Record<string, number>
 }
 
 function messages(state: State): {
@@ -30,8 +33,16 @@ function messages(state: State): {
   const phone = new HostPhoneMessages({
     busy: (): boolean => state.busy,
     accepting: (): boolean => state.accepting ?? true,
-    refusal: (_projectId: string, threadId: string): Promise<ThreadRefusal> =>
-      Promise.resolve(state.refusals?.[threadId] ?? null),
+    refusal: (
+      _projectId: string,
+      threadId: string,
+      planReview: MobilePlanReview | undefined,
+    ): Promise<ThreadRefusal> =>
+      Promise.resolve(
+        planReview?.revision === state.planRevisions?.[threadId]
+          ? (state.refusals?.[threadId] ?? null)
+          : 'plan-changed',
+      ),
     create: (): Promise<string> =>
       state.created === undefined
         ? Promise.reject(new Error('disk full'))
@@ -183,6 +194,41 @@ describe('HostPhoneMessages', () => {
     )
     await settle()
     assert.deepEqual(runs, ['t1:Please look at this image.+image'])
+  })
+
+  it('refuses a message sent against a plan that changed since it was reviewed', async () => {
+    const { phone, runs } = messages({
+      busy: false,
+      holds: false,
+      created: 'new1',
+      planRevisions: { t1: 2 },
+    })
+    const review = (revision: number): MobilePlanReview => ({
+      planId: 'plan-1',
+      revision,
+      contentHash: 'c',
+      authorityHash: 'a',
+    })
+    const refusal = {
+      ok: false,
+      error: 'The thread plan changed. Refresh it on your phone and review it before sending.',
+    }
+    const send = (
+      threadId: string | null,
+      planReview?: MobilePlanReview,
+    ): ReturnType<HostPhoneMessages['submit']> =>
+      phone.submit({
+        projectId: 'p1',
+        threadId,
+        text: 'go',
+        ...(planReview === undefined ? {} : { planReview }),
+      })
+    assert.deepEqual(await send('t1', review(1)), refusal)
+    assert.deepEqual(await send('t1'), refusal)
+    assert.deepEqual(await send(null, review(2)), refusal)
+    assert.equal((await send('t1', review(2))).ok, true)
+    await settle()
+    assert.deepEqual(runs, ['t1:go'])
   })
 
   it('takes nothing while the host is retiring', async () => {
