@@ -627,9 +627,12 @@ This first slice intentionally leaves the following for follow-ups (issue #264):
   (`claude-login-renewal.ts`). It never exchanges the refresh token itself
   (#3215): it runs the agent's own bundled CLI once, unsandboxed, as
   `claude-agent-acp --cli -p "Reply with OK." --model haiku --tools ""
-  --strict-mcp-config --setting-sources "" --no-session-persistence`, in an
-  empty directory with a throwaway `CLAUDE_CONFIG_DIR` and an empty
-  `CLAUDE_SECURESTORAGE_CONFIG_DIR`. That keeps the default login, its lock and
+  --strict-mcp-config --setting-sources "" --no-session-persistence`, with none
+  of the agent's own adapter args, in an empty directory with a throwaway
+  `CLAUDE_CONFIG_DIR` and an empty `CLAUDE_SECURESTORAGE_CONFIG_DIR`. Both
+  directories sit under Copse's profile (`user-data/claude-login-renewal/`),
+  not the temp dir the sandbox can write, with `GIT_CEILING_DIRECTORIES` at
+  their parent, and the run's env drops every name listed below. That keeps the default login, its lock and
   its Keychain item while loading none of the user's settings, hooks, tools or
   MCP servers. Claude renews the expired token before the request, under its
   own lock, and saves it to the Keychain, where the sandboxed agent reads it.
@@ -644,7 +647,7 @@ This first slice intentionally leaves the following for follow-ups (issue #264):
     was renewed" and asks the user to re-send, with no sign-in offer.
 
   It applies only on macOS, to a local sandboxed agent with the Keychain grant
-  whose env sets no credential, config dir or CLI of its own
+  when neither its env nor Copse's own sets a credential, config dir or CLI
   (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
   `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_EXECUTABLE`), and only to the
   `@agentclientprotocol/claude-agent-acp` adapter, which forwards `--cli`. It

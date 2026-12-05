@@ -17,6 +17,8 @@ import {
 const NOW = 1_800_000_000_000
 const ADAPTER_BIN = '/opt/copse-test/bin/claude-agent-acp'
 const ADAPTER_DIR = '/opt/copse-test/lib/node_modules/@agentclientprotocol/claude-agent-acp'
+// Outside the temp dirs, which the guard counts as agent-writable; gitignored.
+const RENEWAL_DIR = join(process.cwd(), '.tmp', 'claude-login-renewal-test')
 
 function input(overrides: Partial<ClaudeLoginRenewalInput> = {}): ClaudeLoginRenewalInput {
   return {
@@ -50,6 +52,7 @@ function deps(overrides: Partial<ClaudeLoginRenewalDeps> = {}): {
         return Promise.resolve(true)
       },
       now: () => NOW,
+      renewalDir: () => RENEWAL_DIR,
       ...overrides,
     },
   }
@@ -71,9 +74,10 @@ describe('claudeLoginRenewalTarget', () => {
       input({ agent: { id: 'claude-acp', command: 'claude-agent-acp', args: ['--x'] } }),
       deps().deps,
     )
-    assert.deepEqual(target, { binary: ADAPTER_BIN, args: ['--x', ...CLAUDE_RENEWAL_CLI_ARGS] })
+    // The agent's own adapter flags are not forwarded to the CLI.
+    assert.deepEqual(target, { binary: ADAPTER_BIN, args: CLAUDE_RENEWAL_CLI_ARGS })
     const args = target.args
-    assert.equal(args[1], '--cli')
+    assert.equal(args[0], '--cli')
     assert.ok(args.includes('--strict-mcp-config'))
     assert.ok(args.includes('--no-session-persistence'))
     // `--bare` skips Keychain reads, which is the whole point here.
@@ -150,6 +154,11 @@ describe('claudeLoginRenewalTarget', () => {
       const { deps: d } = deps({ resolveBinary: () => Promise.resolve(bin) })
       assert.equal(await claudeLoginRenewalTarget(input({ sandbox }), d), null, bin)
     }
+    // Nor when the run's own throwaway dirs would sit where the agent writes.
+    {
+      const { deps: d } = deps({ renewalDir: () => join(tmpdir(), 'renewal') })
+      assert.equal(await claudeLoginRenewalTarget(input(), d), null)
+    }
     // A scratch path elsewhere leaves the installed adapter runnable.
     const { deps: d } = deps()
     assert.ok(await claudeLoginRenewalTarget(input({ sandbox }), d))
@@ -166,8 +175,10 @@ describe('renewClaudeLoginIfDue', () => {
     assert.equal(run.binary, ADAPTER_BIN)
     // A throwaway config dir, with the account's default login, lock and item.
     assert.equal(run.env['CLAUDE_SECURESTORAGE_CONFIG_DIR'], '')
-    assert.ok(run.env['CLAUDE_CONFIG_DIR']?.startsWith(tmpdir()))
-    assert.ok(run.cwd.startsWith(tmpdir()))
+    assert.ok(run.env['CLAUDE_CONFIG_DIR']?.startsWith(RENEWAL_DIR))
+    assert.ok(run.cwd.startsWith(RENEWAL_DIR))
+    assert.equal(run.env['GIT_CEILING_DIRECTORIES'], RENEWAL_DIR)
+    assert.deepEqual(run.args, CLAUDE_RENEWAL_CLI_ARGS)
   })
 
   it('does nothing while the token is still good, or when there is no login to read', async () => {

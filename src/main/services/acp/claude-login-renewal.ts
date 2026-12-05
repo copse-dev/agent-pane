@@ -7,6 +7,7 @@ import { expandScratchPath } from '@shared/acp-scratch-paths.ts'
 import type { AcpAgentConfig, AcpAgentSandboxConfig } from '@shared/types/acp.ts'
 import { readClaudeKeychainCredentialsJson } from '../plan-usage-bridge.ts'
 import { envForRendererChildProcess } from '../exec/child-process-env.ts'
+import { copseUserDataDir } from '../storage/copse-paths.ts'
 import { findInstalledNpmPackage } from './acp-adapter-version.ts'
 import { resolveOnPath } from './acp-detect.ts'
 
@@ -40,6 +41,9 @@ export const CLAUDE_RENEWAL_WINDOW_MS = 5 * 60 * 1000
 
 /** Long enough for CLI start-up, the refresh grant and one short model reply. */
 const RENEWAL_TIMEOUT_MS = 60_000
+
+/** Profile subdirectory that holds each renewal run's throwaway dirs. */
+const RENEWAL_DIR = 'claude-login-renewal'
 
 /** The npm package whose adapter forwards `--cli …` to its bundled Claude CLI. */
 const CLAUDE_AGENT_ACP_PACKAGE = '@agentclientprotocol/claude-agent-acp'
@@ -102,6 +106,8 @@ export interface ClaudeLoginRenewalDeps {
     options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number },
   ) => Promise<boolean>
   now: () => number
+  /** Parent of each run's throwaway dirs; Copse's profile in the app. */
+  renewalDir: () => string
 }
 
 function isWithin(path: string, root: string): boolean {
@@ -123,11 +129,10 @@ function claudeLoginRenewalEligible(
 ): boolean {
   if (platform !== 'darwin') return false
   if (!input.localSandboxed || input.sandbox?.allowMacOsKeychain !== true) return false
+  // The agent's spawn inherits Copse's own environment under its env, so a
+  // credential, config dir or CLI set in either is the agent's (#4514).
   const env = input.agent.env ?? {}
-  if (OWN_CREDENTIAL_ENV.some((name) => Object.hasOwn(env, name))) return false
-  // The agent's own spawn inherits Copse's environment, so a CLI override set
-  // there is the agent's CLI too, and the renewal cannot speak for it (#4514).
-  return !process.env['CLAUDE_CODE_EXECUTABLE']
+  return !OWN_CREDENTIAL_ENV.some((name) => Object.hasOwn(env, name) || process.env[name])
 }
 
 /**
@@ -140,7 +145,7 @@ function claudeLoginRenewalEligible(
  */
 export async function claudeLoginRenewalTarget(
   input: ClaudeLoginRenewalInput,
-  deps: Pick<ClaudeLoginRenewalDeps, 'platform' | 'resolveBinary' | 'findAdapterDir'>,
+  deps: Pick<ClaudeLoginRenewalDeps, 'platform' | 'resolveBinary' | 'findAdapterDir' | 'renewalDir'>,
 ): Promise<ClaudeLoginRenewalTarget | null> {
   const sandbox = input.sandbox
   if (!sandbox || !claudeLoginRenewalEligible(input, deps.platform)) return null
@@ -162,13 +167,19 @@ export async function claudeLoginRenewalTarget(
   // Both spellings of each side: a symlinked root (macOS's /tmp, /var) or a
   // link to the adapter must not slip past the comparison.
   const writable = [...roots, ...(await Promise.all(roots.map(canonical)))]
+  // The run's throwaway dirs too: an unsandboxed CLI must not start in a
+  // directory the agent could have prepared.
+  const renewalDir = deps.renewalDir()
   const runs = [
     binary,
     adapterDir,
-    ...(await Promise.all([canonical(binary), canonical(adapterDir)])),
+    renewalDir,
+    ...(await Promise.all([canonical(binary), canonical(adapterDir), canonical(renewalDir)])),
   ]
   if (runs.some((path) => writable.some((root) => isWithin(path, root)))) return null
-  return { binary, args: [...(input.agent.args ?? []), ...CLAUDE_RENEWAL_CLI_ARGS] }
+  // No agent args: an adapter flag in a custom config would reach the CLI and
+  // either fail the renewal or change what the unsandboxed run does.
+  return { binary, args: CLAUDE_RENEWAL_CLI_ARGS }
 }
 
 /**
@@ -212,7 +223,7 @@ let inFlight: Promise<boolean> | null = null
  */
 export function renewClaudeLogin(
   target: ClaudeLoginRenewalTarget,
-  deps: Pick<ClaudeLoginRenewalDeps, 'run'>,
+  deps: Pick<ClaudeLoginRenewalDeps, 'run' | 'renewalDir'>,
 ): Promise<boolean> {
   inFlight ??= runRenewalOnce(target, deps).finally(() => {
     inFlight = null
@@ -222,21 +233,32 @@ export function renewClaudeLogin(
 
 async function runRenewalOnce(
   target: ClaudeLoginRenewalTarget,
-  deps: Pick<ClaudeLoginRenewalDeps, 'run'>,
+  deps: Pick<ClaudeLoginRenewalDeps, 'run' | 'renewalDir'>,
 ): Promise<boolean> {
-  const dir = await mkdtemp(join(tmpdir(), 'copse-claude-renewal-'))
+  // Under Copse's profile, not the temp dir: the sandbox can write the temp
+  // dir's children, and this run is unsandboxed. No grant covers the profile
+  // root outside its workspace.
+  const parent = deps.renewalDir()
+  await mkdir(parent, { recursive: true, mode: 0o700 })
+  const dir = await mkdtemp(join(parent, 'run-'))
   try {
     const cwd = join(dir, 'cwd')
     const configDir = join(dir, 'config')
     await Promise.all([mkdir(cwd), mkdir(configDir)])
+    // This run is unsandboxed: it must run the adapter's bundled CLI that the
+    // writable-path guard checked, never a CLI or login an inherited name picks.
+    const inherited = Object.fromEntries(
+      Object.entries(envForRendererChildProcess(process.env)).filter(
+        ([name]) => !(OWN_CREDENTIAL_ENV as readonly string[]).includes(name),
+      ),
+    )
     const env: NodeJS.ProcessEnv = {
-      ...envForRendererChildProcess(process.env),
+      ...inherited,
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_SECURESTORAGE_CONFIG_DIR: '',
+      // Never let the CLI take a repository above the throwaway dir as its project.
+      GIT_CEILING_DIRECTORIES: parent,
     }
-    // This run is unsandboxed: it must run the adapter's bundled CLI that the
-    // writable-path guard checked, never a CLI an inherited override names.
-    delete env['CLAUDE_CODE_EXECUTABLE']
     return await deps.run(target.binary, target.args, {
       cwd,
       env,
@@ -305,5 +327,6 @@ export function defaultClaudeLoginRenewalDeps(): ClaudeLoginRenewalDeps {
     readKeychainCredentials: readClaudeKeychainCredentialsJson,
     run: runRenewal,
     now: Date.now,
+    renewalDir: () => join(copseUserDataDir(), RENEWAL_DIR),
   }
 }
