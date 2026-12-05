@@ -638,7 +638,8 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    thread makes one (titled from the message, with the default model) through the thread
    store, as the app's phone path does, and only when the host can run that model. Its
    checkout from `prepareThreadCheckout` (`automatic`) is ready before the sender hears it
-   was sent, and a failed checkout is told to the sender, who keeps the draft. An existing
+   was sent, and a failed checkout is told to the sender, who keeps the draft, and leaves
+   no thread. An existing
    blank thread gets its checkout once the host holds it; if that fails, the message is kept
    and the turn shows as failed. At most three new chats run at once. The image goes into
    the turn's content and the stored message.
