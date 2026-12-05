@@ -645,7 +645,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
    terminate calls; that script stays CLI-only. Provider credentials are kept like API
    keys, encrypted in the profile, and never reach the machine. The first provider is
-   chosen with the user.
+   Scaleway (chosen 5 December 2026), whose launch code `cloud-hosts.mts` already has; AWS
+   follows.
 5. **Exit gate.** An e2e on a Docker machine:
    1. Starts a turn whose scripted model call and tool call each wait on a hold.
    2. Kills the app during the model call, then restarts the worker container.
