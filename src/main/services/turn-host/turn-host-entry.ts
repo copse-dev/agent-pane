@@ -421,6 +421,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
   const [
     { getSetting },
     { mobileCompanionEnabled, startHostMobileServer },
+    { defaultHostRemoteChatDependencies },
     { setMobileChatSubmitter },
     { getProjectThread, getThreadMeta, threadDirectoryPath, updateMetaOrThrow },
     { createHeadlessAutomationRun },
@@ -429,6 +430,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
   ] = await Promise.all([
     import('../storage/settings.ts'),
     import('../mobile/host-mobile-server.ts'),
+    import('../mobile/host-remote-chat.ts'),
     import('../mobile/mobile-chat.ts'),
     import('../thread-store.ts'),
     import('../automations/headless-message-assembler.ts'),
@@ -521,7 +523,10 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
       }),
     appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
     refreshProfile: (): Promise<void> => host.refreshProfile(true),
-    serve: (): ReturnType<typeof startHostMobileServer> => startHostMobileServer(),
+    serve: (): ReturnType<typeof startHostMobileServer> =>
+      startHostMobileServer({
+        remoteChat: defaultHostRemoteChatDependencies(() => host.activeThreadIds()),
+      }),
     log,
   })
   mobile.start()
