@@ -200,7 +200,7 @@ describe('resolveInterpreterToolchainAllowRead', () => {
     const corepack = join(home, '.cache', 'node', 'corepack')
     const bun = join(home, '.bun', 'bin')
     const env = { HOME: home, USERPROFILE: home, COREPACK_HOME: corepack }
-    const saved = Object.entries(env).map(([name]) => [name, process.env[name]] as const)
+    const { HOME, USERPROFILE, COREPACK_HOME } = process.env
     try {
       mkdirSync(corepack, { recursive: true })
       mkdirSync(bun, { recursive: true })
@@ -218,10 +218,12 @@ describe('resolveInterpreterToolchainAllowRead', () => {
         assert.ok(!filesystem.allowRead?.includes(join(home, path)), path)
       }
     } finally {
-      for (const [name, value] of saved) {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
-      }
+      if (HOME === undefined) delete process.env['HOME']
+      else process.env['HOME'] = HOME
+      if (USERPROFILE === undefined) delete process.env['USERPROFILE']
+      else process.env['USERPROFILE'] = USERPROFILE
+      if (COREPACK_HOME === undefined) delete process.env['COREPACK_HOME']
+      else process.env['COREPACK_HOME'] = COREPACK_HOME
       cleanup()
     }
   })
