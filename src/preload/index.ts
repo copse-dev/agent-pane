@@ -1381,6 +1381,11 @@ const api: ApiClient = {
     refusals: (id: string) => ipcRenderer.invoke('copse-machines:refusals', id),
     allow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:allow', id, rule),
     disallow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:disallow', id, rule),
+    threadPlacements: () => ipcRenderer.invoke('copse-machines:thread-placements'),
+    moveThread: (projectId: string, threadId: string, hostId: string) =>
+      ipcRenderer.invoke('copse-machines:move-thread', projectId, threadId, hostId),
+    bringThreadBack: (projectId: string, threadId: string) =>
+      ipcRenderer.invoke('copse-machines:bring-thread-back', projectId, threadId),
   },
   classifiers: {
     list: () => ipcRenderer.invoke('classifiers:list'),

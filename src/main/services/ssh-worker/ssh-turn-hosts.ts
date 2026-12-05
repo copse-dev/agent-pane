@@ -442,6 +442,21 @@ export class SshTurnHosts {
     if (letGo) this.deps.letGo?.(project.id, threadId)
   }
 
+  /**
+   * The host with its worker started, for a thread's hand-off (R10): null
+   * when it cannot be reached or started.
+   */
+  async reach(hostId: string): Promise<{ connection: SshConnection; node: RemoteNode } | null> {
+    const host = await this.host(hostId)
+    const connection = this.deps.connection(hostId)
+    return host === null || connection === null ? null : { connection, node: host.node }
+  }
+
+  /** The settings a worker is given, as a turn there would be. */
+  workerSettings(): Promise<Record<string, unknown>> {
+    return this.deps.settings()
+  }
+
   /** Threads whose turn runs on an SSH host now. */
   runningThreadIds(): string[] {
     return [...this.running.keys(), ...this.heldThere.keys()]

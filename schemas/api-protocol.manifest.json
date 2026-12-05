@@ -787,11 +787,25 @@
           2
         ]
       },
+      "copse-machines:bring-thread-back": {
+        "api": "copseMachines.bringThreadBack",
+        "args": [
+          2,
+          2
+        ]
+      },
       "copse-machines:disallow": {
         "api": "copseMachines.disallow",
         "args": [
           2,
           2
+        ]
+      },
+      "copse-machines:move-thread": {
+        "api": "copseMachines.moveThread",
+        "args": [
+          3,
+          3
         ]
       },
       "copse-machines:refusals": {
@@ -834,6 +848,13 @@
         "args": [
           1,
           1
+        ]
+      },
+      "copse-machines:thread-placements": {
+        "api": "copseMachines.threadPlacements",
+        "args": [
+          0,
+          0
         ]
       },
       "copse-machines:view": {
