@@ -235,8 +235,12 @@ describe('moving a thread to a Copse machine and back', function () {
         `the turn on the machine never asked to run its command: ${JSON.stringify(shown)}`,
       )
     }
-    const refused = await bringBack(threadId)
-    assert.equal(refused.ok, false, 'a thread whose turn runs does not come back')
+    // A thread whose turn runs does not come back: the app says to wait for it.
+    const refused = await bringBack(threadId).then(
+      (result) => (result.ok ? null : (result.error ?? '')),
+      (error: unknown) => String(error),
+    )
+    assert.match(refused ?? 'it came back', /Wait for this thread.s turn to finish/)
     await dialog.$('.approval-approve').click()
     await expectAssistantReply(MACHINE_REPLY)
     await $('.stop-btn').waitForDisplayed({ reverse: true, timeout: 120_000 })
