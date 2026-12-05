@@ -93,6 +93,29 @@ describe('HostRemoteChat', () => {
     chat.close()
   })
 
+  it('reads a watched transcript again only when its thread changed', async () => {
+    let updatedAt = 1
+    let status = 'idle'
+    const { deps: d, reads } = deps({
+      threads: () => Promise.resolve([meta('t1', { updatedAt, status })]),
+    })
+    const chat = new HostRemoteChat(d)
+    chat.remote.snapshot({ projectId: 'p', threadId: 't1' })
+    await chat.refresh()
+    await chat.refresh()
+    await chat.refresh()
+    assert.deepEqual(reads, ['p/t1'])
+    updatedAt = 2
+    await chat.refresh()
+    assert.deepEqual(reads, ['p/t1', 'p/t1'])
+    // A running turn is read every time.
+    status = 'running'
+    await chat.refresh()
+    await chat.refresh()
+    assert.deepEqual(reads, ['p/t1', 'p/t1', 'p/t1', 'p/t1'])
+    chat.close()
+  })
+
   it('answers the shared chat reads from its own stores', async () => {
     const { deps: d } = deps()
     const chat = new HostRemoteChat(d)
@@ -123,6 +146,24 @@ describe('HostRemoteChat', () => {
       [],
     )
     assert.deepEqual(reads, [])
+    // A project id the app would refuse reads nothing, not even thread rows.
+    const listed: string[] = []
+    const guarded = new HostRemoteChat(
+      deps({
+        threads: (projectId) => {
+          listed.push(projectId)
+          return Promise.resolve([meta('t1')])
+        },
+      }).deps,
+    )
+    for (const projectId of ['../outside', 'not-a-project', 7]) {
+      assert.deepEqual(
+        await guarded.remote.read(read('threads:load-project', projectId), allowed),
+        [],
+      )
+    }
+    assert.deepEqual(listed, [])
+    guarded.close()
     await assert.rejects(
       chat.remote.read(read('agent:suggest-next-step', 'p', 't1'), allowed),
       /Open Copse on the desktop/,
