@@ -32,8 +32,9 @@ function fixture() {
     )
     return git('rev-parse', 'HEAD')
   }
-  const weights = (seconds: Record<string, number> = {}) =>
+  const weights = (seconds: Record<string, number> = {}) => {
     write('scripts/e2e-shard-weights.json', JSON.stringify({ seconds }))
+  }
   const spec = (name: string) => `tests/e2e/${name}.e2e.ts`
   write('wdio.ci.conf.ts', "export default { exclude: ['./tests/e2e/staged.e2e.ts'] }")
   write(spec('legacy'))
@@ -46,7 +47,9 @@ function fixture() {
     commit,
     weights,
     spec,
-    cleanup: () => rmSync(cwd, { recursive: true, force: true }),
+    cleanup: () => {
+      rmSync(cwd, { recursive: true, force: true })
+    },
   }
 }
 
