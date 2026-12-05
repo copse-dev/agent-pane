@@ -342,6 +342,12 @@ const ALLOWED: readonly Allowance[] = [
     reason: REASON.embeddedLauncher,
   },
   {
+    file: 'src/main/services/ssh-worker/thread-checkout-carry.ts',
+    term: 'stdio',
+    count: 1,
+    reason: REASON.embeddedLauncher,
+  },
+  {
     file: 'src/main/services/mcp/mcp-user-config.ts',
     term: 'stdio',
     count: 4,
