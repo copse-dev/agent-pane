@@ -196,15 +196,33 @@ describe('resolveInterpreterToolchainAllowRead', () => {
   })
 
   it('is read-only in the workspace overlay while home stays denied', () => {
-    const { filesystem } = workspaceSandboxOverlay('/tmp/project')
-    assert.ok(filesystem)
-    assert.ok(filesystem.denyRead.includes(homedir()))
-    for (const path of resolveInterpreterToolchainAllowRead()) {
-      assert.ok(filesystem.allowRead?.includes(path), path)
-      assert.ok(!filesystem.allowWrite.includes(path), path)
-    }
-    for (const path of credentialFiles) {
-      assert.ok(!filesystem.allowRead?.includes(join(homedir(), path)), path)
+    const { home, cleanup } = fakeHome()
+    const corepack = join(home, '.cache', 'node', 'corepack')
+    const bun = join(home, '.bun', 'bin')
+    const env = { HOME: home, USERPROFILE: home, COREPACK_HOME: corepack }
+    const saved = Object.entries(env).map(([name]) => [name, process.env[name]] as const)
+    try {
+      mkdirSync(corepack, { recursive: true })
+      mkdirSync(bun, { recursive: true })
+      // An externally mounted Corepack cache is already outside the home deny
+      // and needs no grant. Exercise the actual exception with fake home data.
+      Object.assign(process.env, env)
+      const { filesystem } = workspaceSandboxOverlay('/tmp/project')
+      assert.ok(filesystem)
+      assert.ok(filesystem.denyRead.includes(home))
+      for (const path of [...tree(corepack), ...tree(bun)]) {
+        assert.ok(filesystem.allowRead?.includes(path), path)
+        assert.ok(!filesystem.allowWrite.includes(path), path)
+      }
+      for (const path of credentialFiles) {
+        assert.ok(!filesystem.allowRead?.includes(join(home, path)), path)
+      }
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      cleanup()
     }
   })
 
