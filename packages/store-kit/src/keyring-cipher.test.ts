@@ -194,6 +194,30 @@ describe('createKeyringCipher', () => {
     assert.equal(cipher.isEncryptionAvailable(), false, 'the retry after the window agrees')
   })
 
+  it('adopts the stored key when another process created one at the same time', () => {
+    const shared = memoryStore()
+    // Process B read the keyring before process A's write landed, so both saw
+    // it empty and both write a key of their own: the last write wins.
+    let staleReads = 1
+    const viewFromB: DataKeyStore = {
+      read: () => (staleReads-- > 0 ? null : shared.read()),
+      write: (value) => {
+        shared.write(value)
+      },
+    }
+    const a = createKeyringCipher(shared)
+    const b = createKeyringCipher(viewFromB)
+    assert.equal(a.isEncryptionAvailable(), true)
+    assert.equal(b.isEncryptionAvailable(), true)
+    assert.equal(shared.writes, 2)
+
+    const sealedByA = a.encryptString('sealed by A')
+    const sealedByB = b.encryptString('sealed by B')
+    const afterRestart = createKeyringCipher(memoryStore(shared.value))
+    assert.equal(afterRestart.decryptString(sealedByA), 'sealed by A')
+    assert.equal(afterRestart.decryptString(sealedByB), 'sealed by B')
+  })
+
   it('refuses a stored key of the wrong size', () => {
     const cipher = createKeyringCipher(memoryStore(Buffer.alloc(16).toString('base64')))
     assert.throws(() => cipher.encryptString('x'), /wrong length/)
