@@ -605,7 +605,18 @@ describe('the shared chat in a browser after Copse closes', function () {
   /** The user messages the open chat shows, in order. */
   async function userMessages(): Promise<string[]> {
     return browser.execute(() =>
-      Array.from(document.querySelectorAll('.msg-user'), (node) => node.textContent.trim()),
+      Array.from(document.querySelectorAll('.messages-list .msg-user'), (node) =>
+        node.textContent.trim(),
+      ),
+    )
+  }
+
+  /** The replies the open chat shows, in order. */
+  async function replies(): Promise<string[]> {
+    return browser.execute(() =>
+      Array.from(document.querySelectorAll('.messages-list .msg-assistant'), (node) =>
+        node.textContent.trim(),
+      ),
     )
   }
 
@@ -640,6 +651,7 @@ describe('the shared chat in a browser after Copse closes', function () {
     // The profile carries the earlier chats' turns on this thread; what it shows now must
     // come back exactly so, the new prompt once.
     const before = await userMessages()
+    const repliesBefore = await replies()
     assert.ok(before.some((text) => text.startsWith(FIRST_PROMPT)))
 
     const mainPid = await browser.execute(
@@ -664,7 +676,13 @@ describe('the shared chat in a browser after Copse closes', function () {
     const state = (): string => `host log tail:\n${hostLog().split('\n').slice(-25).join('\n')}`
 
     // The page itself, then the existing chat through the shared chat's own reads.
-    assert.match(phoneText('/remote/index.html'), /<html/i, 'the host serves /remote/')
+    const page = phoneText('/remote/index.html')
+    assert.match(page, /<html/i, 'the host serves /remote/')
+    // And the script the page pins, which a browser would load next.
+    const script = /<script[^>]*\ssrc="([^"]+)"/i.exec(page)?.[1]
+    assert.ok(script, 'the page pins a script')
+    const scriptPath = new URL(script, 'https://host.invalid/remote/index.html').pathname
+    assert.ok(phoneText(scriptPath).length > 0, `the host serves ${scriptPath}`)
     await browser.waitUntil(() => sharedThread(threadId).includes(FIRST_REPLY), {
       timeout: 30_000,
       interval: 500,
@@ -766,9 +784,15 @@ describe('the shared chat in a browser after Copse closes', function () {
       fresh[0]?.startsWith(NEW_CHAT_PROMPT),
       `user messages shown: ${JSON.stringify(fresh)}`,
     )
+    const freshReplies = await replies()
+    assert.equal(
+      freshReplies.filter((text) => text.includes(NEW_CHAT_REPLY)).length,
+      1,
+      `replies shown: ${JSON.stringify(freshReplies)}`,
+    )
     await $(`.chat-row[data-thread-id="${threadId}"]`).click()
     await expectAssistantReply(FIRST_REPLY)
     assert.deepEqual(await userMessages(), before)
-    await saveAppScreenshot('turn-host-shared-chat-after-relaunch.png')
+    assert.deepEqual(await replies(), repliesBefore)
   })
 })
