@@ -13,6 +13,10 @@ on:
       - 'src/main/services/ssh-workspace/openssh-transport.ts'
       - 'src/main/services/ssh-worker/**'
       - 'tests/e2e/copse-machine-exit-gate.e2e.ts'
+      - 'tests/e2e/thread-hand-off-exit-gate.e2e.ts'
+      - 'tests/e2e/helpers/copse-machine.ts'
+      - 'src/main/ipc/thread-hand-off-handlers.ts'
+      - 'src/renderer/views/thread-machine-placement.ts'
       - '.github/workflows/copse-machines.yml'
   schedule:
     - cron: '41 5 * * *'
@@ -46,8 +50,9 @@ jobs:
     name: Copse machine exit gate
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    # A cold run builds the machine image, then launches the app three times.
-    timeout-minutes: 40
+    # A cold run builds the machine image, then launches the app three times;
+    # the hand-off gate reuses the image.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -67,6 +72,9 @@ jobs:
       # Kept out of the main e2e shards (wdio.ci.conf.ts) for its length.
       - name: A turn on a Copse machine through kills and a worker restart
         run: npm run test:e2e -- --spec tests/e2e/copse-machine-exit-gate.e2e.ts
+      - name: A thread moved to a Copse machine and back
+        if: success() || failure()
+        run: npm run test:e2e -- --spec tests/e2e/thread-hand-off-exit-gate.e2e.ts
       - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
