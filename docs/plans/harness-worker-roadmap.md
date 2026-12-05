@@ -661,9 +661,12 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
 3. **Cost limits and teardown.**
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
      4 hours with no turn (the user can change this), the machine stops itself.
-   - **A hard limit.** Each machine also has a total lifetime (default 24 hours), after
-     which it is torn down. A cloud machine also has a backstop that needs no account key
-     on the machine (see step 4).
+   - **A hard limit.** Each machine also has a total lifetime (default 24 hours). At its
+     end the machine stops itself, on the machine, whether or not Copse is running, and
+     Copse tears it down the next time it runs. A stopped cloud machine still bills for
+     its disk and address until it is deleted, and Copse can only delete it while Copse
+     runs, because no account key is put on the machine (see step 4). Starting a cloud
+     machine says so, and so does its row.
    - **A status row** per machine: provider, size, uptime, the time left on each limit, an
      estimated cost, and Stop and Tear down.
    - **At most one running machine** by default.

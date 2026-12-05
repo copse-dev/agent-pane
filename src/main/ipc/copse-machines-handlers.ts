@@ -2,7 +2,8 @@ import type { BrowserWindow } from 'electron'
 import { ipcMain, Notification } from 'electron'
 import { z } from 'zod'
 import type { CopseMachinesView } from '@shared/copse-machines.ts'
-import { assertMainFrameSender, parseIpcArgs } from './ipc-guards.ts'
+import { assertMainFrameSender } from './ipc-guards.ts'
+import { parsePositionalIpcArgs } from './ipc-handler.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { getSetting } from '../services/storage/settings.ts'
 import { dockerDaemonReachable } from '../services/container-runtime/container-engine.ts'
@@ -75,7 +76,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:stop', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     try {
       await machines().stop(id)
       return { ok: true as const }
@@ -86,7 +87,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:resume', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     try {
       await machines().resume(id)
       return { ok: true as const }
@@ -137,7 +138,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:teardown', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id] = parseIpcArgs(zMachineId, rawArgs)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     const confirmed = await confirmNativeAction(event.sender, {
       title: 'Tear down this Copse machine?',
       detail:
