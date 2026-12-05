@@ -9,6 +9,7 @@ import { $, browser, expect } from '@wdio/globals'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-json.ts'
 import { MOBILE_PORT as PORT } from '../../src/main/services/mobile/mobile-server.ts'
+import { remoteStateSchema } from '../../src/shared/remote-interface.ts'
 import { copseDataRoot, copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { pressCloseButton } from './helpers/close-button.ts'
@@ -38,6 +39,11 @@ import {
  * them in the app, as most users have it: the quit starts the host for the
  * phone, and the phone's turn and its approval run there, with its scenario
  * seeded through `COPSE_E2E_HOST_SCENARIOS`.
+ *
+ * The third is R9's exit gate: a browser paired to a closed Copse loads the
+ * shared chat (`/remote/`) from the host, reads an existing chat through it,
+ * starts a new chat, approves the command that chat asks to run and reads the
+ * answer. The relaunched app shows both chats with each message once.
  */
 const PROJECT_ID = 'e2e-turn-host-mobile'
 const PROMPT = 'Run the check script, then tell me what it printed.'
@@ -50,8 +56,15 @@ const FIRST_REPLY = 'Hello. I will be here.'
 const PHONE_COMMAND_PROMPT = 'Run the check script from the phone.'
 const PHONE_COMMAND = 'echo phone-turn-approved'
 const PHONE_COMMAND_REPLY = 'The check printed phone-turn-approved.'
+const NEW_CHAT_PROMPT = 'New chat from the browser: run the check script.'
+const NEW_CHAT_COMMAND = 'echo browser-chat-approved'
+const NEW_CHAT_REPLY = 'The check printed browser-chat-approved.'
 
 const token = randomBytes(32).toString('hex')
+/** A second paired device, allowed only to read. */
+const readOnlyToken = randomBytes(32).toString('hex')
+/** A device whose pairing was revoked: its token is no longer on the list. */
+const revokedToken = randomBytes(32).toString('hex')
 const lan = join(copseDataRoot(), 'lan')
 let origin = ''
 let fixtureDir = ''
@@ -97,8 +110,8 @@ const responseSchema = z
   })
   .loose()
 
-/** One request from the paired phone; throws when nothing answers. */
-function phone(path: string, body?: object): z.infer<typeof responseSchema> {
+/** One request from the paired phone, as text; throws when nothing answers. */
+function phoneText(path: string, body?: object): string {
   const args = [
     '--silent',
     '--show-error',
@@ -115,12 +128,53 @@ function phone(path: string, body?: object): z.infer<typeof responseSchema> {
     `Origin: ${origin}`,
   ]
   if (body) args.push('-H', 'Content-Type: application/json', '--data-binary', '@-')
-  const output = execFileSync('/usr/bin/curl', [...args, `${origin}${path}`], {
+  return execFileSync('/usr/bin/curl', [...args, `${origin}${path}`], {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    // The page's script bundle is several megabytes.
+    maxBuffer: 64 * 1024 * 1024,
+    ...(body ? { input: JSON.stringify(body) } : {}),
+  })
+}
+
+/** One request with this device's token: its HTTP status and body, whatever the status. */
+function requestWith(
+  deviceToken: string,
+  path: string,
+  body?: object,
+): { status: number; body: string } {
+  const args = [
+    '--silent',
+    '--noproxy',
+    '*',
+    '--max-time',
+    '20',
+    '--write-out',
+    '\n%{http_code}',
+    '--cacert',
+    join(lan, 'ca.crt'),
+    '-H',
+    `Authorization: Bearer ${deviceToken}`,
+    '-H',
+    `Origin: ${origin}`,
+  ]
+  if (body) args.push('-H', 'Content-Type: application/json', '--data-binary', '@-')
+  const out = execFileSync('/usr/bin/curl', [...args, `${origin}${path}`], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
     ...(body ? { input: JSON.stringify(body) } : {}),
   })
-  const parsed = safeJsonParse(output, decodeWithSchema(responseSchema))
+  const split = out.lastIndexOf('\n')
+  return { status: Number(out.slice(split + 1)), body: out.slice(0, split) }
+}
+
+function statusWith(deviceToken: string, path: string, body?: object): number {
+  return requestWith(deviceToken, path, body).status
+}
+
+/** One request from the paired phone; throws when nothing answers. */
+function phone(path: string, body?: object): z.infer<typeof responseSchema> {
+  const parsed = safeJsonParse(phoneText(path, body), decodeWithSchema(responseSchema))
   assert.ok(parsed, `the companion answered ${path} with JSON`)
   return parsed
 }
@@ -207,6 +261,13 @@ async function seedProfile(
         tokenHash: createHash('sha256').update(token).digest('hex'),
         createdAt: Date.now(),
         access: 'control',
+      },
+      {
+        id: randomUUID(),
+        label: 'Read-only test browser',
+        tokenHash: createHash('sha256').update(readOnlyToken).digest('hex'),
+        createdAt: Date.now(),
+        access: 'read',
       },
     ]),
     { mode: 0o600 },
@@ -502,5 +563,238 @@ describe('the phone after Copse closes, with turns in the app', function () {
         timeoutMsg: 'the relaunched app did not take the phone back from the host',
       },
     )
+  })
+})
+
+describe('the shared chat in a browser after Copse closes', function () {
+  this.timeout(300_000)
+
+  let scenarios = ''
+
+  before(async () => {
+    scenarios = join(mkdtempSync(join(tmpdir(), 'copse-e2e-shared-chat-')), 'scenarios.json')
+    writeFileSync(
+      scenarios,
+      JSON.stringify([
+        {
+          scenarioId: 'browser-new-chat',
+          scenario: {
+            title: 'New chat started and approved from the browser',
+            turns: [
+              {
+                user: NEW_CHAT_PROMPT,
+                responses: [
+                  { toolCalls: [{ name: 'run_shell', args: { command: NEW_CHAT_COMMAND } }] },
+                  {
+                    expectToolResults: [{ name: 'run_shell', includes: 'browser-chat-approved' }],
+                    text: NEW_CHAT_REPLY,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ]),
+    )
+    await seedProfile(false, { COPSE_E2E_HOST_SCENARIOS: scenarios })
+  })
+
+  after(() => {
+    cleanUp()
+    if (scenarios !== '') rmSync(dirname(scenarios), { recursive: true, force: true })
+  })
+
+  /** The user messages the open chat shows, in order. */
+  async function userMessages(): Promise<string[]> {
+    return browser.execute(() =>
+      Array.from(document.querySelectorAll('.messages-list .msg-user'), (node) =>
+        node.textContent.trim(),
+      ),
+    )
+  }
+
+  /** The replies the open chat shows, in order. */
+  async function replies(): Promise<string[]> {
+    return browser.execute(() =>
+      Array.from(document.querySelectorAll('.messages-list .msg-assistant'), (node) =>
+        node.textContent.trim(),
+      ),
+    )
+  }
+
+  /** The shared chat's state for one chat, as `/remote/` polls it. */
+  function sharedThread(threadId: string): string {
+    const query = new URLSearchParams({ project: PROJECT_ID, thread: threadId })
+    const state = safeJsonParse(
+      phoneText(`/api/remote/state?${query.toString()}`),
+      decodeWithSchema(remoteStateSchema),
+    )
+    assert.ok(state, 'the shared chat state parses')
+    const thread = state.views
+      .find((view) => view.projectId === PROJECT_ID)
+      ?.threads.find((entry) => entry.id === threadId)
+    return thread === undefined ? '' : JSON.stringify(thread.messages)
+  }
+
+  it('opens a chat, starts one and approves its command from the shared chat', async () => {
+    const firstTurn = await installMockScenario({
+      title: 'Hello before the quit',
+      turns: [{ user: FIRST_PROMPT, responses: [{ text: FIRST_REPLY }] }],
+    })
+    const row = await $('.chat-row.selected').getElement()
+    await row.waitForExist({ timeout: 30_000 })
+    const threadId = await row.getAttribute('data-thread-id')
+    assert.ok(threadId, 'a thread is selected')
+    await setComposerValue(FIRST_PROMPT)
+    await submitComposer()
+    await expectAssistantReply(FIRST_REPLY)
+    await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 30_000 })
+    await firstTurn.assertComplete()
+    // The profile carries the earlier chats' turns on this thread; what it shows now must
+    // come back exactly so, the new prompt once.
+    const before = await userMessages()
+    const repliesBefore = await replies()
+    assert.ok(before.some((text) => text.startsWith(FIRST_PROMPT)))
+
+    const mainPid = await browser.execute(
+      async () =>
+        (await window.api.processManager.snapshot()).processes.find((entry) => entry.type === 'App')
+          ?.pid ?? null,
+    )
+    assert.ok(mainPid !== null && mainPid > 1)
+    await pressCloseButton(fixtureDir)
+    await browser.waitUntil(() => !alive(mainPid), {
+      timeout: 90_000,
+      interval: 200,
+      timeoutMsg: 'Copse did not quit when its window closed',
+    })
+    await browser.waitUntil(() => reachable() !== null, {
+      timeout: 60_000,
+      interval: 500,
+      timeoutMsg: 'the host started at the quit did not serve the browser',
+    })
+    const sessionId = reachable()
+    assert.ok(sessionId !== null)
+    const state = (): string => `host log tail:\n${hostLog().split('\n').slice(-25).join('\n')}`
+
+    // The page itself, then the existing chat through the shared chat's own reads.
+    const page = phoneText('/remote/index.html')
+    assert.match(page, /<html/i, 'the host serves /remote/')
+    // And the script the page pins, which a browser would load next.
+    const script = /<script[^>]*\ssrc="([^"]+)"/i.exec(page)?.[1]
+    assert.ok(script, 'the page pins a script')
+    const scriptPath = new URL(script, 'https://host.invalid/remote/index.html').pathname
+    assert.ok(phoneText(scriptPath).length > 0, `the host serves ${scriptPath}`)
+    await browser.waitUntil(() => sharedThread(threadId).includes(FIRST_REPLY), {
+      timeout: 30_000,
+      interval: 500,
+      timeoutMsg: `the shared chat did not show the existing chat (${state()})`,
+    })
+    const read = phone('/api/remote/read', {
+      version: 1,
+      channel: 'threads:load-messages',
+      args: [PROJECT_ID, threadId],
+    })
+    assert.ok(JSON.stringify(read['value']).includes(FIRST_PROMPT), 'the read loads the chat')
+
+    // A new chat from the browser runs in the host, and asks the browser to approve.
+    const sent = phone(
+      '/api/action',
+      action(sessionId, { action: 'message', threadId: null, text: NEW_CHAT_PROMPT }),
+    )
+    assert.equal(sent.ok, true, sent.error ?? 'the new chat was refused')
+    const newThreadId = sent['threadId']
+    assert.ok(typeof newThreadId === 'string' && newThreadId !== threadId, 'a new chat was made')
+    let approvalId = ''
+    await browser.waitUntil(
+      () => {
+        const decision = phone(`/api/thread/${PROJECT_ID}/${newThreadId}`).decisions?.find(
+          (entry) => entry.kind === 'approval',
+        )
+        approvalId = decision?.id ?? ''
+        return approvalId !== ''
+      },
+      { timeout: 60_000, interval: 500, timeoutMsg: `the browser saw no approval (${state()})` },
+    )
+    assert.equal(
+      phone(
+        '/api/action',
+        action(sessionId, {
+          action: 'approval',
+          threadId: newThreadId,
+          decisionId: approvalId,
+          approved: true,
+        }),
+      ).ok,
+      true,
+    )
+    await browser.waitUntil(
+      () =>
+        threadStatus(newThreadId) === 'idle' && sharedThread(newThreadId).includes(NEW_CHAT_REPLY),
+      {
+        timeout: 60_000,
+        interval: 500,
+        timeoutMsg: `the new chat's answer did not reach the shared chat (${state()})`,
+      },
+    )
+
+    // Still closed, the host keeps the app's checks: a message against a plan the
+    // sender reviewed that is no longer the thread's is refused in the app's words,
+    // a read-only device cannot act or read a transcript, and a revoked one gets nothing.
+    const stale = requestWith(
+      token,
+      '/api/action',
+      action(sessionId, {
+        action: 'message',
+        threadId,
+        text: 'Sent against an old plan.',
+        planReview: {
+          planId: 'gone',
+          revision: 1,
+          contentHash: 'a'.repeat(64),
+          authorityHash: 'b'.repeat(64),
+        },
+      }),
+    )
+    assert.equal(stale.status, 409, stale.body)
+    assert.match(
+      stale.body,
+      /The thread plan changed\. Refresh it on your phone and review it before sending\./,
+    )
+    const transcript = {
+      version: 1,
+      channel: 'threads:load-messages',
+      args: [PROJECT_ID, threadId],
+    }
+    const blocked = action(sessionId, { action: 'message', threadId, text: 'Read-only send.' })
+    assert.equal(statusWith(readOnlyToken, '/api/activity'), 200)
+    assert.equal(statusWith(readOnlyToken, '/api/action', blocked), 403)
+    assert.equal(statusWith(readOnlyToken, '/api/remote/read', transcript), 403)
+    assert.equal(statusWith(revokedToken, '/api/activity'), 401)
+    assert.equal(statusWith(revokedToken, '/api/remote/read', transcript), 401)
+    assert.equal(statusWith(revokedToken, '/api/action', blocked), 401)
+    await browser.waitUntil(() => threadStatus(threadId) === 'idle', { timeout: 10_000 })
+
+    // The relaunched app shows both chats, each message once.
+    await browser.reloadSession()
+    await $(`.chat-row[data-thread-id="${newThreadId}"]`).waitForExist({ timeout: 60_000 })
+    await $(`.chat-row[data-thread-id="${newThreadId}"]`).click()
+    await expectAssistantReply(NEW_CHAT_REPLY)
+    const fresh = await userMessages()
+    assert.equal(fresh.length, 1, `user messages shown: ${JSON.stringify(fresh)}`)
+    assert.ok(
+      fresh[0]?.startsWith(NEW_CHAT_PROMPT),
+      `user messages shown: ${JSON.stringify(fresh)}`,
+    )
+    const freshReplies = await replies()
+    assert.equal(
+      freshReplies.filter((text) => text.includes(NEW_CHAT_REPLY)).length,
+      1,
+      `replies shown: ${JSON.stringify(freshReplies)}`,
+    )
+    await $(`.chat-row[data-thread-id="${threadId}"]`).click()
+    await expectAssistantReply(FIRST_REPLY)
+    assert.deepEqual(await userMessages(), before)
+    assert.deepEqual(await replies(), repliesBefore)
   })
 })
