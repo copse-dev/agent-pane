@@ -124,7 +124,10 @@ loads a native addon) before the root `preinstall`, and again as `preinstall` an
 postinstall step. It loads a native addon from the dependency tree, or,
 before one is installed, reads the binary's `codesign` flags, then stops with the binary's path.
 Run `which -a node`, put nvm's or Homebrew's Node first on `PATH` (or drop the app's directory),
-and rerun `pnpm install`. When a postinstall step itself fails to load a native module,
+and rerun `pnpm install`. `nvm use` alone is not enough when nvm's directory is already on `PATH`
+behind the app's: nvm rewrites that entry in place, so the order stays the same (which is also why
+`make run`, which runs `nvm use`, does not help). Run `nvm use && export PATH="$NVM_BIN:$PATH"`
+instead. When a postinstall step itself fails to load a native module,
 `prepare-native-artifacts.mts` restates dyld's full reason on short lines, because pnpm's reporter
 cuts long lines at the terminal width.
 

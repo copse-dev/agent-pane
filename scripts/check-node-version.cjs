@@ -94,7 +94,7 @@ function codesignRefusal(output) {
   const validates = flags.includes('runtime') || flags.includes('library-validation')
   if (!flagsMatch || !validates || output.includes(DISABLE_LIBRARY_VALIDATION)) return null
   if (!/^[A-Z0-9]{10}$/.test(teamId) || teamId === OPENJS_TEAM_ID) return null
-  return `codesign reports flags=${flagsMatch[1]}(${flagsMatch[2]}), TeamIdentifier=${teamId} and no ${DISABLE_LIBRARY_VALIDATION} entitlement`
+  return `codesign reports flags=${flagsMatch[1]}(${flagsMatch[2]}), TeamIdentifier=${teamId}, no ${DISABLE_LIBRARY_VALIDATION} entitlement`
 }
 
 /**
@@ -159,17 +159,21 @@ function nativeAddonRefusalMessage({ execPath, pathEntry, refusal }) {
     '',
     "Put nvm's or Homebrew's Node first on PATH, then rerun `pnpm install`:",
     '',
-    '  nvm use                                  # nvm, from the repo root (fnm: fnm use)',
+    '  nvm use && export PATH="$NVM_BIN:$PATH"  # nvm, from the repo root',
     '  export PATH="$(brew --prefix)/bin:$PATH" # Homebrew',
     '  which -a node                            # pnpm runs on the first one listed',
     '',
+    "Plain `nvm use` keeps nvm's directory where it already is on PATH, which",
+    'can be behind this one, so the nvm line also puts $NVM_BIN in front.',
     'Those fix the current shell. For new shells, edit your shell profile so',
     `${pathEntry ?? 'the PATH directory that provides this node'} comes after nvm's or`,
     "Homebrew's directory, or remove it from PATH.",
     '',
-    refusal.addon === null ? 'Evidence:' : `Evidence: dlopen refused ${refusal.addon}`,
-    `  ${refusal.evidence}`,
+    refusal.addon === null ? 'Evidence:' : 'Evidence: dlopen refused',
   )
+  if (refusal.addon !== null) lines.push(`  ${refusal.addon}`)
+  // pnpm's reporter cuts lines at the terminal width; keep each clause short.
+  for (const part of refusal.evidence.split(/(?<=[:,]) /)) lines.push(`  ${part}`)
   return lines.join('\n')
 }
 

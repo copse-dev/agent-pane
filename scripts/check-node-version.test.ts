@@ -98,7 +98,7 @@ describe('codesignRefusal', () => {
     )
     assert.equal(
       evidence,
-      'codesign reports flags=0x10000(runtime), TeamIdentifier=2DC432GLL2 and no ' +
+      'codesign reports flags=0x10000(runtime), TeamIdentifier=2DC432GLL2, no ' +
         'com.apple.security.cs.disable-library-validation entitlement',
     )
   })
@@ -216,7 +216,11 @@ describe('pathEntryProviding', () => {
 })
 
 describe('nativeAddonRefusalMessage', () => {
-  const refusal = { addon: ADDON, evidence: 'not valid for use in process' }
+  const refusal = {
+    addon: ADDON,
+    evidence:
+      'not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs',
+  }
 
   it('names the binary, the cause and the PATH fix', () => {
     const message = nativeAddonRefusalMessage({
@@ -227,11 +231,21 @@ describe('nativeAddonRefusalMessage', () => {
     assert.ok(message.includes(`  ${CHATGPT_NODE}\n`))
     assert.ok(message.includes('refuses unsigned or third-party native modules'))
     assert.ok(message.includes("Put nvm's or Homebrew's Node first on PATH"))
+    // `nvm use` rewrites an nvm entry already on PATH in place, so it alone
+    // leaves an earlier app directory first; NVM_BIN must be prepended.
+    assert.ok(message.includes('nvm use && export PATH="$NVM_BIN:$PATH"'))
     assert.ok(message.includes('A desktop app bundled this Node: /Applications/ChatGPT.app\n'))
     assert.ok(
       message.includes('PATH reaches it through /Applications/ChatGPT.app/Contents/Resources'),
     )
-    assert.ok(message.includes(`Evidence: dlopen refused ${ADDON}`))
+    // The evidence survives a reporter that cuts lines at 80 columns: only the
+    // addon path itself may run longer.
+    assert.ok(
+      message.endsWith(
+        `Evidence: dlopen refused\n  ${ADDON}\n  not valid for use in process:\n` +
+          '  mapping process and mapped file (non-platform) have different Team IDs',
+      ),
+    )
   })
 
   it('mentions a desktop app only for a binary inside an app bundle', () => {
