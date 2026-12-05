@@ -10,6 +10,7 @@ import {
   packCheckoutArgv,
   readPackedCheckout,
   restoreSetAside,
+  restoreSetAsideIfUnchanged,
   setAsideChanges,
   unpackCheckoutArgv,
   type CarriedCheckout,
@@ -158,5 +159,21 @@ describe('carrying a thread’s checkout to a machine and back', () => {
         unpackCheckoutArgv('node', '/r', { branch: '--upload-pack=x', base: 'a', snapshot: 'b' }),
       /malformed/,
     )
+  })
+
+  it('puts the changes back when the machine is gone, unless the folder changed', async () => {
+    const here = workspace()
+    const { carried: packed } = await packCheckout(here, 't5')
+    const carried: CarriedCheckout = { ...packed, setAside: await setAsideChanges(packed, 't5') }
+    assert.equal(await restoreSetAsideIfUnchanged(carried, 't5'), true)
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
+
+    const other = workspace()
+    const { carried: packed2 } = await packCheckout(other, 't6')
+    const kept: CarriedCheckout = { ...packed2, setAside: await setAsideChanges(packed2, 't6') }
+    writeFileSync(join(other, 'a.txt'), 'edited while away\n')
+    assert.equal(await restoreSetAsideIfUnchanged(kept, 't6'), false)
+    assert.equal(readFileSync(join(other, 'a.txt'), 'utf8'), 'edited while away\n')
+    assert.equal(git(other, 'rev-parse', 'refs/copse/set-aside/t6'), kept.snapshot)
   })
 })

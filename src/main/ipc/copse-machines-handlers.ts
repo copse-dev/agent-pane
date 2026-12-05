@@ -7,7 +7,13 @@ import { parsePositionalIpcArgs } from './ipc-handler.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { getSetting } from '../services/storage/settings.ts'
 import { dockerDaemonReachable } from '../services/container-runtime/container-engine.ts'
-import { copseMachinesFor, type CopseMachines } from '../services/copse-machines/machines.ts'
+import {
+  copseMachinesFor,
+  machineHostId,
+  type CopseMachines,
+} from '../services/copse-machines/machines.ts'
+import { releaseThreadsOnHost } from '../services/ssh-worker/thread-hand-off-host.ts'
+import { threadPlacements } from '../services/ssh-worker/thread-placements.ts'
 
 /**
  * Settings → Machines → Copse machines (R8 step 1). Every lifecycle change
@@ -181,15 +187,23 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
   ipcMain.handle('copse-machines:teardown', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
     const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
+    const hostId = machineHostId(id)
+    // Settings brings a machine's threads back before this; any still there were not reachable.
+    const placed = threadPlacements().filter((entry) => entry.hostId === hostId).length
     const confirmed = await confirmNativeAction(event.sender, {
       title: 'Tear down this Copse machine?',
       detail:
-        'The machine, its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.',
+        placed === 0
+          ? 'The machine, its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.'
+          : `The machine, its SSH host entry and everything on it are removed. ${placed === 1 ? 'A thread still lives' : `${String(placed)} threads still live`} on it and could not be brought back: ${placed === 1 ? 'it comes' : 'they come'} back to this computer as Copse last saw ${placed === 1 ? 'it' : 'them'}, and the work done there since is lost.`,
       approveLabel: 'Tear down',
     })
     if (!confirmed) return { ok: false as const, error: 'declined' }
     try {
       await copseMachinesFor(userDataPath).teardown(id)
+      await releaseThreadsOnHost(hostId, (line) => {
+        console.log(line)
+      })
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }
