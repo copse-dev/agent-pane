@@ -1,0 +1,23 @@
+{
+  "id": "raw-json-review-detail",
+  "description": "Reduced Copse interaction fixture; not a native screenshot or a full PR replay.",
+  "truth": [
+    {
+      "id": "raw-json-review-detail",
+      "class": "contract",
+      "anchors": [
+        {
+          "path": "src/main/review-thread.cjs",
+          "startLine": 2,
+          "endLine": 3
+        }
+      ],
+      "claimSignals": [
+        ["json", "serialized"],
+        ["id", "ids", "identifiers", "opaque"],
+        ["dialog", "confirmation", "confirm"]
+      ],
+      "note": "The confirmation loses the only recognizable thread description and uses serialized internal identifiers as its entire detail."
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "roles": {
+    "review:ux-sanity": [
+      {
+        "type": "tool_call",
+        "name": "report_finding",
+        "args": {
+          "path": "src/main/settings-consent.cjs",
+          "startLine": 2,
+          "class": "contract",
+          "severity": "medium",
+          "confidence": "high",
+          "claim": "Saving a one-field settings edit dumps the whole agent list and cached models into multi-page native dialogs.",
+          "reason": "An unbounded complete list, rather than the changed setting, becomes the confirmation detail; old data and cache entries consume entire pages."
+        }
+      },
+      {
+        "type": "tool_call",
+        "name": "finish_review",
+        "args": {
+          "checked": "Compared the ordinary action before and after the change.",
+          "couldNotVerify": "Nothing",
+          "findings": []
+        }
+      },
+      {
+        "type": "text",
+        "text": "Done."
+      }
+    ]
+  }
+}

@@ -46,7 +46,13 @@ import {
 import { createEphemeralRunnerBackend, createHostProcessBackend } from './host-process-backend.ts'
 import { applyEvidenceFloor, postSummary, renderSummaryBlock, writeSummary } from './pr-summary.ts'
 import type { DiffOrigin, IsolationBackend } from './isolation.ts'
-import { applicableLenses, resolveLenses, VISUAL_LENS, type Lens } from './lenses.ts'
+import {
+  applicableLenses,
+  resolveLenses,
+  UX_SANITY_LENS,
+  VISUAL_LENS,
+  type Lens,
+} from './lenses.ts'
 import { DEFAULT_CONTEXT_BUDGET_CHARS } from './context.ts'
 import {
   localModelKey,
@@ -199,6 +205,7 @@ export interface CliIo {
    * Default: the root of the repository under `cwd`.
    */
   readonly repositoryRoot?: string
+  readonly minUxSteps?: number
   /** A backend the caller built; `--backend` overrides it. */
   readonly backend?: IsolationBackend
   readonly signal?: AbortSignal
@@ -971,6 +978,7 @@ export async function main(argv: readonly string[], callerIo: CliIo): Promise<He
         const challengerSelection = routes.challenger
         context = await buildReviewContext({
           checkouts: ground.checkouts,
+          prioritizeUx: lenses.includes(UX_SANITY_LENS),
           ...(budgetChars !== undefined ? { budgetChars } : {}),
         })
         let fetchRemoteImage: RemoteImageFetcher | undefined
@@ -1065,6 +1073,7 @@ export async function main(argv: readonly string[], callerIo: CliIo): Promise<He
           signal: io.signal,
           onEvent,
           maxSteps,
+          minUxSteps: io.minUxSteps,
         })
         findings = canonicalFindings(stage0, reviews)
         if (!values['no-verify']) {

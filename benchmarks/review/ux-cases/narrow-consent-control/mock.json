@@ -1,0 +1,19 @@
+{
+  "roles": {
+    "review:ux-sanity": [
+      {
+        "type": "tool_call",
+        "name": "finish_review",
+        "args": {
+          "checked": "Compared the ordinary action before and after the change.",
+          "couldNotVerify": "Nothing",
+          "findings": []
+        }
+      },
+      {
+        "type": "text",
+        "text": "Done."
+      }
+    ]
+  }
+}
