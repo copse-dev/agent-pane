@@ -253,6 +253,7 @@ export function createLocalExecutionRuntime(
           signal: request.signal,
           detached: detachForGroupKill,
         })
+        request.local?.onChildCreated?.(child)
         return { child, profile, capabilities: deriveRuntimeCapabilities(profile) }
       }
 
@@ -265,11 +266,9 @@ export function createLocalExecutionRuntime(
         // exemption: a network-scoped command's own token, which the host
         // re-adds after this filter from its separately parsed scopedGit.
         if (request.abortCheckpoints) request.signal?.throwIfAborted()
-        return {
-          child: plan.hostedLaunch(envForContainedChildProcess),
-          profile,
-          capabilities: deriveRuntimeCapabilities(profile),
-        }
+        const child = plan.hostedLaunch(envForContainedChildProcess)
+        local.onChildCreated?.(child)
+        return { child, profile, capabilities: deriveRuntimeCapabilities(profile) }
       }
 
       const credential =
@@ -316,6 +315,7 @@ export function createLocalExecutionRuntime(
         hasSandboxLease = false
         dependencies.releaseSandboxLease()
       }
+      let child: ChildProcess
       try {
         const tmpDir = sandboxTmpDir(config)
         const { argv, env } = await dependencies.wrapWithSandboxArgv(
@@ -333,7 +333,7 @@ export function createLocalExecutionRuntime(
         const file = argv[0]
         if (!file) throw new Error('sandbox wrap produced empty argv')
         if (request.abortCheckpoints) request.signal?.throwIfAborted()
-        const child = dependencies.spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
+        child = dependencies.spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
           cwd: request.cwd,
           // The workspace tmp dir goes last: ASRT's baked-in TMPDIR beats the
           // spawn env, so a caller's TMP or TEMP could only disagree with it.
@@ -359,12 +359,14 @@ export function createLocalExecutionRuntime(
           releaseLease()
           releaseCredential()
         })
-        return { child, profile, capabilities }
       } catch (err) {
         releaseLease()
         releaseCredential()
         throw err
       }
+      // An observer failure must not release the live child's sandbox lease.
+      local.onChildCreated?.(child)
+      return { child, profile, capabilities }
     },
   }
 }

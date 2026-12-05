@@ -8,12 +8,22 @@ function settingsSection(section: 'general' | 'experimental'): ReturnType<typeof
   return $(`.settings-section[data-section="${section}"]`)
 }
 
+async function openExperimentalSettings(): Promise<void> {
+  await $('.prompt-input').waitForExist({ timeout: 15_000 })
+  await $('[aria-label="Settings"]').click()
+  await $('.settings-nav-btn[data-section="experimental"]').click()
+}
+
 describe('experimental settings section', () => {
-  before(async () => {
+  before(() => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
+  })
+
+  beforeEach(async () => {
     resetUserData()
     seedEmptyProject(process.cwd(), 'e2e-settings-experimental')
     await browser.reloadSession()
+    await openExperimentalSettings()
   })
 
   after(() => {
@@ -21,14 +31,6 @@ describe('experimental settings section', () => {
   })
 
   it('hides the retired experimental toggles migrated to Settings > Plugins', async () => {
-    await $('.prompt-input').waitForExist({ timeout: 15_000 })
-    await $('[aria-label="Settings"]').click()
-
-    // The Experimental nav button switches to its section.
-    const navBtn = $('.settings-nav-btn[data-section="experimental"]')
-    await expect(navBtn).toBeDisplayed()
-    await navBtn.click()
-
     const experimental = settingsSection('experimental')
     await expect(experimental).toBeDisplayed()
 
@@ -180,6 +182,21 @@ describe('experimental settings section', () => {
     assert.match(classifierHintText, /or to your chat model when those can't answer/i)
     assert.match(classifierHintText, /add a little usage/i)
 
+    // #4325's ordinary-Send review is opt-in; the other confirmations are unchanged.
+    // The e2e settings baseline turns the switch on so specs cross the real
+    // review surface; the app default is off.
+    const protectedConfirmations = await experimental
+      .$('legend=Review before sending')
+      .parentElement()
+      .getElement()
+    await expect(
+      protectedConfirmations.$('input[name="protectedConfirmationsEnabled"]'),
+    ).toBeChecked()
+    assert.match(
+      await protectedConfirmations.$('.field-hint').getText(),
+      /isolated window[\s\S]*does not change[\s\S]*confirmations/i,
+    )
+
     await saveElementScreenshot('#settings-dialog', 'settings-experimental.png')
 
     // The section opens far above the classifier, so the dialog capture above
@@ -188,5 +205,25 @@ describe('experimental settings section', () => {
     await $(classifierFieldset).scrollIntoView({ block: 'center' })
     await expect($(classifierFieldset).$('.field-hint')).toBeDisplayed()
     await saveElementScreenshot(classifierFieldset, 'settings-experimental-model-classifier.png')
+  })
+
+  it('persists the standalone ordinary-Send review preference through Settings Save', async () => {
+    const setting = 'protectedConfirmationsEnabled'
+    const checkbox = settingsSection('experimental').$(
+      'input[name="protectedConfirmationsEnabled"]',
+    )
+    await expect(checkbox).toBeChecked()
+    await checkbox.scrollIntoView()
+    await checkbox.click()
+    await $('#settings-dialog .settings-buttons button[type="submit"]').click()
+    await $('#settings-dialog').waitForDisplayed({
+      reverse: true,
+      timeout: 10_000,
+      timeoutMsg: 'Settings did not close after saving the standalone Send review preference',
+    })
+    assert.equal(await browser.execute((key) => window.api.settings.get(key), setting), false)
+
+    await openExperimentalSettings()
+    await expect(checkbox).not.toBeChecked()
   })
 })

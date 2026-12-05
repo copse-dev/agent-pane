@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 import type { AskUserRequest, AskUserResult } from '../ask-user.ts'
+import type { HumanDecisionPrincipal, HumanDecisions } from '../human-decisions.ts'
+import type { AskUserQuestion } from '@copse/agent/ask-user-format.ts'
 import type { QueueEntry } from '../diff-queue.ts'
 import type { SshPromptRequest, SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
 import type { ThreadPromptResult } from '@shared/thread-prompt.ts'
@@ -38,6 +40,20 @@ interface OpenPrompt<T> {
   resolve: (answer: T) => void
 }
 
+/**
+ * Where a paired phone sees and answers the host's approvals and questions
+ * while no app is open (`docs/plans/harness-worker-roadmap.md`, R7 steps 2
+ * and 3). The phone's Mobile Companion, which the host serves then, reads the
+ * same registry the app's does.
+ */
+export interface HostPhoneDecisions {
+  decisions: Pick<HumanDecisions, 'register'>
+  /** Count a waiting question for the phone's activity list; returns its removal. */
+  trackQuestions: (id: string, threadId: string, questions: AskUserQuestion[]) => () => void
+  /** Log that the phone answered a thread's questions, as the app's prompt does. */
+  questionsAnswered: (projectId: string, threadId: string, device: HumanDecisionPrincipal) => void
+}
+
 export class HostApprovals {
   /** Waiting prompts by kind, so each settles only with an answer of its own type. */
   private readonly approvals = new Map<string, OpenPrompt<ApprovalResponse>>()
@@ -50,10 +66,18 @@ export class HostApprovals {
   private readonly raised = new Map<string, PromptMessage>()
   private readonly send: (message: HostToApp) => void
   private readonly createId: () => string
+  private readonly phone: HostPhoneDecisions | undefined
+  /** What to undo once a prompt settles: its phone registration. */
+  private readonly cleanups = new Map<string, () => void>()
 
-  constructor(send: (message: HostToApp) => void, createId: () => string = randomUUID) {
+  constructor(
+    send: (message: HostToApp) => void,
+    createId: () => string = randomUUID,
+    phone?: HostPhoneDecisions,
+  ) {
     this.send = send
     this.createId = createId
+    this.phone = phone
   }
 
   /** Ask the window on behalf of a thread's turn. A Stop (the signal) denies. */
@@ -63,9 +87,37 @@ export class HostApprovals {
     request: ApprovalRequest,
     signal?: AbortSignal,
   ): Promise<ApprovalResponse> {
+    const id = this.createId()
+    const phone = this.phone
+    if (phone !== undefined && signal?.aborted !== true) {
+      // The phone answers once, for this call only, as it does in the app.
+      const remove = phone.decisions.register(
+        projectId,
+        threadId,
+        {
+          id,
+          kind: 'approval',
+          title: request.title,
+          body: request.body,
+          ...(request.bodyAdvice !== undefined ? { advice: request.bodyAdvice } : {}),
+          ...(request.bodyFooter !== undefined ? { footer: request.bodyFooter } : {}),
+        },
+        (answer, device) => {
+          if (answer.kind !== 'approval') return
+          this.answer(id, {
+            approved: answer.approved,
+            remember: false,
+            grantScope: 'once',
+            resolution: 'user',
+            device,
+          })
+        },
+      )
+      this.cleanups.set(id, remove)
+    }
     return this.prompt(
       this.approvals,
-      { t: 'approval', id: this.createId(), projectId, threadId, request },
+      { t: 'approval', id, projectId, threadId, request },
       DENIED,
       signal,
     )
@@ -140,9 +192,28 @@ export class HostApprovals {
     request: AskUserRequest,
     signal?: AbortSignal,
   ): Promise<AskUserResult> {
+    const id = this.createId()
+    const phone = this.phone
+    if (phone !== undefined && signal?.aborted !== true) {
+      const untrack = phone.trackQuestions(id, threadId, request.questions)
+      const remove = phone.decisions.register(
+        projectId,
+        threadId,
+        { id, kind: 'question', questions: request.questions },
+        (answer, device) => {
+          if (answer.kind !== 'question') return
+          phone.questionsAnswered(projectId, threadId, device)
+          this.answerQuestions(id, { answers: answer.answers })
+        },
+      )
+      this.cleanups.set(id, () => {
+        remove()
+        untrack()
+      })
+    }
     return this.prompt(
       this.questions,
-      { t: 'ask-user', id: this.createId(), projectId, threadId, request },
+      { t: 'ask-user', id, projectId, threadId, request },
       { answers: request.questions.map(() => ''), cancelled: true },
       signal,
     )
@@ -229,6 +300,8 @@ export class HostApprovals {
     if (!prompt) return
     open.delete(id)
     this.raised.delete(id)
+    this.cleanups.get(id)?.()
+    this.cleanups.delete(id)
     this.send({ t: 'approval-cancel', id })
     prompt.resolve(answer)
   }

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import type { ReviewedTurn } from './reviewed-turn.ts'
+import { hasAutomationBudget } from '../automations/automation-budget.ts'
 import type { ProviderStreamChunk } from '@copse/llm/wire-types.ts'
 import type { TurnWorkerConnection, WorkerToApp } from '../turn-worker/turn-worker-socket.ts'
 import type { SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
@@ -110,7 +112,8 @@ export interface TurnHostLinkDependencies {
   /** A host turn activated nested instruction files. */
   onInstructionActivation?: (projectKey: string, threadId: string, names: string[]) => void
   /** Apply a host turn's change to a shared profile store, which the app owns. */
-  applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => void
+  /** Settles once the write is on disk; rejects when it could not be saved. */
+  applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => Promise<void> | void
   /** A host thread's lease is held: the follower should follow it now. */
   onThreadTaken?: (projectId: string, threadId: string) => void
   /**
@@ -171,6 +174,9 @@ export class TurnHostLink {
    */
   private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
   private helloWaiters: (() => void)[] = []
+  private attachedWaiters: (() => void)[] = []
+  /** Whether every kept write this connection was handed so far is on disk. */
+  private keptWritesSaved: Promise<boolean> = Promise.resolve(true)
   private stoppedAllWaiters: (() => void)[] = []
   private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
@@ -224,6 +230,7 @@ export class TurnHostLink {
     if (connection === null) return false
     this.connection = connection
     const hello = new Promise<void>((resolve) => this.helloWaiters.push(resolve))
+    const attached = new Promise<void>((resolve) => this.attachedWaiters.push(resolve))
     connection.send({ t: 'hello', version: this.deps.version, protocol: TURN_HOST_PROTOCOL })
     connection.send({ t: 'attach' })
     // A peer that took the line but never says hello must not hold every later
@@ -236,12 +243,17 @@ export class TurnHostLink {
       timer.unref()
     })
     const outcome = await Promise.race([hello, silent])
-    clearTimeout(timer)
     if (outcome === 'silent' && this.connection === connection) {
+      clearTimeout(timer)
       this.deps.log?.('[turn-host] the host did not say hello; turns run in the app')
       connection.close()
       this.lost()
     }
+    // A host of this version ends its answer to `attach` with `attached`, after
+    // the writes it kept while no app was here: connected means they have been
+    // applied (a settings write's save to disk may settle a little later).
+    if (this.ready) await Promise.race([attached, silent])
+    clearTimeout(timer)
     // The app may have written the profile after the host read it and before
     // this line was up, when no notice could reach it.
     if (this.ready) this.send({ t: 'profile-changed' })
@@ -249,17 +261,22 @@ export class TurnHostLink {
   }
 
   /**
-   * Run a turn in the host. Resolves `app` when the host cannot run what the
-   * turn needs, refused it or provably never ran it, and `host` once the host
-   * has run it (or the follower has it).
+   * Run a turn main's protected review approved in the host. Resolves `app`
+   * when the host cannot run what the turn needs, refused it or provably never
+   * ran it, and `host` once the host has run it (or the follower has it).
    */
   async run(
     projectId: string,
     threadId: string,
     payload: string,
+    reviewed: ReviewedTurn,
     needs: TurnNeeds,
     keys?: HostKeyLease,
   ): Promise<TurnPlacement> {
+    if (await hasAutomationBudget(projectId, threadId)) {
+      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: it has a model allowance`)
+      return 'app'
+    }
     if (!(await this.ensureConnected())) return 'app'
     const cannot = turnCannotRunOn(this.host?.capabilities ?? NO_CAPABILITIES, needs)
     if (cannot !== null) {
@@ -298,6 +315,7 @@ export class TurnHostLink {
       projectId,
       threadId,
       payload,
+      reviewed,
       ...(keys === undefined ? {} : { keys }),
     })
     const placement = await placed.promise
@@ -496,6 +514,9 @@ export class TurnHostLink {
         for (const waiter of this.helloWaiters.splice(0)) waiter()
         return
       }
+      case 'attached':
+        for (const waiter of this.attachedWaiters.splice(0)) waiter()
+        return
       case 'accepted': {
         const turn = this.pending.get(message.id)
         if (!turn) return
@@ -583,13 +604,37 @@ export class TurnHostLink {
       case 'instruction-activation':
         this.deps.onInstructionActivation?.(message.projectKey, message.threadId, message.names)
         return
-      case 'store-write':
-        try {
-          this.deps.applyStoreWrite?.(message)
-        } catch (error) {
+      case 'store-write': {
+        const apply = this.deps.applyStoreWrite
+        if (apply === undefined) return
+        const applying = async (): Promise<void> => {
+          await apply(message)
+        }
+        const failed = (error: unknown): void => {
           this.deps.log?.(`[turn-host] could not save a ${message.store} write: ${String(error)}`)
         }
+        const seq = message.seq
+        if (seq === undefined) {
+          applying().catch(failed)
+          return
+        }
+        // A write the host kept for an app is saved once the one before it is,
+        // since each checks its key against what the one before left. The host
+        // can forget it once it is on disk, and forgets every write up to the
+        // one named, so say so in order, and say nothing more once one fails:
+        // the next app gets it.
+        this.keptWritesSaved = this.keptWritesSaved.then(async (allSaved) => {
+          try {
+            await applying()
+          } catch (error) {
+            failed(error)
+            return false
+          }
+          if (allSaved) this.send({ t: 'store-write-saved', seq })
+          return allSaved
+        })
         return
+      }
       case 'approval-cancel':
         this.prompts.get(message.id)?.abort()
         this.prompts.delete(message.id)
@@ -657,8 +702,15 @@ export class TurnHostLink {
     switch (prompt.t) {
       case 'approval': {
         const ask = this.deps.askUser
+        // A window that closed under the prompt gave no answer: the approval
+        // stays with the host, for a phone or the next app (R7), as a
+        // question does.
         return ask
-          ? ask(prompt, signal).then((response) => ({ t: 'approval-answer', id, response }))
+          ? ask(prompt, signal).then((response): AppToHost | null =>
+              response.resolution === 'window-closed'
+                ? null
+                : { t: 'approval-answer', id, response },
+            )
           : null
       }
       case 'review-diff': {
@@ -751,10 +803,12 @@ export class TurnHostLink {
 
   /** The line dropped: settle every turn still waiting on it (decision 2). */
   private lost(): void {
+    this.keptWritesSaved = Promise.resolve(true)
     const host = this.host
     this.connection = null
     this.host = null
     for (const waiter of this.helloWaiters.splice(0)) waiter()
+    for (const waiter of this.attachedWaiters.splice(0)) waiter()
     for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
     // The host may live on, but this app cannot know: it counts as busy.
     for (const waiter of [...this.releaseWaiters.values()]) waiter(false)

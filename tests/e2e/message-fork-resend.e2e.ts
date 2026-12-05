@@ -1,6 +1,7 @@
 import { at } from '@copse/std/array-utils.ts'
 import { readFixtureJsonObject } from './helpers/fixture-json.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
+import { acceptProtectedPrompt } from './helpers/composer.ts'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -57,14 +58,14 @@ describe('fork a thread and resend the last message', function () {
 
     await browser.waitUntil(() => existsSync(historyPath), {
       timeout: 10_000,
-      timeoutMsg: 'expected the fork to persist rebuilt provider history',
+      timeoutMsg: 'expected the fork to persist its provider history sidecar',
     })
+    // History rebuilt from the window's transcript rows is not provider history
+    // main wrote, so the fork stores none: its first turn recovers the context
+    // from the copied transcript (thread-fork.test.ts proves what that yields),
+    // and an unattended restart continuation cannot mistake it for main's own.
     const history = readFixtureJsonObject(historyPath)
-    const messages: unknown[] = Array.isArray(history['messages']) ? history['messages'] : []
-    expect(messages[0]).toEqual({
-      role: 'user',
-      content: 'Where does the login redirect get decided?',
-    })
+    expect(history['messages']).toEqual([])
     await expect(await $$('.messages-list .msg-user').getElements()).toBeElementsArrayOfSize(2)
 
     mkdirSync(SCREENSHOT_DIR, { recursive: true })
@@ -277,6 +278,7 @@ describe('fork a thread and resend the last message', function () {
       ],
     })
     await latestPrompt.$('.msg-resend').click()
+    await acceptProtectedPrompt()
 
     // The prompt is appended again — history is added to, never rewritten.
     await browser.waitUntil(
