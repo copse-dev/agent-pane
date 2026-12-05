@@ -598,6 +598,78 @@ and a deny-by-default egress policy.
 _Exit gate:_ C7's: disconnect the desktop during model and tool execution, restart both sides
 in adversarial order, and observe one converged task with no duplicate effects.
 
+Steps (planned 5 December 2026):
+
+A machine Copse starts is an SSH host Copse owns (`copse-cloud-workspaces.md` decision 1).
+Everything above the transport is R3 unchanged: the worker installs over SSH, the thread
+lives in the host's store with a mirror on the laptop, and the host's switch "Keep running
+while this computer is closed" works as for any SSH host: off until the user turns it on,
+because turning it on sends their API keys to the machine (decided 29 November 2026). What
+is new is the machine itself:
+starting it, fencing its network, limiting what it costs, and tearing it down.
+
+1. **A machine on Docker.** Behind Experimental, Settings gets "Copse machines", with
+   "Start a machine". The first provider is Docker on this computer: free, quick, and
+   enough to prove the whole lifecycle without cloud credentials.
+   - **Two containers per machine.** A `worker` container runs `sshd` and Node for the R3
+     worker, on an internal Docker network with no route out. A `gateway` container sits
+     on that network and the default one. It forwards one port in, to the worker's SSH,
+     published on this computer's loopback only (Docker's plain `-p` would bind every
+     interface and put the machine's SSH on the LAN), and is the worker's only way out.
+   - **A key per machine.** Copse makes the SSH key pair, keeps the private key in the
+     profile (owner-only), and gives the worker only the public key. The host key is
+     pinned when the machine is made, so the first connect never asks.
+   - **Registered as an SSH host.** The machine appears in the SSH host list marked as a
+     Copse machine. Its turns run there through R3.
+   - **Owned and reconciled.** Every resource carries `copse.machine=<id>` and the profile
+     id. Start, stop and teardown can be repeated safely. Tearing down asks first,
+     natively, because a turn running there goes with it. At launch, Copse lists labelled
+     resources that no record names, and offers to tear them down.
+2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
+   run's rules (`egress-rules.ts`). The worker reaches the outside only through
+   `HTTPS_PROXY`, and the proxy reaches only:
+   - the model providers the machine's turns use;
+   - `github.com` for the thread's repository;
+   - registries and hosts the user grants for that machine.
+
+   Refusals are logged on the machine and shown in its row, with a one-click grant. Cloud
+   metadata addresses and private networks are refused whatever the grants say.
+
+3. **Cost limits and teardown.**
+   - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
+     4 hours with no turn (the user can change this), the machine stops itself.
+   - **A hard limit.** Each machine also has a total lifetime (default 24 hours). At its
+     end the machine stops itself, on the machine, whether or not Copse is running, and
+     Copse tears it down the next time it runs. A stopped cloud machine still bills for
+     its disk and address until it is deleted, and Copse can only delete it while Copse
+     runs, because no account key is put on the machine (see step 4). Starting a cloud
+     machine says so, and so does its row.
+   - **A status row** per machine: provider, size, uptime, the time left on each limit, an
+     estimated cost, and Stop and Tear down.
+   - **At most one running machine** by default.
+   - **Quitting** with a machine running says so, and the machine keeps running.
+4. **A machine in the cloud.** The same two containers on a cloud VM, started by
+   cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
+   terminate calls; that script stays CLI-only. Provider credentials are kept like API
+   keys, encrypted in the profile, and never reach the machine. The first provider is
+   Scaleway (chosen 5 December 2026), whose launch code `cloud-hosts.mts` already has; AWS
+   follows.
+   - **Backstop without the account key.** `cloud-hosts.mts` deletes a Scaleway server from
+     the server itself by writing the account's secret key onto it (`scalewayTtlSnippet`).
+     Copse machines do not copy that. At its limits the machine halts itself, and the app
+     deletes every machine it made past its end time, at launch and every 15 minutes while
+     it runs, by the profile's tags. A halted Scaleway server still bills until it is
+     deleted, so the machine's row and the quit notice say so, and the row names the
+     machine to delete in Scaleway's console if this computer stays away.
+5. **Exit gate.** An e2e on a Docker machine:
+   1. Starts a turn whose scripted model call and tool call each wait on a hold.
+   2. Kills the app during the model call, then restarts the worker container.
+   3. Relaunches the app, releases the model hold, and kills the app again during the
+      tool call.
+   4. Relaunches once more and releases the tool hold.
+   5. Finds one finished turn, one model call per step, one run of the tool, and no
+      doubled entry in the thread.
+
 ### R9. Other shells as clients
 
 _Unlocks:_ a lighter desktop shell or a browser tab, with nothing to port in the runtime.
