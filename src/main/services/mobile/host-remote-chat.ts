@@ -48,9 +48,20 @@ export const defaultHostRemoteChatDependencies = (
   running,
 })
 
+/**
+ * A thread's `updatedAt` while it is settled, or null while its turn runs: a
+ * running turn can rewrite its last message without moving `updatedAt`.
+ */
+function settledAt(meta: object): unknown {
+  if ('status' in meta && meta.status === 'running') return null
+  return 'updatedAt' in meta && meta.updatedAt !== undefined ? meta.updatedAt : null
+}
+
 export class HostRemoteChat {
   readonly remote = new RemoteInterface()
   private readonly published = new Map<string, string>()
+  /** Watched transcripts as last read, with the thread's `updatedAt` then. */
+  private readonly transcripts = new Map<string, { updatedAt: unknown; messages: unknown[] }>()
   private refreshing: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private readonly detach: () => void
@@ -127,7 +138,9 @@ export class HostRemoteChat {
         (entry) => entry.projectId === projectId && entry.threadId === threadId,
       )
       const messages =
-        open && typeof threadId === 'string' ? await this.deps.messages(projectId, threadId) : []
+        open && typeof threadId === 'string'
+          ? await this.transcript(projectId, threadId, settledAt(meta))
+          : []
       const parsed = remoteThreadSchema.safeParse({
         ...meta,
         messages,
@@ -136,6 +149,35 @@ export class HostRemoteChat {
       if (parsed.success) threads.push(parsed.data)
     }
     return { projectId, threads }
+  }
+
+  /**
+   * A watched thread's transcript, read from disk again only when its
+   * `updatedAt` moved or its turn runs: a read goes through the project's store
+   * queue, where the host's own turns write.
+   */
+  private async transcript(
+    projectId: string,
+    threadId: string,
+    updatedAt: unknown,
+  ): Promise<unknown[]> {
+    const key = `${projectId}/${threadId}`
+    const cached = this.transcripts.get(key)
+    if (cached !== undefined && updatedAt !== null && cached.updatedAt === updatedAt) {
+      return cached.messages
+    }
+    const messages = await this.deps.messages(projectId, threadId)
+    this.transcripts.set(key, { updatedAt, messages })
+    return messages
+  }
+
+  /** Whether a client's project id is one of this profile's projects. */
+  private knownProject(projectId: unknown): projectId is string {
+    return (
+      typeof projectId === 'string' &&
+      SAFE_ID.test(projectId) &&
+      this.deps.projects().some((project) => project.id === projectId)
+    )
   }
 
   /** The shared chat's reads, from this profile's stores. */
@@ -148,12 +190,12 @@ export class HostRemoteChat {
       case 'storage:get':
         return typeof first === 'string' ? this.deps.storage(first) : undefined
       case 'threads:load-messages':
-        if (typeof first !== 'string' || typeof second !== 'string') return []
-        if (!SAFE_ID.test(first) || !SAFE_ID.test(second)) return []
-        if (!this.deps.projects().some((project) => project.id === first)) return []
+        if (!this.knownProject(first) || typeof second !== 'string' || !SAFE_ID.test(second)) {
+          return []
+        }
         return this.deps.messages(first, second)
       case 'threads:load-project':
-        if (typeof first !== 'string') return []
+        if (!this.knownProject(first)) return []
         return (await this.view(first, [])).threads
       case 'agent:running-thread-ids':
         return this.deps.running()
