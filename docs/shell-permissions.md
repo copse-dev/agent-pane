@@ -1385,11 +1385,12 @@ The existing grants that let a contained command start Node, Rust, Corepack, fnm
 
 **Folders approved for a project.** The read prompt's primary action stays **Allow reads for this
 chat**. When every target of a read-outside-the-project command is an existing directory the guard
-accepts (never a browser profile or desktop keyring folder, such as `~/.mozilla`, Chrome's profile
-folder or `~/.local/share/keyrings`), outside Copse's own profile folder (`~/.copse` or
-`$COPSE_DIR`), and the project holds fewer
-than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in every chat in
-this project**. Approving with it ticked stores the folder's canonical path under
+accepts (never a known browser, mail or keyring profile folder listed in `HOME_CREDENTIAL_PATHS`,
+such as `~/.mozilla`, Chrome's profile folder, `~/.thunderbird`, `~/Library/Mail`,
+`~/.local/share/keyrings` or KDE's wallet folder, the last two also under a relocated
+`$XDG_DATA_HOME`), outside Copse's own profile folder (`~/.copse` or `$COPSE_DIR`), and the project
+holds fewer than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in
+every chat in this project**. Approving with it ticked stores the folder's canonical path under
 `sandboxReadProjectFolders`, keyed by project root like remembered port binding, so every thread of
 that project reads it from then on, across restarts, and no other project does. It grants only the
 project folder, not also a chat grant, so removing the folder in Settings or turning on Workspace only
@@ -1404,7 +1405,8 @@ Inside an approved folder the overlay denies credential names: `.env`, `.env.*`,
 keystore suffixes (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.asc`, `.p8`),
 `id_*`, `*secret*`, `*credential*`, `.npmrc`, `.netrc` and the other `SENSITIVE_BASENAMES`, browser and
 keyring stores (`logins.json`, `key4.db`, `cookies.sqlite`, `Login Data`, `Cookies`, `Local State`,
-`*.keyring`, `*.keychain-db`), and the
+`Extension Cookies`, Safari's `*.binarycookies`, `*.keyring`, `*.keychain-db`, KDE's `*.kwl`), and
+the
 `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and other credential directories at any depth, all in
 any letter case. The list is a superset of what `sensitiveTargetReason` calls a credential, and a
 test holds the two together.
