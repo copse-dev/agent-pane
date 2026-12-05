@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import type { MobilePlanReview } from '../../../shared/mobile-chat.ts'
 import {
   HostPhoneMessages,
+  NewThreadRefused,
   type PhoneTurnInput,
   type ThreadRefusal,
 } from './host-phone-messages.ts'
@@ -17,6 +18,10 @@ interface State {
   holds?: boolean
   /** The id `create` gives a new thread; it throws when unset. */
   created?: string
+  /** Makes `create` fail its checkout with this message. */
+  checkoutFails?: string
+  /** Why a new thread could not run here, as `startRefusal` answers. */
+  startRefusal?: ThreadRefusal
   /** The revision of the plan each thread has now. */
   planRevisions?: Record<string, number>
 }
@@ -24,11 +29,13 @@ interface State {
 function messages(state: State): {
   phone: HostPhoneMessages
   runs: string[]
+  creates: string[]
   finish: () => void
   logs: string[]
 } {
   const runs: string[] = []
   const logs: string[] = []
+  const creates: string[] = []
   let release: (() => void) | null = null
   const phone = new HostPhoneMessages({
     busy: (): boolean => state.busy,
@@ -43,10 +50,15 @@ function messages(state: State): {
           ? (state.refusals?.[threadId] ?? null)
           : 'plan-changed',
       ),
-    create: (): Promise<string> =>
-      state.created === undefined
+    startRefusal: (): ThreadRefusal => state.startRefusal ?? null,
+    create: (_projectId: string, prompt: string): Promise<string> => {
+      creates.push(prompt)
+      if (state.checkoutFails !== undefined)
+        return Promise.reject(new NewThreadRefused(state.checkoutFails))
+      return state.created === undefined
         ? Promise.reject(new Error('disk full'))
-        : Promise.resolve(state.created),
+        : Promise.resolve(state.created)
+    },
     run: (_projectId: string, threadId: string, input: PhoneTurnInput): Promise<'ran' | 'busy'> => {
       const text = input.image === undefined ? input.text : `${input.text}+image`
       if (state.takenOnce === true) {
@@ -71,6 +83,7 @@ function messages(state: State): {
   return {
     phone,
     runs,
+    creates,
     logs,
     finish: (): void => {
       release?.()
@@ -183,6 +196,53 @@ describe('HostPhoneMessages', () => {
     await settle()
     assert.deepEqual(runs, [])
     assert.match(logs.join('\n'), /disk full/)
+  })
+
+  it("makes no thread for a new chat whose default model can't run here", async () => {
+    const { phone, runs, creates } = messages({
+      busy: false,
+      created: 'new1',
+      startRefusal: 'model-elsewhere',
+    })
+    for (let attempt = 0; attempt < 3; attempt++) {
+      assert.deepEqual(await phone.submit({ projectId: 'p1', threadId: null, text: 'hello' }), {
+        ok: false,
+        error: "Open Copse on the desktop to use this thread's model.",
+      })
+    }
+    await settle()
+    assert.deepEqual(creates, [])
+    assert.deepEqual(runs, [])
+  })
+
+  it('runs a few new chats at once, and refuses more until one finishes', async () => {
+    const state: State = { busy: false, holds: false, created: 'new1' }
+    const { phone, finish } = messages(state)
+    for (const id of ['new1', 'new2', 'new3']) {
+      state.created = id
+      assert.equal((await phone.submit({ projectId: 'p1', threadId: null, text: id })).ok, true)
+    }
+    state.created = 'new4'
+    assert.deepEqual(await phone.submit({ projectId: 'p1', threadId: null, text: 'more' }), {
+      ok: false,
+      error: 'New chats you started are still running. Try again once one has finished.',
+    })
+    finish()
+    await settle()
+    assert.equal((await phone.submit({ projectId: 'p1', threadId: null, text: 'more' })).ok, true)
+  })
+
+  it("tells the sender when a new chat's checkout fails, before saying it was sent", async () => {
+    const { phone, runs } = messages({
+      busy: false,
+      checkoutFails: 'The project checkout is in the middle of a rebase.',
+    })
+    assert.deepEqual(await phone.submit({ projectId: 'p1', threadId: null, text: 'hello' }), {
+      ok: false,
+      error: 'The project checkout is in the middle of a rebase.',
+    })
+    await settle()
+    assert.deepEqual(runs, [])
   })
 
   it('carries an image into the turn, with a default text when none came', async () => {
