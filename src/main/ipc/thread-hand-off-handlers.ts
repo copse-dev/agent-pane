@@ -12,6 +12,7 @@ import {
   type ThreadHandOffDependencies,
 } from '../services/ssh-worker/thread-hand-off.ts'
 import { threadPlacements } from '../services/ssh-worker/thread-placements.ts'
+import type { SeededProject } from '../services/ssh-worker/ssh-worker-seed.ts'
 
 /**
  * Moving a thread to a Copse machine and back (R10 step 1). Behind Copse
@@ -26,21 +27,19 @@ const zBack = z.tuple([id, id])
 const projectSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
+  path: z.string().min(1),
   sshHost: z.string().optional(),
   missing: z.boolean().optional(),
 })
 
 /** A project on this computer, by id; an SSH project's threads already live on its host. */
-export function localProject(
-  projects: unknown,
-  projectId: string,
-): { id: string; name: string } | null {
+export function localProject(projects: unknown, projectId: string): SeededProject | null {
   if (!Array.isArray(projects)) return null
   for (const entry of projects) {
     const parsed = projectSchema.safeParse(entry)
     if (!parsed.success || parsed.data.id !== projectId) continue
     if (parsed.data.sshHost !== undefined || parsed.data.missing === true) return null
-    return { id: parsed.data.id, name: parsed.data.name }
+    return { id: parsed.data.id, name: parsed.data.name, path: parsed.data.path }
   }
   return null
 }

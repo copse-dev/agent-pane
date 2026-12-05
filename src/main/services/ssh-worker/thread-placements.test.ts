@@ -23,6 +23,30 @@ describe('thread placements', () => {
     assert.equal(threadPlacementOf('local', 't2', placements), null)
   })
 
+  it('keeps the checkout that went with a thread, and drops a malformed one', () => {
+    const checkout = {
+      workspace: '/Users/me/local',
+      branch: 'work',
+      base: 'a'.repeat(40),
+      snapshot: 'b'.repeat(40),
+      setAside: null,
+    }
+    const read = threadPlacements(() => [
+      { projectId: 'local', threadId: 't1', hostId: 'm', root: '/m/t1', placedAt: 1, checkout },
+      {
+        projectId: 'local',
+        threadId: 't2',
+        hostId: 'm',
+        root: '/m/t2',
+        placedAt: 1,
+        checkout: { ...checkout, base: 'HEAD' },
+      },
+    ])
+    assert.deepEqual(read, [
+      { projectId: 'local', threadId: 't1', hostId: 'm', root: '/m/t1', placedAt: 1, checkout },
+    ])
+  })
+
   it('runs a placed thread on its machine, rooted at its checkout there', () => {
     assert.deepEqual(sshTurnPlaceOf(projects, 'local', 't1', placements), {
       hostId: 'machine-a',

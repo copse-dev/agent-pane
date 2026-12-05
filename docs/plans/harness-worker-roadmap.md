@@ -799,6 +799,20 @@ followed by a move out.
    thread's branch (`adoptCarryOut`), then restores what was uncommitted there. A carry-out
    that cannot be adopted (the branch moved here meanwhile) keeps the ref and says so,
    rather than merging.
+   _As built:_ `ssh-worker/thread-checkout-carry.ts`. The folder here is the thread's own
+   checkout, or the project's folder when it has none, which then must be clean since its
+   other threads share it. Moving out bundles the branch with a snapshot commit of what was
+   uncommitted; the machine unpacks it with its own git into `checkouts/<project>/<thread>`
+   on the branch at the base, with the snapshot's files left uncommitted. Here, what was
+   uncommitted is kept under `refs/copse/set-aside/<thread>` and the folder returns to HEAD,
+   so nothing here changes while the thread is away; a move that fails puts it back. Moving
+   back, the machine bundles its whole branch with a snapshot of what it left uncommitted.
+   Here, only plumbing runs (no stash, no hooks): if the folder changed, the branch moved,
+   or the machine's branch does not follow on from it, Copse says so and changes nothing,
+   keeping the machine's work under `refs/copse/runs/<thread>`; otherwise the branch
+   fast-forwards to the machine's commits and the folder takes the machine's working tree.
+   The placement keeps what went out (`checkout`), and taking the thread back removes its
+   checkout there too.
 3. **Turns follow the thread.** A placed thread's turns go to its machine as SSH turns
    rooted at its checkout there, with R3's inference relay, the machine's key switch, and
    approvals as for any SSH host. Behind Experimental, the thread's menu offers "Move to

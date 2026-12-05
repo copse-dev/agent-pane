@@ -472,6 +472,20 @@ export function makeDirArgv(node: RemoteNode, dir: string): string[] {
   return [node.execPath, '-e', MAKE_DIR_JS, dir]
 }
 
+/** Remove a directory there, and everything in it. */
+const REMOVE_DIR_JS = `
+const fs = require('fs')
+const [dir] = process.argv.slice(1)
+fs.promises.rm(dir, { recursive: true, force: true }).catch((error) => {
+  console.error(String(error && error.message))
+  process.exit(4)
+})
+`
+
+export function removeDirArgv(node: RemoteNode, dir: string): string[] {
+  return [node.execPath, '-e', REMOVE_DIR_JS, dir]
+}
+
 /**
  * Take a thread's history off this host once it has gone back to the app,
  * so a later turn there can never start from a stale copy. Exits
