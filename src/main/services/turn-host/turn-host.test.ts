@@ -10,7 +10,10 @@ import {
   type WriterLeaseEnvironment,
 } from '@copse/thread-store/writer-lease.ts'
 import type { Thread } from '@shared/types'
-import { defaultAgentDispatcherDependencies } from '../agent-dispatcher.ts'
+import {
+  type AgentDispatcherDependencies,
+  defaultAgentDispatcherDependencies,
+} from '../agent-dispatcher.ts'
 import { requestApproval } from '../approval.ts'
 import { storageSet } from '../storage/storage.ts'
 import { ToolRegistry } from '../tool-registry.ts'
@@ -86,6 +89,15 @@ function app(): { client: TurnHostClient; sent: HostToApp[]; joined: () => boole
     sent,
     joined: () => joined,
   }
+}
+
+/** The in-process dispatcher, its threads checked out in a worktree as a schedule's run needs. */
+const inWorktree: AgentDispatcherDependencies = {
+  ...defaultAgentDispatcherDependencies,
+  prepareExecutionContext: async (...args) => {
+    const context = await defaultAgentDispatcherDependencies.prepareExecutionContext(...args)
+    return context ? { ...context, checkoutMode: 'worktree' as const } : null
+  },
 }
 
 function host(overrides: Partial<ConstructorParameters<typeof TurnHost>[0]> = {}): {
@@ -397,6 +409,8 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         },
       ],
     )
+    await until(() => peer.sent.at(-1)?.t === 'attached', 'the end of the handover')
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
     // Kept until the app says it saved them: one that exits first loses none.
     assert.equal(pending.size, 1)
     turnHost.handle({ t: 'store-write-saved', seq: 1 }, other.client)
@@ -405,6 +419,27 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(pending.size, 0)
     assert.ok(!existsSync(file), 'handed over once')
     assert.ok(!broadcast.some((m) => m.t === 'store-write'))
+    turnHost.dispose()
+  })
+
+  it('ends the handover only once a scheduled minute under way has recorded its run', async () => {
+    const minute = Promise.withResolvers<undefined>()
+    const { host: turnHost, broadcast } = host({ handedBack: () => minute.promise })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    // The run's records reach the attached app as it writes them.
+    turnHost.storeWrite('config', [{ key: 'automations', value: { lastRunAt: 1 } }])
+    // Every pending callback runs first, so a host that did not wait would have said it.
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.ok(!peer.sent.some((m) => m.t === 'attached'), 'not while the minute runs')
+    minute.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'attached'), 'the end of the handover')
+    assert.ok(
+      broadcast.some((m) => m.t === 'store-write'),
+      'sent before it, as it was written',
+    )
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
     turnHost.dispose()
   })
 
@@ -538,7 +573,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       },
     })
     const peer = app()
+    assert.equal(turnHost.isRetiring, false)
     turnHost.handle({ t: 'hello', version: '9.9.9', protocol: 2 }, peer.client)
+    assert.equal(turnHost.isRetiring, true, 'so it runs no more schedules')
     turnHost.handle(
       {
         t: 'dispatch',
@@ -954,6 +991,175 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
     await until(() => peer.sent.some((message) => message.t === 'stopped-all'), 'stopped-all')
     assert.ok(logged.some((line) => line.includes('agents gone')))
+    turnHost.dispose()
+  })
+
+  it("runs a schedule's turn into the sink it was given, holding the thread meanwhile", async () => {
+    await saveProjectThread('p1', idleThread('sched'))
+    const { host: turnHost, broadcast } = host({ dispatcher: inWorktree })
+    const chunks: string[] = []
+    let claims = 0
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: (_threadId, chunk) => chunks.push(chunk.type) },
+      () => {
+        claims += 1
+        return Promise.resolve(true)
+      },
+    )
+    assert.equal(turnHost.runsThread('p1', 'sched'), true)
+    await assert.rejects(
+      turnHost.runScheduledTurn(
+        {
+          projectId: 'p1',
+          threadId: 'sched',
+          payload: { userContent: 'Again', invokedSkills: [], priorTodos: [] },
+        },
+        { emit: () => undefined },
+        () => Promise.resolve(true),
+      ),
+      /busy|another/i,
+    )
+    assert.equal(await run, true)
+    assert.equal(claims, 1, 'the run claimed its one-use grant')
+    assert.equal(turnHost.runsThread('p1', 'sched'), false)
+    assert.ok(chunks.length > 0, 'the stream went to the sink')
+    assert.ok(broadcast.some((m) => m.t === 'taken' && m.threadId === 'sched'))
+    turnHost.dispose()
+  })
+
+  it("writes a phone's message only once it holds the thread, and leaves a held thread alone", async () => {
+    await saveProjectThread('p1', idleThread('phone'))
+    const { host: turnHost } = host()
+    const request = {
+      projectId: 'p1',
+      threadId: 'phone',
+      payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+    }
+    const order: string[] = []
+    const run = turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push(turnHost.runsThread('p1', 'phone') ? 'held' : 'free')
+      return Promise.resolve(true)
+    })
+    const second = await turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push('second')
+      return Promise.resolve(true)
+    })
+    assert.equal(second, 'busy')
+    assert.equal(await run, 'ran')
+    assert.deepEqual(order, ['held'])
+    assert.equal(turnHost.runsThread('p1', 'phone'), false)
+    turnHost.dispose()
+  })
+
+  it("leaves a phone's message unwritten while another process holds the thread", async () => {
+    await saveProjectThread('p1', idleThread('phone-held'))
+    const { host: turnHost } = host()
+    const result = await turnHost.runPhoneTurn(
+      {
+        projectId: 'p1',
+        threadId: 'phone-held',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+      () => Promise.resolve(false),
+    )
+    assert.equal(result, 'busy')
+    assert.equal(turnHost.runsThread('p1', 'phone-held'), false, 'the thread is let go')
+    turnHost.dispose()
+  })
+
+  it('keeps a retiring host up while a phone message waits', (context) => {
+    let idle = 0
+    let waiting = true
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), pendingWork: () => waiting })
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    turnHost.retire()
+    context.mock.timers.tick(60_000)
+    assert.equal(idle, 0)
+    waiting = false
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
+  it('runs nothing for a scheduled turn whose grant cannot be claimed', async () => {
+    await saveProjectThread('p1', idleThread('sched-unclaimed'))
+    const { host: turnHost } = host({ dispatcher: inWorktree })
+    const chunks: string[] = []
+    const accepted = await turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-unclaimed',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: (_threadId, chunk) => chunks.push(chunk.type) },
+      () => Promise.resolve(false),
+    )
+    assert.equal(accepted, false)
+    assert.deepEqual(chunks, [], 'a run that could not claim its grant streams nothing')
+    assert.equal(turnHost.runsThread('p1', 'sched-unclaimed'), false)
+    turnHost.dispose()
+  })
+
+  it("fails a scheduled run's background command at once while no app is attached", async () => {
+    await saveProjectThread('p1', idleThread('sched-bg'))
+    const { host: turnHost } = host({ dispatcher: inWorktree })
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-bg',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+      () => Promise.resolve(true),
+    )
+    await assert.rejects(
+      turnHost.tasks.adoptRunning(
+        {
+          projectId: 'p1',
+          threadId: 'sched-bg',
+          handler: 'shell_process',
+          provenance: 'agent',
+          trigger: { kind: 'immediate' },
+          permissionSnapshot: {
+            capturedAt: 1,
+            autoRunSandboxCommands: true,
+            projectSandboxEnabled: false,
+            executionRoot: '/tmp',
+            workspaceTargetKind: 'local',
+          },
+          reapproveOnWake: true,
+          concurrencyClass: 'shell_process',
+          maxAttempts: 1,
+        },
+        'bg-1',
+      ),
+      /while Copse is closed/,
+    )
+    await run
+    turnHost.dispose()
+  })
+
+  it('stays up for the schedules it runs with no app attached', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let holding = true
+    const { host: turnHost } = host({
+      idleMs: 1_000,
+      onIdle: () => (idle += 1),
+      holdsUp: () => holding,
+    })
+    turnHost.left()
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 0)
+    holding = false
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1)
     turnHost.dispose()
   })
 

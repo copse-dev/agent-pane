@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
+  canRequestApproval,
   requestApproval,
   runWithApprovalOwner,
   type ApprovalRequest,
@@ -23,7 +24,12 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
-import { namesOwners, refusesHostChange, refusesOwnerThreads } from './host-store-write-policy.ts'
+import {
+  namesOwners,
+  refusesHostChange,
+  refusesOwnerThreads,
+  spendHostStartedRuns,
+} from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
@@ -86,7 +92,8 @@ export function turnHostLogPath(userDataPath: string): string {
   return join(userDataPath, 'logs', 'turn-host.log')
 }
 
-function startHost(deps: TurnHostLaunchDependencies): void {
+/** Start the profile's host, detached; it outlives the app. */
+export function startTurnHost(deps: TurnHostLaunchDependencies): void {
   mkdirSync(join(deps.userDataPath, 'logs'), { recursive: true })
   const log = openSync(turnHostLogPath(deps.userDataPath), 'a', 0o600)
   const child = (deps.spawn ?? spawn)(
@@ -153,9 +160,10 @@ export function createTurnHostLink(
     settleUncertain: settleInterrupted,
     // Filed under the host turn's thread, so it shows on that thread and on
     // the user's other devices as an in-process turn's prompt does.
-    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> => {
-      return askHostTurnApproval({ projectId, threadId }, request, signal)
-    },
+    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> =>
+      canRequestApproval()
+        ? askHostTurnApproval({ projectId, threadId }, request, signal)
+        : hostApprovalAnswerHere(null),
     // The window's question dialog, filed under the host turn's thread.
     // With no window to ask, or one that closed before an answer, the host
     // keeps the question for the next window rather than taking blanks.
@@ -205,7 +213,7 @@ export async function connectOrStartTurnHost(
   deps: TurnHostLaunchDependencies,
 ): Promise<boolean> {
   if (await link.ensureConnected()) return true
-  startHost(deps)
+  startTurnHost(deps)
   const deadline = Date.now() + (deps.connectWithinMs ?? 60_000)
   while (Date.now() < deadline) {
     await delay(250)
@@ -213,6 +221,19 @@ export async function connectOrStartTurnHost(
   }
   deps.log('[turn-host] the host did not answer; turns run in the app')
   return false
+}
+
+/**
+ * The host's answer from this app: null when no window could ask. Nobody here
+ * answered then, nor when the prompt settled with no one to answer it (as a
+ * quit tears the dialog down, a repeat of the prompt can settle that way): the
+ * approval stays with the host, for a phone or the next app, rather than being
+ * denied for want of a dialog.
+ */
+export function hostApprovalAnswerHere(response: ApprovalResponse | null): HostApprovalAnswer {
+  if (response === null || response.resolution === 'unavailable')
+    return { approved: false, remember: false, resolution: 'window-closed' }
+  return hostApprovalAnswer(response)
 }
 
 /**
@@ -262,7 +283,10 @@ export async function askHostTurnApproval(
   signal: AbortSignal,
 ): Promise<HostApprovalAnswer> {
   const answer = await askForHost(owner, asHostTurnAsks(request), signal)
-  return hostApprovalAnswer({ ...answer, remember: keepsChatGrant(request) && answer.remember })
+  return hostApprovalAnswerHere({
+    ...answer,
+    remember: keepsChatGrant(request) && answer.remember,
+  })
 }
 
 /** What of the window's answer goes back to the host, which logs it. */
@@ -360,7 +384,7 @@ export async function applyHostStoreWrite(
     if (store === 'config') {
       try {
         if (deleted) storageDelete(change.key)
-        else storageSet(change.key, change.value)
+        else storageSet(change.key, spendHostStartedRuns(store, change.key, current, change.value))
       } catch (error) {
         saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
       }

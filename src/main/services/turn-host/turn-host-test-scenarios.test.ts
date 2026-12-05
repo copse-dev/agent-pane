@@ -5,8 +5,12 @@ import type { TestScenarioOp, TestScenarioStatus } from './turn-host-protocol.ts
 import {
   runTestScenarioEverywhere,
   runTestScenarioOp,
+  seedTestScenarios,
   setTestScenarioForwarder,
 } from './turn-host-test-scenarios.ts'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const scenario = { title: 'S', turns: [{ user: 'Hi', responses: [{ text: 'Hello' }] }] }
 
@@ -28,6 +32,29 @@ afterEach(() => {
 })
 
 describe('test scenarios for host turns', () => {
+  it('sets the scenarios an e2e run left for a host started at a quit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-host-scenarios-'))
+    try {
+      const file = join(dir, 'scenarios.json')
+      writeFileSync(file, JSON.stringify([{ scenarioId: 'seeded', scenario }]))
+      await seedTestScenarios(file)
+      assert.equal(mockScenarioStatus('seeded').complete, false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a seed file that is not a list of scenarios', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-host-scenarios-'))
+    try {
+      const file = join(dir, 'scenarios.json')
+      writeFileSync(file, JSON.stringify({ scenarioId: 'seeded', scenario }))
+      await assert.rejects(seedTestScenarios(file), /Unreadable e2e host scenarios/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('sets a scenario here and in the host', async () => {
     const sent: TestScenarioOp[] = []
     setTestScenarioForwarder((op) => {

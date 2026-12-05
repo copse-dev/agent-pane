@@ -83,10 +83,12 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/paired-browser-chat.e2e.ts': {
-    sourceSha256: 'd0db24985d6ce031c57350f62c813f535c6c53307036c4296c9ab0d0f15e28d2',
+    sourceSha256: '9624f7de979588b96c1095de19170948f723c6d435dc5a23a9755550eb5e9d85',
     filenames: [
       'paired-browser-approval-dark.png',
       'paired-browser-approval-light.png',
+      'paired-browser-approval-retry-short-dark.png',
+      'paired-browser-approval-retry-short-light.png',
       'paired-browser-companion-live.png',
       'paired-browser-companion-saved-view.png',
       'paired-browser-plan-comments.png',
@@ -178,8 +180,13 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/settings-provider-hosts.e2e.ts': {
-    sourceSha256: '5d93e4c4bc1f3d05bc4013c85a11157d90a22449000ad5a649af645743726b04',
-    filenames: ['settings-provider-hosts-page-2.png', 'settings-provider-hosts.png'],
+    sourceSha256: '71e7eb052280f9c1f2596e8a96c0729efaa0e5b5611334061f33c012785584e2',
+    filenames: [
+      'settings-provider-hosts-page-2.png',
+      'settings-provider-hosts.png',
+      'settings-provider-hosts-long-list.png',
+      'settings-provider-hosts-long-list-page-2.png',
+    ],
   },
   'tests/e2e/settings-sources-cursor-hooks.e2e.ts': {
     sourceSha256: 'dacbd35c017f031fd4aee1207bf92ee413b35033d164e5f8b04fd1166b7c20e5',

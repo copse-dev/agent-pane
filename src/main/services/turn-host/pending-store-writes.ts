@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { refusesHostChange } from './host-store-write-policy.ts'
@@ -46,6 +46,11 @@ const lineSchema = z.object({
   store: z.string().min(1),
   changes: z.array(changeSchema),
 })
+
+/** Where a profile's host keeps the writes no app has taken yet. */
+export function keptStoreWritesPath(userDataPath: string): string {
+  return join(userDataPath, 'turn-host', 'pending-store-writes.jsonl')
+}
 
 export class PendingStoreWrites {
   private readonly file: string

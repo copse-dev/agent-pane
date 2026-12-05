@@ -15,9 +15,24 @@ import {
 import {
   connectOrStartTurnHost,
   createTurnHostLink,
+  startTurnHost,
   turnHostPath,
+  type TurnHostLaunchDependencies,
 } from './services/turn-host/turn-host-launch.ts'
+import {
+  SCHEDULES_RUN_WHILE_CLOSED_SETTING,
+  schedulesCanRunWhileClosed,
+  schedulesRunAfterQuit,
+} from './services/turn-host/host-schedules.ts'
+import {
+  MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
+  mobileCanStayConnectedWhileClosed,
+  mobileServedAfterQuit,
+} from './services/turn-host/host-mobile.ts'
+import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type { TurnHostLink } from './services/turn-host/turn-host-link.ts'
+import { keptStoreWritesPath } from './services/turn-host/pending-store-writes.ts'
+import { existsSync } from 'node:fs'
 import { setTestScenarioForwarder } from './services/turn-host/turn-host-test-scenarios.ts'
 import type { TurnWorkerConnection } from './services/turn-worker/turn-worker-socket.ts'
 import { initMobileChat } from './services/mobile/mobile-chat.ts'
@@ -271,8 +286,13 @@ import {
   protectedPromptSubmissionIsUnchanged,
   protectedPromptStoredContext,
   ProtectedPromptReviewService,
+  unreviewedPromptSubmission,
   withProtectedPromptText,
 } from './windows/protected-prompt-review.ts'
+import {
+  ordinarySendSkipsReview,
+  protectedConfirmationsEnabled,
+} from './services/protected-confirmations.ts'
 import {
   consumeProtectedPromptMessageAppend,
   hasProtectedPromptMessageAppend,
@@ -332,6 +352,7 @@ import {
 import { recoverIsolatedDesktops } from './services/isolated-desktop/desktop-recovery.ts'
 import { stopAllIsolatedDesktops } from './services/isolated-desktop/desktop-service.ts'
 import {
+  BACKGROUND_PROCESS_HANDLER,
   cancelAllSupervisedBackgroundProcesses,
   hasBackgroundCompletionWake,
   installBackgroundProcessSupervisor,
@@ -504,14 +525,45 @@ function workInFlight(): number {
   return turns.size + getContainerRunService().activeThreadIds().length
 }
 
+/** Whether a background command of this app's own is running (not one a host runs). */
+function appRunsBackgroundCommands(): boolean {
+  return taskSupervisor
+    .list()
+    .some(
+      (task) =>
+        task.handler === BACKGROUND_PROCESS_HANDLER &&
+        task.state === 'running' &&
+        !isHostTask(task),
+    )
+}
+
 /** Threads whose turn the turn host is running for this window. */
 function hostRunningThreadIds(): string[] {
   return turnHostLink?.runningThreadIds() ?? []
 }
 
+/** How long schedules wait at launch for the turn host to hand over what it ran. */
+const HOST_HANDOVER_WAIT_MS = 15_000
+
+/** `promise` settled, or `ms` passed: whichever is first. */
+function settledWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref()
+    void promise
+      .finally(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+      .catch(() => undefined)
+  })
+}
+
 let unattendedQuit = false
 /** This quit hands its turns to workers (set once the quit goes ahead). */
 let quitHandsOff = false
+/** The user chose this quit: not a signal, a fault, or a close nobody answered. */
+let quitAttended = false
 
 /** Tasks whose background command a turn host runs (H7), by project and task id. */
 const hostTaskIds = new Set<string>()
@@ -952,7 +1004,14 @@ app
       },
       developerMode,
     )
-    void resumeMobileCompanion()
+    // With the phones kept connected after a quit, a host may still hold their
+    // port: start once it has let go (R7 step 1), or after the wait.
+    void (
+      mobileCanStayConnectedWhileClosed() &&
+      getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true
+        ? settledWithin(mobileHostAnswered.promise, HOST_HANDOVER_WAIT_MS)
+        : Promise.resolve()
+    ).then(resumeMobileCompanion)
     initUpdatePrompt(win)
     initCloseConfirm(win)
     setCloseConfirmContainerRuns(() => getContainerRunService().activeThreadIds())
@@ -964,6 +1023,21 @@ app
         quitting: isMainWindowQuitting(),
         runningTurns: workInFlight(),
         mobileCompanionEnabled: mobile,
+        // The host serves the phone after a quit (R7) and keeps its turns:
+        // nothing here needs the app, so the close quits as asked. Not on
+        // macOS, where closing the window leaves the app running anyway.
+        hostTakesOver:
+          process.platform !== 'darwin' &&
+          mobileServedAfterQuit({
+            setting: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
+            companionEnabled: mobile,
+          }) &&
+          listRunningThreadIds().length === 0 &&
+          getContainerRunService().activeThreadIds().length === 0 &&
+          (hostRunningThreadIds().length === 0 || continuesTurnsAfterQuit(getSetting)) &&
+          // A command of this app's own (a dev server, say) would stop at the
+          // quit with nobody asked: keep hiding the window while one runs.
+          !appRunsBackgroundCommands(),
       })
       if (detach) {
         // A crashed renderer cannot serve the phone while hidden, so drop it
@@ -1068,35 +1142,41 @@ app
       onClose,
     ): Promise<TurnWorkerConnection | null> =>
       (await connectWorker?.(turn, onMessage, onClose)) ??
-      turnHostLink?.subscribe(turn.threadId, onMessage, onClose) ??
+      attachedHostLink()?.subscribe(turn.threadId, onMessage, onClose) ??
       null
     const foreignTurns = new ForeignTurnFollower(foreignTurnDependencies)
+    const launch = {
+      execPath: process.execPath,
+      hostPath: turnHostPath(),
+      userDataPath: app.getPath('userData'),
+      appVersion: app.getVersion(),
+      packaged: app.isPackaged,
+      env: process.env,
+      log: (line: string): void => {
+        console.log(line)
+      },
+      onThreadTaken: (projectId: string, threadId: string): void => {
+        // The host writes this thread's history now: this process's cached
+        // copy goes stale, and the next turn run here reads it from disk.
+        agentDispatcher.forgetHistory(projectId, threadId)
+        void foreignTurns.follow({ projectId, threadId })
+      },
+      onShellOutput: (chunk: string, taskId: string | null): void => {
+        getMainWindow()?.webContents.send('agent:shell-output', chunk, taskId)
+      },
+      // Settings → Sources shows which nested instructions a host turn activated.
+      onInstructionActivation: recordForeignNestedActivation,
+      // A host turn's subthread start or peer prompt: this window submits it.
+      sendThreadPrompt,
+      // A host turn's background commands keep their task records here (H7).
+      callTaskSupervisor: runHostTaskCall,
+    }
+    // Preparing launch data is inert: a first opt-in during this session can
+    // start the host at quit without opening a connection at launch.
+    scheduleHostLaunch = launch
     if (getSetting<unknown>('turnsRunInHost', false) === true) {
-      const launch = {
-        execPath: process.execPath,
-        hostPath: turnHostPath(),
-        userDataPath: app.getPath('userData'),
-        appVersion: app.getVersion(),
-        packaged: app.isPackaged,
-        env: process.env,
-        log: (line: string): void => {
-          console.log(line)
-        },
-        onThreadTaken: (projectId: string, threadId: string): void => {
-          // The host writes this thread's history now: this process's cached
-          // copy goes stale, and the next turn run here reads it from disk.
-          agentDispatcher.forgetHistory(projectId, threadId)
-          void foreignTurns.follow({ projectId, threadId })
-        },
-        onShellOutput: (chunk: string, taskId: string | null): void => {
-          getMainWindow()?.webContents.send('agent:shell-output', chunk, taskId)
-        },
-        // Settings → Sources shows which nested instructions a host turn activated.
-        onInstructionActivation: recordForeignNestedActivation,
-        // A host turn's subthread start or peer prompt: this window submits it.
-        sendThreadPrompt,
-        // A host turn's background commands keep their task records here (H7).
-        callTaskSupervisor: runHostTaskCall,
+      const hostedLaunch = {
+        ...launch,
         onUnfollowedChunk: ({
           threadId,
           chunk,
@@ -1109,7 +1189,8 @@ app
           getMainWindow()?.webContents.send('agent:chunk', threadId, chunk, stamp)
         },
       }
-      const link = createTurnHostLink(launch)
+      scheduleHostLaunch = hostedLaunch
+      const link = createTurnHostLink(hostedLaunch)
       turnHostLink = link
       // A turn of a thread that runs here has the host let the thread's agent go first.
       setAcpSessionElsewhere(async (threadId) => {
@@ -1125,7 +1206,7 @@ app
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
       sshTurnHosts = createSshTurnHosts(
-        launch,
+        hostedLaunch,
         (message) => {
           foreignTurnDependencies.deliver?.(message)
         },
@@ -1150,7 +1231,18 @@ app
         })
       })
       // Never awaited: turns run in main until the host answers.
-      const hostStarted = connectOrStartTurnHost(link, launch)
+      const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
+      // What the host ran while the app was closed is saved before a schedule is read.
+      getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
+      // Only a host already running can hold the phones' port: not one this launch starts.
+      void link.ensureConnected().then(
+        () => {
+          mobileHostAnswered.resolve(undefined)
+        },
+        () => {
+          mobileHostAnswered.resolve(undefined)
+        },
+      )
       // An e2e run's scripted scenarios are set in the host too, which claims
       // host turns' responses; a test waits for the host before it sends one.
       if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
@@ -1159,6 +1251,35 @@ app
           return link.testScenario(op)
         })
       }
+    }
+    if (
+      getSetting<unknown>('turnsRunInHost', false) !== true &&
+      ((schedulesCanRunWhileClosed() &&
+        getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true) ||
+        (mobileCanStayConnectedWhileClosed() &&
+          getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true) ||
+        existsSync(keptStoreWritesPath(app.getPath('userData'))))
+    ) {
+      // A host left running to fire schedules while the app was closed
+      // (docs/plans/harness-worker-roadmap.md, R6 step 2): attach, so it hands
+      // over what its runs wrote and leaves the schedules to this app. Turns
+      // still run here; nothing is started when no host answers. A profile
+      // that never turned the switch on, and has nothing kept, never connects.
+      const link = createTurnHostLink(launch)
+      // Set before it connects: a run it reports at once is followed on it.
+      scheduleHostLink = link
+      const attached = link.ensureConnected().then((up) => {
+        if (up) return
+        if (scheduleHostLink === link) scheduleHostLink = undefined
+        link.close()
+      })
+      // Its runs' records are saved before a schedule is read, or a run it
+      // made this minute would run again here.
+      getAutomationService().holdTicksUntil(settledWithin(attached, HOST_HANDOVER_WAIT_MS))
+      // A host serving the phones closes its listener before it says attached.
+      void attached.finally(() => {
+        mobileHostAnswered.resolve(undefined)
+      })
     }
     stopFollowingForeignTurns = (): void => {
       foreignTurns.stop()
@@ -1390,25 +1511,28 @@ app
       survivesShutdown: (task) => isHostTask(task) && quitHandsOff && !quitInstallsUpdate(),
       // After a relaunch, a command a host still runs keeps its task running.
       isAlive: async (task) => {
-        if (!turnHostLink || task.processHandleId === undefined) return false
-        const answer = await turnHostLink.process('alive', task.processHandleId, task)
+        const hostLink = attachedHostLink()
+        if (!hostLink || task.processHandleId === undefined) return false
+        const answer = await hostLink.process('alive', task.processHandleId, task)
         if (answer?.ok !== true) return false
         hostTaskIds.add(hostTaskKey(task))
         return true
       },
     })
     setForeignBackgroundProcessStopper(async (task) => {
-      if (!turnHostLink || !isHostTask(task) || task.processHandleId === undefined) return false
-      return (await turnHostLink.process('stop', task.processHandleId, task))?.ok === true
+      const hostLink = attachedHostLink()
+      if (!hostLink || !isHostTask(task) || task.processHandleId === undefined) return false
+      return (await hostLink.process('stop', task.processHandleId, task))?.ok === true
     })
     setForeignBackgroundProcessLogsReader(async (processId, owner) => {
-      if (!turnHostLink?.ready) return null
-      return (await turnHostLink.process('logs', processId, owner))?.logs ?? null
+      const hostLink = attachedHostLink()
+      if (!hostLink?.ready) return null
+      return (await hostLink.process('logs', processId, owner))?.logs ?? null
     })
     disposeContainerRunSupervisor = getContainerRunService().installSupervisor(taskSupervisor)
     disposeDarkFactorySensor = installDarkFactorySensor(taskSupervisor)
     disposeTaskSupervisorEvents = taskSupervisor.subscribe((task) => {
-      if (isHostTask(task)) turnHostLink?.taskChanged(task)
+      if (isHostTask(task)) attachedHostLink()?.taskChanged(task)
       if (!win.isDestroyed()) win.webContents.send('supervisor:changed', task.projectId)
     })
     void taskSupervisor
@@ -2032,17 +2156,24 @@ app
                   )
                 : undefined
             const protectedInputs = await freezeProtectedInputs(projectId, threadId, thread ?? null)
-            const submission = await protectedPromptReview.review(win, {
-              projectId,
-              threadId,
-              content: payload.userContent,
-              ...(payload.model !== undefined ? { model: payload.model } : {}),
-              ...(optimistic?.attachments !== undefined
-                ? { attachments: optimistic.attachments }
-                : {}),
-              context: protectedPromptContext(payload, protectedInputs),
-              kind: 'human',
-            })
+            // Default desktop Send does not show a second window. Machine,
+            // delegated and recovery prompts still go through protected review.
+            const submission = ordinarySendSkipsReview(
+              payload.executionMode,
+              protectedConfirmationsEnabled(),
+            )
+              ? unreviewedPromptSubmission(payload.userContent)
+              : await protectedPromptReview.review(win, {
+                  projectId,
+                  threadId,
+                  content: payload.userContent,
+                  ...(payload.model !== undefined ? { model: payload.model } : {}),
+                  ...(optimistic?.attachments !== undefined
+                    ? { attachments: optimistic.attachments }
+                    : {}),
+                  context: protectedPromptContext(payload, protectedInputs),
+                  kind: 'human',
+                })
             if (!submission) return 'cancelled'
             const reviewedContent = withProtectedPromptText(payload.userContent, submission.text)
             const preserveOptimisticDisplay =
@@ -2270,7 +2401,8 @@ app
       // SSH host's worker. Send-now keeps the host's approvals, so it reaches
       // only a turn sent there.
       if (reason !== 'send_now') {
-        turnHostLink?.stop(threadId)
+        // A scheduled run the host fired while the app was closed stops there too.
+        attachedHostLink()?.stop(threadId)
         sshTurnHosts?.stopAgent(threadId)
       } else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
     })
@@ -2637,6 +2769,23 @@ let listActiveTurns: (() => HandOffTarget[]) | undefined
 let stopFollowingForeignTurns: (() => void) | undefined
 /** The line to the resident turn host, when `turnsRunInHost` is on. */
 let turnHostLink: TurnHostLink | undefined
+/**
+ * A line to a host left running for schedules (R6 step 2), when `turnsRunInHost`
+ * is off: it hands over what its runs wrote, and no turns are sent on it.
+ */
+let scheduleHostLink: TurnHostLink | undefined
+/** The line to the profile's host, whichever mode attached it. */
+function attachedHostLink(): TurnHostLink | undefined {
+  return turnHostLink ?? scheduleHostLink
+}
+/** How to start the profile's host, for schedules after a quit the user chose. */
+let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
+/**
+ * Settles once a host already running at launch has answered `attach`, which
+ * it does only after closing a phone listener it held while the app was
+ * closed (R7 step 1), or once none answered.
+ */
+const mobileHostAnswered = Promise.withResolvers<undefined>()
 /** SSH projects' turn hosts, when `turnsRunInHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
@@ -2703,6 +2852,27 @@ async function cleanupBeforeQuit(): Promise<void> {
   perfDumpCounters('quit')
   flushPerfTrace()
   getAutomationService().stop()
+  // After a quit the user chose, the profile's host fires the schedules (R6
+  // step 2) and serves the paired phones (R7 step 1) until the app is back,
+  // if the user asked. It waits for this process to be gone before either.
+  if (
+    quitAttended &&
+    !quitInstallsUpdate() &&
+    scheduleHostLaunch !== undefined &&
+    hostLink?.ready !== true &&
+    scheduleHostLink?.ready !== true &&
+    (schedulesRunAfterQuit({
+      setting: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
+      pluginEnabled: getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
+      hasEnabledSchedules: getAutomationService().hasEnabledSchedules(),
+    }) ||
+      mobileServedAfterQuit({
+        setting: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
+        companionEnabled: getMobileCompanionState().enabled,
+      }))
+  ) {
+    startTurnHost(scheduleHostLaunch)
+  }
   getBranchCiAutomationService().stop()
   await stopMobileCompanion()
   await stopPluginClientApi()
@@ -2717,6 +2887,7 @@ async function cleanupBeforeQuit(): Promise<void> {
   await taskSupervisor.shutdown()
   // Open until here, so cancelling a host turn's background commands reached the host.
   hostLink?.close()
+  scheduleHostLink?.close()
   disposeContainerRunSupervisor?.()
   disposeContainerRunSupervisor = undefined
   disposeBackgroundProcessSupervisor?.()
@@ -2761,7 +2932,8 @@ app.on('before-quit', (event) => {
   // them, so the next launch does not continue them (unless the updater asked).
   // A signal, a fault, or a close nobody answered (the renderer went away or
   // the prompt timed out) has nobody at the keyboard, so it stops them too.
-  quitHandsOff = !unattendedQuit && !closeWentUnanswered() && continuesTurnsAfterQuit(getSetting)
+  quitAttended = !unattendedQuit && !closeWentUnanswered()
+  quitHandsOff = quitAttended && continuesTurnsAfterQuit(getSetting)
   const runEnded = recordRunEnd(quitHandsOff)
   beginMainWindowQuit()
   destroyAllTerminalSessions()

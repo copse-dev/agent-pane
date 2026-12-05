@@ -88,6 +88,8 @@ export interface SettingsValues {
   localSubagentsEnabled: boolean
   localTodoItemsEnabled: boolean
   continueTurnsAfterQuit: boolean
+  schedulesRunWhileClosed: boolean
+  mobileConnectedWhileClosed: boolean
   postTurnReviewMinChangedLines: number
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>
@@ -172,6 +174,7 @@ export interface SettingsValues {
   turnsRunInHost: boolean
   planModeEnabled: boolean
   githubCredentialBrokerEnabled: boolean
+  protectedConfirmationsEnabled: boolean
   advisorModel: string
   orchestrationStrategyEnabled: boolean
   orchestrationWorkerModel: string
@@ -272,6 +275,7 @@ export const DEDICATED_SETTING_KEYS = [
   'trustedSshHosts',
   'trustedPackageRegistries',
   'productionTargets',
+  'protectedConfirmationsEnabled',
   'classifierProviders',
   'safetyScreeningClassifier',
   'backgroundClassifier',
@@ -304,6 +308,10 @@ export const DEDICATED_SETTING_KEYS = [
   'openRouterPricing',
   'modelCardProbeCache',
   'sandboxReadProjectFolders',
+  // Turned on only through a native confirm (`settings:set-schedules-run-while-closed`).
+  'schedulesRunWhileClosed',
+  // Turned on only through a native confirm (`settings:set-mobile-connected-while-closed`).
+  'mobileConnectedWhileClosed',
 ] as const satisfies readonly (keyof SettingsValues)[]
 
 type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]

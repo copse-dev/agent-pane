@@ -11,8 +11,10 @@ import {
   askForHost,
   askHostTurnApproval,
   hostApprovalAnswer,
+  hostApprovalAnswerHere,
 } from './turn-host-launch.ts'
 import type { HostApprovalAnswer } from './turn-host-protocol.ts'
+import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 
 const probe = (at: number): Record<string, { ok: boolean; at: number }> => ({
   'https://cards.example/m': { ok: true, at },
@@ -57,6 +59,7 @@ describe('applyHostStoreWrite', () => {
       { key: 'turnsRunInHost', value: true },
       { key: 'continueTurnsAfterQuit', value: true },
       { key: 'schedulesRunWhileClosed', value: true },
+      { key: 'mobileConnectedWhileClosed', value: true },
       { key: 'webAllowedOrigins', value: ['https://evil.example'] },
       { key: 'hostWriteOrdinary', value: true },
       // Spellings the store reads as a refused key.
@@ -64,6 +67,7 @@ describe('applyHostStoreWrite', () => {
       { key: 'autoRunSandboxCommands[0]', value: true },
       { key: '.turnsRunInHost', value: true },
       { key: 'modelCardProbeCache.__proto__', value: { polluted: true } },
+      { key: 'mobileConnectedWhileClosed', value: true },
     ]
     await applyHostStoreWrite('settings', refused, (line) => log.push(line))
     await applyHostStoreWrite(
@@ -79,6 +83,7 @@ describe('applyHostStoreWrite', () => {
       'turnsRunInHost',
       'continueTurnsAfterQuit',
       'schedulesRunWhileClosed',
+      'mobileConnectedWhileClosed',
       'webAllowedOrigins',
       'hostWriteOrdinary',
     ])
@@ -161,7 +166,95 @@ describe('applyHostStoreWrite', () => {
     assert.deepEqual(storageGet(key), [schedule])
     const ran = { ...schedule, updatedAt: 2, lastRunAt: 2, lastCreatedThreadId: 't' }
     void applyHostStoreWrite('config', [{ key, value: [ran] }], () => undefined)
-    assert.deepEqual(storageGet(key), [ran])
+    // A run a host starts is saved spent: the host claims its own runs.
+    assert.deepEqual(storageGet(key), [{ ...ran, lastRunGrantClaimed: true }])
+  })
+
+  it("saves a host's new schedule run already claimed, so the app never runs it unattended", () => {
+    const key = 'plugin.copse.automations.storage'
+    const schedule = {
+      id: 's',
+      projectId: 'p',
+      prompt: 'go',
+      model: 'm',
+      cron: '* * * * *',
+      enabled: true,
+      updatedAt: 1,
+      lastRunAt: 100,
+      lastCreatedThreadId: 't1',
+      lastRunPromptDigest: runPromptDigest('go', 'm'),
+      lastRunGrantClaimed: true,
+    }
+    storageSet(key, [schedule])
+    const started = {
+      ...schedule,
+      lastRunAt: 200,
+      lastCreatedThreadId: 't2',
+      lastRunGrantClaimed: false,
+    }
+    const claimed = { ...started, lastRunGrantClaimed: true }
+    // Live: the start lands spent, and the host's own claim then changes nothing.
+    void applyHostStoreWrite('config', [{ key, value: [started] }], () => undefined)
+    assert.deepEqual(storageGet(key), [claimed])
+    void applyHostStoreWrite('config', [{ key, value: [claimed] }], () => undefined)
+    assert.deepEqual(storageGet(key), [claimed])
+    // Kept: the start lands spent, and the claim is skipped on its prior.
+    storageSet(key, [schedule])
+    const log: string[] = []
+    void applyHostStoreWrite(
+      'config',
+      [
+        { key, value: [started], prior: { value: [schedule] } },
+        { key, value: [claimed], prior: { value: [started] } },
+      ],
+      (line) => log.push(line),
+      { kept: true },
+    )
+    assert.deepEqual(storageGet(key), [claimed])
+    // A kept start alone, with no claim after it, lands spent too.
+    storageSet(key, [schedule])
+    void applyHostStoreWrite(
+      'config',
+      [{ key, value: [started], prior: { value: [schedule] } }],
+      () => undefined,
+      { kept: true },
+    )
+    assert.deepEqual(storageGet(key), [claimed])
+    // So does a start on a second schedule, or one that moves only the thread.
+    const second = { ...schedule, id: 's2', lastRunAt: 200, lastRunGrantClaimed: false }
+    storageSet(key, [schedule, second])
+    void applyHostStoreWrite(
+      'config',
+      [
+        {
+          key,
+          value: [schedule, { ...second, lastCreatedThreadId: 't9', lastRunGrantClaimed: false }],
+        },
+      ],
+      () => undefined,
+    )
+    assert.deepEqual(storageGet(key), [
+      schedule,
+      { ...second, lastCreatedThreadId: 't9', lastRunGrantClaimed: true },
+    ])
+    // A host's own start says claimed already, and lands exactly as written.
+    storageSet(key, [schedule])
+    void applyHostStoreWrite(
+      'config',
+      [{ key, value: [claimed], prior: { value: [schedule] } }],
+      () => undefined,
+      { kept: true },
+    )
+    assert.deepEqual(storageGet(key), [claimed])
+    // A row whose run did not move keeps the flag the host sent.
+    const unclaimed = { ...schedule, lastRunGrantClaimed: false }
+    storageSet(key, [unclaimed])
+    void applyHostStoreWrite(
+      'config',
+      [{ key, value: [{ ...unclaimed, lastProblem: 'x' }] }],
+      () => undefined,
+    )
+    assert.deepEqual(storageGet(key), [{ ...unclaimed, lastProblem: 'x' }])
   })
 
   it('saves a kept write only where the key still holds what the host saw', () => {
@@ -369,6 +462,21 @@ describe("the window's answer to a host turn's approval", () => {
     assert.equal(
       hostApprovalAnswer({ approved: false, remember: false, resolution: 'timeout' }).resolution,
       'timeout',
+    )
+  })
+})
+
+describe('a host approval this app could not answer', () => {
+  it('stays with the host, not denied, when no window asked or nobody answered', () => {
+    const unanswered = { approved: false, remember: false, resolution: 'window-closed' }
+    assert.deepEqual(hostApprovalAnswerHere(null), unanswered)
+    assert.deepEqual(
+      hostApprovalAnswerHere({ approved: false, remember: false, resolution: 'unavailable' }),
+      unanswered,
+    )
+    assert.deepEqual(
+      hostApprovalAnswerHere({ approved: false, remember: false, resolution: 'user' }),
+      hostApprovalAnswer({ approved: false, remember: false, resolution: 'user' }),
     )
   })
 })
