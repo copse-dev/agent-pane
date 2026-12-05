@@ -33,15 +33,32 @@ import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.
 import { installReadOnlyProfile } from '../turn-worker/worker-profile.ts'
 import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
-import type { TurnHostDependencies } from './turn-host.ts'
+import type { TurnHost, TurnHostDependencies } from './turn-host.ts'
+import type { HostPhoneDecisions } from './host-approvals.ts'
+import {
+  copseAppOpen,
+  HostSchedules,
+  SCHEDULES_RUN_WHILE_CLOSED_SETTING,
+  schedulesRunAfterQuit,
+} from './host-schedules.ts'
+import {
+  HostMobile,
+  MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
+  mobileServedAfterQuit,
+} from './host-mobile.ts'
+import { HostPhoneMessages, type ThreadRefusal } from './host-phone-messages.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import { PendingStoreWrites } from './pending-store-writes.ts'
+import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
+import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
+import { closeInheritedSockets } from './inherited-sockets.ts'
 
 function log(line: string): void {
   process.stderr.write(`[turn-host ${new Date().toISOString()}] ${line}\n`)
 }
 
 async function main(): Promise<number> {
+  // Before anything here opens a socket of its own.
+  closeInheritedSockets()
   quietWorkerEnvironment(process.env)
   const { values } = parseArgs({
     options: {
@@ -79,15 +96,40 @@ async function main(): Promise<number> {
     log('another host already serves this profile')
     return 2
   }
+  // A host still booting does not answer yet: the lock covers it.
+  const lock = await claimHostLock(hostLockPath(userDataPath))
+  if (lock === null) {
+    ready()
+    log('another host is starting for this profile')
+    return 2
+  }
+  try {
+    return await serveProfile(values, userDataPath, version, socketPath, ready, lock)
+  } finally {
+    await lock.release()
+  }
+}
 
+/** The flags the rest of the boot reads. */
+interface HostArgs {
+  packaged: boolean
+  'relay-inference': boolean
+  'commands-unsandboxed': boolean
+}
+
+async function serveProfile(
+  values: HostArgs,
+  userDataPath: string,
+  version: string,
+  socketPath: string,
+  ready: () => void,
+  lock: HostLock,
+): Promise<number> {
   // The profile has to be in place before any module that opens a store loads,
   // so everything past this point is imported dynamically.
   // A turn's writes to shared stores go to the app once the host is up (decision 5).
   // With no app attached, a write waits on disk for the next one (R6 step 1).
-  const pending = await PendingStoreWrites.load(
-    join(userDataPath, 'turn-host', 'pending-store-writes.jsonl'),
-    log,
-  )
+  const pending = await PendingStoreWrites.load(keptStoreWritesPath(userDataPath), log)
   let forward: (store: string, changes: ProfileStoreChange[]) => void = (store, changes) => {
     pending.add(store, changes)
   }
@@ -177,6 +219,10 @@ async function main(): Promise<number> {
   }
 
   const done = Promise.withResolvers<undefined>()
+  // Schedules this host fires while the app is closed (R6 step 2); never on an SSH host.
+  let schedules: HostSchedules | null = null
+  // Paired phones this host serves while the app is closed (R7 step 1); never on an SSH host.
+  let mobile: HostMobile | null = null
   const host = new TurnHost({
     registry: runtime.registry,
     log,
@@ -190,6 +236,7 @@ async function main(): Promise<number> {
       done.resolve(undefined)
     },
     pendingStoreWrites: pending,
+    phoneDecisions: await phoneDecisions(),
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()
@@ -200,6 +247,11 @@ async function main(): Promise<number> {
     ...(await testScenarioDependency()),
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
+    holdsUp: (): boolean => schedules?.holdsUp() === true || mobile?.holdsUp() === true,
+    pendingWork: (): boolean => phoneMessages?.pending === true,
+    handedBack: async (): Promise<void> => {
+      await Promise.all([schedules?.settled(), mobile?.handBack()])
+    },
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.
@@ -245,6 +297,13 @@ async function main(): Promise<number> {
   setShellOutputSink((chunk, taskId) => {
     host.shellOutput(chunk, taskId)
   })
+  // Serving takes the socket path over: only while this host still holds the lock.
+  if (!(await lock.held())) {
+    log('another host took this profile while this one started')
+    host.dispose()
+    await runtime.teardown()
+    return 2
+  }
   const server = await serveTurnHost(
     socketPath,
     (message, client) => {
@@ -255,6 +314,10 @@ async function main(): Promise<number> {
     },
   )
   host.bindBroadcast(server.broadcast)
+  if (relay === undefined) {
+    schedules = await startSchedules(host, userDataPath)
+    mobile = await startMobile(host, userDataPath)
+  }
   ready()
   log(`serving ${socketPath} (version ${version}, pid ${String(process.pid)})`)
 
@@ -263,10 +326,206 @@ async function main(): Promise<number> {
     log('no turns and no app attached: exiting')
     return 0
   } finally {
+    schedules?.stop()
+    await mobile?.stop()
     host.dispose()
     await server.close()
     await runtime.teardown()
   }
+}
+
+/**
+ * Fire the profile's schedules from here while no app is attached and the
+ * user asked for it (R6 step 2). Runs are headless, as the app runs one for a
+ * project no window shows, and each is a turn this host holds.
+ */
+async function startSchedules(host: TurnHost, userDataPath: string): Promise<HostSchedules> {
+  const [
+    { getAutomationService },
+    { getSetting },
+    { getPluginService },
+    { AUTOMATIONS_PLUGIN_ID },
+  ] = await Promise.all([
+    import('../automations/automation-service.ts'),
+    import('../storage/settings.ts'),
+    import('../plugins/plugin-service.ts'),
+    import('@copse/agent/plugins/automations-plugin.ts'),
+  ])
+  const automations = getAutomationService()
+  const runsHere = (projectId: string, threadId: string): boolean =>
+    host.runsThread(projectId, threadId)
+  automations.startWithoutWindow(
+    (request, sink, claim): Promise<boolean> => host.runScheduledTurn(request, sink, claim),
+    runsHere,
+    runsHere,
+    // A schedule on a model this host can't run (a ChatGPT plan, a remote
+    // agent) is left for the app rather than run here anyway.
+    (model): string | null => host.cannotRunModel(model),
+  )
+  const schedules = new HostSchedules({
+    tick: (scheduledFor): Promise<void> => automations.tick(scheduledFor),
+    // A retiring host starts no run: the newer app it makes way for owns them.
+    wanted: (): boolean =>
+      !host.isRetiring &&
+      schedulesRunAfterQuit({
+        setting: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
+        pluginEnabled: getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
+        hasEnabledSchedules: automations.hasEnabledSchedules(),
+      }),
+    appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
+    // An app open without attaching may have changed the schedules: read them fresh.
+    refreshProfile: (): Promise<void> => host.refreshProfile(true),
+    log,
+  })
+  schedules.start()
+  return schedules
+}
+
+/** The registry the phone's Mobile Companion reads, served from here while no app is open (R7). */
+async function phoneDecisions(): Promise<HostPhoneDecisions> {
+  const [
+    { humanDecisions, humanDecisionActor, humanDecisionSource },
+    { trackPendingQuestions },
+    { recordDecision },
+  ] = await Promise.all([
+    import('../human-decisions.ts'),
+    import('../ask-user.ts'),
+    import('../security/decision-log-store.ts'),
+  ])
+  return {
+    decisions: humanDecisions,
+    trackQuestions: trackPendingQuestions,
+    // As the app's prompt logs a phone's answers (ask-user.ts).
+    questionsAnswered: (projectId, threadId, device): void => {
+      recordDecision({
+        projectId,
+        threadId,
+        kind: 'ask-user',
+        actor: humanDecisionActor(device),
+        verdict: 'approved',
+        subject: 'Answered agent questions',
+        source: humanDecisionSource(device),
+      })
+    },
+  }
+}
+
+/** Messages paired phones sent while the app is closed (R7 step 3), once Mobile Companion starts. */
+let phoneMessages: HostPhoneMessages | null = null
+
+/**
+ * Serve the paired phones from here while no app is open and the user asked
+ * for it (R7 step 1). The app's own listener takes over when it attaches.
+ */
+async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMobile> {
+  const [
+    { getSetting },
+    { mobileCompanionEnabled, startHostMobileServer },
+    { setMobileChatSubmitter },
+    { getProjectThread, getThreadMeta, threadDirectoryPath, updateMetaOrThrow },
+    { createHeadlessAutomationRun },
+    { loadThreadSelection },
+    { currentWriterLeaseOwner, readWriterLease },
+  ] = await Promise.all([
+    import('../storage/settings.ts'),
+    import('../mobile/host-mobile-server.ts'),
+    import('../mobile/mobile-chat.ts'),
+    import('../thread-store.ts'),
+    import('../automations/headless-message-assembler.ts'),
+    import('../agent-dispatcher.ts'),
+    import('@copse/thread-store/writer-lease.ts'),
+  ])
+  // A message from the phone runs here as a turn the host holds, as a
+  // schedule's does; its approvals and questions go to the phone.
+  const refusal = async (projectId: string, threadId: string): Promise<ThreadRefusal> => {
+    const meta = await getThreadMeta(projectId, threadId)
+    if (meta === null) return 'missing'
+    if (meta.archivedAt !== undefined) return 'archived'
+    // A thread with no messages and no checkout yet is set up by the app.
+    if (
+      meta.worktreeChoice === undefined &&
+      (await getProjectThread(projectId, threadId))?.messages.length === 0
+    )
+      return 'needs-checkout'
+    // A model this host can't run (a ChatGPT plan, a remote agent) waits for the desktop.
+    const chosen = (await loadThreadSelection(projectId, threadId))?.model
+    const fallback = getSetting<unknown>('model', undefined)
+    const model = chosen ?? (typeof fallback === 'string' ? fallback : undefined)
+    if (model !== undefined && host.cannotRunModel(model) !== null) return 'model-elsewhere'
+    return null
+  }
+  const messages = new HostPhoneMessages({
+    busy: (projectId, threadId): boolean => host.runsThread(projectId, threadId),
+    accepting: (): boolean => !host.isRetiring,
+    refusal,
+    run: async (projectId, threadId, text): Promise<'ran' | 'busy'> => {
+      const run = createHeadlessAutomationRun(projectId, threadId)
+      // The chat's model and reasoning, as the renderer would send them. No
+      // execution mode: the chat's mode lives in the window, so a turn sent
+      // without it runs Copse managed, with Copse's approvals.
+      const selection = await loadThreadSelection(projectId, threadId)
+      const written = { started: false }
+      try {
+        const result = await host.runPhoneTurn(
+          {
+            projectId,
+            threadId,
+            payload: { userContent: text, invokedSkills: [], priorTodos: [], ...selection },
+          },
+          run.host,
+          async (): Promise<boolean> => {
+            // A turn in another process (a turn worker after a quit, an app)
+            // holds the thread's writer lease: write nothing, and wait.
+            const lease = await readWriterLease(threadDirectoryPath(projectId, threadId), threadId)
+            if (lease !== null && lease.owner !== currentWriterLeaseOwner().id) return false
+            // Checked again now the thread is held: it may have changed while the message waited.
+            const refused = await refusal(projectId, threadId)
+            if (refused !== null) throw new Error(`the thread is ${refused}`)
+            written.started = true
+            await run.appendUserMessage(text)
+            await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
+            return true
+          },
+        )
+        if (result === 'busy') return 'busy'
+        await run.flush()
+        // A turn that failed without throwing still shows as failed.
+        await updateMetaOrThrow(projectId, threadId, {
+          status: run.failure() === null ? 'idle' : 'error',
+        })
+        return 'ran'
+      } catch (error) {
+        if (written.started) {
+          await run.flush().catch(() => undefined)
+          await updateMetaOrThrow(projectId, threadId, { status: 'error' }).catch(() => undefined)
+        }
+        throw error
+      }
+    },
+    log,
+  })
+  phoneMessages = messages
+  setMobileChatSubmitter((message) => messages.submit(message))
+  // The phone's Stop ends a turn here as an app's Stop does.
+  const { setMobileRunStopper } = await import('../agent-service.ts')
+  setMobileRunStopper((threadId) => {
+    host.stopThread(threadId)
+  })
+  const mobile = new HostMobile({
+    // A retiring host serves no phone: the newer app it makes way for does.
+    wanted: (): boolean =>
+      !host.isRetiring &&
+      mobileServedAfterQuit({
+        setting: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
+        companionEnabled: mobileCompanionEnabled(),
+      }),
+    appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
+    refreshProfile: (): Promise<void> => host.refreshProfile(true),
+    serve: (): ReturnType<typeof startHostMobileServer> => startHostMobileServer(),
+    log,
+  })
+  mobile.start()
+  return mobile
 }
 
 /**
@@ -275,7 +534,9 @@ async function main(): Promise<number> {
  */
 async function testScenarioDependency(): Promise<Pick<TurnHostDependencies, 'testScenario'>> {
   if (!__COPSE_TEST_SCENARIOS__ || process.env['COPSE_E2E'] !== '1') return {}
-  const { runTestScenarioOp } = await import('./turn-host-test-scenarios.ts')
+  const { runTestScenarioOp, seedTestScenarios } = await import('./turn-host-test-scenarios.ts')
+  const seeded = process.env['COPSE_E2E_HOST_SCENARIOS']
+  if (seeded) await seedTestScenarios(seeded)
   return { testScenario: runTestScenarioOp }
 }
 

@@ -10,7 +10,10 @@ import {
   type WriterLeaseEnvironment,
 } from '@copse/thread-store/writer-lease.ts'
 import type { Thread } from '@shared/types'
-import { defaultAgentDispatcherDependencies } from '../agent-dispatcher.ts'
+import {
+  type AgentDispatcherDependencies,
+  defaultAgentDispatcherDependencies,
+} from '../agent-dispatcher.ts'
 import { requestApproval } from '../approval.ts'
 import { storageSet } from '../storage/storage.ts'
 import { ToolRegistry } from '../tool-registry.ts'
@@ -26,6 +29,10 @@ import { HostInferenceRelay } from './host-inference-relay.ts'
 import { AGENT_BUSY_LIMIT_MS, TurnHost } from './turn-host.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
+import type { ReviewedTurn } from './reviewed-turn.ts'
+
+/** What main's protected review decided, for a prompt with no history or plan. */
+const reviewed = (content: string): ReviewedTurn => ({ content, history: [], plan: null })
 
 let root = ''
 const savedDir = process.env['COPSE_DIR']
@@ -82,6 +89,15 @@ function app(): { client: TurnHostClient; sent: HostToApp[]; joined: () => boole
     sent,
     joined: () => joined,
   }
+}
+
+/** The in-process dispatcher, its threads checked out in a worktree as a schedule's run needs. */
+const inWorktree: AgentDispatcherDependencies = {
+  ...defaultAgentDispatcherDependencies,
+  prepareExecutionContext: async (...args) => {
+    const context = await defaultAgentDispatcherDependencies.prepareExecutionContext(...args)
+    return context ? { ...context, checkoutMode: 'worktree' as const } : null
+  },
 }
 
 function host(overrides: Partial<ConstructorParameters<typeof TurnHost>[0]> = {}): {
@@ -187,7 +203,15 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       ],
     }
     turnHost.handle(
-      { t: 'dispatch', id: 'dk', projectId: 'p1', threadId: 'k', payload: 'Hello', keys },
+      {
+        t: 'dispatch',
+        id: 'dk',
+        projectId: 'p1',
+        threadId: 'k',
+        payload: 'Hello',
+        reviewed: reviewed('Hello'),
+        keys,
+      },
       peer.client,
     )
     await until(() => ended([...peer.sent, ...broadcast], 'dk'), 'the turn')
@@ -202,11 +226,25 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
     turnHost.handle({ t: 'attach' }, peer.client)
     turnHost.handle(
-      { t: 'dispatch', id: 'd1', projectId: 'p1', threadId: 'a', payload: 'Summarise PLAN.md' },
+      {
+        t: 'dispatch',
+        id: 'd1',
+        projectId: 'p1',
+        threadId: 'a',
+        payload: 'Summarise PLAN.md',
+        reviewed: reviewed('Summarise PLAN.md'),
+      },
       peer.client,
     )
     turnHost.handle(
-      { t: 'dispatch', id: 'd2', projectId: 'p1', threadId: 'b', payload: 'List the steps' },
+      {
+        t: 'dispatch',
+        id: 'd2',
+        projectId: 'p1',
+        threadId: 'b',
+        payload: 'List the steps',
+        reviewed: reviewed('List the steps'),
+      },
       peer.client,
     )
     // An attached app hears it with every other attached app.
@@ -222,9 +260,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     }
     for (const threadId of ['a', 'b']) {
       const roles = (await loadThreadMessages('p1', threadId)).map((m) => m.role)
-      // The window saves the user's message before it sends the turn, as it
-      // does for a turn main runs; the host writes the reply.
-      assert.deepEqual(roles, ['assistant'], `thread ${threadId}`)
+      // No optimistic bubble was claimed, so the host accepts the reviewed
+      // prompt under a fresh id, as main does in process, then writes the reply.
+      assert.deepEqual(roles, ['user', 'assistant'], `thread ${threadId}`)
       const meta = (await loadProjectThreadMetas('p1')).find((m) => m.id === threadId)
       assert.equal(meta?.status, 'idle')
       assert.equal(existsSync(join(threadDirectoryPath('p1', threadId), WRITER_LEASE_FILE)), false)
@@ -258,7 +296,14 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, first.client)
     turnHost.handle({ t: 'attach' }, first.client)
     turnHost.handle(
-      { t: 'dispatch', id: 'd9', projectId: 'p1', threadId: 'q', payload: 'List files' },
+      {
+        t: 'dispatch',
+        id: 'd9',
+        projectId: 'p1',
+        threadId: 'q',
+        payload: 'List files',
+        reviewed: reviewed('List files'),
+      },
       first.client,
     )
     await until(() => broadcast.some((m) => m.t === 'approval'), 'the prompt')
@@ -310,13 +355,27 @@ describe('TurnHost', { timeout: 30_000 }, () => {
 
     turnHost.handle({ t: 'profile-changed' }, peer.client)
     turnHost.handle(
-      { t: 'dispatch', id: 'd11', projectId: 'p1', threadId: 'w', payload: 'Hello' },
+      {
+        t: 'dispatch',
+        id: 'd11',
+        projectId: 'p1',
+        threadId: 'w',
+        payload: 'Hello',
+        reviewed: reviewed('Hello'),
+      },
       peer.client,
     )
     await until(() => ended(broadcast, 'd11'), 'the turn')
     assert.equal(reloads, 1)
     turnHost.handle(
-      { t: 'dispatch', id: 'd12', projectId: 'p1', threadId: 'w', payload: 'Again' },
+      {
+        t: 'dispatch',
+        id: 'd12',
+        projectId: 'p1',
+        threadId: 'w',
+        payload: 'Again',
+        reviewed: reviewed('Again'),
+      },
       peer.client,
     )
     await until(() => ended(broadcast, 'd12'), 'the second turn')
@@ -328,7 +387,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     const file = join(root, 'pending', 'writes.jsonl')
     const pending = await PendingStoreWrites.load(file, silent)
     const { host: turnHost, broadcast } = host({ pendingStoreWrites: pending })
-    turnHost.storeWrite('config', [{ key: 'automations', value: { runs: 1 } }])
+    turnHost.storeWrite('config', [{ key: 'remote-agent-session:t1', value: { runs: 1 } }])
     assert.ok(existsSync(file), 'kept on disk, for a host that exits before an app comes')
     // An app of another version, or one only asking, is not handed them.
     const other = app()
@@ -345,11 +404,13 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         {
           t: 'store-write',
           store: 'config',
-          changes: [{ key: 'automations', value: { runs: 1 } }],
+          changes: [{ key: 'remote-agent-session:t1', value: { runs: 1 } }],
           seq: 1,
         },
       ],
     )
+    await until(() => peer.sent.at(-1)?.t === 'attached', 'the end of the handover')
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
     // Kept until the app says it saved them: one that exits first loses none.
     assert.equal(pending.size, 1)
     turnHost.handle({ t: 'store-write-saved', seq: 1 }, other.client)
@@ -361,13 +422,41 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it('ends the handover only once a scheduled minute under way has recorded its run', async () => {
+    const minute = Promise.withResolvers<undefined>()
+    const { host: turnHost, broadcast } = host({ handedBack: () => minute.promise })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    // The run's records reach the attached app as it writes them.
+    turnHost.storeWrite('config', [{ key: 'automations', value: { lastRunAt: 1 } }])
+    // Every pending callback runs first, so a host that did not wait would have said it.
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.ok(!peer.sent.some((m) => m.t === 'attached'), 'not while the minute runs')
+    minute.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'attached'), 'the end of the handover')
+    assert.ok(
+      broadcast.some((m) => m.t === 'store-write'),
+      'sent before it, as it was written',
+    )
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
+    turnHost.dispose()
+  })
+
   it('says when a quit has stopped every turn it runs', async () => {
     await saveProjectThread('p1', idleThread('q'))
     const { host: turnHost } = host()
     const peer = app()
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
     turnHost.handle(
-      { t: 'dispatch', id: 'dq', projectId: 'p1', threadId: 'q', payload: 'Hello' },
+      {
+        t: 'dispatch',
+        id: 'dq',
+        projectId: 'p1',
+        threadId: 'q',
+        payload: 'Hello',
+        reviewed: reviewed('Hello'),
+      },
       peer.client,
     )
     turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
@@ -391,6 +480,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       projectId: 'p1',
       threadId: 'g',
       payload: 'Hello',
+      reviewed: reviewed('Hello'),
     }
     turnHost.handle(dispatch, peer.client)
     await until(() => ended(peer.sent, 'd7'), 'the turn')
@@ -407,7 +497,11 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         ['never-sent', 'unknown'],
       ],
     )
-    assert.equal((await loadThreadMessages('p1', 'g')).length, 1, 'one reply, not two')
+    assert.deepEqual(
+      (await loadThreadMessages('p1', 'g')).map((message) => message.role),
+      ['user', 'assistant'],
+      'one prompt and one reply, not two',
+    )
     turnHost.dispose()
   })
 
@@ -425,7 +519,14 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       peer.client,
     )
     turnHost.handle(
-      { t: 'dispatch', id: 'd-s', projectId: 'p1', threadId: 's', payload: 'Hello scripted' },
+      {
+        t: 'dispatch',
+        id: 'd-s',
+        projectId: 'p1',
+        threadId: 's',
+        payload: 'Hello scripted',
+        reviewed: reviewed('Hello scripted'),
+      },
       peer.client,
     )
     await until(() => ended(peer.sent, 'd-s'), 'the scripted turn')
@@ -472,9 +573,18 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       },
     })
     const peer = app()
+    assert.equal(turnHost.isRetiring, false)
     turnHost.handle({ t: 'hello', version: '9.9.9', protocol: 2 }, peer.client)
+    assert.equal(turnHost.isRetiring, true, 'so it runs no more schedules')
     turnHost.handle(
-      { t: 'dispatch', id: 'd3', projectId: 'p1', threadId: 'c', payload: 'Hello' },
+      {
+        t: 'dispatch',
+        id: 'd3',
+        projectId: 'p1',
+        threadId: 'c',
+        payload: 'Hello',
+        reviewed: reviewed('Hello'),
+      },
       peer.client,
     )
     await until(() => peer.sent.some((m) => m.t === 'refused'), 'the refusal')
@@ -493,7 +603,14 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     const peer = app()
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
     turnHost.handle(
-      { t: 'dispatch', id: 'd4', projectId: 'p1', threadId: 'd', payload: 'Hello' },
+      {
+        t: 'dispatch',
+        id: 'd4',
+        projectId: 'p1',
+        threadId: 'd',
+        payload: 'Hello',
+        reviewed: reviewed('Hello'),
+      },
       peer.client,
     )
     turnHost.handle(
@@ -503,6 +620,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         projectId: 'p1',
         threadId: 'e',
         payload: JSON.stringify({ content: 'Hello', model: 'acp:claude-acp' }),
+        reviewed: reviewed('Hello'),
       },
       peer.client,
     )
@@ -529,7 +647,14 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     const peer = app()
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
     turnHost.handle(
-      { t: 'dispatch', id: 'd6', projectId: 'p1', threadId: 'f', payload: 'Hello' },
+      {
+        t: 'dispatch',
+        id: 'd6',
+        projectId: 'p1',
+        threadId: 'f',
+        payload: 'Hello',
+        reviewed: reviewed('Hello'),
+      },
       peer.client,
     )
     await until(() => peer.sent.some((m) => m.t === 'refused' || m.t === 'ended'), 'an answer')
@@ -570,6 +695,40 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(seen[0]?.model, 'claude-sonnet-4-6')
     assert.equal(seen[0].reasoning, 'high')
     assert.equal(seen[0].executionMode, undefined)
+    turnHost.dispose()
+  })
+
+  it("continues an agent's turn once its bridged tool call finished, once per thread", async () => {
+    await saveProjectThread('p1', idleThread('tool'))
+    const prompts: string[] = []
+    const { host: turnHost, broadcast } = host({
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: (...args) => {
+          prompts.push(JSON.stringify(args[1]))
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+    })
+    const completion = {
+      operationId: 'tool-1',
+      owner: { projectId: 'p1', threadId: 'tool' },
+      turnTreeId: 'tool',
+      toolName: 'run_tests',
+      alreadyObserved: (): boolean => false,
+    }
+    const first = turnHost.runToolCompletion(completion, 'The tests passed.')
+    // A second completion for the thread while the first runs is stale.
+    assert.equal(await turnHost.runToolCompletion(completion, 'again'), 'stale')
+    assert.equal(await first, 'completed')
+    assert.equal(prompts.length, 1)
+    assert.ok(prompts[0]?.includes('The tests passed.'))
+    assert.ok(
+      broadcast.some(
+        (message) =>
+          message.t === 'taken' && message.projectId === 'p1' && message.threadId === 'tool',
+      ),
+    )
     turnHost.dispose()
   })
 
@@ -739,6 +898,268 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     now = AGENT_BUSY_LIMIT_MS
     context.mock.timers.tick(1_000)
     assert.equal(idle, 1, 'a tool call the agent never settled does not hold the host for good')
+    turnHost.dispose()
+  })
+
+  it("answers an app's requests about operations, commands and scenarios, with nothing running", async () => {
+    const logged: string[] = []
+    const stoppedAgents: string[] = []
+    const { host: turnHost, broadcast } = host({
+      log: (line) => logged.push(line),
+      stopAgent: (threadId) => stoppedAgents.push(threadId),
+      stopAgentTurns: () => Promise.reject(new Error('agents gone')),
+      testScenario: (op) => {
+        if (op.kind === 'clear') throw new Error('nothing to clear')
+        return undefined
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4 }, peer.client)
+    const answers = (): HostToApp[] => peer.sent.filter((message) => message.t !== 'hello')
+
+    // An operation it never saw, and commands it never started.
+    turnHost.handle({ t: 'status', id: 'never' }, peer.client)
+    const owner = { projectId: 'p1', threadId: 'nobody', processId: 'gone' }
+    turnHost.handle({ t: 'process', id: 'ps', op: 'stop', ...owner }, peer.client)
+    turnHost.handle({ t: 'process', id: 'pa', op: 'alive', ...owner }, peer.client)
+    turnHost.handle({ t: 'process', id: 'pl', op: 'logs', ...owner }, peer.client)
+    turnHost.handle({ t: 'processes', id: 'all' }, peer.client)
+    // A scenario op the host's runner throws on comes back as its error.
+    turnHost.handle(
+      { t: 'test-scenario', id: 'ok', op: { kind: 'status', scenarioId: 's' } },
+      peer.client,
+    )
+    turnHost.handle({ t: 'test-scenario', id: 'bad', op: { kind: 'clear' } }, peer.client)
+    assert.deepEqual(answers(), [
+      { t: 'status', id: 'never', state: 'unknown' },
+      { t: 'process-result', id: 'ps', ok: false },
+      { t: 'process-result', id: 'pa', ok: false },
+      { t: 'process-result', id: 'pl', ok: false, logs: null },
+      { t: 'processes-result', id: 'all', processes: [] },
+      { t: 'test-scenario-result', id: 'ok' },
+      { t: 'test-scenario-result', id: 'bad', error: 'nothing to clear' },
+    ])
+
+    // Late answers to prompts that already settled change nothing.
+    peer.sent.length = 0
+    turnHost.handle(
+      { t: 'approval-answer', id: 'late', response: { approved: true, remember: false } },
+      peer.client,
+    )
+    turnHost.handle({ t: 'review-diff-answer', id: 'late', approved: true }, peer.client)
+    turnHost.handle({ t: 'ssh-prompt-answer', id: 'late', response: { value: '' } }, peer.client)
+    turnHost.handle(
+      { t: 'thread-prompt-answer', id: 'late', result: { ok: true, queued: false } },
+      peer.client,
+    )
+    turnHost.handle({ t: 'ask-user-answer', id: 'late', result: { answers: [] } }, peer.client)
+    turnHost.handle({ t: 'task-call-answer', id: 'late', result: { task: null } }, peer.client)
+    turnHost.handle({ t: 'profile-changed' }, peer.client)
+    // A model call's chunk with no relay to take it.
+    turnHost.handle({ t: 'infer-alive', id: 'no-relay' }, peer.client)
+    assert.deepEqual(peer.sent, [])
+
+    // With no window attached, a host turn cannot prompt another thread.
+    const promptCommand = {
+      projectId: 'p1',
+      sourceThreadId: 'source',
+      thread: idleThread('destination'),
+      text: 'Check the tests',
+    }
+    assert.deepEqual(await turnHost.threadPrompt(promptCommand), {
+      ok: false,
+      error: 'Open the desktop window to send a prompt.',
+    })
+
+    // With one, the window sends it and the host turn gets the window's answer.
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const sent = turnHost.threadPrompt(promptCommand)
+    await until(() => broadcast.some((message) => message.t === 'thread-prompt'), 'the prompt')
+    const prompt = broadcast.find((message) => message.t === 'thread-prompt')
+    assert.ok(prompt?.t === 'thread-prompt')
+    turnHost.handle(
+      { t: 'thread-prompt-answer', id: prompt.id, result: { ok: true, queued: true } },
+      peer.client,
+    )
+    assert.deepEqual(await sent, { ok: true, queued: true })
+
+    // A Stop for a thread with no host turn stops the turn its agent started itself.
+    turnHost.handle({ t: 'stop', threadId: 'nobody' }, peer.client)
+    turnHost.handle({ t: 'stop', threadId: 'nobody', reason: 'quit' }, peer.client)
+    assert.deepEqual(stoppedAgents, ['nobody'])
+    // A quit with nothing running says so, even when the agents could not be stopped.
+    turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
+    await until(() => peer.sent.some((message) => message.t === 'stopped-all'), 'stopped-all')
+    assert.ok(logged.some((line) => line.includes('agents gone')))
+    turnHost.dispose()
+  })
+
+  it("runs a schedule's turn into the sink it was given, holding the thread meanwhile", async () => {
+    await saveProjectThread('p1', idleThread('sched'))
+    const { host: turnHost, broadcast } = host({ dispatcher: inWorktree })
+    const chunks: string[] = []
+    let claims = 0
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: (_threadId, chunk) => chunks.push(chunk.type) },
+      () => {
+        claims += 1
+        return Promise.resolve(true)
+      },
+    )
+    assert.equal(turnHost.runsThread('p1', 'sched'), true)
+    await assert.rejects(
+      turnHost.runScheduledTurn(
+        {
+          projectId: 'p1',
+          threadId: 'sched',
+          payload: { userContent: 'Again', invokedSkills: [], priorTodos: [] },
+        },
+        { emit: () => undefined },
+        () => Promise.resolve(true),
+      ),
+      /busy|another/i,
+    )
+    assert.equal(await run, true)
+    assert.equal(claims, 1, 'the run claimed its one-use grant')
+    assert.equal(turnHost.runsThread('p1', 'sched'), false)
+    assert.ok(chunks.length > 0, 'the stream went to the sink')
+    assert.ok(broadcast.some((m) => m.t === 'taken' && m.threadId === 'sched'))
+    turnHost.dispose()
+  })
+
+  it("writes a phone's message only once it holds the thread, and leaves a held thread alone", async () => {
+    await saveProjectThread('p1', idleThread('phone'))
+    const { host: turnHost } = host()
+    const request = {
+      projectId: 'p1',
+      threadId: 'phone',
+      payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+    }
+    const order: string[] = []
+    const run = turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push(turnHost.runsThread('p1', 'phone') ? 'held' : 'free')
+      return Promise.resolve(true)
+    })
+    const second = await turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push('second')
+      return Promise.resolve(true)
+    })
+    assert.equal(second, 'busy')
+    assert.equal(await run, 'ran')
+    assert.deepEqual(order, ['held'])
+    assert.equal(turnHost.runsThread('p1', 'phone'), false)
+    turnHost.dispose()
+  })
+
+  it("leaves a phone's message unwritten while another process holds the thread", async () => {
+    await saveProjectThread('p1', idleThread('phone-held'))
+    const { host: turnHost } = host()
+    const result = await turnHost.runPhoneTurn(
+      {
+        projectId: 'p1',
+        threadId: 'phone-held',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+      () => Promise.resolve(false),
+    )
+    assert.equal(result, 'busy')
+    assert.equal(turnHost.runsThread('p1', 'phone-held'), false, 'the thread is let go')
+    turnHost.dispose()
+  })
+
+  it('keeps a retiring host up while a phone message waits', (context) => {
+    let idle = 0
+    let waiting = true
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), pendingWork: () => waiting })
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    turnHost.retire()
+    context.mock.timers.tick(60_000)
+    assert.equal(idle, 0)
+    waiting = false
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1)
+    turnHost.dispose()
+  })
+
+  it('runs nothing for a scheduled turn whose grant cannot be claimed', async () => {
+    await saveProjectThread('p1', idleThread('sched-unclaimed'))
+    const { host: turnHost } = host({ dispatcher: inWorktree })
+    const chunks: string[] = []
+    const accepted = await turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-unclaimed',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: (_threadId, chunk) => chunks.push(chunk.type) },
+      () => Promise.resolve(false),
+    )
+    assert.equal(accepted, false)
+    assert.deepEqual(chunks, [], 'a run that could not claim its grant streams nothing')
+    assert.equal(turnHost.runsThread('p1', 'sched-unclaimed'), false)
+    turnHost.dispose()
+  })
+
+  it("fails a scheduled run's background command at once while no app is attached", async () => {
+    await saveProjectThread('p1', idleThread('sched-bg'))
+    const { host: turnHost } = host({ dispatcher: inWorktree })
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-bg',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+      () => Promise.resolve(true),
+    )
+    await assert.rejects(
+      turnHost.tasks.adoptRunning(
+        {
+          projectId: 'p1',
+          threadId: 'sched-bg',
+          handler: 'shell_process',
+          provenance: 'agent',
+          trigger: { kind: 'immediate' },
+          permissionSnapshot: {
+            capturedAt: 1,
+            autoRunSandboxCommands: true,
+            projectSandboxEnabled: false,
+            executionRoot: '/tmp',
+            workspaceTargetKind: 'local',
+          },
+          reapproveOnWake: true,
+          concurrencyClass: 'shell_process',
+          maxAttempts: 1,
+        },
+        'bg-1',
+      ),
+      /while Copse is closed/,
+    )
+    await run
+    turnHost.dispose()
+  })
+
+  it('stays up for the schedules it runs with no app attached', (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let holding = true
+    const { host: turnHost } = host({
+      idleMs: 1_000,
+      onIdle: () => (idle += 1),
+      holdsUp: () => holding,
+    })
+    turnHost.left()
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 0)
+    holding = false
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1)
     turnHost.dispose()
   })
 

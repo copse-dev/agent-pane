@@ -31,6 +31,7 @@ import type {
   ProfileStorePrior,
 } from '../turn-worker/read-only-profile-store.ts'
 import type { SshPromptRequest, SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
+import { reviewedTurnSchema, type ReviewedTurn } from './reviewed-turn.ts'
 import {
   workerCapabilitiesSchema,
   type WorkerCapabilities,
@@ -50,7 +51,9 @@ import {
  *   version, and only turns the host said it can run; a host of another
  *   version finishes what it has and retires.
  * - `dispatch` starts a turn: the same project, thread and raw payload the
- *   window sends main on `agent:run`. The host answers `accepted` once the
+ *   window sends main on `agent:run`, with what main's protected review
+ *   decided (`reviewed-turn.ts`): the approved prompt, the history and plan
+ *   frozen before review, and the bubble acceptance may keep. The host answers `accepted` once the
  *   thread is claimed, or `refused` with a reason, then `ended` when the turn
  *   is over. A refused turn runs in the app as before.
  * - `attach` joins the stream: every chunk and snapshot of every thread the host
@@ -74,6 +77,9 @@ import {
  *   (settings, config) to the app, which owns those files and applies it.
  *   `profile-changed` tells the host the app wrote the profile, so it reads it
  *   again before its next turn starts.
+ * - `attached` ends the host's answer to `attach`: every write the host kept for
+ *   an app while none was attached came before it (R6 step 1), so an app that
+ *   has it holds the profile as the host left it.
  *
  * - `test-scenario` (e2e builds only) sets, releases, clears or reads a scripted
  *   model scenario in the host, where host turns claim their responses; the
@@ -106,6 +112,7 @@ export type AppToHost =
       projectId: string
       threadId: string
       payload: string
+      reviewed: ReviewedTurn
       /** Keys the user leased this host for the turn, so it runs with the app away. */
       keys?: HostKeyLease | undefined
     }
@@ -316,6 +323,7 @@ export type HostToApp =
       /** Set on a write kept while no app was attached: say `store-write-saved` once saved. */
       seq?: number | undefined
     }
+  | { t: 'attached' }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
   | { t: 'instruction-activation'; projectKey: string; threadId: string; names: string[] }
   | ({ t: 'test-scenario-result'; id: string } & TestScenarioResult)
@@ -340,6 +348,8 @@ export const appToHostSchema = z.discriminatedUnion('t', [
     threadId: id,
     // The raw `agent:run` payload; the host parses it as main does.
     payload: z.string(),
+    // What main's protected review decided; the host runs no human prompt without it.
+    reviewed: reviewedTurnSchema,
     keys: z
       .object({
         expiresAt: z.number().int().positive(),
@@ -710,6 +720,7 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
       ...(status === undefined ? {} : { status }),
       ...(error === undefined ? {} : { error }),
     })),
+  z.object({ t: z.literal('attached') }),
   z.object({
     t: z.literal('store-write'),
     store: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
+  canRequestApproval,
   requestApproval,
   runWithApprovalOwner,
   type ApprovalRequest,
@@ -22,6 +23,13 @@ import { knownSecrets } from '../classifiers/classifier-service.ts'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
+import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
+import {
+  namesOwners,
+  refusesHostChange,
+  refusesOwnerThreads,
+  spendHostStartedRuns,
+} from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
@@ -30,7 +38,12 @@ import {
   turnHostSocketPath,
   type HostApprovalAnswer,
 } from './turn-host-protocol.ts'
-import { threadDirectoryPath, loadProjectThreadMetas, updateMeta } from '../thread-store.ts'
+import {
+  getProjectThread,
+  threadDirectoryPath,
+  loadProjectThreadMetas,
+  updateMeta,
+} from '../thread-store.ts'
 
 /**
  * Start the profile's turn host if none answers, and open the app's line to it
@@ -79,7 +92,8 @@ export function turnHostLogPath(userDataPath: string): string {
   return join(userDataPath, 'logs', 'turn-host.log')
 }
 
-function startHost(deps: TurnHostLaunchDependencies): void {
+/** Start the profile's host, detached; it outlives the app. */
+export function startTurnHost(deps: TurnHostLaunchDependencies): void {
   mkdirSync(join(deps.userDataPath, 'logs'), { recursive: true })
   const log = openSync(turnHostLogPath(deps.userDataPath), 'a', 0o600)
   const child = (deps.spawn ?? spawn)(
@@ -146,9 +160,10 @@ export function createTurnHostLink(
     settleUncertain: settleInterrupted,
     // Filed under the host turn's thread, so it shows on that thread and on
     // the user's other devices as an in-process turn's prompt does.
-    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> => {
-      return hostApprovalAnswer(await askForHost({ projectId, threadId }, request, signal))
-    },
+    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> =>
+      canRequestApproval()
+        ? askHostTurnApproval({ projectId, threadId }, request, signal)
+        : hostApprovalAnswerHere(null),
     // The window's question dialog, filed under the host turn's thread.
     // With no window to ask, or one that closed before an answer, the host
     // keeps the question for the next window rather than taking blanks.
@@ -198,7 +213,7 @@ export async function connectOrStartTurnHost(
   deps: TurnHostLaunchDependencies,
 ): Promise<boolean> {
   if (await link.ensureConnected()) return true
-  startHost(deps)
+  startTurnHost(deps)
   const deadline = Date.now() + (deps.connectWithinMs ?? 60_000)
   while (Date.now() < deadline) {
     await delay(250)
@@ -206,6 +221,72 @@ export async function connectOrStartTurnHost(
   }
   deps.log('[turn-host] the host did not answer; turns run in the app')
   return false
+}
+
+/**
+ * The host's answer from this app: null when no window could ask. Nobody here
+ * answered then, nor when the prompt settled with no one to answer it (as a
+ * quit tears the dialog down, a repeat of the prompt can settle that way): the
+ * approval stays with the host, for a phone or the next app, rather than being
+ * denied for want of a dialog.
+ */
+export function hostApprovalAnswerHere(response: ApprovalResponse | null): HostApprovalAnswer {
+  if (response === null || response.resolution === 'unavailable')
+    return { approved: false, remember: false, resolution: 'window-closed' }
+  return hostApprovalAnswer(response)
+}
+
+/**
+ * A host turn's approval as the window asks it. Whatever a host saves for a
+ * remembered answer reaches the profile as a host write, which the app
+ * refuses, so remembering is not offered (as remembering an SSH secret is
+ * not), and neither is keeping a folder readable for the project. A grant the
+ * host keeps in its own memory stays: a read outside the project, approved
+ * for the chat, and a command's turn-tree lease.
+ */
+function asHostTurnAsks(request: ApprovalRequest): ApprovalRequest {
+  const {
+    allowRemember: _allowRemember,
+    rememberLabel: _rememberLabel,
+    rememberDefault: _rememberDefault,
+    rememberSubject: _rememberSubject,
+    approveOnceLabel,
+    ...once
+  } = request
+  if (!keepsChatGrant(request)) return once
+  // "Allow reads for this chat" or "Approve this command".
+  const asked: ApprovalRequest =
+    approveOnceLabel === undefined ? once : { ...once, approveOnceLabel }
+  if (!request.turnTreeLeaseSubject?.startsWith(PROJECT_READ_LEASE)) return asked
+  const {
+    allowTurnTreeLease: _allowLease,
+    turnTreeLeaseLabel: _leaseLabel,
+    turnTreeLeaseDefault: _leaseDefault,
+    turnTreeLeaseSubject: _leaseSubject,
+    ...forChat
+  } = asked
+  return { ...forChat, bodyFooter: READ_OUTSIDE_THREAD_FOOTER }
+}
+
+/** The project-read offer's lease subject (`permission-gate.ts`). */
+const PROJECT_READ_LEASE = 'project-read:'
+
+/** A read outside the project: its chat grant lives in the host's memory. */
+function keepsChatGrant(request: ApprovalRequest): boolean {
+  return request.cause === 'shell-read-outside-project'
+}
+
+/** Ask the window a host turn's approval, as the host gets it back. */
+export async function askHostTurnApproval(
+  owner: { projectId: string; threadId: string },
+  request: ApprovalRequest,
+  signal: AbortSignal,
+): Promise<HostApprovalAnswer> {
+  const answer = await askForHost(owner, asHostTurnAsks(request), signal)
+  return hostApprovalAnswerHere({
+    ...answer,
+    remember: keepsChatGrant(request) && answer.remember,
+  })
 }
 
 /** What of the window's answer goes back to the host, which logs it. */
@@ -236,27 +317,41 @@ export function askForHost(
   )
 }
 
-/**
- * Save a host turn's change to a shared store as the app's own write would be
- * (decision 5). Settings go through their schemas. Keys are never written from
- * here: a host only ever reads them, so a key change from one is refused, as is
- * any store the app does not keep for it.
- */
+/** What `key` holds in the app's copy of `store`; undefined when absent. */
+function currentValue(store: string, key: string): unknown {
+  return store === 'config'
+    ? storageGet(key)
+    : store === 'settings'
+      ? getDecodedSetting(key, z.unknown())
+      : undefined
+}
+
+/** A thread the app has, by its message count. */
+async function threadInStore(
+  projectId: string,
+  threadId: string,
+): Promise<{ messages: number } | null> {
+  const thread = await getProjectThread(projectId, threadId)
+  return thread === null ? null : { messages: thread.messages.length }
+}
+
 /** Whether the key holds what it held when the host made `change`. */
 function stillHolds(store: string, change: ProfileStoreChange): boolean {
   const prior = change.prior ?? {}
-  const now =
-    store === 'config'
-      ? storageGet(change.key)
-      : store === 'settings'
-        ? getDecodedSetting(change.key, z.unknown())
-        : undefined
+  const now = currentValue(store, change.key)
   // Absent reads undefined in both stores; a stored null is a value, as the
   // host records it (`{ value: null }`).
   if (!('value' in prior)) return now === undefined
   return isDeepStrictEqual(now, prior.value)
 }
 
+/**
+ * Save a host turn's change to a shared store as the app's own write would be
+ * (decision 5). Settings go through their schemas. Only what
+ * `host-store-write-policy.ts` allows is saved: a key, a grant or anything else
+ * the user changes only here is refused, as is any store the app does not keep
+ * for a host.
+ */
 export async function applyHostStoreWrite(
   store: string,
   changes: readonly ProfileStoreChange[],
@@ -271,7 +366,13 @@ export async function applyHostStoreWrite(
 ): Promise<void> {
   const saving: Promise<void>[] = []
   for (const change of changes) {
-    if (change.key === 'apiKey' || change.key.startsWith('apiKey.')) {
+    const current = currentValue(store, change.key)
+    if (
+      refusesHostChange(store, change, current) ||
+      // Only the owners wait on the thread store: other writes stay in order.
+      (namesOwners(store, change.key) &&
+        (await refusesOwnerThreads(store, change, current, threadInStore)))
+    ) {
       log(`[turn-host] refused a host write to ${store}.json "${change.key}"`)
       continue
     }
@@ -283,7 +384,7 @@ export async function applyHostStoreWrite(
     if (store === 'config') {
       try {
         if (deleted) storageDelete(change.key)
-        else storageSet(change.key, change.value)
+        else storageSet(change.key, spendHostStartedRuns(store, change.key, current, change.value))
       } catch (error) {
         saving.push(Promise.reject(error instanceof Error ? error : new Error(String(error))))
       }

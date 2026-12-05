@@ -30,6 +30,7 @@
           "keys?",
           "payload",
           "projectId",
+          "reviewed",
           "threadId"
         ],
         "hello": [
@@ -127,6 +128,7 @@
           "request",
           "threadId"
         ],
+        "attached": [],
         "chunk": [
           "chunk",
           "stamp?",

@@ -27,8 +27,8 @@ function fakeApi(result: ForkedHistoryResult | Error = { source: 'copied', messa
     ...base,
     threads: {
       ...base.threads,
-      fork: (projectId: string, source: string, target: string, through?: string) => {
-        forks.push([projectId, source, target, through])
+      fork: (projectId: string, source: string, target: Thread, through?: string) => {
+        forks.push([projectId, source, target.id, through])
         return result instanceof Error ? Promise.reject(result) : Promise.resolve(result)
       },
     },
@@ -155,14 +155,59 @@ test('returns null when there is nothing to fork', async () => {
   assert.equal(forks.length, 0)
 })
 
-test('keeps the fork usable when seeding its provider history fails', async () => {
+test('does not insert copied prompts when main cannot create the fork atomically', async () => {
   const store = createProjectStore()
   const { api } = fakeApi(new Error('disk full'))
   const { threadId } = seedConversation(store)
 
   const result = await forkThread(store, api, threadId)
 
+  assert.equal(result, null)
+  assert.equal(store.getState().activeThreadId, threadId)
+  assert.equal(store.getState().threads.length, 1)
+})
+
+test("shows the fork Main stored, with its canonical prompt, rather than the window's copy", async () => {
+  const store = createProjectStore()
+  const { threadId } = seedConversation(store)
+  const base = createFakeApi()
+  const api: ApiClient = {
+    ...base,
+    threads: {
+      ...base.threads,
+      fork: (_projectId: string, _source: string, target: Thread) => {
+        const [first, ...rest] = target.messages
+        if (!first) throw new Error('empty fork')
+        const thread = { ...target, messages: [{ ...first, content: 'Canonical' }, ...rest] }
+        return Promise.resolve({ source: 'copied', messageCount: 4, thread })
+      },
+    },
+  }
+
+  const result = await forkThread(store, api, threadId)
+
   assert.ok(result)
-  assert.equal(result.history, null)
-  assert.equal(store.getState().activeThreadId, result.threadId)
+  assert.equal(getThread(store, result.threadId).messages[0]?.content, 'Canonical')
+})
+
+test('leaves a fork out of a project the user switched to while it was created', async () => {
+  const store = createProjectStore()
+  const { threadId } = seedConversation(store)
+  const base = createFakeApi()
+  const api: ApiClient = {
+    ...base,
+    threads: {
+      ...base.threads,
+      fork: () => {
+        store.setState({ activeProjectId: 'project-2', threads: [], activeThreadId: null })
+        return Promise.resolve({ source: 'copied', messageCount: 4 })
+      },
+    },
+  }
+
+  const result = await forkThread(store, api, threadId)
+
+  assert.ok(result)
+  assert.deepEqual(store.getState().threads, [])
+  assert.equal(store.getState().activeThreadId, null)
 })
