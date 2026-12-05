@@ -5,12 +5,16 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
+import { decodeWithSchema, safeJsonParse } from './lib/safe-json.mts'
+import { nativeScreenshotOutputs } from './lib/native-screenshot-outputs.mts'
 import {
   assignShards,
+  computePlan,
   computeScreenshotGate,
   computeSelection,
   computeUnitPlan,
   demoScreenshots,
+  extractSpecScreenshots,
   reachableFiles,
   selectDemoSpecs,
   type OracleFiles,
@@ -22,6 +26,83 @@ import {
 } from './lib/screenshot-manifest.mts'
 
 const ORACLE = resolve('scripts/test-oracle.mts')
+
+describe('area-specific native smoke', () => {
+  const spec = 'tests/e2e/acp-inline-visualization.e2e.ts'
+
+  it('discovers both resize captures from the actual spec for oracle and native identity', () => {
+    const source = readFileSync(spec, 'utf8')
+    for (const outputs of [extractSpecScreenshots(source), nativeScreenshotOutputs(spec, source)])
+      for (const name of [
+        'browser-canvas-annotation-resized-narrow.png',
+        'browser-canvas-annotation-resized-expanded.png',
+      ])
+        assert.ok(outputs.includes(name), `${spec} must own ${name}`)
+  })
+
+  it('selects browser and drawing changes but excludes unrelated prompt hashing in the CLI', () => {
+    const outputSchema = z.object({ e2e: z.object({ selected: z.array(z.string()) }) })
+    for (const [file, selected] of [
+      ['src/renderer/views/browser-pane.ts', true],
+      ['src/renderer/drawing/annotation-layer.ts', true],
+      ['src/renderer/drawing/scroll-tracker.ts', true],
+      ['src/main/services/automations/run-prompt-digest.ts', false],
+    ] as const) {
+      const output = execFileSync(process.execPath, [ORACLE, '--json', '--files', file], {
+        encoding: 'utf8',
+      })
+      const result = safeJsonParse(output, decodeWithSchema(outputSchema))
+      assert.ok(result, 'oracle must return valid selection JSON')
+      assert.equal(result.e2e.selected.includes(spec), selected, file)
+    }
+  })
+
+  const files: Record<string, string> = {
+    'tests/e2e/smoke-inventory.json': JSON.stringify({
+      version: 1,
+      areas: [{ prefix: 'src/drawing/', smoke: null, affectedSmoke: [spec] }],
+    }),
+    [spec]: 'export {}',
+    'src/drawing/geometry.ts': 'export const width = 400',
+  }
+  const tree: OracleFiles = {
+    paths: (dir) => Object.keys(files).filter((path) => path.startsWith(dir + '/')),
+    read: (path) => files[path] ?? '',
+    exists: (path) => Object.hasOwn(files, path),
+  }
+
+  it('adds useful smoke without promoting unmapped source to HIGH confidence', () => {
+    const selection = computeSelection(['src/drawing/geometry.ts'], tree)
+    assert.deepEqual(selection.selectedE2e, [spec])
+    assert.deepEqual(selection.unmapped, ['src/drawing/geometry.ts'])
+    assert.equal(selection.confidence, 'low')
+    assert.equal(computePlan(selection).mode, 'full')
+    assert.deepEqual(selection.e2eReasons.get(spec), [
+      'area smoke src/drawing/ for src/drawing/geometry.ts',
+    ])
+  })
+
+  it('keeps inventory edits broad and rejects stale smoke targets', () => {
+    const inventoryChange = computeSelection(['tests/e2e/smoke-inventory.json'], tree)
+    assert.equal(inventoryChange.broad, true)
+    assert.equal(computePlan(inventoryChange).mode, 'full')
+    assert.equal(computeUnitPlan(inventoryChange).mode, 'full')
+    const missingSpec: OracleFiles = {
+      ...tree,
+      paths: (dir) => tree.paths(dir).filter((path) => path !== spec),
+    }
+    assert.throws(() => computeSelection(['src/drawing/geometry.ts'], missingSpec), {
+      message: `Unknown area smoke spec: ${spec}`,
+    })
+    const emptyInventory: OracleFiles = {
+      ...tree,
+      read: (path) => (path === 'tests/e2e/smoke-inventory.json' ? '' : tree.read(path)),
+    }
+    assert.throws(() => computeSelection(['src/drawing/geometry.ts'], emptyInventory), {
+      message: 'Invalid smoke inventory',
+    })
+  })
+})
 
 it('CI plan capture preserves docs-only selection and still detects untracked source', () => {
   const root = mkdtempSync(join(tmpdir(), 'copse-oracle-capture-'))
@@ -386,11 +467,6 @@ describe('test oracle disk readers', () => {
     },
     {
       input: 'tests/e2e/exclusions.json',
-      readers: ['scripts/ci-workflow-invariants.test.ts', 'scripts/small-gate.test.ts'],
-      reason: /reads the CI spec list/,
-    },
-    {
-      input: 'tests/e2e/smoke-inventory.json',
       readers: ['scripts/ci-workflow-invariants.test.ts', 'scripts/small-gate.test.ts'],
       reason: /reads the CI spec list/,
     },
