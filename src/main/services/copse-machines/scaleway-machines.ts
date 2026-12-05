@@ -25,7 +25,6 @@ export const SCALEWAY_ADMIN_PORT = 22
 /** Where the gateway's SSH forward is published on the VM. */
 export const SCALEWAY_MACHINE_SSH_PORT = 2222
 export const DEFAULT_SCALEWAY_TYPE = 'PLAY2-MICRO'
-export const DEFAULT_SCALEWAY_ZONE = 'fr-par-2'
 export const SCALEWAY_IMAGE_LABEL = 'ubuntu_noble'
 export const SCALEWAY_VOLUME_GB = 40
 

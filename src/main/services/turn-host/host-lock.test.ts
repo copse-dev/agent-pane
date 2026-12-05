@@ -23,6 +23,29 @@ describe('the profile host lock', async () => {
     assert.ok(await claimHostLock(path, 200, () => true))
   })
 
+  it('takes over at once a lock whose pid a new process took, as after a restart', async () => {
+    const path = file()
+    let started = '1000'
+    const startOf = (): Promise<string | null> => Promise.resolve(started)
+    assert.ok(await claimHostLock(path, 100, () => true, startOf))
+    assert.equal(readFileSync(path, 'utf8').trim(), '100 1000')
+    // The same process, still there and touching the file: held.
+    assert.equal(await claimHostLock(path, 200, () => true, startOf), null)
+    // The container restarted and pid 100 is now another process.
+    started = '5'
+    assert.ok(await claimHostLock(path, 200, () => true, startOf))
+  })
+
+  it('takes over at once a lock whose holder exited but is not yet reaped', async () => {
+    const path = file()
+    let start: string | null = '1000'
+    const startOf = (): Promise<string | null> => Promise.resolve(start)
+    assert.ok(await claimHostLock(path, 100, () => true, startOf))
+    // A zombie: its pid still answers, but it says no start time.
+    start = null
+    assert.ok(await claimHostLock(path, 200, () => true, startOf))
+  })
+
   it('takes over a lock left by a host that is gone', async () => {
     const path = file()
     assert.ok(await claimHostLock(path, 100, () => true))

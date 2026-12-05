@@ -18,8 +18,10 @@ import { requestApproval } from '../approval.ts'
 import { storageSet } from '../storage/storage.ts'
 import { ToolRegistry } from '../tool-registry.ts'
 import {
+  loadAgentTurnEpoch,
   loadProjectThreadMetas,
   loadThreadMessages,
+  saveAgentTurnEpoch,
   saveProjectThread,
   threadDirectoryPath,
 } from '../thread-store.ts'
@@ -275,6 +277,45 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     const record = await readHostDispatchRecord(threadDirectoryPath('p1', 'a'))
     assert.equal(record?.operationId, 'd1')
     assert.equal(record.state, 'ended')
+    turnHost.dispose()
+  })
+
+  it("runs main's continuation of a turn as a machine turn, under the host's own turn tree", async () => {
+    await saveProjectThread('p1', idleThread('m'))
+    // The host ran this thread's turns, so its turn tree is the one it has.
+    await saveAgentTurnEpoch('p1', 'm', { turnTreeId: 'host-tree', continuationUsed: 0 })
+    const { host: turnHost, broadcast } = host()
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    turnHost.handle(
+      {
+        t: 'dispatch',
+        id: 'dm',
+        projectId: 'p1',
+        threadId: 'm',
+        payload: JSON.stringify({ content: 'Continue', invokedSkills: [], priorTodos: [] }),
+        reviewed: {
+          ...reviewed('Continue'),
+          machine: { operationId: 'op-1', turnTreeId: 'app-tree', display: 'Continuing.' },
+        },
+      },
+      peer.client,
+    )
+    await until(() => ended(broadcast, 'dm'), 'the continuation')
+    const heard = [...peer.sent, ...broadcast].filter((m) => 'id' in m && m.id === 'dm')
+    assert.deepEqual(
+      heard.map((m) => m.t),
+      ['accepted', 'ended'],
+    )
+    const messages = await loadThreadMessages('p1', 'm')
+    assert.deepEqual(
+      messages.map((m) => m.role),
+      ['user', 'assistant'],
+    )
+    // The transcript shows main's line for it, not the model-facing prompt.
+    assert.equal(messages[0]?.content, 'Continuing.')
+    assert.equal((await loadAgentTurnEpoch('p1', 'm'))?.continuationUsed, 1)
     turnHost.dispose()
   })
 
