@@ -219,8 +219,9 @@ describe('Models & agents list', () => {
     assert.equal(codex.querySelector('.acp-row-chip')?.textContent, 'Needs sign-in')
     assert.equal(
       rowEl(list.root, 'agent:claude-acp').querySelector('.acp-row-chip')?.textContent,
-      'Not verified',
+      'Signed in',
     )
+    assert.ok(button(rowEl(list.root, 'agent:claude-acp'), 'Check connection'))
     const openai = rowEl(list.root, 'key:openai')
     assert.match(openai.textContent, /OpenAI API key/)
     assert.match(openai.textContent, /Saved/)
@@ -274,7 +275,89 @@ describe('Models & agents list', () => {
       false,
     )
     await list.refresh()
-    assert.doesNotMatch(rowEl(list.root, 'agent:claude-acp').textContent, /Ready/)
+    row = rowEl(list.root, 'agent:claude-acp')
+    assert.equal(row.querySelector('.acp-row-chip')?.textContent, 'Ready')
+    assert.ok(button(row, 'Recheck connection'))
+    list.reset()
+    await list.refresh()
+    assert.equal(
+      rowEl(list.root, 'agent:claude-acp').querySelector('.acp-row-chip')?.textContent,
+      'Ready',
+    )
+    assert.equal(calls, 2, 'reopening Settings never opens a new agent session')
+    list.reset()
+  })
+
+  it('shows saved connections while CLI status is still pending', async () => {
+    state.agents = [{ id: 'codex-acp', title: 'Codex', command: 'codex-acp', enabled: true }]
+    state.installed.add('codex-acp')
+    const base = stubApi(state)
+    let finishStatus = (): void => undefined
+    const list = createModelsAgentsList({
+      ...base,
+      acp: {
+        ...base.acp,
+        authStatus: () =>
+          new Promise((resolve) => {
+            finishStatus = (): void => {
+              resolve([{ id: 'codex-acp', state: 'signed-in' }])
+            }
+          }),
+        probeAgent: () => assert.fail('Settings must not open a session to check status'),
+      },
+    })
+    document.body.append(list.root)
+    await list.refresh()
+    const status = (): string | null | undefined =>
+      rowEl(list.root, 'agent:codex-acp').querySelector('.acp-row-chip')?.textContent
+    assert.equal(status(), 'Not verified')
+    finishStatus()
+    await settle()
+    assert.equal(status(), 'Signed in')
+    list.reset()
+  })
+
+  it('only forgets verification for an agent whose saved connection changes', async () => {
+    state.agents = [
+      { id: 'one', title: 'One', command: 'first', enabled: true },
+      { id: 'two', title: 'Two', command: 'second', enabled: true },
+    ]
+    const base = stubApi(state)
+    let probes = 0
+    const list = createModelsAgentsList({
+      ...base,
+      acp: {
+        ...base.acp,
+        probeAgent: async () => {
+          probes += 1
+          return { models: null, modes: null }
+        },
+      },
+    })
+    document.body.append(list.root)
+    await list.refresh()
+    for (const id of ['one', 'two']) {
+      button(rowEl(list.root, `agent:${id}`), 'Verify connection').click()
+    }
+    await settle()
+    state.agents = [
+      { id: 'one', title: 'One', command: 'changed', enabled: true },
+      {
+        id: 'two',
+        title: 'Renamed',
+        command: 'second',
+        availableModels: [{ value: 'new', label: 'New' }],
+        enabled: true,
+      },
+    ]
+    list.reset()
+    await list.refresh()
+    assert.equal(
+      rowEl(list.root, 'agent:one').querySelector('.acp-row-chip')?.textContent,
+      'Not verified',
+    )
+    assert.equal(rowEl(list.root, 'agent:two').querySelector('.acp-row-chip')?.textContent, 'Ready')
+    assert.equal(probes, 2)
     list.reset()
   })
 
