@@ -603,7 +603,9 @@ Steps (planned 5 December 2026):
 A machine Copse starts is an SSH host Copse owns (`copse-cloud-workspaces.md` decision 1).
 Everything above the transport is R3 unchanged: the worker installs over SSH, the thread
 lives in the host's store with a mirror on the laptop, and the host's switch "Keep running
-while this computer is closed" is on from the start. What is new is the machine itself:
+while this computer is closed" works as for any SSH host: off until the user turns it on,
+because turning it on sends their API keys to the machine (decided 29 November 2026). What
+is new is the machine itself:
 starting it, fencing its network, limiting what it costs, and tearing it down.
 
 1. **A machine on Docker.** Behind Experimental, Settings gets "Copse machines", with
@@ -617,9 +619,10 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      profile (owner-only), and gives the worker only the public key. The host key is
      pinned when the machine is made, so the first connect never asks.
    - **Registered as an SSH host.** The machine appears in the SSH host list marked as a
-     Copse machine, with its while-closed switch on. Its turns run there through R3.
+     Copse machine. Its turns run there through R3.
    - **Owned and reconciled.** Every resource carries `copse.machine=<id>` and the profile
-     id. Start, stop and teardown can be repeated safely. At launch, Copse lists labelled
+     id. Start, stop and teardown can be repeated safely. Tearing down asks first,
+     natively, because a turn running there goes with it. At launch, Copse lists labelled
      resources that no record names, and offers to tear them down.
 2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
    run's rules (`egress-rules.ts`). The worker reaches the outside only through
