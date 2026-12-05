@@ -20,6 +20,8 @@ import type {
 const BUSY_RETRY_MS = 1_000
 /** Messages one thread may have waiting or running at once. */
 const PER_THREAD_LIMIT = 3
+/** New chats from the phone that may be running at once; each is its own thread. */
+const NEW_CHAT_LIMIT = 3
 
 /** Why the host leaves a thread to the desktop, or null when it can run the message. */
 export type ThreadRefusal = 'missing' | 'archived' | 'model-elsewhere' | 'plan-changed' | null
@@ -48,8 +50,17 @@ export interface HostPhoneMessageDependencies {
     threadId: string,
     planReview: MobilePlanReview | undefined,
   ) => Promise<ThreadRefusal>
-  /** Start a new thread in the project for a message that names none; resolves its id. */
-  create: (projectId: string) => Promise<string>
+  /**
+   * Why a new thread in the project could not run here (its default model), or
+   * null. Checked before one is made, so a refused message leaves no thread.
+   */
+  startRefusal: (projectId: string) => ThreadRefusal
+  /**
+   * Start a new thread in the project for a message that names none, with its
+   * checkout ready, as the app's phone path makes one; resolves its id. Rejects
+   * with what to tell the sender when the checkout fails.
+   */
+  create: (projectId: string, prompt: string) => Promise<string>
   /**
    * Claim the thread, then write the message and run the turn it starts.
    * Resolves `busy`, having written nothing, when a turn took the thread first.
@@ -70,6 +81,11 @@ const REFUSALS: Record<Exclude<ThreadRefusal, null>, string> = {
   'model-elsewhere': "Open Copse on the desktop to use this thread's model.",
 }
 
+const NEW_THREAD_FAILED = 'Copse could not start a new thread. Try sending again.'
+
+/** A new thread whose checkout could not be made; its message is what the sender sees. */
+export class NewThreadRefused extends Error {}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms).unref()
@@ -80,6 +96,8 @@ export class HostPhoneMessages {
   private readonly deps: HostPhoneMessageDependencies
   /** Each thread's last message waiting or running; the next runs after it. */
   private readonly tails = new Map<string, { tail: Promise<void>; count: number }>()
+  /** Threads this started for a new chat whose messages are still waiting or running. */
+  private readonly newChats = new Set<string>()
 
   constructor(deps: HostPhoneMessageDependencies) {
     this.deps = deps
@@ -102,9 +120,19 @@ export class HostPhoneMessages {
     // A new thread has no plan, so no plan review can be current for it.
     if (message.threadId === null && message.planReview !== undefined)
       return { ok: false, error: REFUSALS['plan-changed'] }
-    const threadId = message.threadId ?? (await this.newThread(projectId))
-    if (threadId === null)
-      return { ok: false, error: 'Copse could not start a new thread. Try sending again.' }
+    if (message.threadId === null) {
+      const refused = this.deps.startRefusal(projectId)
+      if (refused !== null) return { ok: false, error: REFUSALS[refused] }
+      if (this.newChats.size >= NEW_CHAT_LIMIT)
+        return {
+          ok: false,
+          error: 'New chats you started are still running. Try again once one has finished.',
+        }
+    }
+    const created = message.threadId === null ? await this.newThread(projectId, input.text) : null
+    if (created !== null && 'error' in created) return { ok: false, error: created.error }
+    const threadId = created?.threadId ?? message.threadId
+    if (threadId === null) return { ok: false, error: NEW_THREAD_FAILED }
     const refusal = await this.deps.refusal(projectId, threadId, message.planReview)
     if (refusal !== null) return { ok: false, error: REFUSALS[refusal] }
     const key = `${projectId}\0${threadId}`
@@ -124,23 +152,29 @@ export class HostPhoneMessages {
       })
     const entry = { tail, count: (before?.count ?? 0) + 1 }
     this.tails.set(key, entry)
+    if (created !== null) this.newChats.add(key)
     void tail.then(() => {
       const current = this.tails.get(key)
       if (current === undefined) return
-      if (current.tail === tail) this.tails.delete(key)
-      else current.count--
+      if (current.tail === tail) {
+        this.tails.delete(key)
+        this.newChats.delete(key)
+      } else current.count--
     })
     return { ok: true, threadId, queued }
   }
 
-  private async newThread(projectId: string): Promise<string | null> {
+  /** A new thread with its checkout, or what to tell the sender, who keeps their draft. */
+  private async newThread(
+    projectId: string,
+    prompt: string,
+  ): Promise<{ threadId: string } | { error: string }> {
     try {
-      return await this.deps.create(projectId)
+      return { threadId: await this.deps.create(projectId, prompt) }
     } catch (error) {
-      this.deps.log(
-        `project ${projectId}: could not start a phone thread: ${error instanceof Error ? error.message : String(error)}`,
-      )
-      return null
+      const reason = error instanceof Error ? error.message : String(error)
+      this.deps.log(`project ${projectId}: could not start a phone thread: ${reason}`)
+      return { error: error instanceof NewThreadRefused ? reason.slice(0, 500) : NEW_THREAD_FAILED }
     }
   }
 

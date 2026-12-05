@@ -633,10 +633,15 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    It now names paired browsers too, and says a message can start a new thread with its own
    worktree and branch. Consent already given stands: it covers turns that run and commands
    that are approved, which can make branches and worktrees already.
-   _As built:_ a message with no thread makes one (`New Thread`, the default model) through
-   the thread store, as the app's phone path does. A blank thread gets its checkout from
-   `prepareThreadCheckout` (`automatic`) once the host holds it, before the first message is
-   written. The image goes into the turn's content and the stored message.
+   _As built:_ new chats and images come from the companion page, on a phone or in a
+   browser; the `/remote/` tab still sends text to an existing thread. A message with no
+   thread makes one (titled from the message, with the default model) through the thread
+   store, as the app's phone path does, and only when the host can run that model. Its
+   checkout from `prepareThreadCheckout` (`automatic`) is ready before the sender hears it
+   was sent, and a failed checkout is told to the sender, who keeps the draft. An existing
+   blank thread gets its checkout once the host holds it; if that fails, the message is kept
+   and the turn shows as failed. At most three new chats run at once. The image goes into
+   the turn's content and the stored message.
 3. **The desktop shell's allowlist comes from the API manifest.** `scripts/build-tauri.mts`
    builds the Tauri sidecar's WebSocket bridge allowlist (a loopback socket with a
    per-launch token, used by the whole desktop renderer) from
