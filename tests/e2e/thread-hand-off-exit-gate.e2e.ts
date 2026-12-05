@@ -256,7 +256,11 @@ describe('moving a thread to a Copse machine and back', function () {
     assert.deepEqual(await bringBack(threadId), { ok: true })
 
     // Here: the machine's commit on the branch, the uncommitted change kept.
-    assert.equal(git(worktree, 'symbolic-ref', '--short', 'HEAD'), branch)
+    // The same branch, though naming the thread may have renamed it since
+    // (`copse/thread-<id>` to `copse/<title>-<id>`).
+    const back = git(worktree, 'symbolic-ref', '--short', 'HEAD')
+    assert.equal(back.slice(back.lastIndexOf('-')), branch.slice(branch.lastIndexOf('-')), back)
+    assert.ok(back.startsWith('copse/'), back)
     assert.deepEqual(git(worktree, 'log', '-3', '--format=%s').split('\n'), [
       'from the machine',
       'committed here',
