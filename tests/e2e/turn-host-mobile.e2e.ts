@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { $, $$, browser, expect } from '@wdio/globals'
+import { $, browser, expect } from '@wdio/globals'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-json.ts'
 import { MOBILE_PORT as PORT } from '../../src/main/services/mobile/mobile-server.ts'
@@ -556,6 +556,19 @@ describe('the shared chat in a browser after Copse closes', function () {
     if (scenarios !== '') rmSync(dirname(scenarios), { recursive: true, force: true })
   })
 
+  /** The open chat shows this one user message, once; says what it shows otherwise. */
+  function expectOnlyUserMessage(shown: string[], text: string): void {
+    assert.equal(shown.length, 1, `user messages shown: ${JSON.stringify(shown)}`)
+    assert.ok(shown[0]?.includes(text), `user messages shown: ${JSON.stringify(shown)}`)
+  }
+
+  /** The user messages the open chat shows, in order. */
+  async function userMessages(): Promise<string[]> {
+    return browser.execute(() =>
+      Array.from(document.querySelectorAll('.msg-user'), (node) => node.textContent.trim()),
+    )
+  }
+
   /** The shared chat's state for one chat, as `/remote/` polls it. */
   function sharedThread(threadId: string): string {
     const query = new URLSearchParams({ project: PROJECT_ID, thread: threadId })
@@ -666,10 +679,10 @@ describe('the shared chat in a browser after Copse closes', function () {
     await $(`.chat-row[data-thread-id="${newThreadId}"]`).waitForExist({ timeout: 60_000 })
     await $(`.chat-row[data-thread-id="${newThreadId}"]`).click()
     await expectAssistantReply(NEW_CHAT_REPLY)
-    await expect($$('.msg-user')).toBeElementsArrayOfSize(1)
+    expectOnlyUserMessage(await userMessages(), NEW_CHAT_PROMPT)
     await $(`.chat-row[data-thread-id="${threadId}"]`).click()
     await expectAssistantReply(FIRST_REPLY)
-    await expect($$('.msg-user')).toBeElementsArrayOfSize(1)
+    expectOnlyUserMessage(await userMessages(), FIRST_PROMPT)
     await saveAppScreenshot('turn-host-shared-chat-after-relaunch.png')
   })
 })
