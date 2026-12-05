@@ -232,6 +232,31 @@ describe('HostPhoneMessages', () => {
     assert.equal((await phone.submit({ projectId: 'p1', threadId: null, text: 'more' })).ok, true)
   })
 
+  it('counts new chats still being made against the limit', async () => {
+    let made = 0
+    const phone = new HostPhoneMessages({
+      busy: (): boolean => false,
+      accepting: (): boolean => true,
+      refusal: (): Promise<ThreadRefusal> => Promise.resolve(null),
+      startRefusal: (): ThreadRefusal => null,
+      // A checkout takes a while; every send arrives before the first is made.
+      create: async (): Promise<string> => {
+        await new Promise((resolve) => setImmediate(resolve))
+        made++
+        return `new${String(made)}`
+      },
+      run: (): Promise<'ran' | 'busy'> => new Promise(() => undefined),
+      log: (): void => undefined,
+    })
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        phone.submit({ projectId: 'p1', threadId: null, text: `chat ${String(index)}` }),
+      ),
+    )
+    assert.equal(results.filter((result) => result.ok).length, 3)
+    assert.equal(made, 3)
+  })
+
   it("tells the sender when a new chat's checkout fails, before saying it was sent", async () => {
     const { phone, runs } = messages({
       busy: false,

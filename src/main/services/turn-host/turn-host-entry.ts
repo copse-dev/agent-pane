@@ -428,6 +428,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     { admitReviewedMobilePlan, setMobileChatSubmitter },
     {
       createThreadWithResult,
+      deleteProjectThread,
       getLatestThreadPlan,
       getProjectThread,
       getThreadMeta,
@@ -516,6 +517,8 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
       try {
         await prepareBlankThread(projectId, threadId, prompt)
       } catch (error) {
+        // The sender keeps the draft to send again: leave no empty thread behind.
+        await deleteProjectThread(projectId, threadId).catch(() => undefined)
         throw new NewThreadRefused(error instanceof Error ? error.message : String(error))
       }
       return threadId
