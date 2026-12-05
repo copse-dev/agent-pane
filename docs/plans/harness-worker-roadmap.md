@@ -637,6 +637,11 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
 4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
    an existing chat and starts a new one, sends a message, approves the command it asks to
    run, and sees the answer. Copse, launched again, shows both chats with each message once.
+   _As built:_ the third case of `tests/e2e/turn-host-mobile.e2e.ts`. It drives the shared
+   chat's own HTTP surface with the paired browser's credentials: `/remote/index.html`, the
+   scoped `/api/remote/state` and `threads:load-messages` read, then a new chat and its
+   approval through `/api/action`. A new chat keeps the title `New Thread` until the app
+   names it.
 
 Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
 client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
