@@ -10,7 +10,11 @@
  * refused, as the app refuses them.
  */
 
-import type { MobileChatRequest, MobileChatResult } from '../../../shared/mobile-chat.ts'
+import type {
+  MobileChatRequest,
+  MobileChatResult,
+  MobilePlanReview,
+} from '../../../shared/mobile-chat.ts'
 
 /** How long the host waits before trying again on a thread a turn still holds. */
 const BUSY_RETRY_MS = 1_000
@@ -18,13 +22,15 @@ const BUSY_RETRY_MS = 1_000
 const PER_THREAD_LIMIT = 3
 
 /** Why the host leaves a thread to the desktop, or null when it can run the message. */
-export type ThreadRefusal = 'missing' | 'archived' | 'model-elsewhere' | null
+export type ThreadRefusal = 'missing' | 'archived' | 'model-elsewhere' | 'plan-changed' | null
 
 /** What one phone message carries into a turn. */
 export interface PhoneTurnInput {
   text: string
   /** A validated `data:image/...` URL, as the mobile server accepts it. */
   image?: string
+  /** The plan revision the sender reviewed, checked again when the turn starts. */
+  planReview?: MobilePlanReview
 }
 
 export interface HostPhoneMessageDependencies {
@@ -32,8 +38,16 @@ export interface HostPhoneMessageDependencies {
   busy: (projectId: string, threadId: string) => boolean
   /** Whether the host can take messages at all: not while it is retiring. */
   accepting: () => boolean
-  /** Whether the host can run a message on this thread. */
-  refusal: (projectId: string, threadId: string) => Promise<ThreadRefusal>
+  /**
+   * Whether the host can run a message on this thread. `planReview` is the plan
+   * revision the sender reviewed, which must still be the thread's, as the app
+   * checks it (`admitReviewedMobilePlan`).
+   */
+  refusal: (
+    projectId: string,
+    threadId: string,
+    planReview: MobilePlanReview | undefined,
+  ) => Promise<ThreadRefusal>
   /** Start a new thread in the project for a message that names none; resolves its id. */
   create: (projectId: string) => Promise<string>
   /**
@@ -52,6 +66,7 @@ type PhoneMessage = MobileChatRequest
 const REFUSALS: Record<Exclude<ThreadRefusal, null>, string> = {
   missing: 'That thread is not on this computer.',
   archived: 'Thread unavailable.',
+  'plan-changed': 'The thread plan changed. Refresh it on your phone and review it before sending.',
   'model-elsewhere': "Open Copse on the desktop to use this thread's model.",
 }
 
@@ -82,11 +97,15 @@ export class HostPhoneMessages {
     const input: PhoneTurnInput = {
       text: message.text || 'Please look at this image.',
       ...(message.image === undefined ? {} : { image: message.image }),
+      ...(message.planReview === undefined ? {} : { planReview: message.planReview }),
     }
+    // A new thread has no plan, so no plan review can be current for it.
+    if (message.threadId === null && message.planReview !== undefined)
+      return { ok: false, error: REFUSALS['plan-changed'] }
     const threadId = message.threadId ?? (await this.newThread(projectId))
     if (threadId === null)
       return { ok: false, error: 'Copse could not start a new thread. Try sending again.' }
-    const refusal = await this.deps.refusal(projectId, threadId)
+    const refusal = await this.deps.refusal(projectId, threadId, message.planReview)
     if (refusal !== null) return { ok: false, error: REFUSALS[refusal] }
     const key = `${projectId}\0${threadId}`
     const before = this.tails.get(key)

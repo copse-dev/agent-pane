@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { readShellChannels, shellChannelsFrom } from './shell-channels.mts'
+import { readShellChannels, shellChannelsFrom, type ShellPlumbing } from './shell-channels.mts'
 
 /** Preloads the ws-bridge bundle does not carry: other windows' own preloads. */
 const OTHER_WINDOWS = new Set(['video-decoder.ts', 'protected-prompt.ts'])
@@ -31,6 +31,16 @@ describe('shell channel allowlist', () => {
     assert.deepEqual(readShellChannels(), preloadLiterals())
   })
 
+  it('reads nothing from the capabilities file, which grants no transport anything', () => {
+    const capabilities: unknown = JSON.parse(
+      readFileSync('docs/remote-client-capabilities.json', 'utf8'),
+    )
+    assert.equal(
+      typeof capabilities === 'object' && capabilities !== null && 'shellPlumbing' in capabilities,
+      false,
+    )
+  })
+
   it('leaves test and other-window channels closed', () => {
     const { invoke } = readShellChannels()
     assert.equal(
@@ -48,8 +58,7 @@ describe('shell channel allowlist', () => {
           send: {},
         },
       })
-    const plumbing = (invoke: string[]): string =>
-      JSON.stringify({ shellPlumbing: { invoke, send: [] } })
+    const plumbing = (invoke: string[]): ShellPlumbing => ({ invoke, send: [] })
     const many = Array.from({ length: 120 }, (_, index) => `a:c${String(index)}`)
     assert.equal(shellChannelsFrom(manifest(many), plumbing(['remote:reply'])).invoke.length, 121)
     assert.throws(() => shellChannelsFrom(manifest(many), plumbing(['a:c1'])), /in the manifest/)
