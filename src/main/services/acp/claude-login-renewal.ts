@@ -124,7 +124,10 @@ function claudeLoginRenewalEligible(
   if (platform !== 'darwin') return false
   if (!input.localSandboxed || input.sandbox?.allowMacOsKeychain !== true) return false
   const env = input.agent.env ?? {}
-  return !OWN_CREDENTIAL_ENV.some((name) => Object.hasOwn(env, name))
+  if (OWN_CREDENTIAL_ENV.some((name) => Object.hasOwn(env, name))) return false
+  // The agent's own spawn inherits Copse's environment, so a CLI override set
+  // there is the agent's CLI too, and the renewal cannot speak for it (#4514).
+  return !process.env['CLAUDE_CODE_EXECUTABLE']
 }
 
 /**
@@ -226,13 +229,17 @@ async function runRenewalOnce(
     const cwd = join(dir, 'cwd')
     const configDir = join(dir, 'config')
     await Promise.all([mkdir(cwd), mkdir(configDir)])
+    const env: NodeJS.ProcessEnv = {
+      ...envForRendererChildProcess(process.env),
+      CLAUDE_CONFIG_DIR: configDir,
+      CLAUDE_SECURESTORAGE_CONFIG_DIR: '',
+    }
+    // This run is unsandboxed: it must run the adapter's bundled CLI that the
+    // writable-path guard checked, never a CLI an inherited override names.
+    delete env['CLAUDE_CODE_EXECUTABLE']
     return await deps.run(target.binary, target.args, {
       cwd,
-      env: {
-        ...envForRendererChildProcess(process.env),
-        CLAUDE_CONFIG_DIR: configDir,
-        CLAUDE_SECURESTORAGE_CONFIG_DIR: '',
-      },
+      env,
       timeoutMs: RENEWAL_TIMEOUT_MS,
     })
   } catch {

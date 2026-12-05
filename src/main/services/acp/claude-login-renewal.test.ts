@@ -193,6 +193,24 @@ describe('renewClaudeLoginIfDue', () => {
     assert.equal(read, false)
   })
 
+  it('refuses, and never forwards, a CLI override in Copse’s own environment', async () => {
+    const saved = process.env['CLAUDE_CODE_EXECUTABLE']
+    try {
+      process.env['CLAUDE_CODE_EXECUTABLE'] = '/tmp/other-claude'
+      const refused = deps()
+      assert.equal(await renewClaudeLoginIfDue(input(), refused.deps), false)
+      assert.equal(await renewClaudeLoginAfterRefusal(input(), refused.deps), false)
+      assert.equal(refused.runs.length, 0)
+      // A renewal already targeted must still run the adapter's bundled CLI.
+      const direct = deps()
+      await renewClaudeLogin({ binary: ADAPTER_BIN, args: CLAUDE_RENEWAL_CLI_ARGS }, direct.deps)
+      assert.equal(direct.runs[0]?.env['CLAUDE_CODE_EXECUTABLE'], undefined)
+    } finally {
+      if (saved === undefined) delete process.env['CLAUDE_CODE_EXECUTABLE']
+      else process.env['CLAUDE_CODE_EXECUTABLE'] = saved
+    }
+  })
+
   it('reports a failed run as not renewed', async () => {
     const { deps: d } = deps({ run: () => Promise.resolve(false) })
     assert.equal(await renewClaudeLoginIfDue(input(), d), false)
