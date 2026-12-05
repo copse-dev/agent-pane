@@ -12,7 +12,11 @@ import {
 } from '../ssh-workspace/connection-manager.ts'
 import { setSshControlDirForTests } from '../ssh-workspace/ssh-paths.ts'
 import type { MachineSshRoutes } from '@shared/machines.ts'
-import { forgetRemovedMachineSshHosts, machineSshReach } from './machine-service.ts'
+import {
+  forgetRemovedMachineSshHosts,
+  machineSshReach,
+  sshHostsRemovedBy,
+} from './machine-service.ts'
 
 /**
  * The SSH reach against the real connection manager and OpenSSH transport,
@@ -118,6 +122,21 @@ describe('forgetRemovedMachineSshHosts', () => {
       })
     } finally {
       await setSetting('machineSshRoutes', previousRoutes)
+      await setSetting('sshWorkspaceHosts', previousHosts)
+    }
+  })
+})
+
+describe('sshHostsRemovedBy', () => {
+  it('names the saved hosts a written list leaves out, and nothing for anything else', async () => {
+    const previousHosts = getSetting<SshWorkspaceHost[]>('sshWorkspaceHosts', [])
+    const other: SshWorkspaceHost = { id: 'other', label: 'Other', host: 'other.example' }
+    try {
+      await setSetting('sshWorkspaceHosts', [HOST, other])
+      assert.deepEqual([...sshHostsRemovedBy([other])], ['dev'])
+      assert.deepEqual([...sshHostsRemovedBy([HOST, other])], [])
+      assert.deepEqual([...sshHostsRemovedBy(undefined)], [], 'no host list, no removal')
+    } finally {
       await setSetting('sshWorkspaceHosts', previousHosts)
     }
   })

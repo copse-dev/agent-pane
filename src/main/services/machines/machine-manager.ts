@@ -461,24 +461,31 @@ export class MachineManager {
     await this.store.saveRoutes(Object.fromEntries([...routes].filter(([id]) => paired.has(id))))
   }
   /**
-   * Mark every route whose saved SSH host is gone. A new host's id comes from
-   * its label, so a host saved later under the same label would otherwise take
-   * over the machine's traffic without the user choosing it. The machine stays
-   * paired, reads as reached through a removed machine, and is reachable again
-   * once it is paired again.
+   * Mark every route through one of the removed SSH hosts `hostIds`. A new
+   * host's id comes from its label, so a host saved later under the same label
+   * would otherwise take over the machine's traffic without the user choosing
+   * it. The ids are fixed when this is called, not when the write queue reaches
+   * it: a host saved again under the same id in the meantime still loses the
+   * route. The machine stays paired, reads as reached through a removed machine,
+   * and is reachable again once it is paired again.
    */
-  forgetRemovedSshHosts(): Promise<void> {
+  forgetSshHosts(hostIds: ReadonlySet<string>): Promise<void> {
+    const removed = new Set(hostIds)
     return this.change(async () => {
-      const reach = this.reach
-      if (!reach) return
       const routes = Object.entries(this.store.routes())
-      const gone = (hostId: string | null): boolean =>
-        hostId !== null && reach.label(hostId) === null
+      const gone = (hostId: string | null): boolean => hostId !== null && removed.has(hostId)
       if (!routes.some(([, hostId]) => gone(hostId))) return
       await this.store.saveRoutes(
         Object.fromEntries(routes.map(([id, hostId]) => [id, gone(hostId) ? null : hostId])),
       )
     })
+  }
+  /** Mark the routes whose saved SSH host is gone now, such as one removed while Copse was closed. */
+  forgetRemovedSshHosts(): Promise<void> {
+    const removed = new Set<string>()
+    for (const hostId of Object.values(this.store.routes()))
+      if (hostId !== null && this.reach?.label(hostId) === null) removed.add(hostId)
+    return this.forgetSshHosts(removed)
   }
   remove(id: string): Promise<MachinesState> {
     return this.change(async () => {

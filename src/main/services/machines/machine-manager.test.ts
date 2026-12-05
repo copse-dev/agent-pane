@@ -757,7 +757,7 @@ test('a removed SSH host leaves its machine unreachable, and a host saved later 
     assert.ok(peerId)
 
     saved.delete('dev')
-    await client.forgetRemovedSshHosts()
+    await client.forgetSshHosts(new Set(['dev']))
     assert.deepEqual(clientStore.routes(), { [peerId]: null }, 'the route is marked, not dropped')
     const removed = client.snapshot().machines[0]
     assert.ok(removed)
@@ -771,7 +771,8 @@ test('a removed SSH host leaves its machine unreachable, and a host saved later 
     assert.equal(client.snapshot().machines[0]?.status, 'unavailable')
     assert.equal(reach.opens.length, opens, 'nothing is forwarded or dialled for a removed route')
 
-    // A host saved later under the same label gets the same id; it must not inherit the route.
+    // A host saved later under the same label gets the same id; it must not
+    // inherit the route, including when Copse next starts.
     saved.add('dev')
     await client.forgetRemovedSshHosts()
     assert.deepEqual(clientStore.routes(), { [peerId]: null })
@@ -782,6 +783,53 @@ test('a removed SSH host leaves its machine unreachable, and a host saved later 
     await client.pair(host.invitation(), 'dev')
     assert.deepEqual(clientStore.routes(), { [peerId]: 'dev' })
     assert.deepEqual(await ask(), ANSWER)
+  } finally {
+    await client.close()
+    await host.close()
+  }
+})
+
+test('a host removed while another machine change holds the queue loses its route, even if saved again first', async () => {
+  const host = new MachineManager(
+    storage(),
+    () => [LOCAL_PROFILE],
+    async () => ANSWER,
+    'Host',
+  )
+  const saved = new Set(['dev'])
+  const reach = forwardingReach({ value: true }, saved)
+  let hold: PromiseWithResolvers<undefined> | null = null
+  const gated: MachineSshReach = {
+    open: async (hostId, remotePort, options) => {
+      if (hold) await hold.promise
+      return reach.open(hostId, remotePort, options)
+    },
+    label: (hostId) => reach.label(hostId),
+  }
+  const clientStore = storage()
+  const client = new MachineManager(
+    clientStore,
+    () => [],
+    async () => ANSWER,
+    'Client',
+    gated,
+  )
+  try {
+    await host.share({ enabled: true, address: '127.0.0.1', port: 0, profileIds: ['local'] })
+    const peerId = (await client.pair(host.invitation(), 'dev')).machines[0]?.id ?? ''
+    assert.ok(peerId)
+
+    // A pairing waiting on its forward holds the write queue.
+    hold = Promise.withResolvers<undefined>()
+    const busy = client.pair(host.invitation(), 'dev')
+    // The host is removed, then saved again under the same id, before the queue moves on.
+    saved.delete('dev')
+    const marking = client.forgetSshHosts(new Set(['dev']))
+    saved.add('dev')
+    hold.resolve(undefined)
+    await busy
+    await marking
+    assert.deepEqual(clientStore.routes(), { [peerId]: null }, 'the removal still ends the route')
   } finally {
     await client.close()
     await host.close()

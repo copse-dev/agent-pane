@@ -1,5 +1,6 @@
 import {
-  forgetRemovedMachineSshHosts,
+  forgetMachineSshHosts,
+  sshHostsRemovedBy,
   syncMachineService,
 } from '../services/machines/machine-service.ts'
 import { REMOTE_SYSTEM_ONE_MODELS_SETTING } from '@shared/machines.ts'
@@ -163,8 +164,6 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   })
   async function syncChangedSettings(changedKeys: ReadonlySet<string>): Promise<void> {
     if (changedKeys.has(REMOTE_SYSTEM_ONE_MODELS_SETTING)) await syncMachineService()
-    // A removed SSH host must not leave a paired machine routed through its id.
-    if (changedKeys.has('sshWorkspaceHosts')) await forgetRemovedMachineSshHosts()
     if (changedKeys.has('alertOnInteraction')) refreshNeedsInputBadge()
     if ([...changedKeys].some((key) => SKILLS_RELOAD_KEYS.has(key))) {
       await initSkillsRegistry()
@@ -192,13 +191,18 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     assertMainFrameSender(event, win)
     return getSettingsSnapshot()
   })
+  // A removed SSH host must not leave a paired machine routed through its id.
+  // Which hosts a write removes is decided before the write, from the list it
+  // writes: a later read could already see a host saved again under that id.
   ipcMain.handle('settings:update', async (event, raw: unknown) => {
     assertMainFrameSender(event, win)
     const parsed = settingsUpdateSchema.parse(raw)
     if (!(await confirmSettingsChange(event.sender, 'Change Copse settings?', parsed)))
       throw new IpcValidationError('Setting change was not confirmed')
+    const removedSshHosts = sshHostsRemovedBy(parsed.sshWorkspaceHosts)
     const changes = await updateSettings(parsed)
     await syncChangedSettings(new Set(Object.keys(changes)))
+    await forgetMachineSshHosts(removedSshHosts)
   })
   ipcMain.handle('settings:set', async (event, key: unknown, value: unknown) => {
     assertMainFrameSender(event, win)
@@ -213,8 +217,11 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       }))
     )
       throw new IpcValidationError('Setting change was not confirmed')
+    const removedSshHosts =
+      k === 'sshWorkspaceHosts' ? sshHostsRemovedBy(parsed) : new Set<string>()
     await setSetting(k, parsed)
     await syncChangedSettings(new Set([k]))
+    await forgetMachineSshHosts(removedSshHosts)
   })
   ipcMain.handle('settings:set-security', async (event, raw: unknown) => {
     assertMainFrameSender(event, win)

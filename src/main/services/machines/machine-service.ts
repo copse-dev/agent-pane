@@ -2,8 +2,9 @@ import { REMOTE_SYSTEM_ONE_MODELS_SETTING, type MachineSshRoutes } from '@shared
 import type { MachineStoreData } from './machine-store.ts'
 import { MachineManager, type MachineSshReach } from './machine-manager.ts'
 import { getSshConnectionManager } from '../ssh-workspace/connection-manager.ts'
-import { findConfiguredSshHost } from '../ssh-workspace/hosts.ts'
+import { findConfiguredSshHost, listConfiguredSshHosts } from '../ssh-workspace/hosts.ts'
 import { getSetting, setSetting } from '../storage/settings.ts'
+import { RENDERER_WRITABLE_SETTING_SCHEMAS } from '../storage/settings-writable.ts'
 import { getSecretCipher, isSecretEncryptionAvailable } from '../storage/secret-cipher.ts'
 import { listClassifierProfiles, invokeClassifierBatch } from '../classifiers/classifier-service.ts'
 import { getExplicitSettingsProfile } from '../storage/settings-context.ts'
@@ -75,11 +76,31 @@ export async function syncMachineService(): Promise<void> {
   else await manager?.close()
 }
 /**
- * The saved SSH hosts changed: mark the paired-machine routes whose host is
- * gone, so a host saved later under the same label never inherits them. Also
- * run at start, for a host removed while Copse was closed. The isolated
+ * The saved SSH host ids that writing `hosts` as `sshWorkspaceHosts` removes,
+ * read before the write; none when `hosts` is not a host list. Taken from the
+ * written list rather than a later read, so a host saved again under the same
+ * id before the routes are marked cannot hide the removal.
+ */
+export function sshHostsRemovedBy(hosts: unknown): Set<string> {
+  const next = RENDERER_WRITABLE_SETTING_SCHEMAS.sshWorkspaceHosts.safeParse(hosts)
+  if (!next.success) return new Set()
+  const kept = new Set(next.data.map((host) => host.id))
+  return new Set(
+    listConfiguredSshHosts()
+      .map((host) => host.id)
+      .filter((id) => !kept.has(id)),
+  )
+}
+/**
+ * Saved SSH hosts were removed: mark the paired-machine routes through them, so
+ * a host saved later under the same label never inherits them. The isolated
  * settings profile has no paired machines.
  */
+export async function forgetMachineSshHosts(hostIds: ReadonlySet<string>): Promise<void> {
+  if (hostIds.size === 0 || getExplicitSettingsProfile()) return
+  await machineManager().forgetSshHosts(hostIds)
+}
+/** At start, mark the routes whose SSH host was removed while Copse was closed. */
 export async function forgetRemovedMachineSshHosts(): Promise<void> {
   if (getExplicitSettingsProfile()) return
   await machineManager().forgetRemovedSshHosts()
