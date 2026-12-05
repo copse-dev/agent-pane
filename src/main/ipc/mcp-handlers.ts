@@ -19,6 +19,7 @@ import type { McpUserServerSaveResult } from '@shared/types/mcp-user-servers.ts'
 import { XCODEBUILD_MCP_SERVER_NAME } from '../services/apple-development/xcodebuildmcp.ts'
 import { signInMcpServer, signOutMcpServer } from '../services/mcp/mcp-oauth.ts'
 import {
+  findActiveMcpServerConfig,
   getMcpServerStatuses,
   getMcpSignInTarget,
   onMcpStatusesChanged,
@@ -26,13 +27,18 @@ import {
   reloadMcpServers,
   setMcpServerUserEnabled,
 } from '../services/mcp/mcp-registry.ts'
-import { approveProjectMcpConfig } from '../services/mcp/project-mcp-consent.ts'
+import {
+  approveProjectMcpConfig,
+  isProjectMcpConfigApproved,
+} from '../services/mcp/project-mcp-consent.ts'
 import { isWorkspaceTrusted } from '../services/security/workspace-trust.ts'
 import { getWorkspaceRoot } from '../services/workspace.ts'
 import { getPluginService } from '../services/plugins/plugin-service.ts'
 import type { ToolRegistry } from '../services/tool-registry.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmStep } from '../windows/high-risk-confirm.ts'
+import { mcpEnableStep, mcpReloadStep, mcpSaveStep } from '../services/high-risk-steps.ts'
 import {
   externalLinkConfirmationDetail,
   openExternalWithConsent,
@@ -48,14 +54,9 @@ export function registerMcpHandlers(win: BrowserWindow, registry: ToolRegistry):
     const root = getWorkspaceRoot()
     const projectConsent =
       root && isWorkspaceTrusted(root) ? await readProjectMcpConsent(root) : null
-    if (
-      !(await confirmNativeAction(event.sender, {
-        title: 'Reload MCP servers?',
-        detail: `Reloading can start commands from enabled user and trusted project MCP configuration.${projectConsent ? `\n\nProject: ${projectConsent.root}\nProject MCP configuration:\n${JSON.stringify(projectConsent.configs, null, 2)}` : ''}`,
-      }))
-    ) {
+    const approved = projectConsent !== null && isProjectMcpConfigApproved(projectConsent)
+    if (!(await confirmStep(event.sender, mcpReloadStep(projectConsent, approved))))
       throw new Error('MCP reload was not confirmed')
-    }
     if (getWorkspaceRoot() !== root) throw new Error('Workspace changed during confirmation')
     if (projectConsent) await approveProjectMcpConfig(projectConsent)
     const statuses = await reloadMcpServers(registry)
@@ -68,15 +69,9 @@ export function registerMcpHandlers(win: BrowserWindow, registry: ToolRegistry):
       name,
       enabled,
     ])
-    if (
-      parsedEnabled &&
-      !(await confirmNativeAction(event.sender, {
-        title: 'Enable MCP server?',
-        detail: `Enable ${parsedName} and reload MCP servers? Enabled servers may run commands or access external services.`,
-      }))
-    ) {
+    const config = parsedEnabled ? await findActiveMcpServerConfig(parsedName) : null
+    if (!(await confirmStep(event.sender, mcpEnableStep(parsedName, parsedEnabled, config))))
       throw new Error('MCP server enablement was not confirmed')
-    }
     await setMcpServerUserEnabled(parsedName, parsedEnabled)
     const statuses = await reloadMcpServers(registry)
     broadcastToAppWindows('mcp:status-changed', statuses)
@@ -183,15 +178,8 @@ export function registerMcpHandlers(win: BrowserWindow, registry: ToolRegistry):
       z.tuple([mcpUserServerInputSchema, zMcpServerName.optional()]),
       [input, previousName],
     )
-    if (
-      !(await confirmNativeAction(event.sender, {
-        title: 'Save MCP server?',
-        detail: `Save and load this user MCP server configuration?\n\n${JSON.stringify(parsedInput, null, 2)}`,
-        approveLabel: 'Save server',
-      }))
-    ) {
+    if (!(await confirmStep(event.sender, mcpSaveStep(parsedInput))))
       throw new Error('MCP server configuration was not confirmed')
-    }
     const result = await saveUserMcpServer(parsedInput, {
       takenNames: mcpNamesTakenOutsideUserConfig(),
       ...(parsedPrevious === undefined ? {} : { previousName: parsedPrevious }),

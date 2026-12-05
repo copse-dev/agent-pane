@@ -69,6 +69,32 @@ const ACP_PROBED_FIELDS: ReadonlySet<string> = new Set([
   'availableConfigOptions',
 ])
 
+/** `configId → category` of the config options an agent row caches. */
+function optionCategories(row: unknown): Map<unknown, unknown> {
+  const options = isRecord(row) ? row['availableConfigOptions'] : undefined
+  const pairs = Array.isArray(options)
+    ? options
+        .filter(isRecord)
+        .map((option): [unknown, unknown] => [option['configId'], option['category']])
+    : []
+  return new Map(pairs)
+}
+
+/**
+ * A cached option's category decides whether changing its selection asks in
+ * Copse's own window (`high-risk-settings.ts`), so a host may add options it
+ * probed but not relabel one already stored, such as a mode as a model.
+ */
+function keepsOptionCategories(current: unknown, next: unknown): boolean {
+  const before = rowsOf(current) ?? []
+  return before.every((row, index) => {
+    const after = optionCategories(Array.isArray(next) ? next[index] : undefined)
+    return [...optionCategories(row)].every(
+      ([id, category]) => !after.has(id) || after.get(id) === category,
+    )
+  })
+}
+
 const SCHEDULE_RUN_FIELDS: ReadonlySet<string> = new Set([
   'updatedAt',
   'lastRunAt',
@@ -199,7 +225,8 @@ const HOST_SETTINGS: ReadonlyMap<string, NarrowCheck | null> = new Map<string, N
   // An agent's probed models are stamped on its existing entry.
   [
     'registeredAcpAgents',
-    (current, next): boolean => rowsSameExcept(current, next, ACP_PROBED_FIELDS),
+    (current, next): boolean =>
+      rowsSameExcept(current, next, ACP_PROBED_FIELDS) && keepsOptionCategories(current, next),
   ],
 ])
 
