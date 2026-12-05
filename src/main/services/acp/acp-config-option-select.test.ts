@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   agent,
+  methods,
   ndJsonStream,
   PROTOCOL_VERSION,
   type AgentApp,
@@ -140,7 +141,9 @@ interface SetConfigCall {
 function makeConfigAgent(opts: {
   configOptions: SessionConfigOption[]
   calls: SetConfigCall[]
-  prompts: number[]
+  promptModels: string[]
+  driftAfterFirstPrompt?: boolean
+  switchResult?: 'reject' | 'ignore'
 }): AgentApp {
   let advertised = opts.configOptions
   return agent({ name: 'config-option-test-agent' })
@@ -155,6 +158,10 @@ function makeConfigAgent(opts: {
     .onRequest('session/set_config_option', (ctx) => {
       const { configId, value } = ctx.params
       opts.calls.push({ configId, value })
+      if (configId === 'model') {
+        if (opts.switchResult === 'reject') throw new Error('fixture switch rejected')
+        if (opts.switchResult === 'ignore') return { configOptions: advertised }
+      }
       // ACP has the agent echo the full, updated option set back.
       advertised = advertised.map((option) =>
         option.id === configId && option.type === 'select' && typeof value === 'string'
@@ -163,8 +170,26 @@ function makeConfigAgent(opts: {
       )
       return { configOptions: advertised }
     })
-    .onRequest('session/prompt', () => {
-      opts.prompts.push(1)
+    .onRequest('session/prompt', async (ctx) => {
+      opts.promptModels.push(modelSelectorFrom({ configOptions: advertised })?.currentValue ?? '')
+      if (opts.driftAfterFirstPrompt && opts.promptModels.length === 1) {
+        advertised = advertised.map((option) =>
+          option.id === 'model' && option.type === 'select'
+            ? {
+                ...option,
+                currentValue: 'sonnet',
+                options: [
+                  { value: 'sonnet', name: 'Sonnet' },
+                  { value: 'opus', name: 'Opus', description: 'Opus 9.1' },
+                ],
+              }
+            : option,
+        )
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: { sessionUpdate: 'config_option_update', configOptions: advertised },
+        })
+      }
       return { stopReason: 'end_turn' }
     })
 }
@@ -186,16 +211,24 @@ function transportFor(app: AgentApp): AcpTransportFactory {
 async function openWith(
   configOptions: Record<string, string> | undefined,
   advertised: SessionConfigOption[] = SESSION_CONFIG,
-): Promise<{ calls: SetConfigCall[]; open: Awaited<ReturnType<typeof openAcpSession>> }> {
+  options: Pick<
+    Parameters<typeof makeConfigAgent>[0],
+    'driftAfterFirstPrompt' | 'switchResult'
+  > = {},
+): Promise<{
+  calls: SetConfigCall[]
+  promptModels: string[]
+  open: Awaited<ReturnType<typeof openAcpSession>>
+}> {
   const calls: SetConfigCall[] = []
-  const prompts: number[] = []
-  const app = makeConfigAgent({ configOptions: advertised, calls, prompts })
+  const promptModels: string[] = []
+  const app = makeConfigAgent({ configOptions: advertised, calls, promptModels, ...options })
   const open = await openAcpSession(
     { command: 'x', cwd: '/tmp/config-option-test', ...(configOptions ? { configOptions } : {}) },
     { current: null },
     transportFor(app),
   )
-  return { calls, open }
+  return { calls, promptModels, open }
 }
 
 describe('openAcpSession applies stored config options', () => {
@@ -347,6 +380,70 @@ describe('runAcpSessionPrompt and a stale per-turn model pick', () => {
       await runAcpSessionPrompt(open, 'two', 'opus-9000', undefined, undefined, { onStaleModel })
       assert.equal(notices.length, 1)
       assert.match(notices[0] ?? '', /continuing on \*\*Opus\*\*/)
+    } finally {
+      await open.dispose()
+    }
+  })
+})
+
+describe('explicit model on a pooled session', () => {
+  it('reasserts the selection after the adapter reports drift on the same session', async () => {
+    const { calls, open, promptModels } = await openWith(undefined, SESSION_CONFIG, {
+      driftAfterFirstPrompt: true,
+    })
+    try {
+      await runAcpSessionPrompt(open, 'first', 'opus')
+      const advertised = modelSelectorFrom(open.session.response)
+      assert.equal(advertised?.currentValue, 'sonnet')
+      // The agent can change the version label without changing the model ID.
+      assert.deepEqual(
+        advertised.choices.find((choice) => choice.value === 'opus'),
+        {
+          value: 'opus',
+          label: 'Opus',
+          description: 'Opus 9.1',
+        },
+      )
+      await runAcpSessionPrompt(open, 'second', 'opus')
+      await runAcpSessionPrompt(open, 'third', 'opus')
+      assert.deepEqual(promptModels, ['opus', 'opus', 'opus'])
+      assert.deepEqual(calls, [
+        { configId: 'model', value: 'opus' },
+        { configId: 'model', value: 'opus' },
+      ])
+    } finally {
+      await open.dispose()
+    }
+  })
+
+  for (const switchResult of ['reject', 'ignore'] as const) {
+    it(`stops before prompting when an advertised switch returns ${switchResult}`, async () => {
+      const { open, promptModels } = await openWith(undefined, SESSION_CONFIG, { switchResult })
+      try {
+        await assert.rejects(runAcpSessionPrompt(open, 'not sent', 'opus'), /No prompt was sent/)
+        assert.deepEqual(promptModels, [])
+      } finally {
+        await open.dispose()
+      }
+    })
+  }
+
+  it('does not let a saved generic model option override an explicit per-turn model', async () => {
+    const { calls, open, promptModels } = await openWith({ model: 'opus' })
+    try {
+      await runAcpSessionPrompt(open, 'first', 'sonnet')
+      open.desiredConfigOptions = { model: 'opus', thinking: 'low' }
+      await runAcpSessionPrompt(open, 'second', 'sonnet')
+      // When no per-turn model is supplied the saved generic option can take
+      // effect again, even if a previous app memo still says it was applied.
+      await runAcpSessionPrompt(open, 'saved model', undefined)
+      assert.deepEqual(promptModels, ['sonnet', 'sonnet', 'opus'])
+      assert.deepEqual(calls, [
+        { configId: 'model', value: 'opus' },
+        { configId: 'model', value: 'sonnet' },
+        { configId: 'thinking', value: 'low' },
+        { configId: 'model', value: 'opus' },
+      ])
     } finally {
       await open.dispose()
     }

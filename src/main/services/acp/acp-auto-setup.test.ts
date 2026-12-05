@@ -2,7 +2,7 @@ import { afterEach, describe, it } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
-import type { AcpAgentConfig } from '@shared/types/acp.ts'
+import type { AcpAgentConfig, AcpAgentProbe } from '@shared/types/acp.ts'
 import {
   ACP_MODELS_TTL_MS,
   acpModelsCacheStale,
@@ -495,8 +495,9 @@ describe('workspace ACP model refresh', () => {
     const otherCalls: string[] = []
     const choices = [{ value: 'new', label: 'New' }]
     const probes = {
-      managed: async () => assert.fail('do not launch a custom Claude runner on workspace open'),
-      other: async (id: string) => {
+      managed: async (): Promise<never> =>
+        assert.fail('do not launch a custom Claude runner on workspace open'),
+      other: async (id: string): Promise<AcpAgentProbe> => {
         otherCalls.push(id)
         return { models: { configId: 'model', currentValue: 'new', choices }, modes: null }
       },

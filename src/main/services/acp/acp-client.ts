@@ -428,7 +428,7 @@ async function applySessionMode(
  */
 async function applyConfigOption(
   connection: ClientConnection,
-  sessionId: string,
+  session: ManagedAcpSession,
   advertised: readonly AcpConfigOption[],
   configId: string,
   value: string,
@@ -443,11 +443,12 @@ async function applyConfigOption(
   }
   if (value === option.currentValue) return value
   try {
-    await connection.agent.request(methods.agent.session.setConfigOption, {
-      sessionId,
+    const applied = await connection.agent.request(methods.agent.session.setConfigOption, {
+      sessionId: session.sessionId,
       configId,
       value,
     })
+    if (Array.isArray(applied.configOptions)) session.response.configOptions = applied.configOptions
     return value
   } catch {
     // Fall back to the agent's current value; one rejected option must not fail
@@ -466,20 +467,23 @@ async function applyConfigOptions(
   session: ManagedAcpSession,
   desired: Record<string, string> | undefined,
   applied: Readonly<Record<string, string>> = {},
+  omitConfigId?: string,
 ): Promise<Record<string, string>> {
   const next = { ...applied }
   if (!desired) return next
   const advertised = configOptionsFrom(session.response)
   if (advertised.length === 0) return next
   for (const [configId, value] of Object.entries(desired)) {
-    if (applied[configId] === value) continue
-    const inEffect = await applyConfigOption(
-      connection,
-      session.sessionId,
-      advertised,
-      configId,
-      value,
+    if (configId === omitConfigId) continue
+    const option = advertised.find((entry) => entry.configId === configId)
+    // An explicit per-turn model may have superseded a previously applied
+    // stored model. Only reuse that memo when the adapter still agrees.
+    if (
+      applied[configId] === value &&
+      (option?.category !== 'model' || option.currentValue === value)
     )
+      continue
+    const inEffect = await applyConfigOption(connection, session, advertised, configId, value)
     if (inEffect !== undefined) next[configId] = inEffect
   }
   return next
@@ -945,8 +949,8 @@ export interface OpenAcpSession {
    * replaced: it was restored from one that did, or has been prompted.
    */
   hasHistory: boolean
-  /** Last model applied via `session/set_config_option` (avoid re-sending). */
-  appliedModel: string | undefined
+  /** Last stale-model notice delivered while a selected model is absent. */
+  lastStaleModelNotice: string | undefined
   /**
    * The config-option selections this session should run with, keyed by
    * `configId`. Seeded from the spawn config and refreshed by the session pool
@@ -1601,7 +1605,7 @@ export async function openAcpSession(
       restoredBy,
       carryOverFailure,
       hasHistory: restoredBy !== null && carryOver?.hasHistory === true,
-      appliedModel: undefined,
+      lastStaleModelNotice: undefined,
       desiredConfigOptions: agentOptions ? agentOptions.configOptions : config.configOptions,
       appliedConfigOptions,
       suppressChunks: false,
@@ -1656,11 +1660,18 @@ export function toAcpPromptBlocks(prompt: string | ContentBlock[]): ContentBlock
   return typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt
 }
 
+function requestedModelNotApplied(model: string): Error {
+  return new Error(
+    `This coding agent could not switch to the selected model (${model}). No prompt was sent. Retry or select another model.`,
+  )
+}
+
 /** What a caller of {@link runAcpSessionPrompt} opts into beyond the turn itself. */
 export interface AcpSessionPromptOptions {
   /**
    * Receives {@link acpStaleModelNotice} when the per-turn model is one the
-   * agent no longer offers, once per session for that model. The notice is
+   * agent no longer offers. Do not repeat the same notice on consecutive turns.
+   * The notice is
    * copy for the person reading the thread, so only a user-facing turn asks
    * for it: a caller that uses the turn's text as data (the advisor, whose
    * advice is a tool result) leaves this unset and the notice is never sent.
@@ -1733,46 +1744,57 @@ export async function runAcpSessionPrompt(
   else signal?.addEventListener('abort', cancel, { once: true })
 
   try {
-    if (!signal?.aborted && model && model !== open.appliedModel) {
-      const selector = modelSelectorFrom(session.response)
-      // Only switch when the value is a model the agent still offers and it
-      // isn't already current. A stale/removed value (e.g. after an agent
-      // version bump) is skipped, with a notice for a caller that asked for
-      // one, and a rejected set is swallowed, so a bad model selection
-      // degrades to the agent's default instead of failing the whole turn.
-      const isKnown = selector?.choices.some((choice) => choice.value === model) ?? false
-      if (selector && isKnown && model !== selector.currentValue) {
+    const selector = model ? modelSelectorFrom(session.response) : null
+    const selectedModelOffered =
+      Boolean(model) && (selector?.choices.some((choice) => choice.value === model) ?? false)
+    if (!signal?.aborted && model && selector && selectedModelOffered) {
+      // The adapter can change the live selector between turns. Compare
+      // against its current value, never a memo of what Copse last requested.
+      if (model !== selector.currentValue) {
         try {
           const applied = await connection.agent.request(methods.agent.session.setConfigOption, {
             sessionId: session.sessionId,
             configId: selector.configId,
             value: model,
           })
-          open.appliedModel = model
-          // ACP has the agent echo its full, updated option set. Keep
-          // `response` current, as a `config_option_update` would, so a later
-          // stale-model notice names the model this session is really on.
-          if (Array.isArray(applied.configOptions)) {
+          // The agent's echoed option set, like an unsolicited update, is
+          // the source of truth. An acknowledgement alone is not a switch.
+          if (Array.isArray(applied.configOptions))
             session.response.configOptions = applied.configOptions
-          }
-        } catch {
-          // Fall back to the agent's current model for this turn.
+        } catch (error) {
+          if (signal?.aborted) return { stopReason: 'cancelled' }
+          if (open.isClosed()) throw error
+          throw requestedModelNotApplied(model)
         }
-      } else {
-        if (selector && !isKnown) options.onStaleModel?.(acpStaleModelNotice(selector, model))
-        open.appliedModel = model
       }
     }
 
-    // Reasoning level and friends switch live too, so picking a new one between
-    // turns takes effect on the existing session (no respawn, no lost context).
+    // Reasoning level and friends still switch live. A generic saved config
+    // value must not undo an explicit per-turn model choice in this session.
     if (!signal?.aborted) {
+      const modelConfigId = model && selector ? selector.configId : undefined
       open.appliedConfigOptions = await applyConfigOptions(
         connection,
         session,
         open.desiredConfigOptions,
         open.appliedConfigOptions,
+        modelConfigId,
       )
+      if (!signal?.aborted && model && selector) {
+        const current = modelSelectorFrom(session.response)
+        if (selectedModelOffered && current?.currentValue !== model) {
+          throw requestedModelNotApplied(model)
+        }
+        if (!selectedModelOffered && options.onStaleModel) {
+          const notice = acpStaleModelNotice(current ?? selector, model)
+          if (notice !== open.lastStaleModelNotice) options.onStaleModel(notice)
+          open.lastStaleModelNotice = notice
+        } else {
+          open.lastStaleModelNotice = undefined
+        }
+      } else if (!model || !selector) {
+        open.lastStaleModelNotice = undefined
+      }
     }
 
     // Stopped before (or while the model/config switch was in flight): never

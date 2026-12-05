@@ -40,6 +40,27 @@ it('replaces each managed model catalog without changing the selected model or o
   assert.deepEqual(listAcpAgents()[1]?.availableModels, probe.models?.choices)
 })
 
+it('refreshes metadata for a Claude alias whose model ID stays the same', async () => {
+  const alias = { value: 'opus', label: 'Opus', description: 'Revision one' }
+  const next = { ...alias, description: 'Revision two' }
+  const configured = { ...claude, model: alias.value, availableModels: [alias] }
+  await setSetting('registeredAcpAgents', [configured])
+  assert.equal(
+    await rememberAcpCatalog(
+      configured,
+      {
+        models: { configId: 'model', currentValue: alias.value, choices: [next] },
+        modes: null,
+      },
+      200,
+    ),
+    true,
+  )
+  assert.deepEqual(listAcpAgents(), [
+    { ...configured, availableModels: [next], modelsProbedAt: 200 },
+  ])
+})
+
 it('never marks missing or empty selectors fresh or lets an older result win', async () => {
   await setSetting('registeredAcpAgents', [claude])
   assert.equal(await rememberAcpCatalog(claude, { models: null, modes: null }, 200), false)
