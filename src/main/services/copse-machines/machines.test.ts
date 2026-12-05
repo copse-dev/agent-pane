@@ -1,0 +1,186 @@
+import { afterEach, beforeEach, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
+import { MACHINE_LABEL, MACHINE_PROFILE_LABEL, type DockerRunner } from './docker-machines.ts'
+import {
+  CopseMachines,
+  DEFAULT_EGRESS_RULES,
+  machineHostId,
+  profileIdFor,
+  type MachinesDependencies,
+} from './machines.ts'
+
+/** A Docker that records what it was asked and answers from a script. */
+function fakeDocker(answer: (args: string[]) => string = () => ''): {
+  docker: DockerRunner
+  calls: string[][]
+} {
+  const calls: string[][] = []
+  return {
+    calls,
+    docker: (args): Promise<string> => {
+      calls.push(args)
+      if (args[0] === 'image' && args[1] === 'inspect') return Promise.resolve('sha256:built')
+      try {
+        return Promise.resolve(answer(args))
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    },
+  }
+}
+
+describe('Copse machines', () => {
+  let dir: string
+  let hosts: SshWorkspaceHost[]
+  let forgotten: string[]
+  let records: Map<string, unknown>
+
+  function machines(docker: DockerRunner): CopseMachines {
+    const deps: MachinesDependencies = {
+      userDataPath: dir,
+      docker,
+      store: { get: (key) => records.get(key), set: (key, value) => records.set(key, value) },
+      freePort: () => Promise.resolve(40123),
+      readHosts: () => hosts,
+      writeHosts: (update) => {
+        hosts = update(hosts)
+        return Promise.resolve()
+      },
+      forgetHostKeys: (hostId) => {
+        forgotten.push(hostId)
+      },
+      now: () => 1_000,
+    }
+    return new CopseMachines(deps)
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'copse-machines-'))
+    hosts = [{ id: 'mine', label: 'Mine', host: 'example.org' }]
+    forgotten = []
+    records = new Map()
+  })
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('starts a machine, keeps its login key private and pins its host key, and adds it as an SSH host', async () => {
+    const { docker, calls } = fakeDocker()
+    const record = await machines(docker).start()
+    assert.equal(record.state, 'running')
+    assert.deepEqual(record.egressRules, [...DEFAULT_EGRESS_RULES])
+
+    const host = hosts.find((entry) => entry.copseMachineId === record.id)
+    assert.ok(host)
+    assert.equal(host.id, machineHostId(record.id))
+    assert.equal(host.host, '127.0.0.1')
+    assert.equal(host.port, 40123)
+    assert.equal(host.user, 'copse')
+    assert.ok(host.identityFile && host.knownHostsFile)
+    assert.equal(statSync(host.identityFile).mode & 0o777, 0o600)
+    assert.match(readFileSync(host.identityFile, 'utf8'), /BEGIN OPENSSH PRIVATE KEY/)
+    assert.match(
+      readFileSync(host.knownHostsFile, 'utf8'),
+      /^\[127\.0\.0\.1\]:40123 ssh-ed25519 \S+\n$/,
+    )
+    assert.ok(
+      hosts.some((entry) => entry.id === 'mine'),
+      'the user’s own hosts stay',
+    )
+
+    const create = calls.filter((args) => args[0] === 'create')
+    assert.equal(create.length, 2)
+    for (const args of create) {
+      assert.ok(args.includes(`${MACHINE_LABEL}=${record.id}`))
+      assert.ok(args.includes(`${MACHINE_PROFILE_LABEL}=${profileIdFor(dir)}`))
+    }
+    assert.ok(
+      calls.some(
+        (args) =>
+          args.join(' ') ===
+          `network create --internal --label ${MACHINE_LABEL}=${record.id} --label ${MACHINE_PROFILE_LABEL}=${profileIdFor(dir)} copse-m-${record.id}`,
+      ),
+    )
+    const gateway = create.find((args) => args.includes('gateway'))
+    assert.ok(gateway?.includes('127.0.0.1:40123:2222'), 'SSH is published on loopback only')
+    const worker = create.find((args) => args.at(-1) === 'worker')
+    assert.ok(worker && !worker.includes('--publish'), 'the worker publishes nothing')
+  })
+
+  it('holds one machine per profile', async () => {
+    const { docker } = fakeDocker()
+    const service = machines(docker)
+    await service.start()
+    await assert.rejects(service.start(), /already has 1 Copse machine/)
+  })
+
+  it('records a failed start, removes what it made, and can then be torn down', async () => {
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] === 'start') throw new Error('no daemon')
+      return ''
+    })
+    const service = machines(docker)
+    await assert.rejects(service.start(), /no daemon/)
+    const record = service.list().at(0)
+    assert.ok(record)
+    assert.equal(record.state, 'failed')
+    assert.ok(
+      calls.filter((args) => args[0] === 'rm').length >= 2,
+      'the half-made machine was removed',
+    )
+    assert.equal(hosts.length, 1)
+    await service.teardown(record.id)
+    assert.deepEqual(service.list(), [])
+  })
+
+  it('tears down a machine, its SSH host, the keys it was given and its files, and can do so twice', async () => {
+    const { docker, calls } = fakeDocker()
+    const service = machines(docker)
+    const record = await service.start()
+    const host = hosts.find((entry) => entry.copseMachineId === record.id)
+    await service.teardown(record.id)
+    await service.teardown(record.id)
+    assert.deepEqual(service.list(), [])
+    assert.deepEqual(
+      hosts.map((entry) => entry.id),
+      ['mine'],
+    )
+    assert.deepEqual(forgotten, [machineHostId(record.id), machineHostId(record.id)])
+    assert.equal(existsSync(host?.identityFile ?? ''), false)
+    assert.ok(
+      calls.some(
+        (args) =>
+          args.join(' ') ===
+          `rm --force --volumes copse-m-${record.id}-gateway copse-m-${record.id}-worker`,
+      ),
+    )
+  })
+
+  it('treats resources already gone as torn down', async () => {
+    const { docker } = fakeDocker((args) => {
+      if (args[0] === 'rm' || args[0] === 'network') throw new Error('Error: No such container: x')
+      return ''
+    })
+    await machines(docker).teardown('abcdef123456')
+  })
+
+  it('finds labelled resources no record names', async () => {
+    const { docker } = fakeDocker((args) => {
+      if (args[0] === 'ps') return 'aaaaaaaaaaaa\tcopse-m-aaaaaaaaaaaa-worker\texited'
+      if (args[0] === 'network' && args[1] === 'ls') return 'bbbbbbbbbbbb'
+      return ''
+    })
+    const service = machines(docker)
+    assert.deepEqual(await service.orphans(), ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
+  })
+
+  it('refuses to tear down something that is not a machine id', async () => {
+    const { docker, calls } = fakeDocker()
+    await assert.rejects(machines(docker).teardown('../x'), /Not a machine id/)
+    assert.deepEqual(calls, [])
+  })
+})

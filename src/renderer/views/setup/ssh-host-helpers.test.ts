@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   importSshConfigHosts,
+  parseSshWorkspaceHosts,
   saveSshConfigHost,
   unsavedSshConfigHosts,
 } from './ssh-host-helpers.ts'
@@ -63,5 +64,25 @@ describe('saveSshConfigHost', () => {
     const result = saveSshConfigHost(saved, { id: 'build', label: 'build', host: 'build' })
     assert.equal(result.hostId, 'build-2')
     assert.deepEqual(result.hosts, [...saved, { id: 'build-2', label: 'build', host: 'build' }])
+  })
+})
+
+describe('Copse machine hosts in the saved list', () => {
+  it('keep their pinned host key file and machine id through a parse', () => {
+    const host = parseSshWorkspaceHosts([
+      {
+        id: 'copse-machine-abcdef123456',
+        label: 'Copse machine (Docker)',
+        host: '127.0.0.1',
+        port: 40123,
+        user: 'copse',
+        identityFile: '/p/id_ed25519',
+        knownHostsFile: '/p/known_hosts',
+        copseMachineId: 'abcdef123456',
+      },
+    ]).at(0)
+    assert.ok(host)
+    assert.equal(host.knownHostsFile, '/p/known_hosts')
+    assert.equal(host.copseMachineId, 'abcdef123456')
   })
 })

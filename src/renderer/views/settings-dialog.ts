@@ -12,6 +12,7 @@ import { createMachinesSection } from './setup/machines-section.ts'
 import { createAgentProfilesSection } from './settings/agent-profiles-section.ts'
 import { createWebSearchSection } from './settings/web-search-section.ts'
 import { createSshWorkspaceSection } from './setup/ssh-workspace-section.ts'
+import { createCopseMachinesSection } from './setup/copse-machines-section.ts'
 import { createToolPermissionsPanel } from './tool-permissions-panel.ts'
 import { createUsageSection } from './setup/usage-section.ts'
 import { createAboutSection } from './setup/about-section.ts'
@@ -140,6 +141,8 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
     },
   })
   qsRequired(overlay, '#settings-ssh-workspace-host').append(sshWorkspaceSection.root)
+  const copseMachinesSection = createCopseMachinesSection(api)
+  qsRequired(overlay, '#settings-copse-machines-host').append(copseMachinesSection.root)
 
   const providersSection = createProvidersSection(overlay, api, {
     // Agent installs and sign-ins are interactive programs: close Settings so
@@ -274,7 +277,11 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
       },
       ssh: {
         refresh: async (_values, signal): Promise<void> => {
-          await Promise.all([sshWorkspaceSection.refresh(signal), machinesSection.refresh(signal)])
+          await Promise.all([
+            sshWorkspaceSection.refresh(signal),
+            machinesSection.refresh(signal),
+            copseMachinesSection.refresh(signal),
+          ])
           if (signal.aborted) return
           machineRefreshTimer = setInterval(() => {
             if (!overlay.isConnected || !overlay.open || signal.aborted) {

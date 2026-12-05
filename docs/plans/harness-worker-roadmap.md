@@ -623,8 +623,23 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      Copse machine. Its turns run there through R3.
    - **Owned and reconciled.** Every resource carries `copse.machine=<id>` and the profile
      id. Start, stop and teardown can be repeated safely. Tearing down asks first,
-     natively, because a turn running there goes with it. At launch, Copse lists labelled
+     natively, because a turn running there goes with it. Settings lists labelled
      resources that no record names, and offers to tear them down.
+
+   _As built:_ `src/main/services/copse-machines/`, behind `copseMachinesEnabled`.
+   `machine-image.ts` is one image for both containers (`sshd` for the worker, the
+   gateway script for the gateway, which runs as nobody with every capability dropped).
+   `machine-ssh-keys.ts` makes both Ed25519 key pairs in-process in OpenSSH's own format, so
+   nothing needs `ssh-keygen`. A host with `knownHostsFile` is checked strictly against that
+   file alone (`hostKeyArgs` in `openssh-transport.ts`). `docker-machines.ts` publishes the
+   gateway's SSH port on this computer's loopback only and waits for `sshd` before handing
+   the machine over. The gateway already refuses everything its allowlist does not name,
+   address literals, names that resolve to private or local addresses, plain HTTP, and
+   clients other than the worker; it starts with GitHub only. One machine per profile for
+   now. `docker-machines.integration.test.ts` (`COPSE_MACHINE_E2E=1`, run by the
+   `copse-machines.yml` workflow) starts a real machine, logs in with the pinned key, is
+   refused `example.com`, finds the worker has no route of its own, and tears it down.
+
 2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
    run's rules (`egress-rules.ts`). The worker reaches the outside only through
    `HTTPS_PROXY`, and the proxy reaches only:
