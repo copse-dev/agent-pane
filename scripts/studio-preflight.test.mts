@@ -6,16 +6,26 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { auditSenders, inspectInventory } from './studio-preflight.mts'
 
-function fixture() {
+type Fixture = {
+  cwd: string
+  write: (file: string, text?: string) => void
+  commit: () => string
+  weights: (seconds?: Record<string, number>) => void
+  spec: (name: string) => string
+  cleanup: () => void
+}
+
+function fixture(): Fixture {
   const cwd = mkdtempSync(join(tmpdir(), 'copse-preflight-fixture-'))
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const git = (...args: string[]): string =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
   git('init', '-q')
-  const write = (file: string, text = '// fixture\n') => {
+  const write = (file: string, text = '// fixture\n'): void => {
     const path = join(cwd, file)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, text)
   }
-  const commit = () => {
+  const commit = (): string => {
     git('add', '-A')
     git(
       '-c',
@@ -32,28 +42,27 @@ function fixture() {
     )
     return git('rev-parse', 'HEAD')
   }
-  const weights = (seconds: Record<string, number> = {}) => {
+  const weights = (seconds: Record<string, number> = {}): void => {
     write('scripts/e2e-shard-weights.json', JSON.stringify({ seconds }))
   }
-  const spec = (name: string) => `tests/e2e/${name}.e2e.ts`
+  const spec = (name: string): string => `tests/e2e/${name}.e2e.ts`
   write('wdio.ci.conf.ts', "export default { exclude: ['./tests/e2e/staged.e2e.ts'] }")
   write(spec('legacy'))
   write(spec('staged'))
   weights()
   return {
     cwd,
-    git,
     write,
     commit,
     weights,
     spec,
-    cleanup: () => {
+    cleanup: (): void => {
       rmSync(cwd, { recursive: true, force: true })
     },
   }
 }
 
-test('shows new unweighted spec and newly enabled spec without relabeling legacy gaps', () => {
+void test('shows new unweighted spec and newly enabled spec without relabeling legacy gaps', () => {
   const f = fixture()
   try {
     const base = f.commit()
@@ -76,7 +85,7 @@ test('shows new unweighted spec and newly enabled spec without relabeling legacy
   }
 })
 
-test('measured entries clear the advisory, and malformed evidence does not pass', () => {
+void test('measured entries clear the advisory, and malformed evidence does not pass', () => {
   const f = fixture()
   try {
     const base = f.commit()
@@ -96,7 +105,7 @@ test('measured entries clear the advisory, and malformed evidence does not pass'
   }
 })
 
-function seedSenderFixture(f: ReturnType<typeof fixture>) {
+function seedSenderFixture(f: Fixture): void {
   f.write(
     'src/main/services/clients/client-action-ipc.ts',
     'const assertOwner = (event) => { assertMainFrameSender(event, win) }',
@@ -111,13 +120,13 @@ function seedSenderFixture(f: ReturnType<typeof fixture>) {
       path,
       Array.from(
         { length: count },
-        (_, i) => `const audit${i} = (event) => { if (!${guard}) return }`,
+        (_, i) => `const audit${String(i)} = (event) => { if (!${guard}) return }`,
       ).join('\n'),
     )
   }
 }
 
-test('existing sender audit reads candidate TypeScript as data and still detects missing gate', () => {
+void test('existing sender audit reads candidate TypeScript as data and still detects missing gate', () => {
   const f = fixture()
   try {
     seedSenderFixture(f)

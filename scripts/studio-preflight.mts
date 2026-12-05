@@ -26,7 +26,7 @@ function assertRefreshedCommits(repo: string, base: string, head: string): void 
   for (const [label, value] of [
     ['base', base],
     ['head', head],
-  ]) {
+  ] as const) {
     if (
       !value ||
       !OID.test(value) ||
