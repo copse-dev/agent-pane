@@ -618,21 +618,41 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    thread list, and the transcripts of the chats a page is watching. It stays a read-only
    snapshot, as now: the tab never runs a dispatcher or writes the runtime's transcript.
    Sending, queueing, stopping, answering and approving from the shared chat use R7's host
-   phone path, so a turn started from the tab is a host turn like any other.
+   phone path, so a turn started from the tab is a host turn like any other. That path
+   keeps every check the app's makes, including the reviewed-plan check: a message sent
+   against a plan revision that is no longer the thread's is refused with the app's words
+   (`admitReviewedMobilePlan`), when it arrives and again when it starts to run. Only the
+   profile's own local host serves the tab; an SSH (R3) or Copse machine (R8) worker never
+   serves a browser, so keys still reach another machine only as R3 decided.
+   `docs/remote-client-capabilities.md` stops calling the shared chat unavailable after a
+   quit, and says when the host serves it.
 2. **New chats and images from the tab.** R7 left these to the desktop. The host starts a
    new thread in an existing project for the tab's first message, and takes the one
-   validated image the companion already accepts.
+   validated image the companion already accepts. R7's native dialog for the switch spoke of
+   paired phones reading threads, sending messages that run turns and approving commands.
+   It now names paired browsers too, and says a message can start a new thread with its own
+   worktree and branch. Consent already given stands: it covers turns that run and commands
+   that are approved, which can make branches and worktrees already.
    _As built:_ a message with no thread makes one (`New Thread`, the default model) through
    the thread store, as the app's phone path does. A blank thread gets its checkout from
    `prepareThreadCheckout` (`automatic`) once the host holds it, before the first message is
    written. The image goes into the turn's content and the stored message.
-3. **The browser transport's allowlist comes from the schema.** `scripts/build-tauri.mts`
-   reads which channels a non-Electron renderer may call from
-   `schemas/api-protocol.manifest.json` and `docs/remote-client-capabilities.json`, not from
-   a regular expression over the preload sources (`client-server-split.md` step 3).
+3. **The desktop shell's allowlist comes from the API manifest.** `scripts/build-tauri.mts`
+   builds the Tauri sidecar's WebSocket bridge allowlist (a loopback socket with a
+   per-launch token, used by the whole desktop renderer) from
+   `schemas/api-protocol.manifest.json` plus a short list of reviewed preload channels kept
+   beside it, not from a regular expression over the preload sources
+   (`client-server-split.md` step 3). The paired browser's transport is separate and does
+   not change: `/api/remote/*` and `/api/action` keep their reviewed server-side lists
+   (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
+   `docs/remote-client-capabilities.json` classifies channels and grants no transport
+   anything; a list built from it may only narrow those.
 4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
    an existing chat and starts a new one, sends a message, approves the command it asks to
    run, and sees the answer. Copse, launched again, shows both chats with each message once.
+   With Copse still quit, a message sent against a stale plan revision is refused as the
+   app refuses it, and a read-only device and a revoked device are refused, as
+   `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
 
 Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
 client of the worker rather than all of main under a shim (`client-server-split.md` step 2,

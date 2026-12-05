@@ -36,6 +36,7 @@ import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
 import type { TurnHost, TurnHostDependencies } from './turn-host.ts'
 import type { HostPhoneDecisions } from './host-approvals.ts'
+import type { MobilePlanReview } from '../../../shared/mobile-chat.ts'
 import {
   copseAppOpen,
   HostSchedules,
@@ -423,9 +424,10 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
     { getSetting },
     { mobileCompanionEnabled, startHostMobileServer },
     { defaultHostRemoteChatDependencies },
-    { setMobileChatSubmitter },
+    { admitReviewedMobilePlan, setMobileChatSubmitter },
     {
       createThreadWithResult,
+      getLatestThreadPlan,
       getProjectThread,
       getThreadMeta,
       threadDirectoryPath,
@@ -448,10 +450,17 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
   ])
   // A message from the phone runs here as a turn the host holds, as a
   // schedule's does; its approvals and questions go to the phone.
-  const refusal = async (projectId: string, threadId: string): Promise<ThreadRefusal> => {
+  const refusal = async (
+    projectId: string,
+    threadId: string,
+    planReview: MobilePlanReview | undefined,
+  ): Promise<ThreadRefusal> => {
     const meta = await getThreadMeta(projectId, threadId)
     if (meta === null) return 'missing'
     if (meta.archivedAt !== undefined) return 'archived'
+    // The plan the sender reviewed must still be the thread's, as the app checks it.
+    if (!admitReviewedMobilePlan(await getLatestThreadPlan(projectId, threadId), planReview).ok)
+      return 'plan-changed'
     // A model this host can't run (a ChatGPT plan, a remote agent) waits for the desktop.
     const chosen = (await loadThreadSelection(projectId, threadId))?.model
     const model = chosen ?? defaultModel()
@@ -484,7 +493,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
       if (!created) throw new Error('the new thread already exists')
       return threadId
     },
-    run: async (projectId, threadId, { text, image }): Promise<'ran' | 'busy'> => {
+    run: async (projectId, threadId, { text, image, planReview }): Promise<'ran' | 'busy'> => {
       const run = createHeadlessAutomationRun(projectId, threadId)
       // The chat's model and reasoning, as the renderer would send them. No
       // execution mode: the chat's mode lives in the window, so a turn sent
@@ -516,7 +525,7 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
             const lease = await readWriterLease(threadDirectoryPath(projectId, threadId), threadId)
             if (lease !== null && lease.owner !== currentWriterLeaseOwner().id) return false
             // Checked again now the thread is held: it may have changed while the message waited.
-            const refused = await refusal(projectId, threadId)
+            const refused = await refusal(projectId, threadId, planReview)
             if (refused !== null) throw new Error(`the thread is ${refused}`)
             // A blank thread gets its checkout first, as the app's first message does.
             const thread = await getProjectThread(projectId, threadId)

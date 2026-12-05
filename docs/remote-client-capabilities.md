@@ -1,8 +1,11 @@
 # Paired browser capability matrix
 
 Scope: #4095, shared desktop chat in `/remote/` and the existing Mobile Companion activity
-surface in `/`. This is a client of an awake, running Copse desktop. Explicit Quit, host sleep,
-network loss and disabled Mobile Companion make it unavailable. It is not a detached daemon.
+surface in `/`. This is a client of an awake Copse desktop. After an explicit Quit the
+profile's own turn host serves both, but only when the user turned on "keep phones connected
+after Copse closes" in its native dialog (`docs/plans/harness-worker-roadmap.md`, R7 and R9).
+Host sleep, network loss and disabled Mobile Companion make it unavailable. An SSH host or
+Copse machine never serves it.
 
 Acceptance: a paired browser sends a message through the real HTTPS server and dispatcher,
 receives the answer once, queues and stops work, answers a question and declines/approves a
@@ -27,7 +30,8 @@ validated operation, access checks, UI availability and behavioral tests.
 | Read-only pairing                                                              | Saved activity/transcripts in companion; shared chat requires control                 | Paired-browser auth checks; mobile-controls e2e                                                   |
 | Revocation and access downgrade                                                | Checked before actions and after awaited reads; controls disabled on failure          | Paired-browser e2e; remote-http/interface tests                                                   |
 | Desktop window closed                                                          | Hidden primary renderer retained while companion is enabled, with throttling disabled | Paired-browser e2e (idle close, run, question, approval, queue, reopen); window-detach unit tests |
-| Explicit Quit / sleeping host                                                  | Unavailable; connection UI disables writes                                            | Connection failure tests; real-device sleep/resume acceptance remains required                    |
+| Explicit Quit                                                                  | Served by the turn host when kept connected; same checks; otherwise unavailable       | `turn-host-mobile.e2e.ts`; `host-remote-chat` and `host-phone-messages` tests                     |
+| Sleeping host                                                                  | Unavailable; connection UI disables writes                                            | Connection failure tests; real-device sleep/resume acceptance remains required                    |
 | Suggested next prompt                                                          | Supported, editable before send                                                       | Shared-remote-chat demo and remote-composer tests                                                 |
 | Todos, model identity, usage                                                   | Display where supplied by shared transcript/companion                                 | Shared conversation and companion tests; not a model-changing API                                 |
 | Images                                                                         | Existing companion accepts one validated image; shared composer is text-only          | Existing mobile-message-image tests; shared-composer attachment parity deferred                   |
