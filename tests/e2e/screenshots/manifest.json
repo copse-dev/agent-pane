@@ -3729,6 +3729,14 @@
       "sha256": "a3cc198f675d0fbdb378da0d9cbbc4ca22e11c300931630346ffb9a7f4390fd3",
       "bytes": 82329
     },
+    "pr-portfolio-known-deep-link.png": {
+      "sha256": "9350ce619c09ece4a20b72575b57d4acb43eae5cd6db4040c100ee4186354ed1",
+      "bytes": 71301
+    },
+    "pr-portfolio-workstreams-collapsed.png": {
+      "sha256": "e3a13ff844b0fa37d41509ccf21e7c92349ea6691ef03f01306c11057096d80f",
+      "bytes": 119887
+    },
     "pr-producing-and-related-threads-expanded.png": {
       "sha256": "57c8fbda684991e3410fd00bddd0529822c16a40fafb3d465017cabf395bdc03",
       "bytes": 27540
