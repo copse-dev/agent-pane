@@ -12,6 +12,10 @@ on:
       - 'src/main/services/copse-machines/**'
       - 'src/main/services/ssh-workspace/openssh-transport.ts'
       - 'src/main/services/ssh-worker/**'
+      - 'src/main/services/turn-host/**'
+      - 'src/main/services/interrupted-turn-resume.ts'
+      # The exit gate's continuation is wired here.
+      - 'src/main/index.ts'
       - 'tests/e2e/copse-machine-exit-gate.e2e.ts'
       - '.github/workflows/copse-machines.yml'
   schedule:

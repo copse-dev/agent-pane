@@ -15,6 +15,7 @@ import type { MachineAgentDispatchRequest } from './agent-dispatcher.ts'
 import type { LastRunRecord } from './last-run.ts'
 import {
   continueAfterHostLetGo,
+  HOST_RESUME_DISPLAY,
   RESTART_RESUME_DISPLAY,
   RESTART_RESUME_OPERATION_PREFIX,
   resumeInterruptedTurns,
@@ -648,7 +649,8 @@ describe('continueAfterHostLetGo', () => {
     )
     const resumed = await continueAfterHostLetGo(deps, 'p', 't')
     assert.equal(resumed?.result, 'completed')
-    assert.deepEqual(dispatched[0]?.display, { content: RESTART_RESUME_DISPLAY })
+    // Says it was the machine's worker that stopped, not this app.
+    assert.deepEqual(dispatched[0]?.display, { content: HOST_RESUME_DISPLAY })
   })
 
   it('leaves a turn the host finished, one running here, and a continuation cut off again', async () => {

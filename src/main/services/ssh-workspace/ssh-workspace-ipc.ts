@@ -97,8 +97,11 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
           defaultId: 1,
           cancelId: 1,
           message: `Send your API keys to ${target}?`,
-          detail:
-            'Each turn on this host will take your API keys with it, so it keeps running while this computer is closed. Anyone who can use your account on that host, and its administrators, can copy them while a turn runs and keep using them until you revoke them at the provider.',
+          detail: `Each turn on this host will take your API keys with it, so it keeps running while this computer is closed. Anyone who can use your account on that host, and its administrators, can copy them while a turn runs and keep using them until you revoke them at the provider.${
+            host.copseMachineId
+              ? " On this Copse machine, its gateway will also let anything running there reach those keys' model providers."
+              : ''
+          }`,
         })
         if (response !== 0) return 'declined'
       }

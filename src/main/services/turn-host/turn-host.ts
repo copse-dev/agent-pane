@@ -22,6 +22,7 @@ import { runWithSshPromptHandler } from '../ssh-workspace/ssh-prompt.ts'
 import { getSetting } from '../storage/settings.ts'
 import {
   appendMessage,
+  placeMessageAfter,
   getProjectThread,
   threadDirectoryPath,
   updateMeta,
@@ -250,6 +251,7 @@ export class TurnHost {
       },
       loadThread: getProjectThread,
       appendMessage,
+      placeMessageAfter,
       updateMeta,
       defaultModel: (): string | undefined => {
         const model = getSetting<unknown>('model', undefined)
@@ -269,6 +271,8 @@ export class TurnHost {
       deps.registry,
       {
         ...base,
+        // Steer goes to the app's main process, which cannot reach a run here.
+        nativeSteering: false,
         // A turn is the host's once the dispatcher holds the thread's lease;
         // until then the app may still run it itself.
         ...(claimWriter
@@ -1035,15 +1039,10 @@ export class TurnHost {
           ),
         )
       })
-      if (result !== 'completed') {
+      // Declined (already run, stale, out of budget): it simply ends. A
+      // refusal would have the app run it itself, which none of those allow.
+      if (result !== 'completed')
         this.deps.log(`thread ${threadId}: the continuation did not run (${result})`)
-        // Declined before it took the thread (already run, out of budget):
-        // the app decides what becomes of it.
-        if (!turn.accepted) {
-          refuse(`the continuation did not run (${result})`)
-          return
-        }
-      }
       accept()
       this.settling.set(turnKey, settled.promise)
       await this.finish(projectId, threadId, id)

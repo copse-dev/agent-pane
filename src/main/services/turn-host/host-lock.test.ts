@@ -3,7 +3,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { claimHostLock } from './host-lock.ts'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { claimHostLock, processStart } from './host-lock.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'copse-host-lock-'))
 after(() => {
@@ -150,4 +153,31 @@ describe('taking over a stale host lock', async () => {
     assert.equal(await claimHostLock(path, 300, alive), null)
     assert.equal(readFileSync(path, 'utf8').trim(), '200')
   })
+
+  it(
+    "reads a live process's start time, and none for one that exited unreaped",
+    { skip: !existsSync('/proc/self/stat') && 'no /proc here' },
+    async () => {
+      assert.match((await processStart(process.pid)) ?? '', /^\d+$/)
+      // A shell starts a child that exits at once, then becomes a process
+      // that never reaps it: the child stays a zombie while that one lives.
+      const parent = spawn('sh', ['-c', 'true & echo $!; exec sleep 30'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      try {
+        const heard: unknown[] = await once(parent.stdout, 'data')
+        const pid = Number.parseInt(String(heard[0]), 10)
+        // The child is gone once its state reads Z; looked at again until then.
+        let state = ''
+        for (let look = 0; look < 100_000 && state !== 'Z'; look++) {
+          const stat = await readFile(`/proc/${String(pid)}/stat`, 'utf8').catch(() => '')
+          state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] ?? ''
+        }
+        assert.equal(state, 'Z')
+        assert.equal(await processStart(pid), null)
+      } finally {
+        parent.kill()
+      }
+    },
+  )
 })

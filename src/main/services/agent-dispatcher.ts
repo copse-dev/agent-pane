@@ -169,6 +169,12 @@ export class ThreadPlacedElsewhereError extends Error {
 }
 
 export interface AgentDispatcherDependencies {
+  /**
+   * False in a process the window's Steer request cannot reach (the turn host,
+   * a per-turn worker): `agent:steer` looks the run up in the app's main
+   * process, so a turn here must not advertise a steering mailbox.
+   */
+  nativeSteering?: boolean
   loadPlan: (projectId: string, threadId: string) => Promise<StoredThreadPlan | null>
   loadHistory: (projectId: string, threadId: string) => Promise<LLMMessage[]>
   saveHistory: (projectId: string, threadId: string, messages: LLMMessage[]) => Promise<void>
@@ -367,6 +373,8 @@ function dispatchedTurnTreeId(threadId: string, epoch: AgentTurnEpoch): string |
 interface HistoryCheckpointWriter {
   /** Record the newest snapshot; never throws and never blocks the caller. */
   submit: (messages: LLMMessage[]) => void
+  /** Awaited, failure-reporting write for a human steering boundary. */
+  commit: (messages: LLMMessage[]) => Promise<void>
   /** Stop accepting, and resolve once every accepted snapshot has been written. */
   close: () => Promise<void>
 }
@@ -388,18 +396,14 @@ interface HistoryCheckpointWriter {
 function createHistoryCheckpointWriter(
   save: (messages: LLMMessage[]) => Promise<void>,
 ): HistoryCheckpointWriter {
-  let pending: LLMMessage[] | null = null
+  let pending: { messages: LLMMessage[] } | null = null
   let chain: Promise<void> = Promise.resolve()
   let closed = false
 
-  const flushNewest = async (): Promise<void> => {
-    const next = pending
-    pending = null
-    // Already written by an earlier link in the chain — this snapshot was
-    // superseded before it reached the front of the queue.
-    if (!next) return
+  const flushNewest = async (batch: { messages: LLMMessage[] }): Promise<void> => {
+    if (pending === batch) pending = null
     try {
-      await save(next)
+      await save(batch.messages)
     } catch {
       // A checkpoint is a best-effort durability aid. The end-of-turn commit
       // remains the authority, and a failing disk will surface there.
@@ -409,8 +413,20 @@ function createHistoryCheckpointWriter(
   return {
     submit(messages: LLMMessage[]): void {
       if (closed) return
-      pending = messages
-      chain = chain.then(flushNewest)
+      if (pending) {
+        pending.messages = messages
+        return
+      }
+      const batch = { messages }
+      pending = batch
+      chain = chain.then(() => flushNewest(batch))
+    },
+    commit(messages: LLMMessage[]): Promise<void> {
+      if (closed) return Promise.reject(new Error('The turn history is already closed.'))
+      pending = null
+      const committed = chain.then(() => save(messages))
+      chain = committed.catch(() => undefined)
+      return committed
     },
     close(): Promise<void> {
       closed = true
@@ -1275,6 +1291,9 @@ export class AgentDispatcher {
       priorTodos: plan?.meta.status === 'draft' ? [] : payload.priorTodos,
       ...(payload.invokedAgent !== undefined ? { invokedAgent: payload.invokedAgent } : {}),
       onHistoryCheckpoint: checkpoints.submit,
+      ...(this.dependencies.nativeSteering === false
+        ? {}
+        : { onSteeringCheckpoint: checkpoints.commit }),
       ...(payload.workingBrief !== undefined ? { workingBrief: payload.workingBrief } : {}),
       ...(payload.model !== undefined ? { model: payload.model } : {}),
       ...(payload.reasoning !== undefined ? { reasoning: payload.reasoning } : {}),

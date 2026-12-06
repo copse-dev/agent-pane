@@ -298,3 +298,22 @@ export function whyThreadCannotMove(facts: MovableThreadFacts): string | null {
     return 'This thread has queued prompts. Send or remove them first.'
   return null
 }
+
+/** Moving and bringing back over one set of dependencies, as the IPC handlers call them. */
+export interface ThreadHandOffRunner {
+  move(
+    project: { id: string; name: string },
+    threadId: string,
+    hostId: string,
+  ): Promise<HandOffResult>
+  bringBack(projectId: string, threadId: string): Promise<HandOffResult>
+}
+
+export function threadHandOffRunner<Connection, Node>(
+  deps: ThreadHandOffDependencies<Connection, Node>,
+): ThreadHandOffRunner {
+  return {
+    move: (project, threadId, hostId) => moveThreadToHost(deps, project, threadId, hostId),
+    bringBack: (projectId, threadId) => bringThreadBack(deps, projectId, threadId),
+  }
+}

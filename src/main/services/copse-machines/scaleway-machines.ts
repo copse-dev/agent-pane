@@ -16,9 +16,12 @@ import type { ScalewayApi, ScalewayServer } from './scaleway-api.ts'
  * - **Nothing else in.** The VM gets its own security group that drops every
  *   inbound connection except those two ports.
  * - **No account key on the VM.** It halts itself when its worker stops
- *   itself (idle or at its end time) and at its end time, and Copse deletes
- *   machines past their end time by their tags. A halted server still bills
- *   until it is deleted, which the machine's row says.
+ *   itself (idle or at its end time) and at its end time. A guest halt only
+ *   puts a Scaleway server in billed standby ("stopped in place"), so while
+ *   Copse runs it powers a halted server off through the API, which stops the
+ *   compute billing, and deletes machines past their end time by their tags.
+ *   While Copse is closed nothing does, which starting, the row and the quit
+ *   notice say.
  */
 
 export const SCALEWAY_ADMIN_PORT = 22
@@ -72,7 +75,7 @@ export function scalewayCloudInit(id: string, endsAt: number, keys: ScalewayMach
   const halt = [
     '#!/bin/sh',
     "# Halts the VM once its worker has stopped itself, or at the machine's end time.",
-    '# Copse deletes the halted server; it bills until then.',
+    '# A halted server still bills until Copse powers it off or deletes it.',
     'seen=0',
     'while sleep 30; do',
     `  if [ "$(date +%s)" -ge ${String(endsAtSeconds)} ]; then exec shutdown -h now "Copse machine end time"; fi`,
@@ -96,8 +99,9 @@ export function scalewayCloudInit(id: string, endsAt: number, keys: ScalewayMach
     '',
   ].join('\n')
   const sshd = [
-    '# Copse machine admin: only the key Copse made, never a password.',
-    'AuthorizedKeysFile .ssh/authorized_keys /etc/copse/admin_authorized_keys',
+    '# Copse machine admin: only the key Copse made, never a password. Not',
+    "# each user's own key file, where Scaleway puts every key in the project.",
+    'AuthorizedKeysFile /etc/copse/admin_authorized_keys',
     'PasswordAuthentication no',
     'KbdInteractiveAuthentication no',
     'PermitRootLogin prohibit-password',
@@ -143,15 +147,23 @@ export interface ScalewayMachineResources {
   serverId: string
   ipId: string
   securityGroupId: string
+  /** The server's block volumes, tagged like the rest, which outlive it and bill on their own. */
+  volumeIds: string[]
   address: string
   commercialType: string
   /** Euros an hour, from Scaleway's price list when the machine started. */
   hourlyPrice: number | null
 }
 
+/** The name a machine's server has in Scaleway's console. */
+export function scalewayServerName(id: string): string {
+  return `copse-m-${id}`
+}
+
 /**
- * Make the VM and power it on. Anything made before a failure is deleted
- * again, so a failed start leaves nothing billing.
+ * Make the VM and power it on. `onMade` hears each part as it exists, so the
+ * caller can save it at once. Anything made before a failure is deleted
+ * again, found by its tags as well, so a failed start leaves nothing billing.
  */
 export async function createScalewayServer(
   api: ScalewayApi,
@@ -161,44 +173,61 @@ export async function createScalewayServer(
     endsAt: number
     commercialType: string
     keys: ScalewayMachineKeys
+    onMade?: (made: Partial<ScalewayMachineResources>) => void
+    waits?: DeleteWaits
   },
 ): Promise<ScalewayMachineResources> {
   const tags = scalewayMachineTags(options.id, options.profileId, options.endsAt)
   const made: Partial<ScalewayMachineResources> = {}
+  const note = (part: Partial<ScalewayMachineResources>): void => {
+    Object.assign(made, part)
+    options.onMade?.({ ...made })
+  }
   try {
     const [imageId, hourlyPrice] = await Promise.all([
       api.imageId(SCALEWAY_IMAGE_LABEL, options.commercialType),
       api.hourlyPrice(options.commercialType).catch(() => null),
     ])
     const ip = await api.createIp(tags)
-    made.ipId = ip.id
-    made.securityGroupId = await api.createSecurityGroup(`copse-m-${options.id}`, tags, [
+    note({ ipId: ip.id, address: ip.address })
+    const securityGroupId = await api.createSecurityGroup(scalewayServerName(options.id), tags, [
       SCALEWAY_ADMIN_PORT,
       SCALEWAY_MACHINE_SSH_PORT,
     ])
+    note({ securityGroupId })
     const server = await api.createServer({
-      name: `copse-m-${options.id}`,
+      name: scalewayServerName(options.id),
       commercialType: options.commercialType,
       imageId,
       ipId: ip.id,
-      securityGroupId: made.securityGroupId,
+      securityGroupId,
       tags,
       volumeGb: SCALEWAY_VOLUME_GB,
     })
-    made.serverId = server.id
+    note({ serverId: server.id })
+    // The root volume is made with the server, untagged; tag it so a sweep finds it once the server is gone.
+    const root = server.volumes?.['0']?.id
+    const volumeIds = root === undefined ? await api.serverVolumeIds(server.id) : [root]
+    note({ volumeIds })
+    for (const volumeId of volumeIds) await api.tagVolume(volumeId, tags)
     await api.setCloudInit(server.id, scalewayCloudInit(options.id, options.endsAt, options.keys))
     await api.action(server.id, 'poweron')
     return {
-      zone: api.credentials.zone,
+      zone: api.zone,
       serverId: server.id,
       ipId: ip.id,
-      securityGroupId: made.securityGroupId,
+      securityGroupId,
+      volumeIds,
       address: ip.address,
       commercialType: options.commercialType,
       hourlyPrice,
     }
   } catch (error) {
-    await deleteScalewayServer(api, made).catch(() => {})
+    await deleteScalewayServer(
+      api,
+      { ...made, id: options.id, profileId: options.profileId },
+      options.waits,
+    ).catch(() => {})
     throw error
   }
 }
@@ -206,11 +235,12 @@ export async function createScalewayServer(
 /** The resources a listed server holds, for deleting one no record names. */
 export function scalewayResourcesOf(
   server: ScalewayServer,
-): Pick<ScalewayMachineResources, 'serverId' | 'ipId' | 'securityGroupId'> {
+): Pick<ScalewayMachineResources, 'serverId' | 'ipId' | 'securityGroupId' | 'volumeIds'> {
   return {
     serverId: server.id,
     ipId: server.public_ips?.at(0)?.id ?? server.public_ip?.id ?? '',
     securityGroupId: server.security_group?.id ?? '',
+    volumeIds: Object.values(server.volumes ?? {}).map((volume) => volume.id),
   }
 }
 
@@ -225,23 +255,49 @@ export const defaultWaits: DeleteWaits = {
   attempts: 60,
 }
 
+/** What to delete: the parts a record holds, and the machine whose tags name the rest. */
+export interface ScalewayMachineParts {
+  /** With `profileId`, also delete whatever carries this machine's tags. */
+  id?: string | undefined
+  profileId?: string | undefined
+  serverId?: string | undefined
+  ipId?: string | undefined
+  securityGroupId?: string | undefined
+  volumeIds?: string[] | undefined
+}
+
 /**
  * Delete the server, then its volumes, IP and security group, which outlive
- * it and bill on their own. Each part already gone counts as deleted.
+ * it and bill on their own. Given the machine's id, it also deletes what its
+ * tags name, so a server whose create answer was lost, or a volume left by a
+ * delete that failed half way, is found. Each part already gone counts as
+ * deleted. A failed look throws before the server goes, so a retry still
+ * knows its volumes.
  */
 export async function deleteScalewayServer(
   api: ScalewayApi,
-  resources: {
-    serverId?: string | undefined
-    ipId?: string | undefined
-    securityGroupId?: string | undefined
-  },
+  parts: ScalewayMachineParts,
   waits?: DeleteWaits,
 ): Promise<void> {
-  if (resources.serverId) {
-    const serverId = resources.serverId
-    const volumeIds = await api.serverVolumeIds(serverId).catch(() => [])
-    const wait = waits ?? defaultWaits
+  const tags =
+    parts.id && parts.profileId
+      ? [`copse-machine=${parts.id}`, `copse-profile=${parts.profileId}`]
+      : null
+  const serverIds = new Set(parts.serverId ? [parts.serverId] : [])
+  const ipIds = new Set(parts.ipId ? [parts.ipId] : [])
+  const groupIds = new Set(parts.securityGroupId ? [parts.securityGroupId] : [])
+  const volumeIds = new Set(parts.volumeIds ?? [])
+  const add = (server: ScalewayServer): void => {
+    const held = scalewayResourcesOf(server)
+    serverIds.add(held.serverId)
+    if (held.ipId) ipIds.add(held.ipId)
+    if (held.securityGroupId) groupIds.add(held.securityGroupId)
+    for (const volumeId of held.volumeIds) volumeIds.add(volumeId)
+  }
+  if (tags !== null) for (const server of await api.servers(tags)) add(server)
+  const wait = waits ?? defaultWaits
+  for (const serverId of serverIds) {
+    for (const volumeId of await api.serverVolumeIds(serverId)) volumeIds.add(volumeId)
     const settle = async (done: (server: ScalewayServer | null) => boolean): Promise<void> => {
       for (let attempt = 0; attempt < wait.attempts; attempt++) {
         if (done(await api.server(serverId))) return
@@ -250,19 +306,24 @@ export async function deleteScalewayServer(
       throw new Error('Scaleway is still deleting the machine; tear it down again shortly.')
     }
     const server = await api.server(serverId)
-    if (server !== null) {
-      // Scaleway deletes only a powered-off server; its volumes are deleted after.
-      if (server.state !== 'stopped') {
-        if (server.state !== 'stopping') await api.action(serverId, 'poweroff')
-        await settle((now) => now === null || now.state === 'stopped')
-      }
-      await api.deleteServer(serverId)
-      await settle((now) => now === null)
+    if (server === null) continue
+    add(server)
+    // Scaleway deletes only a powered-off server; its volumes are deleted after.
+    if (server.state !== 'stopped') {
+      if (server.state !== 'stopping') await api.action(serverId, 'poweroff')
+      await settle((now) => now === null || now.state === 'stopped')
     }
-    for (const volumeId of volumeIds) await api.deleteVolume(volumeId)
+    await api.deleteServer(serverId)
+    await settle((now) => now === null)
   }
-  if (resources.ipId) await api.deleteIp(resources.ipId)
-  if (resources.securityGroupId) await api.deleteSecurityGroup(resources.securityGroupId)
+  if (tags !== null) {
+    for (const volume of await api.volumes(tags))
+      if (volume.references.length === 0) volumeIds.add(volume.id)
+    for (const ip of await api.ips(tags)) if (!ip.server) ipIds.add(ip.id)
+  }
+  for (const volumeId of volumeIds) await api.deleteVolume(volumeId)
+  for (const ipId of ipIds) await api.deleteIp(ipId)
+  for (const groupId of groupIds) await api.deleteSecurityGroup(groupId)
 }
 
 /** The shell command that holds until cloud-init is done and Docker answers. */
