@@ -40,6 +40,8 @@ const NOT_A_HOST_TASK = 'The task is not one a turn host runs.'
  */
 export class HostTaskRecords {
   private readonly ids = new Set<string>()
+  /** Tasks kept running whose host's late answer never came: the line dropped first. */
+  private readonly unanswered = new Map<string, SupervisedTaskMeta>()
   private readonly supervisor: AppTaskSupervisor
   private readonly check: HostProcessCheck
   private readonly checkTimeoutMs: number
@@ -153,21 +155,42 @@ export class HostTaskRecords {
     const answer = await this.inTime(asked)
     if (answer === false || answer === null) return false
     this.ids.add(key(task))
-    if (answer === 'late') {
-      void asked
-        .then(async (late) => {
-          if (late === true) return
-          this.ids.delete(key(task))
-          await this.supervisor.start()
-          await this.supervisor.failExternal(
-            task.projectId,
-            task.taskId,
-            'Its turn host no longer runs the command.',
-          )
-        })
-        .catch(() => undefined)
-    }
+    if (answer === 'late') this.settleByAnswer(task, asked)
     return true
+  }
+
+  /**
+   * Ask again about the tasks whose host's answer was lost with its line,
+   * once a host is on the line again.
+   */
+  recheck(): void {
+    const tasks = [...this.unanswered.values()]
+    this.unanswered.clear()
+    for (const task of tasks) this.settleByAnswer(task, this.check('alive', task))
+  }
+
+  /**
+   * Settle a task kept running by a host's answer when it comes: an explicit
+   * no fails it. No answer (the line dropped) says nothing, so the task waits
+   * for {@link recheck}.
+   */
+  private settleByAnswer(task: SupervisedTaskMeta, answer: Promise<boolean | null>): void {
+    void answer
+      .then(async (alive) => {
+        if (alive === true) return
+        if (alive === null) {
+          this.unanswered.set(key(task), task)
+          return
+        }
+        this.ids.delete(key(task))
+        await this.supervisor.start()
+        await this.supervisor.failExternal(
+          task.projectId,
+          task.taskId,
+          'Its turn host no longer runs the command.',
+        )
+      })
+      .catch(() => undefined)
   }
 
   /** Stop a host's command for its cancelled task; false when it is not a host's. */

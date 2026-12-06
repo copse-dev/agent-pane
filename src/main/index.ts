@@ -1233,7 +1233,13 @@ app
       // After an update the old host may stay a while for its commands, past
       // the wait above: once it has gone, reach or start one of this version.
       link.whenOlderHostGone(() => {
-        void connectOrStartTurnHost(link, hostedLaunch)
+        void connectOrStartTurnHost(link, hostedLaunch).then((connected) => {
+          if (connected) hostTasks.recheck()
+        })
+      })
+      // Tasks whose startup question the host's line dropped: asked again.
+      void hostStarted.then((connected) => {
+        if (connected) hostTasks.recheck()
       })
       // What the host ran while the app was closed is saved before a schedule is read.
       getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))

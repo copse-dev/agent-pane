@@ -176,6 +176,7 @@ describe('HostTaskRecords', () => {
     const first = launch(() => Promise.resolve(null))
     const dead = await adopt(first.records, 'bg-dead')
     const held = await adopt(first.records, 'bg-held')
+    const lost = await adopt(first.records, 'bg-lost')
     await first.tasks.shutdown()
     // A slow host: its answers come after the startup check stopped waiting.
     const answers = new Map<string, (alive: boolean | null) => void>()
@@ -191,11 +192,23 @@ describe('HostTaskRecords', () => {
 
     answers.get('bg-held')?.(true)
     answers.get('bg-dead')?.(false)
-    const settled = (): boolean => second.tasks.get('p1', dead.taskId)?.state === 'failed'
-    for (let turn = 0; turn < 50 && !settled(); turn += 1) await Promise.resolve()
-    assert.ok(settled(), 'a command the host does not hold fails its task once it says so')
+    // The line drops before the host answers about this one: no answer, not a no.
+    answers.get('bg-lost')?.(null)
+    const failed = (task: SupervisedTaskMeta): boolean =>
+      second.tasks.get('p1', task.taskId)?.state === 'failed'
+    for (let turn = 0; turn < 50 && !failed(dead); turn += 1) await Promise.resolve()
+    assert.ok(failed(dead), 'a command the host does not hold fails its task once it says so')
     assert.equal(second.records.has(dead), false)
     assert.equal(second.tasks.get('p1', held.taskId)?.state, 'running')
+    assert.equal(second.tasks.get('p1', lost.taskId)?.state, 'running')
+
+    // Once a host is on the line again, it is asked again, and its no counts.
+    answers.delete('bg-lost')
+    second.records.recheck()
+    assert.ok(answers.has('bg-lost'), 'asked again')
+    answers.get('bg-lost')?.(false)
+    for (let turn = 0; turn < 50 && !failed(lost); turn += 1) await Promise.resolve()
+    assert.ok(failed(lost))
   })
 
   it("never answers a host's adopt with the app's own task of the same handle", async () => {
