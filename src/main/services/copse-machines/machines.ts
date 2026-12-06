@@ -329,15 +329,17 @@ export class CopseMachines {
       throw new Error('Not a Scaleway secret key')
     const before = this.scalewayState()
     const keyId = key.length === 0 ? before.keyId : sha256Hex(key).slice(0, 16)
-    // A machine is managed with the project and key it was made with, so neither changes under it.
+    // A machine is managed in the project it was made in, so that does not change under it. A
+    // new key for the same project is fine (a leaked key gets rotated); it is checked against
+    // the machine's server before it is trusted with it.
     const machine = this.list().find((record) => record.provider === 'scaleway')
     if (
       machine !== undefined &&
       before.settings !== null &&
-      (parsed.projectId !== before.settings.projectId || keyId !== before.keyId)
+      parsed.projectId !== before.settings.projectId
     ) {
       throw new Error(
-        `Tear down Copse machine ${machine.id} first: Copse deletes it with the Scaleway project and key it was made with.`,
+        `Tear down Copse machine ${machine.id} first: Copse deletes it in the Scaleway project it was made in.`,
       )
     }
     return { settings: parsed, secretKey: key.length === 0 ? null : key, keyId }
@@ -400,22 +402,56 @@ export class CopseMachines {
   }
 
   /**
-   * The API for a recorded Scaleway machine: its own project and zone, and the
-   * key saved now only if it is the one the machine was made with. Asking with
-   * another project's key could answer 403 or 404 for a server that still
-   * bills, so Copse refuses rather than take that as gone.
+   * The API for a recorded Scaleway machine: its own project and zone, with
+   * the key saved now. A key other than the one the machine was made with is
+   * trusted only once it can see the machine's server, and then becomes the
+   * machine's key. Until then a 401, 403 or 404 under it says nothing about
+   * the server (it may still bill), so Copse refuses rather than take it as
+   * gone.
    */
-  private scalewayFor(record: MachineRecord): ScalewayApi {
+  private async scalewayFor(record: MachineRecord): Promise<ScalewayApi> {
     const held = record.scaleway
     const now = this.scaleway(held?.zone)
     const { keyId } = this.scalewayState()
     const projectId = held?.projectId ?? now.projectId
-    if (projectId !== now.projectId || (held?.keyId !== undefined && held.keyId !== keyId)) {
+    const where = `${scalewayServerName(record.id)}${held?.zone ? ` in ${held.zone}` : ''} in Scaleway project ${projectId}`
+    if (projectId !== now.projectId) {
       throw new Error(
-        `Copse machine ${record.id} was made in Scaleway project ${projectId} with another secret key than the one saved now. Save that project and key again to manage it, or delete ${scalewayServerName(record.id)}${held?.zone ? ` in ${held.zone}` : ''} in Scaleway's console.`,
+        `Copse machine ${record.id} was made in Scaleway project ${projectId}, not the one saved now. Save that project again to manage it, or forget it and delete ${where} in Scaleway's console.`,
       )
     }
+    if (held?.keyId === undefined || held.keyId === keyId || keyId === null) return now
+    const serverId = held.serverId
+    const seen = serverId === undefined ? null : await now.server(serverId).catch((): null => null)
+    if (seen === null) {
+      throw new Error(
+        `Copse cannot tell with the secret key saved now whether ${where} still exists. Use a key that can see it, or forget the machine and delete the server in Scaleway's console.`,
+      )
+    }
+    this.update(record.id, { scaleway: { ...held, keyId } })
     return now
+  }
+
+  /**
+   * Remove a machine's record, SSH host, host keys and files on this computer
+   * without touching what it holds elsewhere: for a Scaleway machine Copse can
+   * no longer reach or see. The caller has the user delete the server by hand.
+   */
+  forget(id: string): Promise<void> {
+    return this.serial(async () => {
+      this.require(id)
+      await this.removeLocal(id)
+    })
+  }
+
+  private async removeLocal(id: string): Promise<void> {
+    const hostId = machineHostId(id)
+    await this.deps.writeHosts((hosts) =>
+      hosts.filter((host) => host.id !== hostId && host.copseMachineId !== id),
+    )
+    this.deps.forgetHostKeys(hostId)
+    await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
+    this.save(this.list().filter((record) => record.id !== id))
   }
 
   private adminTarget(record: MachineRecord): RemoteDockerTarget {
@@ -692,7 +728,8 @@ export class CopseMachines {
         // Stopping the containers first lets the worker end its turns' processes cleanly.
         await stopDockerMachine(id, this.runnerFor(record)).catch(() => {})
         const serverId = record.scaleway?.serverId
-        if (serverId !== undefined) await this.scalewayFor(record).action(serverId, 'poweroff')
+        if (serverId !== undefined)
+          await (await this.scalewayFor(record)).action(serverId, 'poweroff')
       } else {
         await stopDockerMachine(id, this.deps.docker)
       }
@@ -711,7 +748,7 @@ export class CopseMachines {
       if (record.provider === 'scaleway') {
         const serverId = record.scaleway?.serverId
         if (serverId === undefined) throw new Error('This machine never got a server')
-        await this.scalewayFor(record).action(serverId, 'poweron')
+        await (await this.scalewayFor(record)).action(serverId, 'poweron')
         await this.waitForVm(record)
         const runner = this.runnerFor(record)
         // The record is what the user sees, so the gateway starts from it.
@@ -740,12 +777,15 @@ export class CopseMachines {
       const record = this.list().find((entry) => entry.id === id)
       if (record?.provider === 'scaleway') {
         // What the record holds, and whatever carries the machine's tags: a server whose
-        // create answer was lost, or a volume a half-done delete left.
-        await deleteScalewayServer(
-          this.scalewayFor(record),
-          { ...record.scaleway, id, profileId: this.profileId },
-          this.deps.waits,
-        )
+        // create answer was lost, or a volume a half-done delete left. A failed start already
+        // cleaned up holds nothing there.
+        if (record.scaleway?.cleaned !== true) {
+          await deleteScalewayServer(
+            await this.scalewayFor(record),
+            { ...record.scaleway, id, profileId: this.profileId },
+            this.deps.waits,
+          )
+        }
       } else {
         // No record: it may be a VM this profile tagged, as well as containers here.
         if (record === undefined && this.scalewaySettings()?.hasSecretKey === true) {
@@ -760,13 +800,7 @@ export class CopseMachines {
           await teardownDockerMachine(id, this.deps.docker)
         }
       }
-      const hostId = machineHostId(id)
-      await this.deps.writeHosts((hosts) =>
-        hosts.filter((host) => host.id !== hostId && host.copseMachineId !== id),
-      )
-      this.deps.forgetHostKeys(hostId)
-      await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
-      this.save(this.list().filter((record) => record.id !== id))
+      await this.removeLocal(id)
     })
   }
 
@@ -828,15 +862,19 @@ export class CopseMachines {
    * does not stop the rest. Returns the ids torn down. Before any of that, a
    * running machine within `BRING_BACK_BEFORE_END_MS` of its end time has its
    * threads brought back, while its watchdog has not yet stopped it.
+   *
+   * `recordsOnly` (the Experimental switch off) does only what the records
+   * name, and no tag searches, so a profile that turned machines off asks
+   * Scaleway about nothing it did not make a record of.
    */
-  sweepExpired(): Promise<string[]> {
-    this.sweeping ??= this.sweep().finally(() => {
+  sweepExpired(options: { recordsOnly?: boolean } = {}): Promise<string[]> {
+    this.sweeping ??= this.sweep(options.recordsOnly === true).finally(() => {
       this.sweeping = null
     })
     return this.sweeping
   }
 
-  private async sweep(): Promise<string[]> {
+  private async sweep(recordsOnly: boolean): Promise<string[]> {
     const now = this.deps.now()
     const done: string[] = []
     const attempt = async (what: string, work: () => Promise<void>): Promise<void> => {
@@ -874,7 +912,7 @@ export class CopseMachines {
             const current = this.list().find((entry) => entry.id === record.id)
             if (current?.state !== 'failed' || current.scaleway?.cleaned) return
             await deleteScalewayServer(
-              this.scalewayFor(current),
+              await this.scalewayFor(current),
               { ...current.scaleway, id: current.id, profileId: this.profileId },
               this.deps.waits,
             )
@@ -898,7 +936,7 @@ export class CopseMachines {
         const serverId = record.scaleway.serverId
         await attempt(`power off ${record.id}`, () =>
           this.serial(async () => {
-            const api = this.scalewayFor(record)
+            const api = await this.scalewayFor(record)
             if ((await api.server(serverId))?.state !== HALTED_STATE) return
             await api.action(serverId, 'poweroff')
             this.update(record.id, { state: 'stopped' })
@@ -906,7 +944,7 @@ export class CopseMachines {
         )
       }
     }
-    if (this.scalewaySettings()?.hasSecretKey !== true) return done
+    if (recordsOnly || this.scalewaySettings()?.hasSecretKey !== true) return done
     const tags = ['copse-machine', `copse-profile=${this.profileId}`]
     const mine = (raw: readonly string[]): ReturnType<typeof readScalewayMachineTags> => {
       const read = readScalewayMachineTags(raw)
@@ -1077,7 +1115,7 @@ export class CopseMachines {
           else if (serverId !== undefined) {
             // A key that cannot be read now (a locked keyring) leaves the state unknown, not the list.
             try {
-              state = (await this.scalewayFor(record).server(serverId))?.state ?? null
+              state = (await (await this.scalewayFor(record)).server(serverId))?.state ?? null
             } catch {
               state = null
             }

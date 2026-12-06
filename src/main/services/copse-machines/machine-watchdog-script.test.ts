@@ -232,7 +232,10 @@ describe('Copse machine watchdog decisions', () => {
     assert.equal(await watchdog.newestWrite(home, now), now - 2 * HOUR)
     // With almost no budget, the turn host's heartbeat is still read.
     assert.equal(await watchdog.newestWrite(home, now, 1), now - 2 * HOUR)
+    // A fresh write counts. Its time is set, since a file system's clock can read a
+    // fraction of a millisecond past Date.now() (APFS), which would date it in the future.
     writeFileSync(join(home, 'project', 'file-7'), 'x')
-    assert.ok((await watchdog.newestWrite(home, Date.now())) > now - HOUR)
+    at(join(home, 'project', 'file-7'), now - 60_000)
+    assert.equal(await watchdog.newestWrite(home, now), now - 60_000)
   })
 })
