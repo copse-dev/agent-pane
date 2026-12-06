@@ -777,10 +777,17 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
    is closed and name the server (`copse-m-<id>`) to delete in Scaleway's console.
 
-   The record keeps the project and a digest of the key the machine was made with; every later
-   call on it uses that project and refuses another key (a key that cannot see the server could
-   answer 403 or 404, which must not read as gone), and saving another project or key is refused
-   while a Scaleway machine exists. No start survives a restart: the sweep marks a `starting`
+   The record keeps the project and a digest of the key the machine was made with. Every later
+   call on it uses that project; saving another project is refused while a Scaleway machine
+   exists, but a new key for the same project can be saved (asked natively), so a leaked key
+   can be rotated. A key other than the machine's own is trusted only once a GET of the
+   machine's server succeeds under it, and then becomes the machine's key; until then a 401,
+   403 or 404 is "cannot tell", never gone. When Tear down fails, the row offers "Forget this
+   machine", which asks natively, naming the server, zone and project to delete in Scaleway's
+   console, and removes only the record, SSH host and local files. With the Experimental switch
+   off, a recorded Scaleway machine is still swept (records only, no tag searches) and the quit
+   notice still shows; a failed start not yet cleaned up says on its row that it may still
+   bill. No start survives a restart: the sweep marks a `starting`
    record that no start in this process is making `failed`, and deletes the parts of any failed
    start not yet cleaned up, by record and tags. The quit notice names such a start too.
 

@@ -8,6 +8,7 @@ import {
   createCopseMachinesSection,
   limitsText,
   machineStateText,
+  mayStillBillText,
 } from './copse-machines-section.ts'
 
 const machine: CopseMachineView = {
@@ -32,6 +33,7 @@ function sectionWith(view: CopseMachinesView): ReturnType<typeof createCopseMach
       stop: ok,
       resume: ok,
       teardown: ok,
+      forget: ok,
       refusals: () => Promise.resolve([]),
       allow: ok,
       disallow: ok,
@@ -124,5 +126,13 @@ describe('Copse machine row text on Scaleway', () => {
         '',
       /only while Copse is open.*delete the server copse-m-abcdef123456 in fr-par-2/,
     )
+  })
+
+  it('says a failed start may still bill until Copse has deleted its parts', () => {
+    const failed = { provider: 'scaleway' as const, state: 'failed' as const, scaleway: {} }
+    assert.match(mayStillBillText(failed) ?? '', /may still bill/)
+    assert.equal(mayStillBillText({ ...failed, scaleway: { cleaned: true } }), null)
+    assert.equal(mayStillBillText({ ...failed, state: 'running' }), null)
+    assert.equal(mayStillBillText({ ...failed, provider: 'docker' }), null)
   })
 })

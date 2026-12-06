@@ -801,6 +801,13 @@
           2
         ]
       },
+      "copse-machines:forget": {
+        "api": "copseMachines.forget",
+        "args": [
+          1,
+          1
+        ]
+      },
       "copse-machines:refusals": {
         "api": "copseMachines.refusals",
         "args": [

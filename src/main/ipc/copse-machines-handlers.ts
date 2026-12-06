@@ -50,8 +50,10 @@ const ENABLED_SETTING = 'copseMachinesEnabled'
  * stopped by a quit, and holds its own idle and lifetime limits.
  */
 export async function noticeCopseMachinesOnQuit(userDataPath: string): Promise<void> {
-  if (!getSetting<boolean>(ENABLED_SETTING, false)) return
-  const body = await copseMachinesFor(userDataPath).quitNotice()
+  const service = copseMachinesFor(userDataPath)
+  // A machine left from before the switch went off still runs, and may bill.
+  if (!getSetting<boolean>(ENABLED_SETTING, false) && service.list().length === 0) return
+  const body = await service.quitNotice()
   if (body === null || !Notification.isSupported()) return
   new Notification({ title: 'Copse machine still running', body, silent: true }).show()
 }
@@ -77,6 +79,7 @@ export type CopseMachinesService = Pick<
   | 'stop'
   | 'resume'
   | 'teardown'
+  | 'forget'
   | 'refusals'
   | 'allow'
   | 'disallow'
@@ -114,6 +117,7 @@ export interface CopseMachinesHandlers<Sender> {
   allow(sender: Sender, id: string, requested: string): Promise<CopseMachineResult>
   disallow(id: string, rule: string): Promise<CopseMachineResult>
   teardown(sender: Sender, id: string): Promise<CopseMachineResult>
+  forget(sender: Sender, id: string): Promise<CopseMachineResult>
 }
 
 async function settle(action: () => Promise<unknown>): Promise<CopseMachineResult> {
@@ -220,13 +224,14 @@ export function createCopseMachinesHandlers<Sender>(
   // The backstop for a VM that halted itself and still bills: power it off, and delete it once
   // past its end time.
   async function sweep(): Promise<void> {
-    if (!deps.enabled()) return
-    await deps
-      .service()
-      .sweepExpired()
-      .catch((error: unknown) => {
-        console.warn('[copse-machines] sweep failed:', errorText(error))
-      })
+    const service = deps.service()
+    // With the switch off, a Scaleway machine left from before still bills: sweep what the
+    // records name (power off a halted VM, delete a failed start), and search for nothing.
+    const enabled = deps.enabled()
+    if (!enabled && !service.list().some((record) => record.provider === 'scaleway')) return
+    await service.sweepExpired({ recordsOnly: !enabled }).catch((error: unknown) => {
+      console.warn('[copse-machines] sweep failed:', errorText(error))
+    })
   }
 
   async function resume(sender: Sender, id: string): Promise<CopseMachineResult> {
@@ -297,7 +302,32 @@ export function createCopseMachinesHandlers<Sender>(
     return settle(() => deps.service().teardown(id))
   }
 
+  /**
+   * The way out when Scaleway cannot be reached, or the key saved now cannot
+   * see the machine: remove it from this computer only, once the user has been
+   * told which server, in which project, to delete in Scaleway's console.
+   */
+  async function forget(sender: Sender, id: string): Promise<CopseMachineResult> {
+    const record = deps
+      .service()
+      .list()
+      .find((entry) => entry.id === id)
+    if (record?.provider !== 'scaleway') {
+      return { ok: false, error: 'Only a Scaleway machine can be forgotten; tear it down instead.' }
+    }
+    const zone = record.scaleway?.zone
+    const project = record.scaleway?.projectId
+    const confirmed = await deps.confirm(sender, {
+      title: `Forget Copse machine ${id} without deleting it?`,
+      detail: `Copse removes only its record and SSH host on this computer. The server ${scalewayServerName(id)}${zone ? ` in ${zone}` : ''}${project ? `, in Scaleway project ${project},` : ''} and its volume and IP are not deleted and may keep billing: delete them in Scaleway's console.`,
+      approveLabel: 'Forget',
+    })
+    if (!confirmed) return { ok: false, error: 'declined' }
+    return settle(() => deps.service().forget(id))
+  }
+
   return {
+    forget,
     view,
     start,
     setScaleway,
@@ -372,6 +402,12 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     assertMainFrameSender(event, win)
     const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
     return handlers.disallow(id, rule)
+  })
+
+  ipcMain.handle('copse-machines:forget', async (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
+    return handlers.forget(event.sender, id)
   })
 
   ipcMain.handle('copse-machines:teardown', async (event, ...rawArgs) => {
