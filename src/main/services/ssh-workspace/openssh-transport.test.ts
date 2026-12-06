@@ -580,6 +580,41 @@ describe(
       })
     }
 
+    it('binds a socket forward afresh that a master from an earlier run still holds', async (t) => {
+      // The stub's master keeps its forwards in a file, as a master that
+      // outlives the app keeps them: asked for one it has, it answers yes and
+      // binds nothing; it binds (here: makes the socket file) only a new one.
+      const dir = installFakeSsh(
+        t,
+        [
+          STUB_MASTER_CHECK,
+          'state="$(dirname "$0")/forwards"',
+          'spec=""; prev=""',
+          'for arg in "$@"; do [ "$prev" = "-L" ] && spec="$arg"; prev="$arg"; done',
+          'case " $* " in',
+          '  *" -O forward "*)',
+          '    grep -qxF "$spec" "$state" 2>/dev/null && exit 0',
+          '    echo "$spec" >> "$state"; touch "${spec%%:*}"; exit 0 ;;',
+          '  *" -O cancel "*)',
+          '    grep -vxF "$spec" "$state" > "$state.new" 2>/dev/null; mv "$state.new" "$state"; exit 0 ;;',
+          'esac',
+          'touch "$(dirname "$0")/master-up"',
+          'exit 0',
+        ].join('\n'),
+      )
+      const local = join(dir, 'worker.sock')
+      const earlier = new OpenSshTransport(host)
+      await earlier.connect()
+      await earlier.openSocketForward(local, '/remote/worker.sock')
+      assert.ok(existsSync(local))
+
+      // The app quits without cancelling it, and a new run asks for it again.
+      const later = new OpenSshTransport(host)
+      await later.connect()
+      await later.openSocketForward(local, '/remote/worker.sock')
+      assert.ok(existsSync(local), 'the forward binds its socket file again')
+    })
+
     it('does not start ssh for an already cancelled command', async (t) => {
       const dir = installFakeSsh(t, 'echo started > "$(dirname "$0")/started"')
       const controller = new AbortController()
