@@ -305,6 +305,68 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("stops a starting turn though the thread's previous turn ends after the Stop", async () => {
+    await saveProjectThread('p1', idleThread('stop-behind'))
+    const firstRun = Promise.withResolvers<undefined>()
+    const reload = Promise.withResolvers<undefined>()
+    let runs = 0
+    const { host: turnHost, broadcast } = host({
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        // The first turn waits at its run; the next runs at once.
+        run: async (...args) => {
+          runs += 1
+          changes.poke()
+          if (runs === 1) await firstRun.promise
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+      // The next turn waits here, still starting, until let go.
+      reloadProfile: () => reload.promise,
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    const dispatch = (id: string, payload: string): void => {
+      turnHost.handle(
+        {
+          t: 'dispatch',
+          id,
+          projectId: 'p1',
+          threadId: 'stop-behind',
+          payload,
+          reviewed: reviewed(payload),
+        },
+        peer.client,
+      )
+    }
+    dispatch('d-first', 'Summarise PLAN.md')
+    await until(() => runs === 1, 'the first run')
+    turnHost.handle({ t: 'profile-changed' }, peer.client)
+    dispatch('d-next', 'And README.md')
+    // One Stop reaches both: the first turn's, and the next one's still starting.
+    turnHost.handle({ t: 'stop', threadId: 'stop-behind' }, peer.client)
+    firstRun.resolve(undefined)
+    await until(() => ended([...peer.sent, ...broadcast], 'd-first'), 'the first turn')
+    // The model's reply, as the first turn got it before the Stop reached its run.
+    const reply = (await loadThreadMessages('p1', 'stop-behind')).findLast(
+      (m) => m.role === 'assistant',
+    )?.content
+    assert.ok(typeof reply === 'string' && reply, 'the first turn replied')
+    const replies = async (): Promise<number> =>
+      (await loadThreadMessages('p1', 'stop-behind')).filter(
+        (m) => typeof m.content === 'string' && m.content.includes(reply),
+      ).length
+    const before = await replies()
+
+    // The first turn's end does not undo the Stop the next turn was given.
+    reload.resolve(undefined)
+    await until(() => ended([...peer.sent, ...broadcast], 'd-next'), 'the next turn')
+    assert.equal(runs, 2, 'the next turn ran')
+    assert.equal(await replies(), before, 'the stopped next turn wrote no reply')
+    turnHost.dispose()
+  })
+
   it("asks the window about a turn's prompt, again of a window that opens later", async () => {
     await saveProjectThread('p1', idleThread('q'))
     const answers: boolean[] = []
@@ -493,6 +555,49 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         peer.sent.findIndex((m) => m.t === 'stopped-all'),
       'only once the turn has ended',
     )
+    turnHost.dispose()
+  })
+
+  it('stops for a quit a turn still starting, before it says all are stopped', async () => {
+    await saveProjectThread('p1', idleThread('quit-starting'))
+    const reload = Promise.withResolvers<undefined>()
+    let runs = 0
+    const { host: turnHost, broadcast } = host({
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: (...args) => {
+          runs += 1
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+      reloadProfile: () => reload.promise,
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    turnHost.handle({ t: 'profile-changed' }, peer.client)
+    turnHost.handle(
+      {
+        t: 'dispatch',
+        id: 'd-quit',
+        projectId: 'p1',
+        threadId: 'quit-starting',
+        payload: 'Hello',
+        reviewed: reviewed('Hello'),
+      },
+      peer.client,
+    )
+    turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
+    reload.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'stopped-all'), 'the stop')
+    assert.ok(
+      [...peer.sent, ...broadcast].some(
+        (m) => (m.t === 'ended' || m.t === 'refused') && m.id === 'd-quit',
+      ),
+      'the starting turn is over before the host says all are stopped',
+    )
+    const roles = (await loadThreadMessages('p1', 'quit-starting')).map((m) => m.role)
+    assert.ok(runs <= 1 && !roles.includes('assistant'), `no reply: ${roles.join()}`)
     turnHost.dispose()
   })
 

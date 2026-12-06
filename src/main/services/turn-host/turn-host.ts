@@ -230,14 +230,13 @@ export class TurnHost {
   })
   /** Threads whose scheduled run this host fired, while it runs. */
   private readonly scheduledRuns = new Set<string>()
-  /** Dispatches still being checked, before their turn is running here. */
-  private readonly starting = new Map<string, { threadId: string; stopped: AbortController }>()
   /**
-   * Threads stopped before their agent run began: a Stop pressed just after
-   * Send reaches the host while the turn is still starting, and the run it
-   * would abort does not exist yet. It is aborted as soon as it starts.
+   * Dispatches still being checked, before their turn is running here. A Stop
+   * pressed just after Send reaches the host then: it aborts the dispatch's
+   * own signal, which goes with it into \`running\`, and the agent run is
+   * aborted as soon as it starts.
    */
-  private readonly stopBeforeRun = new Set<string>()
+  private readonly starting = new Map<string, { threadId: string; stopped: AbortController }>()
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
@@ -281,7 +280,7 @@ export class TurnHost {
         // A run registers its abort synchronously, so a stop that came first reaches it here.
         run: (threadId, ...rest): ReturnType<AgentDispatcherDependencies['run']> => {
           const run = base.run(threadId, ...rest)
-          if (this.stopBeforeRun.has(threadId)) abortAgent(threadId)
+          if (this.stoppedBeforeRun(threadId)) abortAgent(threadId)
           return run
         },
         // Steer goes to the app's main process, which cannot reach a run here.
@@ -396,7 +395,10 @@ export class TurnHost {
       case 'stop-all': {
         // A quit stops the agents' own turns, and the next ones until an app is back.
         this.quitStopped = true
-        const threadIds = new Set([...this.running.values()].map((turn) => turn.threadId))
+        // Turns still starting too: they would otherwise start after \`stopped-all\`.
+        const threadIds = new Set(
+          [...this.running.values(), ...this.starting.values()].map((turn) => turn.threadId),
+        )
         for (const threadId of threadIds) this.stop(threadId, message.reason)
         // And what the agents here started on their own, which no turn of ours runs.
         const agents = (this.deps.stopAgentTurns?.() ?? Promise.resolve()).catch(
@@ -573,8 +575,7 @@ export class TurnHost {
       )
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
-      this.stopBeforeRun.delete(threadId)
+      this.release(turnKey, stopped)
       this.scheduledRuns.delete(turnKey)
       this.armIdle()
       this.deps.log(`thread ${threadId}: scheduled run ended`)
@@ -614,8 +615,7 @@ export class TurnHost {
       return 'ran'
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
-      this.stopBeforeRun.delete(threadId)
+      this.release(turnKey, stopped)
       this.armIdle()
       this.deps.log(`thread ${threadId}: phone message ended`)
     }
@@ -655,8 +655,7 @@ export class TurnHost {
       )
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
-      this.stopBeforeRun.delete(threadId)
+      this.release(turnKey, stopped)
       this.armIdle()
       this.deps.log(`thread ${threadId}: wake turn ended`)
     }
@@ -694,8 +693,7 @@ export class TurnHost {
       )
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
-      this.stopBeforeRun.delete(threadId)
+      this.release(turnKey, stopped)
       this.armIdle()
       this.deps.log(`thread ${threadId}: tool continuation ended`)
     }
@@ -935,6 +933,19 @@ export class TurnHost {
     this.stop(threadId, undefined)
   }
 
+  /** A turn ends: let its thread go, unless a next turn already holds it. */
+  private release(turnKey: string, stopped: AbortController): void {
+    if (this.running.get(turnKey)?.stopped === stopped) this.running.delete(turnKey)
+  }
+
+  /** Whether the turn running a thread was stopped before its agent run began. */
+  private stoppedBeforeRun(threadId: string): boolean {
+    for (const turn of this.running.values()) {
+      if (turn.threadId === threadId && turn.stopped.signal.aborted) return true
+    }
+    return false
+  }
+
   private stop(threadId: string, reason: 'quit' | undefined): void {
     let found = false
     for (const turn of [...this.running.values(), ...this.starting.values()]) {
@@ -946,7 +957,6 @@ export class TurnHost {
       // A staged edit waiting on the diff panel has no signal of its own.
       turn.stopped.abort()
       // The run may not have started yet: it is aborted when it does.
-      this.stopBeforeRun.add(threadId)
       abortAgent(threadId)
     }
     // No turn of ours: a turn the thread's agent started on its own, if any.
@@ -999,12 +1009,14 @@ export class TurnHost {
     // Seen by a Stop from now on, though not running until the checks below pass.
     const starting = { threadId, stopped }
     if (!this.starting.has(turnKey)) this.starting.set(turnKey, starting)
+    let ran = false
     try {
-      await this.dispatchChecked(message, client, turnKey, stopped)
+      ran = await this.dispatchChecked(message, client, turnKey, stopped)
     } finally {
       if (this.starting.get(turnKey) === starting) this.starting.delete(turnKey)
-      // Stopped while starting and then refused: nothing runs to take the stop.
-      if (!this.running.has(turnKey)) this.stopBeforeRun.delete(threadId)
+      // Stopped while starting and then refused: nothing ran to take the stop.
+      if (!ran && stopped.signal.aborted) this.transcripts.forgetStop(threadId)
+      this.armIdle()
     }
   }
 
@@ -1013,7 +1025,7 @@ export class TurnHost {
     client: TurnHostClient,
     turnKey: string,
     stopped: AbortController,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { id, projectId, threadId } = message
     const refuse = (reason: string): void => {
       this.operations.set(id, 'refused')
@@ -1025,13 +1037,13 @@ export class TurnHost {
       payload = parseAgentRunPayload(message.payload)
     } catch (error) {
       refuse(`the payload did not parse: ${String(error)}`)
-      return
+      return false
     }
     // A schedule run is corroborated against the app's own run record, which
     // this process does not have.
     if (payload.automationRun === true) {
       refuse('automation runs stay in the app')
-      return
+      return false
     }
     // Before the turn reads its settings: the app's writes since the last turn.
     await this.refreshProfile()
@@ -1041,7 +1053,7 @@ export class TurnHost {
     const reason = await this.refusal(message, client, payload.model)
     if (reason !== null) {
       refuse(reason)
-      return
+      return false
     }
 
     this.running.set(turnKey, { projectId, threadId, stopped })
@@ -1070,6 +1082,7 @@ export class TurnHost {
       await this.finish(projectId, threadId, id)
       this.tell(client, { t: 'ended', id, threadId })
       this.deps.log(`thread ${threadId}: turn ended`)
+      return true
     } catch (error) {
       if (!turn.accepted) {
         // The thread was never claimed, so nothing ran: the app may run it.
@@ -1078,16 +1091,17 @@ export class TurnHost {
             ? 'another process holds the thread'
             : `the host could not take the thread: ${String(error)}`,
         )
+        return false
       } else {
         this.settling.set(turnKey, settled.promise)
         await this.finish(projectId, threadId, id)
         this.tell(client, { t: 'ended', id, threadId, error: String(error) })
         this.deps.log(`thread ${threadId}: turn failed: ${String(error)}`)
+        return true
       }
     } finally {
       this.claimed.delete(turnKey)
-      this.running.delete(turnKey)
-      this.stopBeforeRun.delete(threadId)
+      this.release(turnKey, stopped)
       this.deps.inferenceRelay?.placed(threadId, null)
       if (this.settling.get(turnKey) === settled.promise) this.settling.delete(turnKey)
       settled.resolve(undefined)
@@ -1115,7 +1129,7 @@ export class TurnHost {
 
   /** Resolves once no turn runs here (at once if none does). */
   private whenNothingRuns(): Promise<void> {
-    if (this.running.size === 0) return Promise.resolve()
+    if (this.running.size === 0 && this.starting.size === 0) return Promise.resolve()
     return new Promise((resolve) => {
       this.idleWaiters.push(resolve)
     })
@@ -1123,7 +1137,8 @@ export class TurnHost {
 
   /** (Re)start the idle countdown when nothing holds the host up, else stop it. */
   private armIdle(): void {
-    if (this.running.size === 0) for (const waiter of this.idleWaiters.splice(0)) waiter()
+    if (this.running.size === 0 && this.starting.size === 0)
+      for (const waiter of this.idleWaiters.splice(0)) waiter()
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.idleTimer = null
     if (this.running.size > 0) return
