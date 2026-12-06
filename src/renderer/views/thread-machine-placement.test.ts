@@ -7,6 +7,7 @@ import type {
   CopseThreadPlacement,
 } from '@shared/copse-machines.ts'
 import {
+  handingThread,
   machineChoices,
   onThreadPlacementsChange,
   placementLabels,
@@ -149,6 +150,25 @@ describe('moving a thread to a Copse machine from its menu', () => {
     const entries = threadMachineMenuEntries(fakeApi(handing, true), local, own, at)
     assert.deepEqual(labels(entries), ['Bring back to this computer', 'Let go of the machine…'])
     assert.deepEqual(greyed(entries), ['Moving…', 'Moving…'])
+    await refreshThreadPlacements(fakeApi([], true))
+  })
+
+  it('reads the placements once more when asked while a read is under way', async () => {
+    const first = Promise.withResolvers<CopseThreadPlacement[]>()
+    const handing = fakeApi([placed({ handing: true })], true)
+    const blocked: PlacementApi = {
+      ...handing,
+      copseMachines: { ...handing.copseMachines, threadPlacements: () => first.promise },
+    }
+    const reading = refreshThreadPlacements(blocked)
+    // The hand ends while the first read is still out: its end is asked for now.
+    const after = refreshThreadPlacements(fakeApi([placed()], true))
+    const joined = refreshThreadPlacements(fakeApi([placed()], true))
+    assert.equal(joined, after)
+    first.resolve([placed({ handing: true })])
+    await reading
+    await after
+    assert.equal(handingThread('p1', 't1'), false)
     await refreshThreadPlacements(fakeApi([], true))
   })
 

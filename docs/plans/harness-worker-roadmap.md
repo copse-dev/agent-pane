@@ -1199,7 +1199,8 @@ Rules every step keeps:
      not reach it. A move or bring-back keeps its progress toast up to 15 minutes and
      adds main's notice to the result. While a move, bring-back or let-go of the thread
      runs, from this menu or in main (the placements' `handing`), its entries are greyed
-     "Moving…".
+     "Moving…". A read of the placements asked for while one is under way (a hand that
+     ended meanwhile) runs once more after it, so the menu never stays "Moving…".
    - **Models.** The move is greyed, and refused in main before the user is asked, for a
      thread whose model (its own, or the default) only this computer runs: a ChatGPT
      plan's, a plugin's, or a remote agent (`whyModelCannotMove`). Main asks the reached
@@ -1210,7 +1211,8 @@ Rules every step keeps:
      on focus, after each move) and after Tear down in Settings, and shows each once as a
      toast naming the thread: where the machine's work went (`copse-from-machine/<t>`),
      where parked changes are kept (`refs/copse/parked/<t>`), and what stayed in the
-     machine's folder.
+     machine's folder. With the window in front, main tells it to look now instead of
+     raising a system notification, so a notice shows once.
    - **Where it runs.** A placed thread's row has a "Machine" badge and the composer a "Runs
      on a Copse machine" chip; a thread coming back shows "Coming back" in both. Both use
      `.ui-badge`, with the explanation in `aria-label` and a tooltip; the chip gives way

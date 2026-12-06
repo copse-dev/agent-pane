@@ -49,6 +49,8 @@ let defaultModel: string | undefined
 /** Threads this window is moving, bringing back or letting go of now. */
 const handingHere = new Set<string>()
 let pending: Promise<void> | null = null
+/** One more read, asked for while `pending` was reading. */
+let again: Promise<void> | null = null
 /** Machines a bring-back could not reach this session: their threads offer letting go. */
 const unreachable = new Set<string>()
 const listeners = new Set<() => void>()
@@ -73,9 +75,23 @@ export async function showThreadNotices(
   for (const notice of notices) showToast(threadNoticeText(notice), { durationMs: NOTICE_TOAST_MS })
 }
 
-/** Read the placements and the machines switch again; listeners hear of a change. */
+/**
+ * Read the placements and the machines switch again; listeners hear of a
+ * change. One asked while another reads runs once more after it, so what
+ * changed meanwhile (a hand that ended) is always read.
+ */
 export function refreshThreadPlacements(api: PlacementApi): Promise<void> {
-  pending ??= Promise.all([
+  if (pending === null) return readPlacements(api)
+  const readAgain = (): Promise<void> => {
+    again = null
+    return refreshThreadPlacements(api)
+  }
+  again ??= pending.then(readAgain, readAgain)
+  return again
+}
+
+function readPlacements(api: PlacementApi): Promise<void> {
+  pending = Promise.all([
     api.copseMachines.threadPlacements().catch(() => placements),
     api.settings.get('copseMachinesEnabled').catch(() => false),
     api.settings.get('model').catch(() => undefined),
