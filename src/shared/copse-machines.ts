@@ -66,6 +66,11 @@ export interface CopseMachinesView {
   orphans: string[]
   /** The Scaleway project, zone and size saved, and whether a secret key is kept; null when none. */
   scaleway: (CopseScalewaySettings & { hasSecretKey: boolean }) | null
+  /**
+   * Whether threads can move to a machine in this run of Copse (R10): it needs
+   * background turns, which start at launch. Absent from an older main.
+   */
+  threadsMove?: boolean
 }
 
 export interface CopseScalewaySettings {
@@ -91,7 +96,10 @@ export interface CopseMachinesClient {
   disallow(id: string, rule: string): Promise<CopseMachineResult>
   /** Threads of projects on this computer that live on a Copse machine now (R10). */
   threadPlacements(): Promise<CopseThreadPlacement[]>
-  /** Move a thread to the machine behind this SSH host, at a turn boundary. */
+  /**
+   * Move a thread to the machine behind this SSH host, at a turn boundary. The
+   * first move to each machine asks natively; `declined` when the user says no.
+   */
   moveThread(projectId: string, threadId: string, hostId: string): Promise<CopseMachineResult>
   /** Bring a thread back to this computer; nothing to do for one that is here. */
   bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
@@ -110,6 +118,8 @@ export interface CopseThreadPlacement {
   placedAt: number
   /** A move back started and has not finished; nothing runs the thread until it does. */
   comingBack: boolean
+  /** The machine as Copse last recorded it; null when Copse has no such machine any more. */
+  machine: { id: string; state: CopseMachineView['state'] } | null
 }
 
 export interface CopseMachineRefusal {

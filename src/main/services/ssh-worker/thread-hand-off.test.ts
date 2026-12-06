@@ -7,9 +7,9 @@ import {
   bringThreadsBackFrom,
   letThreadGo,
   moveThreadToHost,
-  whyThreadCannotMove,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
+import { whyThreadCannotMove } from '@shared/thread-movable.ts'
 import type { ThreadPlacement } from './thread-placements.ts'
 
 interface World {

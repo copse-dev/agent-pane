@@ -75,9 +75,10 @@ import { showConfirmDialog } from './confirm-dialog.ts'
 import { showErrorToast, showToast } from './toast.ts'
 import {
   onThreadPlacementsChange,
+  placementLabels,
   refreshThreadPlacements,
   threadMachineMenuEntries,
-  threadPlacedOn,
+  threadPlacementOf,
 } from './thread-machine-placement.ts'
 import {
   heldAutomationRuns,
@@ -1846,16 +1847,19 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         },
         content,
       )
-      if (threadPlacedOn(project.id, thread.id) !== null) {
-        chatRow.classList.add('is-placed')
+      const placement = threadPlacementOf(project.id, thread.id)
+      if (placement !== null) {
+        const labels = placementLabels(placement)
         chatRow.append(
           el(
             'span',
             {
-              class: 'chat-placement-badge',
-              title: 'This thread’s turns run on a Copse machine',
+              class: 'chat-placement-badge ui-badge',
+              role: 'img',
+              'aria-label': labels.explanation,
+              'data-tooltip': labels.explanation,
             },
-            'Machine',
+            labels.badge,
           ),
         )
       }
@@ -1865,6 +1869,8 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       })
       const openThreadMenu = (x: number, y: number): void => {
         showContextMenu(x, y, [
+          // A placed thread of another project can still come back from here.
+          ...(canMutate ? [] : threadMachineMenuEntries(api, project, thread, { x, y, canMutate })),
           ...(canMutate
             ? [
                 ...(allowRename
@@ -1906,7 +1912,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                     followUpProjectThread(project.id, thread.id)
                   },
                 },
-                ...threadMachineMenuEntries(api, project, thread.id, { x, y }),
+                ...threadMachineMenuEntries(api, project, thread, { x, y, canMutate }),
                 {
                   label: 'Archive',
                   onSelect: (): void => {
@@ -1984,7 +1990,8 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             : []),
         ])
       }
-      if (canMutate || scheduleId) {
+      // A placed thread of another project still offers coming back.
+      if (canMutate || scheduleId || placement !== null) {
         chatRow.addEventListener('contextmenu', (e) => {
           e.preventDefault()
           e.stopPropagation()

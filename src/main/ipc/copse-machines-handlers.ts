@@ -25,7 +25,7 @@ import {
 } from '../services/copse-machines/scaleway-consent.ts'
 import { scalewayServerName } from '../services/copse-machines/scaleway-machines.ts'
 import { formatEgressRule, parseEgressRule } from '../services/container-runtime/egress-rules.ts'
-import { storageGet } from '../services/storage/storage.ts'
+import { storageGet, storageUpdate } from '../services/storage/storage.ts'
 import { letThreadGo, type ThreadHandOffRunner } from '../services/ssh-worker/thread-hand-off.ts'
 import {
   forgetThreadPlacement,
@@ -52,6 +52,14 @@ const zScalewaySettings = z.tuple([
   z.string().max(64).optional(),
 ])
 const ENABLED_SETTING = 'copseMachinesEnabled'
+/** Machines a thread's code may be copied to without asking again (R10). */
+const MOVE_CONSENTS_KEY = 'copseMachineMoveConsents'
+const zMoveConsents = z.array(z.string().max(300)).max(200)
+
+function moveConsents(value: unknown): string[] {
+  const parsed = zMoveConsents.safeParse(value)
+  return parsed.success ? parsed.data : []
+}
 const threadId = z.string().regex(/^[\w-]{1,128}$/)
 const zMoveThread = z.tuple([threadId, threadId, z.string().min(1).max(256)])
 const zThread = z.tuple([threadId, threadId])
@@ -128,6 +136,8 @@ export interface CopseMachinesHandlerDependencies<Sender> {
   service: () => CopseMachinesService
   dockerReachable: () => Promise<boolean>
   confirm: (sender: Sender, options: CopseMachineConfirmation) => Promise<boolean>
+  /** Epoch ms; tests pass a fixed clock. */
+  now?: () => number
   /** Threads moved to a machine and back (R10); none move without it. */
   threads?: CopseMachineThreadDependencies
 }
@@ -141,7 +151,34 @@ export interface CopseMachineThreadDependencies {
   projects: () => unknown
   placements: () => readonly ThreadPlacement[]
   forget: (projectId: string, threadId: string) => Promise<void>
+  /**
+   * The machines the user agreed to copy a thread's code to, as
+   * `moveConsentKey` gives them; a machine torn down drops out.
+   */
+  moveConsents: () => readonly string[]
+  updateMoveConsents: (update: (keys: readonly string[]) => string[]) => Promise<void>
   log: (line: string) => void
+}
+
+/** A machine's consent to moves: its host and when it was made, so a new machine asks again. */
+export function moveConsentKey(record: Pick<MachineRecord, 'hostId' | 'createdAt'>): string {
+  return `${record.hostId}@${String(record.createdAt)}`
+}
+
+/** A thread moves only to a machine with more than this left before its end time. */
+export const MOVE_MIN_LEFT_MS = 60 * 60_000
+
+/** The native ask before a thread's code first goes to a machine. */
+export function moveConsentPrompt(record: MachineRecord): CopseMachineConfirmation {
+  const where =
+    record.provider === 'scaleway'
+      ? `a cloud server in your Scaleway account${record.scaleway?.zone ? ` (${record.scaleway.zone})` : ''}`
+      : 'a Docker container on this computer'
+  return {
+    title: `Copy this thread’s code to Copse machine ${record.id}?`,
+    detail: `Copse copies the thread’s branch, its uncommitted changes and its history to ${where}, and its turns run there until you bring it back. Anything that runs on the machine can read them. Copse asks once for each machine.`,
+    approveLabel: 'Move',
+  }
 }
 
 /** The handler logic; sender authorization and argument parsing stay at the IPC boundary. */
@@ -163,8 +200,16 @@ export interface CopseMachinesHandlers<Sender> {
   teardown(sender: Sender, id: string): Promise<CopseMachineResult>
   /** Threads of projects on this computer that live on a machine now, with the switch off too. */
   threadPlacements(): CopseThreadPlacement[]
-  /** Behind the switch. */
-  moveThread(projectId: string, threadId: string, hostId: string): Promise<CopseMachineResult>
+  /**
+   * Behind the switch, to a running machine with more than an hour left. The
+   * first move to each machine asks natively, since the thread's code goes there.
+   */
+  moveThread(
+    sender: Sender,
+    projectId: string,
+    threadId: string,
+    hostId: string,
+  ): Promise<CopseMachineResult>
   /** With the switch off too: a thread is never stranded on a machine. */
   bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
   /** Forget where a thread was placed, without its machine; asks natively. */
@@ -201,6 +246,9 @@ export function createCopseMachinesHandlers<Sender>(
     }
     const docker = await deps.dockerReachable()
     const scaleway = service.scalewaySettings()
+    // Only a main that moves threads says whether it can now.
+    const threadsMove =
+      deps.threads === undefined ? {} : { threadsMove: deps.threads.handOff() !== null }
     // A Scaleway machine past its end time, or halted, still bills: the sweep deletes or powers
     // it off. Not awaited: deleting a VM can take minutes, and the next look shows what it did.
     void service.sweepExpired().catch((error: unknown) => {
@@ -211,7 +259,7 @@ export function createCopseMachinesHandlers<Sender>(
       const machines = service.list().some((record) => record.provider === 'docker')
         ? recorded()
         : await service.status()
-      return { enabled: true, docker, machines, orphans: [], scaleway }
+      return { enabled: true, docker, machines, orphans: [], scaleway, ...threadsMove }
     }
     // A Docker machine past its lifetime has stopped itself. It is not removed here:
     // its work stays on it until the user tears it down, which asks first.
@@ -220,7 +268,7 @@ export function createCopseMachinesHandlers<Sender>(
       service.status(),
       service.orphans().catch(() => []),
     ])
-    return { enabled: true, docker, machines, orphans, scaleway }
+    return { enabled: true, docker, machines, orphans, scaleway, ...threadsMove }
   }
 
   async function start(
@@ -349,25 +397,63 @@ export function createCopseMachinesHandlers<Sender>(
       approveLabel: 'Tear down',
     })
     if (!confirmed) return { ok: false, error: 'declined' }
-    return settle(() => deps.service().teardown(id))
+    const result = await settle(() => deps.service().teardown(id))
+    // A torn-down machine's consent to moves goes with it.
+    if (result.ok && deps.threads !== undefined && record !== undefined) {
+      const gone = moveConsentKey(record)
+      await deps.threads
+        .updateMoveConsents((keys) => keys.filter((key) => key !== gone))
+        .catch(() => undefined)
+    }
+    return result
   }
 
   const NOT_RUNNING =
     'Turns on SSH hosts are not running in this Copse, so Copse cannot reach the machine. Let go of it to keep the copy on this computer.'
 
   function threadPlacementsNow(): CopseThreadPlacement[] {
-    return (deps.threads?.placements() ?? []).map(
-      ({ projectId, threadId: thread, hostId, placedAt, phase }) => ({
+    const placements = deps.threads?.placements() ?? []
+    if (placements.length === 0) return []
+    let records: MachineRecord[]
+    try {
+      records = deps.service().list()
+    } catch {
+      records = []
+    }
+    return placements.map(({ projectId, threadId: thread, hostId, placedAt, phase }) => {
+      const record = records.find((entry) => entry.hostId === hostId)
+      return {
         projectId,
         threadId: thread,
         hostId,
         placedAt,
         comingBack: phase === 'coming-back',
-      }),
-    )
+        machine: record === undefined ? null : { id: record.id, state: record.state },
+      }
+    })
+  }
+
+  const TURNS_NOT_IN_BACKGROUND =
+    'Moving a thread needs Settings → Experimental → “Run each turn in a background process”. Turn it on and relaunch Copse.'
+
+  /** Ask once per machine before a thread's code is copied to it. */
+  async function consentToMove(sender: Sender, record: MachineRecord): Promise<boolean> {
+    const threads = deps.threads
+    if (threads === undefined) return false
+    const key = moveConsentKey(record)
+    if (threads.moveConsents().includes(key)) return true
+    if (!(await deps.confirm(sender, moveConsentPrompt(record)))) return false
+    // Machines gone since (torn down by the sweep, say) drop out here.
+    const live = new Set(deps.service().list().map(moveConsentKey))
+    await threads.updateMoveConsents((keys) => [
+      ...keys.filter((entry) => entry !== key && live.has(entry)),
+      key,
+    ])
+    return true
   }
 
   async function moveThread(
+    sender: Sender,
     projectId: string,
     thread: string,
     hostId: string,
@@ -378,11 +464,26 @@ export function createCopseMachinesHandlers<Sender>(
         error: 'Copse machines are off. Turn them on in Settings → Experimental.',
       }
     const handOff = deps.threads?.handOff() ?? null
-    if (handOff === null)
-      return { ok: false, error: 'Turns on SSH hosts are not running in this Copse yet.' }
+    if (handOff === null) return { ok: false, error: TURNS_NOT_IN_BACKGROUND }
     const project = localProject(deps.threads?.projects(), projectId)
     if (project === null)
       return { ok: false, error: 'Only a thread of a project on this computer can move.' }
+    const record = deps
+      .service()
+      .list()
+      .find((entry) => entry.hostId === hostId)
+    if (record?.state !== 'running')
+      return { ok: false, error: 'That Copse machine is not running. Start it in Settings first.' }
+    const { endsAt } = record
+    if (endsAt > 0 && endsAt - (deps.now ?? Date.now)() <= MOVE_MIN_LEFT_MS)
+      return {
+        ok: false,
+        error: 'That Copse machine stops for good within the hour. Move the thread to a newer one.',
+      }
+    // Everything that can refuse is checked before the user is asked.
+    const cannot = await handOff.whyNot(project.id, thread, hostId)
+    if (cannot !== null) return { ok: false, error: cannot }
+    if (!(await consentToMove(sender, record))) return { ok: false, error: 'declined' }
     return handOff.move(project, thread, hostId)
   }
 
@@ -458,6 +559,9 @@ export function initCopseMachinesIpc(
             projects: (): unknown => storageGet('projects'),
             placements: (): ThreadPlacement[] => threadPlacements(),
             forget: forgetThreadPlacement,
+            moveConsents: (): string[] => moveConsents(storageGet(MOVE_CONSENTS_KEY)),
+            updateMoveConsents: (update: (keys: readonly string[]) => string[]): Promise<void> =>
+              storageUpdate(MOVE_CONSENTS_KEY, (current) => update(moveConsents(current))),
             log: (line: string): void => {
               console.log(line)
             },
@@ -534,7 +638,7 @@ export function initCopseMachinesIpc(
   ipcMain.handle('copse-machines:move-thread', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
     const [projectId, thread, hostId] = parsePositionalIpcArgs(zMoveThread, rawArgs)
-    return handlers.moveThread(projectId, thread, hostId)
+    return handlers.moveThread(event.sender, projectId, thread, hostId)
   })
 
   ipcMain.handle('copse-machines:bring-thread-back', async (event, ...rawArgs) => {

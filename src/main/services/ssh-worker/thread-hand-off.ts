@@ -112,6 +112,28 @@ function refusal(error: unknown, otherwise: string): string {
   return error.message === SSH_THREAD_FORKED ? FORKED : BUSY
 }
 
+/**
+ * Why the thread cannot move to `hostId` now, or null when it may; the move
+ * checks again, so this is what to say before asking the user anything.
+ */
+export async function whyNotMoveThread(
+  deps: Pick<ThreadHandOffDependencies, 'placements' | 'isMachine' | 'cannotMove' | 'busyHere'>,
+  projectId: string,
+  threadId: string,
+  hostId: string,
+): Promise<string | null> {
+  const placements = deps.placements()
+  if (placements.some((entry) => entry.projectId === projectId && entry.threadId === threadId))
+    return 'Bring this thread back to this computer before moving it again.'
+  if (!deps.isMachine(hostId)) return 'Threads move only to a Copse machine.'
+  // The worker there sees one checkout per project: one placed thread each.
+  if (placements.some((entry) => entry.projectId === projectId && entry.hostId === hostId))
+    return 'Another thread of this project is on that machine. Bring it back first.'
+  const cannot = await deps.cannotMove(projectId, threadId)
+  if (cannot !== null) return cannot
+  return deps.busyHere(projectId, threadId) ? BUSY : null
+}
+
 /** Move a thread of a project on this computer to a Copse machine. */
 export async function moveThreadToHost<Connection, Node>(
   deps: ThreadHandOffDependencies<Connection, Node>,
@@ -119,23 +141,12 @@ export async function moveThreadToHost<Connection, Node>(
   threadId: string,
   hostId: string,
 ): Promise<HandOffResult> {
-  const placements = deps.placements()
-  const current = placements.find(
-    (entry) => entry.projectId === project.id && entry.threadId === threadId,
-  )
+  const current = deps
+    .placements()
+    .find((entry) => entry.projectId === project.id && entry.threadId === threadId)
   if (current?.hostId === hostId && current.phase === 'placed') return { ok: true }
-  if (current !== undefined)
-    return { ok: false, error: 'Bring this thread back to this computer before moving it again.' }
-  if (!deps.isMachine(hostId)) return { ok: false, error: 'Threads move only to a Copse machine.' }
-  // The worker there sees one checkout per project: one placed thread each.
-  if (placements.some((entry) => entry.projectId === project.id && entry.hostId === hostId))
-    return {
-      ok: false,
-      error: 'Another thread of this project is on that machine. Bring it back first.',
-    }
-  const cannot = await deps.cannotMove(project.id, threadId)
+  const cannot = await whyNotMoveThread(deps, project.id, threadId, hostId)
   if (cannot !== null) return { ok: false, error: cannot }
-  if (deps.busyHere(project.id, threadId)) return { ok: false, error: BUSY }
   const host = await deps.reach(hostId)
   if (host === null) return { ok: false, error: 'Copse could not reach that machine.' }
   const release = await deps.holdHere(project.id, threadId)
@@ -254,51 +265,6 @@ export async function bringThreadsBackFrom<Connection, Node>(
   }
 }
 
-/** What `whyThreadCannotMove` looks at: the thread's meta here and its session files. */
-export interface MovableThreadFacts {
-  /** The thread's meta here, or null when there is no such thread. */
-  meta: Record<string, unknown> | null
-  /** The thread has an external agent session (`acp-session.json`, `acp-agent-config/`). */
-  agentSession: boolean
-  /** A container run holds the thread now. */
-  containerRun: boolean
-}
-
-function hasValue(meta: Record<string, unknown>, field: string): boolean {
-  const value = meta[field]
-  if (value === undefined || value === null) return false
-  if (Array.isArray(value)) return value.length > 0
-  if (typeof value === 'object') return Object.keys(value).length > 0
-  return true
-}
-
-/**
- * Why a thread cannot move to a machine, or null when it can. Only a thread
- * with its own worktree moves: the project's shared folder is edited by its
- * other threads meanwhile. A session that does not travel with the history
- * (an external agent's, a cloud agent's, an imported one), a container run,
- * a side chat, an automation's thread and a queued prompt each keep it here.
- */
-export function whyThreadCannotMove(facts: MovableThreadFacts): string | null {
-  const { meta } = facts
-  if (meta === null) return 'There is no such thread.'
-  if (hasValue(meta, 'sideChat')) return 'A side chat stays with its thread.'
-  if (hasValue(meta, 'automation')) return 'An automation’s thread stays on this computer.'
-  if (
-    facts.agentSession ||
-    hasValue(meta, 'remoteAgentLink') ||
-    hasValue(meta, 'cursorAgentIds') ||
-    hasValue(meta, 'importedSession')
-  )
-    return 'This thread is tied to an agent session that cannot move with it.'
-  if (facts.containerRun) return 'Wait for this thread’s container run to finish.'
-  if (!hasValue(meta, 'worktree'))
-    return 'Only a thread with its own worktree can move. Give it one first.'
-  if (hasValue(meta, 'pendingMessages'))
-    return 'This thread has queued prompts. Send or remove them first.'
-  return null
-}
-
 /** Moving and bringing back over one set of dependencies, as the IPC handlers call them. */
 export interface ThreadHandOffRunner {
   move(
@@ -307,6 +273,8 @@ export interface ThreadHandOffRunner {
     hostId: string,
   ): Promise<HandOffResult>
   bringBack(projectId: string, threadId: string): Promise<HandOffResult>
+  /** Why the thread cannot move there now, or null; asked before the user is. */
+  whyNot(projectId: string, threadId: string, hostId: string): Promise<string | null>
 }
 
 export function threadHandOffRunner<Connection, Node>(
@@ -315,5 +283,6 @@ export function threadHandOffRunner<Connection, Node>(
   return {
     move: (project, threadId, hostId) => moveThreadToHost(deps, project, threadId, hostId),
     bringBack: (projectId, threadId) => bringThreadBack(deps, projectId, threadId),
+    whyNot: (projectId, threadId, hostId) => whyNotMoveThread(deps, projectId, threadId, hostId),
   }
 }

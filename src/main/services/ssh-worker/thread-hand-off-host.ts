@@ -28,7 +28,8 @@ import {
   THREAD_MOVED_ON_EXIT,
   type RemoteNode,
 } from './ssh-worker-remote.ts'
-import { whyThreadCannotMove, type ThreadHandOffDependencies } from './thread-hand-off.ts'
+import { whyThreadCannotMove } from '@shared/thread-movable.ts'
+import type { ThreadHandOffDependencies } from './thread-hand-off.ts'
 import {
   forgetThreadPlacement,
   markHistoryFromMachine,
