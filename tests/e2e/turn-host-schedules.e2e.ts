@@ -36,9 +36,9 @@ import {
  * waiting in the Context panel on the next launch.
  *
  * The schedule names one minute a little ahead, so the app never runs it: it
- * comes due only after the quit, and once. Turns run in the app, as they do
- * for most users (`turnsRunInHost` off): the quit starts the host, and its
- * scripted scenario is seeded for it through `COPSE_E2E_HOST_SCENARIOS`.
+ * comes due only after the quit, and once. Turns run in the app
+ * (`turnsRunInHost` pinned off): the quit starts the host, and its scripted
+ * scenario is seeded for it through `COPSE_E2E_HOST_SCENARIOS`.
  * The app is relaunched inside the minute the run was due, so an app that
  * read its schedules before the host handed its run over would run it again.
  */
@@ -162,6 +162,9 @@ describe('schedules after Copse closes', function () {
     )
     writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir, COPSE_E2E_HOST_SCENARIOS: scenarios })
     resetUserData()
+    // The host log names every host the profile started, the default's at the
+    // suite's first launch too, which the fixture stopped: start it afresh.
+    rmSync(join(copseUserDataDir(), 'logs', 'turn-host.log'), { force: true })
     // Scheduled runs take their own checkout, so the project is a standalone
     // repository (this source checkout is a linked worktree outside the sandbox).
     const worktreesRoot = process.env['COPSE_WORKTREES_DIR']
@@ -183,6 +186,8 @@ describe('schedules after Copse closes', function () {
     seedEmptyProject(projectRoot, PROJECT_ID, {
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
+      // The path where the quit, not the launch, starts the host.
+      turnsRunInHost: false,
     })
     writeSettings({ ...readSeededSettings(), schedulesRunWhileClosed: true })
 

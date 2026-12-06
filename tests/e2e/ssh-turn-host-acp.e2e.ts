@@ -147,6 +147,7 @@ describe("a coding agent's turn on an SSH host with the laptop closed", function
       ...readSeededSettings(),
       model: ROUTE,
       subagentsEnabled: false,
+      // Saved on: only then do an SSH project's turns go to its host's worker.
       turnsRunInHost: true,
       acpOverSshEnabled: true,
       registeredAcpAgents: [

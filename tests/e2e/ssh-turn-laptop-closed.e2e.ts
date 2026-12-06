@@ -124,6 +124,7 @@ describe('a turn on an SSH host with the laptop closed', function () {
       ...readSeededSettings(),
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
+      // Saved on: only then do an SSH project's turns go to its host's worker.
       turnsRunInHost: true,
     })
     await browser.reloadSession()
