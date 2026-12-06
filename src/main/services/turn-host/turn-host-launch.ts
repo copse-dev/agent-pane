@@ -65,9 +65,9 @@ import {
 /** Whether turns run in the profile's turn host rather than in the app's main process. */
 export const TURNS_RUN_IN_HOST_SETTING = 'turnsRunInHost'
 /**
- * On since the e2e suite passes with it on (H6). Only a profile that saved the
- * switch has the setting at all (Settings saves the fields a user changed), so
- * one that never touched it gets this default and one that did keeps its choice.
+ * On by default since H6. Only a profile that saved the switch has the
+ * setting at all (Settings saves the fields a user changed), so one that never
+ * touched it gets this default and one that did keeps its choice.
  */
 export const TURNS_RUN_IN_HOST_DEFAULT = true
 

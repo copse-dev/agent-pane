@@ -69,7 +69,9 @@ closed the last gap the e2e suite found: a host turn's background commands keep 
 records in the app's supervisor over the host line, replayed on attach, and the app's
 startup reconciliation leaves a task alone while a live host holds its command. With no app
 attached the host keeps the command and its calls wait for the next app. An SSH project's
-turns still go to its host's worker (R3) only with the switch saved on.
+turns go to its host's worker (R3) only with a switch of their own, `sshTurnsRunOnHost`
+(Experimental), off unless turned on; a profile that had saved the one switch on before
+keeps them there.
 
 ### R2. One protocol, written down
 
@@ -175,7 +177,7 @@ _State._ R3 is built in five steps:
      then removed. Two builds that share a version number (developer builds) count as
      one.
    - **The thread on the host, and turns go there (done, behind Experimental).** With
-     "Run each turn in a background process" (Settings → Agent) saved on, an SSH project's prompt starts its host's
+     "Run an SSH project's turns on its host" (Settings → Experimental) on, an SSH project's prompt starts its host's
      worker (`ssh-worker/ssh-turn-hosts.ts`), which gets the project as its own, rooted at
      the remote path with no SSH host, so its tools run there directly, and the settings
      the renderer may write, which hold no keys, less those naming other machines or

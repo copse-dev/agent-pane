@@ -280,10 +280,13 @@ in it, and folding container runs into it are separate steps, not part of this o
    it is on by default since H6, in Settings → Agent ("When Copse closes", "Run each turn in
    a background process"). Settings saves only the switches a user changed, so a profile
    that never touched it gets the new default and one that saved it keeps its choice. An
-   SSH project's turns go to a worker on its host (`harness-worker-roadmap.md` R3) only when
-   the switch is saved on: the default does not install a worker on every SSH host, where
-   background commands do not run yet. With the default, those turns run in this
-   computer's host, reaching the SSH host as an in-app turn does.
+   SSH project's turns go to a worker on its host (`harness-worker-roadmap.md` R3) only
+   with a switch of their own, `sshTurnsRunOnHost` (Experimental), off unless turned on:
+   the default does not install a worker on every SSH host, where background commands do
+   not run yet, and turning the local switch off and on again never turns it on. Before
+   H6 the one switch, saved on, meant both, so at launch a profile without the new
+   setting gets it once, on only if it had saved the old switch on. With it off, those
+   turns run in this computer's host, reaching the SSH host as an in-app turn does.
 
 ### Slices
 
@@ -378,11 +381,15 @@ in it, and folding container runs into it are separate steps, not part of this o
     its task record, the Background tasks control and cancelling are the app's. The host's
     supervisor (`host-task-supervisor.ts`) asks the app to adopt, complete, fail and cancel
     each task over the prompt line (`task-call`), replayed on attach as approvals are; the
-    app answers through `host-task-records.ts` and sends later changes back
+    app answers through `host-task-records.ts`, which records only a background command
+    for the thread whose turn asks, on its own terms (agent provenance, approved again on
+    wake, one attempt), and answers a replayed adopt with the task it made before, and
+    sends later changes back
     (`task-changed`), so a cancel from the control stops the command in the host. The
     app's startup reconciliation asks the host about each running task (`process`
     `alive`) before it fails one as lost, and a task the host says it holds is the host's
-    again. An app with the switch off attaches to a host whose lock file
+    again. A host on the line that gives no answer within 5 seconds keeps the task running
+    too, so a stuck host cannot hold up the supervisor's start. An app with the switch off attaches to a host whose lock file
     (`turn-host/host.pid`) is there, so a host still running commands from before the
     switch was turned off hands them over too.
 
@@ -395,8 +402,10 @@ in it, and folding container runs into it are separate steps, not part of this o
   Copse is closed fails its background command at once (R6), and a host told to stop
   (signal, quit that keeps no turns) cancels its commands with a time limit and exits,
   after which the next app fails the tasks as lost. A host of another version retiring
-  after an update does not send its calls to the new app, so its tasks are failed as lost
-  there.
+  after an update is still asked about its own commands, since it speaks the same line,
+  and sends its waiting calls to the updated app once it attaches; it stays while a
+  command runs or a call waits, for at most 30 minutes, then exits, and the next launch
+  fails what is left as lost.
 
   So H6 is done and the switch is on by default. Specs that cover the app's own path pin it
   off: `reopen-turn-recovery` (the restart continuation after a crash),
