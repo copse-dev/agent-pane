@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import { expectRecord, expectString, parseJsonUnknown } from '../src/shared/unknown-value.mts'
 import { CHECK_LOCAL_GATES, checkParts, packageScripts, poolSize } from './check-local.mts'
-import { LINT_SHARDS } from './run-lint.mts'
+import { LINT_SHARDS } from './lib/lint-shards.mts'
 
 const packageJson = expectRecord(parseJsonUnknown(readFileSync('package.json', 'utf8')), 'package')
 const scripts = expectRecord(packageJson['scripts'], 'package scripts')

@@ -275,7 +275,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
             defaultId: 1,
             cancelId: 1,
             message: 'Keep your phones connected after Copse closes?',
-            detail: `A background process stays on after you close Copse and keeps serving the phones you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns, and approve commands on this computer while nobody is at it.${process.platform === 'linux' ? ' Closing the window then quits Copse, unless something still needs it open.' : ''}`,
+            detail: `A background process stays on after you close Copse and keeps serving the phones and browsers you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns or start new threads with their own worktree and branch, and approve commands on this computer while nobody is at it.${process.platform === 'linux' ? ' Closing the window then quits Copse, unless something still needs it open.' : ''}`,
           })
           return response === 0
         },
