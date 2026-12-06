@@ -18450,6 +18450,28 @@ dialog.activity-panel-overlay {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.copse-machine-allowed,
+.copse-machine-refused {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.copse-machine-allowed li,
+.copse-machine-refused li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary, var(--text-primary));
+}
+.copse-machine-allowed code,
+.copse-machine-refused code {
+  color: var(--text-primary);
+}
 
 /* src/renderer/styles/global/mobile-companion.css */
 .mobile-companion-connection {

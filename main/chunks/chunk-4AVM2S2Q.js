@@ -47526,7 +47526,7 @@ function createSshWorkspaceSection(api, opts = {}) {
           setInlineStatus(
             status,
             "error",
-            "The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile."
+            "The key was not saved: it was declined, this computer has no keychain to encrypt it, or the host changed meanwhile."
           );
           return;
         }
@@ -47552,7 +47552,7 @@ function createSshWorkspaceSection(api, opts = {}) {
     return el(
       "p",
       { class: "field-hint ssh-host-machine-note" },
-      "Copse machine. Turns here need this computer for now, because the machine can only reach GitHub. Tear it down under Copse machines below."
+      "Copse machine. Keys its turns take also let it reach those keys' model providers. Tear it down under Copse machines below."
     );
   }
   let renderGeneration = 0;
@@ -47629,7 +47629,8 @@ function createSshWorkspaceSection(api, opts = {}) {
       row.append(
         summary,
         actions,
-        host.copseMachineId ? machineNote() : hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false)
+        ...host.copseMachineId ? [machineNote()] : [],
+        hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false)
       );
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
@@ -47791,7 +47792,7 @@ function createCopseMachinesSection(api, opts = {}) {
     el(
       "p",
       { class: "settings-fieldset-desc" },
-      "A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now."
+      "A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub, the destinations you allow below, and the model providers of keys its turns take."
     ),
     list,
     orphans,
@@ -47862,8 +47863,68 @@ function createCopseMachinesSection(api, opts = {}) {
         `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on 127.0.0.1:${String(machine.sshPort)}`
       ),
       ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
-      el("p", { class: "field-hint" }, `Allowed out: ${machine.egressRules.join(", ")}`),
+      egress(machine, view.enabled),
       actions
+    );
+  };
+  const egress = (machine, editable) => {
+    const allowed = el("ul", { class: "copse-machine-allowed" });
+    for (const rule of machine.egressRules) {
+      const remove = el(
+        "button",
+        {
+          type: "button",
+          class: "ui-btn ui-btn-ghost ui-btn-compact copse-machine-disallow",
+          "aria-label": `Stop allowing ${rule}`
+        },
+        "Remove"
+      );
+      remove.addEventListener("click", () => {
+        void act("Saving\u2026", () => api.copseMachines.disallow(machine.id, rule));
+      });
+      allowed.append(el("li", {}, el("code", {}, rule), ...editable ? [" ", remove] : []));
+    }
+    const refused = el("ul", { class: "copse-machine-refused" });
+    const refusedBlock = el(
+      "div",
+      { hidden: true },
+      el("p", { class: "field-hint" }, "Refused lately:"),
+      refused
+    );
+    if (editable && machine.state === "running" && machine.gateway === "running") {
+      void api.copseMachines.refusals(machine.id).then((refusals) => {
+        refused.replaceChildren(
+          ...refusals.map((refusal) => {
+            const allow = el(
+              "button",
+              {
+                type: "button",
+                class: "ui-btn ui-btn-secondary ui-btn-compact copse-machine-allow"
+              },
+              "Allow"
+            );
+            allow.addEventListener("click", () => {
+              void act("Allowing\u2026", () => api.copseMachines.allow(machine.id, refusal.target));
+            });
+            const allowable = refusal.reason.includes("allowlist");
+            return el(
+              "li",
+              {},
+              el("code", {}, refusal.target),
+              ` ${refusal.reason} `,
+              ...allowable ? [allow] : []
+            );
+          })
+        );
+        refusedBlock.hidden = refusals.length === 0;
+      });
+    }
+    return el(
+      "div",
+      { class: "copse-machine-egress" },
+      el("p", { class: "field-hint" }, "Allowed out:"),
+      allowed,
+      refusedBlock
     );
   };
   const render = (view) => {
@@ -72918,8 +72979,8 @@ var init_experimental_markup = __esm({
                 Adds "Copse machines" to Settings \u2192 Machines. A Copse machine is a container that
                 Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
                 run there like on any SSH host. It reaches the internet only through Copse's
-                gateway, which admits only GitHub for now, so turns there still ask this
-                computer for every model call.
+                gateway, which admits GitHub, destinations you allow for the machine, and the
+                model providers of keys you let its turns take.
               </p>
             </fieldset>
 
