@@ -1,6 +1,5 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { setTimeout } from 'node:timers/promises'
 import {
   agent,
   methods,
@@ -461,7 +460,9 @@ describe('explicit model on a pooled session', () => {
 })
 
 describe('live ACP model evidence', () => {
-  it('persists a revised catalogue on a pooled session, not unchanged or late observations', async () => {
+  it('persists a revised catalogue on a pooled session, not unchanged or late observations', async (t) => {
+    let now = 1000
+    t.mock.method(Date, 'now', () => now)
     const config = { id: 'claude-acp', title: 'Claude', command: 'claude-acp', enabled: true }
     await setSetting('registeredAcpAgents', [config])
     const update = Promise.withResolvers<() => Promise<void>>()
@@ -480,7 +481,7 @@ describe('live ACP model evidence', () => {
         ),
         true,
       )
-      await setTimeout(5)
+      now += 1
       await (
         await update.promise
       )()
@@ -497,7 +498,7 @@ describe('live ACP model evidence', () => {
         true,
       )
       assert.equal(listAcpAgents()[0]?.availableModels?.[1]?.description, 'Opus 9.1')
-      await setTimeout(5)
+      now += 1
       // Switching the effective choice echoes the same catalogue but isn't
       // new catalogue evidence.
       await runAcpSessionPrompt(open, 'third', 'sonnet')
