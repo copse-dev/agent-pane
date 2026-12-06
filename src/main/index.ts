@@ -210,6 +210,7 @@ import {
   observeSshHostKeyLeases,
   observeSshHostLetGo,
   sshProjectOf,
+  type HostContinuationGrant,
   type SshTurnHosts,
 } from './services/ssh-worker/ssh-turn-hosts.ts'
 import { stopWorkspaceIndexWatcher } from './services/search/workspace-index-watcher.ts'
@@ -2738,6 +2739,9 @@ app
               }
             },
           )
+          // Threads whose continuation either path below is handing on now,
+          // so the other leaves them.
+          const continuing = new Set<string>()
           const resumeDeps = {
             ...resume,
             isRunning: (threadId: string): boolean =>
@@ -2745,31 +2749,43 @@ app
               foreignTurns.isFollowing(threadId) ||
               sshTurnHosts?.runningThreadIds().includes(threadId) === true,
           }
-          // A turn an SSH host let go of unfinished (its worker was cut off)
-          // is continued there, as a crash here would be (R8 step 5).
-          // ...on the host that let go of it, not here over SSH.
-          const onHostDeps = {
-            ...resumeDeps,
-            dispatchMachine: async (
-              request: MachineAgentDispatchRequest,
-            ): Promise<MachineDispatchResult> => {
-              const ssh =
-                sshTurnHosts === undefined
-                  ? null
-                  : sshProjectOf(storageGet('projects'), request.projectId)
-              if (ssh === null || sshTurnHosts === undefined)
-                return resumeDeps.dispatchMachine(request)
-              const frozen =
-                request.protectedHistory !== undefined && request.protectedPlan !== undefined
-                  ? { history: request.protectedHistory, plan: request.protectedPlan }
-                  : await freezeProtectedInputs(
-                      request.projectId,
-                      request.threadId,
-                      await getProjectThread(request.projectId, request.threadId),
-                    )
-              const onHost = hostMachineDispatch(request, frozen)
-              if (onHost === null) return resumeDeps.dispatchMachine(request)
-              const placement = await sshTurnHosts.run(
+          // An SSH project's continuation runs on its host, not here over SSH
+          // (R8 step 5): null for a thread not on one, or one the host did not
+          // take. Charged first to main's own ledger for the thread, as a turn
+          // a coding agent started on its own is: the host's ledger is the
+          // host's to keep, and this one decides (hooks plan decision 5).
+          const continueOnHost = async (
+            request: MachineAgentDispatchRequest,
+            grant?: HostContinuationGrant,
+          ): Promise<MachineDispatchResult | null> => {
+            const turnHosts = sshTurnHosts
+            const ssh =
+              turnHosts === undefined
+                ? null
+                : sshProjectOf(storageGet('projects'), request.projectId)
+            if (turnHosts === undefined || ssh === null) return null
+            const freeze = async (): Promise<Awaited<ReturnType<typeof freezeProtectedInputs>>> =>
+              freezeProtectedInputs(
+                request.projectId,
+                request.threadId,
+                await getProjectThread(request.projectId, request.threadId),
+              )
+            // What a person approved in protected review runs as they saw it;
+            // otherwise the history is read once the host's copy is here.
+            const reviewed =
+              request.protectedHistory !== undefined && request.protectedPlan !== undefined
+                ? { history: request.protectedHistory, plan: request.protectedPlan }
+                : null
+            const onHost = hostMachineDispatch(request, reviewed ?? (await freeze()))
+            if (onHost === null) return null
+            const claim = await agentDispatcher.claimAgentInitiatedTurn(
+              request.projectId,
+              request.threadId,
+              { override: false },
+            )
+            if (claim.status !== 'granted') return 'budget-exhausted'
+            try {
+              const placement = await turnHosts.run(
                 ssh.hostId,
                 ssh.project,
                 request.threadId,
@@ -2779,16 +2795,56 @@ app
                   ...(await turnNeeds(request.projectId, request.threadId, request.payload.model)),
                   sandbox: false,
                 },
+                {
+                  continuation: grant ?? {},
+                  ...(reviewed === null ? { freezeAfterSeed: freeze } : {}),
+                },
               )
-              return placement === 'host' ? 'completed' : resumeDeps.dispatchMachine(request)
-            },
+              return placement === 'host' ? 'completed' : null
+            } finally {
+              await claim.release()
+            }
           }
-          observeSshHostLetGo((projectId, threadId) => {
-            void continueAfterHostLetGo(onHostDeps, projectId, threadId).catch((error: unknown) => {
-              console.error('[resume] could not continue a turn its host let go of:', error)
-            })
+          // A turn an SSH host let go of unfinished (its worker was cut off),
+          // which this app's note of it allows one continuation: on that host
+          // only. One the host does not take is left for the user to continue.
+          observeSshHostLetGo((projectId, threadId, grant) => {
+            if (quitCleanupStarted || continuing.has(threadId)) return
+            continuing.add(threadId)
+            const onHost = {
+              ...resumeDeps,
+              dispatchMachine: async (
+                request: MachineAgentDispatchRequest,
+              ): Promise<MachineDispatchResult> =>
+                quitCleanupStarted
+                  ? 'cancelled'
+                  : ((await continueOnHost(request, grant)) ?? 'cancelled'),
+            }
+            void continueAfterHostLetGo(onHost, projectId, threadId)
+              .catch((error: unknown) => {
+                console.error('[resume] could not continue a turn its host let go of:', error)
+              })
+              .finally(() => {
+                continuing.delete(threadId)
+              })
           })
-          return resumeInterruptedTurns(resumeDeps)
+          // The launch's own pass: an SSH thread's continuation goes to its
+          // host too, and runs here as before only when the host cannot take it.
+          return resumeInterruptedTurns({
+            ...resumeDeps,
+            isRunning: (threadId) => continuing.has(threadId) || resumeDeps.isRunning(threadId),
+            dispatchMachine: async (request) => {
+              if (continuing.has(request.threadId)) return 'observed'
+              continuing.add(request.threadId)
+              try {
+                return (
+                  (await continueOnHost(request)) ?? (await resumeDeps.dispatchMachine(request))
+                )
+              } finally {
+                continuing.delete(request.threadId)
+              }
+            },
+          })
         })
       })
     disposeTerminal = disposeTerminalHandlers

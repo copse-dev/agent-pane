@@ -190,7 +190,9 @@ _State._ R3 is built in five steps:
    - **What the app answers for the host (done).** The app answers a host's model call
      only for a turn it sent that host, on that turn's model or one of the role models
      its settings name, within 40M estimated tokens a turn (what each call sends and the
-     most it may get back) and four hours. Questions,
+     most it may get back) and four hours. The one continuation of a turn a host was cut
+     off in (R8 step 5) is answered within what that turn had left of both, not a fresh
+     allowance, and only when the app's own note of the turn allows it. Questions,
      diff reviews and instruction notices are answered only for that turn's thread and
      project; a question cannot offer workspace trust, and shell output the host sends is
      dropped. A worker that says it cannot run the turn (`turnCannotRunOn`) is given
@@ -737,6 +739,16 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    - That continuation ran in the app, over SSH, so the next kill ended it. Main's machine
      turns can now be sent to a host (`ReviewedTurn.machine`): the host runs them as machine
      turns, under its own copy's turn tree and budget, with main's transcript line.
+   - Which turn gets a continuation is decided on the laptop, not by the machine's copy:
+     only a followed turn (a turn the app sent and saw through to its end gets none, as
+     the app was there all along), one the user did not stop (that is settled as
+     stopped), whose copy came back, that is not itself a continuation (the laptop's note,
+     `ssh-host-turn.json`, says `continues`), and within its four hours and token budget.
+     The continuation goes on from that turn's start and spend, is charged to main's
+     ledger for the thread as well as the host's, reads its history once the host's copy
+     is here, and is left for the user when the host does not take it. A let-go before
+     the launch's resume pass is kept for it, and that pass sends an SSH thread's
+     continuation to its host too.
    - The worker on a restarted machine could not start for a minute: its last lock named a
      pid that a new process took at once. The lock now names the holder's start time too,
      and a lock whose holder exited (a zombie included) is taken over at once.

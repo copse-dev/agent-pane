@@ -1035,15 +1035,10 @@ export class TurnHost {
           ),
         )
       })
-      if (result !== 'completed') {
+      // Declined (already run, stale, out of budget): it simply ends. A
+      // refusal would have the app run it itself, which none of those allow.
+      if (result !== 'completed')
         this.deps.log(`thread ${threadId}: the continuation did not run (${result})`)
-        // Declined before it took the thread (already run, out of budget):
-        // the app decides what becomes of it.
-        if (!turn.accepted) {
-          refuse(`the continuation did not run (${result})`)
-          return
-        }
-      }
       accept()
       this.settling.set(turnKey, settled.promise)
       await this.finish(projectId, threadId, id)
