@@ -751,12 +751,27 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
    `docs/remote-client-capabilities.json` classifies channels and grants no transport
    anything; a list built from it may only narrow those.
+   _As built:_ `scripts/lib/shell-channels.mts` takes the manifest's invoke and send channels
+   plus its own reviewed `SHELL_PLUMBING`, the few preload channels outside `ApiClient` the
+   renderer still calls. The regular expression now lives only in a test that checks the two
+   still match the main window's preload, less the e2e bridge. Test and protected-prompt
+   channels are closed. Nothing is read from the capabilities file.
 4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
    an existing chat and starts a new one, sends a message, approves the command it asks to
    run, and sees the answer. Copse, launched again, shows both chats with each message once.
-   With Copse still quit, a message sent against a stale plan revision is refused as the
-   app refuses it, and a read-only device and a revoked device are refused, as
+   With Copse still quit, a message carrying a review of a plan the thread no longer has is
+   refused as the app refuses it (a revision that moved on is checked by
+   `tests/e2e/mobile-controls.e2e.ts` with the app open, through the same check), and a read-only device and a revoked device are refused, as
    `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
+   _As built:_ the third case of `tests/e2e/turn-host-mobile.e2e.ts`. It drives the shared
+   chat's own HTTP surface with the paired browser's credentials: `/remote/index.html` and
+   the script it pins, the scoped `/api/remote/state` and `threads:load-messages` read, then
+   a new chat and its approval through `/api/action`, with the companion page's new-chat
+   payload (`/remote/` itself sends only to an existing thread). No browser runs the page's
+   scripts. Still closed, it sends against a plan revision the thread no longer has and gets
+   the app's refusal, and a read-only device (403 on actions and transcript reads) and a
+   revoked token (401) are refused. Relaunched, each chat shows each user message and each
+   reply once.
 
 Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
 client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
