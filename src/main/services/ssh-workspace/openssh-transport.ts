@@ -546,10 +546,15 @@ export class OpenSshTransport implements SshTransport {
     }
     if (!this.connected) throw new Error('SSH transport is not connected')
     await this.closeSocketForward(localPath)
+    const spec = { localSocket: localPath, remoteSocket: remotePath }
+    // A master that outlived an earlier run of the app may still hold this
+    // very forward, whose socket file is about to go: asked for again, it
+    // answers that it has it, and binds nothing. Cancelled first, so the
+    // forward below binds the path afresh.
+    await this.runForwardControl('cancel', spec)
     // A socket file left by an earlier forward would make the bind fail.
     await rm(localPath, { force: true })
     await mkdir(dirname(localPath), { recursive: true, mode: 0o700 })
-    const spec = { localSocket: localPath, remoteSocket: remotePath }
     await this.runForwardControl('forward', spec)
     this.forwards.set(localPath, spec)
   }

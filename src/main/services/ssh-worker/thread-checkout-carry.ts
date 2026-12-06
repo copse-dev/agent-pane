@@ -510,6 +510,9 @@ export async function adoptMachineCheckout(
     const onBranch = (await branchOf(workspace)) === branch
     if (onBranch && here === machineHead) {
       if ((await worktreeTree(workspace, filtersOff)) === (await treeOf(workspace, uncommitted))) {
+        // A run that stopped after moving the branch may have left the
+        // change staged: what was uncommitted there is unstaged here.
+        await unfiltered(['read-tree', 'HEAD'])
         await dropRefs(workspace, threadId, carried.parked, [head, dirty])
         return { notice: '', applied: [] }
       }
@@ -552,8 +555,12 @@ export async function adoptMachineCheckout(
       else if (
         now === machineHead &&
         (await worktreeTree(workspace, filtersOff)) === (await treeOf(workspace, uncommitted))
-      )
+      ) {
+        // The other move back won, and this one's read-tree may have staged
+        // the change again after it unstaged it: the same result either way.
+        await unfiltered(['read-tree', 'HEAD'])
         return { notice: '', applied: [] }
+      }
       throw error
     }
     await unfiltered(['read-tree', 'HEAD'])
