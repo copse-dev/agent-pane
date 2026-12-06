@@ -125,6 +125,20 @@ export const experimentalMarkup = `
             </fieldset>
 
             <fieldset>
+              <legend>Copse machines</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="copseMachinesEnabled" />
+                Let Copse start machines for threads to run on
+              </label>
+              <p class="field-hint">
+                Adds "Copse machines" to Settings → Machines. A Copse machine is a container that
+                Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
+                run there like on any SSH host. It reaches the internet only through Copse's
+                gateway, which admits GitHub unless you allow more.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Unattended container runs</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="containerRunsEnabled" />
@@ -226,6 +240,7 @@ export const experimentalFields: readonly SettingField[] = [
   { name: 'modelClassifierEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'deferredWorktreesEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'containerRunsEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'copseMachinesEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'turnsRunInHost', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },

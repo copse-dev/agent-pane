@@ -1147,6 +1147,7 @@ export interface ApiClient {
     onUiScaleReset: (handler: () => void) => () => void
   }
   machines: import('@shared/machines.ts').MachinesClient
+  copseMachines: import('@shared/copse-machines.ts').CopseMachinesClient
   classifiers: ClassifierClient
   localClassifiers: LocalClassifierClient
   environmentSetup: EnvironmentSetupClient

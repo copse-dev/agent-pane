@@ -1,0 +1,192 @@
+/**
+ * The gateway of a Copse machine (`docs/plans/harness-worker-roadmap.md`, R8
+ * steps 1 and 2), as the script the gateway container runs.
+ *
+ * A machine is two containers. The worker sits on an internal network with no
+ * route out; the gateway sits on that network and the outside one, and does two
+ * things:
+ *
+ * - **SSH in.** It forwards one port to the worker's `sshd`, which is how the
+ *   app reaches the worker at all.
+ * - **Egress out.** It is the worker's only proxy. A `CONNECT host:port` is
+ *   admitted only when an allowlist rule names it, and never to a loopback,
+ *   private, link-local or metadata address, whatever the rules say: the name
+ *   is resolved here and the connection goes to the address that was checked,
+ *   so a name cannot be pointed somewhere else between the check and the dial.
+ *   Plain-HTTP requests are refused; everything the worker needs is TLS.
+ *
+ * The rules live in a file the app writes (`/etc/copse/egress.json`, a JSON
+ * list of `host:port` and `*.suffix:port` strings, the container runs' grammar
+ * in `egress-rules.ts`), reread on SIGHUP. Every refusal is one JSON line on
+ * stdout, which the app reads back through `docker logs`.
+ *
+ * Kept as a string, dependency-free, so the image needs nothing but Node.
+ */
+export const MACHINE_GATEWAY_SCRIPT = String.raw`'use strict'
+const net = require('node:net')
+const dns = require('node:dns')
+const fs = require('node:fs')
+
+const RULES_FILE = process.env.COPSE_EGRESS_RULES || '/etc/copse/egress.json'
+const SSH_LISTEN = Number(process.env.COPSE_SSH_LISTEN ?? 2222)
+const SSH_TARGET = process.env.COPSE_SSH_TARGET || 'worker:22'
+const PROXY_LISTEN = Number(process.env.COPSE_PROXY_LISTEN ?? 3128)
+const HEADER_LIMIT = 16 * 1024
+const WORKER_NAME = SSH_TARGET.split(':')[0]
+
+function log(event) {
+  process.stdout.write(JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n')
+}
+
+function parseRule(value) {
+  const match = /^(\*\.)?([a-z0-9.-]+):(\d{1,5})$/i.exec(String(value).trim())
+  if (!match) return null
+  const port = Number(match[3])
+  if (port < 1 || port > 65535) return null
+  return { wildcard: match[1] !== undefined, host: match[2].toLowerCase(), port }
+}
+
+let rules = []
+/** Read the rules file; an unreadable one admits nothing. */
+function loadRules(done) {
+  fs.readFile(RULES_FILE, 'utf8', (readError, text) => {
+    try {
+      if (readError) throw readError
+      const raw = JSON.parse(text)
+      rules = Array.isArray(raw) ? raw.map(parseRule).filter((rule) => rule !== null) : []
+    } catch (error) {
+      rules = []
+      log({ kind: 'rules-unreadable', detail: String(error && error.message) })
+    }
+    log({ kind: 'rules', count: rules.length })
+    if (done) done()
+  })
+}
+
+function allowed(host, port) {
+  const candidate = host.toLowerCase()
+  return rules.some((rule) => {
+    if (rule.port !== port) return false
+    if (!rule.wildcard) return candidate === rule.host
+    return candidate.length > rule.host.length + 1 && candidate.endsWith('.' + rule.host)
+  })
+}
+
+function ipv4Blocked(address) {
+  const parts = address.split('.').map(Number)
+  const [a, b] = parts
+  return (
+    a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 192 && b === 0 && parts[2] === 0) ||
+    (a === 198 && (b === 18 || b === 19)) || a >= 224
+  )
+}
+
+function addressBlocked(address) {
+  const family = net.isIP(address)
+  if (family === 4) return ipv4Blocked(address)
+  if (family !== 6) return true
+  const lower = address.toLowerCase()
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)
+  if (mapped) return ipv4Blocked(mapped[1])
+  return (
+    lower === '::' || lower === '::1' || lower.startsWith('fc') || lower.startsWith('fd') ||
+    /^fe[89ab]/.test(lower) || lower.startsWith('ff') || lower.startsWith('fd00:ec2')
+  )
+}
+
+function refuse(socket, status, reason, target) {
+  log({ kind: 'refused', target, reason })
+  socket.end('HTTP/1.1 ' + status + '\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n' + reason + '\n')
+}
+
+function handleConnect(socket, target, rest) {
+  const match = /^\[?([a-z0-9.:-]+?)\]?:(\d{1,5})$/i.exec(target)
+  if (!match) return refuse(socket, '400 Bad Request', 'unreadable target', target)
+  const host = match[1]
+  const port = Number(match[2])
+  if (net.isIP(host)) return refuse(socket, '403 Forbidden', 'addresses are not admitted, only names', target)
+  if (!allowed(host, port)) return refuse(socket, '403 Forbidden', 'not on this machine\'s allowlist', target)
+  dns.lookup(host, { all: true }, (error, addresses) => {
+    if (error || !addresses || addresses.length === 0) {
+      return refuse(socket, '502 Bad Gateway', 'name did not resolve', target)
+    }
+    if (addresses.some((entry) => addressBlocked(entry.address))) {
+      return refuse(socket, '403 Forbidden', 'resolves to a private or local address', target)
+    }
+    const upstream = net.connect({ host: addresses[0].address, port })
+    upstream.once('connect', () => {
+      log({ kind: 'admitted', target })
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (rest.length > 0) upstream.write(rest)
+      socket.pipe(upstream)
+      upstream.pipe(socket)
+    })
+    upstream.once('error', () => {
+      if (!socket.destroyed) refuse(socket, '502 Bad Gateway', 'could not connect', target)
+    })
+    socket.once('error', () => upstream.destroy())
+    socket.once('close', () => upstream.destroy())
+  })
+}
+
+/** Only the worker may use the proxy: the gateway is on the outside network too. */
+function fromWorker(socket, then) {
+  dns.lookup(WORKER_NAME, { all: true }, (error, addresses) => {
+    const remote = String(socket.remoteAddress || '').replace(/^::ffff:/, '')
+    if (!error && addresses.some((entry) => entry.address === remote)) return then()
+    log({ kind: 'refused-client', client: remote })
+    socket.destroy()
+  })
+}
+
+const proxy = net.createServer((socket) => {
+  socket.on('error', () => {})
+  fromWorker(socket, () => serveProxy(socket))
+})
+
+function serveProxy(socket) {
+  let buffered = Buffer.alloc(0)
+  const onData = (chunk) => {
+    buffered = Buffer.concat([buffered, chunk])
+    const end = buffered.indexOf('\r\n\r\n')
+    if (end === -1) {
+      if (buffered.length > HEADER_LIMIT) {
+        socket.off('data', onData)
+        refuse(socket, '431 Request Header Fields Too Large', 'header too long', '')
+      }
+      return
+    }
+    socket.off('data', onData)
+    const head = buffered.subarray(0, end).toString('latin1')
+    const rest = buffered.subarray(end + 4)
+    const [method = '', target = ''] = head.split('\r\n')[0].split(' ')
+    if (method.toUpperCase() !== 'CONNECT') {
+      return refuse(socket, '405 Method Not Allowed', 'only CONNECT (TLS) is admitted', target)
+    }
+    handleConnect(socket, target, rest)
+  }
+  socket.on('data', onData)
+}
+
+const sshPort = SSH_TARGET.split(':')[1]
+const ssh = net.createServer((socket) => {
+  const upstream = net.connect({ host: WORKER_NAME, port: Number(sshPort || 22) })
+  socket.pipe(upstream)
+  upstream.pipe(socket)
+  const close = () => {
+    socket.destroy()
+    upstream.destroy()
+  }
+  socket.on('error', close)
+  upstream.on('error', close)
+})
+
+process.on('SIGHUP', () => loadRules())
+process.on('SIGTERM', () => process.exit(0))
+loadRules(() => {
+  proxy.listen(PROXY_LISTEN, '0.0.0.0', () => log({ kind: 'listening', proxy: proxy.address().port }))
+  ssh.listen(SSH_LISTEN, '0.0.0.0', () => log({ kind: 'listening', ssh: ssh.address().port }))
+})
+`

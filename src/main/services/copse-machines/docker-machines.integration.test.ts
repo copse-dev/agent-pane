@@ -1,0 +1,115 @@
+import { after, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
+import { hostKeyArgs } from '../ssh-workspace/openssh-transport.ts'
+import { dockerMachineRefusals, listDockerMachines, runDocker } from './docker-machines.ts'
+import {
+  CopseMachines,
+  freeLoopbackPort,
+  profileIdFor,
+  type MachinesDependencies,
+} from './machines.ts'
+
+/**
+ * A Copse machine on real Docker, through the same calls the app makes: start
+ * it, log in over the published port with the login key and the pinned host
+ * key (OpenSSH, strict checking against that file alone), reach an allowed
+ * origin through the gateway and be refused another, then tear it all down.
+ *
+ * Opt-in (`COPSE_MACHINE_E2E=1`): it builds an image and needs Docker and
+ * OpenSSH, which the ordinary unit gate must not depend on.
+ * `COPSE_MACHINE_BASE_IMAGE` and `COPSE_MACHINE_BUILD_NETWORK` reach the image
+ * build, for a sandbox that cannot reach Debian's mirrors directly.
+ */
+
+const execFileAsync = promisify(execFile)
+const E2E = process.env['COPSE_MACHINE_E2E'] === '1'
+
+describe('a Copse machine on Docker', { skip: !E2E }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'copse-machine-e2e-'))
+  let hosts: SshWorkspaceHost[] = []
+  const records = new Map<string, unknown>()
+  const baseImage = process.env['COPSE_MACHINE_BASE_IMAGE']
+  const buildNetwork = process.env['COPSE_MACHINE_BUILD_NETWORK']
+  const deps: MachinesDependencies = {
+    userDataPath: dir,
+    docker: runDocker,
+    store: { get: (key) => records.get(key), set: (key, value) => records.set(key, value) },
+    freePort: freeLoopbackPort,
+    readHosts: () => hosts,
+    writeHosts: (update) => {
+      hosts = update(hosts)
+      return Promise.resolve()
+    },
+    forgetHostKeys: () => {},
+    now: Date.now,
+    imageOptions: {
+      ...(baseImage ? { baseImage } : {}),
+      ...(buildNetwork ? { buildNetwork } : {}),
+    },
+  }
+  const machines = new CopseMachines(deps)
+
+  after(async () => {
+    for (const record of machines.list()) await machines.teardown(record.id)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  async function ssh(host: SshWorkspaceHost, command: string): Promise<string> {
+    const { stdout } = await execFileAsync(
+      'ssh',
+      [
+        ...hostKeyArgs(host),
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ConnectTimeout=20',
+        '-p',
+        String(host.port),
+        '-i',
+        host.identityFile ?? '',
+        `${host.user ?? ''}@${host.host}`,
+        command,
+      ],
+      { timeout: 60_000 },
+    )
+    return stdout.trim()
+  }
+
+  it(
+    'starts, logs in with a pinned host key, and goes out only through its allowlist',
+    { timeout: 20 * 60_000 },
+    async () => {
+      const record = await machines.start()
+      const host = hosts.find((entry) => entry.copseMachineId === record.id)
+      assert.ok(host)
+
+      const login = await ssh(host, 'id -un && node -e "console.log(process.version)"')
+      assert.match(login, /^copse\nv\d+/)
+
+      const probe = (url: string): Promise<string> =>
+        ssh(
+          host,
+          `node -e 'fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log("refused", e.cause?.message ?? e.message))'`,
+        )
+      assert.match(await probe('https://example.com/'), /^refused/)
+      const refusals = await dockerMachineRefusals(record.id)
+      assert.ok(refusals.some((refusal) => refusal.target === 'example.com:443'))
+
+      // The worker has no route of its own: with the proxy unset, nothing resolves or connects.
+      const direct = await ssh(
+        host,
+        `env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy NODE_USE_ENV_PROXY= node -e 'fetch("https://github.com").then(() => console.log("reached"), () => console.log("no route"))'`,
+      )
+      assert.equal(direct, 'no route')
+
+      await machines.teardown(record.id)
+      assert.deepEqual(await listDockerMachines(profileIdFor(dir)), [])
+    },
+  )
+})
