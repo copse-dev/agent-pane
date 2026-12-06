@@ -9,6 +9,7 @@ import { lazyPersistentStore } from '../storage/persistent-store.ts'
 import { getSetting, updateSetting } from '../storage/settings.ts'
 import { forgetSshHostKeys } from '../ssh-worker/ssh-host-keys.ts'
 import { formatEgressRule, parseEgressRule } from '../container-runtime/egress-rules.ts'
+import { providerEndpointUrl, type ProviderDescription } from '../providers/provider-description.ts'
 import {
   createDockerMachine,
   dockerMachineRefusals,
@@ -470,4 +471,26 @@ let shared: CopseMachines | null = null
 export function copseMachinesFor(userDataPath: string): CopseMachines {
   shared ??= new CopseMachines(defaultMachinesDependencies(userDataPath))
   return shared
+}
+
+/**
+ * What to do with a key lease given to an SSH host's turn: when the host is a
+ * Copse machine, admit the HTTPS endpoints of the lease's providers at its
+ * gateway, before the turn takes the keys (R8 step 2).
+ */
+export function admitLeasedProviders(
+  machines: () => CopseMachines,
+  machineIdOf: (hostId: string) => string | undefined,
+): (
+  hostId: string,
+  lease: { routes: ReadonlyArray<{ description: ProviderDescription }> },
+) => Promise<void> {
+  return async (hostId, lease) => {
+    const machineId = machineIdOf(hostId)
+    if (machineId === undefined) return
+    await machines().admitProviders(
+      machineId,
+      lease.routes.map((route) => providerEndpointUrl(route.description)),
+    )
+  }
 }

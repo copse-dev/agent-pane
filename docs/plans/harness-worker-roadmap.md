@@ -567,8 +567,8 @@ relayed to the app.
      only once it runs. A thread on a model the host can't run waits for the desktop.
      _As built:_ `host-phone-messages.ts` runs a phone message on an existing thread as a host
      turn. It claims the thread before writing, refuses an archived thread, and takes at most
-     three phone messages per thread, waiting or running; a host with one stays up. A new thread and an
-     image still need the desktop. Host writes to shared stores go through an allowlist
+     three phone messages per thread, waiting or running; a host with one stays up. New threads
+     and images followed in R9 step 2. Host writes to shared stores go through an allowlist
      (`host-store-write-policy.ts`): the while-closed switches, permission settings and the
      host's own switches are refused.
 4. **Exit gate.** An e2e on an isolated profile:
@@ -637,10 +637,10 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    the machine over. The gateway already refuses everything its allowlist does not name,
    address literals, names that resolve to private or local addresses, plain HTTP, and
    clients other than the worker; it starts with GitHub only. One machine per profile for
-   now. Until step 2 admits model providers, the machine's SSH host row has no "Keep
-   running while this computer is closed" switch and no keys of its own, and the main
-   process refuses both for a host with `copseMachineId`: its turns ask this computer for
-   every model call. The row is marked as a Copse machine and has no Remove; Tear down
+   now. Step 1 alone gave the machine's SSH host row no "Keep running while this computer
+   is closed" switch and no keys of its own (its gateway could not reach a model
+   provider); step 2 gives both back, off by default as for every SSH host. The row is
+   marked as a Copse machine and has no Remove; Tear down
    in "Copse machines" removes the machine and its host together. Tear down removes Docker
    resources only for a machine this profile records or one Docker lists with this
    profile's label, and the native dialog names the machine. A machine left running when the Experimental switch goes off
@@ -666,9 +666,13 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    gateway refused lately, newest first and once per destination, with Allow for an
    allowlist refusal. Allowing asks natively, because anything on the machine can then
    connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
-   at most 64. When a turn on a machine is given keys (its while-closed switch), the HTTPS
-   endpoints of those keys' providers are admitted before the turn takes them
-   (`observeSshHostKeyLeases`). The gateway rereads its rules on SIGHUP and closes the
+   at most 64. The machine's SSH host row has the while-closed switch and its own keys
+   again, off by default; turning the switch on asks natively, and on a machine the
+   dialog says the gateway will also admit those keys' providers. When a turn on a
+   machine is given keys, the HTTPS endpoints of their providers are admitted before the
+   turn takes them (`observeSshHostKeyLeases`, `admitLeasedProviders`); they stay
+   allowed, listed with the rest, until the user removes them. If the gateway cannot be
+   told, the turn still gets its keys and the app logs why. The gateway rereads its rules on SIGHUP and closes the
    tunnels already open to a destination they no longer name, so Remove takes effect at
    once. A stopped machine's gateway gets the new file without the signal and reads it
    when it starts, and Start rewrites the file from the machine's record first, so the
@@ -753,6 +757,63 @@ _Owner:_ `client-server-split.md` steps 2 to 4 and `tauri-servo-migration.md`.
 
 Once every turn lives in a worker, the app's main process is a client plus window chrome. A
 Tauri or browser shell implements the same client and nothing else.
+
+The first other shell is a browser tab. It is already a client: the paired browser's shared
+chat (`/remote/`, `docs/remote-client-capabilities.md`) runs the desktop renderer's chat
+over HTTPS. What it is not yet is a client of the worker. Its state is published by the
+desktop's own renderer, so it stops when Copse quits, while the companion page beside it
+keeps working from the turn host since R7. R9 moves the shared chat onto the worker:
+
+1. **The host publishes the shared chat.** With the app quit and the phone kept connected
+   (R7's switch), the turn host answers `/api/remote/state` and `/api/remote/read` itself,
+   from its own stores, in the `RemoteState` shape the renderer publishes: the project and
+   thread list, and the transcripts of the chats a page is watching. It stays a read-only
+   snapshot, as now: the tab never runs a dispatcher or writes the runtime's transcript.
+   Sending, queueing, stopping, answering and approving from the shared chat use R7's host
+   phone path, so a turn started from the tab is a host turn like any other. That path
+   keeps every check the app's makes, including the reviewed-plan check: a message sent
+   against a plan revision that is no longer the thread's is refused with the app's words
+   (`admitReviewedMobilePlan`), when it arrives and again when it starts to run. Only the
+   profile's own local host serves the tab; an SSH (R3) or Copse machine (R8) worker never
+   serves a browser, so keys still reach another machine only as R3 decided.
+   `docs/remote-client-capabilities.md` stops calling the shared chat unavailable after a
+   quit, and says when the host serves it.
+2. **New chats and images from the tab.** R7 left these to the desktop. The host starts a
+   new thread in an existing project for the tab's first message, and takes the one
+   validated image the companion already accepts. R7's native dialog for the switch spoke of
+   paired phones reading threads, sending messages that run turns and approving commands.
+   It now names paired browsers too, and says a message can start a new thread with its own
+   worktree and branch. Consent already given stands: it covers turns that run and commands
+   that are approved, which can make branches and worktrees already.
+   _As built:_ new chats and images come from the companion page, on a phone or in a
+   browser; the `/remote/` tab still sends text to an existing thread. A message with no
+   thread makes one (titled from the message, with the default model) through the thread
+   store, as the app's phone path does, and only when the host can run that model. Its
+   checkout from `prepareThreadCheckout` (`automatic`) is ready before the sender hears it
+   was sent, and a failed checkout is told to the sender, who keeps the draft, and leaves
+   no thread. An existing blank thread gets its checkout once the host holds it; if that
+   fails, the message is kept and the turn shows as failed. At most three new chats run at once. The image goes into
+   the turn's content and the stored message.
+3. **The desktop shell's allowlist comes from the API manifest.** `scripts/build-tauri.mts`
+   builds the Tauri sidecar's WebSocket bridge allowlist (a loopback socket with a
+   per-launch token, used by the whole desktop renderer) from
+   `schemas/api-protocol.manifest.json` plus a short list of reviewed preload channels kept
+   beside it, not from a regular expression over the preload sources
+   (`client-server-split.md` step 3). The paired browser's transport is separate and does
+   not change: `/api/remote/*` and `/api/action` keep their reviewed server-side lists
+   (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
+   `docs/remote-client-capabilities.json` classifies channels and grants no transport
+   anything; a list built from it may only narrow those.
+4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
+   an existing chat and starts a new one, sends a message, approves the command it asks to
+   run, and sees the answer. Copse, launched again, shows both chats with each message once.
+   With Copse still quit, a message sent against a stale plan revision is refused as the
+   app refuses it, and a read-only device and a revoked device are refused, as
+   `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
+
+Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
+client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
+`tauri-servo-migration.md`), and splitting the repository (step 4), which is the user's call.
 
 ### R10. Moving a live thread between workers
 
