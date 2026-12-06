@@ -4,7 +4,7 @@ import { getActiveRunThread } from '../active-run-identity.ts'
 import { currentThreadExecutionContext } from '../thread-execution-context-store.ts'
 import { getSetting, updateSetting } from '../storage/settings.ts'
 
-type ThreadAccess = 'read' | 'send' | 'orchestrate'
+export type ThreadAccess = 'read' | 'send' | 'orchestrate'
 const keys = {
   read: 'threadReadAccess',
   send: 'threadSendAccess',
@@ -22,6 +22,29 @@ export async function revokeThreadAccess(threadId: string, access: ThreadAccess)
   await updateSetting<string[]>(keys[access], [], (grants) =>
     grants.filter((id) => id !== threadId),
   )
+}
+
+/** The thread access an approval of this cause grants, if any. */
+export function threadAccessFromCause(cause: string | undefined): ThreadAccess | null {
+  switch (cause) {
+    case 'thread-read-access':
+      return 'read'
+    case 'thread-send-access':
+      return 'send'
+    case 'thread-orchestration-access':
+      return 'orchestrate'
+    default:
+      return null
+  }
+}
+
+/**
+ * Record a grant the user gave in this app's window for a thread whose turn
+ * runs elsewhere (the turn host, `docs/plans/local-turn-worker.md` H6): that
+ * process cannot save it, as no grant is taken from its writes.
+ */
+export async function grantThreadAccess(threadId: string, access: ThreadAccess): Promise<void> {
+  await updateSetting<string[]>(keys[access], [], (grants) => [...new Set([...grants, threadId])])
 }
 
 export async function ensureThreadAccess(

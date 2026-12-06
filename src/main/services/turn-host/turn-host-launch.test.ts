@@ -415,6 +415,34 @@ describe("the window's answer to a host turn's approval", () => {
     assert.ok('allowTurnTreeLease' in asked)
   })
 
+  it("grants another thread's access here, as worded here, once the user allowed it", async () => {
+    const asking = (threadId: string, approved: boolean): Promise<HostApprovalAnswer> =>
+      runWithApprovalHandler(
+        (shown) => {
+          // The app's wording for the grant, whatever the host sent.
+          assert.equal(shown.title, 'Allow subthread orchestration?')
+          assert.equal(shown.body, '')
+          return Promise.resolve({ approved, remember: false })
+        },
+        () =>
+          askHostTurnApproval(
+            { projectId: 'p1', threadId },
+            {
+              type: 'mcp',
+              title: 'Run ls?',
+              body: 'ls',
+              cause: 'thread-orchestration-access',
+              scope: 'thread-orchestrate',
+              subject: 'thread-orchestrate-access',
+            },
+            new AbortController().signal,
+          ),
+      )
+    assert.equal((await asking('parent-denied', false)).approved, false)
+    assert.equal((await asking('parent-allowed', true)).approved, true)
+    assert.deepEqual(getSetting<string[]>('threadSubthreadAccess', []), ['parent-allowed'])
+  })
+
   async function askedAndAnswer(
     request: Parameters<typeof askHostTurnApproval>[1],
     remember: boolean,

@@ -24,6 +24,8 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
+import { grantThreadAccess, threadAccessFromCause } from '../security/thread-access.ts'
+import { threadAccessApproval } from '@shared/approval-copy.ts'
 import {
   namesOwners,
   refusesHostChange,
@@ -300,13 +302,28 @@ function keepsChatGrant(request: ApprovalRequest): boolean {
   return request.cause === 'shell-read-outside-project'
 }
 
-/** Ask the window a host turn's approval, as the host gets it back. */
+/**
+ * Ask the window a host turn's approval, as the host gets it back. Access to
+ * other threads is granted here, where the user answered: the host's own
+ * write of the grant is refused like any other. The dialog then shows this
+ * app's wording for that access, not the host's, so the grant saved is the
+ * one the user read.
+ */
 export async function askHostTurnApproval(
   owner: { projectId: string; threadId: string },
   request: ApprovalRequest,
   signal: AbortSignal,
 ): Promise<HostApprovalAnswer> {
-  const answer = await askForHost(owner, asHostTurnAsks(request), signal)
+  const access = threadAccessFromCause(request.cause)
+  const asked = access === null ? request : { ...request, ...threadAccessApproval(access) }
+  const answer = await askForHost(owner, asHostTurnAsks(asked), signal)
+  if (
+    access !== null &&
+    answer.approved &&
+    (answer.resolution ?? 'user') === 'user' &&
+    !signal.aborted
+  )
+    await grantThreadAccess(owner.threadId, access)
   return hostApprovalAnswerHere({
     ...answer,
     remember: keepsChatGrant(request) && answer.remember,
