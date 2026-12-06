@@ -242,6 +242,9 @@ command's completion wake the thread once.
 - The sidecar takes the profile's `SingletonLock` in the form Electron writes, so the
   Electron app, the shell and `host-schedules.ts` agree whether a client is open (G2). A
   second launch of either gets "Copse is already open" and focuses the first where it can.
+- Windows has no `SingletonLock` file, so this lock does not exist there. Until a shared
+  lock both clients take on Windows (a named mutex) is built and tested, the shell refuses
+  to start on Windows. Windows is out of scope for R11.
 - The sidecar reports the build's version (G3), so either client attaches to a host the
   other started.
 - The host bundle for the shell is built self-contained for plain Node, as
@@ -318,8 +321,8 @@ every pull request; the windowed run is the gate.
 - **Native modules twice.** node-pty and the sandbox runtime are built for Electron's ABI
   today; the shell needs plain-Node builds of each, and a mismatch fails at start.
 - **The profile lock.** If the shell's lock and Electron's disagree on some platform, two
-  clients write the same stores. Step 3's gate covers Linux and macOS; Windows has no
-  `SingletonLock` file and the host already skips schedules there.
+  clients write the same stores. Step 3's gate covers Linux and macOS. Windows has no
+  `SingletonLock` file, so the shell does not start there until a shared lock exists.
 - **A thinner shell than the app.** With the browser pane, protected prompt review and some
   models missing, the shell is a second-class window under decision 3.
 
