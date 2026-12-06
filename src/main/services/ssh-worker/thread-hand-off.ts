@@ -24,6 +24,10 @@ import type { ThreadPlacement, ThreadPlacementPhase } from './thread-placements.
  * it comes back after the history and before the machine's copy is taken off
  * it, and the placement records that it did, so a move back run again does
  * not take it twice.
+ *
+ * One thread's moves, moves back and let-gos run one at a time, whoever
+ * starts them (the menu, the launch, a machine going away): two at once
+ * would each take the thread, and one would undo what the other brought.
  */
 
 /** A host the app reached, with its worker's Node there. */
@@ -45,6 +49,12 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
    * thread, or thread bound to a session that does not travel.
    */
   cannotMove: (projectId: string, threadId: string) => Promise<string | null>
+  /**
+   * Why the thread's turns cannot run on that host, which the app has
+   * reached, or null when they can: its model or coding agent, or a plugin
+   * runtime that is on.
+   */
+  cannotRunOn: (hostId: string, projectId: string, threadId: string) => Promise<string | null>
   /**
    * Hold the thread's writer lease here while it is copied, so no turn
    * starts here meanwhile; null when something holds it. Resolves a release.
@@ -157,6 +167,40 @@ function refusal(error: unknown, otherwise: string): string {
   return error.message === SSH_THREAD_FORKED ? FORKED : BUSY
 }
 
+const handing = new Map<string, Promise<unknown>>()
+
+function handKey(projectId: string, threadId: string): string {
+  return `${projectId}/${threadId}`
+}
+
+/**
+ * Run `work` once every earlier hand of this thread has finished: each hand
+ * reads the placement afresh when its turn comes.
+ */
+export function oneHandAtATime<T>(
+  projectId: string,
+  threadId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = handKey(projectId, threadId)
+  const before = handing.get(key) ?? Promise.resolve()
+  const run = before.then(work, work)
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  handing.set(key, settled)
+  void settled.then(() => {
+    if (handing.get(key) === settled) handing.delete(key)
+  })
+  return run
+}
+
+/** Whether a move, move back or let-go of the thread is running or waiting now. */
+export function handOffInFlight(projectId: string, threadId: string): boolean {
+  return handing.has(handKey(projectId, threadId))
+}
+
 /**
  * Why the thread cannot move to `hostId` now, or null when it may; the move
  * checks again, so this is what to say before asking the user anything.
@@ -180,7 +224,16 @@ export async function whyNotMoveThread(
 }
 
 /** Move a thread of a project on this computer to a Copse machine. */
-export async function moveThreadToHost<Connection, Node>(
+export function moveThreadToHost<Connection, Node>(
+  deps: ThreadHandOffDependencies<Connection, Node>,
+  project: SeededProject,
+  threadId: string,
+  hostId: string,
+): Promise<HandOffResult> {
+  return oneHandAtATime(project.id, threadId, () => moveNow(deps, project, threadId, hostId))
+}
+
+async function moveNow<Connection, Node>(
   deps: ThreadHandOffDependencies<Connection, Node>,
   project: SeededProject,
   threadId: string,
@@ -194,6 +247,9 @@ export async function moveThreadToHost<Connection, Node>(
   if (cannot !== null) return { ok: false, error: cannot }
   const host = await deps.reach(hostId)
   if (host === null) return { ok: false, error: 'Copse could not reach that machine.' }
+  // Known once the machine's worker said what it runs.
+  const cannotRun = await deps.cannotRunOn(hostId, project.id, threadId)
+  if (cannotRun !== null) return { ok: false, error: cannotRun }
   const release = await deps.holdHere(project.id, threadId)
   if (release === null) return { ok: false, error: BUSY }
   try {
@@ -205,6 +261,10 @@ export async function moveThreadToHost<Connection, Node>(
       if (root !== null) await deps.clearRoot(host, project.id, threadId).catch(() => undefined)
     }
     try {
+      // A copy an earlier let-go left there is stale: the thread is not
+      // placed, so this computer's copy is the writer. One a turn there
+      // still holds stays, and the seed says so.
+      await deps.retire(host, project.id, threadId).catch(() => undefined)
       root = await deps.prepareRoot(host, project.id, threadId)
       carried = await deps.carryIn(host, project, threadId, root)
       await deps.seed(host, { id: project.id, name: project.name, path: root }, threadId)
@@ -258,7 +318,15 @@ export async function moveThreadToHost<Connection, Node>(
  * Bring a placed thread back to this computer; nothing to do for one that is
  * here. Run again from the start for a thread left `coming-back`.
  */
-export async function bringThreadBack<Connection, Node>(
+export function bringThreadBack<Connection, Node>(
+  deps: ThreadHandOffDependencies<Connection, Node>,
+  projectId: string,
+  threadId: string,
+): Promise<HandOffResult> {
+  return oneHandAtATime(projectId, threadId, () => bringBackNow(deps, projectId, threadId))
+}
+
+async function bringBackNow<Connection, Node>(
   deps: ThreadHandOffDependencies<Connection, Node>,
   projectId: string,
   threadId: string,
@@ -333,39 +401,73 @@ async function forgetPlacement(
  * past its end time, or out of reach): the thread keeps this computer's copy
  * up to its last copy back, and the machine's turns since then stay there.
  */
-export async function letThreadGo(
+export function letThreadGo(
   deps: Pick<ThreadHandOffDependencies, 'busyHere' | 'placements' | 'forget' | 'unpark' | 'log'>,
   projectId: string,
   threadId: string,
 ): Promise<HandOffResult> {
-  const placed = deps
-    .placements()
-    .find((entry) => entry.projectId === projectId && entry.threadId === threadId)
-  if (placed === undefined) return { ok: true }
-  if (deps.busyHere(projectId, threadId)) return { ok: false, error: BUSY }
-  const kept = await forgetPlacement(deps, placed)
-  deps.log(`[hand-off] let go of ${threadId} on ${placed.hostId}`)
-  return kept === null ? { ok: true } : { ok: true, notice: kept }
+  return oneHandAtATime(projectId, threadId, async () => {
+    const placed = deps
+      .placements()
+      .find((entry) => entry.projectId === projectId && entry.threadId === threadId)
+    if (placed === undefined) return { ok: true }
+    if (deps.busyHere(projectId, threadId)) return { ok: false, error: BUSY }
+    const kept = await forgetPlacement(deps, placed)
+    deps.log(`[hand-off] let go of ${threadId} on ${placed.hostId}`)
+    return kept === null ? { ok: true } : { ok: true, notice: kept }
+  })
+}
+
+/** What became of one thread `bringThreadsBackFrom` looked at. */
+export interface BroughtBack {
+  projectId: string
+  threadId: string
+  hostId: string
+  /** The move back's answer; `letGo` when it failed and the placement was forgotten. */
+  result: HandOffResult
+  letGo: boolean
+  /** What a let-go kept, and where, to tell the user. */
+  notice?: string
 }
 
 /**
  * Bring back every thread placed on `hostId` (every host for null). With
  * `letGo`, a thread that cannot come back is let go of: its machine is going
  * away. With `onlyComingBack`, only moves back a crash left unfinished.
+ * Resolves what became of each.
  */
 export async function bringThreadsBackFrom<Connection, Node>(
   deps: ThreadHandOffDependencies<Connection, Node>,
   hostId: string | null,
   options: { letGo: boolean; onlyComingBack?: boolean },
-): Promise<void> {
+): Promise<BroughtBack[]> {
+  const outcomes: BroughtBack[] = []
   for (const placed of deps.placements()) {
     if (hostId !== null && placed.hostId !== hostId) continue
     if (options.onlyComingBack === true && placed.phase !== 'coming-back') continue
-    const back = await bringThreadBack(deps, placed.projectId, placed.threadId)
-    if (back.ok || !options.letGo) continue
-    deps.log(`[hand-off] let go of ${placed.threadId}, which could not come back: ${back.error}`)
-    await forgetPlacement(deps, placed)
+    const { projectId, threadId } = placed
+    // The move back and the let-go after it are one hand: nothing comes between.
+    const outcome = await oneHandAtATime(projectId, threadId, async (): Promise<BroughtBack> => {
+      const back = await bringBackNow(deps, projectId, threadId)
+      const still = deps
+        .placements()
+        .find((entry) => entry.projectId === projectId && entry.threadId === threadId)
+      if (back.ok || !options.letGo || still === undefined)
+        return { projectId, threadId, hostId: placed.hostId, result: back, letGo: false }
+      deps.log(`[hand-off] let go of ${threadId}, which could not come back: ${back.error}`)
+      const kept = await forgetPlacement(deps, still)
+      return {
+        projectId,
+        threadId,
+        hostId: placed.hostId,
+        result: back,
+        letGo: true,
+        ...(kept === null ? {} : { notice: kept }),
+      }
+    })
+    outcomes.push(outcome)
   }
+  return outcomes
 }
 
 /** Moving and bringing back over one set of dependencies, as the IPC handlers call them. */

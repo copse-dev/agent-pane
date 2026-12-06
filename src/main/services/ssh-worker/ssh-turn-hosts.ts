@@ -582,6 +582,26 @@ export class SshTurnHosts {
     return host === null || connection === null ? null : { connection, node: host.node }
   }
 
+  /**
+   * Why a turn with these needs cannot run on the host's worker, in words for
+   * the log, or null when it can; asked of a reached host before a thread
+   * moves there (R10), as `run` asks before each turn.
+   */
+  async turnCannotRun(hostId: string, needs: TurnNeeds): Promise<string | null> {
+    const host = await this.host(hostId)
+    if (host === null) return 'Copse could not start its worker there'
+    return this.cannotRunThere(host.capabilities, needs)
+  }
+
+  private cannotRunThere(capabilities: WorkerCapabilities, needs: TurnNeeds): string | null {
+    const cannot = turnCannotRunOn(capabilities, needs)
+    if (cannot !== null) return cannot
+    // A coding agent's turn goes there only with what the agent may take there.
+    const agent =
+      needs.model !== undefined && this.deps.hostAgent ? this.deps.hostAgent(needs.model) : null
+    return agent !== null && 'cannot' in agent ? agent.cannot : null
+  }
+
   /** The settings a worker is given, as a turn there would be. */
   workerSettings(): Promise<Record<string, unknown>> {
     return this.deps.settings()

@@ -31,7 +31,11 @@ import {
   SCALEWAY_MACHINE_ZONES,
   type CopseScalewaySettings,
 } from '@shared/copse-machines.ts'
-import { releasePlacedThreads } from '../ssh-worker/thread-placements.ts'
+import {
+  BRING_BACK_BEFORE_END_MS,
+  bringPlacedThreadsBackBeforeEnd,
+  releasePlacedThreads,
+} from '../ssh-worker/thread-placements.ts'
 import { ScalewayApi, type ScalewayFetch } from './scaleway-api.ts'
 import {
   createScalewayServer,
@@ -156,6 +160,11 @@ export interface MachinesDependencies {
    * while it can still be reached, and let go of the rest (R10).
    */
   releaseThreads?: (hostId: string) => Promise<void>
+  /**
+   * Bring a running machine's threads back as it nears its end time, while
+   * its watchdog has not yet stopped it (R10).
+   */
+  bringThreadsBackBeforeEnd?: (hostId: string, endsAt: number) => Promise<void>
 }
 
 /** The Scaleway project, zone and size machines start with; the secret key is kept apart. */
@@ -244,6 +253,7 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
     },
     forgetHostKeys: forgetSshHostKeys,
     releaseThreads: (hostId) => releasePlacedThreads(hostId),
+    bringThreadsBackBeforeEnd: (hostId, endsAt) => bringPlacedThreadsBackBeforeEnd(hostId, endsAt),
     now: Date.now,
     scalewaySecret: {
       get: () => getApiKey(SCALEWAY_SECRET_PROVIDER),
@@ -815,7 +825,9 @@ export class CopseMachines {
    * that is past the end time its tags carry, recorded or not. It powers off a VM
    * that halted itself, since a guest halt leaves it billing. It deletes
    * tagged volumes and IPs no record names whose server is gone. One failure
-   * does not stop the rest. Returns the ids torn down.
+   * does not stop the rest. Returns the ids torn down. Before any of that, a
+   * running machine within `BRING_BACK_BEFORE_END_MS` of its end time has its
+   * threads brought back, while its watchdog has not yet stopped it.
    */
   sweepExpired(): Promise<string[]> {
     this.sweeping ??= this.sweep().finally(() => {
@@ -843,6 +855,15 @@ export class CopseMachines {
           error: 'Copse closed before this machine finished starting.',
         })
       }
+    }
+    // A thread on a machine its watchdog stops soon comes back while it still runs. The
+    // margin is longer than the time between sweeps, so one sweep falls within it.
+    for (const record of this.list()) {
+      if (record.state !== 'running' || record.endsAt <= 0) continue
+      if (now >= record.endsAt || now < record.endsAt - BRING_BACK_BEFORE_END_MS) continue
+      await attempt(`bring threads back from ${record.id}`, async () => {
+        await this.deps.bringThreadsBackBeforeEnd?.(machineHostId(record.id), record.endsAt)
+      })
     }
     for (const record of this.list()) {
       if (record.provider !== 'scaleway') continue

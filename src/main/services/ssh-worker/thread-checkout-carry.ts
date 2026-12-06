@@ -326,12 +326,12 @@ async function whyNotApplied(
 ): Promise<string | null> {
   for (const change of changes) {
     const guarded = guardedCarriedPath(change.path)
-    if (guarded !== null) return `${change.path} is ${guarded}`
+    if (guarded !== null) return `${shownPath(change.path)} is ${guarded}`
     if (change.newMode === DELETED) continue
     if ([change.oldMode, change.newMode].includes(SYMLINK))
-      return `it adds or changes a symbolic link (${change.path})`
+      return `it adds or changes a symbolic link (${shownPath(change.path)})`
     if ([change.oldMode, change.newMode].includes(GITLINK))
-      return `it adds or changes a submodule (${change.path})`
+      return `it adds or changes a submodule (${shownPath(change.path)})`
   }
   const written = changes.filter((change) => change.newMode !== DELETED).map((c) => c.path)
   if ((await writtenBytes(workspace, to, written)) > MAX_CHECKOUT_BYTES)
@@ -383,8 +383,20 @@ async function worktreeTree(workspace: string, filtersOff: string[]): Promise<st
   }
 }
 
+/**
+ * A path the machine chose, as the user is shown it: quoted, with anything
+ * that is not plain text escaped, so a name cannot read as part of a message.
+ */
+function shownPath(path: string): string {
+  const quoted = JSON.stringify(path.length > 200 ? `${path.slice(0, 200)}…` : path)
+  return quoted.replace(
+    /[\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
+
 function listPaths(paths: readonly string[]): string {
-  const shown = paths.slice(0, LISTED_PATHS).join(', ')
+  const shown = paths.slice(0, LISTED_PATHS).map(shownPath).join(', ')
   return paths.length > LISTED_PATHS
     ? `${shown}, and ${String(paths.length - LISTED_PATHS)} more`
     : shown
@@ -417,7 +429,13 @@ async function keepAside(
   const made = await git(workspace, ['update-ref', `refs/heads/${kept}`, uncommitted, NO_SHA])
     .then(() => true)
     .catch(() => false)
-  if (!made) {
+  // A move back run again finds the branch it made the first time.
+  const same =
+    made ||
+    (await git(workspace, ['rev-parse', '--verify', '-q', `refs/heads/${kept}^{commit}`])
+      .then((at) => at === uncommitted)
+      .catch(() => false))
+  if (!same) {
     kept = `${kept}-${uncommitted.slice(0, 8)}`
     await git(workspace, ['update-ref', `refs/heads/${kept}`, uncommitted])
   }
@@ -470,8 +488,22 @@ export async function adoptMachineCheckout(
       throw new Error('The machine’s checkout came back malformed.')
     await git(workspace, ['update-ref', head, machineHead])
     // Every read of the worktree from here on runs with no content filter:
-    // it may hold the machine's files.
-    const filtersOff = filterOffArgs(await configuredFilters(workspace))
+    // it may hold the machine's files. A filter that cannot be named on the
+    // command line cannot be turned off, so nothing is laid into the worktree.
+    let filtersOff: string[]
+    try {
+      filtersOff = filterOffArgs(await configuredFilters(workspace))
+    } catch {
+      return {
+        notice: await keepAside(
+          carried,
+          threadId,
+          uncommitted,
+          'a content filter configured here could not be turned off',
+        ),
+        applied: [],
+      }
+    }
     const unfiltered = (args: string[]): Promise<string> => git(workspace, [...filtersOff, ...args])
 
     const here = await git(workspace, ['rev-parse', 'HEAD'])
@@ -513,7 +545,15 @@ export async function adoptMachineCheckout(
     try {
       await git(workspace, ['update-ref', `refs/heads/${branch}`, machineHead, base])
     } catch (error) {
-      await unfiltered(['read-tree', '--reset', '-u', 'HEAD'])
+      // Rolled back only while the branch is still at the base. Moved, it is
+      // another move back's doing, whose worktree this is now: left alone.
+      const now = await git(workspace, ['rev-parse', 'HEAD']).catch(() => null)
+      if (now === base) await unfiltered(['read-tree', '--reset', '-u', 'HEAD'])
+      else if (
+        now === machineHead &&
+        (await worktreeTree(workspace, filtersOff)) === (await treeOf(workspace, uncommitted))
+      )
+        return { notice: '', applied: [] }
       throw error
     }
     await unfiltered(['read-tree', 'HEAD'])

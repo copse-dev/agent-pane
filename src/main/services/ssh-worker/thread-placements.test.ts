@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { storageSet } from '../storage/storage.ts'
+import type { BroughtBack } from './thread-hand-off.ts'
 import {
+  bringPlacedThreadsBackBeforeEnd,
+  onThreadHandOffNotice,
+  releasePlacedThreads,
+  setPlacedThreadsRelease,
   sshTurnPlaceOf,
+  takeThreadHandOffNotices,
+  THREAD_HAND_OFF_NOTICES_KEY,
+  THREAD_PLACEMENTS_KEY,
   threadPlacedElsewhere,
   threadPlacementOf,
   threadPlacements,
@@ -99,5 +108,97 @@ describe('thread placements', () => {
     assert.match(threadPlacedElsewhere('local', 't1', placements) ?? '', /on a Copse machine/)
     assert.match(threadPlacedElsewhere('local', 't3', placements) ?? '', /on its way back/)
     assert.equal(threadPlacedElsewhere('local', 't2', placements), null)
+  })
+})
+
+describe('threads of a machine that goes away or nears its end', () => {
+  const placed = (threadId: string): Record<string, unknown> => ({
+    projectId: 'local',
+    threadId,
+    hostId: 'copse-machine-abcd1234',
+    root: `/m/${threadId}`,
+    placedAt: 1,
+    phase: 'placed',
+  })
+
+  function release(answers: Record<string, BroughtBack['result']>): {
+    calls: string[]
+  } {
+    const calls: string[] = []
+    setPlacedThreadsRelease((hostId, options) => {
+      calls.push(`${hostId}:${String(options.letGo)}`)
+      const outcomes = threadPlacements()
+        .filter((entry) => entry.hostId === hostId)
+        .map((entry): BroughtBack => {
+          const result = answers[entry.threadId] ?? { ok: true }
+          const letGo = !result.ok && options.letGo
+          return { ...entry, result, letGo }
+        })
+      for (const outcome of outcomes)
+        if (outcome.result.ok || outcome.letGo)
+          storageSet(
+            THREAD_PLACEMENTS_KEY,
+            threadPlacements().filter((entry) => entry.threadId !== outcome.threadId),
+          )
+      return Promise.resolve(outcomes)
+    })
+    return { calls }
+  }
+
+  it('tells each thread what became of it when its machine goes away', async () => {
+    storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+    storageSet(THREAD_PLACEMENTS_KEY, [placed('t1'), placed('t2')])
+    const { calls } = release({
+      t1: { ok: true, notice: 'The machine’s work is on branch copse-from-machine/t1.' },
+      t2: { ok: false, error: 'Copse could not reach the machine.' },
+    })
+    await releasePlacedThreads('copse-machine-abcd1234', () => undefined)
+    assert.deepEqual(calls, ['copse-machine-abcd1234:true'])
+    assert.deepEqual(threadPlacements(), [])
+    const notices = await takeThreadHandOffNotices()
+    assert.deepEqual(
+      notices.map((notice) => notice.threadId),
+      ['t1', 't2'],
+    )
+    assert.match(notices[0]?.text ?? '', /brought this thread back from Copse machine abcd1234/)
+    assert.match(notices[0]?.text ?? '', /copse-from-machine\/t1/)
+    assert.match(notices[1]?.text ?? '', /could not bring this thread back.*last copy back/)
+    assert.deepEqual(await takeThreadHandOffNotices(), [])
+    setPlacedThreadsRelease(null)
+  })
+
+  it('lets go of, and tells, a thread nothing could bring back', async () => {
+    storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+    storageSet(THREAD_PLACEMENTS_KEY, [placed('t1')])
+    setPlacedThreadsRelease(null)
+    await releasePlacedThreads('copse-machine-abcd1234', () => undefined)
+    assert.deepEqual(threadPlacements(), [])
+    const [notice] = await takeThreadHandOffNotices()
+    assert.match(notice?.text ?? '', /could not bring this thread back/)
+  })
+
+  it('brings threads back before the end time without letting go, and says so either way', async () => {
+    storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+    storageSet(THREAD_PLACEMENTS_KEY, [placed('t1'), placed('t2')])
+    const { calls } = release({
+      t2: { ok: false, error: 'Wait for this thread’s turn to finish, then try again.' },
+    })
+    const heard: string[] = []
+    onThreadHandOffNotice((notice) => heard.push(notice.threadId))
+    await bringPlacedThreadsBackBeforeEnd('copse-machine-abcd1234', 10_000_000, () => undefined)
+    onThreadHandOffNotice(null)
+    assert.deepEqual(calls, ['copse-machine-abcd1234:false'])
+    assert.deepEqual(
+      threadPlacements().map((entry) => entry.threadId),
+      ['t2'],
+    )
+    assert.deepEqual(heard, ['t1', 't2'])
+    const notices = await takeThreadHandOffNotices()
+    assert.match(notices[0]?.text ?? '', /brought this thread back.*stops for good/)
+    assert.match(
+      notices[1]?.text ?? '',
+      /could not bring this thread back.*Bring it back before then/,
+    )
+    setPlacedThreadsRelease(null)
   })
 })

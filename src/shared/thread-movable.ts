@@ -1,3 +1,7 @@
+import { isChatGptPlanModel } from '@copse/llm/chatgpt-plan.ts'
+import { parsePluginModelSelection } from './plugin-model.ts'
+import { isRemoteAgentModel } from './remote-agent.ts'
+
 /**
  * Which threads may move to a Copse machine (`docs/plans/harness-worker-roadmap.md`,
  * R10). Main refuses a move by it; the thread menu greys "Move to machine…"
@@ -46,5 +50,22 @@ export function whyThreadCannotMove(facts: MovableThreadFacts): string | null {
     return 'Only a thread with its own worktree can move. Give it one first.'
   if (hasValue(meta, 'pendingMessages'))
     return 'This thread has queued prompts. Send or remove them first.'
+  return null
+}
+
+/**
+ * Why a thread on this model cannot run on a Copse machine, as far as the
+ * model alone tells, or null: a ChatGPT plan's sign-in is saved only here,
+ * and a plugin's model or a remote agent needs what only this computer runs.
+ * Main also asks the machine's worker itself before a move.
+ */
+export function whyModelCannotMove(model: string | undefined): string | null {
+  if (model === undefined || model === '') return null
+  if (isChatGptPlanModel(model))
+    return 'Its model signs in with a ChatGPT plan, which runs only on this computer. Pick another model first.'
+  if (parsePluginModelSelection(model) !== null)
+    return 'Its model comes from a plugin, which runs only on this computer. Pick another model first.'
+  if (isRemoteAgentModel(model))
+    return 'It runs on a remote agent, which a Copse machine does not connect to.'
   return null
 }
