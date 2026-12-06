@@ -173,18 +173,29 @@ describe('taking over a stale host lock', async () => {
     { skip: !existsSync('/proc/self/stat') && 'no /proc here' },
     async () => {
       assert.match((await processStart(process.pid)) ?? '', /^\d+$/)
-      // A shell starts a child that exits at once, then becomes a process
-      // that never reaps it: the child stays a zombie while that one lives.
-      const parent = spawn('sh', ['-c', 'true & echo $!; exec sleep 30'], {
+      // A shell starts a child, then becomes a process that never reaps it.
+      // The child is stopped only once the shell has become that process, so
+      // the shell cannot reap it first: it stays a zombie while that one lives.
+      const parent = spawn('sh', ['-c', 'sleep 600 & echo $!; exec sleep 30'], {
         stdio: ['ignore', 'pipe', 'ignore'],
       })
       try {
         const heard: unknown[] = await once(parent.stdout, 'data')
         const pid = Number.parseInt(String(heard[0]), 10)
+        const parentPid = parent.pid ?? 0
+        const read = (path: string): Promise<string> => readFile(path, 'utf8').catch(() => '')
+        // `exec` is done once the shell's command line is sleep's.
+        let command = ''
+        do {
+          command = await read(`/proc/${String(parentPid)}/cmdline`)
+          assert.notEqual(command, '', 'the shell exited')
+        } while (!command.startsWith('sleep\0'))
+        process.kill(pid, 'SIGKILL')
         // The child is gone once its state reads Z; looked at again until then.
         let state = ''
-        for (let look = 0; look < 100_000 && state !== 'Z'; look++) {
-          const stat = await readFile(`/proc/${String(pid)}/stat`, 'utf8').catch(() => '')
+        while (state !== 'Z') {
+          const stat = await read(`/proc/${String(pid)}/stat`)
+          assert.notEqual(stat, '', 'the child was reaped')
           state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] ?? ''
         }
         assert.equal(state, 'Z')
