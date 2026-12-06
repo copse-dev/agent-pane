@@ -456,8 +456,11 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     if (card.classList.contains('thread-proposal')) return
     const key = `${threadId}:${messageId}:${toolCardKey(item)}`
     // Keep dataset.status aligned with the live tool status for styling.
-    const itemStatus =
-      item.type === 'individual' ? cardStatus([item.toolCall]) : cardStatus(item.toolCalls)
+    const calls = item.type === 'individual' ? [item.toolCall] : item.toolCalls
+    const itemStatus = cardStatus(calls)
+    const failures = calls.filter(
+      (call) => call.status === 'error' && userInterruption(call) === undefined,
+    )
     card.dataset['status'] = itemStatus
     bindDisclosure(card, threadId, key)
     const container = item.type === 'rollup' || item.type === 'step'
@@ -467,7 +470,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
       kind: container ? 'container' : 'tool',
       status: subagentRunning ? 'running' : itemStatus,
       autoRevealEligible,
-      compactError: item.type === 'individual' && isPolicyDenial(item.toolCall),
+      compactError: failures.length > 0 && failures.every(isPolicyDenial),
     })
     if (card.open) ensureToolCardBodyRendered(card)
 
