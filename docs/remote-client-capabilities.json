@@ -136,6 +136,7 @@
       "copse-machines:allow",
       "copse-machines:bring-thread-back",
       "copse-machines:disallow",
+      "copse-machines:forget",
       "copse-machines:let-thread-go",
       "copse-machines:move-thread",
       "copse-machines:refusals",
