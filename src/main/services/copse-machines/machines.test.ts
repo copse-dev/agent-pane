@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { MACHINE_LABEL, MACHINE_PROFILE_LABEL, type DockerRunner } from './docker-machines.ts'
+import { fakeScaleway } from './scaleway-fake.test-support.ts'
 import {
   CopseMachines,
   DEFAULT_EGRESS_RULES,
@@ -310,5 +311,138 @@ describe('Copse machine egress', () => {
       (await machines.refusals(id)).map((refusal) => [refusal.target, refusal.at]),
       [['a.example:443', '4']],
     )
+  })
+})
+
+describe('Copse machines on Scaleway', () => {
+  let dir: string
+  let hosts: SshWorkspaceHost[]
+  let records: Map<string, unknown>
+  let secret: string | null
+  let clock: number
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'copse-machines-scw-'))
+    hosts = []
+    records = new Map()
+    secret = null
+    clock = 1_000
+  })
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  function machines(scw = fakeScaleway()): {
+    service: CopseMachines
+    remote: string[][]
+    shell: string[]
+    scw: ReturnType<typeof fakeScaleway>
+  } {
+    const remote: string[][] = []
+    const shell: string[] = []
+    const deps: MachinesDependencies = {
+      userDataPath: dir,
+      docker: () => Promise.reject(new Error('no Docker on this computer')),
+      store: { get: (key) => records.get(key), set: (key, value) => records.set(key, value) },
+      freePort: () => Promise.resolve(40123),
+      readHosts: () => hosts,
+      writeHosts: (update) => {
+        hosts = update(hosts)
+        return Promise.resolve()
+      },
+      forgetHostKeys: () => {},
+      now: () => clock,
+      scalewaySecret: {
+        get: () => secret,
+        set: (value) => {
+          secret = value
+        },
+      },
+      scalewayFetch: scw.fetch,
+      remoteDocker: (target) => (args) => {
+        remote.push([target.address, ...args])
+        return Promise.resolve(args[0] === 'image' ? 'sha256:built' : '')
+      },
+      remoteShell: (target, command) => {
+        shell.push(`${target.address} ${command}`)
+        return Promise.resolve('')
+      },
+      waits: { pause: () => Promise.resolve(), attempts: 3 },
+    }
+    const service = new CopseMachines(deps)
+    return { service, remote, shell, scw }
+  }
+
+  const settings = {
+    projectId: '66666666-7777-4888-9999-000000000000',
+    zone: 'fr-par-2',
+    commercialType: 'PLAY2-MICRO',
+  }
+
+  it('asks for the project and key first', async () => {
+    const { service } = machines()
+    await assert.rejects(service.start('scaleway'), /Scaleway project and secret key/)
+    assert.throws(() => {
+      service.setScalewaySettings(settings, 'not-a-key')
+    }, /Not a Scaleway secret key/)
+  })
+
+  it('starts the VM, makes the machine over its admin login, and adds it as an SSH host', async () => {
+    const { service, remote, shell, scw } = machines()
+    service.setScalewaySettings(settings, '11111111-2222-4333-8444-555555555555')
+    assert.equal(service.scalewaySettings()?.hasSecretKey, true)
+    assert.deepEqual(await service.scalewayQuote(), {
+      commercialType: 'PLAY2-MICRO',
+      zone: 'fr-par-2',
+      hourlyPrice: 0.04,
+    })
+
+    const record = await service.start('scaleway')
+    assert.equal(record.state, 'running')
+    const address = record.scaleway?.address ?? ''
+    assert.match(address, /^203\.0\.113\./)
+    assert.equal(shell.length, 1)
+    // The same calls as a Docker machine, published for the VM's public address.
+    const create = remote.find((args) => args[1] === 'create' && args.includes('gateway'))
+    assert.ok(create)
+    assert.ok(create.includes(`0.0.0.0:2222:2222`))
+    assert.ok(remote.every((args) => args[0] === address))
+
+    const host = hosts.find((entry) => entry.copseMachineId === record.id)
+    assert.ok(host)
+    assert.equal(host.host, address)
+    assert.equal(host.port, 2222)
+    assert.match(
+      readFileSync(host.knownHostsFile ?? '', 'utf8'),
+      new RegExp(`^\\[${address.replaceAll('.', '\\.')}\\]:2222 ssh-ed25519 `),
+    )
+    assert.match(
+      readFileSync(join(dir, 'copse-machines', record.id, 'admin_known_hosts'), 'utf8'),
+      new RegExp(`^${address.replaceAll('.', '\\.')} ssh-ed25519 `),
+    )
+    assert.equal(
+      statSync(join(dir, 'copse-machines', record.id, 'admin_ed25519')).mode & 0o777,
+      0o600,
+    )
+    const status = await service.status()
+    assert.equal(status[0]?.worker, 'running')
+
+    await service.teardown(record.id)
+    assert.equal(scw.servers.size, 0)
+    assert.equal(scw.ips.size, 0)
+    assert.deepEqual(hosts, [])
+    assert.deepEqual(service.list(), [])
+  })
+
+  it('deletes a VM this profile tagged once past its end time, even with no record of it', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, '11111111-2222-4333-8444-555555555555')
+    const record = await service.start('scaleway')
+    records.set('machines', [])
+    assert.deepEqual(await service.orphans(), [record.id])
+    assert.deepEqual(await service.sweepExpired(), [])
+    clock = record.endsAt
+    assert.deepEqual(await service.sweepExpired(), [record.id])
+    assert.equal(scw.servers.size, 0)
   })
 })
