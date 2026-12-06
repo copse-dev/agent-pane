@@ -2,11 +2,12 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { connect, createServer, type Server, type Socket } from 'node:net'
+import { connect, createServer, isIP, type Server, type Socket } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { MACHINE_GATEWAY_SCRIPT } from './machine-gateway-script.ts'
+import { runInNewContext } from 'node:vm'
+import { GATEWAY_ADDRESS_CHECK, MACHINE_GATEWAY_SCRIPT } from './machine-gateway-script.ts'
 
 /**
  * The gateway script, run as the gateway container runs it, against loopback.
@@ -342,5 +343,71 @@ describe('machine gateway without its worker', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+/** Which of `addresses` the gateway's own check refuses, run as the script runs it. */
+function blocked(addresses: string[]): Record<string, boolean> {
+  const answers: unknown = JSON.parse(
+    String(
+      runInNewContext(`${GATEWAY_ADDRESS_CHECK}\nJSON.stringify(addresses.map(addressBlocked))`, {
+        net: { isIP },
+        addresses,
+      }),
+    ),
+  )
+  assert.ok(Array.isArray(answers))
+  return Object.fromEntries(addresses.map((address, index) => [address, answers[index] === true]))
+}
+
+describe('machine gateway address check', () => {
+  it('refuses loopback and private IPv4 however IPv6 spells it', () => {
+    const addresses = [
+      '::ffff:7f00:1',
+      '0:0:0:0:0:ffff:7f00:1',
+      '::FFFF:7F00:1',
+      '::ffff:a00:1',
+      '::ffff:127.0.0.1',
+      '::ffff:169.254.169.254',
+      '::127.0.0.1',
+      '::7f00:1',
+      '64:ff9b::7f00:1',
+      '64:ff9b::a9fe:a9fe',
+      '2002:7f00:1::',
+      '2002:c0a8:101::1',
+    ]
+    assert.deepEqual(blocked(addresses), Object.fromEntries(addresses.map((a) => [a, true])))
+  })
+
+  it('refuses local IPv6 ranges in any spelling', () => {
+    const addresses = [
+      '::',
+      '::1',
+      '0:0:0:0:0:0:0:1',
+      'fc00::1',
+      'fd00:ec2::254',
+      'fe80::1',
+      'fe80::1%eth0',
+      'febf::1',
+      'ff02::1',
+      'not-an-address',
+      '10.0.0.1',
+      '127.0.0.1',
+    ]
+    assert.deepEqual(blocked(addresses), Object.fromEntries(addresses.map((a) => [a, true])))
+  })
+
+  it('admits public addresses, including public IPv4 carried in IPv6', () => {
+    const addresses = [
+      '8.8.8.8',
+      '::ffff:8.8.8.8',
+      '::ffff:808:808',
+      '64:ff9b::808:808',
+      '2002:808:808::1',
+      '2606:4700:4700::1111',
+      '2001:db8:0:0:0:0:0:1',
+      'fc0::1',
+    ]
+    assert.deepEqual(blocked(addresses), Object.fromEntries(addresses.map((a) => [a, false])))
   })
 })

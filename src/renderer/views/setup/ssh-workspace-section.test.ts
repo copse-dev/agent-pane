@@ -373,6 +373,54 @@ describe('createSshWorkspaceSection', () => {
     assert.equal(section.root.querySelectorAll('.ssh-host-row').length, 2)
   })
 
+  it('puts the switch back when the main process declines, lost the host or failed', async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const { api: base } = mockApi({ hosts: [host] })
+    const answers: Array<'declined' | 'missing' | Error> = ['declined', 'missing', new Error('ipc')]
+    const api: ApiClient = {
+      ...base,
+      sshWorkspace: {
+        ...base.sshWorkspace,
+        listHostKeyProviders: async (): Promise<string[]> => [],
+        hostUsesOwnKeys: async (): Promise<boolean> => false,
+        setHostUsesOwnKeys: async (): Promise<'saved' | 'declined' | 'missing'> => {
+          const answer = answers.shift()
+          if (answer instanceof Error) throw answer
+          return answer ?? 'saved'
+        },
+        setHostKey: async (): Promise<boolean> => false,
+      },
+    }
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const toggle = section.root.querySelector<HTMLInputElement>('.ssh-host-own-keys')
+    assert.ok(toggle)
+    const status = (): string => section.root.querySelector('.ssh-host-status')?.textContent ?? ''
+
+    toggle.click()
+    await drained(() => !toggle.disabled && answers.length === 2)
+    assert.equal(toggle.checked, false)
+
+    toggle.click()
+    await drained(() => status().includes('was removed'))
+    assert.equal(toggle.checked, false)
+    assert.match(status(), /“Dev Server” was removed\./)
+
+    toggle.click()
+    await drained(() => status().includes('not saved'))
+    assert.equal(toggle.checked, false)
+    assert.match(status(), /The setting was not saved: Error: ipc/)
+
+    const input = section.root.querySelector<HTMLInputElement>('.ssh-host-key-input')
+    assert.ok(input)
+    input.value = 'sk-host'
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-key-save')?.click()
+    await drained(() => status().includes('no keychain'))
+    assert.match(status(), /The key was not saved: this computer has no keychain/)
+    assert.equal(input.value, '')
+  })
+
   it('imports colliding SSH aliases as separate hosts', async () => {
     const configAliases = [
       { id: 'build-prod-a1b2c3d4', label: 'build.prod', host: 'build.prod' },
