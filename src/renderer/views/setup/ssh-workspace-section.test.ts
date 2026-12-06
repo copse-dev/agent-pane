@@ -417,7 +417,7 @@ describe('createSshWorkspaceSection', () => {
     input.value = 'sk-host'
     section.root.querySelector<HTMLButtonElement>('.ssh-host-key-save')?.click()
     await drained(() => status().includes('no keychain'))
-    assert.match(status(), /The key was not saved: this computer has no keychain/)
+    assert.match(status(), /The key was not saved: it was declined, this computer has no keychain/)
     assert.equal(input.value, '')
   })
 

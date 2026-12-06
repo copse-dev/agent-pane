@@ -227,7 +227,7 @@ export function createSshWorkspaceSection(
             setInlineStatus(
               status,
               'error',
-              'The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile.',
+              'The key was not saved: it was declined, this computer has no keychain to encrypt it, or the host changed meanwhile.',
             )
             return
           }

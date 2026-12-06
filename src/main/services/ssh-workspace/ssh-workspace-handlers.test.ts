@@ -141,30 +141,42 @@ describe('SSH workspace handlers', () => {
     assert.deepEqual(handlers.listHostKeyProviders(['copse-machine-abcdef123456']), [])
   })
 
-  it('refuses arguments that are not what the channel takes', () => {
+  it('refuses arguments that are not what the channel takes', async () => {
     const { handlers, log } = setup()
     assert.throws(() => handlers.listHostKeyProviders([]), IpcValidationError)
-    assert.throws(() => handlers.setHostKey(['dev', 'anthropic']), IpcValidationError)
-    assert.throws(
-      () => handlers.setHostKey(['dev', 'anthropic', 'x'.repeat(100_000)]),
+    await assert.rejects(handlers.setHostKey(['dev', 'anthropic']), IpcValidationError)
+    await assert.rejects(
+      handlers.setHostKey(['dev', 'anthropic', 'x'.repeat(100_000)]),
       IpcValidationError,
     )
     assert.throws(() => handlers.hostUsesOwnKeys([42]), IpcValidationError)
     assert.deepEqual(log, [])
   })
 
-  it('saves and clears a key of its own for any host, a Copse machine included', () => {
-    const { handlers, log } = setup()
-    assert.equal(handlers.setHostKey(['dev', 'anthropic', 'sk-dev']), true)
-    assert.equal(handlers.setHostKey(['copse-machine-abcdef123456', 'openai', 'sk-machine']), true)
-    assert.equal(handlers.setHostKey(['copse-machine-abcdef123456', 'openai', '']), true)
-    assert.equal(handlers.setHostKey(['gone', 'openai', 'sk']), false)
+  it('saves and clears a key of its own for any host, a Copse machine included', async () => {
+    const { handlers, log, asked } = setup()
+    assert.equal(await handlers.setHostKey(['dev', 'anthropic', 'sk-dev']), true)
+    assert.equal(asked.length, 0)
+    assert.equal(await handlers.setHostKey([MACHINE.id, 'openai', 'sk-machine']), true)
+    assert.equal(asked.length, 1)
+    assert.match(asked[0]?.message ?? '', /Copse machine/)
+    assert.match(asked[0]?.detail ?? '', /gateway will let anything running there reach/)
+    assert.equal(await handlers.setHostKey([MACHINE.id, 'openai', '']), true)
+    assert.equal(asked.length, 1)
+    assert.equal(await handlers.setHostKey(['gone', 'openai', 'sk']), false)
     assert.deepEqual(log, [
       'key dev anthropic set',
-      'key copse-machine-abcdef123456 openai set',
-      'key copse-machine-abcdef123456 openai (cleared)',
+      `key ${MACHINE.id} openai set`,
+      `key ${MACHINE.id} openai (cleared)`,
       'key gone openai set',
     ])
+  })
+
+  it('saves no key for a Copse machine when the person declines', async () => {
+    const { handlers, log, asked } = setup({ send: false })
+    assert.equal(await handlers.setHostKey([MACHINE.id, 'openai', 'sk-machine']), false)
+    assert.equal(asked.length, 1)
+    assert.deepEqual(log, [])
   })
 
   it('asks natively before this computer’s keys go with a host’s turns, and only once', async () => {
@@ -395,19 +407,19 @@ describe('SSH host keys through the handlers, over the real key store', () => {
     )
   })
 
-  it('keeps a key for an SSH host and for a Copse machine', () => {
+  it('keeps a key for an SSH host and for a Copse machine', async () => {
     const { handlers } = storeHandlers(true)
-    assert.equal(handlers.setHostKey([PLAIN.id, 'anthropic', 'sk-plain']), true)
+    assert.equal(await handlers.setHostKey([PLAIN.id, 'anthropic', 'sk-plain']), true)
     assert.deepEqual(handlers.listHostKeyProviders([PLAIN.id]), ['anthropic'])
 
-    assert.equal(handlers.setHostKey([MACHINE.id, 'anthropic', 'sk-machine']), true)
+    assert.equal(await handlers.setHostKey([MACHINE.id, 'anthropic', 'sk-machine']), true)
     assert.deepEqual(sshHostKeyProviders(MACHINE.id), ['anthropic'])
   })
 
-  it('removes a key from a Copse machine', () => {
+  it('removes a key from a Copse machine', async () => {
     const { handlers } = storeHandlers(true)
-    assert.equal(handlers.setHostKey([MACHINE.id, 'anthropic', 'sk-machine']), true)
-    assert.equal(handlers.setHostKey([MACHINE.id, 'anthropic', '']), true)
+    assert.equal(await handlers.setHostKey([MACHINE.id, 'anthropic', 'sk-machine']), true)
+    assert.equal(await handlers.setHostKey([MACHINE.id, 'anthropic', '']), true)
     assert.deepEqual(sshHostKeyProviders(MACHINE.id), [])
   })
 
