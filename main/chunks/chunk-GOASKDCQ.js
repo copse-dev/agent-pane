@@ -24464,11 +24464,18 @@ function afterThreadWrites(projectId, threadId, start) {
   const pending = writeChains.get(threadWriteKey(projectId, threadId));
   return pending ? pending.catch(() => void 0).then(start) : start();
 }
+function persistThreadMessageNow(api, projectId, threadId, message) {
+  return serializedWrite(
+    threadWriteKey(projectId, threadId),
+    () => api.threads.appendMessage(projectId, threadId, message)
+  );
+}
 function metaOf(thread) {
   const {
     messages: _messages,
     messagesLoaded: _messagesLoaded,
     hasSavedPlan: _hasSavedPlan,
+    nativeSteeringRunId: _nativeSteeringRunId,
     ...meta3
   } = thread;
   return meta3;
@@ -24569,7 +24576,8 @@ function queueThreadWrite(api, projectId, threadId, target) {
           }
           const creation = creations2.get(threadId) ?? { meta: previous ?? target.meta };
           creations2.set(threadId, creation);
-          await api.threads.create(projectId, { ...target.thread, ...target.meta });
+          const { nativeSteeringRunId: _nativeSteeringRunId, ...durableThread } = target.thread;
+          await api.threads.create(projectId, { ...durableThread, ...target.meta });
           threadCreated?.(projectId, threadId);
           submittedPatch = retryMetaPatch(creation.meta, target.meta, uncertain);
         } else {
@@ -24613,6 +24621,13 @@ function queueThreadWrite(api, projectId, threadId, target) {
         pendingThreadWrites.delete(projectId);
       }
     }
+  });
+}
+function persistThreadMetadataNow(api, projectId, thread) {
+  return queueThreadWrite(api, projectId, thread.id, {
+    kind: "save",
+    thread,
+    meta: metaOf(thread)
   });
 }
 function reconcileThreads(api, projectId, threads) {
@@ -27638,6 +27653,25 @@ var init_send_now_aborts = __esm({
 });
 
 // src/renderer/controller/message-queue.ts
+function steeringPersistenceKey(projectId, threadId, messageId) {
+  return `${projectId}\0${threadId}\0${messageId}`;
+}
+function beginSteeringPersistence(store, projectId, threadId, messageId) {
+  let inFlight2 = steeringPersistenceInFlight.get(store);
+  if (!inFlight2) {
+    inFlight2 = /* @__PURE__ */ new Set();
+    steeringPersistenceInFlight.set(store, inFlight2);
+  }
+  const key = steeringPersistenceKey(projectId, threadId, messageId);
+  inFlight2.add(key);
+  return () => {
+    inFlight2.delete(key);
+    if (inFlight2.size === 0) steeringPersistenceInFlight.delete(store);
+  };
+}
+function queuedSteeringIsBusy(store, projectId, thread, item) {
+  return steeringPersistenceInFlight.get(store)?.has(steeringPersistenceKey(projectId, thread.id, item.messageId)) === true || queuedSteeringIsPending(thread, item);
+}
 function isHeldMessage(item) {
   return item.autoDispatch === false;
 }
@@ -28078,45 +28112,53 @@ function withPayloadText(content, text) {
     (block, index) => index === firstText && block.type === "text" ? { ...block, text } : block
   );
 }
-function updateQueuedMessageText(store, threadId, messageId, text) {
-  const thread = store.getState().threads.find((t2) => t2.id === threadId);
-  const item = thread?.pendingMessages?.find((p2) => p2.messageId === messageId);
-  if (!item) return;
-  const threads = store.getState().threads.map(
-    (t2) => t2.id !== threadId ? t2 : {
-      ...t2,
-      pendingMessages: (t2.pendingMessages ?? []).map((p2) => {
-        if (p2.messageId !== messageId) return p2;
-        const {
-          mobilePromptGrantId: _mobilePromptGrantId,
-          threadPromptGrantId: _threadPromptGrantId,
-          ...editable
-        } = p2;
-        return {
-          ...editable,
-          payload: { ...p2.payload, content: withPayloadText(p2.payload.content, text) },
-          // Editing a hook-originated message keeps `kind: 'hook'` but
-          // flips `editedByUser` so the spine stays honest (decision 10).
-          ...p2.origin?.kind === "hook" ? { editedByUser: true } : {}
-        };
-      }),
-      updatedAt: Date.now()
-    }
+function replaceQueuedMessageText(store, projectId, threadId, messageId, text) {
+  patchQueuedMessageOwner(
+    store,
+    projectId,
+    threadId,
+    (current) => replaceQueuedMessageTextInThread(current, messageId, text)
   );
-  store.setState({ threads });
-  setMessageContent(store, messageId, text);
-  if (item.origin?.kind === "hook") {
-    const withEdit = store.getState().threads.map((t2) => ({
-      ...t2,
-      messages: t2.messages.map((m2) => m2.id !== messageId ? m2 : { ...m2, editedByUser: true })
-    }));
-    store.setState({ threads: withEdit });
-  }
   store.emit("threads_changed");
+}
+function replaceQueuedMessageTextInThread(thread, messageId, text) {
+  const item = thread.pendingMessages?.find((pending) => pending.messageId === messageId);
+  if (!item) return thread;
+  const editedByUser = item.origin?.kind === "hook";
+  return {
+    ...thread,
+    pendingMessages: (thread.pendingMessages ?? []).map((pending) => {
+      if (pending.messageId !== messageId) return pending;
+      const {
+        mobilePromptGrantId: _mobilePromptGrantId,
+        threadPromptGrantId: _threadPromptGrantId,
+        ...editable
+      } = pending;
+      return {
+        ...editable,
+        payload: {
+          ...pending.payload,
+          content: withPayloadText(pending.payload.content, text)
+        },
+        // Editing a hook-originated message keeps `kind: 'hook'` but
+        // flips `editedByUser` so the spine stays honest (decision 10).
+        ...editedByUser ? { editedByUser: true } : {}
+      };
+    }),
+    messages: thread.messages.map(
+      (message) => message.id !== messageId ? message : { ...message, content: text, ...editedByUser ? { editedByUser: true } : {} }
+    ),
+    updatedAt: Date.now()
+  };
+}
+function updateQueuedMessageText(store, threadId, messageId, text) {
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return;
+  replaceQueuedMessageText(store, owner.projectId, threadId, messageId, text);
 }
 function patchQueuedMessageOwner(store, projectId, threadId, patch) {
   const state = store.getState();
-  if (state.activeProjectId === projectId) {
+  if (state.activeProjectId === projectId && state.threads.some((thread) => thread.id === threadId)) {
     store.setState({
       threads: state.threads.map((thread) => thread.id === threadId ? patch(thread) : thread)
     });
@@ -28129,10 +28171,50 @@ function patchQueuedMessageOwner(store, projectId, threadId, patch) {
   }
   store.emit("threads_changed");
 }
+function getProjectThread(store, projectId, threadId) {
+  const state = store.getState();
+  if (state.activeProjectId === projectId) {
+    const active2 = state.threads.find((thread) => thread.id === threadId);
+    if (active2) return active2;
+  }
+  return state.backgroundThreads.find(
+    (entry) => entry.projectId === projectId && entry.thread.id === threadId
+  )?.thread;
+}
+function getQueuedMessageOwner(store, threadId, messageId) {
+  const state = store.getState();
+  const active2 = state.threads.find((thread) => thread.id === threadId);
+  const activeItem = active2?.pendingMessages?.find((item) => item.messageId === messageId);
+  if (state.activeProjectId && active2 && activeItem) {
+    return { projectId: state.activeProjectId, thread: active2, item: activeItem };
+  }
+  for (const entry of state.backgroundThreads) {
+    if (entry.thread.id !== threadId) continue;
+    const item = entry.thread.pendingMessages?.find(
+      (candidate) => candidate.messageId === messageId
+    );
+    if (item) return { projectId: entry.projectId, thread: entry.thread, item };
+  }
+  return void 0;
+}
+function withProjectMessage(thread, role, content) {
+  const message = {
+    id: globalThis.crypto.randomUUID(),
+    role,
+    content,
+    toolCalls: [],
+    createdAt: Date.now()
+  };
+  return {
+    ...thread,
+    messages: [...thread.messages, message],
+    updatedAt: Date.now()
+  };
+}
 async function deleteQueuedMessage(store, api, threadId, messageId) {
-  const projectId = getThreadProjectId(store, threadId);
-  const thread = getThreadById(store, threadId);
-  if (!projectId || !thread?.pendingMessages?.some((item) => item.messageId === messageId)) return;
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return;
+  const { projectId } = owner;
   patchQueuedMessageOwner(store, projectId, threadId, (current) => ({
     ...current,
     pendingMessages: (current.pendingMessages ?? []).map(
@@ -28206,6 +28288,218 @@ function prioritizeQueuedMessage(store, api, threadId, messageId) {
     drainMessageQueue(store, api, threadId);
   }
 }
+function queuedSteeringIsPending(thread, item) {
+  return thread.status === "running" && thread.nativeSteeringRunId !== void 0 && item.steeringRequested === thread.nativeSteeringRunId;
+}
+function canSteerQueuedMessage(thread, item) {
+  return thread.status === "running" && !!thread.nativeSteeringRunId && !queuedSteeringIsPending(thread, item) && item.origin === void 0 && typeof item.payload.content === "string" && item.payload.content.trim().length > 0 && item.payload.content.length <= 16e3 && (item.payload.invokedSkills?.length ?? 0) === 0 && item.payload.invokedAgent === void 0;
+}
+async function steerQueuedMessage(store, api, threadId, messageId) {
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || !canSteerQueuedMessage(owner.thread, owner.item)) return;
+  const { item, projectId, thread } = owner;
+  const originalMessage = thread.messages.find((message) => message.id === messageId);
+  const runId = thread.nativeSteeringRunId;
+  if (!runId) return;
+  let sourceSnapshot = thread;
+  let sourceAvailable = true;
+  const hasCapturedPending = (candidate) => {
+    const pending = candidate.pendingMessages?.find((entry) => entry.messageId === messageId);
+    const snapshotPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId
+    );
+    const payload = pending && JSON.stringify(pending.payload);
+    return candidate.createdAt === thread.createdAt && pending?.createdAt === item.createdAt && (payload === JSON.stringify(item.payload) || payload === (snapshotPending && JSON.stringify(snapshotPending.payload)));
+  };
+  const hasCapturedNote = (candidate) => {
+    const message = candidate.messages.find((entry) => entry.id === messageId);
+    const snapshotMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId);
+    const messageContent = message?.content;
+    return hasCapturedPending(candidate) && messageContent !== void 0 && (messageContent === originalMessage?.content || messageContent === snapshotMessage?.content);
+  };
+  const withCapturedNote = (candidate) => {
+    const capturedMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId);
+    const capturedPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId
+    );
+    if (!capturedMessage || !capturedPending) return candidate;
+    const pendingMessages = candidate.pendingMessages?.map(
+      (entry) => entry.messageId === messageId ? capturedPending : entry
+    );
+    return {
+      ...candidate,
+      messages: candidate.messages.map(
+        (entry) => entry.id === messageId ? capturedMessage : entry
+      ),
+      ...pendingMessages ? { pendingMessages } : {}
+    };
+  };
+  const patchSource = (patch) => {
+    if (!sourceAvailable) return;
+    const live = getProjectThread(store, projectId, threadId);
+    if (live) {
+      if (!hasCapturedNote(live)) {
+        sourceAvailable = false;
+        return;
+      }
+      sourceSnapshot = patch(withCapturedNote(live));
+      patchQueuedMessageOwner(store, projectId, threadId, () => sourceSnapshot);
+      return;
+    }
+    sourceSnapshot = patch(sourceSnapshot);
+  };
+  const refreshSourceAfterHostWait = async () => {
+    const live = getProjectThread(store, projectId, threadId);
+    if (live) {
+      if (!hasCapturedNote(live)) return false;
+      sourceSnapshot = live;
+      return true;
+    }
+    try {
+      const persisted = await loadPersistedThread(api, projectId, threadId);
+      if (!persisted || !hasCapturedPending(persisted)) return false;
+      const messages = await api.threads.loadMessages(projectId, threadId);
+      const hydrated = {
+        ...persisted,
+        messages,
+        messagesLoaded: true
+      };
+      if (!hasCapturedNote(hydrated)) return false;
+      sourceSnapshot = hydrated;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const finishPersistence = beginSteeringPersistence(store, projectId, threadId, messageId);
+  const persistMetadata = async () => {
+    if (!sourceAvailable) throw new Error("The steering note source thread is no longer available");
+    await persistThreadMetadataNow(api, projectId, sourceSnapshot);
+  };
+  try {
+    patchSource((current) => ({
+      ...current,
+      pendingMessages: (current.pendingMessages ?? []).map(
+        (entry) => entry.messageId === messageId ? { ...entry, autoDispatch: false, steeringRequested: runId } : entry
+      )
+    }));
+    store.emit("threads_changed");
+    try {
+      await persistMetadata();
+      const result = await afterThreadWrites(
+        projectId,
+        threadId,
+        () => api.agent.steer(projectId, threadId, messageId, runId)
+      );
+      sourceAvailable = await refreshSourceAfterHostWait();
+      if (!sourceAvailable) return;
+      if (result.state === "applied") {
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).filter(
+            (entry) => entry.messageId !== messageId
+          )
+        }));
+        store.emit("threads_changed");
+        return;
+      }
+      if (result.draft !== void 0) {
+        const draft = result.draft;
+        patchSource((current) => replaceQueuedMessageTextInThread(current, messageId, draft));
+      }
+      try {
+        if (result.draft !== void 0) {
+          const message = sourceSnapshot.messages.find((candidate) => candidate.id === messageId);
+          if (!message) throw new Error("The interrupted steering note is no longer available");
+          await persistThreadMessageNow(api, projectId, threadId, message);
+        }
+      } catch (error62) {
+        if (result.draft !== void 0 && originalMessage) {
+          const { steeringRequested: _requested, ...originalHeld } = item;
+          patchSource((current) => ({
+            ...current,
+            messages: current.messages.map(
+              (message) => message.id === messageId ? originalMessage : message
+            ),
+            pendingMessages: (current.pendingMessages ?? []).map(
+              (entry) => entry.messageId === messageId ? { ...originalHeld, autoDispatch: false, steeringRequested: runId } : entry
+            ),
+            updatedAt: Date.now()
+          }));
+          store.emit("threads_changed");
+          try {
+            await persistThreadMessageNow(api, projectId, threadId, originalMessage);
+          } catch {
+          }
+        }
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+            if (entry.messageId !== messageId) return entry;
+            const { steeringRequested: _requested, ...held } = entry;
+            return held;
+          })
+        }));
+        store.emit("threads_changed");
+        try {
+          await persistMetadata();
+        } catch {
+        }
+        patchSource(
+          (current) => withProjectMessage(
+            current,
+            "error",
+            ipcErrorMessage(error62, "Steering failed. Your note remains held.")
+          )
+        );
+        return;
+      }
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry;
+          const { steeringRequested: _requested, ...held } = entry;
+          return held;
+        })
+      }));
+      store.emit("threads_changed");
+      await persistMetadata();
+      patchSource(
+        (current) => withProjectMessage(
+          current,
+          "error",
+          result.draft === void 0 ? "Your steering note was not delivered. It remains held for you to release or edit." : "The turn ended during review. Your edits were saved as a held note; Release will open a new protected review."
+        )
+      );
+    } catch (error62) {
+      sourceAvailable = await refreshSourceAfterHostWait();
+      if (!sourceAvailable) return;
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry;
+          const { steeringRequested: _requested, ...held } = entry;
+          return held;
+        })
+      }));
+      store.emit("threads_changed");
+      try {
+        await persistMetadata();
+      } catch {
+      }
+      patchSource(
+        (current) => withProjectMessage(
+          current,
+          "error",
+          ipcErrorMessage(error62, "Steering failed. Your note remains held.")
+        )
+      );
+    }
+  } finally {
+    finishPersistence();
+    store.emit("threads_changed");
+  }
+}
 function enqueueHookMessage(store, api, threadId, input2) {
   const thread = store.getState().threads.find((t2) => t2.id === threadId);
   if (!thread) return;
@@ -28228,9 +28522,11 @@ function enqueueHookMessage(store, api, threadId, input2) {
   else drainMessageQueue(store, api, threadId);
 }
 function releaseHeldMessage(store, api, threadId, messageId) {
-  const thread = store.getState().threads.find((t2) => t2.id === threadId);
+  const state = store.getState();
+  const thread = state.threads.find((t2) => t2.id === threadId);
   const item = thread?.pendingMessages?.find((p2) => p2.messageId === messageId);
-  if (!thread || !item) return;
+  if (!state.activeProjectId || !thread || !item || queuedSteeringIsBusy(store, state.activeProjectId, thread, item))
+    return;
   const epoch = newEpoch();
   const threads = store.getState().threads.map((t2) => {
     if (t2.id !== threadId) return t2;
@@ -28258,7 +28554,7 @@ function releaseHeldMessage(store, api, threadId, messageId) {
   store.emit("threads_changed");
   prioritizeQueuedMessage(store, api, threadId, messageId);
 }
-var pendingDispatches, SUBTHREAD_OPERATION_PREFIX;
+var steeringPersistenceInFlight, pendingDispatches, SUBTHREAD_OPERATION_PREFIX;
 var init_message_queue = __esm({
   "src/renderer/controller/message-queue.ts"() {
     init_lm_studio_defaults();
@@ -28274,6 +28570,8 @@ var init_message_queue = __esm({
     init_thread_prompt();
     init_send_now_aborts();
     init_persistence();
+    init_ipc_error_message();
+    steeringPersistenceInFlight = /* @__PURE__ */ new WeakMap();
     pendingDispatches = /* @__PURE__ */ new WeakMap();
     SUBTHREAD_OPERATION_PREFIX = "subthread:";
   }
@@ -76416,6 +76714,7 @@ export {
   init_thread_hydration,
   takeSendNowAbort,
   init_send_now_aborts,
+  queuedSteeringIsBusy,
   isHeldMessage,
   startHumanTurnTree,
   foldBackContinuationUsed,
@@ -76430,6 +76729,8 @@ export {
   updateQueuedMessageText,
   deleteQueuedMessage,
   sendQueuedMessageNow,
+  canSteerQueuedMessage,
+  steerQueuedMessage,
   enqueueHookMessage,
   releaseHeldMessage,
   init_message_queue,
