@@ -409,6 +409,8 @@ describe('TurnHost', { timeout: 30_000 }, () => {
         },
       ],
     )
+    await until(() => peer.sent.at(-1)?.t === 'attached', 'the end of the handover')
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
     // Kept until the app says it saved them: one that exits first loses none.
     assert.equal(pending.size, 1)
     turnHost.handle({ t: 'store-write-saved', seq: 1 }, other.client)
@@ -417,6 +419,27 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(pending.size, 0)
     assert.ok(!existsSync(file), 'handed over once')
     assert.ok(!broadcast.some((m) => m.t === 'store-write'))
+    turnHost.dispose()
+  })
+
+  it('ends the handover only once a scheduled minute under way has recorded its run', async () => {
+    const minute = Promise.withResolvers<undefined>()
+    const { host: turnHost, broadcast } = host({ handedBack: () => minute.promise })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    // The run's records reach the attached app as it writes them.
+    turnHost.storeWrite('config', [{ key: 'automations', value: { lastRunAt: 1 } }])
+    // Every pending callback runs first, so a host that did not wait would have said it.
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.ok(!peer.sent.some((m) => m.t === 'attached'), 'not while the minute runs')
+    minute.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'attached'), 'the end of the handover')
+    assert.ok(
+      broadcast.some((m) => m.t === 'store-write'),
+      'sent before it, as it was written',
+    )
+    assert.equal(peer.sent.filter((m) => m.t === 'attached').length, 1)
     turnHost.dispose()
   })
 
@@ -1006,6 +1029,61 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(turnHost.runsThread('p1', 'sched'), false)
     assert.ok(chunks.length > 0, 'the stream went to the sink')
     assert.ok(broadcast.some((m) => m.t === 'taken' && m.threadId === 'sched'))
+    turnHost.dispose()
+  })
+
+  it("writes a phone's message only once it holds the thread, and leaves a held thread alone", async () => {
+    await saveProjectThread('p1', idleThread('phone'))
+    const { host: turnHost } = host()
+    const request = {
+      projectId: 'p1',
+      threadId: 'phone',
+      payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+    }
+    const order: string[] = []
+    const run = turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push(turnHost.runsThread('p1', 'phone') ? 'held' : 'free')
+      return Promise.resolve(true)
+    })
+    const second = await turnHost.runPhoneTurn(request, { emit: () => undefined }, () => {
+      order.push('second')
+      return Promise.resolve(true)
+    })
+    assert.equal(second, 'busy')
+    assert.equal(await run, 'ran')
+    assert.deepEqual(order, ['held'])
+    assert.equal(turnHost.runsThread('p1', 'phone'), false)
+    turnHost.dispose()
+  })
+
+  it("leaves a phone's message unwritten while another process holds the thread", async () => {
+    await saveProjectThread('p1', idleThread('phone-held'))
+    const { host: turnHost } = host()
+    const result = await turnHost.runPhoneTurn(
+      {
+        projectId: 'p1',
+        threadId: 'phone-held',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+      () => Promise.resolve(false),
+    )
+    assert.equal(result, 'busy')
+    assert.equal(turnHost.runsThread('p1', 'phone-held'), false, 'the thread is let go')
+    turnHost.dispose()
+  })
+
+  it('keeps a retiring host up while a phone message waits', (context) => {
+    let idle = 0
+    let waiting = true
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), pendingWork: () => waiting })
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    turnHost.retire()
+    context.mock.timers.tick(60_000)
+    assert.equal(idle, 0)
+    waiting = false
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1)
     turnHost.dispose()
   })
 

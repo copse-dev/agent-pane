@@ -1420,6 +1420,8 @@ const api: ApiClient = {
     }) => ipcRenderer.invoke('settings:set-security', prefs),
     setSchedulesRunWhileClosed: (on: boolean) =>
       ipcRenderer.invoke('settings:set-schedules-run-while-closed', on),
+    setMobileConnectedWhileClosed: (on: boolean) =>
+      ipcRenderer.invoke('settings:set-mobile-connected-while-closed', on),
     revokeSandboxReadFolder: (projectRoot: string, folder: string) =>
       ipcRenderer.invoke('settings:revoke-sandbox-read-folder', projectRoot, folder),
     getKey: (provider: string) => ipcRenderer.invoke('settings:get-key', provider),

@@ -4,11 +4,22 @@
     {
       "spec": "tests/e2e/continue-after-quit-visuals.e2e.ts",
       "category": "platform",
-      "reason": "Only the first-opt-in schedule-host quit case skips Windows: schedulesRunAfterQuit deliberately returns false there because the host cannot observe an unattached app through a profile lock. Existing visual cases remain enabled on Windows.",
+      "reason": "Two lifecycle cases skip Windows, where no profile lock lets the host observe an unattached app: the schedule-host first-opt-in quit case (schedulesRunAfterQuit returns false there) and the paired-phone first-opt-in case (phone serving after quit is unsupported there). Existing visual cases remain enabled on Windows.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Turn-host, automations and Mobile Companion maintainer",
+      "recordedOn": "2026-12-03",
+      "coverage": "The real Electron settings IPC, quit regression and phone listener handoff remain enabled in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses closed-app scheduling, and HostMobile and mobileServedAfterQuit unit tests cover the disabled and unsupported-platform decisions. No Windows acceptance is claimed.",
+      "markers": ["this.skip", "this.skip"],
+      "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/turn-host-schedules.e2e.ts",
+      "category": "platform",
+      "reason": "Schedules never run while Copse is closed on Windows: schedulesCanRunWhileClosed returns false there, so the spec has nothing to exercise.",
       "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
       "ownerRole": "Main runtime and automations maintainer",
-      "recordedOn": "2026-12-03",
-      "coverage": "The real Electron settings IPC and quit regression remains enabled in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses closed-app scheduling; no successful native run is claimed by this inventory.",
+      "recordedOn": "2026-12-04",
+      "coverage": "The spec runs in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses the switch; no successful native run is claimed by this inventory.",
       "markers": ["this.skip"],
       "lastVerified": null
     },

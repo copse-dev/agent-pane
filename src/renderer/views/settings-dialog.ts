@@ -159,7 +159,10 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
   const aboutSection = createAboutSection(api)
   qsRequired(overlay, '#settings-about-host').append(aboutSection.root)
 
-  const mobileCompanionSection = createMobileCompanionSection(api)
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector<HTMLElement>('[data-testid="mobile-keep-connected"]'),
+  )
   qsRequired(overlay, '#settings-mobile-companion-host').append(mobileCompanionSection.root)
 
   const form = qsRequired<HTMLFormElement>(overlay, 'form')
@@ -489,6 +492,11 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
         // Turning it on asks in a native dialog; a Cancel leaves it off.
         if ((await api.settings.setSchedulesRunWhileClosed(on)) === 'declined')
           inputControl(form, 'schedulesRunWhileClosed').checked = false
+      }
+      if (savedDirty.has('mobileConnectedWhileClosed')) {
+        const on = data.get('mobileConnectedWhileClosed') === 'on'
+        if ((await api.settings.setMobileConnectedWhileClosed(on)) === 'declined')
+          inputControl(form, 'mobileConnectedWhileClosed').checked = false
       }
       if (!(await webSearchSection.saveKeys())) {
         nav.show('web-search')
