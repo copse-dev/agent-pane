@@ -815,8 +815,9 @@ the host. Windows, menus, notifications, file pickers, deep links and native con
 come from the Rust shell over its stdio line. Confirmations stay native: only the sidecar can
 ask for one and only the OS dialog can answer it, so a page in the webview cannot grant
 itself "Send my keys" or a while-closed switch. SSH hosts and Copse machines are reached as the
-app reaches them. Which engine the shell draws with, the CI budget, the turns the host cannot
-run yet and who gets the shell are the user's to decide (the plan's questions).
+app reaches them. The shell draws with Tauri's system webview (the user's
+choice); the CI budget, refusing turns the host cannot run yet, and a developer-only build are
+the plan's defaults.
 
 Steps:
 
