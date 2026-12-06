@@ -1107,10 +1107,29 @@ Rules every step keeps:
      the transcript and branch as in the main case.
 
    _As built:_ `tests/e2e/thread-hand-off-exit-gate.e2e.ts`, the second step of the
-   copse-machines workflow's exit-gate job (the machine helpers it shares with R8's gate are
-   in `tests/e2e/helpers/copse-machine.ts`). The thread starts in its own worktree, moves
-   and comes back from its sidebar menu, and the refused move is a bring-back asked for
-   while the machine's turn waits on its command approval.
+   copse-machines workflow's exit-gate job, with `COPSE_MACHINE_E2E` set so a runner without
+   Docker fails it rather than skipping (the machine and kill helpers it shares with R8's
+   gate are in `tests/e2e/helpers/copse-machine.ts`). One thread, in its own worktree, goes
+   through the cases in order:
+   - **Main case.** A move asked for while its first turn here waits on a command approval
+     is refused. It moves and comes back from its sidebar menu; a bring-back while the
+     machine's turn waits is refused too, and a second bring-back returns `ok`. Before the
+     bring-back the folder here is still as it was set aside; after it, the machine's copy
+     of the history and its checkout are gone. Each message once is checked after a
+     relaunch, in `events.jsonl` (no message id repeats) and in the painted transcript
+     (every prompt, reply and command card).
+   - **Killed during a turn there.** The app, its turn host and SSH masters are killed
+     while the machine's command runs; after the relaunch the command finishes there once,
+     its answer reaches the thread, and nothing of it ran here.
+   - **Move back cut short.** The machine's checkout is made unreadable, so the move back
+     stops after the history came back and before the checkout did, leaving the thread
+     `coming-back`; the app is killed there. The relaunch finishes the move back. Differs
+     from the plan: the stop is a failed step, not a kill at an arbitrary point, so it
+     exercises the state a crash there leaves rather than the crash itself.
+   - **Teardown.** Tearing the machine down in Settings brings the placed thread back.
+   - **Removed outside Copse.** On a second machine whose containers are removed with
+     `docker rm`, the thread's "Let go of the machine" entry brings back the change set aside
+     here. This case is written to the plan (step 3's entry, step 2's restore on letting go).
 
 ## Dependencies at a glance
 

@@ -19,7 +19,7 @@ on:
       - 'tests/e2e/copse-machine-exit-gate.e2e.ts'
       - 'tests/e2e/thread-hand-off-exit-gate.e2e.ts'
       - 'tests/e2e/helpers/copse-machine.ts'
-      - 'src/main/ipc/thread-hand-off-handlers.ts'
+      - 'src/main/ipc/copse-machines-handlers.ts'
       - 'src/renderer/views/thread-machine-placement.ts'
       - '.github/workflows/copse-machines.yml'
   schedule:
@@ -55,8 +55,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     # A cold run builds the machine image, then launches the app three times;
-    # the hand-off gate reuses the image.
-    timeout-minutes: 55
+    # the hand-off gate reuses the image, starts two machines and relaunches
+    # the app five times.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -78,6 +79,9 @@ jobs:
         run: npm run test:e2e -- --spec tests/e2e/copse-machine-exit-gate.e2e.ts
       - name: A thread moved to a Copse machine and back
         if: success() || failure()
+        # Docker is expected here: the gate fails rather than skips without it.
+        env:
+          COPSE_MACHINE_E2E: '1'
         run: npm run test:e2e -- --spec tests/e2e/thread-hand-off-exit-gate.e2e.ts
       - uses: actions/upload-artifact@v7
         if: always()

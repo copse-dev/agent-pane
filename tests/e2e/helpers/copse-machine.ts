@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { $, browser } from '@wdio/globals'
 import { z } from 'zod'
+import { sshControlDir } from '../../../src/main/services/ssh-workspace/ssh-paths.ts'
+import { copseUserDataDir } from '../../../src/main/services/storage/copse-paths.ts'
+import { turnHostPids } from './turn-host-processes.ts'
 
 /**
  * Copse machines on this computer's Docker, for the exit gates that need one
@@ -84,5 +88,77 @@ export function removeMachine(machineId: string): void {
     docker('network', 'rm', `copse-m-${machineId}`)
   } catch {
     // already gone
+  }
+}
+
+/** A process and every process under it, read from `ps`. */
+function processTree(root: number): number[] {
+  const rows = execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' })
+    .trim()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).map(Number))
+  const tree = [root]
+  for (let i = 0; i < tree.length; i++)
+    for (const [pid, ppid] of rows) if (ppid === tree[i] && pid !== undefined) tree.push(pid)
+  return tree
+}
+
+/** Every process of the app killed at once, as a crash or a dead battery would. */
+export async function killApp(): Promise<void> {
+  const mainPid = await browser.execute(
+    async () =>
+      (await window.api.processManager.snapshot()).processes.find((row) => row.type === 'App')
+        ?.pid ?? null,
+  )
+  assert.ok(mainPid !== null && mainPid > 1)
+  // The laptop's own turn host goes too: only the machine keeps the turn.
+  const hosts = turnHostPids(copseUserDataDir())
+  // And its SSH connection masters, which detach from it to persist.
+  const masters = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8' })
+    .trim()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      ([, ppid, comm, ...args]) =>
+        ppid === '1' && comm === 'ssh' && args.join(' ').includes(sshControlDir()),
+    )
+    .map(([pid]) => Number(pid))
+  hosts.push(...masters)
+  const doomed = [...processTree(mainPid), ...hosts]
+  for (const pid of doomed)
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  // A killed process can linger a moment; the next launch must not meet it.
+  await browser.waitUntil(() => Promise.resolve(doomed.every((pid) => !running(pid))), {
+    timeout: 15_000,
+    timeoutMsg: 'the app did not die',
+  })
+}
+
+/**
+ * Launch the app again and wait for its own turn host, which a scenario is
+ * set in too: a set that waits on a host still starting can outlast the
+ * driver's script timeout, and the driver's retry would set it twice.
+ */
+export async function relaunch(): Promise<void> {
+  const hostsBefore = turnHostPids(copseUserDataDir()).length
+  await browser.reloadSession()
+  await $('.prompt-input').waitForExist({ timeout: 60_000 })
+  await browser.waitUntil(
+    () => Promise.resolve(turnHostPids(copseUserDataDir()).length > hostsBefore),
+    { timeout: 60_000, timeoutMsg: "the app's turn host never started" },
+  )
+}
+
+/** Whether `pid` is a process that has not exited (a zombie has). */
+function running(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8')
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z'
+  } catch {
+    return false
   }
 }
