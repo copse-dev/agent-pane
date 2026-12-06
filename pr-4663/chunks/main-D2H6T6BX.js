@@ -10496,6 +10496,8 @@ function mountProjectsPane(root, store2, api2) {
   refreshPlacements();
   window.addEventListener("focus", refreshPlacements);
   const unsubs = [
+    // A move main ran on its own (at launch, the sweep) shows as it starts and ends.
+    api2.copseMachines.onThreadsChanged(refreshPlacements),
     api2.threads.onAutoArchived((event) => {
       archivedThreads.invalidate();
       invalidateProjectThreadLoads(api2, event.projectId);

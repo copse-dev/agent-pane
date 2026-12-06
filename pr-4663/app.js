@@ -6704,7 +6704,9 @@ function createDemoApi(scenario2, options = {}) {
       moveThread: () => resolved({ ok: false, error: "Not available in the demo" }),
       bringThreadBack: () => resolved({ ok: true }),
       letThreadGo: () => resolved({ ok: true }),
-      takeThreadNotices: () => resolved([])
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {
+      }
     },
     machines: {
       state: () => resolved({
@@ -7707,7 +7709,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-KRTN2YDM.js").then(async (main) => {
+    void import("./chunks/main-D2H6T6BX.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
