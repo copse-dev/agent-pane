@@ -26,6 +26,11 @@ const noteSchema = z.object({
    * gives it no continuation of its own, whatever the host's copy says.
    */
   continues: z.literal(true).optional(),
+  /**
+   * The user pressed Stop while the host was out of reach: sent once it is
+   * back, after a relaunch too, and the turn gets no continuation.
+   */
+  stopped: z.literal(true).optional(),
 })
 
 export type SshHostTurnNote = z.infer<typeof noteSchema>

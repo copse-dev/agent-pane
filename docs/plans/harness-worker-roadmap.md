@@ -807,7 +807,9 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      ledger for the thread as well as the host's, reads its history once the host's copy
      is here, and is left for the user when the host does not take it. A let-go before
      the launch's resume pass is kept for it, and that pass sends an SSH thread's
-     continuation to its host too.
+     continuation to its host too, but leaves any thread a follow brought back in this
+     run, continued or not. A Stop pressed while the machine is out of reach is kept in
+     the note (`stopped`), so a relaunch sends it and gives no continuation.
    - The worker on a restarted machine could not start for a minute: its last lock named a
      pid that a new process took at once. The lock now names the holder's start time too,
      and a lock whose holder exited (a zombie included) is taken over at once.

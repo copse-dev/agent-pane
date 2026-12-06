@@ -213,6 +213,7 @@ function noteOf(thread: RunningThread): SshHostTurnNote {
     models: [...thread.models],
     ...(thread.spent > 0 ? { spent: thread.spent } : {}),
     ...(thread.continues ? { continues: true as const } : {}),
+    ...(thread.stopped ? { stopped: true as const } : {}),
   }
 }
 
@@ -303,6 +304,12 @@ export class SshTurnHosts {
   private readonly following = new Map<string, Promise<void>>()
   /** Cuts short the wait before the next look at a thread its host holds. */
   private readonly lookNow = new Map<string, () => void>()
+  /**
+   * Threads a follow brought back in this run of the app, once their host let
+   * go: whether each gets a continuation was decided then, so the launch's
+   * resume pass leaves them.
+   */
+  private readonly broughtBack = new Set<string>()
   /** Each thread's last note write or clear, which the next one waits for. */
   private readonly noting = new Map<string, Promise<void>>()
 
@@ -364,7 +371,8 @@ export class SshTurnHosts {
       project,
       note,
       spent: note.spent ?? 0,
-      stopped: false,
+      // A Stop pressed while the host was out of reach, before a relaunch.
+      stopped: note.stopped === true,
       seeded: {},
     })
   }
@@ -485,6 +493,7 @@ export class SshTurnHosts {
       const unfollow = late ? (): void => undefined : this.deps.follow(host.link, threadId)
       try {
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
+          this.broughtBack.add(threadId)
           const copied = await this.mirror(
             hostId,
             host.node,
@@ -521,6 +530,11 @@ export class SshTurnHosts {
     if (this.deps.now() - thread.startedAt > TURN_WALL_CLOCK_MS) return null
     if (thread.spent >= TURN_TOKEN_BUDGET) return null
     return { startedAt: thread.startedAt, spent: thread.spent }
+  }
+
+  /** Whether a follow brought this thread back in this run of the app. */
+  followedBack(threadId: string): boolean {
+    return this.broughtBack.has(threadId)
   }
 
   /** Threads whose turn runs on an SSH host now. */
@@ -609,6 +623,11 @@ export class SshTurnHosts {
     if (thread === undefined) return false
     thread.stopped = true
     thread.link?.stop(threadId)
+    // Kept on disk, so a relaunch before the host lets go still honours it.
+    if (thread.note !== undefined) {
+      thread.note = noteOf(thread)
+      void this.note(thread.projectId, threadId, thread.note)
+    }
     return true
   }
 
@@ -648,7 +667,12 @@ export class SshTurnHosts {
     // Sent again when the host is back, before the turn is followed again,
     // in case this one never reaches it.
     const waiting = this.waiting.get(threadId)
-    if (waiting !== undefined) waiting.stopped = true
+    if (waiting !== undefined) {
+      waiting.stopped = true
+      // Kept on disk too, so a relaunch before the host is back still sends it.
+      waiting.note = { ...waiting.note, stopped: true }
+      await this.note(projectId, threadId, waiting.note)
+    }
     const host = await this.host(hostId)
     if (host === null) {
       this.deps.log(`[ssh-worker] ${hostId} is out of reach; ${threadId} keeps running there`)
@@ -656,6 +680,7 @@ export class SshTurnHosts {
     }
     host.link.stop(threadId)
     if (!(await this.whileHeld(hostId, host.node, projectId, threadId, this.deps.now()))) return
+    this.broughtBack.add(threadId)
     await this.mirror(hostId, host.node, projectId, threadId, {}, true)
     this.heldThere.delete(threadId)
     this.waiting.delete(threadId)

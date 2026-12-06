@@ -12,7 +12,7 @@ import { NO_CAPABILITIES, type WorkerCapabilities } from '../worker-protocol/wor
 const TURNS: WorkerCapabilities = { ...NO_CAPABILITIES, roles: ['turns'] }
 import { setSetting } from '../storage/settings.ts'
 import { getThreadMeta, saveProjectThread } from '../thread-store.ts'
-import { readSshHostTurnNote } from './ssh-host-turn-note.ts'
+import { readSshHostTurnNote, type SshHostTurnNote } from './ssh-host-turn-note.ts'
 import {
   SshTurnHosts,
   hostMayReleaseAgent,
@@ -571,6 +571,69 @@ describe("an SSH thread's turns on its host", () => {
     assert.ok(stopped.events.includes('settle stopped t1'))
     // The copy back failed: the copy here is stale, so nothing continues from it.
     assert.deepEqual((await follow({ startedAt: clock.now }, { copyFails: true })).letGo, [])
+  })
+
+  it('has the launch pass leave a thread a follow brought back, continued or not', async () => {
+    const { hosts: turnHosts, deps } = hosts(connection().connection, 'host')
+    const letGo: string[] = []
+    deps.letGo = (_projectId, threadId): void => {
+      letGo.push(threadId)
+    }
+    // Past its four hours: no continuation, but its copy is back and settled.
+    turnHosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      models: ['m'],
+      startedAt: clock.now - 5 * 60 * 60_000,
+    })
+    turnHosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && turnHosts.runningThreadIds().length > 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.deepEqual(letGo, [])
+    assert.equal(turnHosts.followedBack('t1'), true)
+    assert.equal(turnHosts.followedBack('t2'), false)
+  })
+
+  it('keeps a Stop made while the host is out of reach across a relaunch', async () => {
+    const written: SshHostTurnNote[] = []
+    const out = hosts(connection().connection, 'host', false)
+    out.deps.notes = {
+      write: (_projectId, _threadId, note): Promise<void> => {
+        written.push(note)
+        return Promise.resolve()
+      },
+      clear: (): Promise<void> => Promise.resolve(),
+    }
+    out.hosts.awaitHost('dev', PROJECT, 't1', {
+      hostId: 'dev',
+      models: ['m'],
+      startedAt: clock.now,
+    })
+    assert.equal(out.hosts.stop('t1'), true)
+    for (let i = 0; i < 20 && written.length === 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    const note = written.at(-1)
+    assert.ok(note)
+    assert.equal(note.stopped, true)
+
+    // The next launch: the machine is back, and the Stop reaches it first.
+    const next = hosts(connection().connection, 'host')
+    const letGo: string[] = []
+    next.deps.letGo = (_projectId, threadId): void => {
+      letGo.push(threadId)
+    }
+    next.hosts.awaitHost('dev', PROJECT, 't1', note)
+    next.hosts.resumeWaiting('dev')
+    for (let i = 0; i < 1_000 && next.hosts.runningThreadIds().length > 0; i++)
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve)
+      })
+    assert.ok(next.events.includes('stop t1'))
+    assert.ok(next.events.includes('settle stopped t1'))
+    assert.deepEqual(letGo, [])
   })
 
   it('runs a continuation within the budget its cut-off turn left, and notes it as one', async () => {
