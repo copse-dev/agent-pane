@@ -345,6 +345,59 @@ describe("an SSH thread's turns on its host", () => {
     assert.ok(events.includes('run'))
   })
 
+  it("refuses, with why, a moved thread's turn the worker cannot run there", async () => {
+    const { connection: conn, ran } = connection()
+    const { hosts: turnHosts, events, deps } = hosts(conn, 'host')
+    const placed = { placed: true }
+    await assert.rejects(
+      turnHosts.run(
+        'dev',
+        PROJECT,
+        't1',
+        '{}',
+        reviewed(''),
+        { ...NEEDS, model: 'chatgpt-plan:acct#gpt' },
+        placed,
+      ),
+      /cannot run on its Copse machine now, because its model signs in with ChatGPT.*bring the thread back/,
+    )
+    await assert.rejects(
+      turnHosts.run(
+        'dev',
+        PROJECT,
+        't1',
+        '{}',
+        reviewed(''),
+        { ...NEEDS, pluginRuntimes: true },
+        placed,
+      ),
+      /cannot run on its Copse machine now, because a plugin/,
+    )
+    deps.hostAgent = (): HostAgentChoice => ({
+      cannot: 'coding agents on the remote machine are off',
+    })
+    await assert.rejects(
+      turnHosts.run(
+        'dev',
+        PROJECT,
+        't1',
+        '{}',
+        reviewed(''),
+        { ...NEEDS, model: 'acp:claude' },
+        placed,
+      ),
+      /cannot run on its Copse machine now/,
+    )
+    assert.deepEqual(ran, [])
+    assert.ok(!events.includes('run'))
+    // A refused turn holds nothing: the next one the worker can run goes there.
+    delete deps.hostAgent
+    assert.equal(
+      await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), NEEDS, placed),
+      'host',
+    )
+  })
+
   it('says, before a thread moves there, why its turns could not run on the worker', async () => {
     const { hosts: turnHosts, deps } = hosts(connection().connection, 'host')
     assert.equal(await turnHosts.turnCannotRun('dev', NEEDS), null)
