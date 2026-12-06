@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { hostKeyArgs } from '../ssh-workspace/openssh-transport.ts'
-import { dockerMachineRefusals, listDockerMachines, runDocker } from './docker-machines.ts'
+import { dockerMachineGatewayEvents, listDockerMachines, runDocker } from './docker-machines.ts'
 import {
   CopseMachines,
   freeLoopbackPort,
@@ -19,12 +19,14 @@ import {
  * A Copse machine on real Docker, through the same calls the app makes: start
  * it, log in over the published port with the login key and the pinned host
  * key (OpenSSH, strict checking against that file alone), reach an allowed
- * origin through the gateway and be refused another, then tear it all down.
+ * origin through the gateway and be refused another, find no route out that
+ * skips the gateway, then tear it all down.
  *
- * Opt-in (`COPSE_MACHINE_E2E=1`): it builds an image and needs Docker and
- * OpenSSH, which the ordinary unit gate must not depend on.
- * `COPSE_MACHINE_BASE_IMAGE` and `COPSE_MACHINE_BUILD_NETWORK` reach the image
- * build, for a sandbox that cannot reach Debian's mirrors directly.
+ * Opt-in (`COPSE_MACHINE_E2E=1`): it builds an image and needs Docker,
+ * OpenSSH and a way out to github.com, which the ordinary unit gate must not
+ * depend on. `COPSE_MACHINE_BASE_IMAGE` and `COPSE_MACHINE_BUILD_NETWORK` are
+ * read here only, not by the app, and reach the image build, for a sandbox
+ * that cannot reach Debian's mirrors directly.
  */
 
 const execFileAsync = promisify(execFile)
@@ -97,14 +99,24 @@ describe('a Copse machine on Docker', { skip: !E2E }, () => {
           host,
           `node -e 'fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log("refused", e.cause?.message ?? e.message))'`,
         )
+      assert.match(await probe('https://github.com/'), /^reached/)
       assert.match(await probe('https://example.com/'), /^refused/)
-      const refusals = await dockerMachineRefusals(record.id)
-      assert.ok(refusals.some((refusal) => refusal.target === 'example.com:443'))
+      const events = await dockerMachineGatewayEvents(record.id)
+      assert.ok(
+        events.some((event) => event.kind === 'admitted' && event.target === 'github.com:443'),
+        'the gateway admitted the allowed origin',
+      )
+      assert.ok(
+        events.some((event) => event.kind === 'refused' && event.target === 'example.com:443'),
+        'the gateway refused the other one',
+      )
 
-      // The worker has no route of its own: with the proxy unset, nothing resolves or connects.
+      // The worker has no route of its own: with the proxy unset, a TCP connect
+      // to a public address literal (no name to resolve) fails. 1.1.1.1:443 is
+      // up on the internet, so only a missing route makes it fail.
       const direct = await ssh(
         host,
-        `env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy NODE_USE_ENV_PROXY= node -e 'fetch("https://github.com").then(() => console.log("reached"), () => console.log("no route"))'`,
+        `env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy node -e 'const s = require("node:net").connect({ host: "1.1.1.1", port: 443, timeout: 10000 }); s.on("connect", () => { console.log("reached"); s.destroy() }); s.on("timeout", () => { console.log("no route"); s.destroy() }); s.on("error", () => console.log("no route"))'`,
       )
       assert.equal(direct, 'no route')
 

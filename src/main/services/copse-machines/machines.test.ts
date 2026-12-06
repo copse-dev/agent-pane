@@ -106,7 +106,20 @@ describe('Copse machines', () => {
       ),
     )
     const gateway = create.find((args) => args.includes('gateway'))
-    assert.ok(gateway?.includes('127.0.0.1:40123:2222'), 'SSH is published on loopback only')
+    assert.ok(gateway)
+    assert.ok(gateway.includes('127.0.0.1:40123:2222'), 'SSH is published on loopback only')
+    assert.equal(
+      gateway[gateway.indexOf('--network') + 1],
+      `copse-m-${record.id}-out`,
+      'the gateway goes out on a network of its own, not Docker’s default one',
+    )
+    assert.ok(
+      calls.some(
+        (args) =>
+          args.join(' ') ===
+          `network create --label ${MACHINE_LABEL}=${record.id} --label ${MACHINE_PROFILE_LABEL}=${profileIdFor(dir)} copse-m-${record.id}-out`,
+      ),
+    )
     const worker = create.find((args) => args.at(-1) === 'worker')
     assert.ok(worker && !worker.includes('--publish'), 'the worker publishes nothing')
   })
@@ -161,11 +174,41 @@ describe('Copse machines', () => {
   })
 
   it('treats resources already gone as torn down', async () => {
+    let gone = false
     const { docker } = fakeDocker((args) => {
-      if (args[0] === 'rm' || args[0] === 'network') throw new Error('Error: No such container: x')
+      if (gone && (args[0] === 'rm' || (args[0] === 'network' && args[1] === 'rm')))
+        throw new Error('Error: No such container: x')
       return ''
     })
-    await machines(docker).teardown('abcdef123456')
+    const service = machines(docker)
+    const record = await service.start()
+    gone = true
+    await service.teardown(record.id)
+    assert.deepEqual(service.list(), [])
+  })
+
+  it('removes an unrecorded machine’s containers only when they carry this profile’s label', async () => {
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] === 'ps') return 'aaaaaaaaaaaa\tcopse-m-aaaaaaaaaaaa-worker\texited'
+      return ''
+    })
+    const service = machines(docker)
+    await service.teardown('cccccccccccc')
+    assert.ok(!calls.some((args) => args[0] === 'rm'), 'no container was removed')
+    assert.ok(
+      calls
+        .find((args) => args[0] === 'ps')
+        ?.includes(`label=${MACHINE_PROFILE_LABEL}=${profileIdFor(dir)}`),
+      'only this profile’s labelled machines count',
+    )
+    await service.teardown('aaaaaaaaaaaa')
+    assert.ok(
+      calls.some(
+        (args) =>
+          args.join(' ') ===
+          'rm --force --volumes copse-m-aaaaaaaaaaaa-gateway copse-m-aaaaaaaaaaaa-worker',
+      ),
+    )
   })
 
   it('finds labelled resources no record names', async () => {
