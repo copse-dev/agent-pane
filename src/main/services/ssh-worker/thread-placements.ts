@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { storageGet, storageUpdate } from '../storage/storage.ts'
 import type { SeededProject } from './ssh-worker-seed.ts'
+import type { CarriedCheckout } from './thread-checkout-carry.ts'
 
 /**
  * Threads of a project on this computer that live on an SSH host for now
@@ -15,24 +16,38 @@ export interface ThreadPlacement {
   /** The thread's checkout on the host. */
   root: string
   placedAt: number
+  /** The checkout that went with it (R10 step 2), to bring back by. */
+  checkout?: CarriedCheckout
 }
 
 export const THREAD_PLACEMENTS_KEY = 'threadPlacements'
 
 const id = z.string().regex(/^[\w-]{1,128}$/)
+const sha = z.string().regex(/^[a-f0-9]{40}$/)
 const placementSchema = z.object({
   projectId: id,
   threadId: id,
   hostId: z.string().min(1).max(256),
   root: z.string().startsWith('/').max(4096),
   placedAt: z.number().int().nonnegative(),
+  checkout: z
+    .object({
+      workspace: z.string().startsWith('/').max(4096),
+      branch: z.string().min(1).max(200),
+      base: sha,
+      snapshot: sha,
+      setAside: sha.nullable(),
+    })
+    .optional(),
 })
 
 function parsePlacements(value: unknown): ThreadPlacement[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((entry) => {
     const parsed = placementSchema.safeParse(entry)
-    return parsed.success ? [parsed.data] : []
+    if (!parsed.success) return []
+    const { checkout, ...placement } = parsed.data
+    return [checkout === undefined ? placement : { ...placement, checkout }]
   })
 }
 

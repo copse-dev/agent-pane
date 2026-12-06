@@ -1,5 +1,6 @@
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import type { SeededProject } from './ssh-worker-seed.ts'
+import { CheckoutCarryRefused, type CarriedCheckout } from './thread-checkout-carry.ts'
 import type { ThreadPlacement } from './thread-placements.ts'
 
 /**
@@ -13,6 +14,10 @@ import type { ThreadPlacement } from './thread-placements.ts'
  * back if it is ahead, the machine's copy is taken off it, and only then is
  * the placement forgotten. Either way a move that fails part way leaves the
  * thread where it was.
+ *
+ * The thread's checkout travels with it (R10 step 2): out, after the folder
+ * there is made and before the history is copied; back, after the history
+ * and before the machine's copy is taken off it.
  */
 
 /** A host the app reached, with its worker's Node there. */
@@ -37,6 +42,23 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
     projectId: string,
     threadId: string,
   ) => Promise<string>
+  /**
+   * Make the thread's checkout there from this computer's, and set this
+   * computer's aside; resolves what went, to bring it back by.
+   */
+  carryIn: (
+    host: ReachedHost<Connection, Node>,
+    project: SeededProject,
+    threadId: string,
+    root: string,
+  ) => Promise<CarriedCheckout>
+  /** Undo a {@link carryIn} here when the move does not happen. */
+  uncarry: (carried: CarriedCheckout, threadId: string) => Promise<void>
+  /** Bring the machine's checkout back over this computer's. */
+  carryOut: (
+    host: ReachedHost<Connection, Node>,
+    placed: ThreadPlacement & { checkout: CarriedCheckout },
+  ) => Promise<void>
   /** Give the host this computer's copy of the thread (R3's seed for one thread). */
   seed: (
     host: ReachedHost<Connection, Node>,
@@ -55,7 +77,10 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
     projectId: string,
     threadId: string,
   ) => Promise<void>
-  /** Take the thread's history off the host; throws `SshThreadRefused` while a turn holds it. */
+  /**
+   * Take the thread's history and checkout off the host; throws
+   * `SshThreadRefused` while a turn holds it.
+   */
   retire: (
     host: ReachedHost<Connection, Node>,
     projectId: string,
@@ -73,10 +98,17 @@ function failed(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** What to tell the user when a hand-off stops part way. */
+function stopped(error: unknown, otherwise: string): string {
+  if (error instanceof SshThreadRefused) return BUSY
+  if (error instanceof CheckoutCarryRefused) return error.message
+  return otherwise
+}
+
 /** Move a thread of a project on this computer to a Copse machine. */
 export async function moveThreadToHost<Connection, Node>(
   deps: ThreadHandOffDependencies<Connection, Node>,
-  project: { id: string; name: string },
+  project: SeededProject,
   threadId: string,
   hostId: string,
 ): Promise<HandOffResult> {
@@ -98,23 +130,36 @@ export async function moveThreadToHost<Connection, Node>(
   const host = await deps.reach(hostId)
   if (host === null) return { ok: false, error: 'Copse could not reach that machine.' }
   let root: string
+  let checkout: CarriedCheckout | null = null
+  const undo = async (): Promise<void> => {
+    await deps.retire(host, project.id, threadId).catch(() => undefined)
+    if (checkout !== null)
+      await deps.uncarry(checkout, threadId).catch((error: unknown) => {
+        deps.log(`[hand-off] ${threadId}: could not put its changes back: ${failed(error)}`)
+      })
+  }
   try {
     root = await deps.prepareRoot(host, project.id, threadId)
+    checkout = await deps.carryIn(host, project, threadId, root)
     await deps.seed(host, { id: project.id, name: project.name, path: root }, threadId)
   } catch (error) {
     deps.log(`[hand-off] ${threadId} stays here: ${failed(error)}`)
-    await deps.retire(host, project.id, threadId).catch(() => undefined)
-    return {
-      ok: false,
-      error: error instanceof SshThreadRefused ? BUSY : 'Copse could not copy the thread there.',
-    }
+    await undo()
+    return { ok: false, error: stopped(error, 'Copse could not copy the thread there.') }
   }
   // A turn may have started here while the thread was copied: it wins.
   if (deps.busyHere(project.id, threadId)) {
-    await deps.retire(host, project.id, threadId).catch(() => undefined)
+    await undo()
     return { ok: false, error: BUSY }
   }
-  await deps.record({ projectId: project.id, threadId, hostId, root, placedAt: deps.now() })
+  await deps.record({
+    projectId: project.id,
+    threadId,
+    hostId,
+    root,
+    placedAt: deps.now(),
+    checkout,
+  })
   deps.log(`[hand-off] ${threadId} moved to ${hostId}`)
   return { ok: true }
 }
@@ -139,16 +184,12 @@ export async function bringThreadBack<Connection, Node>(
   try {
     if (await deps.held(host, projectId, threadId)) return { ok: false, error: BUSY }
     await deps.catchUp(host, projectId, threadId)
+    if (placed.checkout !== undefined)
+      await deps.carryOut(host, { ...placed, checkout: placed.checkout })
     await deps.retire(host, projectId, threadId)
   } catch (error) {
     deps.log(`[hand-off] ${threadId} stays on ${placed.hostId}: ${failed(error)}`)
-    return {
-      ok: false,
-      error:
-        error instanceof SshThreadRefused
-          ? BUSY
-          : 'Copse could not copy the thread back from there.',
-    }
+    return { ok: false, error: stopped(error, 'Copse could not copy the thread back from there.') }
   }
   await deps.forget(projectId, threadId)
   deps.log(`[hand-off] ${threadId} came back from ${placed.hostId}`)
