@@ -55,6 +55,7 @@ interface Setup {
   fail?: string
   records?: MachineRecord[]
   sweepFails?: boolean
+  orphansFail?: boolean
   /** Runs while the native dialog is open, as another window's IPC could. */
   whileAsked?: (scaleway: {
     settings: ScalewayMachineSettings | null
@@ -94,7 +95,10 @@ function setup(options: Setup = {}): {
       Promise.resolve(
         records.map((record) => ({ ...record, worker: 'running', gateway: 'running' })),
       ),
-    orphans: () => Promise.resolve(['orphan0001']),
+    orphans: () =>
+      options.orphansFail === true
+        ? Promise.reject(new Error('Scaleway GET failed (401): revoked'))
+        : Promise.resolve(['orphan0001']),
     start: (provider, pin) => {
       if (provider !== 'scaleway') return act('start').then(() => RECORD)
       calls.push(`start:scaleway:${JSON.stringify(pin)}`)
@@ -195,6 +199,17 @@ describe('Copse machines IPC handlers', () => {
       docker: true,
       machines: [{ ...RECORD, worker: 'running', gateway: 'running' }],
       orphans: ['orphan0001'],
+      scaleway: { ...PROJECT_A, hasSecretKey: true },
+    })
+  })
+
+  it('still lists the machines when looking for orphans fails, as offline or with a revoked key', async () => {
+    const { handlers } = setup({ orphansFail: true, sweepFails: true })
+    assert.deepEqual(await handlers.view(), {
+      enabled: true,
+      docker: true,
+      machines: [{ ...RECORD, worker: 'running', gateway: 'running' }],
+      orphans: [],
       scaleway: { ...PROJECT_A, hasSecretKey: true },
     })
   })

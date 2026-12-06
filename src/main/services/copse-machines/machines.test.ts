@@ -544,6 +544,8 @@ describe('Copse machines on Scaleway', () => {
     commercialType: 'PLAY2-MICRO',
   }
   const KEY = '11111111-2222-4333-8444-555555555555'
+  /** Where the service keeps its Scaleway settings in its store. */
+  const SCALEWAY_KEY_FOR_TEST = 'scaleway'
   const yes = (): Promise<boolean> => Promise.resolve(true)
 
   /** Start as the IPC handler does: asked, then pinned to what was asked. */
@@ -759,6 +761,54 @@ describe('Copse machines on Scaleway', () => {
     await service.sweepExpired()
     assert.equal(scw.volumes.size, 0)
     assert.equal(scw.ips.size, 0)
+  })
+
+  it('deletes the VM of a start that Copse closed during, once it opens again', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    // As a quit part way leaves it: the server made and recorded, the record still starting.
+    records.set('machines', [{ ...record, state: 'starting' }])
+    assert.match(
+      (await service.quitNotice()) ?? '',
+      new RegExp(`did not finish starting.*delete copse-m-${record.id} in fr-par-2`),
+    )
+    // Reopened: the sweep marks it failed, deletes its server, and leaves the row to explain.
+    const reopened = machines(scw).service
+    await reopened.sweepExpired()
+    assert.equal(scw.servers.size, 0)
+    assert.equal(scw.volumes.size, 0)
+    assert.equal(scw.ips.size, 0)
+    const left = reopened.list().at(0)
+    assert.equal(left?.state, 'failed')
+    assert.match(left.error ?? '', /closed before this machine finished starting/)
+    assert.equal(left.scaleway?.cleaned, true)
+    assert.equal(await reopened.quitNotice(), null)
+  })
+
+  it('keeps the project and key a machine was made with, and refuses to change them under it', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    assert.equal(record.scaleway?.projectId, settings.projectId)
+    const otherProject = { ...settings, projectId: '77777777-7777-4888-9999-000000000000' }
+    assert.throws(() => {
+      service.setScalewaySettings(otherProject)
+    }, /Tear down Copse machine/)
+    assert.throws(() => {
+      service.setScalewaySettings(settings, '99999999-2222-4333-8444-555555555555')
+    }, /Tear down Copse machine/)
+    // A zone or size change is fine: the record keeps its own zone.
+    service.setScalewaySettings({ ...settings, zone: 'nl-ams-1', commercialType: 'PRO2-S' })
+    // Saved by some other way, another project's key must not make the server look gone.
+    records.set(SCALEWAY_KEY_FOR_TEST, otherProject)
+    await assert.rejects(service.teardown(record.id), /made in Scaleway project/)
+    assert.equal(service.list().length, 1)
+    assert.equal(scw.servers.size, 1)
+    records.set(SCALEWAY_KEY_FOR_TEST, { ...settings, zone: 'nl-ams-1' })
+    await service.teardown(record.id)
+    assert.equal(scw.servers.size, 0)
+    assert.deepEqual(service.list(), [])
   })
 
   it('still lists machines when the key cannot be read', async () => {

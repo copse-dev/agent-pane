@@ -770,6 +770,13 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
    is closed and name the server (`copse-m-<id>`) to delete in Scaleway's console.
 
+   The record keeps the project and a digest of the key the machine was made with; every later
+   call on it uses that project and refuses another key (a key that cannot see the server could
+   answer 403 or 404, which must not read as gone), and saving another project or key is refused
+   while a Scaleway machine exists. No start survives a restart: the sweep marks a `starting`
+   record that no start in this process is making `failed`, and deletes the parts of any failed
+   start not yet cleaned up, by record and tags. The quit notice names such a start too.
+
    Tested against a fake Scaleway, and the Docker-over-SSH path against a real `sshd`; no run
    against Scaleway itself yet, which needs an account key in CI. Not verified there: that
    `poweroff` takes a server out of "stopped in place", and the Block API's tag filter.
