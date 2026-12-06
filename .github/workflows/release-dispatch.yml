@@ -45,10 +45,24 @@ on:
 permissions: {}
 
 concurrency:
-  # One evaluation per commit at a time, whichever trigger started it: the
-  # cut's hand-over and CI's completion can arrive together. Each evaluation
-  # reads current state, so one pending run can replace another.
-  group: release-dispatch-${{ github.event.workflow_run.head_sha || inputs.sha }}
+  # One evaluation per commit at a time, whichever trusted trigger started it:
+  # the cut's hand-over and CI's completion can arrive together. Each trusted
+  # evaluation reads current state, so one pending run can replace another.
+  #
+  # Only runs the `dispatch` job accepts may join a commit's group. GitHub keeps
+  # one pending run per group, so an untrusted run for the same SHA (say a fork
+  # PR's CI on a branch named `release`, which `branches:` matches) could
+  # replace a pending trusted evaluation and then be skipped by the job guard,
+  # leaving no evaluation to start the build. The condition here is the job's
+  # `if:` verbatim; anything else gets a group of its own.
+  group: >-
+    ${{ ((github.event_name == 'workflow_dispatch' &&
+    github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+    (github.event_name == 'workflow_run' &&
+    github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_repository.full_name == github.repository)) &&
+    format('release-dispatch-{0}', github.event.workflow_run.head_sha || inputs.sha) ||
+    format('release-dispatch-untrusted-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:

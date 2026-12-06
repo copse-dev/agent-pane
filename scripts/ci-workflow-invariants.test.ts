@@ -1534,10 +1534,7 @@ describe('release-dispatch.yml workflow invariants', () => {
       workflow,
       /^ {2}workflow_dispatch:\n {4}inputs:\n {6}sha:\n(?: {8}.*\n)*? {8}required: true\n {8}type: string$/m,
     )
-    assert.match(
-      workflow,
-      /^ {2}group: release-dispatch-\$\{\{ github\.event\.workflow_run\.head_sha \|\| inputs\.sha \}\}\n {2}cancel-in-progress: false$/m,
-    )
+    assert.match(workflow, /^ {2}group: >-\n(?: {4}.+\n)+ {2}cancel-in-progress: false$/m)
     // Every reader of the commit takes it from the same expression.
     const shas = workflow.match(/RELEASE_SHA: .*/g) ?? []
     assert.equal(shas.length, 2)
@@ -1549,6 +1546,64 @@ describe('release-dispatch.yml workflow invariants', () => {
       workflow,
       /\(github\.event_name == 'workflow_dispatch' &&\n\s+github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)\) \|\|\n\s+\(github\.event_name == 'workflow_run' &&/,
     )
+  })
+
+  it("keeps runs the job would skip out of a commit's concurrency group", () => {
+    // GitHub keeps one pending run per group. An untrusted run sharing a
+    // commit's group (a fork PR's CI on a branch named `release` matches
+    // `branches:`) could replace a pending trusted evaluation and then be
+    // skipped by the job guard, leaving nothing to start the build. Evaluate
+    // the real group and guard expressions: they must agree on every event.
+    const folded = (pattern: RegExp): string => {
+      const lines = workflow.match(pattern)?.[1]
+      assert.ok(lines, String(pattern))
+      // A folded scalar joins its lines with single spaces.
+      return lines.trim().split(/\n\s*/).join(' ')
+    }
+    const group = folded(/^ {2}group: >-\n((?: {4}.+\n)+)/m)
+    assert.ok(group.startsWith('${{ ') && group.endsWith(' }}'))
+    const guard = folded(/^ {4}if: >-\n((?: {6}.+\n)+) {4}runs-on:/m)
+    const sha = 'a'.repeat(40)
+    const evaluate = (expression: string, github: Record<string, unknown>, sha_: string): unknown =>
+      runInNewContext(
+        expression,
+        {
+          github: { repository: 'copse-dev/agent-pane', run_id: 7001, ...github },
+          inputs: { sha: sha_ },
+          format: (template: string, ...values: unknown[]): string =>
+            template.replace(/\{(\d+)\}/g, (_, index: string) => String(values[Number(index)])),
+        },
+        { timeout: 100 },
+      )
+    const run = (event: string, repo: string): Record<string, unknown> => ({
+      event_name: 'workflow_run',
+      ref: 'refs/heads/main',
+      event: {
+        repository: { default_branch: 'main' },
+        workflow_run: { event, head_sha: sha, head_repository: { full_name: repo } },
+      },
+    })
+    const handOver = (ref: string): Record<string, unknown> => ({
+      event_name: 'workflow_dispatch',
+      ref,
+      event: { repository: { default_branch: 'main' }, workflow_run: {} },
+    })
+    const cases: [string, Record<string, unknown>, boolean][] = [
+      ['CI completion on release', run('push', 'copse-dev/agent-pane'), true],
+      ['hand-over from main', handOver('refs/heads/main'), true],
+      ['fork PR CI on a branch named release', run('pull_request', 'fork/agent-pane'), false],
+      ['same-repo PR CI', run('pull_request', 'copse-dev/agent-pane'), false],
+      ['push CI in a fork', run('push', 'fork/agent-pane'), false],
+      ['hand-over from another branch', handOver('refs/heads/feature'), false],
+    ]
+    for (const [name, github, trusted] of cases) {
+      assert.equal(evaluate(guard, github, sha), trusted, `${name}: job guard`)
+      assert.equal(
+        evaluate(group.slice(4, -3), github, sha),
+        trusted ? `release-dispatch-${sha}` : 'release-dispatch-untrusted-7001',
+        `${name}: concurrency group`,
+      )
+    }
   })
 
   it('runs trusted default-branch scripts with read, dispatch and status permissions only', () => {
