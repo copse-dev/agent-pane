@@ -114,6 +114,20 @@ describe('HostTaskSupervisor', () => {
     assert.equal(waiting.holds('bg-4', owner), false)
   })
 
+  it('lets go of a task the app will not settle, so nothing waits on it', async () => {
+    const refusing = new HostTaskSupervisor(async (call) =>
+      call.op === 'adopt'
+        ? { task: await app.adoptRunning(call.input, call.processHandle) }
+        : { error: 'The task is not one a turn host runs.' },
+    )
+    const adopted = await refusing.adoptRunning(input, 'bg-5')
+    assert.equal(refusing.running, true)
+    // The app failed the task already (its host's late answer said no).
+    await assert.rejects(refusing.completeExternal('p1', adopted.taskId), /not one a turn host/)
+    assert.equal(refusing.running, false, 'a retiring host does not stay for it')
+    assert.equal(refusing.holds('bg-5', { projectId: 'p1', threadId: 't1' }), false)
+  })
+
   it('fails a call the app refused', async () => {
     const refusing = new HostTaskSupervisor(() => Promise.resolve({ error: 'no app' }))
     await assert.rejects(refusing.adoptRunning(input, 'bg-3'), /no app/)

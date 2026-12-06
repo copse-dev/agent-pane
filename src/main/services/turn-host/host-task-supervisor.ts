@@ -153,7 +153,12 @@ export class HostTaskSupervisor implements BackgroundProcessSupervisor {
     } finally {
       this.open -= 1
     }
-    if ('error' in result) throw new Error(result.error)
+    if ('error' in result) {
+      // The app will not settle it (it failed the task already, say): the
+      // copy here no longer stands for a task the app holds as running.
+      if (call.op !== 'adopt') this.tasks.delete(key(call.projectId, call.taskId))
+      throw new Error(result.error)
+    }
     if (result.task) this.remember(result.task)
     return result.task
   }
