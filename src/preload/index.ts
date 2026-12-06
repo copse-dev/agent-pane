@@ -1369,6 +1369,13 @@ const api: ApiClient = {
     invitation: () => ipcRenderer.invoke('machines:invitation'),
     revoke: (id: string) => ipcRenderer.invoke('machines:revoke', id),
   },
+  copseMachines: {
+    view: () => ipcRenderer.invoke('copse-machines:view'),
+    start: () => ipcRenderer.invoke('copse-machines:start'),
+    stop: (id: string) => ipcRenderer.invoke('copse-machines:stop', id),
+    resume: (id: string) => ipcRenderer.invoke('copse-machines:resume', id),
+    teardown: (id: string) => ipcRenderer.invoke('copse-machines:teardown', id),
+  },
   classifiers: {
     list: () => ipcRenderer.invoke('classifiers:list'),
     save: (profile: ClassifierProfile) => ipcRenderer.invoke('classifiers:save', profile),

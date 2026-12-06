@@ -78,6 +78,26 @@ function strictHostKeyOption(): string {
   return mode === 'strict' ? 'yes' : 'accept-new'
 }
 
+/**
+ * Host-key options. A host with its own pinned `known_hosts` file (a Copse
+ * machine, whose host key Copse made) is checked strictly against that file
+ * alone, and offers only its own identity.
+ */
+export function hostKeyArgs(host: SshWorkspaceHost): string[] {
+  if (!host.knownHostsFile) return ['-o', `StrictHostKeyChecking=${strictHostKeyOption()}`]
+  // OpenSSH re-parses `-o` values as config lines, so a path with spaces is quoted.
+  return [
+    '-o',
+    'StrictHostKeyChecking=yes',
+    '-o',
+    `UserKnownHostsFile="${host.knownHostsFile.replaceAll('"', '')}"`,
+    '-o',
+    'GlobalKnownHostsFile=none',
+    '-o',
+    'IdentitiesOnly=yes',
+  ]
+}
+
 /** argv for `ssh … host <remoteCommand>` (local OpenSSH client). */
 export function sshExecArgs(host: SshWorkspaceHost, remoteCommand: string): string[] {
   return [...baseSshArgs(host, controlSocketPath(host.id)), remoteCommand]
@@ -92,7 +112,7 @@ export function sshPtyArgs(host: SshWorkspaceHost, remoteCommand: string): strin
 }
 
 function baseSshArgs(host: SshWorkspaceHost, controlPath: string): string[] {
-  const args = ['-o', `StrictHostKeyChecking=${strictHostKeyOption()}`, ...keepaliveArgs()]
+  const args = [...hostKeyArgs(host), ...keepaliveArgs()]
   if (supportsControlMaster()) {
     // Use `-S` (separate argv) for the socket path — never `-o ControlPath=…`.
     // OpenSSH re-parses `-o` values as config lines and splits on whitespace, so
@@ -436,8 +456,7 @@ export class OpenSshTransport implements SshTransport {
         this.controlPath,
         '-o',
         `ControlPersist=${String(CONTROL_PERSIST_SECONDS)}`,
-        '-o',
-        `StrictHostKeyChecking=${strictHostKeyOption()}`,
+        ...hostKeyArgs(this.host),
         ...keepaliveArgs(),
       ]
       if (this.host.port) masterArgs.push('-p', String(this.host.port))

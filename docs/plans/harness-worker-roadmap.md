@@ -613,7 +613,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    enough to prove the whole lifecycle without cloud credentials.
    - **Two containers per machine.** A `worker` container runs `sshd` and Node for the R3
      worker, on an internal Docker network with no route out. A `gateway` container sits
-     on that network and the default one. It forwards one port in, to the worker's SSH,
+     on that network and an outside network of its own (not Docker's default one, so other
+     containers on this computer cannot reach it). It forwards one port in, to the worker's SSH,
      published on this computer's loopback only (Docker's plain `-p` would bind every
      interface and put the machine's SSH on the LAN), and is the worker's only way out.
    - **A key per machine.** Copse makes the SSH key pair, keeps the private key in the
@@ -621,10 +622,36 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      pinned when the machine is made, so the first connect never asks.
    - **Registered as an SSH host.** The machine appears in the SSH host list marked as a
      Copse machine. Its turns run there through R3.
-   - **Owned and reconciled.** Every resource carries `copse.machine=<id>` and the profile
-     id. Start, stop and teardown can be repeated safely. Tearing down asks first,
-     natively, because a turn running there goes with it. At launch, Copse lists labelled
+   - **Owned and reconciled.** Every resource carries `dev.copse.machine=<id>` and
+     `dev.copse.machine-profile=<profile id>`. Start, stop and teardown can be repeated safely. Tearing down asks first,
+     natively, because a turn running there goes with it. Settings lists labelled
      resources that no record names, and offers to tear them down.
+
+   _As built:_ `src/main/services/copse-machines/`, behind `copseMachinesEnabled`.
+   `machine-image.ts` is one image for both containers (`sshd` for the worker, the
+   gateway script for the gateway, which runs as nobody with every capability dropped).
+   `machine-ssh-keys.ts` makes both Ed25519 key pairs in-process in OpenSSH's own format, so
+   nothing needs `ssh-keygen`. A host with `knownHostsFile` is checked strictly against that
+   file alone (`hostKeyArgs` in `openssh-transport.ts`). `docker-machines.ts` publishes the
+   gateway's SSH port on this computer's loopback only and waits for `sshd` before handing
+   the machine over. The gateway already refuses everything its allowlist does not name,
+   address literals, names that resolve to private or local addresses, plain HTTP, and
+   clients other than the worker; it starts with GitHub only. One machine per profile for
+   now. Until step 2 admits model providers, the machine's SSH host row has no "Keep
+   running while this computer is closed" switch and no keys of its own, and the main
+   process refuses both for a host with `copseMachineId`: its turns ask this computer for
+   every model call. The row is marked as a Copse machine and has no Remove; Tear down
+   in "Copse machines" removes the machine and its host together. Tear down removes Docker
+   resources only for a machine this profile records or one Docker lists with this
+   profile's label, and the native dialog names the machine. A machine left running when the Experimental switch goes off
+   is still listed, so it can be torn down. A new image build removes earlier machine
+   images that no container uses. `docker-machines.integration.test.ts`
+   (`COPSE_MACHINE_E2E=1`, run by the `copse-machines.yml` workflow) starts a real
+   machine, logs in with the pinned key, reaches `github.com` through the gateway (which
+   logs the admitted CONNECT), is refused `example.com`, finds that a direct connect to a
+   public address literal fails with the proxy unset, and tears it down.
+   `settings-copse-machines.e2e.ts` covers the Settings UI with Docker either up or down.
+
 2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
    run's rules (`egress-rules.ts`). The worker reaches the outside only through
    `HTTPS_PROXY`, and the proxy reaches only:

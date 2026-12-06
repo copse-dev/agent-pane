@@ -8,6 +8,7 @@ export const sshMarkup = `
             </p>
             <div id="settings-machines-host" class="settings-mount"></div>
             <div id="settings-ssh-workspace-host" class="settings-mount"></div>
+            <div id="settings-copse-machines-host" class="settings-mount"></div>
 
             <fieldset>
               <legend>Agents on the remote machine</legend>
