@@ -173,29 +173,21 @@ describe('taking over a stale host lock', async () => {
     { skip: !existsSync('/proc/self/stat') && 'no /proc here' },
     async () => {
       assert.match((await processStart(process.pid)) ?? '', /^\d+$/)
-      // A shell starts a child, then becomes a process that never reaps it.
-      // The child is stopped only once the shell has become that process, so
-      // the shell cannot reap it first: it stays a zombie while that one lives.
-      const parent = spawn('sh', ['-c', 'sleep 600 & echo $!; exec sleep 30'], {
+      // A shell starts a child and is then stopped, so it cannot reap the child:
+      // once killed, the child stays a zombie while the shell is stopped. A
+      // stop takes effect before the shell runs again, so there is no race.
+      const parent = spawn('sh', ['-c', 'sleep 600 & echo $!; wait'], {
         stdio: ['ignore', 'pipe', 'ignore'],
       })
       try {
         const heard: unknown[] = await once(parent.stdout, 'data')
         const pid = Number.parseInt(String(heard[0]), 10)
-        const parentPid = parent.pid ?? 0
-        const read = (path: string): Promise<string> => readFile(path, 'utf8').catch(() => '')
-        // `exec` is done once the shell's command line is sleep's. Mid-exec the
-        // command line can read empty, so only a missing stat means it exited.
-        let command = ''
-        do {
-          command = await read(`/proc/${String(parentPid)}/cmdline`)
-          if (command === '')
-            assert.notEqual(await read(`/proc/${String(parentPid)}/stat`), '', 'the shell exited')
-        } while (!command.startsWith('sleep\0'))
+        parent.kill('SIGSTOP')
         process.kill(pid, 'SIGKILL')
+        const read = (path: string): Promise<string> => readFile(path, 'utf8').catch(() => '')
         // The child is gone once its state reads Z; looked at again until then.
         let state = ''
-        while (state !== 'Z') {
+        for (let looks = 0; state !== 'Z' && looks < 100_000; looks += 1) {
           const stat = await read(`/proc/${String(pid)}/stat`)
           assert.notEqual(stat, '', 'the child was reaped')
           state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] ?? ''
@@ -203,7 +195,7 @@ describe('taking over a stale host lock', async () => {
         assert.equal(state, 'Z')
         assert.equal(await processStart(pid), null)
       } finally {
-        parent.kill()
+        parent.kill('SIGKILL')
       }
     },
   )
