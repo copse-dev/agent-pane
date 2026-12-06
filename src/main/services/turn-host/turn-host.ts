@@ -96,6 +96,12 @@ const RETIRING_RECHECK_MS = 5_000
  * the host stops waiting on it.
  */
 export const AGENT_BUSY_LIMIT_MS = 30 * 60_000
+/**
+ * How long a retiring host stays for its background commands: while one
+ * runs, or a task call about one waits for an app, the updated app can keep
+ * its task (it asks this host, of the old version, about the command).
+ */
+export const RETIRING_COMMANDS_LIMIT_MS = 30 * 60_000
 
 export interface TurnHostDependencies {
   registry: ToolRegistry
@@ -202,6 +208,8 @@ export class TurnHost {
   private joined = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private retiring = false
+  /** Since when this host retires, while it waits for its commands. */
+  private retiringSince: number | null = null
   /** Stopped for a quit: the agents here start no turns of their own until an app attaches. */
   private quitStopped = false
   /** Since when the host's agents have been at work on their own, while they are. */
@@ -1145,7 +1153,11 @@ export class TurnHost {
     // A retiring host has nothing more to wait for once its turns are over,
     // and its agents' turns they started themselves.
     if (this.retiring) {
-      if (!this.agentsStillBusy() && this.deps.pendingWork?.() !== true) {
+      if (
+        !this.agentsStillBusy() &&
+        this.deps.pendingWork?.() !== true &&
+        !this.commandsHoldRetiringHost()
+      ) {
         this.deps.onIdle()
         return
       }
@@ -1176,6 +1188,18 @@ export class TurnHost {
   }
 
   /** Whether an agent's own work still keeps the host up: for at most `AGENT_BUSY_LIMIT_MS`. */
+  /**
+   * A background command still running here, or a task call about one an
+   * app has not answered: a retiring host waits for them, for at most
+   * {@link RETIRING_COMMANDS_LIMIT_MS}, so the updated app keeps their tasks.
+   */
+  private commandsHoldRetiringHost(): boolean {
+    if (!this.tasks.unsettled && listBackgroundProcessPids().length === 0) return false
+    const now = (this.deps.now ?? Date.now)()
+    this.retiringSince ??= now
+    return now - this.retiringSince < RETIRING_COMMANDS_LIMIT_MS
+  }
+
   private agentsStillBusy(): boolean {
     if (this.deps.agentsBusy?.() !== true) {
       this.agentsBusySince = null

@@ -28,7 +28,7 @@ import {
 import type { HostToApp, TurnHostClient } from './turn-host-protocol.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import { AGENT_BUSY_LIMIT_MS, TurnHost } from './turn-host.ts'
+import { AGENT_BUSY_LIMIT_MS, RETIRING_COMMANDS_LIMIT_MS, TurnHost } from './turn-host.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
@@ -1013,6 +1013,76 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     context.mock.timers.tick(5_000)
     assert.equal(idle, 1)
     turnHost.dispose()
+  })
+
+  it('retires only once an app took the task calls about its commands, or past the limit', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    let now = 0
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), now: () => now })
+    const input: EnqueueSupervisedTaskInput = {
+      projectId: 'p1',
+      threadId: 't1',
+      handler: 'shell_process',
+      provenance: 'agent',
+      trigger: { kind: 'immediate' },
+      permissionSnapshot: {
+        capturedAt: 1,
+        autoRunSandboxCommands: true,
+        projectSandboxEnabled: false,
+        executionRoot: root,
+        workspaceTargetKind: 'local',
+      },
+      reapproveOnWake: true,
+      concurrencyClass: 'shell_process',
+      maxAttempts: 1,
+    }
+    // A command's record waits for an app; an update retires this host.
+    const adopted = turnHost.tasks.adoptRunning(input, 'bg-retiring')
+    turnHost.retire()
+    context.mock.timers.tick(60_000)
+    assert.equal(idle, 0, 'a task call no app took keeps a retiring host up')
+
+    // The updated app, of another version, attaches and takes it.
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: '9.9.9', protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    await until(() => peer.sent.some((m) => m.t === 'task-call'), 'the adopt call')
+    const asked = peer.sent.find((m) => m.t === 'task-call')
+    assert.ok(asked?.t === 'task-call')
+    const task = {
+      taskId: 'task-1',
+      projectId: 'p1',
+      threadId: 't1',
+      handler: 'shell_process',
+      provenance: 'agent',
+      state: 'running',
+      createdAt: 1,
+      updatedAt: 1,
+      trigger: { kind: 'immediate' },
+      permissionSnapshot: input.permissionSnapshot,
+      reapproveOnWake: true,
+      concurrencyClass: 'shell_process',
+      attempt: 1,
+      maxAttempts: 1,
+      processHandleId: 'bg-retiring',
+    } as const
+    turnHost.handle({ t: 'task-call-answer', id: asked.id, result: { task } }, peer.client)
+    await adopted
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1, 'nothing left for an app: it retires')
+
+    // One no app ever takes holds it up only so long.
+    const { host: second } = host({ onIdle: () => (idle += 1), now: () => now })
+    void second.tasks.adoptRunning(input, 'bg-unanswered').catch(() => undefined)
+    second.retire()
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 1)
+    now = RETIRING_COMMANDS_LIMIT_MS
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 2, 'past the limit it retires all the same')
+    turnHost.dispose()
+    second.dispose()
   })
 
   it('stops waiting on an agent that stays busy past the limit', (context) => {
