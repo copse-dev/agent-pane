@@ -664,7 +664,7 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
 
    _As built:_ the machine's row lists what it may reach, each with Remove, and what its
    gateway refused lately, newest first and once per destination, with Allow for an
-   allowlist refusal. Allowing asks natively, because anything on the machine can then
+   allowlist refusal; with the Experimental switch off the lists show without either button. Allowing asks natively, because anything on the machine can then
    connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
    at most 64. The machine's SSH host row has the while-closed switch and its own keys
    again, off by default; turning the switch on asks natively, and on a machine the
