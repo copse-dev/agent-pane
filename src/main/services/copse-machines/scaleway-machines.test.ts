@@ -89,6 +89,24 @@ describe('Scaleway machines', () => {
     assert.equal(fake.volumes.size, 0)
   })
 
+  it('deletes its security group when a rule on it fails', async () => {
+    const fake = fakeScaleway()
+    fake.failOn = '/rules'
+    const api = new ScalewayApi(credentials, fake.fetch)
+    await assert.rejects(
+      createScalewayServer(api, {
+        id: 'abcdef123456',
+        profileId: 'p1',
+        endsAt: 9_000,
+        commercialType: 'PLAY2-MICRO',
+        keys,
+      }),
+      /boom/,
+    )
+    assert.equal(fake.groups.size, 0)
+    assert.equal(fake.ips.size, 0)
+  })
+
   it('powers a running server off before deleting it, then its volume, IP and group, and can be repeated', async () => {
     const fake = fakeScaleway()
     const api = new ScalewayApi(credentials, fake.fetch)

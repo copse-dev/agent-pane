@@ -190,11 +190,14 @@ export async function createScalewayServer(
     ])
     const ip = await api.createIp(tags)
     note({ ipId: ip.id, address: ip.address })
-    const securityGroupId = await api.createSecurityGroup(scalewayServerName(options.id), tags, [
-      SCALEWAY_ADMIN_PORT,
-      SCALEWAY_MACHINE_SSH_PORT,
-    ])
-    note({ securityGroupId })
+    const securityGroupId = await api.createSecurityGroup(
+      scalewayServerName(options.id),
+      tags,
+      [SCALEWAY_ADMIN_PORT, SCALEWAY_MACHINE_SSH_PORT],
+      (id) => {
+        note({ securityGroupId: id })
+      },
+    )
     const server = await api.createServer({
       name: scalewayServerName(options.id),
       commercialType: options.commercialType,

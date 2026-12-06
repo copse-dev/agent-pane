@@ -340,6 +340,27 @@ describe('Copse machines', () => {
     assert.deepEqual(calls, [])
   })
 
+  it('still warns on quit of an unfinished Scaleway start when Docker does not answer', async () => {
+    records.set('machines', [
+      {
+        id: 'bbbbbbbbbbbb',
+        provider: 'scaleway',
+        createdAt: 1_000,
+        sshPort: 2222,
+        hostId: machineHostId('bbbbbbbbbbbb'),
+        state: 'starting',
+        egressRules: [],
+        idleMinutes: DEFAULT_IDLE_MINUTES,
+        endsAt: 9_000_000,
+        scaleway: { zone: 'fr-par-2' },
+      },
+    ])
+    const { docker } = fakeDocker(() => {
+      throw new Error('Cannot connect to the Docker daemon')
+    })
+    assert.match((await machines(docker).quitNotice()) ?? '', /server may keep billing/)
+  })
+
   it('says nothing on quit when Docker does not answer', async () => {
     const { docker } = fakeDocker((args) => {
       if (args[0] === 'ps') throw new Error('Cannot connect to the Docker daemon')
