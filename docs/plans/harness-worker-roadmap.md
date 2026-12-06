@@ -761,6 +761,45 @@ _Unlocks:_ hand a thread from the laptop to a cloud worker and back. _Owner:_
 A lease transition at a turn boundary, with the thread's files copied before the new holder
 takes the lease.
 
+Steps (planned 5 December 2026):
+
+The first hand-off is a thread of a project on this computer, moved to a Copse machine (R8)
+and back. Everything a placed thread does there is R3's SSH turn path; what is new is that
+one thread, not its whole project, lives on the other machine for a while, and that its
+transcript and its checkout both travel with it. Moving between two machines is a move back
+followed by a move out.
+
+1. **Placement and the lease transition.** A thread gets a placement: this computer, or a
+   machine and the folder its checkout is in there. Moving is allowed only at a turn
+   boundary: no turn running or queued, here or on the host, and no question or approval
+   waiting. The move takes the thread's writer lease here, copies the thread's files into
+   the machine's store (R3's seed, for one thread), and only then records the placement
+   and lets the lease go; the machine's copy is the writer from then on, and the laptop
+   keeps R3's mirror. A move that fails part way leaves the thread where it was: the
+   placement is written last, and a partial copy on the machine is removed. Moving back
+   waits for a boundary on the machine, takes the machine's copy if it is ahead
+   (`catchUpFromHost`), and clears the placement. The machine refuses writes for a thread
+   it no longer holds, so a late write from a turn that outlived the move cannot fork it.
+2. **The checkout travels.** The machine has no clone, and its egress may not reach the
+   repository. Moving out carries the thread's checkout in as a git bundle, the container
+   run's carry-in: the branch, its commits, and a snapshot of uncommitted changes, unpacked
+   into a checkout of the thread's own on the machine. Moving back carries out the
+   machine's commits as a bundle under `refs/copse/runs/<id>` and adopts them onto the
+   thread's branch (`adoptCarryOut`), then restores what was uncommitted there. A carry-out
+   that cannot be adopted (the branch moved here meanwhile) keeps the ref and says so,
+   rather than merging.
+3. **Turns follow the thread.** A placed thread's turns go to its machine as SSH turns
+   rooted at its checkout there, with R3's inference relay, the machine's key switch, and
+   approvals as for any SSH host. Behind Experimental, the thread's menu offers "Move to
+   machine…" (listing running machines) and "Bring back to this computer". The thread row
+   and the composer say where the turn will run. Tearing down a machine that holds a
+   thread asks to bring it back first.
+4. **Exit gate.** On a Docker machine (`COPSE_MACHINE_E2E`): a local thread with a commit
+   and an uncommitted change moves to the machine; a turn there makes a commit; the thread
+   comes back. Here, the transcript has every message once, the branch has the machine's
+   commit, and the uncommitted change is still there. A move while a turn runs is refused,
+   and moving back twice does nothing the second time.
+
 ## Dependencies at a glance
 
 ```text
