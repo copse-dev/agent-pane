@@ -91,8 +91,13 @@ describe('high-risk confirmation steps', () => {
   })
 
   it('asks the window for phone control, natively for read, nothing to deny', () => {
-    assert.equal(kind(mobileAccessStep('id', 'control')), 'window')
-    assert.equal(kind(mobileAccessStep('id', 'read')), 'native')
+    const phone = { label: 'Work phone' }
+    const control = mobileAccessStep('id-1', 'control', phone)
+    assert.deepEqual(control && 'window' in control ? control.window.rows : [], [
+      { label: 'Device', value: 'Work phone (id-1)' },
+    ])
+    assert.equal(kind(mobileAccessStep('id-1', 'read', phone)), 'native')
+    assert.equal(kind(mobileAccessStep('gone', 'control', undefined)), 'none')
     const code = '123456'
     assert.equal(kind(mobilePairingStep('control', code, 'req', true)), 'window')
     const read = mobilePairingStep('read', code, 'req', undefined)

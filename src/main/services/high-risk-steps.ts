@@ -145,9 +145,20 @@ export function providerSaveStep(
   }
 }
 
-/** Changing a paired phone's access; control lets it send prompts and approve. */
-export function mobileAccessStep(id: string, access: 'read' | 'control'): ConfirmStep {
-  if (access === 'control') return { window: mobileControlConfirmation('Paired phone') }
+/**
+ * Changing a paired phone's access; control lets it send prompts and approve.
+ * The phone is named from main's own device list, not from the renderer, and
+ * an unknown id is not offered as a grant.
+ */
+export function mobileAccessStep(
+  id: string,
+  access: 'read' | 'control',
+  device: { label: string } | undefined,
+): ConfirmStep {
+  if (!device) return null
+  if (access === 'control') {
+    return { window: mobileControlConfirmation(`${device.label} (${id})`) }
+  }
   return {
     native: {
       title: 'Change mobile device access?',

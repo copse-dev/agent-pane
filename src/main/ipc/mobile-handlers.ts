@@ -14,6 +14,7 @@ import {
   createMobileShellPairing,
   disableMobileCompanion,
   enableMobileCompanion,
+  findMobileDevice,
   getMobileCompanionState,
   recheckMobilePublicNameDns,
   registerMobilePublicName,
@@ -53,7 +54,7 @@ export function registerMobileHandlers(win: BrowserWindow): void {
   ipcMain.handle('mobile:set-device-access', async (event, ...args) => {
     assertMainFrameSender(event, win)
     const [id, access] = parseIpcArgs(mobileDeviceAccessArgsSchema, args)
-    if (!(await confirmStep(event.sender, mobileAccessStep(id, access))))
+    if (!(await confirmStep(event.sender, mobileAccessStep(id, access, findMobileDevice(id)))))
       throw new IpcValidationError('Mobile device access was not confirmed')
     setMobileDeviceAccess(id, access)
   })
