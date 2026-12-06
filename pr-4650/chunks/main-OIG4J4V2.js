@@ -91600,10 +91600,19 @@ function createTranscriptReducer(store2, hooks = {}) {
         const thread = getThreadById(store2, threadId);
         if (!thread?.messages.some((message2) => message2.id === chunk.messageId)) {
           addMessage(store2, threadId, "user", chunk.text, void 0, void 0, {
-            id: chunk.messageId
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
           });
         } else {
-          setMessagePromptContent(store2, threadId, chunk.messageId, chunk.text, void 0);
+          setMessagePromptContent(
+            store2,
+            threadId,
+            chunk.messageId,
+            chunk.text,
+            void 0,
+            void 0,
+            chunk.promptRepresentation
+          );
           store2.emit("message_done", chunk.messageId);
         }
         patchThreadAnywhere(store2, threadId, (current) => {
