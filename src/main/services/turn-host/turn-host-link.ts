@@ -177,6 +177,18 @@ export class TurnHostLink {
   private attachedWaiters: (() => void)[] = []
   /** Whether every kept write this connection was handed so far is on disk. */
   private keptWritesSaved: Promise<boolean> = Promise.resolve(true)
+  /**
+   * Settles once every live write the host sent so far has been applied (or
+   * refused). A prompt the host sends after a write waits for it: a subthread
+   * start's owner record must be here before the window sends the child its
+   * prompt, which checks it.
+   */
+  private liveWritesApplied: Promise<void> = Promise.resolve()
+  /** Writes, live or kept, being applied now; prompts wait while there are any. */
+  private writesInFlight = 0
+  /** Prompts waiting on those writes, and those the host took down meanwhile. */
+  private readonly promptsAfterWrites = new Set<string>()
+  private readonly withdrawnBeforeAsked = new Set<string>()
   private stoppedAllWaiters: (() => void)[] = []
   private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
@@ -562,9 +574,21 @@ export class TurnHostLink {
       case 'ssh-prompt':
       case 'thread-prompt':
       case 'task-call':
-      case 'ask-user':
-        this.ask(message)
+      case 'ask-user': {
+        if (this.writesInFlight === 0) {
+          this.ask(message)
+          return
+        }
+        // After the writes the host made before it asked, as it made them.
+        const connection = this.connection
+        this.promptsAfterWrites.add(message.id)
+        void Promise.all([this.liveWritesApplied, this.keptWritesSaved]).then(() => {
+          this.promptsAfterWrites.delete(message.id)
+          const withdrawn = this.withdrawnBeforeAsked.delete(message.id)
+          if (this.connection === connection && !withdrawn) this.ask(message)
+        })
         return
+      }
       case 'taken':
         // A turn the host began itself (a background command's wake): follow it.
         this.deps.onThreadTaken?.(message.projectId, message.threadId)
@@ -615,7 +639,13 @@ export class TurnHostLink {
         }
         const seq = message.seq
         if (seq === undefined) {
-          applying().catch(failed)
+          // In order: each checks its key against what the one before left.
+          const apply = (): Promise<void> => applying().catch(failed)
+          const applied = this.writesInFlight === 0 ? apply() : this.liveWritesApplied.then(apply)
+          this.writesInFlight += 1
+          this.liveWritesApplied = applied.finally(() => {
+            this.writesInFlight -= 1
+          })
           return
         }
         // A write the host kept for an app is saved once the one before it is,
@@ -623,12 +653,15 @@ export class TurnHostLink {
         // can forget it once it is on disk, and forgets every write up to the
         // one named, so say so in order, and say nothing more once one fails:
         // the next app gets it.
+        this.writesInFlight += 1
         this.keptWritesSaved = this.keptWritesSaved.then(async (allSaved) => {
           try {
             await applying()
           } catch (error) {
             failed(error)
             return false
+          } finally {
+            this.writesInFlight -= 1
           }
           if (allSaved) this.send({ t: 'store-write-saved', seq })
           return allSaved
@@ -636,6 +669,7 @@ export class TurnHostLink {
         return
       }
       case 'approval-cancel':
+        if (this.promptsAfterWrites.has(message.id)) this.withdrawnBeforeAsked.add(message.id)
         this.prompts.get(message.id)?.abort()
         this.prompts.delete(message.id)
         return

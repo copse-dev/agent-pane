@@ -904,6 +904,46 @@ describe('TurnHostLink', () => {
     assert.deepEqual(submitted, ['Check the build.'])
   })
 
+  it('puts a prompt to the window only once the writes the host made before it are saved', async () => {
+    const host = new FakeHost()
+    const order: string[] = []
+    let finishWrite: () => void = () => undefined
+    const { link: line } = link(host, {
+      applyStoreWrite: () =>
+        new Promise<void>((resolve) => {
+          order.push('write started')
+          finishWrite = (): void => {
+            order.push('write saved')
+            resolve()
+          }
+        }),
+      sendThreadPrompt: (command) => {
+        order.push(`asked ${command.text}`)
+        return Promise.resolve({ ok: true, queued: false })
+      },
+    })
+    assert.ok(await line.ensureConnected())
+    const prompt = (id: string, text: string) =>
+      ({
+        t: 'thread-prompt',
+        id,
+        projectId: 'p1',
+        threadId: 't1',
+        command: { sourceThreadId: 't1', projectId: 'p1', thread: childThread, text },
+      }) as const
+    // A subthread's owner record, then the prompt that the window checks against it.
+    host.say({ t: 'store-write', store: 'settings', changes: [{ key: 'k', value: 1 }] })
+    host.say(prompt('q1', 'first'))
+    // One the host takes down before it was asked is never asked.
+    host.say(prompt('q2', 'withdrawn'))
+    host.say({ t: 'approval-cancel', id: 'q2' })
+    await settle()
+    assert.deepEqual(order, ['write started'])
+    finishWrite()
+    await settle()
+    assert.deepEqual(order, ['write started', 'write saved', 'asked first'])
+  })
+
   it("mirrors a host turn's live command output to the terminal pane", async () => {
     const host = new FakeHost()
     const output: Array<[string, string | null]> = []
