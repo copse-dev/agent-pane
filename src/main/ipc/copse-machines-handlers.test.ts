@@ -18,6 +18,8 @@ const RECORD: MachineRecord = {
   hostId: `copse-machine-${ID}`,
   state: 'running',
   egressRules: ['github.com:443'],
+  idleMinutes: 240,
+  endsAt: 1_000 + 24 * 60 * 60 * 1000,
 }
 
 interface Setup {
