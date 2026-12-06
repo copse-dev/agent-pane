@@ -164,6 +164,23 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
   }
 }
 
+/**
+ * Whether a lower-case `host:port` rule admits a lower-case `host:port`
+ * target, as the gateway decides: exactly, or for `*.domain` any name under it.
+ */
+export function admits(rule: string, target: string): boolean {
+  const split = (value: string): [string, string] => {
+    const at = value.lastIndexOf(':')
+    return [value.slice(0, at), value.slice(at + 1)]
+  }
+  const [ruleHost, rulePort] = split(rule)
+  const [host, port] = split(target)
+  if (rulePort !== port) return false
+  if (!ruleHost.startsWith('*.')) return host === ruleHost
+  const domain = ruleHost.slice(2)
+  return host.length > domain.length + 1 && host.endsWith(`.${domain}`)
+}
+
 export class CopseMachines {
   /** One lifecycle change at a time, so two clicks never race a create and a teardown. */
   private tail: Promise<unknown> = Promise.resolve()
@@ -405,10 +422,14 @@ export class CopseMachines {
     return this.serial(async () => {
       const record = this.list().find((entry) => entry.id === id)
       if (record === undefined || record.state !== 'running') return
-      const missing = endpoints.flatMap((endpoint) => {
+      const missing: string[] = []
+      for (const endpoint of endpoints) {
         const rule = httpsRule(endpoint)
-        return rule === null || record.egressRules.includes(rule) ? [] : [rule]
-      })
+        // A rule already admitting it, a wildcard included, needs no rule of its own.
+        const covered = (rules: readonly string[]): boolean =>
+          rule !== null && rules.some((existing) => admits(existing, rule))
+        if (rule !== null && !covered(record.egressRules) && !covered(missing)) missing.push(rule)
+      }
       if (missing.length === 0) return
       await this.writeEgress(id, [...record.egressRules, ...missing])
     })
@@ -419,8 +440,14 @@ export class CopseMachines {
     const record = this.require(id)
     const seen = new Set<string>()
     const out: Array<{ target: string; reason: string; at: string }> = []
-    for (const refusal of (await dockerMachineRefusals(id, this.deps.docker)).reverse()) {
-      if (seen.has(refusal.target) || record.egressRules.includes(refusal.target)) continue
+    for (const logged of (await dockerMachineRefusals(id, this.deps.docker)).reverse()) {
+      // The gateway matches host names whatever their case, and rules are kept lower-case.
+      const refusal = { ...logged, target: logged.target.toLowerCase() }
+      if (
+        seen.has(refusal.target) ||
+        record.egressRules.some((rule) => admits(rule, refusal.target))
+      )
+        continue
       seen.add(refusal.target)
       out.push(refusal)
       if (out.length >= 20) break
