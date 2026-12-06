@@ -45,7 +45,8 @@ describe('thread placements', () => {
       branch: 'work',
       base: 'a'.repeat(40),
       snapshot: 'b'.repeat(40),
-      setAside: null,
+      parked: null,
+      back: { notice: 'From the machine: 1 commit on work.' },
     }
     const read = threadPlacements(() => [
       { projectId: 'local', threadId: 't1', hostId: 'm', root: '/m/t1', placedAt: 1, checkout },
@@ -59,7 +60,15 @@ describe('thread placements', () => {
       },
     ])
     assert.deepEqual(read, [
-      { projectId: 'local', threadId: 't1', hostId: 'm', root: '/m/t1', placedAt: 1, checkout },
+      {
+        projectId: 'local',
+        threadId: 't1',
+        hostId: 'm',
+        root: '/m/t1',
+        placedAt: 1,
+        phase: 'placed',
+        checkout,
+      },
     ])
   })
 

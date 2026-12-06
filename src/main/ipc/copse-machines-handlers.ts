@@ -27,6 +27,7 @@ import { scalewayServerName } from '../services/copse-machines/scaleway-machines
 import { formatEgressRule, parseEgressRule } from '../services/container-runtime/egress-rules.ts'
 import { storageGet, storageUpdate } from '../services/storage/storage.ts'
 import { letThreadGo, type ThreadHandOffRunner } from '../services/ssh-worker/thread-hand-off.ts'
+import type { SeededProject } from '../services/ssh-worker/ssh-worker-seed.ts'
 import {
   forgetThreadPlacement,
   threadPlacements,
@@ -67,21 +68,19 @@ const zThread = z.tuple([threadId, threadId])
 const projectSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
+  path: z.string().startsWith('/'),
   sshHost: z.string().optional(),
   missing: z.boolean().optional(),
 })
 
 /** A project on this computer, by id; an SSH project's threads already live on its host. */
-export function localProject(
-  projects: unknown,
-  projectId: string,
-): { id: string; name: string } | null {
+export function localProject(projects: unknown, projectId: string): SeededProject | null {
   if (!Array.isArray(projects)) return null
   for (const entry of projects) {
     const parsed = projectSchema.safeParse(entry)
     if (!parsed.success || parsed.data.id !== projectId) continue
     if (parsed.data.sshHost !== undefined || parsed.data.missing === true) return null
-    return { id: parsed.data.id, name: parsed.data.name }
+    return { id: parsed.data.id, name: parsed.data.name, path: parsed.data.path }
   }
   return null
 }
@@ -157,6 +156,11 @@ export interface CopseMachineThreadDependencies {
    */
   moveConsents: () => readonly string[]
   updateMoveConsents: (update: (keys: readonly string[]) => string[]) => Promise<void>
+  /**
+   * Take a let-go thread's parked changes back into its worktree; resolves
+   * where they are kept when they could not go back.
+   */
+  unpark: (placed: ThreadPlacement) => Promise<string | null>
   log: (line: string) => void
 }
 
@@ -176,7 +180,7 @@ export function moveConsentPrompt(record: MachineRecord): CopseMachineConfirmati
       : 'a Docker container on this computer'
   return {
     title: `Copy this thread’s code to Copse machine ${record.id}?`,
-    detail: `Copse copies the thread’s branch, its uncommitted changes and its history to ${where}, and its turns run there until you bring it back. Anything that runs on the machine can read them. Copse asks once for each machine.`,
+    detail: `Copse copies the thread’s branch with all of its history, its uncommitted changes (set aside on this computer until the thread comes back) and its transcript to ${where}, and its turns run there until you bring it back. Anything that runs on the machine can read them, and commands the agent runs there are not contained by this computer’s sandbox. Copse asks once for each machine.`,
     approveLabel: 'Move',
   }
 }
@@ -515,7 +519,7 @@ export function createCopseMachinesHandlers<Sender>(
     const confirmed = await deps.confirm(sender, {
       title: 'Let go of the machine this thread is on?',
       detail:
-        'The thread continues on this computer from its last copy back. Anything the machine did since then stays on the machine, and is not brought back.',
+        'The thread continues on this computer from its last copy back, and the changes set aside when it moved go back into its worktree. Anything the machine did since then, its turns, commits and uncommitted changes, stays on the machine and is not brought back.',
       approveLabel: 'Let go',
     })
     if (!confirmed) return { ok: false, error: 'declined' }
@@ -544,7 +548,7 @@ export function initCopseMachinesIpc(
   win: BrowserWindow,
   userDataPath: string,
   /** Moving threads to a machine and back (R10): the hand-off and what is busy here. */
-  threads?: Pick<CopseMachineThreadDependencies, 'handOff' | 'busyHere'>,
+  threads?: Pick<CopseMachineThreadDependencies, 'handOff' | 'busyHere' | 'unpark'>,
 ): void {
   const handlers = createCopseMachinesHandlers({
     enabled: () => getSetting<boolean>(ENABLED_SETTING, false),

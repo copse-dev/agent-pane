@@ -190,7 +190,11 @@ import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
-import { sshThreadHandOffDependencies } from './services/ssh-worker/thread-hand-off-host.ts'
+import {
+  restoreOrphanedParks,
+  sshThreadHandOffDependencies,
+  unparkPlacement,
+} from './services/ssh-worker/thread-hand-off-host.ts'
 import { bringThreadsBackFrom, threadHandOffRunner } from './services/ssh-worker/thread-hand-off.ts'
 import { admitLeasedProviders, copseMachinesFor } from './services/copse-machines/machines.ts'
 import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
@@ -221,6 +225,7 @@ import {
 import {
   forgetThreadPlacement,
   setPlacedThreadsRelease,
+  threadPlacements,
   sshTurnPlaceOf,
 } from './services/ssh-worker/thread-placements.ts'
 import { stopWorkspaceIndexWatcher } from './services/search/workspace-index-watcher.ts'
@@ -1401,11 +1406,18 @@ app
         foreignTurns.isFollowing(threadId) ||
         sshTurnHosts?.runningThreadIds().includes(threadId) === true ||
         hasBackgroundCompletionWake({ projectId, threadId }),
+      unpark: unparkPlacement,
     })
     // A machine going away brings its threads back first, while it can.
     setPlacedThreadsRelease(async (hostId) => {
       const deps = threadHandOff()
       if (deps !== null) await bringThreadsBackFrom(deps, hostId, { letGo: true })
+    }, unparkPlacement)
+    // A move out that stopped after parking a worktree's changes takes them back.
+    void restoreOrphanedParks(storageGet('projects'), threadPlacements(), (line) => {
+      console.warn(line)
+    }).catch((error: unknown) => {
+      console.warn('[hand-off] could not look for parked changes:', error)
     })
     // A move back a crash cut short runs again from the start.
     const resumedHandOff = threadHandOff()

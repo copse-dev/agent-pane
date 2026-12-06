@@ -566,6 +566,10 @@ describe('moving threads to a machine and back (R10)', () => {
           consents.splice(0, consents.length, ...update(consents))
           return Promise.resolve()
         },
+        unpark: (placed): Promise<string | null> => {
+          calls.push(`unpark:${placed.threadId}`)
+          return Promise.resolve(null)
+        },
         log: () => undefined,
       },
     })
@@ -629,7 +633,10 @@ describe('moving threads to a machine and back (R10)', () => {
     const { handlers, calls, asked, consents } = threadSetup()
     assert.equal((await handlers.moveThread('win', 'here', 't2', RECORD.hostId)).ok, true)
     assert.equal(asked.length, 1)
-    assert.match(asked[0]?.options.detail ?? '', /branch, its uncommitted changes and its history/)
+    assert.match(
+      asked[0]?.options.detail ?? '',
+      /branch with all of its history, its uncommitted changes \(set aside/,
+    )
     assert.deepEqual(consents, [`${RECORD.hostId}@${String(RECORD.createdAt)}`])
     // Asked once per machine.
     assert.equal((await handlers.moveThread('win', 'here', 't3', RECORD.hostId)).ok, true)
@@ -703,7 +710,7 @@ describe('moving threads to a machine and back (R10)', () => {
     assert.equal(busy.placements.length, 1)
     const { handlers, calls, asked, placements } = threadSetup()
     assert.deepEqual(await handlers.letThreadGo('win', 'here', 't1'), { ok: true })
-    assert.deepEqual(calls, ['forget:here:t1'])
+    assert.deepEqual(calls, ['unpark:t1', 'forget:here:t1'])
     assert.equal(asked.length, 1)
     assert.deepEqual(placements, [])
     // Nothing placed: nothing to ask.
@@ -717,7 +724,7 @@ describe('moving threads to a machine and back (R10)', () => {
       { id: 'ssh', name: 'SSH', path: '/b', sshHost: 'box' },
       { id: 'gone', name: 'Gone', path: '/c', missing: true },
     ]
-    assert.deepEqual(localProject(projects, 'here'), { id: 'here', name: 'Here' })
+    assert.deepEqual(localProject(projects, 'here'), { id: 'here', name: 'Here', path: '/a' })
     assert.equal(localProject(projects, 'ssh'), null)
     assert.equal(localProject(projects, 'gone'), null)
     assert.equal(localProject(projects, 'other'), null)

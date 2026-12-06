@@ -5,7 +5,12 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { internalGitEnv, internalGitTransport, withGitInvocationArgs } from './git-invocation.ts'
+import {
+  filterOffArgs,
+  internalGitEnv,
+  internalGitTransport,
+  withGitInvocationArgs,
+} from './git-invocation.ts'
 import { internalGit } from './internal-git-exec.ts'
 import { runCommand } from '../exec/command-runner.ts'
 import {
@@ -73,6 +78,27 @@ describe('internal Git policy', () => {
     ]) {
       assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git command/)
     }
+  })
+
+  it('admits a content filter turned off, and no filter program', () => {
+    const off = filterOffArgs(['lfs', 'a.b'])
+    assert.deepEqual(off.slice(0, 8), [
+      '-c',
+      'filter.lfs.smudge=',
+      '-c',
+      'filter.lfs.clean=',
+      '-c',
+      'filter.lfs.process=',
+      '-c',
+      'filter.lfs.required=false',
+    ])
+    assert.ok(withGitInvocationArgs([...off, 'read-tree', 'HEAD']).includes('filter.a.b.smudge='))
+    for (const setting of ['filter.x.smudge=touch /tmp/p', 'filter.x.required=true'])
+      assert.throws(
+        () => withGitInvocationArgs(['-c', setting, 'read-tree', 'HEAD']),
+        /Unsupported internal Git command/,
+      )
+    assert.throws(() => filterOffArgs(['x=y']), /cannot be turned off/)
   })
 
   it('admits cherry-pick and bundle only in the shapes run adoption and transfer use', () => {
