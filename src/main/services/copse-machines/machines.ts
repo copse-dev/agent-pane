@@ -34,6 +34,7 @@ import {
 import {
   BRING_BACK_BEFORE_END_MS,
   bringPlacedThreadsBackBeforeEnd,
+  forgetThreadsLeftOn,
   releasePlacedThreads,
 } from '../ssh-worker/thread-placements.ts'
 import { ScalewayApi, type ScalewayFetch } from './scaleway-api.ts'
@@ -160,6 +161,8 @@ export interface MachinesDependencies {
    * while it can still be reached, and let go of the rest (R10).
    */
   releaseThreads?: (hostId: string) => Promise<void>
+  /** Once a machine is gone: forget the threads a let-go left on it (R10). */
+  forgetLeftOn?: (hostId: string) => Promise<void>
   /**
    * Bring a running machine's threads back as it nears its end time, while
    * its watchdog has not yet stopped it (R10).
@@ -253,6 +256,7 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
     },
     forgetHostKeys: forgetSshHostKeys,
     releaseThreads: (hostId) => releasePlacedThreads(hostId),
+    forgetLeftOn: forgetThreadsLeftOn,
     bringThreadsBackBeforeEnd: (hostId, endsAt) => bringPlacedThreadsBackBeforeEnd(hostId, endsAt),
     now: Date.now,
     scalewaySecret: {
@@ -465,6 +469,7 @@ export class CopseMachines {
     if (owned || removed.host) this.deps.forgetHostKeys(hostId)
     await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
     this.save(this.list().filter((record) => record.id !== id))
+    await this.deps.forgetLeftOn?.(hostId)
   }
 
   private adminTarget(record: MachineRecord): RemoteDockerTarget {
@@ -984,6 +989,9 @@ export class CopseMachines {
           ),
         )
         done.push(read.id)
+        await attempt(`forget threads left on ${read.id}`, async () => {
+          await this.deps.forgetLeftOn?.(machineHostId(read.id))
+        })
       }
     })
     // Inside `serial`, so a start that has made its IP but not yet its server is never swept.

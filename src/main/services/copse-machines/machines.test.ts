@@ -235,6 +235,34 @@ describe('Copse machines', () => {
     assert.ok(!calls.some((args) => args[0] === 'rm'), 'no container was removed')
   })
 
+  it('forgets what a let-go left on a machine only once the machine is gone', async () => {
+    let failing = false
+    const { docker } = fakeDocker((args) => {
+      if (failing && args[0] === 'rm') throw new Error('Cannot connect to the Docker daemon')
+      return ''
+    })
+    const events: string[] = []
+    const service = machines(docker, {
+      releaseThreads: (hostId) => {
+        events.push(`release ${hostId}`)
+        return Promise.resolve()
+      },
+      forgetLeftOn: (hostId) => {
+        events.push(`forget left on ${hostId}`)
+        return Promise.resolve()
+      },
+    })
+    const record = await service.start()
+    const hostId = machineHostId(record.id)
+    failing = true
+    await assert.rejects(service.teardown(record.id))
+    // The delete failed and the machine still runs: what was left on it stays guarded.
+    assert.deepEqual(events, [`release ${hostId}`])
+    failing = false
+    await service.teardown(record.id)
+    assert.deepEqual(events, [`release ${hostId}`, `release ${hostId}`, `forget left on ${hostId}`])
+  })
+
   it('treats resources already gone as torn down', async () => {
     let gone = false
     const { docker } = fakeDocker((args) => {
