@@ -2,7 +2,6 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { threadAccessApproval } from '@shared/approval-copy.ts'
 import { getActiveRunThread } from '../active-run-identity.ts'
 import { currentThreadExecutionContext } from '../thread-execution-context-store.ts'
-import type { ApprovalRequest } from '../approval.ts'
 import { getSetting, updateSetting } from '../storage/settings.ts'
 
 export type ThreadAccess = 'read' | 'send' | 'orchestrate'
@@ -39,8 +38,20 @@ export function threadAccessFromCause(cause: string | undefined): ThreadAccess |
   }
 }
 
+/**
+ * The approval that asks for a thread access, as `requestApproval` takes it.
+ * Spelled out rather than imported, so this module stays clear of the
+ * approval service's graph, which stdout-protocol workers reach through it.
+ */
+type ThreadAccessRequest = ReturnType<typeof threadAccessApproval> & {
+  type: 'mcp'
+  cause: 'thread-read-access' | 'thread-send-access' | 'thread-orchestration-access'
+  scope: string
+  subject: string
+}
+
 /** The approval that asks for a thread access: the app's own wording and identity. */
-export function threadAccessRequest(access: ThreadAccess): ApprovalRequest {
+export function threadAccessRequest(access: ThreadAccess): ThreadAccessRequest {
   return {
     ...threadAccessApproval(access),
     type: 'mcp',
