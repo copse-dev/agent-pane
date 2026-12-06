@@ -352,6 +352,7 @@ import {
 import { recoverIsolatedDesktops } from './services/isolated-desktop/desktop-recovery.ts'
 import { stopAllIsolatedDesktops } from './services/isolated-desktop/desktop-service.ts'
 import {
+  setTurnHostCodeCells,
   stopAllCodeCellContainers,
   syncCodeCellPool,
 } from './services/code-mode/code-mode-service.ts'
@@ -1534,6 +1535,16 @@ app
       return (await hostLink.process('logs', processId, owner))?.logs ?? null
     })
     disposeContainerRunSupervisor = getContainerRunService().installSupervisor(taskSupervisor)
+    // A turn the host runs keeps its code cells in the host's own pool, which
+    // archive, delete and turning code mode off reach over the line.
+    setTurnHostCodeCells({
+      discard: (owner) => {
+        attachedHostLink()?.discardCodeCells(owner)
+      },
+      stopAll: () => {
+        attachedHostLink()?.stopCodeCells()
+      },
+    })
     // Code mode keeps one spare container warm while its setting is on. In the
     // background: a missing engine or a first image build must not hold start-up.
     void syncCodeCellPool().catch((error: unknown) => {

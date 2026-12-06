@@ -302,6 +302,23 @@ describe('TurnHostLink', () => {
     assert.equal(dispatched(host), 0)
   })
 
+  it("passes a thread's archive and code mode turned off to a host already up, never starting one", async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host)
+    const codeCells = (): AppToHost[] =>
+      host.sent.filter((m) => m.t === 'discard-code-cells' || m.t === 'stop-code-cells')
+    line.discardCodeCells({ projectId: 'p1', threadId: 't1' })
+    line.stopCodeCells()
+    assert.equal(host.connections, 0, 'no host started for them')
+    assert.ok(await line.ensureConnected())
+    line.discardCodeCells({ projectId: 'p1', threadId: 't1' })
+    line.stopCodeCells()
+    assert.deepEqual(codeCells(), [
+      { t: 'discard-code-cells', projectId: 'p1', threadId: 't1' },
+      { t: 'stop-code-cells' },
+    ])
+  })
+
   it('stops host turns for a quit and waits for them to end', async () => {
     const host = new FakeHost()
     let endTurn = (): void => undefined

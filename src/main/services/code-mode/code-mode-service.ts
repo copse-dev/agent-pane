@@ -7,7 +7,9 @@
  *
  * This module owns the process's one {@link CodeCellPool} and the entry points
  * the rest of the app calls: the setting's sync, a thread's archive or delete,
- * and quit.
+ * and quit. A turn that runs in the resident turn host calls `run_code` there,
+ * and its cells live in the host's own pool: archive, delete and turning the
+ * setting off reach that one through {@link setTurnHostCodeCells}.
  */
 import { getSetting } from '../storage/settings.ts'
 import {
@@ -84,6 +86,19 @@ async function sweepCodeCellContainers(): Promise<void> {
 
 let pool: CodeCellPool | null = null
 
+/** The profile's turn host, when the app has a line to it; each call sends and returns. */
+export interface TurnHostCodeCells {
+  discard: (owner: CodeCellOwner) => void
+  stopAll: () => void
+}
+
+let turnHost: TurnHostCodeCells | null = null
+
+/** Pass the turn host's code cells on to it from here on (null: stop). Set by the app only. */
+export function setTurnHostCodeCells(next: TurnHostCodeCells | null): void {
+  turnHost = next
+}
+
 export function getCodeCellPool(): CodeCellPool {
   pool ??= new CodeCellPool({
     start: startCodeCellContainer,
@@ -100,24 +115,29 @@ export function getCodeCellPool(): CodeCellPool {
 
 /**
  * Match the pool to the setting: on keeps a spare container warm, off removes
- * every code-cell container. Called at start-up and when the setting changes.
+ * every code-cell container, the turn host's too. Called at start-up and when
+ * the setting changes. The host starts its own pool on its first `run_code`.
  */
 export async function syncCodeCellPool(): Promise<void> {
   if (codeModeEnabled()) {
     getCodeCellPool().enable()
     return
   }
+  turnHost?.stopAll()
   await pool?.disable()
 }
 
-/** Remove a thread's container, when it has one: on archive and delete. */
+/** Remove a thread's container, when it has one, here and in the turn host: on archive and delete. */
 export async function discardCodeCellContainer(owner: CodeCellOwner): Promise<void> {
+  turnHost?.discard(owner)
   await pool?.discard(owner)
 }
 
 /**
  * Remove every code-cell container and start no more: on quit. Waits only for
  * containers that are up; one still starting is removed as soon as it is.
+ * The turn host's stay with the turns a quit leaves it, and go with a quit
+ * that keeps none (`stop-all`) or when the host exits.
  */
 export async function stopAllCodeCellContainers(): Promise<void> {
   await pool?.disable()

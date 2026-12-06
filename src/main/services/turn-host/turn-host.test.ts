@@ -795,6 +795,51 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("removes its turns' code containers as the app asks, and after a quit's turns", async () => {
+    const agentsStopped = Promise.withResolvers<undefined>()
+    const calls: string[] = []
+    const logged: string[] = []
+    let failNext = false
+    const { host: turnHost } = host({
+      log: (line) => {
+        logged.push(line)
+        changes.poke()
+      },
+      stopAgentTurns: () => agentsStopped.promise,
+      codeCells: {
+        discard: (owner): Promise<void> => {
+          calls.push(`discard ${owner.projectId}/${owner.threadId}`)
+          return Promise.resolve()
+        },
+        stopAll: (): Promise<void> => {
+          calls.push('stop all')
+          changes.poke()
+          if (!failNext) return Promise.resolve()
+          failNext = false
+          return Promise.reject(new Error('engine gone'))
+        },
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    peer.sent.length = 0
+    turnHost.handle({ t: 'discard-code-cells', projectId: 'p1', threadId: 't1' }, peer.client)
+    failNext = true
+    turnHost.handle({ t: 'stop-code-cells' }, peer.client)
+    assert.deepEqual(calls, ['discard p1/t1', 'stop all'])
+    assert.deepEqual(peer.sent, [], 'neither has an answer')
+    await until(() => logged.some((line) => line.includes('engine gone')), 'the failure logged')
+
+    // A quit that keeps no turns removes them once nothing runs here.
+    turnHost.handle({ t: 'stop-all', reason: 'quit' }, peer.client)
+    await Promise.resolve()
+    assert.deepEqual(calls, ['discard p1/t1', 'stop all'], 'not while the agents still stop')
+    agentsStopped.resolve(undefined)
+    await until(() => peer.sent.some((m) => m.t === 'stopped-all'), 'stopped-all')
+    assert.deepEqual(calls, ['discard p1/t1', 'stop all', 'stop all'])
+    turnHost.dispose()
+  })
+
   it("stops the agents' own turns for a quit, and says so only once they stopped", async () => {
     const agentsStopped = Promise.withResolvers<undefined>()
     let asked = 0

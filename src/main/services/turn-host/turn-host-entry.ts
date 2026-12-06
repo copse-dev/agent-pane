@@ -167,6 +167,7 @@ async function serveProfile(
     { setAgentInitiatedTurnAuthority },
     { setAcpSessionElsewhere },
     { setAcpToolCompletionHandler },
+    { codeModeEnabled, discardCodeCellContainer, stopAllCodeCellContainers },
   ] = await Promise.all([
     import('../workspace.ts'),
     import('../skills/skills-registry.ts'),
@@ -179,6 +180,7 @@ async function serveProfile(
     import('../acp/agent-initiated-turn.ts'),
     import('../acp/acp-session-owner.ts'),
     import('../acp/tool-completion.ts'),
+    import('../code-mode/code-mode-service.ts'),
   ])
   // As the app does when its window selects a project or toggles a plugin
   // (workspace-handlers.ts, plugin-handlers.ts).
@@ -241,6 +243,13 @@ async function serveProfile(
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()
+      // Code mode was turned off: a turn that ran here on the profile read
+      // before may have started cells after the app said so (`stop-code-cells`).
+      if (!codeModeEnabled()) {
+        void stopAllCodeCellContainers().catch((error: unknown) => {
+          log(`could not remove the code containers: ${String(error)}`)
+        })
+      }
       // The app switched projects: what the turns see comes from the new root.
       const pluginsChanged = await getPluginService().applyPersistedEnablement()
       if (rereadPersistedWorkspaceRoot() !== before || pluginsChanged) await workspaceChanged()
@@ -253,6 +262,7 @@ async function serveProfile(
     handedBack: async (): Promise<void> => {
       await Promise.all([schedules?.settled(), mobile?.handBack()])
     },
+    codeCells: { discard: discardCodeCellContainer, stopAll: stopAllCodeCellContainers },
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.
