@@ -146,6 +146,23 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
   }
 }
 
+/**
+ * Whether a lower-case `host:port` rule admits a lower-case `host:port`
+ * target, as the gateway decides: exactly, or for `*.domain` any name under it.
+ */
+export function admits(rule: string, target: string): boolean {
+  const split = (value: string): [string, string] => {
+    const at = value.lastIndexOf(':')
+    return [value.slice(0, at), value.slice(at + 1)]
+  }
+  const [ruleHost, rulePort] = split(rule)
+  const [host, port] = split(target)
+  if (rulePort !== port) return false
+  if (!ruleHost.startsWith('*.')) return host === ruleHost
+  const domain = ruleHost.slice(2)
+  return host.length > domain.length + 1 && host.endsWith(`.${domain}`)
+}
+
 export class CopseMachines {
   /** One lifecycle change at a time, so two clicks never race a create and a teardown. */
   private tail: Promise<unknown> = Promise.resolve()
@@ -364,7 +381,11 @@ export class CopseMachines {
     for (const logged of (await dockerMachineRefusals(id, this.deps.docker)).reverse()) {
       // The gateway matches host names whatever their case, and rules are kept lower-case.
       const refusal = { ...logged, target: logged.target.toLowerCase() }
-      if (seen.has(refusal.target) || record.egressRules.includes(refusal.target)) continue
+      if (
+        seen.has(refusal.target) ||
+        record.egressRules.some((rule) => admits(rule, refusal.target))
+      )
+        continue
       seen.add(refusal.target)
       out.push(refusal)
       if (out.length >= 20) break

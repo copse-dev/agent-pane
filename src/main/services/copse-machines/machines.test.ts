@@ -16,6 +16,7 @@ import {
   machineHostId,
   profileIdFor,
   type MachinesDependencies,
+  admits,
 } from './machines.ts'
 
 /** A Docker that records what it was asked and answers from a script. */
@@ -468,6 +469,7 @@ describe('Copse machine egress', () => {
         reason: "not on this machine's allowlist",
       },
       { at: '2', kind: 'admitted', target: 'github.com:443' },
+      { at: '2', kind: 'refused', target: 'Raw.GitHubUserContent.com:443', reason: 'x' },
       { at: '3', kind: 'refused', target: 'github.com:443', reason: 'x' },
       { at: '3', kind: 'refused', target: 'GitHub.com:443', reason: 'x' },
       {
@@ -486,5 +488,16 @@ describe('Copse machine egress', () => {
       (await machines.refusals(id)).map((refusal) => [refusal.target, refusal.at]),
       [['a.example:443', '4']],
     )
+  })
+})
+
+describe('admits', () => {
+  it('matches a rule as the gateway does', () => {
+    assert.equal(admits('github.com:443', 'github.com:443'), true)
+    assert.equal(admits('github.com:443', 'github.com:80'), false)
+    assert.equal(admits('*.example.com:443', 'api.example.com:443'), true)
+    assert.equal(admits('*.example.com:443', 'example.com:443'), false)
+    assert.equal(admits('*.example.com:443', 'evilexample.com:443'), false)
+    assert.equal(admits('*.example.com:443', 'api.example.com:80'), false)
   })
 })
