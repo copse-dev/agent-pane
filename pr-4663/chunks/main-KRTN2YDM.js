@@ -204,12 +204,14 @@ import {
   init_automations,
   init_automations_plugin,
   init_background_threads,
+  init_chatgpt_plan,
   init_chatgpt_plan_section,
   init_clamp,
   init_composite_intellect,
   init_confirmation_declined,
   init_context_menu,
   init_context_window_advice,
+  init_copse_machines,
   init_copse_machines_section,
   init_copse_tool_call,
   init_custom_providers_section,
@@ -250,6 +252,7 @@ import {
   init_perf,
   init_persistence,
   init_plugin_manifest,
+  init_plugin_model,
   init_product_announcement_dialog,
   init_projects,
   init_prompt_attachments,
@@ -296,6 +299,7 @@ import {
   isAutomationPendingStart,
   isBestValueChatModel,
   isBlankThread,
+  isChatGptPlanModel,
   isConfirmationDeclined,
   isCopseServerName,
   isCopseToolCall,
@@ -307,6 +311,7 @@ import {
   isProjectSwitchInFlight,
   isRasterImagePath,
   isReasoningLevel,
+  isRemoteAgentModel,
   isReviewerInputCall,
   isRightPanelMaximized,
   isRightPanelPosition,
@@ -377,6 +382,7 @@ import {
   parseAcpModel,
   parseAcpModelSelection,
   parseGithubPrUrl,
+  parsePluginModelSelection,
   parseRemoteAgentModel,
   parseRemoteAgentModelSelection,
   parseThreadProposal,
@@ -481,6 +487,7 @@ import {
   syncAgentActivity,
   syncFilesPaneDom,
   takeSendNowAbort,
+  threadNoticeText,
   threadPrRelationships,
   threadProposalFileSummary,
   threadProposalStatus,
@@ -498,7 +505,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-DBUHCSLE.js";
+} from "./chunk-LYEVXSUA.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -4075,25 +4082,45 @@ function whyThreadCannotMove(facts) {
     return "This thread has queued prompts. Send or remove them first.";
   return null;
 }
+function whyModelCannotMove(model) {
+  if (model === void 0 || model === "") return null;
+  if (isChatGptPlanModel(model))
+    return "Its model signs in with a ChatGPT plan, which runs only on this computer. Pick another model first.";
+  if (parsePluginModelSelection(model) !== null)
+    return "Its model comes from a plugin, which runs only on this computer. Pick another model first.";
+  if (isRemoteAgentModel(model))
+    return "It runs on a remote agent, which a Copse machine does not connect to.";
+  return null;
+}
 var init_thread_movable = __esm({
   "src/shared/thread-movable.ts"() {
+    init_chatgpt_plan();
+    init_plugin_model();
+    init_remote_agent();
   }
 });
 
 // src/renderer/views/thread-machine-placement.ts
 function keyOf(list) {
   return list.map(
-    (entry) => `${entry.projectId}/${entry.threadId}@${entry.hostId}:${String(entry.comingBack)}:${entry.machine?.state ?? "gone"}`
+    (entry) => `${entry.projectId}/${entry.threadId}@${entry.hostId}:${String(entry.comingBack)}:${String(entry.handing)}:${entry.machine?.state ?? "gone"}`
   ).join("\n");
+}
+async function showThreadNotices(api2) {
+  const notices = await api2.takeThreadNotices().catch(() => []);
+  for (const notice of notices) showToast(threadNoticeText(notice), { durationMs: NOTICE_TOAST_MS });
 }
 function refreshThreadPlacements(api2) {
   pending ??= Promise.all([
     api2.copseMachines.threadPlacements().catch(() => placements),
-    api2.settings.get("copseMachinesEnabled").catch(() => false)
-  ]).then(([next, enabled]) => {
+    api2.settings.get("copseMachinesEnabled").catch(() => false),
+    api2.settings.get("model").catch(() => void 0),
+    showThreadNotices(api2.copseMachines)
+  ]).then(([next, enabled, model]) => {
     const changed = keyOf(placements) !== keyOf(next) || machinesOn !== (enabled === true);
     placements = next;
     machinesOn = enabled === true;
+    defaultModel = typeof model === "string" ? model : void 0;
     if (changed) for (const listener of listeners) listener();
   }).finally(() => {
     pending = null;
@@ -4123,14 +4150,25 @@ function placementLabels(placement) {
 function errorText(error) {
   return error instanceof Error ? error.message : String(error);
 }
-async function hand(api2, doing, done, run4) {
+function handKey(projectId, threadId) {
+  return `${projectId}/${threadId}`;
+}
+function handingThread(projectId, threadId) {
+  return handingHere.has(handKey(projectId, threadId)) || threadPlacementOf(projectId, threadId)?.handing === true;
+}
+async function hand(api2, thread, doing, done, run4) {
+  const key = handKey(thread.projectId, thread.threadId);
+  handingHere.add(key);
+  for (const listener of listeners) listener();
   const dismiss = showToast(doing, { durationMs: HAND_TOAST_MS });
   const result = await run4().catch((error) => ({
     ok: false,
     error: errorText(error)
   }));
+  handingHere.delete(key);
   dismiss();
   await refreshThreadPlacements(api2);
+  for (const listener of listeners) listener();
   if (result.ok) showToast(result.notice === void 0 ? done : `${done} ${result.notice}`);
   else if (result.error !== "declined") showToast(result.error, { variant: "error" });
   return result;
@@ -4182,6 +4220,7 @@ async function chooseMachine(api2, projectId, threadId, x2, y2) {
     ...machineChoices(view, taken, Date.now(), (hostId) => {
       void hand(
         api2,
+        { projectId, threadId },
         "Moving the thread to the machine\u2026",
         "The thread is on the machine now.",
         () => api2.copseMachines.moveThread(projectId, threadId, hostId)
@@ -4191,7 +4230,8 @@ async function chooseMachine(api2, projectId, threadId, x2, y2) {
 }
 function placedEntries(api2, placement, running) {
   const { projectId, threadId, machine, hostId } = placement;
-  const busy = running ? { disabled: true, detail: TURN_RUNS } : {};
+  const busy = handingThread(projectId, threadId) ? { disabled: true, detail: HANDING } : running ? { disabled: true, detail: TURN_RUNS } : {};
+  const thread = { projectId, threadId };
   const entries = [
     {
       label: "Bring back to this computer",
@@ -4199,6 +4239,7 @@ function placedEntries(api2, placement, running) {
       onSelect: () => {
         void hand(
           api2,
+          thread,
           "Bringing the thread back\u2026",
           "The thread is back on this computer.",
           () => api2.copseMachines.bringThreadBack(projectId, threadId)
@@ -4216,6 +4257,7 @@ function placedEntries(api2, placement, running) {
       onSelect: () => {
         void hand(
           api2,
+          thread,
           "Starting the machine\u2026",
           "The machine is running again.",
           () => api2.copseMachines.resume(machine.id)
@@ -4231,6 +4273,7 @@ function placedEntries(api2, placement, running) {
       onSelect: () => {
         void hand(
           api2,
+          thread,
           "Letting go of the machine\u2026",
           "The thread continues on this computer.",
           () => api2.copseMachines.letThreadGo(projectId, threadId)
@@ -4245,7 +4288,7 @@ function threadMachineMenuEntries(api2, project, thread, at2) {
   if (placement !== null) return placedEntries(api2, placement, running);
   if (!at2.canMutate || !machinesOn || project.sshHost !== void 0 || project.missing === true)
     return [];
-  const cannot = whyThreadCannotMove({ meta: thread, agentSession: false, containerRun: false }) ?? (running ? TURN_RUNS : null);
+  const cannot = whyThreadCannotMove({ meta: thread, agentSession: false, containerRun: false }) ?? whyModelCannotMove(thread.model ?? defaultModel) ?? (handingThread(project.id, thread.id) ? HANDING : running ? TURN_RUNS : null);
   return [
     {
       label: "Move to machine\u2026",
@@ -4258,21 +4301,25 @@ function threadMachineMenuEntries(api2, project, thread, at2) {
     }
   ];
 }
-var MIN_LEFT_MS, HAND_TOAST_MS, placements, machinesOn, pending, unreachable, listeners, TURN_RUNS;
+var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, unreachable, listeners, TURN_RUNS, HANDING;
 var init_thread_machine_placement = __esm({
   "src/renderer/views/thread-machine-placement.ts"() {
+    init_copse_machines();
     init_thread_movable();
     init_context_menu();
     init_copse_machines_section();
     init_toast();
     MIN_LEFT_MS = 60 * 6e4;
     HAND_TOAST_MS = 15 * 6e4;
+    NOTICE_TOAST_MS = 6e4;
     placements = [];
     machinesOn = false;
+    handingHere = /* @__PURE__ */ new Set();
     pending = null;
     unreachable = /* @__PURE__ */ new Set();
     listeners = /* @__PURE__ */ new Set();
     TURN_RUNS = "Wait for this thread\u2019s turn to finish.";
+    HANDING = "Moving\u2026";
   }
 });
 
@@ -91883,10 +91930,19 @@ function createTranscriptReducer(store2, hooks = {}) {
         const thread = getThreadById(store2, threadId);
         if (!thread?.messages.some((message2) => message2.id === chunk.messageId)) {
           addMessage(store2, threadId, "user", chunk.text, void 0, void 0, {
-            id: chunk.messageId
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
           });
         } else {
-          setMessagePromptContent(store2, threadId, chunk.messageId, chunk.text, void 0);
+          setMessagePromptContent(
+            store2,
+            threadId,
+            chunk.messageId,
+            chunk.text,
+            void 0,
+            void 0,
+            chunk.promptRepresentation
+          );
           store2.emit("message_done", chunk.messageId);
         }
         patchThreadAnywhere(store2, threadId, (current) => {

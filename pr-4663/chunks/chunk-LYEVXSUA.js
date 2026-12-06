@@ -32357,6 +32357,9 @@ function parseChatGptPlanModel(value) {
   if (!selection2.agent || !selection2.id) throw new Error("Choose a ChatGPT account and model.");
   return { clientId: selection2.agent, model: selection2.id };
 }
+function isChatGptPlanModel(value) {
+  return parseModelSelection(value).namespace === "chatgpt-plan";
+}
 var init_chatgpt_plan = __esm({
   "packages/llm/src/chatgpt-plan.ts"() {
     init_model_selection();
@@ -44408,6 +44411,9 @@ function parseRemoteAgentModelSelection(model) {
   if (!isRemoteAgentProvider(provider)) return null;
   return selection2.id ? { provider, model: selection2.id } : { provider };
 }
+function isRemoteAgentModel(model) {
+  return parseRemoteAgentModelSelection(model) !== null;
+}
 function parseRemoteAgentModel(model) {
   return parseRemoteAgentModelSelection(model)?.provider ?? null;
 }
@@ -47761,6 +47767,9 @@ var init_ssh_workspace_section = __esm({
 });
 
 // src/shared/copse-machines.ts
+function threadNoticeText(notice) {
+  return notice.title === null || notice.title === "" ? notice.text : `\u201C${notice.title}\u201D: ${notice.text}`;
+}
 var SCALEWAY_MACHINE_ZONES;
 var init_copse_machines = __esm({
   "src/shared/copse-machines.ts"() {
@@ -47808,6 +47817,11 @@ function costText(machine, now) {
   }
   const sofar = hourly * Math.max(0, now - machine.createdAt) / 36e5;
   return `About \u20AC${hourly.toFixed(3)} an hour for the server, \u20AC${sofar.toFixed(2)} so far, plus its IP and volume. Billed until Copse deletes it, halted or not`;
+}
+function mayStillBillText(machine) {
+  if (machine.provider !== "scaleway" || machine.state !== "failed") return null;
+  if (machine.scaleway?.cleaned === true) return null;
+  return "Its server may still bill: Copse could not delete it yet, and tries again while open.";
 }
 function consoleText(machine) {
   if (machine.provider !== "scaleway") return null;
@@ -47943,6 +47957,7 @@ function createCopseMachinesSection(api, opts = {}) {
     scaleway.root
   );
   let busy = false;
+  const unreachable = /* @__PURE__ */ new Set();
   const act = async (label, work) => {
     if (busy) return;
     busy = true;
@@ -47994,9 +48009,30 @@ function createCopseMachinesSection(api, opts = {}) {
     actions.querySelector(".copse-machine-resume")?.addEventListener("click", () => {
       void act("Starting\u2026", () => api.copseMachines.resume(machine.id));
     });
+    if (machine.provider === "scaleway" && unreachable.has(machine.id)) {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-forget" },
+          "Forget this machine"
+        )
+      );
+    }
     actions.querySelector(".copse-machine-teardown")?.addEventListener("click", () => {
-      void act("Tearing down\u2026", () => api.copseMachines.teardown(machine.id));
+      void act("Tearing down\u2026", async () => {
+        const result = await api.copseMachines.teardown(machine.id);
+        if (!result.ok && result.error !== "declined" && machine.provider === "scaleway")
+          unreachable.add(machine.id);
+        const notices = await api.copseMachines.takeThreadNotices().catch(() => []);
+        for (const notice of notices)
+          showToast(threadNoticeText(notice), { durationMs: TEARDOWN_NOTICE_MS });
+        return result;
+      });
     });
+    actions.querySelector(".copse-machine-forget")?.addEventListener("click", () => {
+      void act("Forgetting\u2026", () => api.copseMachines.forget(machine.id));
+    });
+    const bills = mayStillBillText(machine);
     return el(
       "div",
       { class: "copse-machine-row", "data-machine-id": machine.id },
@@ -48007,13 +48043,14 @@ function createCopseMachinesSection(api, opts = {}) {
         `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on ${machine.scaleway?.address ?? "127.0.0.1"}:${String(machine.sshPort)}`
       ),
       el("p", { class: "field-hint copse-machine-limits" }, limitsText(machine, now)),
+      ...bills ? [el("p", { class: "field-hint copse-machine-bills" }, bills)] : [],
       ...where ? [el("p", { class: "field-hint copse-machine-console" }, where)] : [],
       ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
-      egress(machine),
+      egress(machine, view.enabled),
       actions
     );
   };
-  const egress = (machine) => {
+  const egress = (machine, editable) => {
     const allowed = el("ul", { class: "copse-machine-allowed" });
     for (const rule of machine.egressRules) {
       const remove = el(
@@ -48028,7 +48065,7 @@ function createCopseMachinesSection(api, opts = {}) {
       remove.addEventListener("click", () => {
         void act("Saving\u2026", () => api.copseMachines.disallow(machine.id, rule));
       });
-      allowed.append(el("li", {}, el("code", {}, rule), " ", remove));
+      allowed.append(el("li", {}, el("code", {}, rule), ...editable ? [" ", remove] : []));
     }
     const refused = el("ul", { class: "copse-machine-refused" });
     const refusedBlock = el(
@@ -48037,7 +48074,7 @@ function createCopseMachinesSection(api, opts = {}) {
       el("p", { class: "field-hint" }, "Refused lately:"),
       refused
     );
-    if (machine.state === "running" && machine.gateway === "running") {
+    if (editable && machine.state === "running" && machine.gateway === "running") {
       void api.copseMachines.refusals(machine.id).then((refusals) => {
         refused.replaceChildren(
           ...refusals.map((refusal) => {
@@ -48152,12 +48189,14 @@ function createCopseMachinesSection(api, opts = {}) {
   });
   return { root, refresh };
 }
-var STATE_TEXT;
+var TEARDOWN_NOTICE_MS, STATE_TEXT;
 var init_copse_machines_section = __esm({
   "src/renderer/views/setup/copse-machines-section.ts"() {
     init_copse_machines();
+    init_toast();
     init_helpers();
     init_inline_status();
+    TEARDOWN_NOTICE_MS = 6e4;
     STATE_TEXT = {
       starting: "Starting",
       running: "Running",
@@ -76866,6 +76905,8 @@ export {
   agentProfilesSchema,
   findAgentProfile,
   init_agent_profiles,
+  isChatGptPlanModel,
+  init_chatgpt_plan,
   getIntellectScore,
   init_model_intellect,
   getLocalModelCapability,
@@ -76875,6 +76916,7 @@ export {
   init_composite_intellect,
   DEFAULT_CURSOR_AGENT_BASE_URL,
   parseRemoteAgentModelSelection,
+  isRemoteAgentModel,
   parseRemoteAgentModel,
   remoteAgentGroupLabel,
   init_remote_agent,
@@ -76888,6 +76930,8 @@ export {
   parseAcpModelSelection,
   isAcpModel,
   init_acp,
+  parsePluginModelSelection,
+  init_plugin_model,
   MATCH_PROMPT_MODEL_SELECTOR,
   BEST_INTELLECT_MODEL_SELECTOR,
   BEST_LOCAL_MODEL_SELECTOR,
@@ -76913,6 +76957,8 @@ export {
   mountModelPicker,
   mountModelSelectPicker,
   init_model_picker,
+  threadNoticeText,
+  init_copse_machines,
   machineTitle,
   init_copse_machines_section,
   formatUsd,

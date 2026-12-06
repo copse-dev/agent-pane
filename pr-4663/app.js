@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-DBUHCSLE.js";
+} from "./chunks/chunk-LYEVXSUA.js";
 import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -6696,13 +6696,15 @@ function createDemoApi(scenario2, options = {}) {
       stop: () => resolved({ ok: false, error: "Not available in the demo" }),
       resume: () => resolved({ ok: false, error: "Not available in the demo" }),
       teardown: () => resolved({ ok: false, error: "Not available in the demo" }),
+      forget: () => resolved({ ok: false, error: "Not available in the demo" }),
       refusals: () => resolved([]),
       allow: () => resolved({ ok: false, error: "Not available in the demo" }),
       disallow: () => resolved({ ok: false, error: "Not available in the demo" }),
       threadPlacements: () => resolved([]),
       moveThread: () => resolved({ ok: false, error: "Not available in the demo" }),
       bringThreadBack: () => resolved({ ok: true }),
-      letThreadGo: () => resolved({ ok: true })
+      letThreadGo: () => resolved({ ok: true }),
+      takeThreadNotices: () => resolved([])
     },
     machines: {
       state: () => resolved({
@@ -7705,7 +7707,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-D3FHNEID.js").then(async (main) => {
+    void import("./chunks/main-KRTN2YDM.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
