@@ -457,7 +457,7 @@ async function boot(): Promise<void> {
   })
   api.menu.onShowTerminal(() => {
     ensureLayout()
-    openRightPanelWithWorkspace(store, api, 'terminal')
+    store.emit('request_full_access_terminal')
   })
   api.menu.onShowChanges(() => {
     ensureLayout()

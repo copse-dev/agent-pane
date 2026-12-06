@@ -6,7 +6,14 @@ import { getRegisteredSetting, setSettings } from './settings.ts'
 
 export const settingsUpdateSchema = z
   .strictObject(RENDERER_WRITABLE_SETTING_SCHEMAS)
-  .omit({ trustedSshHosts: true, trustedPackageRegistries: true, productionTargets: true })
+  .omit({
+    trustedSshHosts: true,
+    trustedPackageRegistries: true,
+    productionTargets: true,
+    // This one desktop preference uses settings:set. Keep the closed, versioned
+    // settings:update payload compatible with existing peers.
+    protectedConfirmationsEnabled: true,
+  })
   .extend({
     roleAssignments: RENDERER_WRITABLE_SETTING_SCHEMAS.roleModels,
   })

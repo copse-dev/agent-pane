@@ -3321,9 +3321,19 @@ export function mobileRunId(threadId: string): string | null {
   return id
 }
 
+let mobileRunStopper: ((threadId: string) => void) | null = null
+
+/**
+ * How a phone's Stop ends a turn. A turn host sets its own, so the Stop ends
+ * a host turn as the app's Stop does (a staged edit waiting included).
+ */
+export function setMobileRunStopper(next: ((threadId: string) => void) | null): void {
+  mobileRunStopper = next
+}
+
 export function stopMobileRun(threadId: string, runId: string): boolean {
   if (mobileRunId(threadId) !== runId) return false
-  abortAgent(threadId)
+  ;(mobileRunStopper ?? abortAgent)(threadId)
   return true
 }
 

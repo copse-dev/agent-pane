@@ -10,7 +10,9 @@ import {
   AgentDispatcher,
   defaultAgentDispatcherDependencies,
   type AgentDispatcherDependencies,
+  type AgentDispatchRequest,
 } from '../agent-dispatcher.ts'
+import type { AgentHost } from '@copse/agent/agent-host.ts'
 import { abortAgent } from '../agent-service.ts'
 import type { AcpToolContinuation } from '../acp/tool-completion.ts'
 import { runWithApprovalHandler } from '../approval.ts'
@@ -27,7 +29,7 @@ import {
 import type { ThreadWriterClaimResult } from '../thread-writer-lease.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
 import { TurnTranscriptWriter } from '../turn-transcript-writer.ts'
-import { HostApprovals } from './host-approvals.ts'
+import { HostApprovals, type HostPhoneDecisions } from './host-approvals.ts'
 import { HostTaskSupervisor, type HostTaskCall } from './host-task-supervisor.ts'
 import {
   listBackgroundProcessPids,
@@ -131,6 +133,28 @@ export interface TurnHostDependencies {
   releaseAgent?: (threadId: string) => Promise<boolean>
   /** Whether an external agent here still works (a turn it started itself, say). */
   agentsBusy?: () => boolean
+  /**
+   * Whether something else keeps the host up with no app and no turn: the
+   * schedules it runs while the app is closed (R6 step 2).
+   */
+  holdsUp?: () => boolean
+  /**
+   * Work the host accepted but has not started, such as a phone message
+   * waiting for its thread: it keeps even a retiring host up.
+   */
+  pendingWork?: () => boolean
+  /**
+   * Settles once what the host did for a closed app is handed back: a
+   * schedule's minute it started has recorded its run, and the phone listener
+   * it held is closed. An attaching app is told `attached` only after it, so it
+   * never runs that minute again and finds the phone port free.
+   */
+  handedBack?: () => Promise<void>
+  /**
+   * Where a paired phone the host serves while no app is open sees and
+   * answers this host's approvals and questions (R7).
+   */
+  phoneDecisions?: HostPhoneDecisions
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -186,16 +210,35 @@ export class TurnHost {
   /** The app wrote the profile since this host last read it. */
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
-  private readonly approvals = new HostApprovals((message) => {
-    this.broadcastTo(message)
-  })
+  private readonly approvals: HostApprovals
   /** Background commands' task records, which the app keeps (H7). */
-  readonly tasks = new HostTaskSupervisor((call) =>
-    this.approvals.callTaskSupervisor(...this.callOwner(call), call),
-  )
+  readonly tasks = new HostTaskSupervisor((call) => {
+    const [projectId, threadId] = this.callOwner(call)
+    // A scheduled run fired while Copse is closed has nobody to record its
+    // background command, so the command fails at once rather than wait all
+    // night with the thread held (an app that attaches answers later ones).
+    if (
+      call.op === 'adopt' &&
+      this.joined === 0 &&
+      this.scheduledRuns.has(key(projectId, threadId))
+    )
+      return Promise.resolve({
+        error: 'A scheduled run cannot start a background command while Copse is closed.',
+      })
+    return this.approvals.callTaskSupervisor(projectId, threadId, call)
+  })
+  /** Threads whose scheduled run this host fired, while it runs. */
+  private readonly scheduledRuns = new Set<string>()
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
+    this.approvals = new HostApprovals(
+      (message) => {
+        this.broadcastTo(message)
+      },
+      undefined,
+      deps.phoneDecisions,
+    )
     this.transcripts = new TurnTranscriptWriter({
       // The thread's files are the record; attached apps also get the stream.
       forward: (threadId, chunk, stamp): void => {
@@ -447,6 +490,115 @@ export class TurnHost {
       command,
       signal,
     )
+  }
+
+  /** Why this host cannot run a model (what its hello says), or null when it can. */
+  cannotRunModel(model: string): string | null {
+    return modelCannotRunOn(this.deps.capabilities?.() ?? NO_CAPABILITIES, model)
+  }
+
+  /** Whether an app is attached; while one is, it runs the schedules itself. */
+  get appAttached(): boolean {
+    return this.joined > 0
+  }
+
+  /** Whether an app of another version came, so this host ends after its turns. */
+  get isRetiring(): boolean {
+    return this.retiring
+  }
+
+  /** Whether a turn of this thread runs here. */
+  runsThread(projectId: string, threadId: string): boolean {
+    const turnKey = key(projectId, threadId)
+    return this.running.has(turnKey) || this.claimed.has(turnKey)
+  }
+
+  /**
+   * Read the profile again if an app wrote it since the last read, or with
+   * `always`, in case an app that was never attached wrote it.
+   */
+  async refreshProfile(always = false): Promise<void> {
+    if ((!always && !this.profileStale) || !this.deps.reloadProfile) return
+    this.profileStale = false
+    await this.deps.reloadProfile().catch((error: unknown) => {
+      this.deps.log(`could not read the profile again: ${String(error)}`)
+    })
+  }
+
+  /**
+   * A schedule's run, started here while the app is closed (R6 step 2). The
+   * automation service made the thread and writes its transcript through
+   * `sink`; this host holds the thread for the turn, as for its own wakes.
+   */
+  async runScheduledTurn(
+    request: AgentDispatchRequest,
+    sink: AgentHost<StreamChunk>,
+    claim: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const { projectId, threadId } = request
+    const turnKey = key(projectId, threadId)
+    if (this.runsThread(projectId, threadId)) throw new AgentTurnBusyError(threadId)
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.scheduledRuns.add(turnKey)
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: scheduled run starting`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      this.dispatcher.forgetHistory(projectId, threadId)
+      // The run's one-use unattended grant is claimed while this host holds
+      // the thread, as the app does, so a run that cannot claim it falls back
+      // to protected review instead of running unclaimed.
+      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+        this.dispatcher.dispatchScheduled(request, claim, sink),
+      )
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.running.delete(turnKey)
+      this.scheduledRuns.delete(turnKey)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: scheduled run ended`)
+    }
+  }
+
+  /**
+   * A message a paired phone sent while no app is open (R7 step 3). The thread
+   * is claimed before `start` writes the message, so no other turn can take it
+   * in between, and an agent the app still holds for it is let go first.
+   * Resolves `busy`, having written nothing, when a turn already holds it.
+   */
+  async runPhoneTurn(
+    request: AgentDispatchRequest,
+    sink: AgentHost<StreamChunk>,
+    /** Writes the message once the thread is held; false, having written nothing, when it is busy elsewhere. */
+    start: () => Promise<boolean>,
+  ): Promise<'ran' | 'busy'> {
+    const { projectId, threadId } = request
+    const turnKey = key(projectId, threadId)
+    if (this.runsThread(projectId, threadId)) return 'busy'
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: phone message starting`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      // Busy elsewhere (the app's agent, or another process's turn): nothing
+      // is written, and the message waits to try again.
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'busy'
+      if (!(await start())) return 'busy'
+      this.dispatcher.forgetHistory(projectId, threadId)
+      await this.withPrompts(projectId, threadId, stopped.signal, () =>
+        this.dispatcher.dispatch(request, sink),
+      )
+      return 'ran'
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.running.delete(turnKey)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: phone message ended`)
+    }
   }
 
   /**
@@ -722,6 +874,17 @@ export class TurnHost {
         }
       }
     }
+    // After the kept writes, and after any scheduled minute this host is in
+    // the middle of (its records reach the app as it writes them): the app
+    // waits for this before it reads its schedules, so it never runs one again
+    // that ran here while it was closed, nor finds this host still holding
+    // the phones' port.
+    const settled = this.deps.handedBack?.() ?? Promise.resolve()
+    void settled
+      .catch(() => undefined)
+      .then(() => {
+        if (this.attachedClients.has(client)) client.send({ t: 'attached' })
+      })
     const byProject = new Map<string, string[]>()
     for (const turn of this.running.values()) {
       const threads = byProject.get(turn.projectId) ?? []
@@ -741,6 +904,11 @@ export class TurnHost {
    * (\`reason: 'quit'\`) ends it as the app's own quit ends an in-process turn:
    * still \`running\` on disk, so the next launch offers Retry.
    */
+  /** A user's Stop from somewhere other than an app's line: a paired phone. */
+  stopThread(threadId: string): void {
+    this.stop(threadId, undefined)
+  }
+
   private stop(threadId: string, reason: 'quit' | undefined): void {
     let found = false
     for (const turn of this.running.values()) {
@@ -817,12 +985,7 @@ export class TurnHost {
       return
     }
     // Before the turn reads its settings: the app's writes since the last turn.
-    if (this.profileStale && this.deps.reloadProfile) {
-      this.profileStale = false
-      await this.deps.reloadProfile().catch((error: unknown) => {
-        this.deps.log(`could not read the profile again: ${String(error)}`)
-      })
-    }
+    await this.refreshProfile()
     // The thread's last turn here may still be writing its transcript: let it
     // land first, so this turn does not run beside it (or, refused, in the app).
     await this.settling.get(key(projectId, threadId))
@@ -918,7 +1081,7 @@ export class TurnHost {
     // A retiring host has nothing more to wait for once its turns are over,
     // and its agents' turns they started themselves.
     if (this.retiring) {
-      if (!this.agentsStillBusy()) {
+      if (!this.agentsStillBusy() && this.deps.pendingWork?.() !== true) {
         this.deps.onIdle()
         return
       }
@@ -934,7 +1097,13 @@ export class TurnHost {
       this.idleTimer = null
       // A background command a turn left running, or an agent still at work
       // on a turn it started itself, keeps the host up.
-      if (listBackgroundProcessPids().length > 0 || this.agentsStillBusy()) this.armIdle()
+      if (
+        listBackgroundProcessPids().length > 0 ||
+        this.agentsStillBusy() ||
+        this.deps.pendingWork?.() === true ||
+        this.deps.holdsUp?.() === true
+      )
+        this.armIdle()
       else this.deps.onIdle()
     }, this.deps.idleMs ?? TURN_HOST_IDLE_MS)
     this.idleTimer.unref()

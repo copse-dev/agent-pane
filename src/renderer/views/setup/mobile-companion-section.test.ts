@@ -201,6 +201,21 @@ describe('createMobileCompanionSection', () => {
     assert.match(section.root.textContent, /https:\/\/192\.168\.1\.5:42773/)
   })
 
+  it('shows the keep-connected switch under the toggle only while Mobile Companion is on', async () => {
+    const { api, push } = mockApi({ enabled: false })
+    const row = document.createElement('div')
+    row.hidden = true
+    const section = createMobileCompanionSection(api, row)
+    document.body.append(section.root)
+    await section.refresh()
+    assert.equal(row.parentElement, section.root)
+    assert.equal(row.hidden, true)
+    push({ enabled: true, running: true })
+    assert.equal(row.hidden, false)
+    push({ enabled: false, running: false })
+    assert.equal(row.hidden, true)
+  })
+
   it('shows the pairing QR once the server reports one, and hides it otherwise', async () => {
     const { api, push } = mockApi({
       enabled: true,

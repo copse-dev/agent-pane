@@ -12,7 +12,7 @@ import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { waitForAgentIdle } from './helpers.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
-import { E2E_SCREENSHOT_DIR, saveAppScreenshot } from './helpers/screenshot.ts'
+import { E2E_SCREENSHOT_DIR, parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 
 const PROJECT_ID = 'native-readonly-workers'
 const MODEL = 'scripted-readonly-workers'
@@ -487,6 +487,6 @@ describe('native supervised read-only workers', function () {
     assert.equal(outcome?.status, 'failed')
     assert.equal(outcome.source, 'host')
     assert.equal((await $$('[data-turn-recovery-card]')).length, 0, JSON.stringify(outcome))
-    await saveAppScreenshot('native-worker-isolation-unavailable.png')
+    await saveAppScreenshot('native-worker-isolation-unavailable.png', undefined, parkPointer)
   })
 })

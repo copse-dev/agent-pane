@@ -1457,6 +1457,14 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         return resolvedVoid()
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on: boolean) => {
+        settings.set('schedulesRunWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      setMobileConnectedWhileClosed: (on: boolean) => {
+        settings.set('mobileConnectedWhileClosed', on)
+        return resolved('saved' as const)
+      },
       revokeSandboxReadFolder: (projectRoot: string, folder: string) => {
         const key = 'sandboxReadProjectFolders'
         const current = settings.get(key)

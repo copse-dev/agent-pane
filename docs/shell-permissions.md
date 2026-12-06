@@ -114,9 +114,9 @@ the environment.
 
 - **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
   Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
-  fs server). It applies to the caller's env overlay too.
+  fs server), and the confined Terminal toolbar shell. It applies to the caller's env overlay too.
 - **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
-  outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
+  outside the sandbox, a machine with no sandbox, and the user's full-access terminal. These keep the
   environment they had.
 - **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
   private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
@@ -263,6 +263,18 @@ further prompts from that sender turn for human release. Prompts respect held/pa
 switch the visible thread. An unavailable or archived destination is rejected.
 
 The \`subthreads\` tool asks once for **Allow subthread orchestration?** Its separate, revocable grant permits starting children in isolated checkouts, listing their status, reading their conversations through the tool, and sending further prompts. Main-owned ownership records limit access to children this parent created in this project; a follow-up link alone grants no orchestration authority. Children inherit neither this grant nor the parent's other permissions. Normal model usage, queue pauses, continuation budgets and tool permissions still apply. A parent may start at most four children over its lifetime and keep at most two unarchived children. Owned children cannot orchestrate grandchildren. Repeating a start with the same task key returns the existing live child without resubmitting; replacing an unavailable child consumes another start and preserves the former child's ownership record. Transcript reads return capped text excerpts, excluding reasoning, attachments and tool payloads. The main process rechecks ownership and the parent's grant as it dispatches each queued delegated prompt. For only the exact first prompt of a newly created child, Main mints a one-use grant bound to the parent, child, prompt text and optimistic message id. It activates only after that message is durable in a validated isolated worktree, carries no renderer-mutable prompt controls, revalidates the worktree inside the dispatch slot, and reads current provider history only from the Main-owned sidecar there. Further child prompts require protected human review after any active child turn settles; the provider history and plan shown there are exactly what the reviewed prompt receives. Renderer-authored machine, status, pause and budget fields are not authority. Editing or deleting the initial message revokes its grant; a mismatched, replayed, missing or post-restart grant requires protected human review, while a revoked prompt is held. Revoke orchestration in Context → Permissions. This does not authorize raw chat-store writes or reads of unrelated conversations.
+
+Ordinary desktop Send uses the composer. Settings → Experimental → **Review before sending**
+can enable the isolated message and context review for ordinary Send. It does not switch off
+any native action approval, delegated or machine prompt review, or interrupted-turn review.
+
+On macOS, the Terminal toolbar opens a project-confined Bash when Seatbelt is active.
+It does not run host shell startup files or retain shared history, and does not fall back to
+full access if containment fails. The separate **View → Open Full-Access Terminal…** action
+uses the existing confirmation and the normal login shell on approval. Linux retains its
+existing confirmation: its current writable sandbox can leave temporary mount points in the
+checkout while a terminal stays open. The existing prompts also apply to remote and other
+full-access terminals.
 
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client
