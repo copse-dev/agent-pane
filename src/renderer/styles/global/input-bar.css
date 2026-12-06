@@ -797,6 +797,18 @@
 .footer-branch-host .branch-picker {
   max-width: min(200px, 30vw);
 }
+.footer-placement {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+.footer-placement[hidden] {
+  display: none;
+}
 .footer-checkout-host {
   position: relative;
   flex: 0 1 auto;

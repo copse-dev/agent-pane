@@ -74,6 +74,12 @@ import { ipcErrorMessage } from '../ipc-error-message.ts'
 import { showConfirmDialog } from './confirm-dialog.ts'
 import { showErrorToast, showToast } from './toast.ts'
 import {
+  onThreadPlacementsChange,
+  refreshThreadPlacements,
+  threadMachineMenuEntries,
+  threadPlacedOn,
+} from './thread-machine-placement.ts'
+import {
   heldAutomationRuns,
   heldRunsLabel,
   heldRunsTooltip,
@@ -1840,6 +1846,19 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         },
         content,
       )
+      if (threadPlacedOn(project.id, thread.id) !== null) {
+        chatRow.classList.add('is-placed')
+        chatRow.append(
+          el(
+            'span',
+            {
+              class: 'chat-placement-badge',
+              title: 'This thread’s turns run on a Copse machine',
+            },
+            'Machine',
+          ),
+        )
+      }
       chatRow.addEventListener('click', () => {
         if (renaming?.threadId === thread.id) return
         switchProjectThread(store, api, project.id, thread.id)
@@ -1887,6 +1906,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                     followUpProjectThread(project.id, thread.id)
                   },
                 },
+                ...threadMachineMenuEntries(api, project, thread.id, { x, y }),
                 {
                   label: 'Archive',
                   onSelect: (): void => {
@@ -3067,6 +3087,11 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
   window.addEventListener('focus', recheckStaleThreadChanges)
   document.addEventListener('visibilitychange', recheckStaleThreadChanges)
+  const refreshPlacements = (): void => {
+    void refreshThreadPlacements(api)
+  }
+  refreshPlacements()
+  window.addEventListener('focus', refreshPlacements)
 
   const unsubs = [
     api.threads.onAutoArchived((event) => {
@@ -3095,6 +3120,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       void archiveProjectThread(projectId, threadId)
     }),
     unsubWorkingTree,
+    onThreadPlacementsChange(render),
     store.on('projects_changed', render),
     store.select(
       (s) => s.sidebarProjectFilterId,
@@ -3191,6 +3217,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     threadChangeTimer = null
     window.removeEventListener('focus', recheckStaleThreadChanges)
     document.removeEventListener('visibilitychange', recheckStaleThreadChanges)
+    window.removeEventListener('focus', refreshPlacements)
     threadChangeCache.clear()
     threadChangeInFlight.clear()
     orphanScanGeneration += 1
