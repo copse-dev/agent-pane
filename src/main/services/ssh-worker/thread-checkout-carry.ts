@@ -1,5 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { lstat, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -130,7 +129,7 @@ export async function packCheckout(
   const base = await git(workspace, ['rev-parse', '--verify', 'HEAD^{commit}'])
   const snapshot = await createSnapshotCommit(workspace)
   const ref = `${CARRY_IN_REF}${threadId}`
-  const dir = mkdtempSync(join(tmpdir(), 'copse-carry-'))
+  const dir = await mkdtemp(join(tmpdir(), 'copse-carry-'))
   try {
     await git(workspace, ['update-ref', ref, snapshot.sha])
     const path = join(dir, 'in.bundle')
@@ -145,7 +144,7 @@ export async function packCheckout(
     }
   } finally {
     await git(workspace, ['update-ref', '-d', ref]).catch(() => undefined)
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 }
 
@@ -373,14 +372,14 @@ async function configuredFilters(workspace: string): Promise<string[]> {
  * the given filters off, through a throwaway index.
  */
 async function worktreeTree(workspace: string, filtersOff: string[]): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'copse-carry-index-'))
+  const dir = await mkdtemp(join(tmpdir(), 'copse-carry-index-'))
   try {
     const env = { GIT_INDEX_FILE: join(dir, 'index') }
     await internalGit(workspace, [...filtersOff, 'read-tree', 'HEAD'], { env })
     await internalGit(workspace, [...filtersOff, 'add', '-A'], { env })
     return await internalGit(workspace, [...filtersOff, 'write-tree'], { env })
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 }
 
@@ -450,7 +449,7 @@ export async function adoptMachineCheckout(
   bundle: Buffer,
 ): Promise<{ notice: string; applied: string[] }> {
   const { workspace, base, branch } = carried
-  const dir = mkdtempSync(join(tmpdir(), 'copse-carry-'))
+  const dir = await mkdtemp(join(tmpdir(), 'copse-carry-'))
   const head = `${CARRY_OUT_REF}${threadId}`
   const dirty = `${head}-uncommitted`
   try {
@@ -528,7 +527,7 @@ export async function adoptMachineCheckout(
         : `From the machine: ${commits} on ${branch}${paths.length === 0 ? '' : `, changing ${listPaths(paths)}`}.`
     return { notice, applied }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 }
 
@@ -582,29 +581,31 @@ process.stdin.on('end', () => {
  * (which this computer has), without moving its HEAD.
  */
 const PACK_CHECKOUT_JS = `
-const fs = require('fs'), os = require('os'), path = require('path')
+const fs = require('fs'), fsp = require('fs/promises'), os = require('os'), path = require('path')
 ${MACHINE_GIT_JS}
 const [root, base] = process.argv.slice(1)
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copse-carry-'))
-try {
-  const head = git(root, 'rev-parse', '--verify', 'HEAD^{commit}')
-  const index = { ...process.env, GIT_INDEX_FILE: path.join(dir, 'index') }
-  const run = (...args) => require('child_process').execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: index }).trim()
-  run('read-tree', head)
-  run('add', '-A')
-  const tree = run('write-tree')
-  const uncommitted = git(root, '-c', 'user.name=${IDENTITY.name}', '-c', 'user.email=${IDENTITY.email}', 'commit-tree', tree, '-p', head, '-m', 'copse: uncommitted on the machine')
-  git(root, 'update-ref', 'refs/copse/carry-out/uncommitted', uncommitted)
-  const bundle = path.join(dir, 'out.bundle')
-  git(root, 'bundle', 'create', '-q', bundle, 'refs/copse/carry-out/uncommitted', '^' + base)
-  const text = fs.readFileSync(bundle).toString('base64')
-  process.stdout.write(text + '\\nend ' + text.length + '\\n')
-} catch (error) {
-  console.error(String((error && error.stderr) || (error && error.message) || error))
-  process.exitCode = 4
-} finally {
-  fs.rmSync(dir, { recursive: true, force: true })
-}
+;(async () => {
+  try {
+    const head = git(root, 'rev-parse', '--verify', 'HEAD^{commit}')
+    const index = { ...process.env, GIT_INDEX_FILE: path.join(dir, 'index') }
+    const run = (...args) => require('child_process').execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: index }).trim()
+    run('read-tree', head)
+    run('add', '-A')
+    const tree = run('write-tree')
+    const uncommitted = git(root, '-c', 'user.name=${IDENTITY.name}', '-c', 'user.email=${IDENTITY.email}', 'commit-tree', tree, '-p', head, '-m', 'copse: uncommitted on the machine')
+    git(root, 'update-ref', 'refs/copse/carry-out/uncommitted', uncommitted)
+    const bundle = path.join(dir, 'out.bundle')
+    git(root, 'bundle', 'create', '-q', bundle, 'refs/copse/carry-out/uncommitted', '^' + base)
+    const text = (await fsp.readFile(bundle)).toString('base64')
+    process.stdout.write(text + '\\nend ' + text.length + '\\n')
+  } catch (error) {
+    console.error(String((error && error.stderr) || (error && error.message) || error))
+    process.exitCode = 4
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})()
 `
 
 function checkedArgs(carried: Pick<CarriedCheckout, 'branch' | 'base' | 'snapshot'>): void {
