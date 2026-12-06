@@ -21,6 +21,8 @@ import { dirname } from 'node:path'
 import { isRecord, parseJsonUnknown } from '@shared/unknown-value.ts'
 import { localWorkspaceFs } from '../services/workspace-fs/local-workspace-fs.ts'
 import { readWorkspaceImage } from '../services/workspace-fs/image-content.ts'
+import { externalReadRequestSchema, executeExternalRead } from './external-read-worker.ts'
+import type { z } from 'zod'
 import {
   applyRestoreSteps,
   parseRestoreSteps,
@@ -34,7 +36,14 @@ type ReaddirReq = { op: 'readdir'; path: string }
 type StatEntryReq = { op: 'statDir'; path: string }
 type RestoreReq = { op: 'restore'; path: string; steps: RestoreStep[] }
 
-type Request = ReadFileReq | ReadImageReq | WriteFileReq | ReaddirReq | StatEntryReq | RestoreReq
+type Request =
+  | ReadFileReq
+  | ReadImageReq
+  | WriteFileReq
+  | ReaddirReq
+  | StatEntryReq
+  | RestoreReq
+  | z.infer<typeof externalReadRequestSchema>
 
 type ResponseBody =
   | {
@@ -52,6 +61,10 @@ const SERVER_ENV = 'COPSE_SANDBOX_FS_SERVER'
 function parseRequest(value: unknown): Request | null {
   if (!isRecord(value) || typeof value['path'] !== 'string') return null
   switch (value['op']) {
+    case 'externalRead': {
+      const parsed = externalReadRequestSchema.safeParse(value)
+      return parsed.success ? parsed.data : null
+    }
     case 'readImage':
       return typeof value['displayPath'] === 'string'
         ? { op: value['op'], path: value['path'], displayPath: value['displayPath'] }
@@ -83,6 +96,8 @@ function parseRequest(value: unknown): Request | null {
 
 async function handle(req: Request): Promise<ResponseBody> {
   switch (req.op) {
+    case 'externalRead':
+      return { ok: true, data: await executeExternalRead(req) }
     case 'readImage':
       return {
         ok: true,
