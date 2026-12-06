@@ -227,7 +227,7 @@ export function createSshWorkspaceSection(
             setInlineStatus(
               status,
               'error',
-              'The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile.',
+              'The key was not saved: it was declined, this computer has no keychain to encrypt it, or the host changed meanwhile.',
             )
             return
           }
@@ -252,16 +252,14 @@ export function createSshWorkspaceSection(
   }
 
   /**
-   * What a Copse machine's row has in place of the keys box. Until R8 step 2
-   * admits model providers through its gateway, the machine reaches GitHub
-   * only, so a turn there cannot call a model itself and must ask this
-   * computer: sending keys there would gain nothing and break its turns.
+   * What a Copse machine's row adds above its keys box: keys given to its
+   * turns also open its gateway to their model providers (R8 step 2).
    */
   function machineNote(): HTMLElement {
     return el(
       'p',
       { class: 'field-hint ssh-host-machine-note' },
-      'Copse machine. Turns here need this computer for now, because the machine can only reach GitHub. Tear it down under Copse machines below.',
+      "Copse machine. Keys its turns take also let it reach those keys' model providers. Tear it down under Copse machines below.",
     )
   }
 
@@ -347,9 +345,8 @@ export function createSshWorkspaceSection(
       row.append(
         summary,
         actions,
-        host.copseMachineId
-          ? machineNote()
-          : hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false),
+        ...(host.copseMachineId ? [machineNote()] : []),
+        hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false),
       )
       row.querySelector('.ssh-host-edit')?.addEventListener('click', () => {
         hostFields.edit(host)

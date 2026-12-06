@@ -787,6 +787,27 @@
           1
         ]
       },
+      "copse-machines:allow": {
+        "api": "copseMachines.allow",
+        "args": [
+          2,
+          2
+        ]
+      },
+      "copse-machines:disallow": {
+        "api": "copseMachines.disallow",
+        "args": [
+          2,
+          2
+        ]
+      },
+      "copse-machines:refusals": {
+        "api": "copseMachines.refusals",
+        "args": [
+          1,
+          1
+        ]
+      },
       "copse-machines:resume": {
         "api": "copseMachines.resume",
         "args": [

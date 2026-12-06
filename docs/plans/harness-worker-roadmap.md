@@ -637,10 +637,10 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    the machine over. The gateway already refuses everything its allowlist does not name,
    address literals, names that resolve to private or local addresses, plain HTTP, and
    clients other than the worker; it starts with GitHub only. One machine per profile for
-   now. Until step 2 admits model providers, the machine's SSH host row has no "Keep
-   running while this computer is closed" switch and no keys of its own, and the main
-   process refuses both for a host with `copseMachineId`: its turns ask this computer for
-   every model call. The row is marked as a Copse machine and has no Remove; Tear down
+   now. Step 1 alone gave the machine's SSH host row no "Keep running while this computer
+   is closed" switch and no keys of its own (its gateway could not reach a model
+   provider); step 2 gives both back, off by default as for every SSH host. The row is
+   marked as a Copse machine and has no Remove; Tear down
    in "Copse machines" removes the machine and its host together. Tear down removes Docker
    resources only for a machine this profile records or one Docker lists with this
    profile's label, and the native dialog names the machine. A machine left running when the Experimental switch goes off
@@ -662,6 +662,23 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    Refusals are logged on the machine and shown in its row, with a one-click grant. Cloud
    metadata addresses and private networks are refused whatever the grants say.
 
+   _As built:_ the machine's row lists what it may reach, each with Remove, and what its
+   gateway refused lately, newest first and once per destination, with Allow for an
+   allowlist refusal; with the Experimental switch off the lists show without either button. Allowing asks natively, because anything on the machine can then
+   connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
+   at most 64. The machine's SSH host row has the while-closed switch and its own keys
+   again, off by default; turning the switch on asks natively, and on a machine the
+   dialog says the gateway will also admit those keys' providers. When a turn on a
+   machine is given keys, the HTTPS endpoints of their providers are admitted before the
+   turn takes them (`observeSshHostKeyLeases`, `admitLeasedProviders`); they stay
+   allowed, listed with the rest, until the user removes them. If the gateway cannot be
+   told, the turn still gets its keys and the app logs why. The gateway rereads its rules on SIGHUP and closes the
+   tunnels already open to a destination they no longer name, so Remove takes effect at
+   once. A stopped machine's gateway gets the new file without the signal and reads it
+   when it starts, and Start rewrites the file from the machine's record first, so the
+   row and the gateway never disagree. Allow checks the rule and the machine before it
+   asks, and the prompt names both.
+
 3. **Cost limits and teardown.**
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
      4 hours with no turn (the user can change this), the machine stops itself.
@@ -675,6 +692,42 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      estimated cost, and Stop and Tear down.
    - **At most one running machine** by default.
    - **Quitting** with a machine running says so, and the machine keeps running.
+
+   _As built:_ the worker runs under Docker's `--init`, which reaps orphaned processes
+   and passes `docker stop`'s signal on, and its main process is a watchdog
+   (`machine-watchdog-script.ts`) that runs `sshd` and holds both limits on the machine.
+   - **The end time is the cap.** 24 hours after the machine started, it stops whatever
+     runs. The time is in the container's config, out of the worker's reach.
+   - **The idle limit is best-effort.** The machine counts as busy while an SSH
+     connection from the gateway is open, or while something under the worker's home
+     (`~/.copse`, the R3 worker's store, worktrees and turn host heartbeat) was written
+     lately. Writes dated in the future are ignored, and `node_modules` and `.git` are not
+     walked. The turn host's heartbeat (`worker/profile/user-data/turn-host/host.pid`) is
+     read first. The gateway forwards SSH only from the outside network, so the worker
+     cannot hold a connection open to itself through it. After 4 hours of neither it
+     stops. Agent commands run as the same user as the
+     R3 worker, so something they leave running can keep the machine from going idle; the
+     end time still stops it.
+   - **Stopping is exiting 0.** The containers restart only `on-failure`, so a machine
+     that stopped itself stays stopped, also after Docker or the computer restarts, and
+     its row says so. `sshd` dying on its own is restarted. The gateway exits too once its
+     worker has been gone for three minutes.
+   - **The app reads the containers.** A machine recorded as running whose worker has
+     exited or is gone shows as stopped, with Start. The quit notice asks Docker (for a
+     few seconds at most) and appears only for a machine whose worker runs; it gives the
+     idle limit and the end time.
+   - **Nothing is torn down unasked.** Unlike the plan above, the app does not remove a
+     machine past its end time: on this computer's Docker a stopped machine costs
+     nothing, and the remote worktree and any while-closed turn not yet mirrored exist
+     only on it. Its row says it has ended and keeps its files until the user tears it
+     down, which asks natively. It cannot be started again. For a cloud machine (step 4),
+     which bills while it exists, this needs revisiting, such as a short start to copy
+     work off before teardown.
+   - Each row shows the limits, the time left, and the cost, which on this computer's
+     Docker is nothing. A machine made before limits (no end time recorded) says it runs
+     until stopped. Changing the idle limit from Settings waits for the cloud provider,
+     where it matters for cost.
+
 4. **A machine in the cloud.** The same two containers on a cloud VM, started by
    cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
    terminate calls; that script stays CLI-only. Provider credentials are kept like API

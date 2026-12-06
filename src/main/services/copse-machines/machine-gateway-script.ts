@@ -7,7 +7,8 @@
  * things:
  *
  * - **SSH in.** It forwards one port to the worker's `sshd`, which is how the
- *   app reaches the worker at all.
+ *   app reaches the worker at all. Only from the outside network: the worker
+ *   reaching itself through it is refused (R8 step 3's idle limit).
  * - **Egress out.** It is the worker's only proxy. A `CONNECT host:port` is
  *   admitted only when an allowlist rule names it, and never to a loopback,
  *   private, link-local or metadata address, whatever the rules say: the name
@@ -17,8 +18,10 @@
  *
  * The rules live in a file the app writes (`/etc/copse/egress.json`, a JSON
  * list of `host:port` and `*.suffix:port` strings, the container runs' grammar
- * in `egress-rules.ts`), reread on SIGHUP. Every refusal is one JSON line on
- * stdout, which the app reads back through `docker logs`.
+ * in `egress-rules.ts`), reread on SIGHUP. A reload also closes the tunnels
+ * already open to a destination the rules no longer name, so removing a rule
+ * takes effect at once rather than when those connections end. Every refusal
+ * is one JSON line on stdout, which the app reads back through `docker logs`.
  *
  * Kept as a string, dependency-free, so the image needs nothing but Node.
  */
@@ -93,6 +96,7 @@ function addressBlocked(address) {
 export const MACHINE_GATEWAY_SCRIPT = String.raw`'use strict'
 const net = require('node:net')
 const dns = require('node:dns')
+const os = require('node:os')
 const fs = require('node:fs')
 
 const RULES_FILE = process.env.COPSE_EGRESS_RULES || '/etc/copse/egress.json'
@@ -127,6 +131,7 @@ function loadRules(done) {
       log({ kind: 'rules-unreadable', detail: String(error && error.message) })
     }
     log({ kind: 'rules', count: rules.length })
+    closeDisallowedTunnels()
     if (done) done()
   })
 }
@@ -138,6 +143,19 @@ function allowed(host, port) {
     if (!rule.wildcard) return candidate === rule.host
     return candidate.length > rule.host.length + 1 && candidate.endsWith('.' + rule.host)
   })
+}
+
+/** Open tunnels, so a reload can close the ones its rules no longer admit. */
+const tunnels = new Set()
+
+function closeDisallowedTunnels() {
+  for (const tunnel of tunnels) {
+    if (allowed(tunnel.host, tunnel.port)) continue
+    tunnels.delete(tunnel)
+    log({ kind: 'closed', target: tunnel.target, reason: 'no longer on this machine\'s allowlist' })
+    tunnel.socket.destroy()
+    tunnel.upstream.destroy()
+  }
 }
 
 ${GATEWAY_ADDRESS_CHECK}
@@ -162,6 +180,16 @@ function handleConnect(socket, target, rest) {
     }
     const upstream = net.connect({ host: addresses[0].address, port })
     upstream.once('connect', () => {
+      // The rules may have been reloaded while the name resolved and the dial ran.
+      if (!allowed(host, port)) {
+        upstream.destroy()
+        return refuse(socket, '403 Forbidden', 'not on this machine\'s allowlist', target)
+      }
+      const tunnel = { host, port, target, socket, upstream }
+      tunnels.add(tunnel)
+      const forget = () => tunnels.delete(tunnel)
+      socket.once('close', forget)
+      upstream.once('close', forget)
       log({ kind: 'admitted', target })
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (rest.length > 0) upstream.write(rest)
@@ -216,7 +244,57 @@ function serveProxy(socket) {
 }
 
 const sshPort = SSH_TARGET.split(':')[1]
-const ssh = net.createServer((socket) => {
+function ipv4Number(address) {
+  const parts = String(address).split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return null
+  }
+  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0
+}
+
+/**
+ * The gateway's own addresses on the network it shares with the worker: every
+ * address of each interface whose IPv4 subnet holds a worker address. Loopback
+ * is never shared, since nothing on the worker can reach it.
+ */
+function workerNetworkAddresses(workers) {
+  const out = []
+  for (const entries of Object.values(os.networkInterfaces())) {
+    const shared = (entries || []).some((entry) => {
+      if (entry.internal || (entry.family !== 'IPv4' && entry.family !== 4)) return false
+      const mine = ipv4Number(entry.address)
+      const mask = ipv4Number(entry.netmask)
+      if (mine === null || mask === null) return false
+      return workers.some((worker) => {
+        const theirs = ipv4Number(worker)
+        return theirs !== null && ((theirs & mask) >>> 0) === ((mine & mask) >>> 0)
+      })
+    })
+    if (shared) for (const entry of entries) out.push(entry.address)
+  }
+  return out
+}
+
+/**
+ * SSH comes in only the way Docker publishes it, on the outside network. A
+ * connection arriving on the worker's network is the worker reaching itself
+ * through the gateway, which would hold its idle limit off, so it is refused.
+ */
+function fromOutside(socket, then) {
+  dns.lookup(WORKER_NAME, { all: true }, (error, addresses) => {
+    if (socket.destroyed) return
+    const local = String(socket.localAddress || '').replace(/^::ffff:/, '')
+    const workers = error ? [] : addresses.map((entry) => entry.address.replace(/^::ffff:/, ''))
+    if (workerNetworkAddresses(workers).includes(local)) {
+      log({ kind: 'refused-ssh-client', client: String(socket.remoteAddress || '') })
+      socket.destroy()
+      return
+    }
+    then()
+  })
+}
+
+function forwardSsh(socket) {
   const upstream = net.connect({ host: WORKER_NAME, port: Number(sshPort || 22) })
   socket.pipe(upstream)
   upstream.pipe(socket)
@@ -226,7 +304,27 @@ const ssh = net.createServer((socket) => {
   }
   socket.on('error', close)
   upstream.on('error', close)
+}
+
+const ssh = net.createServer((socket) => {
+  socket.on('error', () => {})
+  fromOutside(socket, () => forwardSsh(socket))
 })
+
+// A gateway outlives its worker for nothing: once the worker's name has not
+// resolved for three checks in a row (it stopped, idle or at its lifetime),
+// the gateway stops too.
+const WORKER_CHECK_MS = Number(process.env.COPSE_WORKER_CHECK_MS || 60_000)
+let workerMissing = 0
+setInterval(() => {
+  dns.lookup(WORKER_NAME, (error) => {
+    workerMissing = error ? workerMissing + 1 : 0
+    if (workerMissing >= 3) {
+      log({ kind: 'stopping', reason: 'worker gone' })
+      process.exit(0)
+    }
+  })
+}, WORKER_CHECK_MS).unref()
 
 process.on('SIGHUP', () => loadRules())
 process.on('SIGTERM', () => process.exit(0))

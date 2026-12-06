@@ -18,6 +18,8 @@ const RECORD: MachineRecord = {
   hostId: `copse-machine-${ID}`,
   state: 'running',
   egressRules: ['github.com:443'],
+  idleMinutes: 240,
+  endsAt: 1_000 + 24 * 60 * 60 * 1000,
 }
 
 interface Setup {
@@ -49,6 +51,12 @@ function setup(options: Setup = {}): {
     stop: (id) => act(`stop:${id}`),
     resume: (id) => act(`resume:${id}`),
     teardown: (id) => act(`teardown:${id}`),
+    refusals: (id) =>
+      act(`refusals:${id}`).then(() => [
+        { target: 'example.com:443', reason: 'no rule', at: '2026-01-01T00:00:00Z' },
+      ]),
+    allow: (id, rule) => act(`allow:${id}:${rule}`),
+    disallow: (id, rule) => act(`disallow:${id}:${rule}`),
   }
   const handlers = createCopseMachinesHandlers<string>({
     enabled: () => enabled,
@@ -157,5 +165,82 @@ describe('Copse machines IPC handlers', () => {
   it('returns the service error from a confirmed teardown', async () => {
     const { handlers } = setup({ fail: 'gone' })
     assert.deepEqual(await handlers.teardown('sender-1', ID), { ok: false, error: 'gone' })
+  })
+
+  it('refuses a bad rule, an unknown machine or the switch off before asking', async () => {
+    const bad = setup()
+    assert.deepEqual(await bad.handlers.allow('sender-1', ID, 'not a rule'), {
+      ok: false,
+      error: 'Egress rule must be host:port or *.suffix:port, got "not a rule"',
+    })
+
+    const unknown = setup()
+    assert.deepEqual(await unknown.handlers.allow('sender-1', 'zzzz9999', 'example.com:443'), {
+      ok: false,
+      error: 'No such Copse machine.',
+    })
+
+    const off = setup({ enabled: false })
+    assert.deepEqual(await off.handlers.allow('sender-1', ID, 'example.com:443'), {
+      ok: false,
+      error: 'Copse machines are off. Turn them on in Settings → Experimental.',
+    })
+
+    for (const each of [bad, unknown, off]) {
+      assert.deepEqual(each.asked, [])
+      assert.deepEqual(each.calls, [])
+    }
+  })
+
+  it('does not widen egress when allow is declined', async () => {
+    const { handlers, calls, asked } = setup({ confirm: false })
+    assert.deepEqual(await handlers.allow('sender-1', ID, 'example.com:443'), {
+      ok: false,
+      error: 'declined',
+    })
+    assert.equal(asked.length, 1)
+    assert.deepEqual(calls, [])
+  })
+
+  it('names the normalised rule in the dialog and saves it once confirmed', async () => {
+    const { handlers, calls, asked } = setup({ confirm: true })
+    assert.deepEqual(await handlers.allow('sender-1', ID, '  *.Example.COM:8443 '), { ok: true })
+    const [ask] = asked
+    assert.equal(asked.length, 1)
+    assert.ok(ask)
+    assert.equal(ask.sender, 'sender-1')
+    assert.equal(ask.options.title, `Let Copse machine ${ID} reach *.example.com:8443?`)
+    assert.equal(ask.options.approveLabel, 'Allow')
+    assert.deepEqual(calls, [`allow:${ID}:*.example.com:8443`])
+  })
+
+  it('returns the service error from a confirmed allow', async () => {
+    const { handlers } = setup({ fail: 'gateway down' })
+    assert.deepEqual(await handlers.allow('sender-1', ID, 'example.com:443'), {
+      ok: false,
+      error: 'gateway down',
+    })
+  })
+
+  it('disallows a rule without asking, and reports its errors', async () => {
+    const ok = setup()
+    assert.deepEqual(await ok.handlers.disallow(ID, 'example.com:443'), { ok: true })
+    assert.deepEqual(ok.calls, [`disallow:${ID}:example.com:443`])
+    assert.deepEqual(ok.asked, [])
+
+    const failing = setup({ fail: 'No such Copse machine' })
+    assert.deepEqual(await failing.handlers.disallow(ID, 'example.com:443'), {
+      ok: false,
+      error: 'No such Copse machine',
+    })
+  })
+
+  it('lists refusals, and returns none when they cannot be read', async () => {
+    const { handlers } = setup()
+    assert.deepEqual(await handlers.refusals(ID), [
+      { target: 'example.com:443', reason: 'no rule', at: '2026-01-01T00:00:00Z' },
+    ])
+    assert.deepEqual(await setup({ fail: 'unreadable log' }).handlers.refusals(ID), [])
+    assert.deepEqual(await setup({ enabled: false }).handlers.refusals(ID), [])
   })
 })
