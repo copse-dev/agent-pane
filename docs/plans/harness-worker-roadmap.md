@@ -656,7 +656,12 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
    at most 64. When a turn on a machine is given keys (its while-closed switch), the HTTPS
    endpoints of those keys' providers are admitted before the turn takes them
-   (`observeSshHostKeyLeases`). The gateway rereads its rules on SIGHUP.
+   (`observeSshHostKeyLeases`). The gateway rereads its rules on SIGHUP and closes the
+   tunnels already open to a destination they no longer name, so Remove takes effect at
+   once. A stopped machine's gateway gets the new file without the signal and reads it
+   when it starts, and Start rewrites the file from the machine's record first, so the
+   row and the gateway never disagree. Allow checks the rule and the machine before it
+   asks, and the prompt names both.
 
 3. **Cost limits and teardown.**
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After

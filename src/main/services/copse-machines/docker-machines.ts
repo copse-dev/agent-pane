@@ -277,14 +277,26 @@ export async function startDockerMachine(
   await docker(['start', machineWorker(id), machineGateway(id)])
 }
 
-/** Replace the gateway's allowlist and have it reread the file. */
+/**
+ * Replace the gateway's allowlist and have it reread the file. A gateway that
+ * is not running (stopped by the user or by itself) reads the file when it
+ * next starts, so it only gets the file.
+ */
 export async function setDockerMachineEgress(
   id: string,
   rules: readonly string[],
   docker: DockerRunner = runDocker,
 ): Promise<void> {
   await copyIn(docker, machineGateway(id), { 'egress.json': `${JSON.stringify(rules)}\n` }, 0o644)
-  await docker(['kill', '--signal', 'HUP', machineGateway(id)])
+  try {
+    await docker(['kill', '--signal', 'HUP', machineGateway(id)])
+  } catch (error) {
+    if (!isNotRunning(error)) throw error
+  }
+}
+
+function isNotRunning(error: unknown): boolean {
+  return /is not running/i.test(error instanceof Error ? error.message : String(error))
 }
 
 /** Every machine container on this engine made by `profileId`, grouped by machine. */

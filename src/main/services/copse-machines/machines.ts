@@ -267,7 +267,9 @@ export class CopseMachines {
 
   resume(id: string): Promise<void> {
     return this.serial(async () => {
-      this.require(id)
+      const record = this.require(id)
+      // The record is what the user sees, so the gateway starts from it.
+      await setDockerMachineEgress(id, record.egressRules, this.deps.docker)
       await startDockerMachine(id, this.deps.docker)
       this.update(id, { state: 'running' })
     })
@@ -288,11 +290,10 @@ export class CopseMachines {
     })
   }
 
-  /** Replace a machine's allowlist. Each rule is `host:port` or `*.suffix:port`. */
-  setEgress(id: string, rules: readonly string[]): Promise<void> {
-    return this.serial(() => this.writeEgress(id, rules))
-  }
-
+  /**
+   * Replace a machine's allowlist; each rule is `host:port` or `*.suffix:port`.
+   * A stopped machine's gateway gets the file now and reads it when it starts.
+   */
   private async writeEgress(id: string, rules: readonly string[]): Promise<void> {
     this.require(id)
     const normal = [...new Set(rules.map((rule) => formatEgressRule(parseEgressRule(rule))))]

@@ -232,6 +232,48 @@ describe('Copse machine egress', () => {
     )
   })
 
+  it('keeps the row and a stopped gateway in step, and starts the gateway from the row', async () => {
+    let running = true
+    let gatewayFile: unknown = null
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] === 'stop') running = false
+      if (args[0] === 'start') running = true
+      if (args[0] === 'cp' && args[2]?.endsWith('-gateway:/etc/copse/egress.json')) {
+        gatewayFile = JSON.parse(readFileSync(args[1] ?? '', 'utf8'))
+      }
+      if (args[0] === 'kill' && !running) {
+        throw new Error('cannot kill container: container is not running')
+      }
+      return ''
+    })
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await machines.stop(id)
+    await machines.disallow(id, 'github.com:443')
+    await machines.allow(id, 'registry.npmjs.org:443')
+    const expected = ['api.github.com:443', '*.githubusercontent.com:443', 'registry.npmjs.org:443']
+    assert.deepEqual(machines.list()[0]?.egressRules, expected)
+    assert.deepEqual(gatewayFile, expected)
+
+    gatewayFile = null
+    await machines.resume(id)
+    assert.deepEqual(gatewayFile, expected)
+    const resumed = calls.findLastIndex((args) => args[0] === 'start')
+    const rewritten = calls.findLastIndex((args) => args[0] === 'cp')
+    assert.ok(rewritten < resumed, 'the rules are written before the gateway starts')
+  })
+
+  it('leaves the row as it was when the gateway cannot take the rules', async () => {
+    const { docker } = fakeDocker((args) => {
+      if (args[0] === 'kill') throw new Error('Cannot connect to the Docker daemon')
+      return ''
+    })
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await assert.rejects(machines.allow(id, 'registry.npmjs.org:443'), /Docker daemon/)
+    assert.deepEqual(machines.list()[0]?.egressRules, [...DEFAULT_EGRESS_RULES])
+  })
+
   it('refuses a rule that is not host:port or a dotted wildcard', async () => {
     const { docker } = fakeDocker()
     const machines = service(docker)

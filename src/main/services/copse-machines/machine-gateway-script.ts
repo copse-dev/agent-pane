@@ -17,8 +17,10 @@
  *
  * The rules live in a file the app writes (`/etc/copse/egress.json`, a JSON
  * list of `host:port` and `*.suffix:port` strings, the container runs' grammar
- * in `egress-rules.ts`), reread on SIGHUP. Every refusal is one JSON line on
- * stdout, which the app reads back through `docker logs`.
+ * in `egress-rules.ts`), reread on SIGHUP. A reload also closes the tunnels
+ * already open to a destination the rules no longer name, so removing a rule
+ * takes effect at once rather than when those connections end. Every refusal
+ * is one JSON line on stdout, which the app reads back through `docker logs`.
  *
  * Kept as a string, dependency-free, so the image needs nothing but Node.
  */
@@ -59,6 +61,7 @@ function loadRules(done) {
       log({ kind: 'rules-unreadable', detail: String(error && error.message) })
     }
     log({ kind: 'rules', count: rules.length })
+    closeDisallowedTunnels()
     if (done) done()
   })
 }
@@ -70,6 +73,19 @@ function allowed(host, port) {
     if (!rule.wildcard) return candidate === rule.host
     return candidate.length > rule.host.length + 1 && candidate.endsWith('.' + rule.host)
   })
+}
+
+/** Open tunnels, so a reload can close the ones its rules no longer admit. */
+const tunnels = new Set()
+
+function closeDisallowedTunnels() {
+  for (const tunnel of tunnels) {
+    if (allowed(tunnel.host, tunnel.port)) continue
+    tunnels.delete(tunnel)
+    log({ kind: 'closed', target: tunnel.target, reason: 'no longer on this machine\'s allowlist' })
+    tunnel.socket.destroy()
+    tunnel.upstream.destroy()
+  }
 }
 
 function ipv4Blocked(address) {
@@ -117,6 +133,16 @@ function handleConnect(socket, target, rest) {
     }
     const upstream = net.connect({ host: addresses[0].address, port })
     upstream.once('connect', () => {
+      // The rules may have been reloaded while the name resolved and the dial ran.
+      if (!allowed(host, port)) {
+        upstream.destroy()
+        return refuse(socket, '403 Forbidden', 'not on this machine\'s allowlist', target)
+      }
+      const tunnel = { host, port, target, socket, upstream }
+      tunnels.add(tunnel)
+      const forget = () => tunnels.delete(tunnel)
+      socket.once('close', forget)
+      upstream.once('close', forget)
       log({ kind: 'admitted', target })
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (rest.length > 0) upstream.write(rest)

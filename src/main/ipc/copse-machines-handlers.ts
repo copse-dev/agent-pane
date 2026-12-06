@@ -8,6 +8,7 @@ import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { getSetting } from '../services/storage/settings.ts'
 import { dockerDaemonReachable } from '../services/container-runtime/container-engine.ts'
 import { copseMachinesFor, type CopseMachines } from '../services/copse-machines/machines.ts'
+import { formatEgressRule, parseEgressRule } from '../services/container-runtime/egress-rules.ts'
 
 /**
  * Settings → Machines → Copse machines (R8 step 1). Every lifecycle change
@@ -96,16 +97,29 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
   // Widening what a machine may reach is asked natively, so a page cannot do it alone.
   ipcMain.handle('copse-machines:allow', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
+    const [id, requested] = parsePositionalIpcArgs(zMachineRule, rawArgs)
+    // Everything that can fail is checked before the user is asked, and the
+    // dialog names the rule as it will be saved.
+    let rule: string
+    let service: CopseMachines
+    try {
+      rule = formatEgressRule(parseEgressRule(requested))
+      service = machines()
+      if (!service.list().some((record) => record.id === id)) {
+        throw new Error('No such Copse machine.')
+      }
+    } catch (error) {
+      return { ok: false as const, error: errorText(error) }
+    }
     const confirmed = await confirmNativeAction(event.sender, {
-      title: `Let this Copse machine reach ${rule}?`,
+      title: `Let Copse machine ${id} reach ${rule}?`,
       detail:
         'Anything running on the machine, including commands an agent runs there, will be able to connect to it.',
       approveLabel: 'Allow',
     })
     if (!confirmed) return { ok: false as const, error: 'declined' }
     try {
-      await machines().allow(id, rule)
+      await service.allow(id, rule)
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }
