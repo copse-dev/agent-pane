@@ -361,6 +361,8 @@ describe('Copse machine egress', () => {
     ]
     await machines.admitProviders(id, endpoints)
     await machines.admitProviders(id, endpoints)
+    // One a wildcard rule already admits adds nothing.
+    await machines.admitProviders(id, ['https://objects.githubusercontent.com/v1'])
     assert.deepEqual(machines.list()[0]?.egressRules, [
       ...DEFAULT_EGRESS_RULES,
       'api.anthropic.com:443',

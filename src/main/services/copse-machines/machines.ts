@@ -364,10 +364,14 @@ export class CopseMachines {
     return this.serial(async () => {
       const record = this.list().find((entry) => entry.id === id)
       if (record === undefined || record.state !== 'running') return
-      const missing = endpoints.flatMap((endpoint) => {
+      const missing: string[] = []
+      for (const endpoint of endpoints) {
         const rule = httpsRule(endpoint)
-        return rule === null || record.egressRules.includes(rule) ? [] : [rule]
-      })
+        // A rule already admitting it, a wildcard included, needs no rule of its own.
+        const covered = (rules: readonly string[]): boolean =>
+          rule !== null && rules.some((existing) => admits(existing, rule))
+        if (rule !== null && !covered(record.egressRules) && !covered(missing)) missing.push(rule)
+      }
       if (missing.length === 0) return
       await this.writeEgress(id, [...record.egressRules, ...missing])
     })
