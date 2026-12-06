@@ -22,8 +22,8 @@ export const toolPermissionsSetArgs = z.tuple([
 /** `tool-permissions:reset ({ toolIds })`. */
 export const toolPermissionsResetArgs = z.tuple([z.object({ toolIds: zToolIds })])
 
-// A classifier's id is a slug like a provider's, without the key channel's
-// Copse-machine exclusion, which is about secrets, not classifiers.
+// A classifier id is not a key slot, so it keeps the plain slug pattern:
+// the key slots' reserved `copse-machines-` prefix does not apply here.
 const zClassifierId = z
   .string()
   .regex(/^[a-z0-9-]{1,64}$/)

@@ -27,6 +27,8 @@ export interface FakeScaleway {
   failOn: string | null
   /** Make the next call whose `METHOD path` contains this take effect, then answer with a 500. */
   loseAnswerOn: string | null
+  /** When set, only these secret keys are valid: any other gets a 401, as a revoked key does. */
+  validKeys: Set<string> | null
 }
 
 export function fakeScaleway(): FakeScaleway {
@@ -40,6 +42,7 @@ export function fakeScaleway(): FakeScaleway {
     volumes: new Map(),
     failOn: null,
     loseAnswerOn: null,
+    validKeys: null,
     fetch: async (url, init) => {
       const answer = await handle(url, init)
       const call = `${init.method ?? 'GET'} ${new URL(url).pathname.replace(/^\/instance\/v1\/zones\/[^/]+/, '')}`
@@ -62,6 +65,10 @@ export function fakeScaleway(): FakeScaleway {
       if (fake.failOn !== null && call.includes(fake.failOn)) {
         fake.failOn = null
         return json(500, { message: 'boom' })
+      }
+      const token = new Headers(init.headers).get('X-Auth-Token') ?? ''
+      if (fake.validKeys !== null && !fake.validKeys.has(token)) {
+        return json(401, { message: 'authentication is denied' })
       }
       const raw = typeof init.body === 'string' ? init.body : ''
       const body = (): Record<string, unknown> => {

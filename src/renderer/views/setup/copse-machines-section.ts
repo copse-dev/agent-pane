@@ -62,6 +62,15 @@ export function costText(
   return `About €${hourly.toFixed(3)} an hour for the server, €${sofar.toFixed(2)} so far, plus its IP and volume. Billed until Copse deletes it, halted or not`
 }
 
+/** A failed Scaleway start whose parts Copse has not deleted yet: its server may still bill. */
+export function mayStillBillText(
+  machine: Pick<CopseMachineView, 'provider' | 'state' | 'scaleway'>,
+): string | null {
+  if (machine.provider !== 'scaleway' || machine.state !== 'failed') return null
+  if (machine.scaleway?.cleaned === true) return null
+  return 'Its server may still bill: Copse could not delete it yet, and tries again while open.'
+}
+
 /**
  * Where to delete a Scaleway machine by hand: Copse deletes it only while it
  * is open, so the row names the server for Scaleway's console.
@@ -239,6 +248,8 @@ export function createCopseMachinesSection(
     scaleway.root,
   )
   let busy = false
+  /** Scaleway machines whose Tear down failed here: Copse could not reach or see them. */
+  const unreachable = new Set<string>()
 
   const act = async (
     label: string,
@@ -296,9 +307,28 @@ export function createCopseMachinesSection(
     actions.querySelector('.copse-machine-resume')?.addEventListener('click', () => {
       void act('Starting…', () => api.copseMachines.resume(machine.id))
     })
+    if (machine.provider === 'scaleway' && unreachable.has(machine.id)) {
+      actions.append(
+        el(
+          'button',
+          { type: 'button', class: 'ui-btn ui-btn-secondary copse-machine-forget' },
+          'Forget this machine',
+        ),
+      )
+    }
     actions.querySelector('.copse-machine-teardown')?.addEventListener('click', () => {
-      void act('Tearing down…', () => api.copseMachines.teardown(machine.id))
+      void act('Tearing down…', async () => {
+        const result = await api.copseMachines.teardown(machine.id)
+        // Offer the way out only once deleting it has failed.
+        if (!result.ok && result.error !== 'declined' && machine.provider === 'scaleway')
+          unreachable.add(machine.id)
+        return result
+      })
     })
+    actions.querySelector('.copse-machine-forget')?.addEventListener('click', () => {
+      void act('Forgetting…', () => api.copseMachines.forget(machine.id))
+    })
+    const bills = mayStillBillText(machine)
     return el(
       'div',
       { class: 'copse-machine-row', 'data-machine-id': machine.id },
@@ -309,9 +339,10 @@ export function createCopseMachinesSection(
         `${state} · up ${since(machine.createdAt, now)} · SSH on ${machine.scaleway?.address ?? '127.0.0.1'}:${String(machine.sshPort)}`,
       ),
       el('p', { class: 'field-hint copse-machine-limits' }, limitsText(machine, now)),
+      ...(bills ? [el('p', { class: 'field-hint copse-machine-bills' }, bills)] : []),
       ...(where ? [el('p', { class: 'field-hint copse-machine-console' }, where)] : []),
       ...(machine.error ? [el('p', { class: 'field-hint' }, machine.error)] : []),
-      egress(machine),
+      egress(machine, view.enabled),
       actions,
     )
   }
@@ -319,9 +350,10 @@ export function createCopseMachinesSection(
   /**
    * What the machine may reach, each removable, and what its gateway refused
    * lately, each with Allow: a build that needs a registry shows up here as
-   * a refusal the first time it tries.
+   * a refusal the first time it tries. With the Experimental switch off the
+   * main process refuses both, so the lists are shown without the buttons.
    */
-  const egress = (machine: CopseMachineView): HTMLElement => {
+  const egress = (machine: CopseMachineView, editable: boolean): HTMLElement => {
     const allowed = el('ul', { class: 'copse-machine-allowed' })
     for (const rule of machine.egressRules) {
       const remove = el(
@@ -336,7 +368,7 @@ export function createCopseMachinesSection(
       remove.addEventListener('click', () => {
         void act('Saving…', () => api.copseMachines.disallow(machine.id, rule))
       })
-      allowed.append(el('li', {}, el('code', {}, rule), ' ', remove))
+      allowed.append(el('li', {}, el('code', {}, rule), ...(editable ? [' ', remove] : [])))
     }
     const refused = el('ul', { class: 'copse-machine-refused' })
     const refusedBlock = el(
@@ -346,7 +378,7 @@ export function createCopseMachinesSection(
       refused,
     )
     // Only a running gateway has a log to read.
-    if (machine.state === 'running' && machine.gateway === 'running') {
+    if (editable && machine.state === 'running' && machine.gateway === 'running') {
       void api.copseMachines.refusals(machine.id).then((refusals) => {
         refused.replaceChildren(
           ...refusals.map((refusal) => {

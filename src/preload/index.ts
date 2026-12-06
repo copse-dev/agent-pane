@@ -1380,6 +1380,7 @@ const api: ApiClient = {
     stop: (id: string) => ipcRenderer.invoke('copse-machines:stop', id),
     resume: (id: string) => ipcRenderer.invoke('copse-machines:resume', id),
     teardown: (id: string) => ipcRenderer.invoke('copse-machines:teardown', id),
+    forget: (id: string) => ipcRenderer.invoke('copse-machines:forget', id),
     refusals: (id: string) => ipcRenderer.invoke('copse-machines:refusals', id),
     allow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:allow', id, rule),
     disallow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:disallow', id, rule),
