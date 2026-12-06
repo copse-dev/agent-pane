@@ -469,10 +469,11 @@ describe('Copse machine egress', () => {
       },
       { at: '2', kind: 'admitted', target: 'github.com:443' },
       { at: '3', kind: 'refused', target: 'github.com:443', reason: 'x' },
+      { at: '3', kind: 'refused', target: 'GitHub.com:443', reason: 'x' },
       {
         at: '4',
         kind: 'refused',
-        target: 'a.example:443',
+        target: 'A.Example:443',
         reason: "not on this machine's allowlist",
       },
     ]

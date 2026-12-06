@@ -361,7 +361,9 @@ export class CopseMachines {
     const record = this.require(id)
     const seen = new Set<string>()
     const out: Array<{ target: string; reason: string; at: string }> = []
-    for (const refusal of (await dockerMachineRefusals(id, this.deps.docker)).reverse()) {
+    for (const logged of (await dockerMachineRefusals(id, this.deps.docker)).reverse()) {
+      // The gateway matches host names whatever their case, and rules are kept lower-case.
+      const refusal = { ...logged, target: logged.target.toLowerCase() }
       if (seen.has(refusal.target) || record.egressRules.includes(refusal.target)) continue
       seen.add(refusal.target)
       out.push(refusal)
