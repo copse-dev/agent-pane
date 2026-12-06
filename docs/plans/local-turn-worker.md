@@ -388,8 +388,10 @@ in it, and folding container runs into it are separate steps, not part of this o
     (`task-changed`), so a cancel from the control stops the command in the host. The
     app's startup reconciliation asks the host about each running task (`process`
     `alive`) before it fails one as lost, and a task the host says it holds is the host's
-    again. A host on the line that gives no answer within 5 seconds keeps the task running
-    too, so a stuck host cannot hold up the supervisor's start. An app with the switch off attaches to a host whose lock file
+    again. The questions go out together, and a host on the line that gives no answer
+    within 5 seconds keeps the task running for now, so a stuck host cannot hold up the
+    supervisor's start; its late answer, if it does not hold the command, fails the task
+    then. An app with the switch off attaches to a host whose lock file
     (`turn-host/host.pid`) is there, so a host still running commands from before the
     switch was turned off hands them over too.
 
@@ -404,8 +406,11 @@ in it, and folding container runs into it are separate steps, not part of this o
   after which the next app fails the tasks as lost. A host of another version retiring
   after an update is still asked about its own commands, since it speaks the same line,
   and sends its waiting calls to the updated app once it attaches; it stays while a
-  command runs or a call waits, for at most 30 minutes, then exits, and the next launch
-  fails what is left as lost.
+  command runs, a call waits or the app holds one of its tasks as running, for at most 30
+  minutes. Then it stops the commands still running, tells the app their tasks failed
+  (waiting up to a minute for that), and exits. Once it has left the line, the updated
+  app reaches or starts a host of its own version, rather than running turns in the app
+  for the rest of the session.
 
   So H6 is done and the switch is on by default. Specs that cover the app's own path pin it
   off: `reopen-turn-recovery` (the restart continuation after a crash),
