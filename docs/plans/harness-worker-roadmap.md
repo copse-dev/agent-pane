@@ -1241,11 +1241,22 @@ Rules every step keeps:
      `coming-back`; the app is killed there. The relaunch finishes the move back. Differs
      from the plan: the stop is a failed step, not a kill at an arbitrary point, so it
      exercises the state a crash there leaves rather than the crash itself.
-   - **Teardown.** Tearing the machine down in Settings brings the placed thread back.
+   - **Teardown.** Tearing the machine down in Settings brings the placed thread back,
+     and the window's note says where the machine's work went.
    - **Removed outside Copse.** On a second machine whose containers are removed with
-     `docker rm`, bringing the thread back from its menu cannot reach the machine, so the
-     menu offers "Let go of the machine…" (step 3), which asks natively and puts back the
-     change set aside here (step 2's unpark on letting go).
+     `docker rm`, bringing the thread back from its menu cannot reach the machine (an error
+     the window shows), so the menu offers "Let go of the machine…" (step 3), which asks
+     natively and puts back the change set aside here (step 2's unpark on letting go); the
+     next app run finds the thread here.
+
+   The cases share the machine in turn, so a case that fails removes the machines in its
+   `afterEach`: none outlives a run stopped before the `after` hook. A result read from the
+   window comes back as JSON, since WebDriver reads a returned object with an `error` key as
+   its own error. Getting the gate to pass found two faults outside the hand-off: an SSH
+   master outlives the app, and a relaunched app's socket forward to the worker was answered
+   "already there" without binding (now cancelled first, in `OpenSshTransport`); and a move
+   back main ran on its own did not reach the window until it was focused again (now the
+   `copse-machines:threads-changed` event).
 
 ## Dependencies at a glance
 

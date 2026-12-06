@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { $, browser } from '@wdio/globals'
 import { z } from 'zod'
+import { safeJsonParse } from '@shared/safe-json.ts'
 import { sshControlDir } from '../../../src/main/services/ssh-workspace/ssh-paths.ts'
 import { copseUserDataDir } from '../../../src/main/services/storage/copse-paths.ts'
 import { turnHostPids } from './turn-host-processes.ts'
@@ -44,7 +45,11 @@ export async function startMachine(): Promise<void> {
   })
   await browser.waitUntil(
     async () => {
-      const parsed = resultSchema.safeParse(await browser.execute(() => window.__machineStart))
+      // As JSON: WebDriver reads a returned object with an `error` key as its own error.
+      const json = await browser.execute(() =>
+        window.__machineStart === undefined ? 'null' : JSON.stringify(window.__machineStart),
+      )
+      const parsed = resultSchema.safeParse(safeJsonParse(json))
       if (!parsed.success) return false
       assert.equal(parsed.data.ok, true, parsed.data.error ?? '')
       return true
@@ -84,11 +89,12 @@ export function removeMachine(machineId: string): void {
     } catch {
       // already gone
     }
-  try {
-    docker('network', 'rm', `copse-m-${machineId}`)
-  } catch {
-    // already gone
-  }
+  for (const network of [`copse-m-${machineId}`, `copse-m-${machineId}-out`])
+    try {
+      docker('network', 'rm', network)
+    } catch {
+      // already gone
+    }
 }
 
 /** A process and every process under it, read from `ps`. */

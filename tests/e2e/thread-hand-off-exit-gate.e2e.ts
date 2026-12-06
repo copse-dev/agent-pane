@@ -140,10 +140,19 @@ const hostsSchema = z.array(
   z.object({ id: z.string(), copseMachineId: z.string().optional() }).loose(),
 )
 
+/**
+ * A result from main as JSON: WebDriver reads a returned object with an
+ * `error` field as its own error, so a refusal would throw.
+ */
+function parseResult(json: string): z.infer<typeof resultSchema> {
+  return resultSchema.parse(safeJsonParse(json))
+}
+
 async function bringBack(threadId: string): Promise<z.infer<typeof resultSchema>> {
-  return resultSchema.parse(
+  return parseResult(
     await browser.execute(
-      (projectId: string, id: string) => window.api.copseMachines.bringThreadBack(projectId, id),
+      async (projectId: string, id: string) =>
+        JSON.stringify(await window.api.copseMachines.bringThreadBack(projectId, id)),
       PROJECT_ID,
       threadId,
     ),
@@ -192,6 +201,24 @@ async function waitForThreadMenuEntry(threadId: string, label: string): Promise<
   )
 }
 
+/** Keep each toast's text from now on: a refusal's toast is gone by the time a wait fails. */
+async function watchToasts(): Promise<void> {
+  await browser.execute(() => {
+    window.__toastsSeen = []
+    const seen = window.__toastsSeen
+    new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (node instanceof HTMLElement && node.matches('.toast'))
+            seen.push(node.textContent.trim())
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+}
+
+async function toastsSeen(): Promise<string> {
+  return browser.execute(() => JSON.stringify(window.__toastsSeen ?? []))
+}
+
 /** Move the thread from its menu to the machine, and wait for it to be there. */
 async function moveFromMenu(
   threadId: string,
@@ -202,13 +229,15 @@ async function moveFromMenu(
   const machineItem = $(`.context-menu-item=Copse machine ${machineId} (Docker)`)
   await machineItem.waitForDisplayed({ timeout: 60_000 })
   if (options.screenshot !== undefined) await saveAppScreenshot(options.screenshot)
+  await watchToasts()
   await machineItem.click()
   // The app asks once per run to run its worker on a machine.
   if (options.approveWorker) await approveWorker()
-  await badge(threadId).waitForDisplayed({
-    timeout: 5 * 60_000,
-    timeoutMsg: 'the thread never moved to the machine',
-  })
+  try {
+    await badge(threadId).waitForDisplayed({ timeout: 5 * 60_000 })
+  } catch {
+    throw new Error(`the thread never moved to the machine; toasts: ${await toastsSeen()}`)
+  }
   await expect($('.footer-placement')).toBeDisplayed()
 }
 
@@ -381,6 +410,15 @@ describe('moving a thread to a Copse machine and back', function () {
     this.skip()
   })
 
+  // The cases share one machine in turn, so a case cleans up only when it
+  // fails: it takes the machines with it, and none outlives a failed run
+  // whose app or runner is stopped before the after hook.
+  afterEach(function () {
+    if (this.currentTest?.state !== 'failed') return
+    removeMachine(machineId)
+    removeMachine(secondMachineId)
+  })
+
   after(() => {
     removeMachine(machineId)
     removeMachine(secondMachineId)
@@ -442,10 +480,10 @@ describe('moving a thread to a Copse machine and back', function () {
     await $('.submit-btn').click()
     await acceptProtectedPrompt()
     await waitForCommandQuestion('the turn here')
-    const refusedMove = resultSchema.parse(
+    const refusedMove = parseResult(
       await browser.execute(
-        (projectId: string, id: string, machineHost: string) =>
-          window.api.copseMachines.moveThread(projectId, id, machineHost),
+        async (projectId: string, id: string, machineHost: string) =>
+          JSON.stringify(await window.api.copseMachines.moveThread(projectId, id, machineHost)),
         PROJECT_ID,
         threadId,
         hostId,
@@ -647,6 +685,12 @@ describe('moving a thread to a Copse machine and back', function () {
     await waitUntilBack(threadId, 'tearing the machine down left the thread on it')
     assert.equal(docker('ps', '-aq', '--filter', `name=copse-m-${machineId}-`), '')
     assertBranchAsBefore()
+    // The window says where the thread's work went; a click puts the note away.
+    const notice = $('.toast*=before the machine went away')
+    await notice.waitForDisplayed({ timeout: 60_000 })
+    expect(await notice.getText()).toContain('From the machine:')
+    await notice.click()
+    await notice.waitForExist({ reverse: true, timeout: 10_000 })
   })
 
   it('lets go of a machine removed outside Copse, putting the change back here', async () => {
@@ -665,11 +709,21 @@ describe('moving a thread to a Copse machine and back', function () {
     // the machine, so the thread offers letting go of it.
     removeMachine(secondMachineId)
     await chooseFromThreadMenu(threadId, 'Bring back to this computer')
+    // The window says why, as an error the user acts on.
+    await $('.toast-error*=could not reach the machine this thread is on').waitForDisplayed({
+      timeout: 5 * 60_000,
+    })
     await waitForThreadMenuEntry(threadId, LET_GO)
     assert.equal((await placementOf(threadId))?.comingBack, false)
     await chooseFromThreadMenu(threadId, LET_GO)
     await waitUntilBack(threadId, 'letting go left the thread on the removed machine')
     // The change set aside for the move is back here, once; the branch as it was.
+    assertBranchAsBefore()
+    // And it stays here in the next app run, whose window has shown no error.
+    await browser.reloadSession()
+    await $(`.chat-row[data-thread-id="${threadId}"]`).waitForExist({ timeout: 60_000 })
+    assert.equal(await placementOf(threadId), null)
+    await expect(badge(threadId)).not.toExist()
     assertBranchAsBefore()
   })
 })

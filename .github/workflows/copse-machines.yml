@@ -21,6 +21,11 @@ on:
       - 'tests/e2e/helpers/copse-machine.ts'
       - 'src/main/ipc/copse-machines-handlers.ts'
       - 'src/renderer/views/thread-machine-placement.ts'
+      - 'src/main/services/agent-dispatcher.ts'
+      - 'src/main/services/security/git-invocation.ts'
+      - 'src/main/services/worktree-manager.ts'
+      - 'src/shared/thread-movable.ts'
+      - 'src/main/services/ssh-workspace/openssh-transport.ts'
       - '.github/workflows/copse-machines.yml'
   schedule:
     - cron: '41 5 * * *'
