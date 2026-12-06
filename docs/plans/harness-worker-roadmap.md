@@ -702,18 +702,39 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    _As built:_ `scaleway-api.ts` makes the few Instance, Block and Marketplace calls over
    Scaleway's HTTP API, so the app needs no `scw`. `scaleway-machines.ts` makes a routed IP,
    a security group that drops everything inbound but ports 22 and 2222, and an Ubuntu VM
-   whose cloud-init installs Docker, pins the VM host key Copse made, admits only the admin
-   key Copse made for root, and runs a halt watcher. The app then makes the same two
+   whose cloud-init installs Docker, pins the VM host key Copse made, and runs a halt watcher.
+   `sshd` reads keys only from `/etc/copse/admin_authorized_keys`, so root admits only the
+   admin key Copse made, not the project's SSH keys Scaleway puts in `~/.ssh`; the cloud-init,
+   which holds the host key, is deleted once the VM is up. The app then makes the same two
    containers over that admin login: `remote-docker.ts` runs each Docker call through `ssh`,
    and files and the image context now go to Docker as a tar on stdin (`machine-tar.ts`), so
    one path serves both. The gateway's SSH forward is published on the VM's port 2222 for
-   turns. The secret key is kept like an API key (refused without a keyring); the project,
-   zone and size sit with the machine records. Starting asks natively, naming the size, zone
-   and Scaleway's hourly price. Deleting powers the VM off, deletes it, then its volume, IP
-   and security group. Every machine's resources carry its id, profile and end time as tags,
-   and the app deletes any past their end time when Settings looks and every 15 minutes.
+   turns.
+
+   The secret key is kept like an API key (refused without a keyring), under the
+   `copse-machines-` prefix, which the generic key IPC (read, write, lease) and custom model
+   providers refuse. The project, zone and size sit with the machine records. Saving a new
+   project or key asks natively, and the save is refused if the settings changed while asked.
+   Starting asks natively, naming the project, size, zone, Scaleway's hourly price (the IP and
+   volume bill on top), that Copse deletes it only while open, and that the row names the
+   server for Scaleway's console; the start is pinned to that project, zone, size and key
+   (`scaleway-consent.ts`) and refuses if any changed. Powering a stopped machine back on asks
+   too.
+
+   Every part (server, root volume, IP, security group) carries the machine's id, profile and
+   end time as tags, and the record saves each part as it is made. A failed start deletes the
+   VM, and deleting looks up the machine's tags as well as the record, so a server whose
+   create answer was lost is still found. Deleting powers the VM off, deletes it, then its
+   volumes, IP and security group. The sweep runs at launch, every 15 minutes and when
+   Settings looks (not awaited there): it tears down machines past their end time, powers off
+   a VM that halted itself (a guest halt is billed standby, "stopped in place"), deletes
+   tagged servers past their end time, and deletes tagged volumes and IPs no record names
+   whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
+   is closed and name the server (`copse-m-<id>`) to delete in Scaleway's console.
+
    Tested against a fake Scaleway, and the Docker-over-SSH path against a real `sshd`; no run
-   against Scaleway itself yet, which needs an account key in CI.
+   against Scaleway itself yet, which needs an account key in CI. Not verified there: that
+   `poweroff` takes a server out of "stopped in place", and the Block API's tag filter.
 
 5. **Exit gate.** An e2e on a Docker machine:
    1. Starts a turn whose scripted model call and tool call each wait on a hold.

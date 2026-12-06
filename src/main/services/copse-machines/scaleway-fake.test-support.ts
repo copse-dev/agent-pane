@@ -21,9 +21,12 @@ export interface FakeScaleway {
   >
   ips: Map<string, { id: string; address: string; tags: string[] }>
   groups: Map<string, { id: string; ports: number[] }>
-  volumes: Map<string, { id: string; serverId: string }>
+  /** `serverId` is empty once the volume is detached, as Scaleway leaves it when its server goes. */
+  volumes: Map<string, { id: string; serverId: string; tags: string[] }>
   /** Make the next call whose `METHOD path` contains this fail with a 500. */
   failOn: string | null
+  /** Make the next call whose `METHOD path` contains this take effect, then answer with a 500. */
+  loseAnswerOn: string | null
 }
 
 export function fakeScaleway(): FakeScaleway {
@@ -36,7 +39,19 @@ export function fakeScaleway(): FakeScaleway {
     groups: new Map(),
     volumes: new Map(),
     failOn: null,
-    fetch: (url, init) => {
+    loseAnswerOn: null,
+    fetch: async (url, init) => {
+      const answer = await handle(url, init)
+      const call = `${init.method ?? 'GET'} ${new URL(url).pathname.replace(/^\/instance\/v1\/zones\/[^/]+/, '')}`
+      if (fake.loseAnswerOn !== null && call.includes(fake.loseAnswerOn)) {
+        fake.loseAnswerOn = null
+        return new Response(JSON.stringify({ message: 'timed out' }), { status: 500 })
+      }
+      return answer
+    },
+  }
+  const handle = (url: string, init: RequestInit): Promise<Response> => {
+    {
       const method = init.method ?? 'GET'
       const parsed = new URL(url)
       const path = parsed.pathname.replace(/^\/instance\/v1\/zones\/[^/]+/, '')
@@ -57,7 +72,7 @@ export function fakeScaleway(): FakeScaleway {
       }
       const strings = (value: unknown): string[] =>
         Array.isArray(value)
-          ? value.filter((entry): entry is string => typeof entry === 'string')
+          ? value.flatMap((entry) => (typeof entry === 'string' ? [entry] : []))
           : []
       const serverView = (id: string): unknown => {
         const server = fake.servers.get(id)
@@ -70,6 +85,11 @@ export function fakeScaleway(): FakeScaleway {
           tags: server.tags,
           public_ips: ip ? [{ id: ip.id, address: ip.address }] : [],
           security_group: { id: server.sgId },
+          volumes: Object.fromEntries(
+            [...fake.volumes.values()]
+              .filter((volume) => volume.serverId === id)
+              .map((volume, index) => [String(index), { id: volume.id }]),
+          ),
         }
       }
       if (call.startsWith('GET /marketplace/v2/local-images')) {
@@ -109,8 +129,19 @@ export function fakeScaleway(): FakeScaleway {
           sgId: String(input['security_group']),
         })
         const volumeId = uuid()
-        fake.volumes.set(volumeId, { id: volumeId, serverId: id })
+        fake.volumes.set(volumeId, { id: volumeId, serverId: id, tags: [] })
         return json(200, { server: serverView(id) })
+      }
+      if (call === 'GET /ips') {
+        const want = (parsed.searchParams.get('tags') ?? '').split(',').filter(Boolean)
+        return json(200, {
+          ips: [...fake.ips.values()]
+            .filter((ip) => want.every((tag) => ip.tags.includes(tag)))
+            .map((ip) => {
+              const server = [...fake.servers.values()].find((entry) => entry.ipId === ip.id)
+              return { ...ip, server: server ? { id: server.id } : null }
+            }),
+        })
       }
       if (call === 'GET /servers') {
         const want = (parsed.searchParams.get('tags') ?? '').split(',').filter(Boolean)
@@ -120,10 +151,12 @@ export function fakeScaleway(): FakeScaleway {
             .map(serverView),
         })
       }
-      const userData = /^PATCH \/servers\/([^/]+)\/user_data\/cloud-init$/.exec(call)
+      const userData = /^(PATCH|DELETE) \/servers\/([^/]+)\/user_data\/cloud-init$/.exec(call)
       if (userData) {
-        const server = fake.servers.get(userData[1] ?? '')
-        if (server) server.cloudInit = raw
+        const server = fake.servers.get(userData[2] ?? '')
+        if (server === undefined) return json(404, { message: 'not found' })
+        if (userData[1] === 'PATCH') server.cloudInit = raw
+        else delete server.cloudInit
         return json(204, null)
       }
       const action = /^POST \/servers\/([^/]+)\/action$/.exec(call)
@@ -132,6 +165,7 @@ export function fakeScaleway(): FakeScaleway {
         if (server === undefined) return json(404, { message: 'not found' })
         const what = body()['action']
         server.state = what === 'poweron' ? 'running' : 'stopped'
+        // Archived: its volumes stay, attached.
         return json(202, { task: {} })
       }
       const one = /^(GET|DELETE) \/servers\/([^/?]+)$/.exec(call)
@@ -141,13 +175,32 @@ export function fakeScaleway(): FakeScaleway {
         if (one[1] === 'GET') return json(200, { server: serverView(id) })
         if (fake.servers.get(id)?.state !== 'stopped') return json(400, { message: 'running' })
         fake.servers.delete(id)
+        for (const volume of fake.volumes.values()) if (volume.serverId === id) volume.serverId = ''
         return json(204, null)
       }
       if (call.startsWith('GET /block/v1alpha1/zones/') && call.endsWith('/volumes')) {
         const serverId = parsed.searchParams.get('product_resource_id')
+        const want = parsed.searchParams.getAll('tags')
         return json(200, {
-          volumes: [...fake.volumes.values()].filter((volume) => volume.serverId === serverId),
+          volumes: [...fake.volumes.values()]
+            .filter((volume) =>
+              serverId === null
+                ? want.every((tag) => volume.tags.includes(tag))
+                : volume.serverId === serverId,
+            )
+            .map((volume) => ({
+              id: volume.id,
+              tags: volume.tags,
+              references: volume.serverId ? [{ product_resource_id: volume.serverId }] : [],
+            })),
         })
+      }
+      const tagVolume = /^PATCH \/block\/v1alpha1\/zones\/[^/]+\/volumes\/(.+)$/.exec(call)
+      if (tagVolume) {
+        const found = fake.volumes.get(tagVolume[1] ?? '')
+        if (found === undefined) return json(404, { message: 'not found' })
+        found.tags = strings(body()['tags'])
+        return json(200, { id: found.id, tags: found.tags })
       }
       const volume = /^DELETE \/block\/v1alpha1\/zones\/[^/]+\/volumes\/(.+)$/.exec(call)
       if (volume) {
@@ -159,7 +212,7 @@ export function fakeScaleway(): FakeScaleway {
       const group = /^DELETE \/security_groups\/(.+)$/.exec(call)
       if (group) return json(fake.groups.delete(group[1] ?? '') ? 204 : 404, null)
       return json(404, { message: `unhandled ${call}` })
-    },
+    }
   }
   return fake
 }

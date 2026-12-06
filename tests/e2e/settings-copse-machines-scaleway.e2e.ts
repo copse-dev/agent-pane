@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { $, browser, expect } from '@wdio/globals'
+import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts'
+import {
+  E2E_SCREENSHOT_DIR,
+  pinTextForCapture,
+  saveElementScreenshot,
+} from './helpers/screenshot.ts'
+import {
+  resetUserData,
+  seedEmptyProject,
+  seedStableWorkspace,
+  writeSettings,
+} from './helpers/seed-config.ts'
+
+/**
+ * Settings → Machines → Copse machines with a Scaleway machine on record
+ * (R8 step 4): the Scaleway form, the Start on Scaleway button, and the
+ * machine's row, which says what it bills and names the server to delete in
+ * Scaleway's console. No secret key is saved, so nothing reaches Scaleway.
+ */
+const MACHINES_STORE = join(copseUserDataDir(), 'copse-machines.json')
+const MACHINE_ID = 'abcdef123456'
+
+describe('Copse machines on Scaleway in Settings', function () {
+  this.timeout(90_000)
+
+  before(async () => {
+    mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
+    resetUserData()
+    seedEmptyProject(seedStableWorkspace(), 'e2e-copse-machines-scaleway')
+    writeSettings({ copseMachinesEnabled: true })
+    const now = Date.now()
+    writeFileSync(
+      MACHINES_STORE,
+      JSON.stringify({
+        scaleway: {
+          projectId: '66666666-7777-4888-9999-000000000000',
+          zone: 'fr-par-2',
+          commercialType: 'PLAY2-MICRO',
+        },
+        machines: [
+          {
+            id: MACHINE_ID,
+            provider: 'scaleway',
+            scaleway: {
+              zone: 'fr-par-2',
+              serverId: '00000000-0000-4000-8000-000000000003',
+              address: '203.0.113.7',
+              commercialType: 'PLAY2-MICRO',
+              hourlyPrice: 0.04,
+            },
+            createdAt: now - 60 * 60_000,
+            sshPort: 2222,
+            hostId: `copse-machine-${MACHINE_ID}`,
+            state: 'running',
+            egressRules: ['github.com:443'],
+            idleMinutes: 240,
+            endsAt: now + 23 * 60 * 60_000,
+          },
+        ],
+      }),
+      'utf8',
+    )
+    await browser.reloadSession()
+  })
+
+  after(() => {
+    rmSync(MACHINES_STORE, { force: true })
+    resetUserData()
+  })
+
+  it('shows the Scaleway form and a row that says what bills and where to delete it', async () => {
+    await $('.prompt-input').waitForExist({ timeout: 30_000 })
+    await $('[aria-label="Settings"]').click()
+    await $('#settings-dialog button[data-section="ssh"]').click()
+    const section = $('[data-testid="copse-machines"]')
+    await section.waitForDisplayed({ timeout: 15_000 })
+
+    const row = section.$(`.copse-machine-row[data-machine-id="${MACHINE_ID}"]`)
+    await row.waitForDisplayed({ timeout: 15_000 })
+    await expect(row.$('strong')).toHaveText('Copse machine (Scaleway, PLAY2-MICRO in fr-par-2)')
+    await expect(row.$('.copse-machine-limits')).toHaveText(
+      expect.stringContaining('About €0.040 an hour for the server'),
+    )
+    await expect(row.$('.copse-machine-console')).toHaveText(
+      expect.stringContaining(
+        `delete the server copse-m-${MACHINE_ID} in fr-par-2, with its IP and volume, in Scaleway's console`,
+      ),
+    )
+    // One machine per profile, and no key saved: Start on Scaleway waits.
+    await expect(section.$('.copse-machine-start-scaleway')).toBeDisabled()
+
+    const form = section.$('details.copse-scaleway')
+    await form.$('summary').click()
+    await expect(form.$('.copse-scaleway-project')).toHaveValue(
+      '66666666-7777-4888-9999-000000000000',
+    )
+    await expect(form.$('.copse-scaleway-zone')).toHaveValue('fr-par-2')
+    assert.equal(await form.$('.copse-scaleway-secret').getAttribute('placeholder'), 'Secret key')
+
+    await section.scrollIntoView({ block: 'start' })
+    // The row's times move with the clock; pin them so the capture is stable.
+    const restoreUp = await pinTextForCapture(
+      '.copse-machine-row .field-hint',
+      /up \d+ h \d+ min|up \d+ min/,
+      'up 1 h 0 min',
+    )
+    const restoreLimits = await pinTextForCapture(
+      '.copse-machine-limits',
+      /ends in [^·]+·.*€[\d.]+ so far/,
+      'ends in 23 h 0 min · About €0.040 an hour for the server, €0.04 so far',
+    )
+    await saveElementScreenshot(
+      '[data-testid="copse-machines"]',
+      'settings-copse-machines-scaleway.png',
+    )
+    await restoreLimits()
+    await restoreUp()
+  })
+})

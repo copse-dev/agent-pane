@@ -1,3 +1,10 @@
+/**
+ * The key-store prefix Copse machines keep their cloud secrets under. The
+ * generic key IPC and custom model providers refuse it, so neither a page nor a
+ * provider slug can read, replace or delete those secrets.
+ */
+export const COPSE_MACHINES_KEY_PREFIX = 'copse-machines-'
+
 /** Scaleway's zones a Copse machine can start in. */
 export const SCALEWAY_MACHINE_ZONES = [
   'fr-par-1',

@@ -8,6 +8,11 @@ import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { getSetting } from '../services/storage/settings.ts'
 import { dockerDaemonReachable } from '../services/container-runtime/container-engine.ts'
 import { copseMachinesFor, type CopseMachines } from '../services/copse-machines/machines.ts'
+import {
+  approveScalewaySettings,
+  approveScalewayStart,
+  scalewayResumePrompt,
+} from '../services/copse-machines/scaleway-consent.ts'
 
 /**
  * Settings → Machines → Copse machines (R8 step 1). Every lifecycle change
@@ -59,10 +64,13 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     }
     const service = copseMachinesFor(userDataPath)
     const docker = await dockerDaemonReachable()
-    // A machine past its lifetime has stopped itself; remove it now Copse is looking.
-    await service.sweepExpired().catch(() => [])
+    // A machine past its lifetime has stopped itself; remove it now Copse is looking. Not
+    // awaited: deleting a VM can take minutes, and the next look shows what it did.
+    void service.sweepExpired()
     const [machines, orphans] = await Promise.all([
-      service.status(),
+      service
+        .status()
+        .catch(() => service.list().map((r) => ({ ...r, worker: null, gateway: null }))),
       service.orphans().catch(() => []),
     ])
     return { enabled: true, docker, machines, orphans, scaleway: service.scalewaySettings() }
@@ -74,46 +82,60 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     try {
       const service = machines()
       if (provider === 'scaleway') {
-        // A cloud machine bills the user's account, so starting one is asked natively.
-        const quote = await service.scalewayQuote()
-        const price =
-          quote.hourlyPrice === null
-            ? "at Scaleway's price for that size"
-            : `at about €${quote.hourlyPrice.toFixed(3)} an hour`
-        const confirmed = await confirmNativeAction(event.sender, {
-          title: `Start a ${quote.commercialType} in ${quote.zone}?`,
-          detail: `It is billed to your Scaleway account ${price}, until Copse deletes it: when you tear it down, or after 24 hours. Idle for 4 hours, it halts itself, and a halted server still bills until it is deleted.`,
-          approveLabel: 'Start',
-        })
-        if (!confirmed) return { ok: false as const, error: 'declined' }
+        // A cloud machine bills the user's account, so starting one is asked natively, and the
+        // start is pinned to the project, zone, size and key the dialog named.
+        const pin = await approveScalewayStart(service, (prompt) =>
+          confirmNativeAction(event.sender, prompt),
+        )
+        if (pin === null) return { ok: false as const, error: 'declined' }
+        await service.start('scaleway', pin)
+        return { ok: true as const }
       }
-      await service.start(provider ?? 'docker')
+      await service.start('docker')
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }
     }
   })
 
-  ipcMain.handle('copse-machines:set-scaleway', (event, ...rawArgs) => {
+  // Which account machines bill is asked natively: a new project or secret key.
+  ipcMain.handle('copse-machines:set-scaleway', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
     const [settings, secretKey] = parsePositionalIpcArgs(zScalewaySettings, rawArgs)
     try {
-      machines().setScalewaySettings(settings, secretKey)
+      const service = machines()
+      const answer = await approveScalewaySettings(
+        service,
+        (prompt) => confirmNativeAction(event.sender, prompt),
+        settings,
+        secretKey,
+      )
+      if (answer === 'declined') return { ok: false as const, error: 'declined' }
+      if (answer === 'changed') {
+        return {
+          ok: false as const,
+          error: 'The Scaleway settings changed while you were asked, so nothing was saved.',
+        }
+      }
+      service.setScalewaySettings(settings, secretKey)
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }
     }
   })
 
-  // The backstop for a VM that halted itself and still bills: delete it once past its end time.
-  const sweep = setInterval(() => {
+  // The backstop for a VM that halted itself and still bills: power it off, and delete it once
+  // past its end time. Once at launch, so a short session that never opens Settings still runs it.
+  const runSweep = (): void => {
     if (!getSetting<boolean>(ENABLED_SETTING, false)) return
     void copseMachinesFor(userDataPath)
       .sweepExpired()
       .catch((error: unknown) => {
         console.warn('[copse-machines] sweep failed:', errorText(error))
       })
-  }, 15 * 60_000)
+  }
+  runSweep()
+  const sweep = setInterval(runSweep, 15 * 60_000)
   sweep.unref()
 
   ipcMain.handle('copse-machines:stop', async (event, ...rawArgs) => {
@@ -131,7 +153,15 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     assertMainFrameSender(event, win)
     const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     try {
-      await machines().resume(id)
+      const service = machines()
+      const record = service.list().find((entry) => entry.id === id)
+      if (
+        record?.provider === 'scaleway' &&
+        !(await confirmNativeAction(event.sender, scalewayResumePrompt(record)))
+      ) {
+        return { ok: false as const, error: 'declined' }
+      }
+      await service.resume(id)
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }

@@ -25,7 +25,11 @@ import {
 import { MACHINE_USER } from './machine-image.ts'
 import { generateOpenSshKeyPair, knownHostsLine } from './machine-ssh-keys.ts'
 import { remoteDockerRunner, remoteShell, type RemoteDockerTarget } from './remote-docker.ts'
-import { SCALEWAY_MACHINE_ZONES, type CopseScalewaySettings } from '@shared/copse-machines.ts'
+import {
+  COPSE_MACHINES_KEY_PREFIX,
+  SCALEWAY_MACHINE_ZONES,
+  type CopseScalewaySettings,
+} from '@shared/copse-machines.ts'
 import { ScalewayApi, type ScalewayFetch } from './scaleway-api.ts'
 import {
   createScalewayServer,
@@ -33,6 +37,7 @@ import {
   deleteScalewayServer,
   readScalewayMachineTags,
   SCALEWAY_MACHINE_SSH_PORT,
+  scalewayServerName,
   SCALEWAY_READY_COMMAND,
   defaultWaits,
   scalewayResourcesOf,
@@ -78,6 +83,7 @@ const scalewayResourcesSchema = z.object({
   serverId: z.string(),
   ipId: z.string(),
   securityGroupId: z.string(),
+  volumeIds: z.array(z.string()),
   address: z.string(),
   commercialType: z.string(),
   hourlyPrice: z.number().nullable(),
@@ -132,7 +138,23 @@ const scalewaySettingsSchema = z.object({
 })
 export type ScalewayMachineSettings = z.infer<typeof scalewaySettingsSchema>
 const SCALEWAY_KEY = 'scaleway'
-const SCALEWAY_SECRET_PROVIDER = 'copse-machines-scaleway'
+/** Kept like an API key, under a prefix the key IPC and custom providers refuse. */
+const SCALEWAY_SECRET_PROVIDER = `${COPSE_MACHINES_KEY_PREFIX}scaleway`
+
+/**
+ * What the user approved when asked to start a Scaleway machine: the start
+ * refuses unless the project, zone, size and key are still these. The key is
+ * named by a digest, never carried.
+ */
+export interface ScalewayStartPin {
+  projectId: string
+  zone: string
+  commercialType: string
+  keyId: string
+}
+
+/** Scaleway's state for a server its guest halted: billed standby, not off. */
+const HALTED_STATE = 'stopped in place'
 
 const RECORDS_KEY = 'machines'
 /** Enough for a project's registries and a few model providers, not the internet. */
@@ -259,29 +281,64 @@ export class CopseMachines {
     return { ...parsed.data, hasSecretKey: (this.deps.scalewaySecret?.get() ?? null) !== null }
   }
 
-  /** Save the Scaleway project, zone and size, and the secret key when one is given. */
-  setScalewaySettings(settings: CopseScalewaySettings, secretKey?: string): void {
+  /**
+   * Check settings and a secret key before saving or asking about them. Returns
+   * the settings to save, the key (or null to keep the one saved), and the
+   * key's digest as `scalewayState` would name it once saved.
+   */
+  checkScalewaySettings(
+    settings: CopseScalewaySettings,
+    secretKey?: string,
+  ): { settings: ScalewayMachineSettings; secretKey: string | null; keyId: string | null } {
     const parsed = scalewaySettingsSchema.parse(settings)
-    if (secretKey !== undefined && secretKey.trim().length > 0) {
-      if (!/^[0-9a-f-]{36}$/i.test(secretKey.trim())) throw new Error('Not a Scaleway secret key')
-      if (this.deps.scalewaySecret === undefined) throw new Error('No place to keep the key')
-      this.deps.scalewaySecret.set(secretKey.trim())
-    }
-    this.deps.store.set(SCALEWAY_KEY, parsed)
+    const key = secretKey?.trim() ?? ''
+    if (key.length === 0)
+      return { settings: parsed, secretKey: null, keyId: this.scalewayState().keyId }
+    if (!/^[0-9a-f-]{36}$/i.test(key)) throw new Error('Not a Scaleway secret key')
+    return { settings: parsed, secretKey: key, keyId: sha256Hex(key).slice(0, 16) }
   }
 
-  /** What starting a Scaleway machine would be: its size, zone, and Scaleway's price for it. */
-  async scalewayQuote(): Promise<{
-    commercialType: string
-    zone: string
-    hourlyPrice: number | null
-  }> {
-    const api = this.scaleway()
-    const commercialType = this.scalewaySettings()?.commercialType ?? DEFAULT_SCALEWAY_TYPE
+  /** The saved settings and a digest of the saved key, to tell whether either changed. */
+  scalewayState(): { settings: ScalewayMachineSettings | null; keyId: string | null } {
+    const parsed = scalewaySettingsSchema.safeParse(this.deps.store.get(SCALEWAY_KEY))
+    const key = this.deps.scalewaySecret?.get() ?? null
     return {
-      commercialType,
-      zone: api.credentials.zone,
-      hourlyPrice: await api.hourlyPrice(commercialType).catch(() => null),
+      settings: parsed.success ? parsed.data : null,
+      keyId: key === null ? null : sha256Hex(key).slice(0, 16),
+    }
+  }
+
+  /** Save the Scaleway project, zone and size, and the secret key when one is given. */
+  setScalewaySettings(settings: CopseScalewaySettings, secretKey?: string): void {
+    const checked = this.checkScalewaySettings(settings, secretKey)
+    if (checked.secretKey !== null) {
+      if (this.deps.scalewaySecret === undefined) throw new Error('No place to keep the key')
+      this.deps.scalewaySecret.set(checked.secretKey)
+    }
+    this.deps.store.set(SCALEWAY_KEY, checked.settings)
+  }
+
+  /**
+   * What starting a Scaleway machine would be: the project, size, zone and key
+   * it would use, which `start` is then pinned to, and Scaleway's price.
+   */
+  async scalewayQuote(): Promise<ScalewayStartPin & { hourlyPrice: number | null }> {
+    const { api, pin } = this.scalewayPin()
+    return { ...pin, hourlyPrice: await api.hourlyPrice(pin.commercialType).catch(() => null) }
+  }
+
+  /** The API as the saved settings and key make it now, and what those are. */
+  private scalewayPin(): { api: ScalewayApi; pin: ScalewayStartPin } {
+    const api = this.scaleway()
+    const { settings, keyId } = this.scalewayState()
+    return {
+      api,
+      pin: {
+        projectId: api.projectId,
+        zone: api.zone,
+        commercialType: settings?.commercialType ?? DEFAULT_SCALEWAY_TYPE,
+        keyId: keyId ?? '',
+      },
     }
   }
 
@@ -338,9 +395,15 @@ export class CopseMachines {
     )
   }
 
-  /** Start a new machine on Docker and add it to the SSH hosts. */
-  start(provider: MachineRecord['provider'] = 'docker'): Promise<MachineRecord> {
-    if (provider === 'scaleway') return this.serial(() => this.startScaleway())
+  /**
+   * Start a new machine and add it to the SSH hosts. A Scaleway machine takes
+   * the pin from the quote the user approved, and starts only with those.
+   */
+  start(
+    provider: MachineRecord['provider'] = 'docker',
+    pin?: ScalewayStartPin,
+  ): Promise<MachineRecord> {
+    if (provider === 'scaleway') return this.serial(() => this.startScaleway(pin))
     return this.serial(async () => {
       if (this.list().length >= MAX_MACHINES) {
         throw new Error(
@@ -415,22 +478,34 @@ export class CopseMachines {
    * Start a machine on a Scaleway VM: the VM first, saved as each part exists,
    * then the same two containers as on Docker, made over the admin login.
    */
-  private async startScaleway(): Promise<MachineRecord> {
+  private async startScaleway(approved: ScalewayStartPin | undefined): Promise<MachineRecord> {
     if (this.list().length >= MAX_MACHINES) {
       throw new Error(
         `This profile already has ${String(MAX_MACHINES)} Copse machine. Tear it down first.`,
       )
     }
-    const api = this.scaleway()
-    const settings = this.scalewaySettings()
-    const commercialType = settings?.commercialType ?? DEFAULT_SCALEWAY_TYPE
+    if (approved === undefined)
+      throw new Error('Starting a Scaleway machine must be approved first')
+    // The settings are read once, here, and must be the ones the user was asked about.
+    const { api, pin } = this.scalewayPin()
+    if (
+      pin.projectId !== approved.projectId ||
+      pin.zone !== approved.zone ||
+      pin.commercialType !== approved.commercialType ||
+      pin.keyId !== approved.keyId
+    ) {
+      throw new Error(
+        'The Scaleway settings changed while you were asked, so nothing was started. Start again to be asked about the new ones.',
+      )
+    }
+    const commercialType = pin.commercialType
     const id = randomBytes(6).toString('hex')
     const hostId = machineHostId(id)
     const now = this.deps.now()
     const record: MachineRecord = {
       id,
       provider: 'scaleway',
-      scaleway: { zone: api.credentials.zone, commercialType },
+      scaleway: { zone: api.zone, commercialType },
       createdAt: now,
       sshPort: SCALEWAY_MACHINE_SSH_PORT,
       hostId,
@@ -462,6 +537,11 @@ export class CopseMachines {
           vmHostPrivateKey: vmHost.privateKey,
           vmHostPublicKey: vmHost.publicKey,
         },
+        // Saved as each part exists, so a crash or a quit part way leaves a record to tear down.
+        onMade: (made) => {
+          this.update(id, { scaleway: { zone: api.zone, commercialType, ...made } })
+        },
+        ...(this.deps.waits ? { waits: this.deps.waits } : {}),
       })
       const placed: MachineRecord = { ...record, scaleway: resources }
       this.update(id, { scaleway: resources })
@@ -476,6 +556,10 @@ export class CopseMachines {
         { mode: 0o600 },
       )
       await this.waitForVm(placed)
+      // cloud-init has run; its copy of the VM host key need not stay readable through the API.
+      await api.deleteCloudInit(resources.serverId).catch((error: unknown) => {
+        console.warn('[copse-machines] could not remove the cloud-init:', String(error))
+      })
       const runner = this.runnerFor(placed)
       const image = await ensureMachineImage(runner)
       await createDockerMachine(
@@ -510,6 +594,18 @@ export class CopseMachines {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.update(id, { state: 'failed', error: message.slice(0, 500) })
+      // A VM that never became a machine still bills: delete what was made, found by its tags too.
+      const held = this.list().find((entry) => entry.id === id)?.scaleway ?? {}
+      try {
+        await deleteScalewayServer(api, { ...held, id, profileId: this.profileId }, this.deps.waits)
+        this.update(id, { scaleway: { zone: api.zone, commercialType } })
+      } catch (cleanup) {
+        this.update(id, {
+          error: `${message.slice(0, 300)} Copse could not delete the server it made (${
+            cleanup instanceof Error ? cleanup.message.slice(0, 120) : 'unknown'
+          }); tear the machine down to try again.`,
+        })
+      }
       throw error
     }
   }
@@ -555,20 +651,20 @@ export class CopseMachines {
       if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
       const record = this.list().find((entry) => entry.id === id)
       if (record?.provider === 'scaleway') {
+        // What the record holds, and whatever carries the machine's tags: a server whose
+        // create answer was lost, or a volume a half-done delete left.
         await deleteScalewayServer(
           this.scaleway(record.scaleway?.zone),
-          record.scaleway ?? {},
+          { ...record.scaleway, id, profileId: this.profileId },
           this.deps.waits,
         )
       } else if (record === undefined && this.scalewaySettings()?.hasSecretKey === true) {
         // No record: it may be a VM this profile tagged, as well as containers here.
-        const api = this.scaleway()
-        for (const server of await api.servers([
-          `copse-machine=${id}`,
-          `copse-profile=${this.profileId}`,
-        ])) {
-          await deleteScalewayServer(api, scalewayResourcesOf(server), this.deps.waits)
-        }
+        await deleteScalewayServer(
+          this.scaleway(),
+          { id, profileId: this.profileId },
+          this.deps.waits,
+        )
         await teardownDockerMachine(id, this.deps.docker)
       } else {
         await teardownDockerMachine(id, this.deps.docker)
@@ -595,38 +691,100 @@ export class CopseMachines {
     const first = running.at(0)
     if (first === undefined) return null
     const hours = Math.max(1, Math.round(first.idleMinutes / 60))
+    if (first.provider === 'scaleway') {
+      return `Your Copse machine on Scaleway keeps billing after Copse closes. It halts itself after ${String(hours)} h with nothing to do, but a halted server bills until Copse, open again, powers it off or deletes it. To stop the charge without Copse, delete ${scalewayServerName(first.id)} in ${first.scaleway?.zone ?? 'its zone'} in Scaleway's console.`
+    }
     return `Your Copse machine keeps running after Copse closes. It stops itself after ${String(hours)} h with nothing to do, or you can stop it in Settings → Machines.`
   }
 
+  private sweeping: Promise<string[]> | null = null
+
   /**
-   * Tear down every machine past its lifetime, and every Scaleway VM this
-   * profile tagged that is past the end time its tags carry, recorded or not:
-   * the backstop for a VM that halted itself and still bills. Returns the ids
-   * torn down.
+   * The backstop for what bills while nobody looks, run at launch, every 15
+   * minutes and when Settings looks; one sweep at a time. It tears down every
+   * machine past its lifetime, and every Scaleway VM this profile tagged that
+   * is past the end time its tags carry, recorded or not. It powers off a VM
+   * that halted itself, since a guest halt leaves it billing. It deletes
+   * tagged volumes and IPs no record names whose server is gone. One failure
+   * does not stop the rest. Returns the ids torn down.
    */
-  async sweepExpired(): Promise<string[]> {
+  sweepExpired(): Promise<string[]> {
+    this.sweeping ??= this.sweep().finally(() => {
+      this.sweeping = null
+    })
+    return this.sweeping
+  }
+
+  private async sweep(): Promise<string[]> {
     const now = this.deps.now()
-    const expired = this.list().filter((record) => record.endsAt > 0 && now >= record.endsAt)
     const done: string[] = []
-    for (const record of expired) {
-      await this.teardown(record.id)
-      done.push(record.id)
-    }
-    if (this.scalewaySettings()?.hasSecretKey === true) {
-      const api = this.scaleway()
-      for (const server of await api.servers([
-        'copse-machine',
-        `copse-profile=${this.profileId}`,
-      ])) {
-        const tags = readScalewayMachineTags(server.tags)
-        if (tags === null || tags.profileId !== this.profileId || now < tags.endsAt) continue
-        if (done.includes(tags.id)) continue
-        await this.serial(() =>
-          deleteScalewayServer(api, scalewayResourcesOf(server), this.deps.waits),
-        )
-        done.push(tags.id)
+    const attempt = async (what: string, work: () => Promise<void>): Promise<void> => {
+      try {
+        await work()
+      } catch (error) {
+        console.warn(`[copse-machines] sweep could not ${what}:`, String(error).slice(0, 300))
       }
     }
+    for (const record of this.list()) {
+      if (record.endsAt > 0 && now >= record.endsAt) {
+        await attempt(`tear down ${record.id}`, async () => {
+          await this.teardown(record.id)
+          done.push(record.id)
+        })
+      } else if (record.provider === 'scaleway' && record.scaleway?.serverId !== undefined) {
+        const serverId = record.scaleway.serverId
+        await attempt(`power off ${record.id}`, () =>
+          this.serial(async () => {
+            const api = this.scaleway(record.scaleway?.zone)
+            if ((await api.server(serverId))?.state !== HALTED_STATE) return
+            await api.action(serverId, 'poweroff')
+            this.update(record.id, { state: 'stopped' })
+          }),
+        )
+      }
+    }
+    if (this.scalewaySettings()?.hasSecretKey !== true) return done
+    const tags = ['copse-machine', `copse-profile=${this.profileId}`]
+    const mine = (raw: readonly string[]): ReturnType<typeof readScalewayMachineTags> => {
+      const read = readScalewayMachineTags(raw)
+      return read !== null && read.profileId === this.profileId ? read : null
+    }
+    await attempt('delete expired servers', async () => {
+      const api = this.scaleway()
+      for (const server of await api.servers(tags)) {
+        const read = mine(server.tags)
+        if (read === null || now < read.endsAt || done.includes(read.id)) continue
+        await attempt(`delete server ${server.id}`, () =>
+          this.serial(() =>
+            deleteScalewayServer(
+              api,
+              { ...scalewayResourcesOf(server), id: read.id, profileId: this.profileId },
+              this.deps.waits,
+            ),
+          ),
+        )
+        done.push(read.id)
+      }
+    })
+    // Inside `serial`, so a start that has made its IP but not yet its server is never swept.
+    await attempt('delete left-over volumes and IPs', () =>
+      this.serial(async () => {
+        const api = this.scaleway()
+        const known = new Set(this.list().map((record) => record.id))
+        const leftOver = (raw: readonly string[]): boolean => {
+          const read = mine(raw)
+          return read !== null && !known.has(read.id)
+        }
+        for (const volume of await api.volumes(tags)) {
+          if (volume.references.length === 0 && leftOver(volume.tags))
+            await attempt(`delete volume ${volume.id}`, () => api.deleteVolume(volume.id))
+        }
+        for (const ip of await api.ips(tags)) {
+          if (!ip.server && leftOver(ip.tags))
+            await attempt(`delete IP ${ip.id}`, () => api.deleteIp(ip.id))
+        }
+      }),
+    )
     return done
   }
 
@@ -737,12 +895,15 @@ export class CopseMachines {
         if (record.provider === 'scaleway') {
           // The VM's state stands for both containers: they run while it does.
           const serverId = record.scaleway?.serverId
-          const server =
-            serverId === undefined
-              ? null
-              : await this.scaleway(record.scaleway?.zone)
-                  .server(serverId)
-                  .catch(() => null)
+          let server: { state: string } | null = null
+          // A key that cannot be read now (a locked keyring) leaves the state unknown, not the list.
+          if (serverId !== undefined) {
+            try {
+              server = await this.scaleway(record.scaleway?.zone).server(serverId)
+            } catch {
+              server = null
+            }
+          }
           return { ...record, worker: server?.state ?? null, gateway: server?.state ?? null }
         }
         return {

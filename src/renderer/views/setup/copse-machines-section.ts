@@ -38,7 +38,19 @@ export function costText(
     return 'Billed by Scaleway until Copse deletes it, halted or not'
   }
   const sofar = (hourly * Math.max(0, now - machine.createdAt)) / 3_600_000
-  return `About €${hourly.toFixed(3)} an hour, €${sofar.toFixed(2)} so far. Billed until Copse deletes it, halted or not`
+  return `About €${hourly.toFixed(3)} an hour for the server, €${sofar.toFixed(2)} so far, plus its IP and volume. Billed until Copse deletes it, halted or not`
+}
+
+/**
+ * Where to delete a Scaleway machine by hand: Copse deletes it only while it
+ * is open, so the row names the server for Scaleway's console.
+ */
+export function consoleText(
+  machine: Pick<CopseMachineView, 'id' | 'provider' | 'scaleway'>,
+): string | null {
+  if (machine.provider !== 'scaleway') return null
+  const zone = machine.scaleway?.zone
+  return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server copse-m-${machine.id}${zone ? ` in ${zone}` : ''}, with its IP and volume, in Scaleway's console.`
 }
 
 /** When a machine stops on its own, and what it costs. */
@@ -195,10 +207,13 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
 
   const row = (machine: CopseMachineView, now: number): HTMLElement => {
     const live = machine.worker === 'running' && machine.gateway === 'running'
+    // A Scaleway machine reports its server's state, not its containers'.
+    const part = machine.provider === 'scaleway' ? 'server' : 'container'
     const state =
       machine.state === 'running' && !live && machine.worker !== null
-        ? `Running, container ${machine.worker}`
+        ? `Running, ${part} ${machine.worker}`
         : STATE_TEXT[machine.state]
+    const where = consoleText(machine)
     const actions = el('div', { class: 'provider-actions' })
     if (machine.state === 'running') {
       actions.append(
@@ -243,6 +258,7 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
         `${state} · up ${since(machine.createdAt, now)} · SSH on ${machine.scaleway?.address ?? '127.0.0.1'}:${String(machine.sshPort)}`,
       ),
       el('p', { class: 'field-hint copse-machine-limits' }, limitsText(machine, now)),
+      ...(where ? [el('p', { class: 'field-hint copse-machine-console' }, where)] : []),
       ...(machine.error ? [el('p', { class: 'field-hint' }, machine.error)] : []),
       egress(machine),
       actions,

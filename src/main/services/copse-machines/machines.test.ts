@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { MACHINE_LABEL, MACHINE_PROFILE_LABEL, type DockerRunner } from './docker-machines.ts'
 import { fakeScaleway } from './scaleway-fake.test-support.ts'
+import { approveScalewaySettings, approveScalewayStart } from './scaleway-consent.ts'
 import {
   CopseMachines,
   DEFAULT_EGRESS_RULES,
@@ -13,6 +14,7 @@ import {
   DEFAULT_LIFETIME_MS,
   machineHostId,
   profileIdFor,
+  type MachineRecord,
   type MachinesDependencies,
 } from './machines.ts'
 
@@ -332,7 +334,10 @@ describe('Copse machines on Scaleway', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  function machines(scw = fakeScaleway()): {
+  function machines(
+    scw = fakeScaleway(),
+    options: { shellFails?: boolean } = {},
+  ): {
     service: CopseMachines
     remote: string[][]
     shell: string[]
@@ -365,7 +370,9 @@ describe('Copse machines on Scaleway', () => {
       },
       remoteShell: (target, command) => {
         shell.push(`${target.address} ${command}`)
-        return Promise.resolve('')
+        return options.shellFails
+          ? Promise.reject(new Error('connection refused'))
+          : Promise.resolve('')
       },
       waits: { pause: () => Promise.resolve(), attempts: 3 },
     }
@@ -378,30 +385,122 @@ describe('Copse machines on Scaleway', () => {
     zone: 'fr-par-2',
     commercialType: 'PLAY2-MICRO',
   }
+  const KEY = '11111111-2222-4333-8444-555555555555'
+  const yes = (): Promise<boolean> => Promise.resolve(true)
+
+  /** Start as the IPC handler does: asked, then pinned to what was asked. */
+  async function approvedStart(service: CopseMachines): Promise<MachineRecord> {
+    const pin = await approveScalewayStart(service, yes)
+    assert.ok(pin)
+    return service.start('scaleway', pin)
+  }
 
   it('asks for the project and key first', async () => {
     const { service } = machines()
-    await assert.rejects(service.start('scaleway'), /Scaleway project and secret key/)
+    await assert.rejects(service.scalewayQuote(), /Scaleway project and secret key/)
     assert.throws(() => {
       service.setScalewaySettings(settings, 'not-a-key')
     }, /Not a Scaleway secret key/)
   })
 
+  it('starts only with the project, size, zone and key the user was asked about', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, KEY)
+    await assert.rejects(service.start('scaleway'), /must be approved/)
+    const prompts: string[] = []
+    const changes: Array<() => void> = [
+      (): void => {
+        service.setScalewaySettings({ ...settings, commercialType: 'PRO2-L' })
+      },
+      (): void => {
+        service.setScalewaySettings({ ...settings, zone: 'nl-ams-1' })
+      },
+      (): void => {
+        service.setScalewaySettings({
+          ...settings,
+          projectId: '77777777-7777-4888-9999-000000000000',
+        })
+      },
+      (): void => {
+        service.setScalewaySettings(settings, '99999999-2222-4333-8444-555555555555')
+      },
+    ]
+    for (const change of changes) {
+      service.setScalewaySettings(settings, KEY)
+      // The renderer changes the settings while the dialog is open.
+      const pin = await approveScalewayStart(service, (prompt) => {
+        prompts.push(`${prompt.title}\n${prompt.detail}`)
+        change()
+        return Promise.resolve(true)
+      })
+      assert.ok(pin)
+      await assert.rejects(service.start('scaleway', pin), /changed while you were asked/)
+    }
+    assert.equal(scw.servers.size, 0)
+    assert.equal(scw.ips.size, 0)
+    assert.deepEqual(service.list(), [])
+    // The dialog names the project as well as the size and zone.
+    assert.match(prompts[0] ?? '', /Start a PLAY2-MICRO in fr-par-2\?/)
+    assert.match(prompts[0] ?? '', /project 66666666-7777-4888-9999-000000000000/)
+    assert.match(prompts[0] ?? '', /only while Copse is open/)
+  })
+
+  it('asks before a save changes the project or key, and refuses one changed meanwhile', async () => {
+    const { service } = machines()
+    const asked: string[] = []
+    const ask = (prompt: { title: string }): Promise<boolean> => {
+      asked.push(prompt.title)
+      return Promise.resolve(true)
+    }
+    assert.equal(await approveScalewaySettings(service, ask, settings, KEY), 'approved')
+    assert.match(asked[0] ?? '', /Use Scaleway project 66666666/)
+    service.setScalewaySettings(settings, KEY)
+    // Zone and size alone are shown by every start, so are not asked here; nor is the same key.
+    assert.equal(
+      await approveScalewaySettings(service, ask, { ...settings, zone: 'nl-ams-1' }, KEY),
+      'approved',
+    )
+    assert.equal(asked.length, 1)
+    assert.equal(
+      await approveScalewaySettings(
+        service,
+        () => Promise.resolve(false),
+        settings,
+        KEY.replace('1', '2'),
+      ),
+      'declined',
+    )
+    const changed = await approveScalewaySettings(
+      service,
+      () => {
+        service.setScalewaySettings(settings, '99999999-2222-4333-8444-555555555555')
+        return Promise.resolve(true)
+      },
+      { ...settings, projectId: '77777777-7777-4888-9999-000000000000' },
+      undefined,
+    )
+    assert.equal(changed, 'changed')
+  })
+
   it('starts the VM, makes the machine over its admin login, and adds it as an SSH host', async () => {
     const { service, remote, shell, scw } = machines()
-    service.setScalewaySettings(settings, '11111111-2222-4333-8444-555555555555')
+    service.setScalewaySettings(settings, KEY)
     assert.equal(service.scalewaySettings()?.hasSecretKey, true)
-    assert.deepEqual(await service.scalewayQuote(), {
-      commercialType: 'PLAY2-MICRO',
-      zone: 'fr-par-2',
-      hourlyPrice: 0.04,
-    })
+    const quote = await service.scalewayQuote()
+    assert.equal(quote.commercialType, 'PLAY2-MICRO')
+    assert.equal(quote.projectId, settings.projectId)
+    assert.equal(quote.hourlyPrice, 0.04)
+    assert.doesNotMatch(JSON.stringify(quote), new RegExp(KEY))
 
-    const record = await service.start('scaleway')
+    const record = await approvedStart(service)
     assert.equal(record.state, 'running')
     const address = record.scaleway?.address ?? ''
     assert.match(address, /^203\.0\.113\./)
     assert.equal(shell.length, 1)
+    // The root volume is tagged and recorded, and the cloud-init with the host key is gone.
+    const volumeId = record.scaleway?.volumeIds?.[0] ?? ''
+    assert.ok(scw.volumes.get(volumeId)?.tags.includes(`copse-machine=${record.id}`))
+    assert.equal(scw.servers.get(record.scaleway?.serverId ?? '')?.cloudInit, undefined)
     // The same calls as a Docker machine, published for the VM's public address.
     const create = remote.find((args) => args[1] === 'create' && args.includes('gateway'))
     assert.ok(create)
@@ -426,23 +525,102 @@ describe('Copse machines on Scaleway', () => {
     )
     const status = await service.status()
     assert.equal(status[0]?.worker, 'running')
+    assert.match(service.quitNotice() ?? '', new RegExp(`delete copse-m-${record.id} in fr-par-2`))
 
     await service.teardown(record.id)
     assert.equal(scw.servers.size, 0)
     assert.equal(scw.ips.size, 0)
+    assert.equal(scw.volumes.size, 0)
     assert.deepEqual(hosts, [])
     assert.deepEqual(service.list(), [])
   })
 
+  it('deletes the VM when the machine fails to come up on it', async () => {
+    const { service, scw } = machines(fakeScaleway(), { shellFails: true })
+    service.setScalewaySettings(settings, KEY)
+    await assert.rejects(approvedStart(service), /did not come up/)
+    assert.equal(scw.servers.size, 0)
+    assert.equal(scw.ips.size, 0)
+    assert.equal(scw.volumes.size, 0)
+    assert.equal(scw.groups.size, 0)
+    assert.equal(service.list()[0]?.state, 'failed')
+  })
+
+  it('finds a server by its tags when the answer to its create was lost', async () => {
+    const scw = fakeScaleway()
+    scw.loseAnswerOn = 'POST /servers'
+    const { service } = machines(scw)
+    service.setScalewaySettings(settings, KEY)
+    await assert.rejects(approvedStart(service), /timed out/)
+    assert.equal(scw.servers.size, 0)
+    assert.equal(scw.volumes.size, 0)
+    assert.equal(scw.ips.size, 0)
+  })
+
+  it("tears down a record that never learned its server, by the server's tags", async () => {
+    const scw = fakeScaleway()
+    const { service } = machines(scw)
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    // As if Copse quit before the server's id was saved.
+    records.set('machines', [{ ...record, scaleway: { zone: 'fr-par-2' } }])
+    await service.teardown(record.id)
+    assert.equal(scw.servers.size, 0)
+    assert.equal(scw.volumes.size, 0)
+    assert.equal(scw.ips.size, 0)
+  })
+
+  it('powers off a VM that halted itself, since a halted server still bills', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    const server = scw.servers.get(record.scaleway?.serverId ?? '')
+    assert.ok(server)
+    server.state = 'stopped in place'
+    const status = await service.status()
+    assert.equal(status[0]?.worker, 'stopped in place')
+    assert.deepEqual(await service.sweepExpired(), [])
+    assert.equal(server.state, 'stopped')
+    assert.equal(service.list()[0]?.state, 'stopped')
+  })
+
+  it('sweeps tagged volumes and IPs no record names once their server is gone', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    const server = scw.servers.get(record.scaleway?.serverId ?? '')
+    assert.ok(server)
+    // A delete that removed the server and nothing else, and lost the record.
+    scw.servers.delete(server.id)
+    for (const volume of scw.volumes.values()) volume.serverId = ''
+    records.set('machines', [])
+    assert.equal(scw.volumes.size, 1)
+    await service.sweepExpired()
+    assert.equal(scw.volumes.size, 0)
+    assert.equal(scw.ips.size, 0)
+  })
+
+  it('still lists machines when the key cannot be read', async () => {
+    const { service } = machines()
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    secret = null
+    const status = await service.status()
+    assert.equal(status.at(0)?.id, record.id)
+    assert.equal(status.at(0)?.worker, null)
+  })
+
   it('deletes a VM this profile tagged once past its end time, even with no record of it', async () => {
     const { service, scw } = machines()
-    service.setScalewaySettings(settings, '11111111-2222-4333-8444-555555555555')
-    const record = await service.start('scaleway')
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
     records.set('machines', [])
     assert.deepEqual(await service.orphans(), [record.id])
     assert.deepEqual(await service.sweepExpired(), [])
+    assert.equal(scw.servers.size, 1)
     clock = record.endsAt
     assert.deepEqual(await service.sweepExpired(), [record.id])
     assert.equal(scw.servers.size, 0)
+    assert.equal(scw.volumes.size, 0)
   })
 })
