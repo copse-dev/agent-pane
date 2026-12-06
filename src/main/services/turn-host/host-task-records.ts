@@ -1,13 +1,20 @@
 import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
-import type { TaskSupervisor } from '../supervisor/task-supervisor.ts'
+import { BACKGROUND_PROCESS_HANDLER } from '../exec/supervised-background-process.ts'
+import type { EnqueueSupervisedTaskInput, TaskSupervisor } from '../supervisor/task-supervisor.ts'
 import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
 
 type TaskRef = Pick<SupervisedTaskMeta, 'projectId' | 'taskId'>
 
+/** The thread whose host turn made a call. */
+export interface HostTaskOwner {
+  projectId: string
+  threadId: string
+}
+
 /** What of the app's task supervisor a host's calls use. */
 type AppTaskSupervisor = Pick<
   TaskSupervisor,
-  'start' | 'adoptRunning' | 'completeExternal' | 'failExternal' | 'cancel'
+  'start' | 'list' | 'adoptRunning' | 'completeExternal' | 'failExternal' | 'cancel'
 >
 
 /** Ask the turn host about one of its commands: null when no host is on the line. */
@@ -15,6 +22,11 @@ export type HostProcessCheck = (
   op: 'alive' | 'stop',
   task: SupervisedTaskMeta,
 ) => Promise<boolean | null>
+
+/** How long the app waits on a host's answer about one command. */
+const CHECK_TIMEOUT_MS = 5_000
+
+const NOT_A_HOST_TASK = 'The task is not one a turn host runs.'
 
 /**
  * The app's side of a turn host's background commands
@@ -30,10 +42,12 @@ export class HostTaskRecords {
   private readonly ids = new Set<string>()
   private readonly supervisor: AppTaskSupervisor
   private readonly check: HostProcessCheck
+  private readonly checkTimeoutMs: number
 
-  constructor(supervisor: AppTaskSupervisor, check: HostProcessCheck) {
+  constructor(supervisor: AppTaskSupervisor, check: HostProcessCheck, checkTimeoutMs?: number) {
     this.supervisor = supervisor
     this.check = check
+    this.checkTimeoutMs = checkTimeoutMs ?? CHECK_TIMEOUT_MS
   }
 
   /** Whether a host runs the command behind this task. */
@@ -42,18 +56,15 @@ export class HostTaskRecords {
   }
 
   /** A host turn's call on the app's task supervisor, for a command the host runs. */
-  async call(call: HostTaskCall): Promise<HostTaskCallResult> {
+  async call(call: HostTaskCall, owner: HostTaskOwner): Promise<HostTaskCallResult> {
     try {
       // After the startup reconciliation: a call a host kept for this app
       // settles a task the reconciliation left running for it.
       await this.supervisor.start()
-      if (call.op === 'adopt') {
-        const task = await this.supervisor.adoptRunning(call.input, call.processHandle)
-        this.ids.add(key(task))
-        return { task }
-      }
-      // Only tasks a host adopted: a host does not settle the app's own.
-      if (!this.has(call)) return { error: 'The task is not one a turn host runs.' }
+      if (call.op === 'adopt') return await this.adopt(call, owner)
+      // Only tasks a host adopted, in the project that asks: a host does not
+      // settle the app's own.
+      if (!this.has(call) || call.projectId !== owner.projectId) return { error: NOT_A_HOST_TASK }
       switch (call.op) {
         case 'complete':
           return {
@@ -76,13 +87,63 @@ export class HostTaskRecords {
   }
 
   /**
+   * Record a host turn's background command: only that kind, for the thread
+   * whose turn asks, approved again on wake. The record is built here from
+   * the host's facts about the command, not taken whole.
+   */
+  private async adopt(
+    call: Extract<HostTaskCall, { op: 'adopt' }>,
+    owner: HostTaskOwner,
+  ): Promise<HostTaskCallResult> {
+    const { input, processHandle } = call
+    if (input.handler !== BACKGROUND_PROCESS_HANDLER)
+      return { error: 'A turn host records only background commands.' }
+    if (input.projectId !== owner.projectId || input.threadId !== owner.threadId)
+      return { error: 'A turn host records a command only for the thread that started it.' }
+    // A replay of an adopt this app applied before it could answer (it quit
+    // or crashed in between): the task it made then, not a second one.
+    const made = this.supervisor
+      .list(owner.projectId)
+      .find(
+        (task) =>
+          task.processHandleId === processHandle &&
+          task.threadId === owner.threadId &&
+          task.handler === BACKGROUND_PROCESS_HANDLER &&
+          task.state === 'running',
+      )
+    if (made) {
+      this.ids.add(key(made))
+      return { task: made }
+    }
+    const budget = input.resourceBudget?.maxDurationMs
+    const recorded: EnqueueSupervisedTaskInput = {
+      projectId: owner.projectId,
+      threadId: owner.threadId,
+      handler: BACKGROUND_PROCESS_HANDLER,
+      provenance: 'agent',
+      trigger: { kind: 'immediate' },
+      permissionSnapshot: input.permissionSnapshot,
+      reapproveOnWake: true,
+      concurrencyClass: BACKGROUND_PROCESS_HANDLER,
+      ...(budget === undefined ? {} : { resourceBudget: { maxDurationMs: budget } }),
+      maxAttempts: 1,
+    }
+    const task = await this.supervisor.adoptRunning(recorded, processHandle)
+    this.ids.add(key(task))
+    return { task }
+  }
+
+  /**
    * For the startup reconciliation: whether a host still holds the command
    * behind a running task, a command still running or one whose outcome it
    * has kept for this app. Such a task stays running, and is the host's again.
+   * A host on the line that does not answer in time keeps it too: a stuck host
+   * must not hold up the app's tasks, and the call it keeps settles it later.
    */
   async isAlive(task: SupervisedTaskMeta): Promise<boolean> {
     if (task.processHandleId === undefined) return false
-    if ((await this.check('alive', task)) !== true) return false
+    const answer = await this.checkInTime('alive', task)
+    if (answer === false || answer === null) return false
     this.ids.add(key(task))
     return true
   }
@@ -90,7 +151,25 @@ export class HostTaskRecords {
   /** Stop a host's command for its cancelled task; false when it is not a host's. */
   async stop(task: SupervisedTaskMeta): Promise<boolean> {
     if (!this.has(task) || task.processHandleId === undefined) return false
-    return (await this.check('stop', task)) === true
+    return (await this.checkInTime('stop', task)) === true
+  }
+
+  /** The host's answer, or `late` when it gave none in time. */
+  private async checkInTime(
+    op: 'alive' | 'stop',
+    task: SupervisedTaskMeta,
+  ): Promise<boolean | null | 'late'> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => {
+        resolve('late')
+      }, this.checkTimeoutMs)
+    })
+    try {
+      return await Promise.race([this.check(op, task), late])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }
 

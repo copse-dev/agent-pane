@@ -103,8 +103,11 @@ export interface TurnHostLinkDependencies {
     command: HostThreadPromptCommand,
     signal: AbortSignal,
   ) => Promise<ThreadPromptResult>
-  /** Record a host turn's background command in the app's task supervisor. */
-  callTaskSupervisor?: (call: HostTaskCall) => Promise<HostTaskCallResult>
+  /** Record a host turn's background command in the app's task supervisor, for the thread that asks. */
+  callTaskSupervisor?: (
+    call: HostTaskCall,
+    owner: { projectId: string; threadId: string },
+  ) => Promise<HostTaskCallResult>
   /** A host thread's chunk that no follower takes: a write after its turn ended. */
   onUnfollowedChunk?: (message: Extract<HostToApp, { t: 'chunk' }>) => void
   /** A host turn's live command output, for the window's terminal pane. */
@@ -172,7 +175,12 @@ export class TurnHostLink {
    * The host's pid, whether its version matches this app's and what it said it
    * can run, once it said hello.
    */
-  private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
+  private host: {
+    pid: number
+    matches: boolean
+    protocol: number
+    capabilities: WorkerCapabilities
+  } | null = null
   private helloWaiters: (() => void)[] = []
   private attachedWaiters: (() => void)[] = []
   /** Whether every kept write this connection was handed so far is on disk. */
@@ -389,15 +397,18 @@ export class TurnHostLink {
   }
 
   /**
-   * Ask the host about one of its background commands. Null when no host of
-   * this version is on the line, or the line dropped before it answered.
+   * Ask the host about one of its background commands. Null when no host
+   * that speaks this line is on it, or the line dropped before it answered.
+   * A host of another version still answers for its own commands while it
+   * retires: the updated app keeps the tasks of those it still holds.
    */
   async process(
     op: HostProcessOp,
     processId: string,
     owner: { projectId: string; threadId: string },
   ): Promise<Extract<HostToApp, { t: 'process-result' }> | null> {
-    if (!(await this.ensureConnected())) return null
+    if (!(await this.ensureConnected()) && this.host?.protocol !== TURN_HOST_PROTOCOL) return null
+    if (this.connection === null) return null
     const id = (this.deps.createId ?? randomUUID)()
     return new Promise((resolve) => {
       this.processWaiters.set(id, (result) => {
@@ -524,6 +535,7 @@ export class TurnHostLink {
         this.host = {
           pid: message.pid,
           matches,
+          protocol: message.protocol,
           capabilities: message.capabilities ?? NO_CAPABILITIES,
         }
         for (const waiter of this.helloWaiters.splice(0)) waiter()
@@ -769,7 +781,9 @@ export class TurnHostLink {
       case 'task-call': {
         const call = this.deps.callTaskSupervisor
         return call
-          ? call(prompt.call).then((result) => ({ t: 'task-call-answer', id, result }))
+          ? call(prompt.call, { projectId: prompt.projectId, threadId: prompt.threadId }).then(
+              (result) => ({ t: 'task-call-answer', id, result }),
+            )
           : null
       }
       case 'ask-user': {

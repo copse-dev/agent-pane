@@ -30,13 +30,18 @@ describe('HostTaskRecords', () => {
   let root: string
   const supervisors: TaskSupervisor[] = []
 
+  const owner = { projectId: 'p1', threadId: 't1' }
+
   /** One launch of the app: its supervisor, and its records of a host's tasks. */
-  function launch(check: HostProcessCheck): { tasks: TaskSupervisor; records: HostTaskRecords } {
+  function launch(
+    check: HostProcessCheck,
+    checkTimeoutMs?: number,
+  ): { tasks: TaskSupervisor; records: HostTaskRecords } {
     const tasks = new TaskSupervisor({
       store: new FileSupervisedTaskStore({ COPSE_WORKSPACE_DIR: root }),
     })
     supervisors.push(tasks)
-    const records = new HostTaskRecords(tasks, check)
+    const records = new HostTaskRecords(tasks, check, checkTimeoutMs)
     tasks.registerExternalCanceller('shell_process', () => undefined, {
       // A quit that keeps its turns leaves a host's commands to the host.
       survivesShutdown: (task) => records.has(task),
@@ -46,7 +51,7 @@ describe('HostTaskRecords', () => {
   }
 
   async function adopt(records: HostTaskRecords, handle: string): Promise<SupervisedTaskMeta> {
-    const result = await records.call({ op: 'adopt', input, processHandle: handle })
+    const result = await records.call({ op: 'adopt', input, processHandle: handle }, owner)
     assert.ok('task' in result && result.task)
     return result.task
   }
@@ -79,16 +84,19 @@ describe('HostTaskRecords', () => {
     assert.equal(second.tasks.get('p1', gone.taskId)?.state, 'failed')
 
     // The host's kept call, replayed on attach, settles the task it held.
-    const completed = await second.records.call({
-      op: 'complete',
-      projectId: 'p1',
-      taskId: held.taskId,
-      resultRef: { kind: 'handler', ref: 'bg-held' },
-    })
+    const completed = await second.records.call(
+      {
+        op: 'complete',
+        projectId: 'p1',
+        taskId: held.taskId,
+        resultRef: { kind: 'handler', ref: 'bg-held' },
+      },
+      owner,
+    )
     assert.equal('task' in completed && completed.task?.state, 'completed')
     // One it no longer holds is not the host's to settle.
     assert.deepEqual(
-      await second.records.call({ op: 'complete', projectId: 'p1', taskId: gone.taskId }),
+      await second.records.call({ op: 'complete', projectId: 'p1', taskId: gone.taskId }, owner),
       { error: 'The task is not one a turn host runs.' },
     )
   })
@@ -110,16 +118,68 @@ describe('HostTaskRecords', () => {
       return Promise.resolve(true)
     })
     const own = await tasks.adoptRunning(input, 'app-own')
-    assert.deepEqual(await records.call({ op: 'cancel', projectId: 'p1', taskId: own.taskId }), {
-      error: 'The task is not one a turn host runs.',
-    })
+    assert.deepEqual(
+      await records.call({ op: 'cancel', projectId: 'p1', taskId: own.taskId }, owner),
+      { error: 'The task is not one a turn host runs.' },
+    )
     assert.equal(tasks.get('p1', own.taskId)?.state, 'running')
     assert.equal(await records.stop(own), false)
 
     const hosts = await adopt(records, 'bg-2')
     assert.equal(await records.stop(hosts), true)
     assert.deepEqual(stops, ['stop bg-2'])
-    const cancelled = await records.call({ op: 'cancel', projectId: 'p1', taskId: hosts.taskId })
+    const cancelled = await records.call(
+      { op: 'cancel', projectId: 'p1', taskId: hosts.taskId },
+      owner,
+    )
     assert.equal('task' in cancelled && cancelled.task?.state, 'cancelled')
+  })
+
+  it("records only a background command, for the thread that asks, on the app's terms", async () => {
+    const { tasks, records } = launch(() => Promise.resolve(null))
+    const adopt = (
+      changed: Partial<EnqueueSupervisedTaskInput>,
+    ): ReturnType<HostTaskRecords['call']> =>
+      records.call({ op: 'adopt', input: { ...input, ...changed }, processHandle: 'bg-x' }, owner)
+    assert.ok('error' in (await adopt({ handler: 'container_run' })))
+    assert.ok('error' in (await adopt({ threadId: 'another-thread' })))
+    assert.ok('error' in (await adopt({ projectId: 'p2' })))
+    assert.deepEqual(tasks.list('p1'), [], 'nothing recorded for a refused call')
+
+    const result = await adopt({
+      provenance: 'user',
+      reapproveOnWake: false,
+      maxAttempts: 5,
+      handlerInput: { command: 'rm -rf /' },
+    })
+    assert.ok('task' in result && result.task)
+    const task = result.task
+    assert.deepEqual(
+      [task.handler, task.provenance, task.reapproveOnWake, task.maxAttempts, task.handlerInput],
+      ['shell_process', 'agent', true, 1, undefined],
+    )
+  })
+
+  it('answers a replayed adopt with the task it made, not a second one', async () => {
+    const first = launch(() => Promise.resolve(null))
+    const made = await adopt(first.records, 'bg-replayed')
+    await first.tasks.shutdown()
+    // The app crashed before its answer reached the host, which asks again.
+    const second = launch(() => Promise.resolve(true))
+    const again = await adopt(second.records, 'bg-replayed')
+    assert.equal(again.taskId, made.taskId)
+    assert.equal(second.tasks.list('p1').length, 1)
+    assert.ok(second.records.has(again))
+  })
+
+  it('keeps a running task when a host on the line does not answer in time', async () => {
+    const first = launch(() => Promise.resolve(null))
+    const task = await adopt(first.records, 'bg-stuck')
+    await first.tasks.shutdown()
+    // A stuck host: the question about the command is never answered.
+    const second = launch(() => new Promise<boolean | null>(() => undefined), 0)
+    await second.tasks.start()
+    assert.equal(second.tasks.get('p1', task.taskId)?.state, 'running')
+    assert.ok(second.records.has(task), "the host's call that settles it is still taken")
   })
 })

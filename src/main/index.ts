@@ -371,7 +371,7 @@ import {
   setForeignBackgroundProcessStopper,
 } from './services/exec/supervised-background-process.ts'
 import type { HostTaskCall, HostTaskCallResult } from './services/turn-host/host-task-supervisor.ts'
-import { HostTaskRecords } from './services/turn-host/host-task-records.ts'
+import { HostTaskRecords, type HostTaskOwner } from './services/turn-host/host-task-records.ts'
 import {
   backgroundCompletionPrompt,
   setBackgroundCompletionWakeHandler,
@@ -1157,7 +1157,8 @@ app
       // A host turn's subthread start or peer prompt: this window submits it.
       sendThreadPrompt,
       // A host turn's background commands keep their task records here (H6).
-      callTaskSupervisor: (call: HostTaskCall): Promise<HostTaskCallResult> => hostTasks.call(call),
+      callTaskSupervisor: (call: HostTaskCall, owner: HostTaskOwner): Promise<HostTaskCallResult> =>
+        hostTasks.call(call, owner),
     }
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.
