@@ -47,6 +47,7 @@ function sectionWith(view: CopseMachinesView): ReturnType<typeof createCopseMach
       bringThreadBack: ok,
       letThreadGo: ok,
       takeThreadNotices: () => Promise.resolve([]),
+      onThreadsChanged: (): (() => void) => () => {},
     },
   })
 }
@@ -208,6 +209,7 @@ function egressSection(
       bringThreadBack: ok,
       letThreadGo: ok,
       takeThreadNotices: () => Promise.resolve([]),
+      onThreadsChanged: (): (() => void) => () => {},
     },
   })
   return {
@@ -366,6 +368,7 @@ function recorded(
         bringThreadBack: () => answer('bringThreadBack'),
         letThreadGo: () => answer('letThreadGo'),
         takeThreadNotices: () => Promise.resolve([]),
+        onThreadsChanged: (): (() => void) => () => {},
       },
     },
     {

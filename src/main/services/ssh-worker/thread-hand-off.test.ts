@@ -8,6 +8,7 @@ import {
   handOffInFlight,
   letThreadGo,
   moveThreadToHost,
+  onThreadHandsChanged,
   whyThreadCannotMove,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
@@ -376,6 +377,26 @@ describe('one hand of a thread at a time', () => {
       'forget t1',
     ])
     assert.equal(handOffInFlight('p1', 't1'), false)
+  })
+
+  it('tells listeners when a hand starts and when it ends, whoever started it', async () => {
+    const w = placedWorld()
+    const { deps: slow, open } = gated(w)
+    const heard: boolean[] = []
+    const stop = onThreadHandsChanged(() => {
+      heard.push(handOffInFlight('p1', 't1'))
+    })
+    try {
+      // As main brings a thread back on its own at launch.
+      const back = bringThreadsBackFrom(slow, null, { letGo: false })
+      await Promise.resolve()
+      assert.deepEqual(heard, [true])
+      open()
+      await back
+      assert.deepEqual(heard, [true, false])
+    } finally {
+      stop()
+    }
   })
 
   it('makes a machine going away wait for a bring-back already running', async () => {

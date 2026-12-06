@@ -191,7 +191,11 @@ import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
 import { sshThreadHandOffDependencies } from './services/ssh-worker/thread-hand-off-host.ts'
-import { bringThreadsBackFrom, threadHandOffRunner } from './services/ssh-worker/thread-hand-off.ts'
+import {
+  bringThreadsBackFrom,
+  onThreadHandsChanged,
+  threadHandOffRunner,
+} from './services/ssh-worker/thread-hand-off.ts'
 import { admitLeasedProviders, copseMachinesFor } from './services/copse-machines/machines.ts'
 import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
 import { clearSshWorkspaceFsCache } from './services/workspace-fs/ssh-workspace-fs.ts'
@@ -1420,6 +1424,11 @@ app
     onThreadHandOffNotice((notice) => {
       if (!Notification.isSupported()) return
       new Notification({ title: 'Copse machine', body: notice.text, silent: true }).show()
+    })
+    // The window reads where threads are again whenever a hand starts or ends,
+    // main's own (at launch, the sweep) as much as its.
+    onThreadHandsChanged(() => {
+      if (!win.isDestroyed()) win.webContents.send('copse-machines:threads-changed')
     })
     // A move back a crash cut short runs again from the start.
     const resumedHandOff = threadHandOff()

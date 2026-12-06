@@ -484,6 +484,7 @@
       "canvas:show-artefact",
       "client-actions:invoke",
       "container:run-changed",
+      "copse-machines:threads-changed",
       "deep-links:open-thread",
       "diff:conflict",
       "diff:queued",
