@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { connect, createServer, type Server } from 'node:net'
+import { connect, createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -40,12 +40,14 @@ function startGateway(
   workerName: string,
   sshTarget: number,
   rules: string[],
+  options: { rulesFile?: string; preload?: string } = {},
 ): Promise<Gateway> {
   const script = join(dir, 'gateway.cjs')
-  const rulesFile = join(dir, `egress-${workerName}.json`)
+  const rulesFile = options.rulesFile ?? join(dir, `egress-${workerName}.json`)
   writeFileSync(script, MACHINE_GATEWAY_SCRIPT)
   writeFileSync(rulesFile, JSON.stringify(rules))
-  const child = spawn(process.execPath, [script], {
+  const preload = options.preload === undefined ? [] : ['--require', options.preload]
+  const child = spawn(process.execPath, [...preload, script], {
     env: {
       ...process.env,
       COPSE_EGRESS_RULES: rulesFile,
@@ -74,6 +76,56 @@ function startGateway(
       if (typeof event['ssh'] === 'number') sshPort = event['ssh']
       if (proxyPort !== 0 && sshPort !== 0) resolve({ child, proxyPort, sshPort, events, logged })
     })
+  })
+}
+
+/**
+ * A preload for the gateway that stands in for public DNS: `*.public.test`
+ * resolves to a documentation address the gateway treats as public, and a
+ * dial to that address reaches the local echo server instead.
+ */
+function writePublicDnsPreload(dir: string, echoPort: number): string {
+  const file = join(dir, 'public-dns.cjs')
+  writeFileSync(
+    file,
+    `const dns = require('node:dns')
+const net = require('node:net')
+const PUBLIC = '${PUBLIC_ADDRESS}'
+const lookup = dns.lookup
+dns.lookup = (host, options, callback) =>
+  host.endsWith('.public.test')
+    ? callback(null, [{ address: PUBLIC, family: 4 }])
+    : lookup(host, options, callback)
+const connect = net.connect
+net.connect = (options) =>
+  options.host === PUBLIC ? connect({ host: '127.0.0.1', port: ${String(echoPort)} }) : connect(options)
+`,
+  )
+  return file
+}
+
+const PUBLIC_ADDRESS = '93.184.215.14'
+
+/** Open a tunnel through the proxy and resolve once it is established. */
+function openTunnel(port: number, target: string): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1')
+    socket.once('error', reject)
+    socket.once('data', (chunk: Buffer) => {
+      if (chunk.toString('utf8').startsWith('HTTP/1.1 200')) resolve(socket)
+      else reject(new Error(chunk.toString('utf8')))
+    })
+    socket.write(`CONNECT ${target} HTTP/1.1\r\n\r\n`)
+  })
+}
+
+/** Write `text` through an open tunnel and resolve with the echo. */
+function echoThrough(socket: Socket, text: string): Promise<string> {
+  return new Promise((resolve) => {
+    socket.once('data', (chunk: Buffer) => {
+      resolve(chunk.toString('utf8'))
+    })
+    socket.write(text)
   })
 }
 
@@ -176,5 +228,75 @@ describe('machine gateway', () => {
       socket.write('SSH-2.0-test\r\n')
     })
     assert.equal(reply, 'SSH-2.0-test\r\n')
+  })
+
+  it('closes an open tunnel when a reload removes its destination, and keeps the rest', async () => {
+    const rulesFile = join(dir, 'egress-reload.json')
+    const reloading = await startGateway(
+      dir,
+      'localhost',
+      echo.port,
+      ['gone.public.test:443', 'kept.public.test:443'],
+      { rulesFile, preload: writePublicDnsPreload(dir, echo.port) },
+    )
+    try {
+      const gone = await openTunnel(reloading.proxyPort, 'gone.public.test:443')
+      const kept = await openTunnel(reloading.proxyPort, 'kept.public.test:443')
+      assert.equal(await echoThrough(gone, 'before'), 'before')
+
+      const closed = new Promise<void>((resolve) => {
+        gone.once('close', () => {
+          resolve()
+        })
+      })
+      writeFileSync(rulesFile, JSON.stringify(['kept.public.test:443']))
+      reloading.child.kill('SIGHUP')
+      await reloading.logged(
+        (event) => event['kind'] === 'closed' && event['target'] === 'gone.public.test:443',
+      )
+      await closed
+      assert.equal(await echoThrough(kept, 'after'), 'after')
+      kept.destroy()
+
+      const answer = await ask(reloading.proxyPort, 'CONNECT gone.public.test:443 HTTP/1.1\r\n\r\n')
+      assert.match(answer, /^HTTP\/1.1 403/)
+    } finally {
+      reloading.child.kill()
+    }
+  })
+})
+
+describe('machine gateway without its worker', () => {
+  it('stops, exiting 0 so the container stays stopped, once the worker has been gone three checks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-gateway-alone-'))
+    try {
+      const script = join(dir, 'gateway.cjs')
+      writeFileSync(script, MACHINE_GATEWAY_SCRIPT)
+      writeFileSync(join(dir, 'egress.json'), '[]')
+      const child = spawn(process.execPath, [script], {
+        env: {
+          ...process.env,
+          COPSE_EGRESS_RULES: join(dir, 'egress.json'),
+          COPSE_SSH_LISTEN: '0',
+          COPSE_PROXY_LISTEN: '0',
+          COPSE_SSH_TARGET: 'worker.invalid:22',
+          COPSE_WORKER_CHECK_MS: '10',
+        },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      })
+      const lines: string[] = []
+      createInterface({ input: child.stdout }).on('line', (line) => lines.push(line))
+      const code = await new Promise<number | null>((resolve) => {
+        child.on('exit', (exitCode) => {
+          resolve(exitCode)
+        })
+      })
+      assert.equal(code, 0)
+      assert.ok(
+        lines.some((line) => line.includes('"kind":"stopping"') && line.includes('worker gone')),
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -615,7 +615,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    enough to prove the whole lifecycle without cloud credentials.
    - **Two containers per machine.** A `worker` container runs `sshd` and Node for the R3
      worker, on an internal Docker network with no route out. A `gateway` container sits
-     on that network and the default one. It forwards one port in, to the worker's SSH,
+     on that network and an outside network of its own (not Docker's default one, so other
+     containers on this computer cannot reach it). It forwards one port in, to the worker's SSH,
      published on this computer's loopback only (Docker's plain `-p` would bind every
      interface and put the machine's SSH on the LAN), and is the worker's only way out.
    - **A key per machine.** Copse makes the SSH key pair, keeps the private key in the
@@ -623,8 +624,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      pinned when the machine is made, so the first connect never asks.
    - **Registered as an SSH host.** The machine appears in the SSH host list marked as a
      Copse machine. Its turns run there through R3.
-   - **Owned and reconciled.** Every resource carries `copse.machine=<id>` and the profile
-     id. Start, stop and teardown can be repeated safely. Tearing down asks first,
+   - **Owned and reconciled.** Every resource carries `dev.copse.machine=<id>` and
+     `dev.copse.machine-profile=<profile id>`. Start, stop and teardown can be repeated safely. Tearing down asks first,
      natively, because a turn running there goes with it. Settings lists labelled
      resources that no record names, and offers to tear them down.
 
@@ -638,9 +639,20 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    the machine over. The gateway already refuses everything its allowlist does not name,
    address literals, names that resolve to private or local addresses, plain HTTP, and
    clients other than the worker; it starts with GitHub only. One machine per profile for
-   now. `docker-machines.integration.test.ts` (`COPSE_MACHINE_E2E=1`, run by the
-   `copse-machines.yml` workflow) starts a real machine, logs in with the pinned key, is
-   refused `example.com`, finds the worker has no route of its own, and tears it down.
+   now. Until step 2 admits model providers, the machine's SSH host row has no "Keep
+   running while this computer is closed" switch and no keys of its own, and the main
+   process refuses both for a host with `copseMachineId`: its turns ask this computer for
+   every model call. The row is marked as a Copse machine and has no Remove; Tear down
+   in "Copse machines" removes the machine and its host together. Tear down removes Docker
+   resources only for a machine this profile records or one Docker lists with this
+   profile's label, and the native dialog names the machine. A machine left running when the Experimental switch goes off
+   is still listed, so it can be torn down. A new image build removes earlier machine
+   images that no container uses. `docker-machines.integration.test.ts`
+   (`COPSE_MACHINE_E2E=1`, run by the `copse-machines.yml` workflow) starts a real
+   machine, logs in with the pinned key, reaches `github.com` through the gateway (which
+   logs the admitted CONNECT), is refused `example.com`, finds that a direct connect to a
+   public address literal fails with the proxy unset, and tears it down.
+   `settings-copse-machines.e2e.ts` covers the Settings UI with Docker either up or down.
 
 2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
    run's rules (`egress-rules.ts`). The worker reaches the outside only through
@@ -658,7 +670,12 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
    at most 64. When a turn on a machine is given keys (its while-closed switch), the HTTPS
    endpoints of those keys' providers are admitted before the turn takes them
-   (`observeSshHostKeyLeases`). The gateway rereads its rules on SIGHUP.
+   (`observeSshHostKeyLeases`). The gateway rereads its rules on SIGHUP and closes the
+   tunnels already open to a destination they no longer name, so Remove takes effect at
+   once. A stopped machine's gateway gets the new file without the signal and reads it
+   when it starts, and Start rewrites the file from the machine's record first, so the
+   row and the gateway never disagree. Allow checks the rule and the machine before it
+   asks, and the prompt names both.
 
 3. **Cost limits and teardown.**
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
@@ -674,18 +691,37 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    - **At most one running machine** by default.
    - **Quitting** with a machine running says so, and the machine keeps running.
 
-   _As built:_ the worker's first process is a watchdog (`machine-watchdog-script.ts`) that
-   runs `sshd` and holds both limits on the machine. It counts the machine idle while no
-   SSH connection is open and nothing under the worker's home is written; after 4 hours of
-   that, or at the machine's end time (24 hours after it started), it stops `sshd` and
-   exits 0. The containers restart only `on-failure`, so a machine that stopped itself
-   stays stopped, while `sshd` dying on its own is restarted. The gateway exits too once
-   its worker has been gone for three minutes. The app tears down a machine past its end
-   time the next time Settings looks, and will not start it again. Each row shows the
-   limits, the time left, and the cost, which on this computer's Docker is nothing. A
-   confirmed quit with a machine running shows a notification that it keeps running and
-   when it stops. Changing the idle limit from Settings waits for the cloud provider, where
-   it matters for cost.
+   _As built:_ the worker runs under Docker's `--init`, which reaps orphaned processes
+   and passes `docker stop`'s signal on, and its main process is a watchdog
+   (`machine-watchdog-script.ts`) that runs `sshd` and holds both limits on the machine.
+   - **The end time is the cap.** 24 hours after the machine started, it stops whatever
+     runs. The time is in the container's config, out of the worker's reach.
+   - **The idle limit is best-effort.** The machine counts as busy while an SSH
+     connection from the gateway is open, or while something under the worker's home
+     (`~/.copse`, the R3 worker's store, worktrees and turn host heartbeat) was written
+     lately. Writes dated in the future are ignored, and `node_modules` and `.git` are not
+     walked. After 4 hours of neither it stops. Agent commands run as the same user as the
+     R3 worker, so something they leave running can keep the machine from going idle; the
+     end time still stops it.
+   - **Stopping is exiting 0.** The containers restart only `on-failure`, so a machine
+     that stopped itself stays stopped, also after Docker or the computer restarts, and
+     its row says so. `sshd` dying on its own is restarted. The gateway exits too once its
+     worker has been gone for three minutes.
+   - **The app reads the containers.** A machine recorded as running whose worker has
+     exited or is gone shows as stopped, with Start. The quit notice asks Docker (for a
+     few seconds at most) and appears only for a machine whose worker runs; it gives the
+     idle limit and the end time.
+   - **Nothing is torn down unasked.** Unlike the plan above, the app does not remove a
+     machine past its end time: on this computer's Docker a stopped machine costs
+     nothing, and the remote worktree and any while-closed turn not yet mirrored exist
+     only on it. Its row says it has ended and keeps its files until the user tears it
+     down, which asks natively. It cannot be started again. For a cloud machine (step 4),
+     which bills while it exists, this needs revisiting, such as a short start to copy
+     work off before teardown.
+   - Each row shows the limits, the time left, and the cost, which on this computer's
+     Docker is nothing. A machine made before limits (no end time recorded) says it runs
+     until stopped. Changing the idle limit from Settings waits for the cloud provider,
+     where it matters for cost.
 
 4. **A machine in the cloud.** The same two containers on a cloud VM, started by
    cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
@@ -704,18 +740,41 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    _As built:_ `scaleway-api.ts` makes the few Instance, Block and Marketplace calls over
    Scaleway's HTTP API, so the app needs no `scw`. `scaleway-machines.ts` makes a routed IP,
    a security group that drops everything inbound but ports 22 and 2222, and an Ubuntu VM
-   whose cloud-init installs Docker, pins the VM host key Copse made, admits only the admin
-   key Copse made for root, and runs a halt watcher. The app then makes the same two
+   whose cloud-init installs Docker, pins the VM host key Copse made, and runs a halt watcher.
+   `sshd` reads keys only from `/etc/copse/admin_authorized_keys`, so root admits only the
+   admin key Copse made, not the project's SSH keys Scaleway puts in `~/.ssh`; the cloud-init,
+   which holds the host key, is deleted once the VM is up. The app then makes the same two
    containers over that admin login: `remote-docker.ts` runs each Docker call through `ssh`,
    and files and the image context now go to Docker as a tar on stdin (`machine-tar.ts`), so
    one path serves both. The gateway's SSH forward is published on the VM's port 2222 for
-   turns. The secret key is kept like an API key (refused without a keyring); the project,
-   zone and size sit with the machine records. Starting asks natively, naming the size, zone
-   and Scaleway's hourly price. Deleting powers the VM off, deletes it, then its volume, IP
-   and security group. Every machine's resources carry its id, profile and end time as tags,
-   and the app deletes any past their end time when Settings looks and every 15 minutes.
+   turns.
+
+   The secret key is kept like an API key (refused without a keyring), under the
+   `copse-machines-` prefix, which the generic key IPC (read, write, lease) and custom model
+   providers refuse. The project, zone and size sit with the machine records. Saving a new
+   project or key asks natively, and the save is refused if the settings changed while asked.
+   Starting asks natively, naming the project, size, zone, Scaleway's hourly price (the IP and
+   volume bill on top), that Copse deletes it only while open, and that the row names the
+   server for Scaleway's console; the start is pinned to that project, zone, size and key
+   (`scaleway-consent.ts`) and refuses if any changed. Powering a stopped machine back on asks
+   too.
+
+   Every part (server, root volume, IP, security group) carries the machine's id, profile and
+   end time as tags, and the record saves each part as it is made. A failed start deletes the
+   VM, and deleting looks up the machine's tags as well as the record, so a server whose
+   create answer was lost is still found. Deleting powers the VM off, deletes it, then its
+   volumes, IP and security group. The sweep runs at launch, every 15 minutes and when
+   Settings looks (not awaited there): it tears down Scaleway machines past their end time
+   (step 3 leaves an ended Docker machine for the user to tear down, since its work stays on it
+   and it costs nothing; a Scaleway one bills until deleted, so this differs on purpose), powers off
+   a VM that halted itself (a guest halt is billed standby, "stopped in place"), deletes
+   tagged servers past their end time, and deletes tagged volumes and IPs no record names
+   whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
+   is closed and name the server (`copse-m-<id>`) to delete in Scaleway's console.
+
    Tested against a fake Scaleway, and the Docker-over-SSH path against a real `sshd`; no run
-   against Scaleway itself yet, which needs an account key in CI.
+   against Scaleway itself yet, which needs an account key in CI. Not verified there: that
+   `poweroff` takes a server out of "stopped in place", and the Block API's tag filter.
 
 5. **Exit gate.** An e2e on a Docker machine:
    1. Starts a turn whose scripted model call and tool call each wait on a hold.

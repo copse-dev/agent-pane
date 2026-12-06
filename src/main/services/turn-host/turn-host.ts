@@ -22,6 +22,7 @@ import { runWithSshPromptHandler } from '../ssh-workspace/ssh-prompt.ts'
 import { getSetting } from '../storage/settings.ts'
 import {
   appendMessage,
+  placeMessageAfter,
   getProjectThread,
   threadDirectoryPath,
   updateMeta,
@@ -250,6 +251,7 @@ export class TurnHost {
       },
       loadThread: getProjectThread,
       appendMessage,
+      placeMessageAfter,
       updateMeta,
       defaultModel: (): string | undefined => {
         const model = getSetting<unknown>('model', undefined)
@@ -269,6 +271,8 @@ export class TurnHost {
       deps.registry,
       {
         ...base,
+        // Steer goes to the app's main process, which cannot reach a run here.
+        nativeSteering: false,
         // A turn is the host's once the dispatcher holds the thread's lease;
         // until then the app may still run it itself.
         ...(claimWriter

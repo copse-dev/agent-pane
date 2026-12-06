@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { MobilePlanReview } from '../../../shared/mobile-chat.ts'
 import { HostPhoneMessages, type ThreadRefusal } from './host-phone-messages.ts'
 
 interface State {
@@ -10,6 +11,8 @@ interface State {
   takenOnce?: boolean
   /** Whether a running message holds its thread; default true. */
   holds?: boolean
+  /** The revision of the plan each thread has now. */
+  planRevisions?: Record<string, number>
 }
 
 function messages(state: State): {
@@ -24,8 +27,16 @@ function messages(state: State): {
   const phone = new HostPhoneMessages({
     busy: (): boolean => state.busy,
     accepting: (): boolean => state.accepting ?? true,
-    refusal: (_projectId: string, threadId: string): Promise<ThreadRefusal> =>
-      Promise.resolve(state.refusals?.[threadId] ?? null),
+    refusal: (
+      _projectId: string,
+      threadId: string,
+      planReview: MobilePlanReview | undefined,
+    ): Promise<ThreadRefusal> =>
+      Promise.resolve(
+        planReview?.revision === state.planRevisions?.[threadId]
+          ? (state.refusals?.[threadId] ?? null)
+          : 'plan-changed',
+      ),
     run: (_projectId: string, threadId: string, text: string): Promise<'ran' | 'busy'> => {
       if (state.takenOnce === true) {
         state.takenOnce = false
@@ -145,6 +156,36 @@ describe('HostPhoneMessages', () => {
     assert.equal(await error('fresh'), 'Open Copse on the desktop to start this thread.')
     await settle()
     assert.deepEqual(runs, [])
+  })
+
+  it('refuses a message sent against a plan that changed since it was reviewed', async () => {
+    const { phone, runs } = messages({ busy: false, holds: false, planRevisions: { t1: 2 } })
+    const review = (revision: number): MobilePlanReview => ({
+      planId: 'plan-1',
+      revision,
+      contentHash: 'c',
+      authorityHash: 'a',
+    })
+    const stale = await phone.submit({
+      projectId: 'p1',
+      threadId: 't1',
+      text: 'go',
+      planReview: review(1),
+    })
+    assert.deepEqual(stale, {
+      ok: false,
+      error: 'The thread plan changed. Refresh it on your phone and review it before sending.',
+    })
+    assert.equal((await phone.submit({ projectId: 'p1', threadId: 't1', text: 'go' })).ok, false)
+    const current = await phone.submit({
+      projectId: 'p1',
+      threadId: 't1',
+      text: 'go',
+      planReview: review(2),
+    })
+    assert.equal(current.ok, true)
+    await settle()
+    assert.deepEqual(runs, ['t1:go'])
   })
 
   it('takes nothing while the host is retiring', async () => {

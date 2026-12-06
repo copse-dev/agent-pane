@@ -81,6 +81,25 @@ describe('extra-providers-store', () => {
     assert.equal(hasApiKey('classifier-foo'), true)
   })
 
+  it('leaves the Copse machines key namespace to Copse machines', async () => {
+    setApiKey('copse-machines-scaleway', 'scaleway-secret')
+    try {
+      await assert.rejects(
+        saveExtraProvider({
+          slug: 'copse-machines-scaleway',
+          baseUrl: 'https://api.acme.example/v1',
+        }),
+        /reserved for Copse machines/,
+      )
+      await assert.rejects(deleteExtraProvider('copse-machines-scaleway'), /Settings → Machines/)
+      assert.equal(hasApiKey('copse-machines-scaleway'), true)
+      await saveExtraProvider({ baseUrl: 'https://copse-machines-x.example/v1' })
+      assert.ok(!slugs().some((slug) => slug.startsWith('copse-machines-')))
+    } finally {
+      deleteApiKey('copse-machines-scaleway')
+    }
+  })
+
   it('keeps generated chat provider slugs outside the classifier namespace', async () => {
     await saveExtraProvider({ baseUrl: 'https://api.classifier-foo.example/v1' })
     await saveExtraProvider({ baseUrl: 'https://api.classifier-foo.example/v1' })

@@ -1,3 +1,10 @@
+/**
+ * The key-store prefix Copse machines keep their cloud secrets under. The
+ * generic key IPC and custom model providers refuse it, so neither a page nor a
+ * provider slug can read, replace or delete those secrets.
+ */
+export const COPSE_MACHINES_KEY_PREFIX = 'copse-machines-'
+
 /** Scaleway's zones a Copse machine can start in. */
 export const SCALEWAY_MACHINE_ZONES = [
   'fr-par-1',
@@ -35,10 +42,16 @@ export interface CopseMachineView {
   state: 'starting' | 'running' | 'stopped' | 'failed'
   error?: string | undefined
   egressRules: string[]
-  /** The machine stops itself after this long with nothing connected or written. */
-  idleMinutes: number
-  /** It stops at this time (epoch ms), and is torn down when Copse next looks. */
-  endsAt: number
+  /**
+   * The machine stops itself after this long with nothing connected or written.
+   * Optional so the view stays compatible with renderers from before limits.
+   */
+  idleMinutes?: number | undefined
+  /**
+   * It stops at this time (epoch ms) and cannot be started again; its work
+   * stays on it until it is torn down. 0 or absent for a machine made before limits.
+   */
+  endsAt?: number | undefined
   /** Each container's state as the engine reports it, or null when it is gone or unknown. */
   worker: string | null
   gateway: string | null
