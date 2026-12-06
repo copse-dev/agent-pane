@@ -297,17 +297,7 @@ export function createCopseMachinesSection(
       void act('Starting…', () => api.copseMachines.resume(machine.id))
     })
     actions.querySelector('.copse-machine-teardown')?.addEventListener('click', () => {
-      void act('Tearing down…', async () => {
-        // Threads living there come back first; one that cannot is named in the native ask.
-        const placed = (await api.copseMachines.threadPlacements()).filter(
-          (entry) => entry.hostId === machine.hostId,
-        )
-        for (const entry of placed) {
-          setInlineStatus(status, 'pending', 'Bringing its threads back…')
-          await api.copseMachines.bringThreadBack(entry.projectId, entry.threadId)
-        }
-        return api.copseMachines.teardown(machine.id)
-      })
+      void act('Tearing down…', () => api.copseMachines.teardown(machine.id))
     })
     return el(
       'div',

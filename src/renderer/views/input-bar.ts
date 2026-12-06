@@ -1,7 +1,8 @@
 import {
   onThreadPlacementsChange,
+  placementLabels,
   refreshThreadPlacements,
-  threadPlacedOn,
+  threadPlacementOf,
 } from './thread-machine-placement.ts'
 import { mountClientActionOffers, type OfferedClientAction } from './client-action-offers.ts'
 import { lastExchange } from './last-exchange.ts'
@@ -476,21 +477,28 @@ export function mountInputBar(
   checkoutHost.append(checkoutBtn, checkoutMenu)
   const branchHost = el('div', { class: 'footer-branch-host' })
   // Where a placed thread's turns run (R10): on its Copse machine, not here.
-  const placementChip = el(
-    'span',
-    {
-      class: 'footer-placement',
-      hidden: '',
-      title: 'This thread lives on a Copse machine. Bring it back from its menu in the sidebar.',
-    },
-    'Runs on a Copse machine',
-  )
+  const placementChip = el('span', {
+    class: 'footer-placement ui-badge',
+    'data-testid': 'footer-placement',
+    role: 'note',
+    hidden: '',
+  })
   const updatePlacementChip = (): void => {
     const { activeProjectId, activeThreadId } = store.getState()
-    placementChip.hidden =
-      activeProjectId === null ||
-      activeThreadId === null ||
-      threadPlacedOn(activeProjectId, activeThreadId) === null
+    const placement =
+      activeProjectId === null || activeThreadId === null
+        ? null
+        : threadPlacementOf(activeProjectId, activeThreadId)
+    placementChip.hidden = placement === null
+    if (placement === null) return
+    const labels = placementLabels(placement)
+    placementChip.textContent = labels.chip
+    placementChip.classList.toggle('is-coming-back', placement.comingBack)
+    // The explanation is read out and shown on hover and focus, not in a title alone.
+    placementChip.setAttribute('aria-label', `${labels.chip}. ${labels.explanation}`)
+    placementChip.setAttribute('data-tooltip', labels.explanation)
+    placementChip.setAttribute('data-tooltip-placement', 'top')
+    placementChip.tabIndex = 0
   }
   updatePlacementChip()
   const usageGroup = el('div', { class: 'footer-usage-group' })

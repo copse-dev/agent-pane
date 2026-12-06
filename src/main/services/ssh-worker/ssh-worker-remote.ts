@@ -329,13 +329,22 @@ const main = async () => {
   let data
   try {
     data = await fs.promises.readFile(path.join(dir, 'events.jsonl'))
-  } catch {
-    return { size: -1, prefixHash: '', held }
+  } catch (error) {
+    // Only a history that is not there is none: one there that cannot be
+    // read fails, so nothing takes it for absent and removes it.
+    if (error && error.code === 'ENOENT') return { size: -1, prefixHash: '', held }
+    throw error
   }
   const head = data.subarray(0, Math.min(Number(prefix), data.length))
   return { size: data.length, prefixHash: crypto.createHash('sha256').update(head).digest('hex'), held }
 }
-main().then((state) => console.log(JSON.stringify(state)))
+main().then(
+  (state) => console.log(JSON.stringify(state)),
+  (error) => {
+    console.error('the thread’s history there cannot be read: ' + String(error && error.message))
+    process.exit(4)
+  },
+)
 `
 
 export function threadStateArgv(node: RemoteNode, dir: string, prefix: number): string[] {
@@ -480,7 +489,7 @@ export function makeDirArgv(node: RemoteNode, dir: string): string[] {
   return [node.execPath, '-e', MAKE_DIR_JS, dir]
 }
 
-/** Remove a directory there, and everything in it. */
+/** Remove a thread's checkout directory there, and everything in it, once it came back (R10). */
 const REMOVE_DIR_JS = `
 const fs = require('fs')
 const [dir] = process.argv.slice(1)
@@ -623,7 +632,12 @@ const main = async () => {
     process.exit(5)
   }
   if (expectSize !== undefined) {
-    const data = await fs.promises.readFile(path.join(dir, 'events.jsonl')).catch(() => null)
+    // Absent is none; one there that cannot be read stops the retire (exit 4),
+    // keeping the machine's copy.
+    const data = await fs.promises.readFile(path.join(dir, 'events.jsonl')).catch((error) => {
+      if (error && error.code === 'ENOENT') return null
+      throw new Error('the thread’s history there cannot be read: ' + String(error && error.message))
+    })
     const size = data === null ? -1 : data.length
     const hash = data === null ? '' : crypto.createHash('sha256').update(data).digest('hex')
     if (size !== Number(expectSize) || hash !== expectHash) {

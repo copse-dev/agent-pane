@@ -48,7 +48,7 @@ import {
  * 4. Placed again, tearing the machine down in Settings brings the thread back
  *    first.
  * 5. Placed on a second machine whose containers are then removed outside
- *    Copse, the thread offers "Let go of the machine", which puts the
+ *    Copse, the thread offers "Let go of the machine…", which puts the
  *    uncommitted change back here.
  */
 
@@ -174,6 +174,22 @@ async function chooseFromThreadMenu(threadId: string, label: string): Promise<vo
   const item = $(`.context-menu-item=${label}`)
   await item.waitForDisplayed({ timeout: 30_000 })
   await item.click()
+}
+
+const LET_GO = 'Let go of the machine…'
+
+/** Open the thread's menu until it offers `label`, closing it each time. */
+async function waitForThreadMenuEntry(threadId: string, label: string): Promise<void> {
+  const row = $(`.chat-row[data-thread-id="${threadId}"]`)
+  await browser.waitUntil(
+    async () => {
+      await row.click({ button: 'right' })
+      const offered = await $(`.context-menu-item=${label}`).isExisting()
+      await browser.keys('Escape')
+      return offered
+    },
+    { timeout: 5 * 60_000, interval: 1_000, timeoutMsg: `the thread never offered “${label}”` },
+  )
 }
 
 /** Move the thread from its menu to the machine, and wait for it to be there. */
@@ -645,9 +661,13 @@ describe('moving a thread to a Copse machine and back', function () {
     await moveFromMenu(threadId, secondMachineId, { approveWorker: true })
     assert.equal(git(worktree, 'status', '--porcelain'), '')
 
-    // Its containers go, without Copse.
+    // Its containers go, without Copse. Bringing the thread back cannot reach
+    // the machine, so the thread offers letting go of it.
     removeMachine(secondMachineId)
-    await chooseFromThreadMenu(threadId, 'Let go of the machine')
+    await chooseFromThreadMenu(threadId, 'Bring back to this computer')
+    await waitForThreadMenuEntry(threadId, LET_GO)
+    assert.equal((await placementOf(threadId))?.comingBack, false)
+    await chooseFromThreadMenu(threadId, LET_GO)
     await waitUntilBack(threadId, 'letting go left the thread on the removed machine')
     // The change set aside for the move is back here, once; the branch as it was.
     assertBranchAsBefore()

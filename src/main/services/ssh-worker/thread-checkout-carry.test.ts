@@ -1,18 +1,26 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import {
   adoptMachineCheckout,
+  guardedCarriedPath,
   packCheckout,
   packCheckoutArgv,
+  parkChanges,
   readPackedCheckout,
-  restoreSetAside,
-  restoreSetAsideIfUnchanged,
-  setAsideChanges,
   unpackCheckoutArgv,
+  unparkChanges,
   type CarriedCheckout,
 } from './thread-checkout-carry.ts'
 
@@ -40,16 +48,22 @@ function git(cwd: string, ...args: string[]): string {
   }).trim()
 }
 
+function write(dir: string, path: string, text: string): void {
+  mkdirSync(dirname(join(dir, path)), { recursive: true })
+  writeFileSync(join(dir, path), text)
+}
+
 /** A repository on `work` with one commit, an edit and a new file left uncommitted. */
 function workspace(): string {
   const dir = temp()
   git(dir, 'init', '-q', '-b', 'work')
-  writeFileSync(join(dir, 'a.txt'), 'one\n')
-  writeFileSync(join(dir, 'gone.txt'), 'bye\n')
+  write(dir, 'a.txt', 'one\n')
+  write(dir, 'gone.txt', 'bye\n')
+  write(dir, '.gitignore', '.env\n')
   git(dir, 'add', '-A')
   git(dir, 'commit', '-q', '-m', 'first')
-  writeFileSync(join(dir, 'a.txt'), 'one\nedited here\n')
-  writeFileSync(join(dir, 'new.txt'), 'untracked here\n')
+  write(dir, 'a.txt', 'one\nedited here\n')
+  write(dir, 'new.txt', 'untracked here\n')
   rmSync(join(dir, 'gone.txt'))
   return dir
 }
@@ -63,117 +77,277 @@ function onMachine(argv: string[], stdin?: Buffer): string {
   })
 }
 
+/** Move a workspace out: pack, unpack on a "machine" folder, park here. */
+async function moveOut(
+  here: string,
+  threadId: string,
+): Promise<{ carried: CarriedCheckout; root: string }> {
+  const { bundle, carried: packed } = await packCheckout(here, threadId)
+  const root = join(temp(), 'checkout')
+  mkdirSync(root)
+  onMachine(unpackCheckoutArgv(process.execPath, root, packed), bundle)
+  const parked = await parkChanges(packed, threadId)
+  return { carried: { ...packed, parked }, root }
+}
+
+function packBack(root: string, carried: CarriedCheckout): Buffer {
+  return readPackedCheckout(onMachine(packCheckoutArgv(process.execPath, root, carried.base)))
+}
+
 describe('carrying a thread’s checkout to a machine and back', () => {
-  it('makes the same checkout there, and brings the machine’s work back', async () => {
+  it('makes the same checkout there, parks it here, and brings the machine’s work back', async () => {
     const here = workspace()
-    const { bundle, carried: packed } = await packCheckout(here, 't1')
-    assert.equal(packed.branch, 'work')
-    assert.notEqual(packed.snapshot, packed.base, 'the uncommitted changes are carried')
-    const setAside = await setAsideChanges(packed, 't1')
-    assert.equal(setAside, packed.snapshot)
-    assert.equal(git(here, 'status', '--porcelain'), '', 'the folder here is set aside')
-    assert.equal(git(here, 'rev-parse', 'refs/copse/set-aside/t1'), packed.snapshot)
-    const carried: CarriedCheckout = { ...packed, setAside }
+    const { carried, root } = await moveOut(here, 't1')
+    assert.equal(carried.branch, 'work')
+    assert.equal(carried.parked, carried.snapshot, 'the uncommitted changes are parked')
+    assert.equal(git(here, 'status', '--porcelain'), '', 'the worktree here is clean')
+    assert.equal(git(here, 'rev-parse', 'refs/copse/parked/t1'), carried.snapshot)
 
     // There: the branch at the base, with the changes still uncommitted.
-    const root = join(temp(), 'checkout')
-    mkdirSync(root)
-    onMachine(unpackCheckoutArgv(process.execPath, root, carried), bundle)
     assert.equal(git(root, 'rev-parse', 'HEAD'), carried.base)
     assert.equal(git(root, 'symbolic-ref', '--short', 'HEAD'), 'work')
     assert.equal(readFileSync(join(root, 'a.txt'), 'utf8'), 'one\nedited here\n')
     assert.equal(readFileSync(join(root, 'new.txt'), 'utf8'), 'untracked here\n')
     assert.equal(existsSync(join(root, 'gone.txt')), false)
-    assert.notEqual(git(root, 'status', '--porcelain'), '')
 
     // A turn there commits one change and leaves another uncommitted.
-    writeFileSync(join(root, 'machine.txt'), 'committed there\n')
+    write(root, 'machine.txt', 'committed there\n')
     git(root, 'add', 'machine.txt')
     git(root, 'commit', '-q', '-m', 'from the machine')
-    writeFileSync(join(root, 'a.txt'), 'one\nedited here\nand there\n')
+    write(root, 'a.txt', 'one\nedited here\nand there\n')
 
-    const back = readPackedCheckout(onMachine(packCheckoutArgv(process.execPath, root)))
-    const { applied } = await adoptMachineCheckout(carried, 't1', back)
+    const back = packBack(root, carried)
+    const { applied, notice } = await adoptMachineCheckout(carried, 't1', back)
     assert.equal(applied.length, 1)
     assert.match(applied[0] ?? '', /from the machine/)
+    assert.equal(
+      notice,
+      'From the machine: 1 commit on work, changing a.txt, gone.txt, machine.txt, new.txt.',
+    )
     assert.equal(git(here, 'log', '-1', '--format=%s'), 'from the machine')
     assert.equal(readFileSync(join(here, 'machine.txt'), 'utf8'), 'committed there\n')
     assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\nand there\n')
     assert.equal(readFileSync(join(here, 'new.txt'), 'utf8'), 'untracked here\n')
     assert.equal(existsSync(join(here, 'gone.txt')), false)
     assert.equal(git(here, 'status', '--porcelain'), 'M a.txt\n D gone.txt\n?? new.txt')
-    assert.equal(
-      git(here, 'for-each-ref', 'refs/copse/set-aside', 'refs/copse/carry-out'),
-      '',
-      'what was set aside went with the thread',
-    )
+    assert.equal(git(here, 'for-each-ref', 'refs/copse'), '', 'the change arrived once')
+
+    // Run again (the machine's copy could not be removed): nothing changes.
+    const again = await adoptMachineCheckout(carried, 't1', back)
+    assert.deepEqual(again, { notice: '', applied: [] })
+    assert.equal(git(here, 'status', '--porcelain'), 'M a.txt\n D gone.txt\n?? new.txt')
   })
 
   it('brings back a machine that made no commits', async () => {
     const here = workspace()
-    const { bundle, carried: packed } = await packCheckout(here, 't2')
-    const carried: CarriedCheckout = { ...packed, setAside: await setAsideChanges(packed, 't2') }
-    const root = join(temp(), 'checkout')
-    mkdirSync(root)
-    onMachine(unpackCheckoutArgv(process.execPath, root, carried), bundle)
-    const back = readPackedCheckout(onMachine(packCheckoutArgv(process.execPath, root)))
-    assert.deepEqual(await adoptMachineCheckout(carried, 't2', back), { applied: [] })
+    const { carried, root } = await moveOut(here, 't2')
+    const back = packBack(root, carried)
+    const { applied } = await adoptMachineCheckout(carried, 't2', back)
+    assert.deepEqual(applied, [])
     assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
     assert.equal(git(here, 'rev-parse', 'HEAD'), carried.base)
   })
 
-  it('refuses to come back over changes made here meanwhile, changing nothing', async () => {
+  it('keeps the machine’s work on a branch when the folder changed here, keeping the parked changes', async () => {
     const here = workspace()
-    const { bundle, carried: packed } = await packCheckout(here, 't3')
-    const carried: CarriedCheckout = { ...packed, setAside: await setAsideChanges(packed, 't3') }
-    const root = join(temp(), 'checkout')
-    mkdirSync(root)
-    onMachine(unpackCheckoutArgv(process.execPath, root, carried), bundle)
-    const back = readPackedCheckout(onMachine(packCheckoutArgv(process.execPath, root)))
-    writeFileSync(join(here, 'a.txt'), 'edited here while away\n')
-    await assert.rejects(adoptMachineCheckout(carried, 't3', back), /changed while the thread/)
+    const { carried, root } = await moveOut(here, 't3')
+    write(root, 'there.txt', 'from there\n')
+    const back = packBack(root, carried)
+    write(here, 'a.txt', 'edited here while away\n')
+    const { notice } = await adoptMachineCheckout(carried, 't3', back)
+    assert.match(notice, /folder changed on this computer/)
+    assert.match(notice, /copse-from-machine\/t3/)
+    assert.match(notice, /kept under refs\/copse\/parked\/t3/)
     assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'edited here while away\n')
-    assert.equal(git(here, 'rev-parse', 'refs/copse/set-aside/t3'), carried.snapshot, 'kept')
+    assert.equal(git(here, 'rev-parse', 'refs/copse/parked/t3'), carried.snapshot)
+    assert.equal(git(here, 'show', 'copse-from-machine/t3:there.txt'), 'from there')
+    assert.equal(git(here, 'rev-parse', 'HEAD'), carried.base, 'the branch here did not move')
   })
 
-  it('puts the changes back when a move does not happen', async () => {
+  it('keeps the machine’s work when the branch moved here, or on the machine went its own way', async () => {
+    const moved = workspace()
+    const out = await moveOut(moved, 't4')
+    const back = packBack(out.root, out.carried)
+    write(moved, 'later.txt', 'later\n')
+    git(moved, 'add', 'later.txt')
+    git(moved, 'commit', '-q', '-m', 'here meanwhile')
+    const head = git(moved, 'rev-parse', 'HEAD')
+    const kept = await adoptMachineCheckout(out.carried, 't4', back)
+    assert.match(kept.notice, /work moved on this computer meanwhile/)
+    assert.equal(git(moved, 'rev-parse', 'HEAD'), head)
+
+    const switched = workspace()
+    const away = await moveOut(switched, 't5')
+    git(switched, 'switch', '-q', '-c', 'other')
+    const other = await adoptMachineCheckout(away.carried, 't5', packBack(away.root, away.carried))
+    assert.match(other.notice, /work moved on this computer meanwhile/)
+    assert.equal(git(switched, 'rev-parse', 'work'), away.carried.base)
+
+    // The machine rewrote the base: nothing moves here, and the parked changes come back.
+    const rewritten = workspace()
+    const there = await moveOut(rewritten, 't6')
+    git(there.root, 'commit', '-q', '--amend', '-m', 'rewritten there')
+    const result = await adoptMachineCheckout(
+      there.carried,
+      't6',
+      packBack(there.root, there.carried),
+    )
+    assert.match(result.notice, /does not follow on/)
+    assert.match(result.notice, /back in the folder/)
+    assert.equal(git(rewritten, 'rev-parse', 'HEAD'), there.carried.base)
+    assert.equal(readFileSync(join(rewritten, 'a.txt'), 'utf8'), 'one\nedited here\n')
+    assert.equal(git(rewritten, 'for-each-ref', 'refs/copse/parked'), '')
+    assert.equal(
+      git(rewritten, 'log', '-1', '--format=%s', 'copse-from-machine/t6^'),
+      'rewritten there',
+    )
+  })
+
+  it('writes nothing here that runs a program, or that leaves the checkout', async () => {
+    const cases: [string, (root: string) => void, RegExp][] = [
+      [
+        'hooks',
+        (root): void => {
+          write(root, '.copse/hooks.json', '{}')
+        },
+        /\.copse\/hooks\.json/,
+      ],
+      [
+        'claude',
+        (root): void => {
+          write(root, '.Claude/Settings.json', '{}')
+        },
+        /Settings\.json/,
+      ],
+      [
+        'vscode',
+        (root): void => {
+          write(root, 'sub/.vscode/tasks.json', '{}')
+        },
+        /tasks\.json/,
+      ],
+      [
+        'attrs',
+        (root): void => {
+          write(root, '.gitattributes', '* filter=x\n')
+        },
+        /\.gitattributes/,
+      ],
+      [
+        'envrc',
+        (root): void => {
+          write(root, '.envrc', 'echo\n')
+        },
+        /\.envrc/,
+      ],
+      [
+        'link',
+        (root): void => {
+          symlinkSync('/etc', join(root, 'etc'))
+        },
+        /symbolic link \(etc\)/,
+      ],
+      [
+        'ignored',
+        (root): void => {
+          write(root, '.gitignore', '')
+          write(root, '.env', 'from the machine\n')
+        },
+        /replace \.env/,
+      ],
+    ]
+    for (const [name, change, why] of cases) {
+      const here = workspace()
+      write(here, '.env', 'this computer’s own\n')
+      const { carried, root } = await moveOut(here, name)
+      change(root)
+      const { notice } = await adoptMachineCheckout(carried, name, packBack(root, carried))
+      assert.match(notice, why, name)
+      assert.match(notice, /did not come into/, name)
+      assert.equal(git(here, 'rev-parse', 'HEAD'), carried.base, name)
+      assert.equal(readFileSync(join(here, '.env'), 'utf8'), 'this computer’s own\n', name)
+      assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n', name)
+      assert.equal(existsSync(join(here, 'etc')), false, name)
+    }
+  })
+
+  it('runs none of this computer’s content filters on what comes back', async () => {
+    const here = workspace()
+    write(here, '.gitattributes', '*.txt filter=probe\n')
+    git(here, 'add', '.gitattributes')
+    git(here, 'commit', '-q', '-m', 'attributes')
+    const { carried, root } = await moveOut(here, 't7')
+    write(root, 'a.txt', 'changed there\n')
+    const marker = join(temp(), 'ran')
+    git(here, 'config', 'filter.probe.smudge', `touch ${marker}; cat`)
+    git(here, 'config', 'filter.probe.process', `touch ${marker}`)
+    git(here, 'config', 'filter.probe.required', 'true')
+    const { notice } = await adoptMachineCheckout(carried, 't7', packBack(root, carried))
+    assert.match(notice, /From the machine/)
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'changed there\n')
+    assert.equal(existsSync(marker), false, 'no filter program ran')
+  })
+
+  it('puts the changes back when a move does not happen, and refuses a folder that changed meanwhile', async () => {
     const here = workspace()
     const before = git(here, 'status', '--porcelain')
-    const { carried } = await packCheckout(here, 't4')
-    const setAside = await setAsideChanges(carried, 't4')
+    const { carried: packed } = await packCheckout(here, 't8')
+    write(here, 'a.txt', 'edited during the copy\n')
+    await assert.rejects(parkChanges(packed, 't8'), /changed while it was being copied/)
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'edited during the copy\n')
+    write(here, 'a.txt', 'one\nedited here\n')
+
+    const parked = await parkChanges(packed, 't8')
     assert.equal(git(here, 'status', '--porcelain'), '')
-    await restoreSetAside(here, 't4', setAside)
+    await unparkChanges({ ...packed, parked }, 't8')
     assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
     assert.equal(readFileSync(join(here, 'new.txt'), 'utf8'), 'untracked here\n')
     assert.equal(git(here, 'status', '--porcelain'), before)
-    assert.equal(git(here, 'for-each-ref', 'refs/copse/set-aside'), '')
+    assert.equal(git(here, 'for-each-ref', 'refs/copse/parked'), '')
+  })
+
+  it('never parks over an earlier park, or a repository git does not track', async () => {
+    const here = workspace()
+    const { carried } = await moveOut(here, 't9')
+    git(here, 'update-ref', '-d', 'refs/copse/parked/t9')
+    await unparkChanges(carried, 't9')
+    write(here, 'a.txt', 'again\n')
+    git(here, 'update-ref', 'refs/copse/parked/t9', carried.snapshot)
+    const { carried: second } = await packCheckout(here, 't9')
+    await assert.rejects(parkChanges(second, 't9'), /An earlier move left/)
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'again\n')
+
+    const nested = workspace()
+    git(join(nested), 'init', '-q', 'library')
+    write(join(nested, 'library'), 'x.txt', 'x\n')
+    git(join(nested, 'library'), 'add', '-A')
+    git(join(nested, 'library'), 'commit', '-q', '-m', 'lib')
+    await assert.rejects(packCheckout(nested, 't10'), /a repository that git does not track/)
+    assert.equal(readFileSync(join(nested, 'new.txt'), 'utf8'), 'untracked here\n')
   })
 
   it('refuses a detached checkout, and a copy cut short', async () => {
     const here = workspace()
     git(here, 'checkout', '-q', '--detach')
-    await assert.rejects(packCheckout(here, 't5'), /not on a branch/)
+    await assert.rejects(packCheckout(here, 't11'), /not on a branch/)
     assert.throws(() => readPackedCheckout('abcd\nend 9'), /did not come back whole/)
     assert.throws(
       () =>
         unpackCheckoutArgv('node', '/r', { branch: '--upload-pack=x', base: 'a', snapshot: 'b' }),
       /malformed/,
     )
+    assert.throws(() => packCheckoutArgv('node', '/r', 'HEAD'), /malformed/)
   })
 
-  it('puts the changes back when the machine is gone, unless the folder changed', async () => {
-    const here = workspace()
-    const { carried: packed } = await packCheckout(here, 't5')
-    const carried: CarriedCheckout = { ...packed, setAside: await setAsideChanges(packed, 't5') }
-    assert.equal(await restoreSetAsideIfUnchanged(carried, 't5'), true)
-    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
-
-    const other = workspace()
-    const { carried: packed2 } = await packCheckout(other, 't6')
-    const kept: CarriedCheckout = { ...packed2, setAside: await setAsideChanges(packed2, 't6') }
-    writeFileSync(join(other, 'a.txt'), 'edited while away\n')
-    assert.equal(await restoreSetAsideIfUnchanged(kept, 't6'), false)
-    assert.equal(readFileSync(join(other, 'a.txt'), 'utf8'), 'edited while away\n')
-    assert.equal(git(other, 'rev-parse', 'refs/copse/set-aside/t6'), kept.snapshot)
+  it('guards paths as a case-insensitive folder sees them', () => {
+    assert.equal(guardedCarriedPath('src/index.ts'), null)
+    assert.equal(guardedCarriedPath('.claude/skills/x.md'), null)
+    assert.notEqual(guardedCarriedPath('.GIT/hooks/post-checkout'), null)
+    assert.notEqual(guardedCarriedPath('a/.git./config'), null)
+    assert.notEqual(guardedCarriedPath('../x'), null)
+    assert.notEqual(guardedCarriedPath('.Codex/config.toml'), null)
+    assert.notEqual(guardedCarriedPath('pkg/.gitmodules'), null)
+    assert.notEqual(guardedCarriedPath('.claude/hooks/run.sh'), null)
+    assert.notEqual(guardedCarriedPath('.mcp.json'), null)
   })
 })
