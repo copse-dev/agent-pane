@@ -159,6 +159,23 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     assert.equal(git(here, 'log', '-1', '--format=%s'), 'from the machine')
   })
 
+  it('leaves the change unstaged when an earlier bring-back stopped after moving the branch', async () => {
+    const here = workspace()
+    const { carried, root } = await moveOut(here, 't11')
+    write(root, 'machine.txt', 'committed there\n')
+    git(root, 'add', 'machine.txt')
+    git(root, 'commit', '-q', '-m', 'from the machine')
+    write(root, 'a.txt', 'one\nedited here\nand there\n')
+    const back = packBack(root, carried)
+    // As the run that loses a race to another, or stops before its last step,
+    // leaves it: the branch moved, with the machine's change staged.
+    await adoptMachineCheckout(carried, 't11', back)
+    git(here, 'add', '-A')
+    assert.equal(git(here, 'status', '--porcelain'), 'M  a.txt\nD  gone.txt\nA  new.txt')
+    assert.deepEqual(await adoptMachineCheckout(carried, 't11', back), { notice: '', applied: [] })
+    assert.equal(git(here, 'status', '--porcelain'), 'M a.txt\n D gone.txt\n?? new.txt')
+  })
+
   it('keeps the machine’s work aside, once, when a content filter cannot be turned off', async () => {
     const here = workspace()
     const { carried, root } = await moveOut(here, 't10')
