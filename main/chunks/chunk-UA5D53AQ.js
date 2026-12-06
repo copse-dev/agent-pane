@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-YOU6KAJU.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -29701,7 +29701,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-VQOQUUWH.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-NPLWWIKC.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -30004,8 +30004,8 @@ function classifyAutomationFailureMessage(message) {
   if (/worktree|checkout|isolated/i.test(message)) return "worktree-failed";
   return "unknown";
 }
-function isApprovalStalled(since, now) {
-  return since !== null && now - since >= AUTOMATION_APPROVAL_STALL_MS;
+function isApprovalStalled(since2, now) {
+  return since2 !== null && now - since2 >= AUTOMATION_APPROVAL_STALL_MS;
 }
 var DESCRIPTIONS, AUTOMATION_APPROVAL_STALL_MS;
 var init_automation_failure = __esm({
@@ -47548,6 +47548,13 @@ function createSshWorkspaceSection(api, opts = {}) {
     });
     return box;
   }
+  function machineNote() {
+    return el(
+      "p",
+      { class: "field-hint ssh-host-machine-note" },
+      "Copse machine. Turns here need this computer for now, because the machine can only reach GitHub. Tear it down under Copse machines below."
+    );
+  }
   let renderGeneration = 0;
   async function renderHosts(signal) {
     if (signal?.aborted) return;
@@ -47582,7 +47589,13 @@ function createSshWorkspaceSection(api, opts = {}) {
       const summary = el(
         "div",
         { class: "ssh-host-summary" },
-        el("div", {}, el("strong", {}, host.label), `: ${target}`),
+        el(
+          "div",
+          {},
+          el("strong", {}, host.label),
+          `: ${target}`,
+          ...host.copseMachineId ? [el("span", { class: "ssh-host-machine-badge" }, " \xB7 Copse machine")] : []
+        ),
         el(
           "div",
           {
@@ -47610,14 +47623,26 @@ function createSshWorkspaceSection(api, opts = {}) {
         });
         actions.append(forget);
       }
-      actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
+      if (!host.copseMachineId)
+        actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
       const keys = keyState.get(host.id);
-      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false));
+      row.append(
+        summary,
+        actions,
+        host.copseMachineId ? machineNote() : hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false)
+      );
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
       row.querySelector(".ssh-host-delete")?.addEventListener("click", () => {
-        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(() => persistHosts(removeHost(list, host.id)));
+        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(
+          async () => persistHosts(
+            removeHost(
+              parseSshWorkspaceHosts(await api.settings.get("sshWorkspaceHosts")),
+              host.id
+            )
+          )
+        );
       });
       hostList.append(row);
     }
@@ -47731,6 +47756,182 @@ var init_ssh_workspace_section = __esm({
     init_ssh_host_fields();
     init_ssh_host_helpers();
     HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
+  }
+});
+
+// src/renderer/views/setup/copse-machines-section.ts
+function machineStateText(machine, docker) {
+  if (machine.state === "starting" || machine.state === "failed") return STATE_TEXT[machine.state];
+  if (!docker) return "Docker is not running";
+  if (machine.worker === null || machine.gateway === null)
+    return "Its containers are gone. Tear it down to remove the rest";
+  if (machine.state === "running" && (machine.worker !== "running" || machine.gateway !== "running"))
+    return `Running, containers ${machine.worker} and ${machine.gateway}`;
+  return STATE_TEXT[machine.state];
+}
+function since(createdAt, now) {
+  const minutes = Math.max(0, Math.round((now - createdAt) / 6e4));
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  return `${String(hours)} h ${String(minutes % 60)} min`;
+}
+function createCopseMachinesSection(api, opts = {}) {
+  const status = el("div", { class: "copse-machine-status", role: "status" });
+  const list = el("div", { class: "copse-machine-list" });
+  const orphans = el("div", { class: "copse-machine-orphans" });
+  const start = el(
+    "button",
+    { type: "button", class: "ui-btn ui-btn-primary copse-machine-start" },
+    "Start a machine"
+  );
+  const root = el(
+    "fieldset",
+    { class: "copse-machines-section", "data-testid": "copse-machines", hidden: true },
+    el("legend", {}, "Copse machines"),
+    el(
+      "p",
+      { class: "settings-fieldset-desc" },
+      "A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now."
+    ),
+    list,
+    orphans,
+    el("div", { class: "provider-actions" }, start),
+    status
+  );
+  let busy = false;
+  const act = async (label, work) => {
+    if (busy) return;
+    busy = true;
+    setInlineStatus(status, "pending", label);
+    try {
+      const result = await work();
+      if (result.ok) status.replaceChildren();
+      else if (result.error !== "declined")
+        setInlineStatus(status, "error", result.error ?? "Failed");
+      else status.replaceChildren();
+    } finally {
+      busy = false;
+      opts.onChanged?.();
+      await refresh();
+    }
+  };
+  const row = (machine, view, now) => {
+    const state = machineStateText(machine, view.docker);
+    const actions = el("div", { class: "provider-actions" });
+    if (!view.enabled) {
+    } else if (machine.state === "running") {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-stop" },
+          "Stop"
+        )
+      );
+    } else if (machine.state === "stopped") {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-resume" },
+          "Start"
+        )
+      );
+    }
+    actions.append(
+      el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-danger copse-machine-teardown" },
+        "Tear down"
+      )
+    );
+    actions.querySelector(".copse-machine-stop")?.addEventListener("click", () => {
+      void act("Stopping\u2026", () => api.copseMachines.stop(machine.id));
+    });
+    actions.querySelector(".copse-machine-resume")?.addEventListener("click", () => {
+      void act("Starting\u2026", () => api.copseMachines.resume(machine.id));
+    });
+    actions.querySelector(".copse-machine-teardown")?.addEventListener("click", () => {
+      void act("Tearing down\u2026", () => api.copseMachines.teardown(machine.id));
+    });
+    return el(
+      "div",
+      { class: "copse-machine-row", "data-machine-id": machine.id },
+      el("strong", {}, `Copse machine ${machine.id} (Docker)`),
+      el(
+        "p",
+        { class: "field-hint" },
+        `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on 127.0.0.1:${String(machine.sshPort)}`
+      ),
+      ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
+      el("p", { class: "field-hint" }, `Allowed out: ${machine.egressRules.join(", ")}`),
+      actions
+    );
+  };
+  const render = (view) => {
+    root.hidden = !view.enabled && view.machines.length === 0;
+    if (root.hidden) return;
+    const now = Date.now();
+    list.replaceChildren(...view.machines.map((machine) => row(machine, view, now)));
+    start.hidden = !view.enabled;
+    start.disabled = busy || !view.enabled || !view.docker || view.machines.length > 0;
+    if (!view.enabled) {
+      if (!busy)
+        setInlineStatus(
+          status,
+          "warn",
+          "Copse machines are off in Settings \u2192 Experimental. This machine still runs until you tear it down."
+        );
+    } else if (!view.docker && !busy)
+      setInlineStatus(status, "error", "Docker is not running on this computer.");
+    orphans.replaceChildren();
+    if (view.orphans.length > 0) {
+      const button = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary copse-machine-orphans-teardown" },
+        "Tear them down"
+      );
+      button.addEventListener("click", () => {
+        void act("Tearing down\u2026", async () => {
+          for (const id of view.orphans) {
+            const result = await api.copseMachines.teardown(id);
+            if (!result.ok) return result;
+          }
+          return { ok: true };
+        });
+      });
+      orphans.append(
+        el(
+          "p",
+          { class: "field-hint" },
+          `Copse found ${String(view.orphans.length)} machine${view.orphans.length === 1 ? "" : "s"} on Docker it no longer tracks.`
+        ),
+        button
+      );
+    }
+  };
+  async function refresh(signal) {
+    const view = await api.copseMachines.view();
+    if (signal?.aborted) return;
+    render(view);
+  }
+  start.addEventListener("click", () => {
+    void act(
+      "Starting a machine. The first one builds its image, which takes a few minutes\u2026",
+      () => api.copseMachines.start()
+    );
+  });
+  return { root, refresh };
+}
+var STATE_TEXT;
+var init_copse_machines_section = __esm({
+  "src/renderer/views/setup/copse-machines-section.ts"() {
+    init_helpers();
+    init_inline_status();
+    STATE_TEXT = {
+      starting: "Starting",
+      running: "Running",
+      stopped: "Stopped",
+      failed: "Failed to start"
+    };
   }
 });
 
@@ -72549,6 +72750,7 @@ var init_ssh_markup = __esm({
             </p>
             <div id="settings-machines-host" class="settings-mount"></div>
             <div id="settings-ssh-workspace-host" class="settings-mount"></div>
+            <div id="settings-copse-machines-host" class="settings-mount"></div>
 
             <fieldset>
               <legend>Agents on the remote machine</legend>
@@ -72707,6 +72909,21 @@ var init_experimental_markup = __esm({
             </fieldset>
 
             <fieldset>
+              <legend>Copse machines</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="copseMachinesEnabled" />
+                Let Copse start machines for threads to run on
+              </label>
+              <p class="field-hint">
+                Adds "Copse machines" to Settings \u2192 Machines. A Copse machine is a container that
+                Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
+                run there like on any SSH host. It reaches the internet only through Copse's
+                gateway, which admits only GitHub for now, so turns there still ask this
+                computer for every model call.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Unattended container runs</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="containerRunsEnabled" />
@@ -72807,6 +73024,7 @@ var init_experimental_markup = __esm({
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
       { name: "deferredWorktreesEnabled", kind: "checkbox", default: false, save: true },
       { name: "containerRunsEnabled", kind: "checkbox", default: false, save: true },
+      { name: "copseMachinesEnabled", kind: "checkbox", default: false, save: true },
       { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
@@ -73165,6 +73383,14 @@ function mountSettingsDialog(store, api) {
     }
   });
   qsRequired(overlay, "#settings-ssh-workspace-host").append(sshWorkspaceSection.root);
+  const copseMachinesSection = createCopseMachinesSection(api, {
+    // Starting or tearing down a machine adds or removes its SSH host above.
+    onChanged: () => {
+      void sshWorkspaceSection.refresh();
+      store.emit("settings_changed");
+    }
+  });
+  qsRequired(overlay, "#settings-copse-machines-host").append(copseMachinesSection.root);
   const providersSection = createProvidersSection(overlay, api, {
     // Agent installs and sign-ins are interactive programs: close Settings so
     // the new shell is visible, as the Usage page's plan sign-in does.
@@ -73294,7 +73520,11 @@ function mountSettingsDialog(store, api) {
       },
       ssh: {
         refresh: async (_values, signal) => {
-          await Promise.all([sshWorkspaceSection.refresh(signal), machinesSection.refresh(signal)]);
+          await Promise.all([
+            sshWorkspaceSection.refresh(signal),
+            machinesSection.refresh(signal),
+            copseMachinesSection.refresh(signal)
+          ]);
           if (signal.aborted) return;
           machineRefreshTimer = setInterval(() => {
             if (!overlay.isConnected || !overlay.open || signal.aborted) {
@@ -73562,6 +73792,7 @@ var init_settings_dialog = __esm({
     init_agent_profiles_section();
     init_web_search_section();
     init_ssh_workspace_section();
+    init_copse_machines_section();
     init_tool_permissions_panel();
     init_usage_section();
     init_about_section();

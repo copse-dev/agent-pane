@@ -8744,6 +8744,8 @@ function parseSshWorkspaceHosts(value) {
     if (typeof entry["user"] === "string") host.user = entry["user"];
     if (typeof entry["identityFile"] === "string") host.identityFile = entry["identityFile"];
     if (typeof entry["forwardAgent"] === "boolean") host.forwardAgent = entry["forwardAgent"];
+    if (typeof entry["knownHostsFile"] === "string") host.knownHostsFile = entry["knownHostsFile"];
+    if (typeof entry["copseMachineId"] === "string") host.copseMachineId = entry["copseMachineId"];
     return [host];
   });
 }
@@ -8955,6 +8957,11 @@ function createSshHostFields(options = {}) {
         forwardAgent: forwardAgent.checked
       });
       markInvalid(parsed.ok ? [] : parsed.fields);
+      const previous = existing.find((entry) => entry.id === editing);
+      if (parsed.ok && previous?.knownHostsFile)
+        parsed.host.knownHostsFile = previous.knownHostsFile;
+      if (parsed.ok && previous?.copseMachineId)
+        parsed.host.copseMachineId = previous.copseMachineId;
       return parsed;
     },
     markInvalid,

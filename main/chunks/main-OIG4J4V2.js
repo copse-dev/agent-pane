@@ -496,7 +496,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-GOASKDCQ.js";
+} from "./chunk-UA5D53AQ.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -515,7 +515,7 @@ import {
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-Z5QBOQQH.js";
+} from "./chunk-D5TMMZDL.js";
 import {
   StreamingMarkdownRenderer,
   appLinkDecorator,
@@ -596,7 +596,7 @@ import {
   warningIcon,
   workspaceLinkTargetFromHref,
   zapIcon
-} from "./chunk-YOU6KAJU.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isDefined,

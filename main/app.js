@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-GOASKDCQ.js";
+} from "./chunks/chunk-UA5D53AQ.js";
 import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -50,7 +50,7 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-YOU6KAJU.js";
+} from "./chunks/chunk-GAQ32PYI.js";
 import "./chunks/chunk-WL34AAUC.js";
 import "./chunks/chunk-QFUPXTRM.js";
 import "./chunks/chunk-EMIRHVRH.js";
@@ -6689,6 +6689,13 @@ function createDemoApi(scenario2, options = {}) {
       onUiScaleZoomOut: subscribe,
       onUiScaleReset: subscribe
     },
+    copseMachines: {
+      view: () => resolved({ enabled: false, docker: false, machines: [], orphans: [] }),
+      start: () => resolved({ ok: false, error: "Not available in the demo" }),
+      stop: () => resolved({ ok: false, error: "Not available in the demo" }),
+      resume: () => resolved({ ok: false, error: "Not available in the demo" }),
+      teardown: () => resolved({ ok: false, error: "Not available in the demo" })
+    },
     machines: {
       state: () => resolved({
         featureEnabled: false,
@@ -7690,7 +7697,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-X6WVZEDP.js").then(async (main) => {
+    void import("./chunks/main-OIG4J4V2.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
