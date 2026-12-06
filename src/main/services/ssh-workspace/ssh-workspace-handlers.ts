@@ -66,13 +66,26 @@ export function sendKeysDialog(host: SshWorkspaceHost): { message: string; detai
   }
 }
 
+/**
+ * The dialog that asks before a key of its own is saved for a Copse machine:
+ * its turns take the key with them, and the machine's gateway then lets
+ * anything running there reach that key's model provider.
+ */
+export function machineKeyDialog(host: SshWorkspaceHost): { message: string; detail: string } {
+  return {
+    message: `Send this key to the Copse machine “${host.label}”?`,
+    detail:
+      "Each turn on this machine will take the key with it, and the machine's gateway will let anything running there reach the key's model provider. Anyone who can use the machine can copy the key while a turn runs and keep using it until you revoke it at the provider.",
+  }
+}
+
 export interface SshWorkspaceHandlers<Sender> {
   listHosts: () => SshWorkspaceHost[]
   listConfigAliases: () => SshWorkspaceHost[]
   getStates: () => SshConnectionState[]
   listCredentialHostIds: () => string[] | Promise<string[]>
   listHostKeyProviders: (rawArgs: unknown[]) => string[]
-  setHostKey: (rawArgs: unknown[]) => boolean
+  setHostKey: (rawArgs: unknown[]) => Promise<boolean>
   hostUsesOwnKeys: (rawArgs: unknown[]) => boolean
   setHostUsesOwnKeys: (rawArgs: unknown[]) => Promise<'saved' | 'declined' | 'missing'>
   forgetHostKeys: (rawArgs: unknown[]) => void
@@ -97,11 +110,18 @@ export function createSshWorkspaceHandlers<Sender>(
     listHostKeyProviders: (rawArgs: unknown[]): string[] => deps.keys.providers(hostId(rawArgs)),
 
     /** A key the user made for this host alone, which its turns take with them. */
-    setHostKey: (rawArgs: unknown[]): boolean => {
+    setHostKey: async (rawArgs: unknown[]): Promise<boolean> => {
       const [id, provider, key] = parseIpcArgs(
         z.tuple([zSshHostId, keyProviderSchema, z.string().max(LEASED_KEY_MAX)]),
         rawArgs,
       )
+      // A machine's turns open its gateway to the key's provider, so the
+      // renderer alone cannot give one a key: the person agrees natively.
+      const host = deps.findHost(id)
+      if (key !== '' && host?.copseMachineId !== undefined) {
+        const { message, detail } = machineKeyDialog(host)
+        if (!(await deps.askSendKeys(message, detail))) return false
+      }
       return deps.keys.set(id, provider, key)
     },
 
