@@ -252,20 +252,29 @@ export class CopseMachines {
    * Remove the machine, its SSH host, the keys that host was given, and its
    * files. It can be repeated. Docker resources are removed only for a machine
    * this profile records or one Docker lists with this profile's label, so an
-   * id another profile made leaves that profile's containers alone.
+   * id another profile made leaves that profile's containers alone. For an id
+   * this profile does not own, only an SSH host Copse made for that machine
+   * (both its id and its machine id match) is removed, so a host someone
+   * configured by hand under a colliding id keeps its entry and its keys.
    */
   teardown(id: string): Promise<void> {
     return this.serial(async () => {
       if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
       const recorded = this.list().some((record) => record.id === id)
-      if (recorded || (await this.orphans()).includes(id)) {
-        await teardownDockerMachine(id, this.deps.docker)
-      }
+      const owned = recorded || (await this.orphans()).includes(id)
+      if (owned) await teardownDockerMachine(id, this.deps.docker)
       const hostId = machineHostId(id)
+      const madeHere = (host: { id: string; copseMachineId?: string | undefined }): boolean =>
+        host.id === hostId && host.copseMachineId === id
+      const removed = { host: false }
       await this.deps.writeHosts((hosts) =>
-        hosts.filter((host) => host.id !== hostId && host.copseMachineId !== id),
+        hosts.filter((host) => {
+          const remove = owned ? host.id === hostId || host.copseMachineId === id : madeHere(host)
+          if (remove && host.id === hostId) removed.host = true
+          return !remove
+        }),
       )
-      this.deps.forgetHostKeys(hostId)
+      if (owned || removed.host) this.deps.forgetHostKeys(hostId)
       await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
       this.save(this.list().filter((record) => record.id !== id))
     })
