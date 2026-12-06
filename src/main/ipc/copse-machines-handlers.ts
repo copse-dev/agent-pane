@@ -13,6 +13,8 @@ import {
   approveScalewayStart,
   scalewayResumePrompt,
 } from '../services/copse-machines/scaleway-consent.ts'
+import { scalewayServerName } from '../services/copse-machines/scaleway-machines.ts'
+import { formatEgressRule, parseEgressRule } from '../services/container-runtime/egress-rules.ts'
 
 /**
  * Settings → Machines → Copse machines (R8 step 1). Every lifecycle change
@@ -38,9 +40,9 @@ const ENABLED_SETTING = 'copseMachinesEnabled'
  * Quitting with a machine running says so (R8 step 3): the machine is not
  * stopped by a quit, and holds its own idle and lifetime limits.
  */
-export function noticeCopseMachinesOnQuit(userDataPath: string): void {
+export async function noticeCopseMachinesOnQuit(userDataPath: string): Promise<void> {
   if (!getSetting<boolean>(ENABLED_SETTING, false)) return
-  const body = copseMachinesFor(userDataPath).quitNotice()
+  const body = await copseMachinesFor(userDataPath).quitNotice()
   if (body === null || !Notification.isSupported()) return
   new Notification({ title: 'Copse machine still running', body, silent: true }).show()
 }
@@ -59,21 +61,34 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:view', async (event): Promise<CopseMachinesView> => {
     assertMainFrameSender(event, win)
-    if (!getSetting<boolean>(ENABLED_SETTING, false)) {
-      return { enabled: false, docker: false, machines: [], orphans: [], scaleway: null }
-    }
     const service = copseMachinesFor(userDataPath)
+    if (!getSetting<boolean>(ENABLED_SETTING, false)) {
+      // A machine started before the switch went off still runs; list it so
+      // it can be torn down without turning the switch back on.
+      return {
+        enabled: false,
+        docker: false,
+        machines: service.list().map((record) => ({ ...record, worker: null, gateway: null })),
+        orphans: [],
+        scaleway: null,
+      }
+    }
     const docker = await dockerDaemonReachable()
-    // A machine past its lifetime has stopped itself; remove it now Copse is looking. Not
-    // awaited: deleting a VM can take minutes, and the next look shows what it did.
+    const scaleway = service.scalewaySettings()
+    // A Scaleway machine past its end time, or halted, still bills: the sweep deletes or powers
+    // it off. Not awaited: deleting a VM can take minutes, and the next look shows what it did.
     void service.sweepExpired()
-    const [machines, orphans] = await Promise.all([
-      service
-        .status()
-        .catch(() => service.list().map((r) => ({ ...r, worker: null, gateway: null }))),
-      service.orphans().catch(() => []),
-    ])
-    return { enabled: true, docker, machines, orphans, scaleway: service.scalewaySettings() }
+    if (!docker) {
+      // Without Docker only a Scaleway machine's state can be read.
+      const machines = service.list().some((record) => record.provider === 'docker')
+        ? service.list().map((record) => ({ ...record, worker: null, gateway: null }))
+        : await service.status()
+      return { enabled: true, docker, machines, orphans: [], scaleway }
+    }
+    // A Docker machine past its lifetime has stopped itself. It is not removed here:
+    // its work stays on it until the user tears it down, which asks first.
+    const [machines, orphans] = await Promise.all([service.status(), service.orphans()])
+    return { enabled: true, docker, machines, orphans, scaleway }
   })
 
   ipcMain.handle('copse-machines:start', async (event, ...rawArgs) => {
@@ -181,16 +196,29 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
   // Widening what a machine may reach is asked natively, so a page cannot do it alone.
   ipcMain.handle('copse-machines:allow', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [id, rule] = parsePositionalIpcArgs(zMachineRule, rawArgs)
+    const [id, requested] = parsePositionalIpcArgs(zMachineRule, rawArgs)
+    // Everything that can fail is checked before the user is asked, and the
+    // dialog names the rule as it will be saved.
+    let rule: string
+    let service: CopseMachines
+    try {
+      rule = formatEgressRule(parseEgressRule(requested))
+      service = machines()
+      if (!service.list().some((record) => record.id === id)) {
+        throw new Error('No such Copse machine.')
+      }
+    } catch (error) {
+      return { ok: false as const, error: errorText(error) }
+    }
     const confirmed = await confirmNativeAction(event.sender, {
-      title: `Let this Copse machine reach ${rule}?`,
+      title: `Let Copse machine ${id} reach ${rule}?`,
       detail:
         'Anything running on the machine, including commands an agent runs there, will be able to connect to it.',
       approveLabel: 'Allow',
     })
     if (!confirmed) return { ok: false as const, error: 'declined' }
     try {
-      await machines().allow(id, rule)
+      await service.allow(id, rule)
       return { ok: true as const }
     } catch (error) {
       return { ok: false as const, error: errorText(error) }
@@ -211,10 +239,16 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
   ipcMain.handle('copse-machines:teardown', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
     const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
+    const record = copseMachinesFor(userDataPath)
+      .list()
+      .find((entry) => entry.id === id)
+    const what =
+      record?.provider === 'scaleway'
+        ? `Scaleway server ${scalewayServerName(id)}${record.scaleway?.zone ? ` in ${record.scaleway.zone}` : ''}, with its volume and IP`
+        : `Docker containers copse-m-${id}-worker and copse-m-${id}-gateway`
     const confirmed = await confirmNativeAction(event.sender, {
       title: 'Tear down this Copse machine?',
-      detail:
-        'The machine, its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.',
+      detail: `Machine ${id} (${what}), its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.`,
       approveLabel: 'Tear down',
     })
     if (!confirmed) return { ok: false as const, error: 'declined' }

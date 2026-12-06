@@ -70,6 +70,8 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
       z.tuple([zSshHostId, keyProviderSchema, z.string().max(LEASED_KEY_MAX)]),
       rawArgs,
     )
+    // Removing a key is always allowed; a Copse machine takes none (see below).
+    if (key !== '' && findConfiguredSshHost(hostId)?.copseMachineId) return false
     return setSshHostKey(hostId, provider, key)
   })
 
@@ -89,6 +91,9 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
       const host = findConfiguredSshHost(hostId)
       const shown = destinationOf(hostId)
       if (host === undefined || shown === null) return 'missing'
+      // A Copse machine's gateway admits GitHub only until R8 step 2 adds the
+      // model providers, so keys sent there would only break its turns.
+      if (on && host.copseMachineId) return 'declined'
       if (on && !sshHostUsesOwnKeys(hostId)) {
         const target = `${host.user ? `${host.user}@` : ''}${host.host}${host.port ? `:${String(host.port)}` : ''}`
         const { response } = await dialog.showMessageBox(win, {

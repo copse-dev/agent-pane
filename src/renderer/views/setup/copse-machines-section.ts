@@ -9,8 +9,9 @@ import { setInlineStatus } from '../../dom/inline-status.ts'
 
 /**
  * Settings → Machines → Copse machines (`docs/plans/harness-worker-roadmap.md`,
- * R8 step 1): machines Copse starts and adds to the SSH hosts. Shown only with
- * the Experimental switch on.
+ * R8 steps 1-3): machines Copse starts and adds to the SSH hosts, with the
+ * limits each holds on itself. Shown with the Experimental switch on, or while
+ * a machine is left over from before it went off, so it can still be torn down.
  */
 
 const STATE_TEXT: Record<CopseMachineView['state'], string> = {
@@ -18,6 +19,26 @@ const STATE_TEXT: Record<CopseMachineView['state'], string> = {
   running: 'Running',
   stopped: 'Stopped',
   failed: 'Failed to start',
+}
+
+/** What a row says of its machine, from the record and what Docker answered. */
+export function machineStateText(machine: CopseMachineView, docker: boolean): string {
+  if (machine.state === 'starting' || machine.state === 'failed') return STATE_TEXT[machine.state]
+  if (machine.provider === 'scaleway') {
+    // A Scaleway machine reports its server's state, not its containers'; null when unknown.
+    if (machine.state === 'running' && machine.worker !== null && machine.worker !== 'running')
+      return `Running, server ${machine.worker}`
+    return STATE_TEXT[machine.state]
+  }
+  if (!docker) return 'Docker is not running'
+  if (machine.worker === null || machine.gateway === null)
+    return 'Its containers are gone. Tear it down to remove the rest'
+  if (
+    machine.state === 'running' &&
+    (machine.worker !== 'running' || machine.gateway !== 'running')
+  )
+    return `Running, containers ${machine.worker} and ${machine.gateway}`
+  return STATE_TEXT[machine.state]
 }
 
 function since(createdAt: number, now: number): string {
@@ -53,23 +74,10 @@ export function consoleText(
   return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server copse-m-${machine.id}${zone ? ` in ${zone}` : ''}, with its IP and volume, in Scaleway's console.`
 }
 
-/** When a machine stops on its own, and what it costs. */
-export function limitsText(
-  machine: Pick<CopseMachineView, 'idleMinutes' | 'endsAt' | 'provider' | 'scaleway' | 'createdAt'>,
-  now: number,
-): string {
-  const idleHours = machine.idleMinutes / 60
-  const idle = Number.isInteger(idleHours)
-    ? `${String(idleHours)} h`
-    : `${String(machine.idleMinutes)} min`
-  const left = machine.endsAt > 0 ? `, and ends in ${since(now, machine.endsAt)}` : ''
-  return `Stops after ${idle} idle${left} · ${costText(machine, now)}`
-}
-
 function machineTitle(machine: CopseMachineView): string {
-  if (machine.provider === 'docker') return 'Copse machine (Docker)'
+  if (machine.provider === 'docker') return `Copse machine ${machine.id} (Docker)`
   const where = [machine.scaleway?.commercialType, machine.scaleway?.zone].filter(Boolean)
-  return `Copse machine (Scaleway${where.length > 0 ? `, ${where.join(' in ')}` : ''})`
+  return `Copse machine ${machine.id} (Scaleway${where.length > 0 ? `, ${where.join(' in ')}` : ''})`
 }
 
 /**
@@ -151,7 +159,53 @@ function scalewayForm(): {
   }
 }
 
-export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>): {
+/** Whether a machine has reached its end time, after which it cannot be started again. */
+function ended(machine: Pick<CopseMachineView, 'endsAt'>, now: number): boolean {
+  const endsAt = machine.endsAt ?? 0
+  return endsAt > 0 && now >= endsAt
+}
+
+/**
+ * When a machine stops on its own, and what it costs: nothing on this
+ * computer's Docker, Scaleway's price for a VM. The end time is the cap; the
+ * idle limit is best-effort, because something left running on the machine
+ * can keep it busy.
+ */
+export function limitsText(
+  machine: Pick<
+    CopseMachineView,
+    'idleMinutes' | 'endsAt' | 'state' | 'provider' | 'scaleway' | 'createdAt'
+  >,
+  now: number,
+): string {
+  const cost = costText(machine, now)
+  const cloud = machine.provider === 'scaleway'
+  const endsAt = machine.endsAt ?? 0
+  if (endsAt === 0) {
+    return `Made before machines stopped on their own: it runs until you stop it. Start a new one to get the limits · ${cost}`
+  }
+  if (ended(machine, now)) {
+    if (cloud) return `Reached its end time. Copse deletes it while Copse is open · ${cost}`
+    return `Reached its end time and stopped. Its files stay on it until you tear it down · ${cost}`
+  }
+  const idleMinutes = machine.idleMinutes ?? 240
+  const idleHours = idleMinutes / 60
+  const idle = Number.isInteger(idleHours) ? `${String(idleHours)} h` : `${String(idleMinutes)} min`
+  const left = since(now, endsAt)
+  if (machine.state === 'stopped') {
+    if (cloud) return `Stays stopped until you start it. Ends in ${left} · ${cost}`
+    return `Stays stopped, also after Docker restarts, until you start it. Ends in ${left} · ${cost}`
+  }
+  return `Stops after ${idle} idle, unless something left running keeps it busy, and in ${left} at the latest · ${cost}`
+}
+
+export function createCopseMachinesSection(
+  api: Pick<ApiClient, 'copseMachines'>,
+  opts: {
+    /** After a machine starts, stops or is torn down: its SSH host was added or removed. */
+    onChanged?: () => void
+  } = {},
+): {
   root: HTMLFieldSetElement
   refresh: (signal?: AbortSignal) => Promise<void>
 } {
@@ -176,7 +230,7 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     el(
       'p',
       { class: 'settings-fieldset-desc' },
-      'A machine Copse starts on Docker or Scaleway and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub.',
+      'A machine Copse starts on Docker or Scaleway and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now.',
     ),
     list,
     orphans,
@@ -201,21 +255,18 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
       else status.replaceChildren()
     } finally {
       busy = false
+      opts.onChanged?.()
       await refresh()
     }
   }
 
-  const row = (machine: CopseMachineView, now: number): HTMLElement => {
-    const live = machine.worker === 'running' && machine.gateway === 'running'
-    // A Scaleway machine reports its server's state, not its containers'.
-    const part = machine.provider === 'scaleway' ? 'server' : 'container'
-    const state =
-      machine.state === 'running' && !live && machine.worker !== null
-        ? `Running, ${part} ${machine.worker}`
-        : STATE_TEXT[machine.state]
+  const row = (machine: CopseMachineView, view: CopseMachinesView, now: number): HTMLElement => {
+    const state = machineStateText(machine, view.docker)
     const where = consoleText(machine)
     const actions = el('div', { class: 'provider-actions' })
-    if (machine.state === 'running') {
+    if (!view.enabled) {
+      // Stop and Start need the switch; Tear down does not.
+    } else if (machine.state === 'running') {
       actions.append(
         el(
           'button',
@@ -223,7 +274,7 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
           'Stop',
         ),
       )
-    } else if (machine.state === 'stopped') {
+    } else if (machine.state === 'stopped' && !ended(machine, now)) {
       actions.append(
         el(
           'button',
@@ -294,7 +345,8 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
       el('p', { class: 'field-hint' }, 'Refused lately:'),
       refused,
     )
-    if (machine.state === 'running') {
+    // Only a running gateway has a log to read.
+    if (machine.state === 'running' && machine.gateway === 'running') {
       void api.copseMachines.refusals(machine.id).then((refusals) => {
         refused.replaceChildren(
           ...refusals.map((refusal) => {
@@ -333,15 +385,29 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
   }
 
   const render = (view: CopseMachinesView): void => {
-    root.hidden = !view.enabled
-    if (!view.enabled) return
+    root.hidden = !view.enabled && view.machines.length === 0
+    if (root.hidden) return
     const now = Date.now()
-    list.replaceChildren(...view.machines.map((machine) => row(machine, now)))
-    start.disabled = busy || !view.docker || view.machines.length > 0
+    list.replaceChildren(...view.machines.map((machine) => row(machine, view, now)))
+    start.hidden = !view.enabled
+    start.disabled = busy || !view.enabled || !view.docker || view.machines.length > 0
+    startScaleway.hidden = !view.enabled
     startScaleway.disabled =
-      busy || view.machines.length > 0 || view.scaleway === null || !view.scaleway.hasSecretKey
+      busy ||
+      !view.enabled ||
+      view.machines.length > 0 ||
+      view.scaleway === null ||
+      !view.scaleway.hasSecretKey
+    scaleway.root.hidden = !view.enabled
     scaleway.fill(view.scaleway)
-    if (!view.docker && !busy && view.scaleway === null)
+    if (!view.enabled) {
+      if (!busy)
+        setInlineStatus(
+          status,
+          'warn',
+          'Copse machines are off in Settings → Experimental. This machine still runs until you tear it down.',
+        )
+    } else if (!view.docker && !busy && view.scaleway === null)
       setInlineStatus(status, 'error', 'Docker is not running on this computer.')
     orphans.replaceChildren()
     if (view.orphans.length > 0) {

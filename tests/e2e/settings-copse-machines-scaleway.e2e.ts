@@ -81,7 +81,9 @@ describe('Copse machines on Scaleway in Settings', function () {
 
     const row = section.$(`.copse-machine-row[data-machine-id="${MACHINE_ID}"]`)
     await row.waitForDisplayed({ timeout: 15_000 })
-    await expect(row.$('strong')).toHaveText('Copse machine (Scaleway, PLAY2-MICRO in fr-par-2)')
+    await expect(row.$('strong')).toHaveText(
+      `Copse machine ${MACHINE_ID} (Scaleway, PLAY2-MICRO in fr-par-2)`,
+    )
     await expect(row.$('.copse-machine-limits')).toHaveText(
       expect.stringContaining('About €0.040 an hour for the server'),
     )
@@ -110,8 +112,8 @@ describe('Copse machines on Scaleway in Settings', function () {
     )
     const restoreLimits = await pinTextForCapture(
       '.copse-machine-limits',
-      /ends in [^·]+·.*€[\d.]+ so far/,
-      'ends in 23 h 0 min · About €0.040 an hour for the server, €0.04 so far',
+      /in \d+ h \d+ min at the latest · About €0\.040 an hour for the server, €[\d.]+ so far/,
+      'in 23 h 0 min at the latest · About €0.040 an hour for the server, €0.04 so far',
     )
     await saveElementScreenshot(
       '[data-testid="copse-machines"]',

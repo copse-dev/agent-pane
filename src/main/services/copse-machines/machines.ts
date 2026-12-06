@@ -73,10 +73,12 @@ export const DEFAULT_EGRESS_RULES: readonly string[] = [
   '*.githubusercontent.com:443',
 ]
 
-/** A machine stops itself after this long idle (R8 step 3). */
+/** A machine stops itself after this long idle (R8 step 3). Best-effort: see the watchdog. */
 export const DEFAULT_IDLE_MINUTES = 240
-/** And is torn down this long after it started, whatever it is doing. */
+/** And stops this long after it started, whatever it is doing. This is the cap. */
 export const DEFAULT_LIFETIME_MS = 24 * 60 * 60_000
+/** How long the quit notice waits on Docker before saying nothing. */
+const QUIT_NOTICE_TIMEOUT_MS = 5_000
 
 const scalewayResourcesSchema = z.object({
   zone: z.string(),
@@ -102,10 +104,19 @@ const machineRecordSchema = z.object({
   egressRules: z.array(z.string()),
   /** Stops itself after this long with no SSH connection and no turn writing. */
   idleMinutes: z.number().int().min(1).default(DEFAULT_IDLE_MINUTES),
-  /** Stops at this time (epoch ms) whatever runs, and is torn down when Copse next looks. */
+  /**
+   * Stops at this time (epoch ms) whatever runs, and cannot be started again.
+   * 0 for a machine made before machines had limits: it has no watchdog.
+   */
   endsAt: z.number().default(0),
 })
 export type MachineRecord = z.infer<typeof machineRecordSchema>
+export type MachineStatus = MachineRecord & { worker: string | null; gateway: string | null }
+
+/** Container states, as Docker reports them, of a worker that is not running and will not restart. */
+const STOPPED_CONTAINER = new Set(['exited', 'dead', 'created'])
+/** Scaleway server states of a VM that is off, or halted by its guest (still billed). */
+const STOPPED_SERVER = new Set(['stopped', 'stopped in place'])
 
 export interface MachinesDependencies {
   userDataPath: string
@@ -119,6 +130,7 @@ export interface MachinesDependencies {
   writeHosts: (update: (hosts: SshWorkspaceHost[]) => SshWorkspaceHost[]) => Promise<void>
   forgetHostKeys: (hostId: string) => void
   now: () => number
+  /** Only the Docker integration test sets this, for a sandbox that cannot reach Debian's mirrors. */
   imageOptions?: { baseImage?: string; buildNetwork?: string }
   /** The Scaleway secret key, kept like an API key; tests pass an in-memory one. */
   scalewaySecret?: { get(): string | null; set(value: string): void }
@@ -205,8 +217,6 @@ export function machineDir(userDataPath: string, id: string): string {
 
 export function defaultMachinesDependencies(userDataPath: string): MachinesDependencies {
   const store = lazyPersistentStore({ name: 'copse-machines' })
-  const baseImage = process.env['COPSE_MACHINE_BASE_IMAGE']
-  const buildNetwork = process.env['COPSE_MACHINE_BUILD_NETWORK']
   return {
     userDataPath,
     docker: runDocker,
@@ -218,10 +228,6 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
     },
     forgetHostKeys: forgetSshHostKeys,
     now: Date.now,
-    imageOptions: {
-      ...(baseImage ? { baseImage } : {}),
-      ...(buildNetwork ? { buildNetwork } : {}),
-    },
     scalewaySecret: {
       get: () => getApiKey(SCALEWAY_SECRET_PROVIDER),
       set: (value): void => {
@@ -630,22 +636,34 @@ export class CopseMachines {
     return this.serial(async () => {
       const record = this.require(id)
       if (record.endsAt > 0 && this.deps.now() >= record.endsAt) {
-        throw new Error('This machine has reached its lifetime. Tear it down and start a new one.')
+        throw new Error(
+          'This machine has reached its end time. Its files stay on it until you tear it down; start a new machine to keep working.',
+        )
       }
       if (record.provider === 'scaleway') {
         const serverId = record.scaleway?.serverId
         if (serverId === undefined) throw new Error('This machine never got a server')
         await this.scaleway(record.scaleway?.zone).action(serverId, 'poweron')
         await this.waitForVm(record)
-        await startDockerMachine(id, this.runnerFor(record))
+        const runner = this.runnerFor(record)
+        // The record is what the user sees, so the gateway starts from it.
+        await setDockerMachineEgress(id, record.egressRules, runner)
+        await startDockerMachine(id, runner)
       } else {
+        // The record is what the user sees, so the gateway starts from it.
+        await setDockerMachineEgress(id, record.egressRules, this.deps.docker)
         await startDockerMachine(id, this.deps.docker)
       }
       this.update(id, { state: 'running' })
     })
   }
 
-  /** Remove the machine, its SSH host, the keys that host was given, and its files. */
+  /**
+   * Remove the machine, its SSH host, the keys that host was given, and its
+   * files. It can be repeated. Docker resources are removed only for a machine
+   * this profile records or one Docker lists with this profile's label, so an
+   * id another profile made leaves that profile's containers alone.
+   */
   teardown(id: string): Promise<void> {
     return this.serial(async () => {
       if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
@@ -658,16 +676,19 @@ export class CopseMachines {
           { ...record.scaleway, id, profileId: this.profileId },
           this.deps.waits,
         )
-      } else if (record === undefined && this.scalewaySettings()?.hasSecretKey === true) {
-        // No record: it may be a VM this profile tagged, as well as containers here.
-        await deleteScalewayServer(
-          this.scaleway(),
-          { id, profileId: this.profileId },
-          this.deps.waits,
-        )
-        await teardownDockerMachine(id, this.deps.docker)
       } else {
-        await teardownDockerMachine(id, this.deps.docker)
+        // No record: it may be a VM this profile tagged, as well as containers here.
+        if (record === undefined && this.scalewaySettings()?.hasSecretKey === true) {
+          await deleteScalewayServer(
+            this.scaleway(),
+            { id, profileId: this.profileId },
+            this.deps.waits,
+          )
+        }
+        const recorded = record !== undefined
+        if (recorded || (await this.orphans()).includes(id)) {
+          await teardownDockerMachine(id, this.deps.docker)
+        }
       }
       const hostId = machineHostId(id)
       await this.deps.writeHosts((hosts) =>
@@ -680,30 +701,49 @@ export class CopseMachines {
   }
 
   /**
-   * What quitting says when a machine is running: it keeps running, until its
-   * idle or lifetime limit. Null when none is.
+   * What quitting says when a machine is running, as Docker reports it: it
+   * keeps running, until its idle or lifetime limit. Null when none is, or
+   * when Docker does not answer in a few seconds.
    */
-  quitNotice(): string | null {
-    const now = this.deps.now()
-    const running = this.list().filter(
-      (record) => record.state === 'running' && (record.endsAt === 0 || now < record.endsAt),
+  async quitNotice(): Promise<string | null> {
+    const docker: DockerRunner = (args) =>
+      this.deps.docker(args, { timeoutMs: QUIT_NOTICE_TIMEOUT_MS })
+    let machines: MachineStatus[]
+    try {
+      machines = await this.statusWith(docker, false)
+    } catch {
+      return null
+    }
+    const first = machines.find(
+      (machine) => machine.state === 'running' && machine.worker === 'running',
     )
-    const first = running.at(0)
     if (first === undefined) return null
+    const opening = 'Your Copse machine keeps running after Copse closes.'
+    const closing = 'You can stop it in Settings → Machines.'
+    if (first.endsAt === 0) {
+      return `${opening} It was made before machines stopped on their own, so it runs until you stop it. ${closing}`
+    }
     const hours = Math.max(1, Math.round(first.idleMinutes / 60))
     if (first.provider === 'scaleway') {
       return `Your Copse machine on Scaleway keeps billing after Copse closes. It halts itself after ${String(hours)} h with nothing to do, but a halted server bills until Copse, open again, powers it off or deletes it. To stop the charge without Copse, delete ${scalewayServerName(first.id)} in ${first.scaleway?.zone ?? 'its zone'} in Scaleway's console.`
     }
-    return `Your Copse machine keeps running after Copse closes. It stops itself after ${String(hours)} h with nothing to do, or you can stop it in Settings → Machines.`
+    const ends = new Date(first.endsAt).toLocaleString(undefined, {
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+    return `${opening} It stops itself after ${String(hours)} h with nothing to do, and by ${ends} at the latest. ${closing}`
   }
 
   private sweeping: Promise<string[]> | null = null
 
   /**
-   * The backstop for what bills while nobody looks, run at launch, every 15
-   * minutes and when Settings looks; one sweep at a time. It tears down every
-   * machine past its lifetime, and every Scaleway VM this profile tagged that
-   * is past the end time its tags carry, recorded or not. It powers off a VM
+   * The backstop for what a Scaleway machine bills while nobody looks, run at
+   * launch, every 15 minutes and when Settings looks; one sweep at a time. A
+   * Docker machine past its end time is left for the user to tear down (its
+   * work stays on it, and it costs nothing); a Scaleway one is torn down, since
+   * it bills until it is deleted. So is every Scaleway VM this profile tagged
+   * that is past the end time its tags carry, recorded or not. It powers off a VM
    * that halted itself, since a guest halt leaves it billing. It deletes
    * tagged volumes and IPs no record names whose server is gone. One failure
    * does not stop the rest. Returns the ids torn down.
@@ -726,12 +766,13 @@ export class CopseMachines {
       }
     }
     for (const record of this.list()) {
+      if (record.provider !== 'scaleway') continue
       if (record.endsAt > 0 && now >= record.endsAt) {
         await attempt(`tear down ${record.id}`, async () => {
           await this.teardown(record.id)
           done.push(record.id)
         })
-      } else if (record.provider === 'scaleway' && record.scaleway?.serverId !== undefined) {
+      } else if (record.scaleway?.serverId !== undefined) {
         const serverId = record.scaleway.serverId
         await attempt(`power off ${record.id}`, () =>
           this.serial(async () => {
@@ -788,11 +829,10 @@ export class CopseMachines {
     return done
   }
 
-  /** Replace a machine's allowlist. Each rule is `host:port` or `*.suffix:port`. */
-  setEgress(id: string, rules: readonly string[]): Promise<void> {
-    return this.serial(() => this.writeEgress(id, rules))
-  }
-
+  /**
+   * Replace a machine's allowlist; each rule is `host:port` or `*.suffix:port`.
+   * A stopped machine's gateway gets the file now and reads it when it starts.
+   */
   private async writeEgress(id: string, rules: readonly string[]): Promise<void> {
     const record = this.require(id)
     const normal = [...new Set(rules.map((rule) => formatEgressRule(parseEgressRule(rule))))]
@@ -878,37 +918,59 @@ export class CopseMachines {
     return [...ids].filter((id) => !known.has(id)).sort()
   }
 
-  /** Each recorded machine with what Docker says of it now. */
-  async status(): Promise<
-    Array<MachineRecord & { worker: string | null; gateway: string | null }>
-  > {
+  /**
+   * Each recorded machine with what Docker, or Scaleway for a VM, says of it
+   * now. A machine recorded as running whose worker has exited or is gone
+   * stopped itself (idle, at its end time, or when Docker or this computer
+   * restarted, after which it stays stopped), and is shown as stopped; so is a
+   * VM that is off or halted. The record is left alone: a Start or Stop in
+   * flight may have changed the containers since Docker answered.
+   */
+  status(): Promise<MachineStatus[]> {
+    return this.statusWith(this.deps.docker, true)
+  }
+
+  /**
+   * `askCloud` false (the quit notice, which must answer in seconds) takes a
+   * Scaleway machine's state from its record instead of asking Scaleway.
+   */
+  private async statusWith(docker: DockerRunner, askCloud: boolean): Promise<MachineStatus[]> {
     const records = this.list()
     const live = new Map(
       records.some((record) => record.provider === 'docker')
-        ? (await listDockerMachines(this.profileId, this.deps.docker).catch(() => [])).map(
-            (machine) => [machine.id, machine],
-          )
+        ? (await listDockerMachines(this.profileId, docker)).map((machine) => [machine.id, machine])
         : [],
     )
     return Promise.all(
-      records.map(async (record) => {
+      records.map(async (record): Promise<MachineStatus> => {
         if (record.provider === 'scaleway') {
           // The VM's state stands for both containers: they run while it does.
           const serverId = record.scaleway?.serverId
-          let server: { state: string } | null = null
-          // A key that cannot be read now (a locked keyring) leaves the state unknown, not the list.
-          if (serverId !== undefined) {
+          let state: string | null = null
+          if (!askCloud) state = record.state === 'running' ? 'running' : null
+          else if (serverId !== undefined) {
+            // A key that cannot be read now (a locked keyring) leaves the state unknown, not the list.
             try {
-              server = await this.scaleway(record.scaleway?.zone).server(serverId)
+              state = (await this.scaleway(record.scaleway?.zone).server(serverId))?.state ?? null
             } catch {
-              server = null
+              state = null
             }
           }
-          return { ...record, worker: server?.state ?? null, gateway: server?.state ?? null }
+          const off = state !== null && STOPPED_SERVER.has(state)
+          return {
+            ...record,
+            state: record.state === 'running' && off ? 'stopped' : record.state,
+            worker: state,
+            gateway: state,
+          }
         }
+        const worker = live.get(record.id)?.worker ?? null
+        const stoppedItself =
+          record.state === 'running' && (worker === null || STOPPED_CONTAINER.has(worker))
         return {
           ...record,
-          worker: live.get(record.id)?.worker ?? null,
+          state: stoppedItself ? 'stopped' : record.state,
+          worker,
           gateway: live.get(record.id)?.gateway ?? null,
         }
       }),

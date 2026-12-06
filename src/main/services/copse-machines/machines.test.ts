@@ -18,19 +18,46 @@ import {
   type MachinesDependencies,
 } from './machines.ts'
 
+/** The machine ids in the fake record store. */
+function machinesIn(records: Map<string, unknown>): string[] {
+  const raw = records.get('machines')
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((entry: unknown) =>
+    typeof entry === 'object' && entry !== null && 'id' in entry && typeof entry.id === 'string'
+      ? [entry.id]
+      : [],
+  )
+}
+
 /** A Docker that records what it was asked and answers from a script. */
-function fakeDocker(answer: (args: string[]) => string = () => ''): {
+/** The text of `name` in a tar archive `docker cp -` was given on stdin, or null. */
+function tarEntry(archive: Buffer | undefined, name: string): string | null {
+  for (let at = 0; archive !== undefined && at + 512 <= archive.length;) {
+    const header = archive.subarray(at, at + 512)
+    const entry = header.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '')
+    if (entry === '') return null
+    const size = parseInt(
+      header.subarray(124, 136).toString('utf8').replace(/\0.*$/s, '').trim(),
+      8,
+    )
+    if (entry === name) return archive.subarray(at + 512, at + 512 + size).toString('utf8')
+    at += 512 + Math.ceil(size / 512) * 512
+  }
+  return null
+}
+
+function fakeDocker(answer: (args: string[], stdin?: Buffer) => string = () => ''): {
   docker: DockerRunner
   calls: string[][]
 } {
   const calls: string[][] = []
   return {
     calls,
-    docker: (args): Promise<string> => {
+    docker: (args, options): Promise<string> => {
       calls.push(args)
       if (args[0] === 'image' && args[1] === 'inspect') return Promise.resolve('sha256:built')
       try {
-        return Promise.resolve(answer(args))
+        return Promise.resolve(answer(args, options?.stdin))
       } catch (error) {
         return Promise.reject(error instanceof Error ? error : new Error(String(error)))
       }
@@ -113,7 +140,20 @@ describe('Copse machines', () => {
       ),
     )
     const gateway = create.find((args) => args.includes('gateway'))
-    assert.ok(gateway?.includes('127.0.0.1:40123:2222'), 'SSH is published on loopback only')
+    assert.ok(gateway)
+    assert.ok(gateway.includes('127.0.0.1:40123:2222'), 'SSH is published on loopback only')
+    assert.equal(
+      gateway[gateway.indexOf('--network') + 1],
+      `copse-m-${record.id}-out`,
+      'the gateway goes out on a network of its own, not Docker’s default one',
+    )
+    assert.ok(
+      calls.some(
+        (args) =>
+          args.join(' ') ===
+          `network create --label ${MACHINE_LABEL}=${record.id} --label ${MACHINE_PROFILE_LABEL}=${profileIdFor(dir)} copse-m-${record.id}-out`,
+      ),
+    )
     const worker = create.find((args) => args.at(-1) === 'worker')
     assert.ok(worker && !worker.includes('--publish'), 'the worker publishes nothing')
   })
@@ -168,11 +208,41 @@ describe('Copse machines', () => {
   })
 
   it('treats resources already gone as torn down', async () => {
+    let gone = false
     const { docker } = fakeDocker((args) => {
-      if (args[0] === 'rm' || args[0] === 'network') throw new Error('Error: No such container: x')
+      if (gone && (args[0] === 'rm' || (args[0] === 'network' && args[1] === 'rm')))
+        throw new Error('Error: No such container: x')
       return ''
     })
-    await machines(docker).teardown('abcdef123456')
+    const service = machines(docker)
+    const record = await service.start()
+    gone = true
+    await service.teardown(record.id)
+    assert.deepEqual(service.list(), [])
+  })
+
+  it('removes an unrecorded machine’s containers only when they carry this profile’s label', async () => {
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] === 'ps') return 'aaaaaaaaaaaa\tcopse-m-aaaaaaaaaaaa-worker\texited'
+      return ''
+    })
+    const service = machines(docker)
+    await service.teardown('cccccccccccc')
+    assert.ok(!calls.some((args) => args[0] === 'rm'), 'no container was removed')
+    assert.ok(
+      calls
+        .find((args) => args[0] === 'ps')
+        ?.includes(`label=${MACHINE_PROFILE_LABEL}=${profileIdFor(dir)}`),
+      'only this profile’s labelled machines count',
+    )
+    await service.teardown('aaaaaaaaaaaa')
+    assert.ok(
+      calls.some(
+        (args) =>
+          args.join(' ') ===
+          'rm --force --volumes copse-m-aaaaaaaaaaaa-gateway copse-m-aaaaaaaaaaaa-worker',
+      ),
+    )
   })
 
   it('finds labelled resources no record names', async () => {
@@ -185,24 +255,69 @@ describe('Copse machines', () => {
     assert.deepEqual(await service.orphans(), ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
   })
 
-  it('gives the machine its idle and lifetime limits, and tears it down once past its lifetime', async () => {
-    const { docker, calls } = fakeDocker()
+  it('gives the machine its idle and lifetime limits, and keeps it past its lifetime until torn down', async () => {
+    let worker = 'running'
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] !== 'ps') return ''
+      const id = machinesIn(records)[0] ?? ''
+      return `${id}\tcopse-m-${id}-worker\t${worker}\n${id}\tcopse-m-${id}-gateway\trunning`
+    })
     const service = machines(docker)
     const record = await service.start()
     assert.equal(record.idleMinutes, DEFAULT_IDLE_MINUTES)
     assert.equal(record.endsAt, 1_000 + DEFAULT_LIFETIME_MS)
-    const create = calls.find((args) => args[0] === 'create' && args.includes('worker'))
+    const create = calls.find((args) => args[0] === 'create' && args.at(-1) === 'worker')
     assert.ok(create)
+    assert.ok(create.includes('--init'), "Docker's init reaps orphaned processes")
     assert.ok(create.includes(`COPSE_IDLE_MINUTES=${String(DEFAULT_IDLE_MINUTES)}`))
     assert.ok(create.includes(`COPSE_ENDS_AT=${String(record.endsAt)}`))
-    assert.match(service.quitNotice() ?? '', /keeps running after Copse closes.*4 h/)
+    assert.match((await service.quitNotice()) ?? '', /keeps running after Copse closes.*4 h.*by /)
 
-    assert.deepEqual(await service.sweepExpired(), [])
+    // The machine stopped itself: shown as stopped, and quitting says nothing of it.
+    worker = 'exited'
+    assert.equal((await service.status())[0]?.state, 'stopped')
+    assert.equal(await service.quitNotice(), null)
+
+    // Past its lifetime it cannot be started again, but nothing removes it unasked.
     clock = record.endsAt
-    assert.equal(service.quitNotice(), null)
-    await assert.rejects(service.resume(record.id), /reached its lifetime/)
-    assert.deepEqual(await service.sweepExpired(), [record.id])
-    assert.deepEqual(service.list(), [])
+    const before = calls.length
+    await assert.rejects(service.resume(record.id), /reached its end time/)
+    assert.deepEqual(
+      service.list().map((entry) => entry.id),
+      [record.id],
+    )
+    await service.status()
+    assert.ok(!calls.slice(before).some((args) => args[0] === 'rm'))
+  })
+
+  it('does not promise limits to a machine made before it had them', async () => {
+    records.set('machines', [
+      {
+        id: 'aaaaaaaaaaaa',
+        provider: 'docker',
+        createdAt: 1_000,
+        sshPort: 40123,
+        hostId: machineHostId('aaaaaaaaaaaa'),
+        state: 'running',
+        egressRules: [],
+      },
+    ])
+    const { docker } = fakeDocker((args) =>
+      args[0] === 'ps' ? 'aaaaaaaaaaaa\tcopse-m-aaaaaaaaaaaa-worker\trunning' : '',
+    )
+    const service = machines(docker)
+    assert.equal(service.list()[0]?.endsAt, 0)
+    assert.match((await service.quitNotice()) ?? '', /made before machines stopped on their own/)
+  })
+
+  it('says nothing on quit when Docker does not answer', async () => {
+    const { docker } = fakeDocker((args) => {
+      if (args[0] === 'ps') throw new Error('Cannot connect to the Docker daemon')
+      return ''
+    })
+    const service = machines(docker)
+    await service.start()
+    assert.equal(await service.quitNotice(), null)
   })
 
   it('refuses to tear down something that is not a machine id', async () => {
@@ -257,6 +372,49 @@ describe('Copse machine egress', () => {
       calls.filter((args) => args.join(' ') === `kill --signal HUP copse-m-${id}-gateway`).length,
       2,
     )
+  })
+
+  it('keeps the row and a stopped gateway in step, and starts the gateway from the row', async () => {
+    let running = true
+    let gatewayFile: unknown = null
+    const { docker, calls } = fakeDocker((args, stdin) => {
+      if (args[0] === 'stop') running = false
+      if (args[0] === 'start') running = true
+      const egress = tarEntry(stdin, 'egress.json')
+      if (args[0] === 'cp' && args[2]?.endsWith('-gateway:/etc/copse') && egress !== null) {
+        gatewayFile = JSON.parse(egress)
+      }
+      if (args[0] === 'kill' && !running) {
+        throw new Error('cannot kill container: container is not running')
+      }
+      return ''
+    })
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await machines.stop(id)
+    await machines.disallow(id, 'github.com:443')
+    await machines.allow(id, 'registry.npmjs.org:443')
+    const expected = ['api.github.com:443', '*.githubusercontent.com:443', 'registry.npmjs.org:443']
+    assert.deepEqual(machines.list()[0]?.egressRules, expected)
+    assert.deepEqual(gatewayFile, expected)
+
+    gatewayFile = null
+    await machines.resume(id)
+    assert.deepEqual(gatewayFile, expected)
+    const resumed = calls.findLastIndex((args) => args[0] === 'start')
+    const rewritten = calls.findLastIndex((args) => args[0] === 'cp')
+    assert.ok(rewritten < resumed, 'the rules are written before the gateway starts')
+  })
+
+  it('leaves the row as it was when the gateway cannot take the rules', async () => {
+    const { docker } = fakeDocker((args) => {
+      if (args[0] === 'kill') throw new Error('Cannot connect to the Docker daemon')
+      return ''
+    })
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await assert.rejects(machines.allow(id, 'registry.npmjs.org:443'), /Docker daemon/)
+    assert.deepEqual(machines.list()[0]?.egressRules, [...DEFAULT_EGRESS_RULES])
   })
 
   it('refuses a rule that is not host:port or a dotted wildcard', async () => {
@@ -525,7 +683,10 @@ describe('Copse machines on Scaleway', () => {
     )
     const status = await service.status()
     assert.equal(status[0]?.worker, 'running')
-    assert.match(service.quitNotice() ?? '', new RegExp(`delete copse-m-${record.id} in fr-par-2`))
+    assert.match(
+      (await service.quitNotice()) ?? '',
+      new RegExp(`delete copse-m-${record.id} in fr-par-2`),
+    )
 
     await service.teardown(record.id)
     assert.equal(scw.servers.size, 0)
