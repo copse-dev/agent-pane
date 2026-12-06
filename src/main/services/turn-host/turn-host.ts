@@ -212,7 +212,7 @@ export class TurnHost {
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
   private readonly approvals: HostApprovals
-  /** Background commands' task records, which the app keeps (H7). */
+  /** Background commands' task records, which the app keeps (H6). */
   readonly tasks = new HostTaskSupervisor((call) => {
     const [projectId, threadId] = this.callOwner(call)
     // A scheduled run fired while Copse is closed has nobody to record its
@@ -795,10 +795,14 @@ export class TurnHost {
           ok: stopBackgroundProcess(message.processId, owner),
         }
       case 'alive':
+        // Also a command that exited while its outcome waits for this app:
+        // the app keeps the task running until the host's replayed call settles it.
         return {
           t: 'process-result',
           id: message.id,
-          ok: peekBackgroundProcessLogs(message.processId, owner)?.running === true,
+          ok:
+            peekBackgroundProcessLogs(message.processId, owner)?.running === true ||
+            this.tasks.holds(message.processId, owner),
         }
       case 'logs': {
         const logs = peekBackgroundProcessLogs(message.processId, owner)
@@ -1099,10 +1103,12 @@ export class TurnHost {
     if (this.joined > 0) return
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      // A background command a turn left running, or an agent still at work
-      // on a turn it started itself, keeps the host up.
+      // A background command a turn left running, one whose task record
+      // waits for an app, or an agent still at work on a turn it started
+      // itself, keeps the host up.
       if (
         listBackgroundProcessPids().length > 0 ||
+        this.tasks.unsettled ||
         this.agentsStillBusy() ||
         this.deps.pendingWork?.() === true ||
         this.deps.holdsUp?.() === true

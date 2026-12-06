@@ -272,7 +272,7 @@ async function serveProfile(
   forward = (store, changes): void => {
     host.storeWrite(store, changes)
   }
-  // Background commands: their task records are the app's (H7); their
+  // Background commands: their task records are the app's (H6); their
   // completion wakes run here, where the command's turn ran.
   const [{ installBackgroundProcessSupervisor }, { setBackgroundCompletionWakeHandler }] =
     await Promise.all([

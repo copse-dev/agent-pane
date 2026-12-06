@@ -16,6 +16,8 @@ import {
 } from '../agent-dispatcher.ts'
 import { requestApproval } from '../approval.ts'
 import { storageSet } from '../storage/storage.ts'
+import { FileSupervisedTaskStore } from '../supervisor/task-store.ts'
+import { TaskSupervisor, type EnqueueSupervisedTaskInput } from '../supervisor/task-supervisor.ts'
 import { ToolRegistry } from '../tool-registry.ts'
 import {
   loadProjectThreadMetas,
@@ -1142,6 +1144,100 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       /while Copse is closed/,
     )
     await run
+    turnHost.dispose()
+  })
+
+  it("keeps a background command's task calls for the next app, and the command as its own", async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    // The app's supervisor, which keeps the task records.
+    const records = new TaskSupervisor({
+      store: new FileSupervisedTaskStore({ COPSE_WORKSPACE_DIR: join(root, 'task-records') }),
+    })
+    records.registerExternalCanceller('shell_process', () => undefined)
+    const answer = async (peer: ReturnType<typeof app>, op: string): Promise<void> => {
+      await until(
+        () => peer.sent.some((m) => m.t === 'task-call' && m.call.op === op),
+        `the ${op} call`,
+      )
+      const asked = peer.sent.find((m) => m.t === 'task-call' && m.call.op === op)
+      assert.ok(asked?.t === 'task-call')
+      const { call } = asked
+      const task =
+        call.op === 'adopt'
+          ? await records.adoptRunning(call.input, call.processHandle)
+          : call.op === 'complete'
+            ? await records.completeExternal(call.projectId, call.taskId, call.resultRef)
+            : null
+      turnHost.handle({ t: 'task-call-answer', id: asked.id, result: { task } }, peer.client)
+    }
+    let idle = 0
+    const { host: turnHost } = host({ idleMs: 1_000, onIdle: () => (idle += 1) })
+    const alive = (peer: ReturnType<typeof app>, id: string): boolean => {
+      turnHost.handle(
+        { t: 'process', id, op: 'alive', projectId: 'p1', threadId: 't1', processId: 'bg-1' },
+        peer.client,
+      )
+      const result = peer.sent.find((m) => m.t === 'process-result' && m.id === id)
+      return result?.t === 'process-result' && result.ok
+    }
+    const input: EnqueueSupervisedTaskInput = {
+      projectId: 'p1',
+      threadId: 't1',
+      handler: 'shell_process',
+      provenance: 'agent',
+      trigger: { kind: 'immediate' },
+      permissionSnapshot: {
+        capturedAt: 1,
+        autoRunSandboxCommands: true,
+        projectSandboxEnabled: false,
+        executionRoot: root,
+        workspaceTargetKind: 'local',
+      },
+      reapproveOnWake: true,
+      concurrencyClass: 'shell_process',
+      maxAttempts: 1,
+    }
+
+    // No app attached: the record waits for one, and the host stays up for it.
+    turnHost.left()
+    const adopted = turnHost.tasks.adoptRunning(input, 'bg-1')
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 0, 'an unrecorded command keeps the host up')
+
+    // The next app is asked on attach, and records it.
+    const first = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, first.client)
+    turnHost.handle({ t: 'attach' }, first.client)
+    await answer(first, 'adopt')
+    const task = await adopted
+    assert.equal(records.get('p1', task.taskId)?.state, 'running')
+
+    // The command ends with no app attached: its outcome waits, and a
+    // relaunched app asking at startup is told the command is still the host's.
+    turnHost.left()
+    const completed = turnHost.tasks.completeExternal('p1', task.taskId)
+    const second = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, second.client)
+    assert.equal(alive(second, 'a1'), true, 'held until the app has the outcome')
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 0, 'an unsettled outcome keeps the host up')
+
+    // Once it attaches it gets the outcome, and the command is no longer held.
+    turnHost.handle({ t: 'attach' }, second.client)
+    await answer(second, 'complete')
+    assert.equal((await completed)?.state, 'completed')
+    assert.equal(records.get('p1', task.taskId)?.state, 'completed')
+    assert.equal(alive(second, 'a2'), false)
+    assert.equal(
+      first.sent.filter((m) => m.t === 'task-call').length +
+        second.sent.filter((m) => m.t === 'task-call').length,
+      2,
+      'each call asked of the app that answered it, once',
+    )
+    turnHost.left()
+    context.mock.timers.tick(1_000)
+    assert.equal(idle, 1)
+    await records.shutdown()
     turnHost.dispose()
   })
 

@@ -50,7 +50,7 @@ export function setForeignBackgroundProcessStopper(next: ForeignProcessStopper |
   foreignStopper = next
 }
 
-/** Reads a background command's output where it runs: a turn host's (H7). */
+/** Reads a background command's output where it runs: a turn host's (H6). */
 type ForeignProcessLogsReader = (
   processId: string,
   owner: ThreadExecutionOwner,
