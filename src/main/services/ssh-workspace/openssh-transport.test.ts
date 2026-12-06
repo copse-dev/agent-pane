@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import {
   createSshFileTransferLimit,
+  hostKeyArgs,
   OpenSshTransport,
   sshExecArgs,
   sshPtyArgs,
@@ -23,6 +24,26 @@ const host: SshWorkspaceHost = {
   host: 'dev.example',
   user: 'ubuntu',
 }
+
+describe('host key checking', () => {
+  it('checks a host with a pinned known_hosts file strictly against that file alone', () => {
+    const args = sshExecArgs(
+      { ...host, knownHostsFile: '/Users/a b/Application Support/known_hosts' },
+      'true',
+    )
+    const options = args.flatMap((arg, i) => (args[i - 1] === '-o' ? [arg] : []))
+    assert.ok(options.includes('StrictHostKeyChecking=yes'))
+    assert.ok(options.includes('UserKnownHostsFile="/Users/a b/Application Support/known_hosts"'))
+    assert.ok(options.includes('GlobalKnownHostsFile=none'))
+    assert.ok(options.includes('IdentitiesOnly=yes'))
+  })
+
+  it('leaves other hosts to the user’s own known_hosts', () => {
+    const options = hostKeyArgs(host).join(' ')
+    assert.doesNotMatch(options, /UserKnownHostsFile/)
+    assert.match(options, /StrictHostKeyChecking=(accept-new|yes)/)
+  })
+})
 
 describe('sshExecArgs / ControlPath', () => {
   beforeEach((t) => {

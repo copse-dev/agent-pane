@@ -281,6 +281,23 @@ shrink-only baseline plus keyboard-only journeys. See [accessibility acceptance]
 
 ## CI cost is a design input
 
+### Env-gate and manual-script inventory
+
+`pnpm run check:env-gates` finds every unit or e2e test that skips on an environment variable (a
+`skip:` option, an `if` around `t.skip()`, or `cond ? describe : describe.skip`) and every
+`validate:`, `eval:`, `bench:` and `probe:` script in `package.json`. Each must appear in
+[`tests/env-gates.json`](../tests/env-gates.json) with the workflows that run it, or as `manual` with
+a reason and an owner role. The check fails on an unrecorded gate or script, a stale entry, and a
+recorded workflow that no longer sets the variable or runs the script, so an opt-in suite cannot go
+dark unnoticed (#4387). A manual entry is a record, not coverage.
+
+The match is syntactic. It drops jobs and steps behind a literal `if: false`, env values that are
+empty, `0` or `false`, and text that is only printed. It does not evaluate other `if:` expressions or
+shell control flow such as `true || npm run x`, and it does not check that the env key sits in the
+same job as the test. It also finds only skip-style gates, not a suite registered inside
+`if (process.env.X) { describe(...) }`. An env-gated `this.skip()` in an e2e spec needs a record here
+and in `tests/e2e/exclusions.json`.
+
 ### Exclusion inventory
 
 `pnpm run check:e2e-exclusions` inventories WDIO `exclude` lists and conventional Mocha skip
@@ -649,6 +666,14 @@ Cost-cutting must **not** close the local-model path. The self-hosted fleet is
 also where we can run real on-machine LLM evals against **LM Studio** — agent
 loops driven by an actual local model rather than the mock:
 
+- The real-model jobs in `ci.yml` (`*-model`, `bench-agent-model`) stay in the
+  workflow but run only when the `LM_EVAL_RUNNER` repository variable names a
+  self-hosted runner. As of 2 December 2026 none is provisioned, by decision (#4387):
+  the lane is recorded as dark, the scripts it would run are listed as `manual` in
+  `tests/env-gates.json`, and real-model evals are run by hand on a machine with
+  LM Studio. Provisioning a runner means setting that variable to the runner's label
+  after following [CI runner security](ci-runner-security.md); move the `manual`
+  entries back to `workflows` in the same change.
 - Without a model host, `.github/workflows/agent-eval-smoke.yml` (advisory, outside
   `CI Passed`) drives the same harness with the scripted mock model
   (`COPSE_EVAL_USE_MOCK=1`) and runs `validate:browser-tools` under Xvfb. It runs

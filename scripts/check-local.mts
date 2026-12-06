@@ -22,7 +22,7 @@ import { availableParallelism, totalmem } from 'node:os'
 import { delimiter, resolve } from 'node:path'
 import { expectRecord, expectStringRecord, parseJsonUnknown } from '../src/shared/unknown-value.mts'
 import { isDirectExecution } from './lib/direct-execution.mts'
-import { LINT_SHARDS } from './run-lint.mts'
+import { LINT_SHARDS } from './lib/lint-shards.mts'
 
 /**
  * The package scripts `check:local` runs. `scripts/ci-workflow-invariants.test.ts`
@@ -38,6 +38,7 @@ export const CHECK_LOCAL_GATES: readonly string[] = [
   'check:dead-code',
   'check:oracle',
   'check:e2e-exclusions',
+  'check:env-gates',
   'check:a11y-baseline',
   'check:flake-risks',
 ]

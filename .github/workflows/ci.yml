@@ -371,6 +371,7 @@ jobs:
       - run: npm run format:check
       - run: npm run check:dead-code
       - run: npm run check:e2e-exclusions
+      - run: npm run check:env-gates
       - run: npm run check:e2e-syntax
       - run: npm run demo:site:check
       # Type coverage builds a whole TypeScript program per project, like
@@ -1179,6 +1180,15 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+      # Bundles the turn host as `npm run build` does and runs two turns
+      # against the mock provider (about 5 s). Opt-in so the default unit run
+      # skips the bundle; recorded in tests/env-gates.json. It runs after the
+      # TAP upload, because it rewrites the root unit-tests.tap.
+      - name: Turn host integration test
+        if: needs.precheck.outputs.unit_mode != 'skip'
+        env:
+          COPSE_TURN_HOST_E2E: '1'
+        run: npm test -- src/main/services/turn-host/turn-host.integration.test.ts
       # Diagnostic HTML only — coverage:ci / coverage-gate already decided pass/fail.
       # Org artifact-storage quota must not fail the merge gate after a green suite
       # (seen on #1074: CreateArtifact quota error after 0 unit failures).
@@ -2870,11 +2880,12 @@ jobs:
   # as `labeled` / `ready_for_review` — now leaves a red `CI Passed` on the SHA
   # it was evaluating instead of a skipped one. That is intended: only the
   # replacement run's own green counts. Branch protection reads the newest
-  # check run of that name and release-mac.yml polls the latest-started
-  # `CI Passed`; a run and its replacement share a concurrency group, which
-  # serialises them, so the replacement's gate always starts after the
-  # cancelled gate has finished and its result is the one that wins. The
-  # nightly has its own group, so a trunk push does not supersede it.
+  # check run of that name, and release-mac.yml reads `Full release validation`
+  # from the newest push run at the SHA once release-dispatch.yml starts it; a
+  # run and its replacement share a concurrency group, which serialises them,
+  # so the replacement's gate always starts after the cancelled gate has
+  # finished and its result is the one that wins. The nightly has its own
+  # group, so a trunk push does not supersede it.
   ci-passed:
     # A push to trunk (`main`) intentionally skips the expensive tier. Give that
     # run a distinct check context so its green result on the same head SHA

@@ -1532,14 +1532,13 @@ export function mountInputBar(
     const target = containerRun.followUpTarget()
     targetSelect.hidden = !target.available
     if (!target.available) return
-    targetContainer.disabled = target.live
-    targetContainer.textContent = target.live ? 'To container (busy)' : 'To container'
+    // A live run takes a follow-up for its next turn (R5 step 3).
+    targetContainer.textContent = target.live ? 'To the running container' : 'To container'
     const key = `${getActiveThreadId() ?? ''}\u0000${target.runtimeId ?? ''}\u0000${target.live ? 'live' : 'settled'}`
     if (key !== targetDefaultKey) {
       targetDefaultKey = key
       targetSelect.value = target.defaultToContainer ? 'container' : 'thread'
     }
-    if (target.live && targetSelect.value === 'container') targetSelect.value = 'thread'
   }
 
   function updateState(): void {
@@ -2278,8 +2277,9 @@ export function mountInputBar(
     if (!projectId || !thread) return false
     const choice = checkoutChoice(id)
     const model = thread.model ?? store.getState().settings?.model
-    // A follow-up to the container (A14): a continuation run, not a turn of
-    // the thread's own agent. Prose only — the guest gets no attachments.
+    // A follow-up to the container (A14): the running guest's next turn, or a
+    // continuation run once it has ended, not a turn of the thread's own
+    // agent. Prose only — the guest gets no attachments.
     if (!targetSelect.hidden && targetSelect.value === 'container') {
       if (!rawText) return false
       const started = await containerRun.followUp(rawText)
@@ -2548,9 +2548,16 @@ export function mountInputBar(
     const attachments: TranscriptAttachment[] = [
       ...inlineChips.flatMap((chip): TranscriptAttachment[] => {
         if (chip.kind === 'paste') {
-          return [{ kind: 'paste', label: chip.block.label, content: chip.block.content }]
+          return [
+            {
+              kind: 'paste',
+              label: chip.block.label,
+              content: chip.block.content,
+              placement: 'inline',
+            },
+          ]
         }
-        return [{ kind: 'thread', label: chip.thread.label }]
+        return [{ kind: 'thread', label: chip.thread.label, placement: 'inline' }]
       }),
       ...attachedFiles.map((file) => ({
         kind: 'file' as const,

@@ -2,10 +2,12 @@ import { spawn } from 'node:child_process'
 import { mkdir, open, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { SubagentMessage } from '@shared/types'
 import type { ThreadContainerRecord } from '@shared/types/container-run.ts'
 import { connectLocalLine, type LocalLineConnection } from '../local-socket.ts'
 import {
   CONTAINER_RUN_HOST_PROTOCOL,
+  RUN_HOST_FOLLOW_UPS_PROTOCOL,
   runHostSocketPath,
   runHostToAppSchema,
   type AppToRunHost,
@@ -14,7 +16,7 @@ import {
 } from './run-host.ts'
 import type { RunThreadOptions } from './thread-container.ts'
 import type { ApprovalResponse } from '../approval.ts'
-import { crossingAnswer } from './run-control.ts'
+import { attributeUserMessages, crossingAnswer } from './run-control.ts'
 
 /**
  * The app's end of a container run whose host side runs in its own process
@@ -115,10 +117,33 @@ export async function followHost(
   // The host's questions this window is answering, by the host's id (R5).
   const asked = new Map<number, AbortController>()
   let stopAttending = (): void => undefined
+  // Follow-ups this window sent the run, by id, waiting for the guest's word (R5).
+  const followUps = new Map<number, (taken: boolean) => void>()
+  let nextFollowUp = 1
+  // What the host's hello said it speaks: 0 for a host from before hello.
+  let hostProtocol = 0
+  // An older host relays the guest's roles unchecked, so nothing it relays
+  // shows as the user's words.
+  const shown = (messages: SubagentMessage[]): SubagentMessage[] =>
+    hostProtocol >= RUN_HOST_FOLLOW_UPS_PROTOCOL ? messages : attributeUserMessages(messages, [])
+  const sendFollowUp = (text: string): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      if (settled || connection === null) {
+        resolve(false)
+        return
+      }
+      const id = nextFollowUp
+      nextFollowUp += 1
+      followUps.set(id, resolve)
+      connection.send({ t: 'follow-up', id, text })
+    })
   const finish = (outcome: ThreadContainerRecord | Error): void => {
     if (settled) return
     settled = true
     stopAttending()
+    for (const settle of followUps.values()) settle(false)
+    followUps.clear()
+    options.onFollowUps?.(null)
     for (const controller of asked.values()) controller.abort()
     asked.clear()
     connection?.close()
@@ -132,10 +157,21 @@ export async function followHost(
         // host: the run's container is not this answer's to clean up.
         if (!message.capabilities.roles.includes('container-run'))
           finish(new Error('Something other than a run host answered on its socket'))
+        else {
+          hostProtocol = message.protocol
+          // Only a host that says it takes follow-ups is sent one; it answers each.
+          if (hostProtocol >= RUN_HOST_FOLLOW_UPS_PROTOCOL) options.onFollowUps?.(sendFollowUp)
+        }
         return
       case 'state':
         for (const line of message.log) options.onLog?.(line)
         if (message.phase !== null) options.onPhase?.(message.phase)
+        if (message.transcript && message.transcript.length > 0) {
+          options.onTranscript?.(shown(message.transcript))
+        }
+        return
+      case 'transcript':
+        options.onTranscript?.(shown(message.messages))
         return
       case 'log':
         options.onLog?.(message.line)
@@ -164,12 +200,18 @@ export async function followHost(
         })
         return
       }
+      case 'follow-up-taken': {
+        const settle = followUps.get(message.id)
+        followUps.delete(message.id)
+        settle?.(message.taken)
+        return
+      }
       case 'approval-cancel':
         asked.get(message.id)?.abort()
         asked.delete(message.id)
         return
       case 'done':
-        finish(message.record)
+        finish({ ...message.record, transcript: shown(message.record.transcript) })
         return
       case 'failed':
         finish(new Error(message.error))

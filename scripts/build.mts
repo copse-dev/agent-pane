@@ -188,6 +188,10 @@ function resolveBuildDirty(): boolean | null {
 // apps. The `define` turns the guard into `if (false)`; `minifySyntax` is what
 // actually dead-code-eliminates that dead branch (esbuild keeps it otherwise).
 // Non-release builds keep the scenarios for dev/e2e and stay un-minified.
+// Release builds also drop whitespace: without source maps the shipped bundles
+// gain nothing from it, and it is about a quarter of their size, which keeps
+// the installed app inside its size budget (docs/releasing-macos.md). Names are
+// not mangled, so stack traces stay readable.
 const isRelease = process.env['COPSE_RELEASE'] === '1'
 const define = {
   __COPSE_TEST_SCENARIOS__: String(!isRelease),
@@ -209,6 +213,7 @@ const nodeOpts = {
   alias: sharedAlias,
   define,
   minifySyntax: isRelease,
+  minifyWhitespace: isRelease,
 }
 
 /**
@@ -263,6 +268,11 @@ if (!isDemo) {
     entryPoints: ['src/preload/video-decoder.ts'],
     outfile: 'dist/preload/video-decoder.js',
   })
+  await bundle({
+    ...nodeOpts,
+    entryPoints: ['src/preload/protected-prompt.ts'],
+    outfile: 'dist/preload/protected-prompt.js',
+  })
 }
 const browserOpts = {
   bundle: true,
@@ -276,6 +286,7 @@ const browserOpts = {
   alias: sharedAlias,
   define,
   minifySyntax: isRelease,
+  minifyWhitespace: isRelease,
 }
 
 const rendererOutDir = isDemo ? 'dist/demo' : 'dist/renderer'
@@ -311,6 +322,12 @@ await bundle({
 // bundle rather than riding along in app.js (see main/services/video/). The
 // demo build has no main process to open that window, so it skips this.
 if (!isDemo) {
+  await bundle({
+    ...browserOpts,
+    entryPoints: ['src/renderer/protected-prompt.ts'],
+    outfile: `${rendererOutDir}/protected-prompt.js`,
+  })
+  copyFileSync('src/renderer/protected-prompt.html', `${rendererOutDir}/protected-prompt.html`)
   await bundle({
     ...browserOpts,
     entryPoints: ['src/renderer/video/decoder.ts'],

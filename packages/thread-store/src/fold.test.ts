@@ -103,6 +103,7 @@ test('round-trips a user message with transcript attachments', () => {
       role: 'user',
       // The ￼ placeholder marks where the pasted block sits inline.
       content: 'apply this ￼ to the intro',
+      promptRepresentation: 'canonical-provider',
       attachments: [
         { kind: 'paste', label: 'Editor feedback', content: 'Use the shorter heading.' },
         { kind: 'file', label: 'notes.txt', content: 'release checklist\n- test\n' },
@@ -589,6 +590,40 @@ test('a subagent image is read even when its ref is listed to stay on disk', () 
     folded.messages[0]?.toolCalls[0]?.subagent?.messages[0]?.toolCalls[0]?.images?.[0]?.dataUrl,
     nestedUrl,
   )
+})
+
+test("keeps whether a container card's user roles were decided by the app", () => {
+  const card = (userAttributed: boolean): Message[] => [
+    {
+      id: `a-${String(userAttributed)}`,
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        {
+          id: 'tc-run',
+          name: 'container_run',
+          args: {},
+          status: 'done',
+          result: 'Finished',
+          subagent: {
+            id: 'run-1',
+            kind: 'container',
+            status: 'done',
+            prompt: 'p',
+            summary: null,
+            messages: [{ id: 'u1', role: 'user', content: 'Now add a test', toolCalls: [] }],
+            ...(userAttributed ? { userAttributed: true as const } : {}),
+          },
+        },
+      ],
+      createdAt: 5,
+    },
+  ]
+  for (const attributed of [true, false]) {
+    const { spine, files } = explodeThread(card(attributed), hash)
+    const folded = foldThread(meta(), spine, resolverFor(files), { hash })
+    strictEqual(folded.messages[0]?.toolCalls[0]?.subagent?.userAttributed, attributed || undefined)
+  }
 })
 
 test('round-trips visual evidence through content-addressed blobs', () => {

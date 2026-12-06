@@ -88,6 +88,8 @@ export interface SettingsValues {
   localSubagentsEnabled: boolean
   localTodoItemsEnabled: boolean
   continueTurnsAfterQuit: boolean
+  schedulesRunWhileClosed: boolean
+  mobileConnectedWhileClosed: boolean
   postTurnReviewMinChangedLines: number
   bundledCursorSkillsEnabled: boolean
   bundledSkillPluginOverrides: Record<string, boolean>
@@ -157,14 +159,23 @@ export interface SettingsValues {
   acpAutoApproveNativeBridgeTools: boolean
   worktreeAutoApproveEdits: boolean
   backgroundDefaultBranchFetch: boolean
+  sandboxReadToolchains: boolean
+  sandboxReadCaches: boolean
+  sandboxReadApprovedFolders: boolean
+  sandboxReadWorkspaceOnly: boolean
+  sandboxReadProjectFolders: Record<string, Array<string>>
+  guardedYoloContainFirst: boolean
   autoArchiveAfterDays: number
   modelClassifierEnabled: boolean
   nextStepSuggestionEnabled: boolean
   conciseThreadsEnabled: boolean
   deferredWorktreesEnabled: boolean
   containerRunsEnabled: boolean
+  copseMachinesEnabled: boolean
   turnsRunInHost: boolean
   planModeEnabled: boolean
+  githubCredentialBrokerEnabled: boolean
+  protectedConfirmationsEnabled: boolean
   advisorModel: string
   orchestrationStrategyEnabled: boolean
   orchestrationWorkerModel: string
@@ -187,6 +198,8 @@ export interface SettingsValues {
     user?: string | undefined
     identityFile?: string | undefined
     forwardAgent?: boolean | undefined
+    knownHostsFile?: string | undefined
+    copseMachineId?: string | undefined
   }>
   trustedSshHosts: Array<string>
   trustedPackageRegistries: Array<string>
@@ -260,42 +273,51 @@ export interface SettingsValues {
 export type SettingsSnapshot = { [K in keyof SettingsValues]?: SettingsValues[K] | undefined }
 
 /** Dedicated credential, security and host-owned values are never ordinary updates. */
-type DedicatedSettingKey =
-  | 'machineConnections'
-  | 'trustedSshHosts'
-  | 'trustedPackageRegistries'
-  | 'productionTargets'
-  | 'classifierProviders'
-  | 'safetyScreeningClassifier'
-  | 'backgroundClassifier'
-  | 'windowBounds'
-  | 'localServerUrl'
-  | 'safetyClassifierEnabled'
-  | 'safetyExternalDenyThreshold'
-  | 'safetyModel'
-  | 'reviewModel'
-  | 'autoRunSandboxCommands'
-  | 'shellAutoApprovalLevel'
-  | 'trustedShellCommands'
-  | 'mcpAutoAllowReadOnly'
-  | 'toolPermissionOverrides'
-  | 'threadReadAccess'
-  | 'threadSendAccess'
-  | 'threadSubthreadAccess'
-  | 'threadSubthreadOwners'
-  | 'cursorHooksEnabled'
-  | 'defaultReadonlyMode'
-  | 'safeInstallEnabled'
-  | 'mockFollowUps'
-  | 'webAllowedOrigins'
-  | 'webAllowUserApproval'
-  | 'browserAllowUserApproval'
-  | 'desktopControlAllowedApps'
-  | 'approvedProviderHosts'
-  | 'providerAllowUserApproval'
-  | 'extraProviders'
-  | 'openRouterPricing'
-  | 'modelCardProbeCache'
+export const DEDICATED_SETTING_KEYS = [
+  'machineConnections',
+  'trustedSshHosts',
+  'trustedPackageRegistries',
+  'productionTargets',
+  'protectedConfirmationsEnabled',
+  'classifierProviders',
+  'safetyScreeningClassifier',
+  'backgroundClassifier',
+  'windowBounds',
+  'localServerUrl',
+  'safetyClassifierEnabled',
+  'safetyExternalDenyThreshold',
+  'safetyModel',
+  'reviewModel',
+  'autoRunSandboxCommands',
+  'shellAutoApprovalLevel',
+  'trustedShellCommands',
+  'mcpAutoAllowReadOnly',
+  'toolPermissionOverrides',
+  'threadReadAccess',
+  'threadSendAccess',
+  'threadSubthreadAccess',
+  'threadSubthreadOwners',
+  'cursorHooksEnabled',
+  'defaultReadonlyMode',
+  'safeInstallEnabled',
+  'mockFollowUps',
+  'webAllowedOrigins',
+  'webAllowUserApproval',
+  'browserAllowUserApproval',
+  'desktopControlAllowedApps',
+  'approvedProviderHosts',
+  'providerAllowUserApproval',
+  'extraProviders',
+  'openRouterPricing',
+  'modelCardProbeCache',
+  'sandboxReadProjectFolders',
+  // Turned on only through a native confirm (`settings:set-schedules-run-while-closed`).
+  'schedulesRunWhileClosed',
+  // Turned on only through a native confirm (`settings:set-mobile-connected-while-closed`).
+  'mobileConnectedWhileClosed',
+] as const satisfies readonly (keyof SettingsValues)[]
+
+type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]
 
 /** Ordinary preferences only. Role assignments merge with the latest saved role map. */
 export type SettingsUpdate = {

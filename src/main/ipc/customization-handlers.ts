@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { z } from 'zod'
 import {
   assertMainFrameSender,
@@ -30,6 +30,7 @@ import { readHookRunDetail } from '../services/hooks/run-detail.ts'
 import { senderProjectId } from './sender-project-root.ts'
 import { getLocalProjectRoot } from '../services/workspace.ts'
 import { isWorkspaceTrusted } from '../services/security/workspace-trust.ts'
+import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 
 export function registerCustomizationHandlers(win: BrowserWindow): void {
   ipcMain.handle('skills:list', async (event) => {
@@ -44,7 +45,17 @@ export function registerCustomizationHandlers(win: BrowserWindow): void {
   })
   ipcMain.handle(
     'skills:set-roots',
-    createSkillRootsHandler(win, { setSetting, initSkillsRegistry, listSkillSources }),
+    createSkillRootsHandler(win, {
+      confirmRoots: (event: IpcMainInvokeEvent, roots) =>
+        confirmNativeAction(event.sender, {
+          title: 'Change skill folders?',
+          detail: `Load skills from these folders? Their instructions will be available to future agent runs.\n\n${roots.join('\n') || '(none)'}`,
+          approveLabel: 'Save folders',
+        }),
+      setSetting,
+      initSkillsRegistry,
+      listSkillSources,
+    }),
   )
   ipcMain.handle('agents:list', async (event) => {
     assertMainFrameSender(event, win)

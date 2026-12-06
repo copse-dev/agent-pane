@@ -422,8 +422,27 @@ Steps:
 2. **Watch.** The guest sends its turn's stream over the link, and the run host relays it
    (with what the turn has said so far on attach), so the window shows the running turn in
    the thread rather than log lines. This is R2's open item for the run host.
+   _As built:_ the guest folds its own stream, as it does for the record (A13), and sends
+   the recent end of it (`run-watch.ts`: 60 messages, results cut at 2,000 characters,
+   under 1 MB) as a `transcript` control message at most once a second while the turn
+   moves. The host reads it with the transcript file's own decoder and relocates its
+   paths, the run host keeps the latest for a window that attaches mid-run (`state`) and
+   relays each new one (`transcript`), and the run's card shows it in place of the log
+   until the record's transcript replaces it.
 3. **Steer and take over.** A follow-up from the window reaches the running guest, and
    Stop from the thread stops the run.
+   _As built:_ while a run goes, the composer's container target stays offered ("To the
+   running container"), and a follow-up crosses the link as `follow-up`. The guest takes
+   it for its next turn and says so (`follow-up-taken`); once its last turn is over it
+   stops taking them, so a late one is refused rather than lost, and the window offers a
+   continuation run instead once the run settles. Each follow-up runs as another turn in
+   the same container with the history so far, and shows in the run's card as the user's
+   message before that turn. A follow-up still queued when the run stops is reported in
+   the log. The live card carries Stop, which stops the run as the dialog's Stop does.
+   Only text the host sent and the guest took shows as the user's; the guest's own
+   `user` messages show as the agent's. A run host says protocol 2 in its hello when it
+   does this; the app sends no follow-ups to an older host, and shows none of what it
+   relays as the user's.
 
 ### R6. Automations run in the worker
 
@@ -437,6 +456,54 @@ lands here, because unattended runs become common at this point.
 _Exit gate:_ a scheduled automation fires and finishes while the app is closed, and its
 deferred items are reviewable on the next launch.
 
+Steps (planned 1 December 2026):
+
+1. **Writes kept for the next app.** A host turn's write to a shared store (settings,
+   projects, a schedule's run records) with no app attached used to stay in the host's
+   memory only. It now waits in a file only the host writes
+   (`<profile>/turn-host/pending-store-writes.jsonl`). The host reads the profile with
+   those writes on top, so a reread keeps them, and the next app of its version to attach
+   is sent them in order and saves them. A host that exits first leaves the file for the
+   next host to hand over.
+   _As built:_ `pending-store-writes.ts`; `TurnHost.storeWrite` and `attach`.
+2. **Schedules fire from the host while the app is away.** One switch in Agent settings,
+   under "When Copse closes", "Keep running schedules after Copse closes", off by default (the same shape as
+   the SSH host switch). With it on, a confirmed quit with an enabled schedule starts the
+   profile's host if needed and hands it the schedules. The host runs the minute clock and
+   the scheduled turns, headless and deferring, as the app does for a project with no
+   window, and stays up while it holds a schedule. An app that attaches takes the clock
+   back. The schedules' run records reach that app through step 1.
+   _As built:_ `schedulesRunWhileClosed`, main-only: turning it on asks in a native dialog
+   (`settings:set-schedules-run-while-closed`), and a host may never write it.
+   `host-schedules.ts` is the host's minute clock. It skips
+   any minute an app is open, attached or not (the profile's `SingletonLock` names a live
+   app), and rereads the profile before each minute it runs. The automation service runs
+   there through `startWithoutWindow`, and each run is a turn the host holds
+   (`TurnHost.runScheduledTurn`). A schedule on a model the host can't run is skipped
+   there. With `turnsRunInHost` off, an app at launch whose switch is on, or whose profile
+   has kept writes, attaches to a host it finds, sends it no turns, gets the kept writes,
+   and answers, follows and stops a run still going. A host holds `turn-host/host.pid`
+   for its whole life, so a second one can't start while the first boots. A prompt a scheduled run's
+   later turns raise (a staged diff, say) waits for the next app, as other host prompts do.
+   SSH hosts run no schedules. Neither does a host on Windows, which has no profile lock
+   file to show it an app open without attaching, nor a host retiring for an app of
+   another version.
+3. **Exit gate.** An e2e quits the app with a schedule due, lets it fire and finish in the
+   host, relaunches, and finds the run's thread with its deferred items in the Context
+   panel's review list (`deferred-approvals.md` D2, read-only today).
+   _As built:_ `tests/e2e/turn-host-schedules.e2e.ts` closes the window two to three minutes
+   before a schedule's one daily minute, so only the host can run it, and finds the run's
+   shell request queued as not run. It found one double run, now fixed: an app reopened in
+   the minute the host had just run a schedule read the schedule before the host's run
+   records reached it, and ran it again. The host now ends its answer to `attach` with
+   `attached`, after the writes it kept and after any scheduled minute it is in the middle of; the app's link counts as connected only then, and
+   the app's schedules wait for that (at most 15 seconds) before reading anything.
+
+Background commands for a host turn with no app attached (the task supervisor, H7) still
+refuse, so a scheduled turn that sends a command to the background fails that call; moving
+the supervisor into the host is later work, as is approving and replaying deferred items
+from D2's list.
+
 ### R7. The phone attaches to the worker
 
 _Unlocks:_ watch and answer threads from the phone with the desktop app closed. _Owner:_
@@ -448,6 +515,75 @@ only the machine. Pairing, revocation and the relay stay as they are.
 
 _Exit gate:_ with the app closed, the phone streams a running turn live and answers an
 approval.
+
+Steps (planned 1 December 2026):
+
+Today everything the phone uses runs in the app's main process:
+
+- `mobile-server.ts` holds the HTTPS listener on port 42773, pairing, and the device store
+  and certificate in the profile. The relay tunnel comes from `mobile-companion-service.ts`.
+- Reads come from `mobile-activity.ts`: the saved threads, plus the running threads and
+  pending approvals and questions that `agent-service.ts`, `approval.ts` and `ask-user.ts`
+  hold in memory.
+- Writes go through the four entries of `MOBILE_WRITE_DISPATCH`: message, stop, approval and
+  answer. A message goes to the window's renderer and its queue.
+
+With `turnsRunInHost` on, the running turns and their prompts are already in the host,
+relayed to the app.
+
+1. **The host serves the phone while no app is open.**
+   - **The switch.** One switch beside the schedules one, "Keep the phone connected after
+     Copse closes", off by default. It shows only while Mobile Companion is on.
+   - **Hand-off on quit.** With the switch on, a confirmed quit hands the companion to the
+     profile's host. The host starts it with the saved address, devices and certificate,
+     and holds the relay tunnel if the user chose the relay.
+   - **Hand-back on launch.** The app takes the companion back when it attaches. The host
+     closes its listener and tunnel first, and the app starts its own once `attached`
+     arrives (R6 step 3's handshake).
+   - **Pairing stays in the app.** Pairing a new device needs the desktop to approve it, so
+     the host serves only devices already paired. It rechecks revocation from the profile
+     before each reply.
+     _As built:_ `mobileConnectedWhileClosed`, main-only like the schedules switch: turning it
+     on asks in a native dialog (`settings:set-mobile-connected-while-closed`), and a host may
+     never write it. `host-mobile.ts` checks every 2 seconds and serves the phone
+     (`mobile/host-mobile-server.ts`) only while no app is open. The host serves the local
+     network only: the relay tunnel stays with the app, because holding it would put the
+     sealed device key in the host's memory. The host closes its listener before it sends
+     `attached`, and the app starts Mobile Companion again once that arrives (it waits at most
+     15 seconds).
+2. **Reads from the host.** Activity, projects and saved threads read the profile as they do
+   now. Running threads, the live transcript and pending decisions come from the host's own
+   turns, through the same functions, because the host runs the same services. The phone gets
+   nothing about a thread that the app would not send it.
+   _As built:_ `host-approvals.ts` puts the host's prompts where the phone reads decisions,
+   answered once only, and takes each away when it settles.
+3. **Writes to the host.**
+   - Stop ends the host's turn.
+   - An approval or an answer settles the host prompt that is waiting for the next app. The
+     decision log records the phone as its source, as it does today.
+   - A message starts a host turn on that thread, headless as a scheduled turn is, but its
+     approvals and questions go to the phone rather than being deferred. If a turn is
+     already running, here or in another process, the message waits behind it, written
+     only once it runs. A thread on a model the host can't run waits for the desktop.
+     _As built:_ `host-phone-messages.ts` runs a phone message on an existing thread as a host
+     turn. It claims the thread before writing, refuses an archived thread, and takes at most
+     three phone messages per thread, waiting or running; a host with one stays up. New threads
+     and images followed in R9 step 2. Host writes to shared stores go through an allowlist
+     (`host-store-write-policy.ts`): the while-closed switches, permission settings and the
+     host's own switches are refused.
+4. **Exit gate.** An e2e on an isolated profile:
+   1. Pairs a client.
+   2. Starts a turn that waits on an approval.
+   3. Quits the app.
+   4. From the client, streams the turn's output, approves, and sees the turn finish.
+   5. Relaunches the app and finds the phone's decision in the thread.
+      _As built:_ `tests/e2e/turn-host-mobile.e2e.ts` runs this twice: once with turns in the
+      host, and once with turns in the app, where the host starts at the quit and runs the
+      phone's message and its approval itself. After each relaunch it waits for a phone
+      session other than the host's, so it fails if the host doesn't hand the phone back.
+      It does not yet check the decision log's mobile source or live streaming. The host
+      serves no phone on Windows, and this spec has no Windows skip yet (CI runs no Windows
+      e2e).
 
 ### R8. A worker on a cloud machine
 
@@ -462,6 +598,105 @@ and a deny-by-default egress policy.
 _Exit gate:_ C7's: disconnect the desktop during model and tool execution, restart both sides
 in adversarial order, and observe one converged task with no duplicate effects.
 
+Steps (planned 5 December 2026):
+
+A machine Copse starts is an SSH host Copse owns (`copse-cloud-workspaces.md` decision 1).
+Everything above the transport is R3 unchanged: the worker installs over SSH, the thread
+lives in the host's store with a mirror on the laptop, and the host's switch "Keep running
+while this computer is closed" works as for any SSH host: off until the user turns it on,
+because turning it on sends their API keys to the machine (decided 29 November 2026). What
+is new is the machine itself:
+starting it, fencing its network, limiting what it costs, and tearing it down.
+
+1. **A machine on Docker.** Behind Experimental, Settings gets "Copse machines", with
+   "Start a machine". The first provider is Docker on this computer: free, quick, and
+   enough to prove the whole lifecycle without cloud credentials.
+   - **Two containers per machine.** A `worker` container runs `sshd` and Node for the R3
+     worker, on an internal Docker network with no route out. A `gateway` container sits
+     on that network and an outside network of its own (not Docker's default one, so other
+     containers on this computer cannot reach it). It forwards one port in, to the worker's SSH,
+     published on this computer's loopback only (Docker's plain `-p` would bind every
+     interface and put the machine's SSH on the LAN), and is the worker's only way out.
+   - **A key per machine.** Copse makes the SSH key pair, keeps the private key in the
+     profile (owner-only), and gives the worker only the public key. The host key is
+     pinned when the machine is made, so the first connect never asks.
+   - **Registered as an SSH host.** The machine appears in the SSH host list marked as a
+     Copse machine. Its turns run there through R3.
+   - **Owned and reconciled.** Every resource carries `dev.copse.machine=<id>` and
+     `dev.copse.machine-profile=<profile id>`. Start, stop and teardown can be repeated safely. Tearing down asks first,
+     natively, because a turn running there goes with it. Settings lists labelled
+     resources that no record names, and offers to tear them down.
+
+   _As built:_ `src/main/services/copse-machines/`, behind `copseMachinesEnabled`.
+   `machine-image.ts` is one image for both containers (`sshd` for the worker, the
+   gateway script for the gateway, which runs as nobody with every capability dropped).
+   `machine-ssh-keys.ts` makes both Ed25519 key pairs in-process in OpenSSH's own format, so
+   nothing needs `ssh-keygen`. A host with `knownHostsFile` is checked strictly against that
+   file alone (`hostKeyArgs` in `openssh-transport.ts`). `docker-machines.ts` publishes the
+   gateway's SSH port on this computer's loopback only and waits for `sshd` before handing
+   the machine over. The gateway already refuses everything its allowlist does not name,
+   address literals, names that resolve to private or local addresses, plain HTTP, and
+   clients other than the worker; it starts with GitHub only. One machine per profile for
+   now. Until step 2 admits model providers, the machine's SSH host row has no "Keep
+   running while this computer is closed" switch and no keys of its own, and the main
+   process refuses both for a host with `copseMachineId`: its turns ask this computer for
+   every model call. The row is marked as a Copse machine and has no Remove; Tear down
+   in "Copse machines" removes the machine and its host together. Tear down removes Docker
+   resources only for a machine this profile records or one Docker lists with this
+   profile's label, and the native dialog names the machine. A machine left running when the Experimental switch goes off
+   is still listed, so it can be torn down. A new image build removes earlier machine
+   images that no container uses. `docker-machines.integration.test.ts`
+   (`COPSE_MACHINE_E2E=1`, run by the `copse-machines.yml` workflow) starts a real
+   machine, logs in with the pinned key, reaches `github.com` through the gateway (which
+   logs the admitted CONNECT), is refused `example.com`, finds that a direct connect to a
+   public address literal fails with the proxy unset, and tears it down.
+   `settings-copse-machines.e2e.ts` covers the Settings UI with Docker either up or down.
+
+2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
+   run's rules (`egress-rules.ts`). The worker reaches the outside only through
+   `HTTPS_PROXY`, and the proxy reaches only:
+   - the model providers the machine's turns use;
+   - `github.com` for the thread's repository;
+   - registries and hosts the user grants for that machine.
+
+   Refusals are logged on the machine and shown in its row, with a one-click grant. Cloud
+   metadata addresses and private networks are refused whatever the grants say.
+
+3. **Cost limits and teardown.**
+   - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
+     4 hours with no turn (the user can change this), the machine stops itself.
+   - **A hard limit.** Each machine also has a total lifetime (default 24 hours). At its
+     end the machine stops itself, on the machine, whether or not Copse is running, and
+     Copse tears it down the next time it runs. A stopped cloud machine still bills for
+     its disk and address until it is deleted, and Copse can only delete it while Copse
+     runs, because no account key is put on the machine (see step 4). Starting a cloud
+     machine says so, and so does its row.
+   - **A status row** per machine: provider, size, uptime, the time left on each limit, an
+     estimated cost, and Stop and Tear down.
+   - **At most one running machine** by default.
+   - **Quitting** with a machine running says so, and the machine keeps running.
+4. **A machine in the cloud.** The same two containers on a cloud VM, started by
+   cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
+   terminate calls; that script stays CLI-only. Provider credentials are kept like API
+   keys, encrypted in the profile, and never reach the machine. The first provider is
+   Scaleway (chosen 5 December 2026), whose launch code `cloud-hosts.mts` already has; AWS
+   follows.
+   - **Backstop without the account key.** `cloud-hosts.mts` deletes a Scaleway server from
+     the server itself by writing the account's secret key onto it (`scalewayTtlSnippet`).
+     Copse machines do not copy that. At its limits the machine halts itself, and the app
+     deletes every machine it made past its end time, at launch and every 15 minutes while
+     it runs, by the profile's tags. A halted Scaleway server still bills until it is
+     deleted, so the machine's row and the quit notice say so, and the row names the
+     machine to delete in Scaleway's console if this computer stays away.
+5. **Exit gate.** An e2e on a Docker machine:
+   1. Starts a turn whose scripted model call and tool call each wait on a hold.
+   2. Kills the app during the model call, then restarts the worker container.
+   3. Relaunches the app, releases the model hold, and kills the app again during the
+      tool call.
+   4. Relaunches once more and releases the tool hold.
+   5. Finds one finished turn, one model call per step, one run of the tool, and no
+      doubled entry in the thread.
+
 ### R9. Other shells as clients
 
 _Unlocks:_ a lighter desktop shell or a browser tab, with nothing to port in the runtime.
@@ -469,6 +704,78 @@ _Owner:_ `client-server-split.md` steps 2 to 4 and `tauri-servo-migration.md`.
 
 Once every turn lives in a worker, the app's main process is a client plus window chrome. A
 Tauri or browser shell implements the same client and nothing else.
+
+The first other shell is a browser tab. It is already a client: the paired browser's shared
+chat (`/remote/`, `docs/remote-client-capabilities.md`) runs the desktop renderer's chat
+over HTTPS. What it is not yet is a client of the worker. Its state is published by the
+desktop's own renderer, so it stops when Copse quits, while the companion page beside it
+keeps working from the turn host since R7. R9 moves the shared chat onto the worker:
+
+1. **The host publishes the shared chat.** With the app quit and the phone kept connected
+   (R7's switch), the turn host answers `/api/remote/state` and `/api/remote/read` itself,
+   from its own stores, in the `RemoteState` shape the renderer publishes: the project and
+   thread list, and the transcripts of the chats a page is watching. It stays a read-only
+   snapshot, as now: the tab never runs a dispatcher or writes the runtime's transcript.
+   Sending, queueing, stopping, answering and approving from the shared chat use R7's host
+   phone path, so a turn started from the tab is a host turn like any other. That path
+   keeps every check the app's makes, including the reviewed-plan check: a message sent
+   against a plan revision that is no longer the thread's is refused with the app's words
+   (`admitReviewedMobilePlan`), when it arrives and again when it starts to run. Only the
+   profile's own local host serves the tab; an SSH (R3) or Copse machine (R8) worker never
+   serves a browser, so keys still reach another machine only as R3 decided.
+   `docs/remote-client-capabilities.md` stops calling the shared chat unavailable after a
+   quit, and says when the host serves it.
+2. **New chats and images from the tab.** R7 left these to the desktop. The host starts a
+   new thread in an existing project for the tab's first message, and takes the one
+   validated image the companion already accepts. R7's native dialog for the switch spoke of
+   paired phones reading threads, sending messages that run turns and approving commands.
+   It now names paired browsers too, and says a message can start a new thread with its own
+   worktree and branch. Consent already given stands: it covers turns that run and commands
+   that are approved, which can make branches and worktrees already.
+   _As built:_ new chats and images come from the companion page, on a phone or in a
+   browser; the `/remote/` tab still sends text to an existing thread. A message with no
+   thread makes one (titled from the message, with the default model) through the thread
+   store, as the app's phone path does, and only when the host can run that model. Its
+   checkout from `prepareThreadCheckout` (`automatic`) is ready before the sender hears it
+   was sent, and a failed checkout is told to the sender, who keeps the draft, and leaves
+   no thread. An existing blank thread gets its checkout once the host holds it; if that
+   fails, the message is kept and the turn shows as failed. At most three new chats run at once. The image goes into
+   the turn's content and the stored message.
+3. **The desktop shell's allowlist comes from the API manifest.** `scripts/build-tauri.mts`
+   builds the Tauri sidecar's WebSocket bridge allowlist (a loopback socket with a
+   per-launch token, used by the whole desktop renderer) from
+   `schemas/api-protocol.manifest.json` plus a short list of reviewed preload channels kept
+   beside it, not from a regular expression over the preload sources
+   (`client-server-split.md` step 3). The paired browser's transport is separate and does
+   not change: `/api/remote/*` and `/api/action` keep their reviewed server-side lists
+   (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
+   `docs/remote-client-capabilities.json` classifies channels and grants no transport
+   anything; a list built from it may only narrow those.
+   _As built:_ `scripts/lib/shell-channels.mts` takes the manifest's invoke and send channels
+   plus its own reviewed `SHELL_PLUMBING`, the few preload channels outside `ApiClient` the
+   renderer still calls. The regular expression now lives only in a test that checks the two
+   still match the main window's preload, less the e2e bridge. Test and protected-prompt
+   channels are closed. Nothing is read from the capabilities file.
+4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
+   an existing chat and starts a new one, sends a message, approves the command it asks to
+   run, and sees the answer. Copse, launched again, shows both chats with each message once.
+   With Copse still quit, a message carrying a review of a plan the thread no longer has is
+   refused as the app refuses it (a revision that moved on is checked by
+   `tests/e2e/mobile-controls.e2e.ts` with the app open, through the same check), and a read-only device and a revoked device are refused, as
+   `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
+   _As built:_ the third case of `tests/e2e/turn-host-mobile.e2e.ts`. It drives the shared
+   chat's own HTTP surface with the paired browser's credentials: `/remote/index.html` and
+   the script it pins, the scoped `/api/remote/state` and `threads:load-messages` read, then
+   a new chat and its approval through `/api/action`, with the companion page's new-chat
+   payload (`/remote/` itself sends only to an existing thread). No browser runs the page's
+   scripts. Still closed, it sends against a plan revision the thread no longer has and gets
+   the app's refusal, and a read-only device (403 on actions and transcript reads) and a
+   revoked token (401) are refused. Relaunched, each chat shows each user message and each
+   reply once.
+
+Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
+client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
+`tauri-servo-migration.md`), and splitting the repository (step 4), which is the user's call.
 
 ### R10. Moving a live thread between workers
 

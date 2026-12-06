@@ -1,3 +1,5 @@
+import { expectSeededMainBranch } from './helpers/branch-readiness.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { submitComposer } from './helpers/composer.ts'
 import {
   prepareMockToolTurn,
@@ -18,6 +20,7 @@ import { saveAppScreenshot, saveElementScreenshot } from './helpers/screenshot.t
 describe('read access outside the project approval', () => {
   before(async () => {
     resetUserData()
+    writeE2eEnv({ COPSE_PANEL_MOCK_BRANCH: '' })
     // First-send checkout must use real local refs, independent of the CI source checkout.
     seedEmptyProject(seedStableWorkspace(), 'e2e-read-outside-project', {
       subagentsEnabled: false,
@@ -58,6 +61,7 @@ describe('read access outside the project approval', () => {
     // button waits for the details it refers to.
     expect(await dialog.$('.approval-body').isDisplayed()).toBe(false)
     expect(await dialog.$('.approval-approve-once').isDisplayed()).toBe(false)
+    await expectSeededMainBranch('e2e-read-outside-project')
     await saveAppScreenshot('read-outside-approval-collapsed.png')
 
     await dialog.$('.approval-details-toggle').click()
@@ -65,6 +69,7 @@ describe('read access outside the project approval', () => {
     const approveOnce = dialog.$('.approval-approve-once')
     await approveOnce.waitForDisplayed({ timeout: 5_000 })
     await expect(approveOnce).toHaveText('Approve this command')
+    await expectSeededMainBranch('e2e-read-outside-project')
     await saveAppScreenshot('read-outside-approval-expanded.png')
 
     await dialog.$('.approval-reject').click()

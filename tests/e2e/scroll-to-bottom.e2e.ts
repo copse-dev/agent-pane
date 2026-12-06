@@ -1,12 +1,15 @@
 import { $, browser, expect } from '@wdio/globals'
 import {
+  removeProjectStoreOnRelaunch,
   resetUserData,
+  SCROLL_STREAMING_PROJECT_ID,
+  SCROLL_TO_BOTTOM_PROJECT_ID,
   seedScrollStreamingFixture,
   seedScrollToBottomFixture,
   seedStableWorkspace,
 } from './helpers/seed-config.ts'
 import { waitForAgentIdle, waitForPromptReady } from './helpers.ts'
-import { composerText, setComposerValue } from './helpers/composer.ts'
+import { composerText, setComposerValue, submitComposer } from './helpers/composer.ts'
 import { installMockScenario } from './helpers/mock-scenario.ts'
 import {
   prepareE2eScreenshot,
@@ -147,6 +150,11 @@ describe('scroll to bottom', () => {
 
   afterEach(() => {
     resetUserData()
+    // The running app still holds these thread stores open. Mark them so the
+    // launcher removes them once that app has exited, instead of leaving them
+    // to appear as recoverable threads in a later spec's fixture.
+    removeProjectStoreOnRelaunch(SCROLL_TO_BOTTOM_PROJECT_ID)
+    removeProjectStoreOnRelaunch(SCROLL_STREAMING_PROJECT_ID)
     if (ownedWorkspaceRoot !== null) {
       removeE2eTree(ownedWorkspaceRoot)
       ownedWorkspaceRoot = null
@@ -399,7 +407,7 @@ describe('scroll to bottom', () => {
       ],
     })
     await setComposerValue(STREAMING_PROMPT)
-    await $('.submit-btn').click()
+    await submitComposer()
 
     await waitForLastAssistantText('The implementation plan starts')
 
@@ -436,7 +444,7 @@ describe('scroll to bottom', () => {
       ],
     })
     await setComposerValue(STREAMING_PROMPT)
-    await $('.submit-btn').click()
+    await submitComposer()
 
     await waitForLastAssistantText('The implementation plan starts')
 

@@ -25,6 +25,16 @@ continuation leaves the saved result available for inspection.
 
 ## Location
 
+Native human steering records metadata-only `accepted`, `applied`, and `held`
+receipts in a thread-local `user-steering.jsonl`. Each receipt names the message,
+primary run, human epoch and timestamp; text stays in the transcript/provider
+history. `applied` follows an awaited history checkpoint and durable queue removal,
+and means saved context rather than proof of model attention. Main removes the
+held entry without a connected window; later autosaves cannot restore an applied
+entry. Receipts survive full thread saves and never schedule work. A crash before
+queue removal can leave an ambiguous accepted note held for explicit inspection;
+the same message ID cannot be injected again. See [delivery and restart limits](plans/native-parent-steering.md).
+
 ```
 ~/.copse/workspace/<projectId>/
 ```
@@ -224,7 +234,16 @@ Source files remain authoritative; deleting this cache is safe.
 - **`agent-history.json`** is a versioned snapshot of the provider-format
   `LLMMessage[]` used to resume the agent loop after a restart (issue #993).
   Shape: `{ "v": 1, "messages": [ … ] }`. It is **not** append-only — context
-  trimming replaces the whole file via an atomic write. Corrupt JSON, a missing
+  trimming replaces the whole file via an atomic write. Copse writes exactly
+  `{"v":1,"messages":[…]}` and a newline, with no other whitespace, in pieces of
+  about 1 MB to a temporary file that is then renamed over the old one, so a
+  crash leaves one version or the other whole and main runs between pieces. A
+  read of that layout splits it into messages and parses one at a time, so a
+  history of tens of megabytes never holds main for long; any other valid JSON
+  layout (a hand edit, say) is still read, by one whole-file parse. Tool-result
+  images are stripped before the write (the tool can regenerate them), but
+  user-prompt images stay inline as data URLs, so a thread that generates images
+  carries them all here. Corrupt JSON, a missing
   file, or an unsupported future `v` fail closed to fresh provider history
   without damaging the human transcript in `events.jsonl` / `messages/`. Do not
   log history values. Besides conversational messages it may hold
@@ -324,6 +343,7 @@ append is the commit point). See [`spine-schema.ts`](../packages/thread-store/sr
   "createdAt": 1712345678901,
   "model": "claude-sonnet-4-6", // optional: primary-chat model for this assistant turn
   "content": { "ref": "messages/<id>.md", "sha256": "<hex of body bytes>" },
+  "promptRepresentation": "canonical-provider", // optional: Main-validated user input
   "reasoning": { "ref": "messages/<id>.reasoning.md", "sha256": "…" }, // optional
   "images": [{ "ref": "blobs/<imageId>.png", "mimeType": "image/png" }], // optional
   "visualEvidence": [{                 // optional; assistant-owned published proof
@@ -362,6 +382,16 @@ append is the commit point). See [`spine-schema.ts`](../packages/thread-store/sr
   ]
 }
 ```
+
+`promptRepresentation: "canonical-provider"` records that Main accepted a user message's
+body as the exact Main-validated, pre-dispatch content. Its content, including literal U+FFFC
+characters and authored whitespace, stays unchanged when loaded, resent, or rebuilt as fork
+history, even when no attachment chips can be projected. Later dispatch policy, such as PII
+redaction, may still transform provider-bound text. Legacy messages without this marker or
+Main-owned attachment projection provenance still use placeholder cleanup during replay. The
+field describes stored bytes; it grants no dispatch authority. Generic renderer message creates
+and appends strip it, while an exact accepted-source fork preserves it. An optimistic chip-bearing
+renderer bubble remains unmarked until replaced by canonical input.
 
 Tool-call blobs are named from the owning message id and the call's 0-based
 position `<n>` in that message's `toolCalls`, never from the tool-call `id`.
@@ -471,6 +501,54 @@ that arrives between turns). The writer replaces that message's spine line in
 place without reordering history, and rewrites its referenced result blob before
 the spine commit. In-progress tools are not re-finalized because v1 deliberately
 persists only terminal `done` / `error` tool states.
+
+## Queued-message deletion (`type: "queued_message_deleted"`)
+
+Delete waits for the optimistic queued user message and queue metadata to reach
+main. The saved pending entry is a UX condition, not delete authority: main also
+requires its own durable `user_message_lifecycle` state to be `unaccepted`. Under
+the existing project write queue, it then atomically replaces only that user-message line with
+`{ "v": 1, "type": "queued_message_deleted", "id": "<messageId>", "recordedAt": 0 }`.
+The record retains the ID, with no prompt text. Other spine entries retain their
+bytes and order. Accepted provider history is not rewritten.
+
+`user_message_lifecycle` contains only version, message ID, recorded time and
+`unaccepted`/`accepted` state. Trusted renderer-source first append/create records
+unaccepted state; a renderer update never downgrades accepted state or mints new
+proof. `appendMessage` reports its actual serialized creation/update outcome.
+Fresh receipt callbacks run synchronously inside that same queued operation.
+A renderer-created thread earns unaccepted state and a creation callback only
+when it is actually new and its complete initial message list is exactly one
+user message. Every user ID in any other initial list is recorded as accepted
+fail-closed, with no callback. Duplicate create never overwrites or remints.
+Existing `createThreadWithResult` true/false semantics and its void wrapper remain.
+
+After protected review and exclusive dispatch admission, main reserves the canonical
+user ID by committing accepted state before provider execution. It reuses an
+existing unaccepted ID only with a synchronous one-use claim; otherwise it reserves
+a fresh main-generated ID. The returned ID must be carried through the canonical
+transcript chunk and missing-bubble creation. Busy/cancel before admission consume
+nothing. Legacy user IDs fail closed as accepted; full saves seal that conservative
+state before dropping old message lines, so a later append cannot become fresh.
+These calls and the prompt-review receipt/dispatch adapter ship in one composed
+stack; the store alone is not proof of the adapter's admission ordering.
+
+The spine replacement commits deletion before metadata cleanup. If the later
+metadata write fails or the app exits, readers filter that retired ID out of the
+pending queue; retrying Delete is idempotent. A synchronous trusted callback
+revokes pending receipts for that project/thread/message across all senders after
+the retirement commit and before metadata cleanup, including on a retry. Acceptance
+and retirement share the project queue and cannot both win for the same ID. Stale metadata and full-thread saves
+also filter retired IDs, and message appends reject reuse before writing referenced
+content. This preserves the main-owned append/acceptance boundary: deleting an ID
+does not make it eligible for a fresh append receipt. The renderer holds the note
+against automatic dispatch while awaiting acknowledgement and leaves it held with
+a visible error on failure. It removes the local bubble only after success.
+
+Full saves preserve these non-message records, including across history edits and
+recovery. This is transcript removal, not secure erasure: an unreferenced content
+file may remain until normal pruning. Old app versions do not enforce retirement;
+do not downgrade while relying on this recovery behavior.
 
 A re-finalized message never overwrites a top-level file that a load verifies
 strictly. Its prose, reasoning, rich blocks, images and attachment snapshots are
@@ -757,3 +835,13 @@ transport base; `refs/copse/openai/<id>` pins that base and
 `refs/copse/runs/openai-<id>` retains returned commits. Guest refs, ancestry and the
 current local tree are checked before adoption. Completed transfers are replaced
 by a fresh snapshot on the next task. These private sidecars are not chat messages.
+
+### Reviewed queued prompt revisions
+
+Protected native steering writes the canonical reviewed body to a fresh
+`messages/revision-<sha256>.md` revision and atomically replaces the spine with its content
+reference and accepted lifecycle line. The body currently referenced by the old spine
+is never overwritten during acceptance. Stop before the spine replacement, or a failed
+replacement, leaves that original prompt readable and unaccepted; the new revision is
+unreferenced. Readers continue to follow spine references, without a second authority
+store or automatic delivery replay.

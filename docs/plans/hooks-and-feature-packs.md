@@ -79,6 +79,30 @@ revisiting this document, not silently diverging in an implementation PR.
    send-now and ordinary completion retain same-task retry authority. A new human
    turn tree still cannot inherit that authority. No mid-turn injection
    path exists for async hooks; late results are therefore safe by construction.
+   **Human native-parent steering (#658)** is a separate, explicit action on a
+   held plain-text human message. It never admits hook/machine output. The host
+   binds admission to the specific primary native loop nonce. Main freezes the saved
+   unaccepted user identity and queue revision for isolated protected review; metadata
+   markers never establish human authority. Protected review is an explicit blocking
+   host wait: the current tool batch can finish, then the next boundary waits for
+   the decision. Its entire wait pauses both idle and hard deadlines (decision 13);
+   budgets resume afterward without resetting or granting steps/calls. Denial or
+   Stop/completion before durable acceptance leaves the note held. Once acceptance
+   wins, finish the local checkpoint, applied receipt and queue removal even if
+   Stop follows; the aborted loop still makes no next provider request. At delivery,
+   the same revision must win against retirement in the project
+   write queue, saving canonical reviewed text and terminal acceptance before provider
+   history. No fallback identity is allocated. Blocking-hook context is applied only
+   after that acceptance, so a retired or edited note cannot inject context. The host applies the normal
+   blocking submit hooks and redaction, and checkpoints history before acknowledging
+   insertion at the next step boundary. It does not interrupt tools or approvals,
+   create a turn, reset limits, or grant a continuation. The mailbox closes before
+   review/remediation; ACP and children are excluded. At most 16 notes of 16,000
+   characters may be admitted per run. Stop/completion leave uninserted notes held.
+   An `applied` receipt means saved in provider context, not proof of model attention;
+   Stop can still prevent the next request. Crash-ambiguous accepted notes never
+   replay automatically and cannot be steered again under the same message ID.
+   See [native parent steering](native-parent-steering.md) for recovery limits.
 5. **One self-continuation budget, plus a separate cross-thread allowance.** Persistent
    subthreads are a bounded delegation
    exception: a parent may start at most four children over its lifetime and keep at
@@ -158,6 +182,12 @@ revisiting this document, not silently diverging in an implementation PR.
    entirely; only an explicit human action (send-now / release) submits it, and that
    human action starts a fresh turn tree with a reset budget. Plus a visible thread
    note. `COPSE_HOOK_DEPTH` env guard prevents hook→Copse recursion.
+   Deleting a queued item first holds it against draining and flushes metadata,
+   then awaits main's atomic retirement of the saved queued user-message ID.
+   Failure leaves the note held and visible. Successful deletion survives stale
+   metadata/full saves and appends; retry after interrupted metadata cleanup is
+   idempotent. This does not edit accepted provider history or grant a new turn,
+   append receipt, epoch or budget. See [queued-message deletion](../thread-store-format.md#queued-message-deletion-type-queued_message_deleted).
    An ACP agent can resume itself after its prompt returned (a background-task notification
    re-enters the model; the adapter tags the turn `_claude/origin: task-notification`), so Copse
    never dispatched that turn. The update pump (`startAcpUpdatePump`) treats agent work arriving
@@ -1314,6 +1344,10 @@ modules). Complexity redistributes out of the three worst files:
   gone; the run emits one terminal `done` after the awaited post-turn orchestration). The
   dispatcher separately delays publication of that final chunk until its already-completed
   history commit and per-thread ownership release, so a renderer follow-up cannot race them.
+  Accepted transcript closing writes settle inside that ownership boundary too. A saving deadline
+  fails the caller without publishing success; issued writes retain the lease and exclude retries
+  until they actually settle. A timeout is not filesystem cancellation. An attaching window uses
+  the matching pre-terminal runtime checkpoint until held terminal chunks are published.
 - `run-agent-loop.ts` loses inline nudge conditions/injection at ~6 points (E1) and
   becomes a cleaner state machine.
 - `permission-gate.ts` stops accreting per-consumer integrations (#879's
@@ -1361,7 +1395,10 @@ turn tree (amended 21 November 2026).
 Metadata `crossThreadPromptCounts` keys each count by the JSON-encoded sender ID and
 sender turn-tree ID; it survives reloads and destination human submissions. Each sender
 and new sender root has its own allowance for every destination. Charging happens at drain
-time and busy rejections refund the same scope. Legacy prompts without a sender epoch
+time; busy rejections and cancelled protected entry refund only that drain's recorded
+charge in the same scope. Direct/manual submissions without a charge never refund
+other spend, and a changed count or self-continuation epoch is not refunded by a late
+failure. Legacy prompts without a sender epoch
 retain the old `crossThreadPromptsUsed` destination counter. Exhaustion holds further
 prompts from that sender turn with an allowance-specific note; new sender turns can drain
 past those held prompts. Human release resets only the selected scope. Neither reloads

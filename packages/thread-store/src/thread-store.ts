@@ -7,6 +7,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync as writeRawFileSync,
   constants,
@@ -14,11 +15,14 @@ import {
   closeSync,
 } from 'node:fs'
 import { promises as fsPromises } from 'node:fs'
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { LLMMessage } from '@copse/llm/wire-types.ts'
 import type { AcpToolCallContent } from '@copse/agent/wire-types.ts'
 import type {
   Message,
+  QueuedUserMessage,
   OrphanProjectStore,
   ToolCall,
   Thread,
@@ -42,6 +46,7 @@ import {
 import { parseOkfMessage } from './okf-message.ts'
 import type { TurnOutcome } from './turn-outcome.ts'
 import { withImmutableMessageFiles } from './immutable-message-files.ts'
+import { jsonArrayElements } from './json-array-elements.ts'
 import {
   isStoredToolImageUrl,
   parseStoredToolImageUrl,
@@ -56,6 +61,8 @@ import {
   serializeSpineLine,
   type ContentRef,
   type SpineHookRunLine,
+  type SpineQueuedMessageDeletedLine,
+  type SpineUserMessageLifecycleLine,
   type SpineMachineContinuationLine,
   type SpineModelSelectedLine,
   type SpineContextCompactionLine,
@@ -95,6 +102,7 @@ import {
 import { isRecord, parseJsonUnknown } from '@copse/std/unknown-value.ts'
 import { decodeWithSchema, safeJsonParse } from '@copse/std/safe-json.ts'
 import { z } from 'zod'
+import { userSteeringReceiptSchema, type UserSteeringReceipt } from './user-steering.ts'
 import {
   ThreadPrRelationshipIndex,
   prProductionSchema,
@@ -111,7 +119,7 @@ import {
 } from './environment.ts'
 import { runSerialized } from './write-queue.ts'
 import { isWriterLeasePath } from './writer-lease.ts'
-import { isNonNull } from '@copse/std/nullish.ts'
+import { isDefined, isNonNull } from '@copse/std/nullish.ts'
 import { SqliteThreadIndex, THREAD_INDEX_FILE } from './sqlite-thread-index.ts'
 import {
   planStateSchema,
@@ -228,6 +236,7 @@ function metaOf(thread: Thread): ThreadMeta {
     messages: _messages,
     messagesLoaded: _messagesLoaded,
     hasSavedPlan: _hasSavedPlan,
+    nativeSteeringRunId: _nativeSteeringRunId,
     ...meta
   } = thread
   return meta
@@ -276,7 +285,14 @@ function writeStoreFileSync(path: string, data: string, mode?: number): void {
   }
 }
 
-async function writeStoreFileAsync(path: string, data: string, mode?: number): Promise<void> {
+/** A string, or pieces written in turn so that main can run between them. */
+type StoreFileData = string | Iterable<string>
+
+async function writeStoreFileAsync(
+  path: string,
+  data: StoreFileData,
+  mode?: number,
+): Promise<void> {
   assertStorePath(path)
   markIndexSourceWrite(path)
   await fsPromises.writeFile(path, data, {
@@ -348,7 +364,11 @@ function atomicWriteFile(path: string, data: string, mode?: number): void {
  * writes. Resolves to the inode the file has once it is in place, so a caller
  * can tell its own write from one another process renamed over it later.
  */
-async function atomicWriteFileAsync(path: string, data: string, mode?: number): Promise<number> {
+async function atomicWriteFileAsync(
+  path: string,
+  data: StoreFileData,
+  mode?: number,
+): Promise<number> {
   assertStorePath(path)
   const tmp = `${path}.copse-${String(process.pid)}-${randomUUID()}.tmp`
   try {
@@ -428,11 +448,6 @@ function isAgentHistoryMessage(value: unknown): value is LLMMessage {
   )
 }
 
-/**
- * Parse `agent-history.json`. Corrupt JSON, missing fields, or a future
- * `v` fail closed to `null` (callers treat that as fresh provider history)
- * without touching the human transcript.
- */
 const providerStateMessageSchema = z.object({
   role: z.literal('provider_state'),
   state: z.object({
@@ -445,6 +460,59 @@ const providerStateMessageSchema = z.object({
   }),
 })
 
+/**
+ * `agent-history.json` as {@link agentHistoryFileChunks} writes it:
+ * `{"v":1,"messages":[…]}` and a newline, with no other whitespace.
+ */
+const AGENT_HISTORY_FILE_PREFIX = `{"v":${String(AGENT_HISTORY_VERSION)},"messages":[`
+const AGENT_HISTORY_FILE_PREFIX_BYTES = Buffer.from(AGENT_HISTORY_FILE_PREFIX)
+const AGENT_HISTORY_FILE_SUFFIX = ']}\n'
+/**
+ * Serialized history gathered into each write when saving. A thread whose
+ * history holds prompt images can reach tens of megabytes, so the save writes
+ * it in pieces this size and main runs between them.
+ */
+const AGENT_HISTORY_WRITE_CHUNK_CHARS = 1 << 20
+/** Bytes of history parsed between turns of the event loop when loading. */
+const AGENT_HISTORY_PARSE_SLICE_BYTES = 2 << 20
+
+/**
+ * The exact bytes of `agent-history.json`, in pieces of about
+ * {@link AGENT_HISTORY_WRITE_CHUNK_CHARS}. Each message is stringified on its
+ * own, which is byte for byte what one `JSON.stringify` of the whole envelope
+ * gives, but no single call or string spans the whole history.
+ */
+function* agentHistoryFileChunks(messages: readonly LLMMessage[]): Generator<string> {
+  let chunk = AGENT_HISTORY_FILE_PREFIX
+  for (const [index, message] of messages.entries()) {
+    chunk += `${index === 0 ? '' : ','}${JSON.stringify(message)}`
+    if (chunk.length >= AGENT_HISTORY_WRITE_CHUNK_CHARS) {
+      yield chunk
+      chunk = ''
+    }
+  }
+  yield `${chunk}${AGENT_HISTORY_FILE_SUFFIX}`
+}
+
+/**
+ * One stored history message, `'drop'` for provider state that no longer
+ * decodes, or null when the value is not a message at all, which makes the
+ * whole file invalid.
+ */
+function decodeAgentHistoryEntry(value: unknown): LLMMessage | 'drop' | null {
+  if (isRecord(value) && value['role'] === 'provider_state') {
+    // Invalid opaque state must not break the retained neutral fallback.
+    const decoded = providerStateMessageSchema.safeParse(value)
+    return decoded.success ? decoded.data : 'drop'
+  }
+  return isAgentHistoryMessage(value) ? value : null
+}
+
+/**
+ * Parse `agent-history.json`. Corrupt JSON, missing fields, or a future
+ * `v` fail closed to `null` (callers treat that as fresh provider history)
+ * without touching the human transcript.
+ */
 function parseAgentHistoryFile(raw: string): LLMMessage[] | null {
   const parsed = safeJsonParse(
     raw,
@@ -454,14 +522,50 @@ function parseAgentHistoryFile(raw: string): LLMMessage[] | null {
   )
   if (!parsed) return null
   const messages: LLMMessage[] = []
-  for (const message of parsed.messages) {
-    if (isRecord(message) && message['role'] === 'provider_state') {
-      // Invalid opaque state must not break the retained neutral fallback.
-      const decoded = providerStateMessageSchema.safeParse(message)
-      if (decoded.success) messages.push(decoded.data)
-    } else {
-      if (!isAgentHistoryMessage(message)) return null
-      messages.push(message)
+  for (const value of parsed.messages) {
+    const entry = decodeAgentHistoryEntry(value)
+    if (entry === null) return null
+    if (entry !== 'drop') messages.push(entry)
+  }
+  return messages
+}
+
+/** True when only `}` and whitespace follow the messages array, as the writer leaves it. */
+function endsAgentHistoryEnvelope(bytes: Buffer, from: number): boolean {
+  let closed = false
+  for (let at = from; at < bytes.length; at++) {
+    const byte = bytes[at]
+    if (byte === 0x7d && !closed) closed = true
+    else if (byte !== 0x20 && byte !== 0x0a && byte !== 0x0d && byte !== 0x09) return false
+  }
+  return closed
+}
+
+/**
+ * {@link parseAgentHistoryFile} from the file's bytes, one message at a time,
+ * letting the event loop run every {@link AGENT_HISTORY_PARSE_SLICE_BYTES}. A
+ * file in the layout the writer produces is split without decoding it whole;
+ * any other layout (hand-edited, say) takes the whole-file parse. Both give the
+ * same messages and fail closed the same way.
+ */
+async function parseAgentHistoryBytes(bytes: Buffer): Promise<LLMMessage[] | null> {
+  const prefixLength = AGENT_HISTORY_FILE_PREFIX_BYTES.length
+  const array = bytes.subarray(0, prefixLength).equals(AGENT_HISTORY_FILE_PREFIX_BYTES)
+    ? jsonArrayElements(bytes, prefixLength - 1)
+    : null
+  if (array === null || !endsAgentHistoryEnvelope(bytes, array.end)) {
+    return parseAgentHistoryFile(bytes.toString('utf8'))
+  }
+  const messages: LLMMessage[] = []
+  let sinceYield = 0
+  for (const [start, end] of array.elements) {
+    const entry = safeJsonParse(bytes.toString('utf8', start, end), decodeAgentHistoryEntry)
+    if (entry === null) return null
+    if (entry !== 'drop') messages.push(entry)
+    sinceYield += end - start
+    if (sinceYield >= AGENT_HISTORY_PARSE_SLICE_BYTES) {
+      sinceYield = 0
+      await yieldToEventLoop()
     }
   }
   return messages
@@ -499,6 +603,8 @@ function listFilesRecursive(dir: string, base: string = dir): string[] {
  */
 interface KnownMessageIds {
   ids: Set<string>
+  deleted: Set<string>
+  userStates: Map<string, 'unaccepted' | 'accepted'>
   /** The spine file as this process last saw it, or null when it was absent. */
   stamp: EventsStamp | null
 }
@@ -515,6 +621,79 @@ interface EventsStamp {
 }
 
 const knownMessageIdsByDir = new Map<string, KnownMessageIds>()
+
+function messageIdsFromSpine(raw: string): Omit<KnownMessageIds, 'stamp'> {
+  const ids = new Set<string>()
+  const deleted = new Set<string>()
+  const userStates = new Map<string, 'unaccepted' | 'accepted'>()
+  for (const { line } of parseSpineEntries(raw)) {
+    if (line?.type === 'message') ids.add(line.id)
+    if (line?.type === 'user_message_lifecycle') {
+      if (line.state === 'accepted' || !userStates.has(line.id)) userStates.set(line.id, line.state)
+    }
+    if (line?.type === 'queued_message_deleted') {
+      ids.add(line.id)
+      deleted.add(line.id)
+    }
+  }
+  return { ids, deleted, userStates }
+}
+
+/** Retirement must fail closed on unreadable storage, rather than treating it as empty. */
+function readSpineForDeletionGuard(dir: string): string {
+  const path = join(dir, EVENTS_FILE)
+  assertStorePath(path)
+  let fd: number
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  } catch (error) {
+    if (isRecord(error) && error['code'] === 'ENOENT') return ''
+    throw error
+  }
+  try {
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function eventsStampSync(dir: string): EventsStamp | null {
+  try {
+    const stat = statSync(join(dir, EVENTS_FILE))
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino }
+  } catch {
+    return null
+  }
+}
+
+function deletedMessageIdsFor(dir: string): ReadonlySet<string> {
+  const cached = knownMessageIdsByDir.get(dir)
+  if (cached && sameStamp(cached.stamp, eventsStampSync(dir))) return cached.deleted
+  // Another process can write the spine too, so stamp what was read (see knownMessageIdsFor).
+  const before = eventsStampSync(dir)
+  const raw = readSpineForDeletionGuard(dir)
+  const known: KnownMessageIds = {
+    ...messageIdsFromSpine(raw),
+    stamp: before === null || before.size === Buffer.byteLength(raw) ? before : UNMATCHED_STAMP,
+  }
+  // Seed the existing cache on ordinary reads too. A legacy missing newline
+  // must still reach the append path's one-time normalization before caching.
+  if (raw === '' || raw.endsWith('\n')) knownMessageIdsByDir.set(dir, known)
+  return known.deleted
+}
+
+function withoutDeletedQueueFromDisk<T extends ThreadMeta>(meta: T, dir: string): T {
+  return meta.pendingMessages?.length ? withoutDeletedQueue(meta, deletedMessageIdsFor(dir)) : meta
+}
+
+function withoutDeletedQueue<T extends ThreadMeta>(meta: T, deleted: ReadonlySet<string>): T {
+  if (!meta.pendingMessages?.some((item) => deleted.has(item.messageId))) return meta
+  const pendingMessages = meta.pendingMessages.filter((item) => !deleted.has(item.messageId))
+  const next = { ...meta }
+  if (pendingMessages.length > 0) next.pendingMessages = pendingMessages
+  else delete next.pendingMessages
+  return next
+}
 
 function invalidateKnownMessageIds(dir: string): void {
   knownMessageIdsByDir.delete(dir)
@@ -592,9 +771,9 @@ async function appendOwnSpineLine(
  * Another process can write the same thread (the app and its turn host), so
  * a cache whose file changed since this process last saw it is seeded again.
  */
-async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
+async function knownMessageIdsFor(dir: string): Promise<KnownMessageIds> {
   const cached = knownMessageIdsByDir.get(dir)
-  if (cached && sameStamp(cached.stamp, await eventsStamp(dir))) return cached.ids
+  if (cached && sameStamp(cached.stamp, await eventsStamp(dir))) return cached
   const eventsPath = join(dir, EVENTS_FILE)
   // Taken before the read: a write that lands between the two leaves sizes
   // that differ, and the cache is then seeded again on the next append.
@@ -614,12 +793,65 @@ async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
     stamp =
       after?.ino === ino && after.size === Buffer.byteLength(raw) + 1 ? after : UNMATCHED_STAMP
   }
-  const ids = new Set<string>()
-  for (const entry of parseSpineEntries(raw)) {
-    if (entry.line?.type === 'message') ids.add(entry.line.id)
+  const known: KnownMessageIds = { ...messageIdsFromSpine(raw), stamp }
+  knownMessageIdsByDir.set(dir, known)
+  return known
+}
+
+/** Options supplied only by trusted main-process callers, never renderer payloads. */
+export interface UserMessageWriteOptions {
+  source?: 'renderer'
+  /** Runs inside the write queue, only for a genuinely new unaccepted user ID. */
+  onUnacceptedCreated?: (messageId: string) => void
+}
+
+export interface MessageAppendResult {
+  /** First committed introduction of this identity, rather than a retry or reserved ID. */
+  created: boolean
+  unacceptedUser: boolean
+}
+
+function freshRendererFirstPrompt(
+  thread: Thread,
+  options: UserMessageWriteOptions,
+  existingRaw: string,
+): Message | undefined {
+  const first = thread.messages.length === 1 ? thread.messages[0] : undefined
+  return options.source === 'renderer' && existingRaw === '' && first?.role === 'user'
+    ? first
+    : undefined
+}
+
+function userMessageLifecycleLine(
+  id: string,
+  state: 'unaccepted' | 'accepted',
+): SpineUserMessageLifecycleLine {
+  return {
+    v: SPINE_SCHEMA_VERSION,
+    type: 'user_message_lifecycle',
+    id,
+    state,
+    recordedAt: Date.now(),
   }
-  knownMessageIdsByDir.set(dir, { ids, stamp })
-  return ids
+}
+
+/** Stored identity, not the incoming role, determines whether a write is allowed. */
+function assertUserMessageReplacement(
+  message: Message,
+  known: Pick<KnownMessageIds, 'userStates'>,
+  existingRole: Message['role'] | undefined,
+  source?: 'renderer',
+): void {
+  const state = known.userStates.get(message.id)
+  const storedUser = state !== undefined || existingRole === 'user'
+  if (storedUser && source === 'renderer' && state !== 'unaccepted')
+    throw new Error('An accepted user message cannot be replaced by the renderer')
+  if (
+    (storedUser && message.role !== 'user') ||
+    (existingRole !== undefined && existingRole !== 'user' && message.role === 'user')
+  ) {
+    throw new Error('An existing message cannot change its user role')
+  }
 }
 
 /**
@@ -637,33 +869,86 @@ async function knownMessageIdsFor(dir: string): Promise<Set<string>> {
  * chosen over carrying them in memory). Blobs those preserved lines reference
  * are exempted from pruning.
  */
-function writeThread(projectId: string, thread: Thread): void {
+function writeThread(
+  projectId: string,
+  thread: Thread,
+  options: UserMessageWriteOptions = {},
+): Thread {
   const dir = threadDir(projectId, thread.id)
   for (const contentDir of REF_DIRS) assertStorePath(join(dir, contentDir))
   mkdirSync(dir, { recursive: true })
 
-  const { spine, files } = explodeThread(thread.messages.map(withStoredImagesRead), sha256Hex)
+  const existingRaw = readSpineForDeletionGuard(dir)
+  const known = messageIdsFromSpine(existingRaw)
+  const { deleted } = known
+  const existingRoles = new Map<string, Message['role']>()
+  const lifecycle: SpineUserMessageLifecycleLine[] = []
+  // Before a full save can drop an old user ID, retain its conservative accepted
+  // status. Legacy or renderer-supplied queue metadata is never unsent proof.
+  for (const { line } of parseSpineEntries(existingRaw)) {
+    if (line?.type === 'message') existingRoles.set(line.id, line.role)
+    if (
+      line?.type === 'message' &&
+      line.role === 'user' &&
+      !known.userStates.has(line.id) &&
+      !deleted.has(line.id)
+    ) {
+      const accepted = userMessageLifecycleLine(line.id, 'accepted')
+      lifecycle.push(accepted)
+      known.userStates.set(line.id, 'accepted')
+    }
+  }
+  const firstPrompt = freshRendererFirstPrompt(thread, options, existingRaw)
+  for (const message of thread.messages) {
+    if (deleted.has(message.id)) continue
+    assertUserMessageReplacement(message, known, existingRoles.get(message.id), options.source)
+    existingRoles.set(message.id, message.role)
+    if (message.role !== 'user') continue
+    const previous = known.userStates.get(message.id)
+    if (previous === 'accepted' || (previous === 'unaccepted' && options.source !== 'renderer'))
+      continue
+    const state =
+      firstPrompt?.id === message.id && !known.ids.has(message.id) ? 'unaccepted' : 'accepted'
+    if (previous === state) continue
+    const line = userMessageLifecycleLine(message.id, state)
+    lifecycle.push(line)
+    known.userStates.set(message.id, state)
+  }
+  const durable = withoutDeletedQueue(
+    {
+      ...thread,
+      messages: thread.messages.filter((message) => !deleted.has(message.id)),
+    },
+    deleted,
+  )
+  const { spine, files } = explodeThread(durable.messages.map(withStoredImagesRead), sha256Hex)
   // Resolve every path before writing any, so a bad ref leaves nothing behind.
   const targets = files.map((file) => ({
     path: contentFilePathForWrite(dir, file.ref),
     contents: file.contents,
   }))
   for (const target of targets) writeFileEnsuringDir(target.path, target.contents)
-  const existingRaw = safeRead(join(dir, EVENTS_FILE)) ?? ''
-  const { body, preservedRefs } = rebuildSpinePreservingNonMessageLines(existingRaw, spine)
+  const withLifecycle =
+    existingRaw +
+    (existingRaw && !existingRaw.endsWith('\n') ? '\n' : '') +
+    lifecycle
+      .map(serializeSpineLine)
+      .map((raw) => `${raw}\n`)
+      .join('')
+  const { body, preservedRefs } = rebuildSpinePreservingNonMessageLines(withLifecycle, spine)
   atomicWriteFile(join(dir, EVENTS_FILE), body)
+  invalidateKnownMessageIds(dir)
   const previous = readMeta(dir)
   atomicWriteFile(
     join(dir, META_FILE),
     `${JSON.stringify({
-      ...metaOf(thread),
+      ...metaOf(durable),
       ...(previous?.prProductions ? { prProductions: previous.prProductions } : {}),
       ...(previous?.commitProductions ? { commitProductions: previous.commitProductions } : {}),
     })}\n`,
   )
-  invalidateKnownMessageIds(dir)
-
   pruneStaleFiles(dir, files, preservedRefs)
+  return durable
 }
 
 function pruneStaleFiles(dir: string, files: FileToWrite[], preservedRefs: string[] = []): void {
@@ -685,15 +970,19 @@ function pruneStaleFiles(dir: string, files: FileToWrite[], preservedRefs: strin
 
 /** Parse a thread's `meta.json`, or null if missing/malformed. */
 function readMeta(dir: string): ThreadMeta | null {
-  return parseMeta(safeRead(join(dir, META_FILE)))
+  const meta = parseMeta(safeRead(join(dir, META_FILE)))
+  return meta?.pendingMessages?.length ? withoutDeletedQueue(meta, deletedMessageIdsFor(dir)) : meta
 }
 
 /** Validate `meta.json` contents, however they were read. Null if malformed. */
 function parseMeta(raw: string | null): ThreadMeta | null {
   if (raw === null) return null
   try {
-    const parsed: unknown = JSON.parse(raw)
-    return parseThreadMetaValue(parsed)
+    const parsed = safeJsonParse(raw, decodeWithSchema(z.unknown()))
+    const meta = parseThreadMetaValue(parsed)
+    if (!meta) return null
+    const { nativeSteeringRunId: _nativeSteeringRunId, ...durable } = meta
+    return durable
   } catch {
     return null
   }
@@ -761,6 +1050,21 @@ async function readOrNull(path: string, strict = false): Promise<string | null> 
     }
   } catch (error) {
     if (strict && !(isRecord(error) && error['code'] === 'ENOENT')) throw error
+    return null
+  }
+}
+
+/** {@link readOrNull} as bytes, for a file the caller decodes in pieces. */
+async function readBytesOrNull(path: string): Promise<Buffer | null> {
+  try {
+    assertStorePath(path)
+    const handle = await fsPromises.open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      return await handle.readFile()
+    } finally {
+      await handle.close()
+    }
+  } catch {
     return null
   }
 }
@@ -906,7 +1210,11 @@ async function readThread(
       readOrNull(join(dir, META_FILE), strict),
       readOrNull(join(dir, EVENTS_FILE), strict),
     ])
-    const meta = parseMeta(metaRaw)
+    const parsedMeta = parseMeta(metaRaw)
+    const meta =
+      parsedMeta === null
+        ? null
+        : withoutDeletedQueue(parsedMeta, messageIdsFromSpine(eventsRaw ?? '').deleted)
     if (meta === null) return null
     // Bail before the prefetch: skipping an archived thread is only worth doing if
     // its message bodies are never read, and that is where the bytes are.
@@ -1012,7 +1320,8 @@ async function readThreadMetaOnly(
   strict = false,
 ): Promise<Thread | null> {
   const dir = threadDir(projectId, threadId)
-  const meta = parseMeta(await readOrNull(join(dir, META_FILE), strict))
+  const parsedMeta = parseMeta(await readOrNull(join(dir, META_FILE), strict))
+  const meta = parsedMeta === null ? null : withoutDeletedQueueFromDisk(parsedMeta, dir)
   if (meta === null) return null
   if (options.includeArchived === false && meta.archivedAt != null) return null
   let spineBytes = 0
@@ -2470,8 +2779,8 @@ export function loadProjectThreadMetas(
 
 export function saveProjectThread(projectId: string, thread: Thread): Promise<void> {
   return runStoreWrite(projectId, () => {
-    writeThread(projectId, thread)
-    upsertCatalogEntry(projectId, thread)
+    const durable = writeThread(projectId, thread)
+    upsertCatalogEntry(projectId, durable)
   })
 }
 
@@ -2481,8 +2790,8 @@ export function saveProjectThreads(projectId: string, threads: Thread[]): Promis
     const entries = new Map<string, CatalogEntry>()
     for (const thread of threads) {
       keepIds.add(thread.id)
-      writeThread(projectId, thread)
-      const entry = catalogEntryOf(thread)
+      const durable = writeThread(projectId, thread)
+      const entry = catalogEntryOf(durable)
       if (entry) entries.set(thread.id, entry)
     }
     for (const threadId of listThreadIds(projectId)) {
@@ -2508,19 +2817,44 @@ export function saveProjectThreads(projectId: string, threads: Thread[]): Promis
  * and metadata before its rebuildable catalog failed; retrying must not replace
  * messages or runtime metadata main appended since that partial success.
  */
-export function createThread(projectId: string, thread: Thread): Promise<void> {
+export function createThreadWithResult(
+  projectId: string,
+  thread: Thread,
+  options: UserMessageWriteOptions = {},
+): Promise<boolean> {
   return runStoreWrite(projectId, () => {
     const dir = threadDir(projectId, thread.id)
     if (readMeta(dir) !== null) {
       refreshCatalogLine(projectId, thread.id)
-      return
+      return false
     }
-    if (existsSync(join(dir, META_FILE))) {
+    if (options.source === 'renderer' && existsSync(dir)) {
+      throw new Error('Renderer cannot create a thread over existing store data')
+    }
+    if (existsSync(join(dir, META_FILE)))
       throw new Error('Cannot create a thread over unreadable existing metadata')
+    if (
+      options.source === 'renderer' &&
+      (thread.messages.length > 1 ||
+        (thread.messages.length === 1 && thread.messages[0]?.role !== 'user'))
+    ) {
+      throw new Error('Renderer thread creation may contain only one unaccepted user message')
     }
-    writeThread(projectId, thread)
-    upsertCatalogEntry(projectId, thread)
+    const existingRaw = readSpineForDeletionGuard(dir)
+    const firstPrompt = freshRendererFirstPrompt(thread, options, existingRaw)
+    const durable = writeThread(projectId, thread, options)
+    upsertCatalogEntry(projectId, durable)
+    if (firstPrompt) options.onUnacceptedCreated?.(firstPrompt.id)
+    return true
   })
+}
+
+export async function createThread(
+  projectId: string,
+  thread: Thread,
+  options: UserMessageWriteOptions = {},
+): Promise<void> {
+  await createThreadWithResult(projectId, thread, options)
 }
 
 /**
@@ -2541,12 +2875,32 @@ async function appendMessageUnqueued(
   threadId: string,
   message: Message,
   canCommit?: () => boolean,
+  source?: 'renderer',
 ): Promise<boolean> {
   const dir = threadDir(projectId, threadId)
   const knownIds = await knownMessageIdsFor(dir)
+  if (canCommit && !canCommit()) return false
+  if (knownIds.deleted.has(message.id))
+    throw new Error('Cannot append a deleted queued message; send a new message instead')
+  // Read the authoritative replacement snapshot before touching referenced files.
+  // A denied/transient read must not erase lifecycle lines or change the old body.
+  const existingEntries = knownIds.ids.has(message.id)
+    ? parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE), true)) ?? '')
+    : undefined
+  if (canCommit && !canCommit()) return false
+  const existingMessage = existingEntries?.find(
+    (entry) => entry.line?.type === 'message' && entry.line.id === message.id,
+  )?.line
+  assertUserMessageReplacement(
+    message,
+    knownIds,
+    existingMessage?.type === 'message' ? existingMessage.role : undefined,
+    source,
+  )
   await fsPromises.mkdir(dir, { recursive: true })
   const exploded = explodeMessage(withStoredImagesRead(message), sha256Hex)
-  const { line, files } = knownIds.has(message.id) ? withImmutableMessageFiles(exploded) : exploded
+  const { line, files } =
+    existingEntries === undefined ? exploded : withImmutableMessageFiles(exploded)
   const targets = files.map((file) => ({
     path: contentFilePathForWrite(dir, file.ref),
     contents: file.contents,
@@ -2558,13 +2912,23 @@ async function appendMessageUnqueued(
   for (const target of targets) {
     await writeFileEnsuringDirAsync(target.path, target.contents)
   }
-  // File bodies are unreachable until a spine line refers to them. Check the
-  // in-memory run owner before beginning the visible commit.
-  if (canCommit && !canCommit()) return false
   const raw = serializeSpineLine(line)
-  // `knownMessageIdsFor` can await a disk read. Recheck immediately before the
-  // user-visible spine commit so a local dispatch accepted in that interval
-  // keeps sole ownership of the thread.
+  const previousState = knownIds.userStates.get(message.id)
+  const userState =
+    message.role !== 'user'
+      ? undefined
+      : source === 'renderer' &&
+          (previousState === 'unaccepted' ||
+            (!knownIds.ids.has(message.id) && previousState === undefined))
+        ? 'unaccepted'
+        : 'accepted'
+  const lifecycle =
+    userState !== undefined && userState !== previousState
+      ? userMessageLifecycleLine(message.id, userState)
+      : undefined
+  // File bodies are unreachable until a spine line refers to them. Recheck
+  // ownership after the referenced-file writes, just before the visible commit,
+  // so a local dispatch accepted in that interval keeps sole ownership.
   if (canCommit && !canCommit()) return false
   // Let a dispatch accepted in a microtask queued by the final check take
   // ownership before starting the append. The recheck below is immediately
@@ -2574,24 +2938,22 @@ async function appendMessageUnqueued(
     await Promise.resolve()
     if (!canCommit()) return false
   }
-  if (!knownIds.has(message.id)) {
+  if (existingEntries === undefined) {
     assertStorePath(join(dir, EVENTS_FILE))
     markIndexSourceWrite(join(dir, EVENTS_FILE))
     const sizeBefore = knownMessageIdsByDir.get(dir)?.stamp?.size ?? 0
-    const appended = `${raw}\n`
+    const appended = `${raw}\n${lifecycle ? `${serializeSpineLine(lifecycle)}\n` : ''}`
     await fsPromises.appendFile(join(dir, EVENTS_FILE), appended, {
       flag: constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
     })
     // Do not teach the cache about an id until the append is durable enough
     // for Node to resolve it. A rejected append must take this path again.
-    knownIds.add(message.id)
+    knownIds.ids.add(message.id)
     await noteOwnSpineWrite(dir, sizeBefore + Buffer.byteLength(appended))
   } else {
-    // Strict: rebuilding from a spine that failed to read would rename one
-    // holding only this message over the thread's whole history.
-    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE), true)) ?? '')
-    // Replacing an existing spine line has one more await before its write.
-    // Preserve a dispatch that became active while that file was read.
+    const entries = existingEntries
+    // Preserve a dispatch that became active while the replacement snapshot
+    // or its referenced files were being written.
     if (canCommit && !canCommit()) return false
     if (canCommit) {
       await Promise.resolve()
@@ -2603,6 +2965,7 @@ async function appendMessageUnqueued(
     const previous = existingIndex >= 0 ? entries[existingIndex]?.line : undefined
     if (existingIndex >= 0) entries[existingIndex] = { raw, line }
     else entries.push({ raw, line })
+    if (lifecycle) entries.push({ raw: serializeSpineLine(lifecycle), line: lifecycle })
     const spine = serializeSpineEntries(entries)
     const ino = await atomicWriteFileAsync(join(dir, EVENTS_FILE), spine)
     // The spine just written was read again above, so it can hold a message
@@ -2617,6 +2980,7 @@ async function appendMessageUnqueued(
     await noteOwnSpineWrite(dir, Buffer.byteLength(spine), { ino })
     if (previous?.type === 'message') await removeSupersededProse(dir, previous, entries)
   }
+  if (userState !== undefined) knownIds.userStates.set(message.id, userState)
   // The sidebar's PR chip is derived from links in message text, which a
   // metadata-only load never reads. Derive it only after the spine commit, so
   // a rejected imported result cannot leave stale cloud PR refs in metadata.
@@ -2698,9 +3062,394 @@ export function appendMessage(
   projectId: string,
   threadId: string,
   message: Message,
+  options: UserMessageWriteOptions = {},
+): Promise<MessageAppendResult> {
+  return runStoreWrite(projectId, async () => {
+    const dir = threadDir(projectId, threadId)
+    if (options.source === 'renderer' && readMeta(dir) === null) {
+      throw new Error('Thread is not persisted yet; retry sending the message')
+    }
+    const known = await knownMessageIdsFor(dir)
+    const created = !known.ids.has(message.id) && !known.userStates.has(message.id)
+    await appendMessageUnqueued(projectId, threadId, message, undefined, options.source)
+    const unacceptedUser =
+      message.role === 'user' && known.userStates.get(message.id) === 'unaccepted'
+    if (created && unacceptedUser) options.onUnacceptedCreated?.(message.id)
+    return { created, unacceptedUser }
+  })
+}
+
+/** Reserve the canonical ID only after protected review and dispatcher ownership. */
+export function acceptReviewedUserMessage(
+  projectId: string,
+  threadId: string,
+  optimistic?: { messageId: string; claim: () => boolean },
+): Promise<string> {
+  return runStoreWrite(projectId, async () => {
+    const dir = threadDir(projectId, threadId)
+    if (readMeta(dir) === null) throw new Error('Cannot accept a prompt for a missing thread')
+    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE), true)) ?? '')
+    const known = messageIdsFromSpine(serializeSpineEntries(entries))
+    const canReuse =
+      optimistic !== undefined &&
+      !known.deleted.has(optimistic.messageId) &&
+      known.userStates.get(optimistic.messageId) === 'unaccepted' &&
+      entries.some(
+        (entry) =>
+          entry.line?.type === 'message' &&
+          entry.line.id === optimistic.messageId &&
+          entry.line.role === 'user',
+      ) &&
+      optimistic.claim()
+    let messageId = canReuse ? optimistic.messageId : randomUUID()
+    while (!canReuse && (known.ids.has(messageId) || known.userStates.has(messageId)))
+      messageId = randomUUID()
+    const line = userMessageLifecycleLine(messageId, 'accepted')
+    entries.push({ raw: serializeSpineLine(line), line })
+    await atomicWriteFileAsync(join(dir, EVENTS_FILE), serializeSpineEntries(entries))
+    invalidateKnownMessageIds(dir)
+    return messageId
+  })
+}
+
+export interface QueuedUserMessageSnapshot {
+  message: Omit<Message, 'hookCards'>
+  queued: QueuedUserMessage
+}
+
+/** Hook cards are derived audit records, not part of the saved human prompt revision. */
+function queuedPromptSource(message: Message): Omit<Message, 'hookCards'> {
+  const { hookCards: _derivedAudit, ...source } = message
+  return source
+}
+
+/** Freeze the saved, still-unaccepted identity; queue metadata alone grants no authority. */
+export function freezeQueuedUserMessage(
+  projectId: string,
+  threadId: string,
+  messageId: string,
+): Promise<QueuedUserMessageSnapshot> {
+  return runSerialized(queueKey(projectId), async () => {
+    const dir = threadDir(projectId, threadId)
+    const known = await knownMessageIdsFor(dir)
+    const thread = await readThread(projectId, threadId, {}, true)
+    const message = thread?.messages.find((entry) => entry.id === messageId)
+    const queued = thread?.pendingMessages?.find((entry) => entry.messageId === messageId)
+    if (
+      known.deleted.has(messageId) ||
+      known.userStates.get(messageId) !== 'unaccepted' ||
+      message?.role !== 'user' ||
+      !queued
+    )
+      throw new Error('Only a saved, unaccepted queued user message can be steered')
+    return { message: queuedPromptSource(message), queued }
+  })
+}
+
+/**
+ * Strict acceptance for an existing queued identity: never allocate a replacement ID.
+ * Retirement, revision validation, canonical body and acceptance share the project queue.
+ */
+export function acceptReviewedQueuedUserMessage(
+  projectId: string,
+  threadId: string,
+  snapshot: QueuedUserMessageSnapshot,
+  text: string,
+  canAccept: () => boolean,
+  claim: () => boolean,
+): Promise<boolean> {
+  return runStoreWrite(projectId, async () => {
+    const dir = threadDir(projectId, threadId)
+    const events = join(dir, EVENTS_FILE)
+    const entries = parseSpineEntries((await readOrNull(events, true)) ?? '')
+    const known = messageIdsFromSpine(serializeSpineEntries(entries))
+    const current = await readThread(projectId, threadId, {}, true)
+    const messageId = snapshot.message.id
+    const message = current?.messages.find((entry) => entry.id === messageId)
+    const queued = current?.pendingMessages?.find((entry) => entry.messageId === messageId)
+    if (
+      !message ||
+      known.deleted.has(messageId) ||
+      known.userStates.get(messageId) !== 'unaccepted' ||
+      !isDeepStrictEqual(queuedPromptSource(message), snapshot.message) ||
+      !isDeepStrictEqual(queued, snapshot.queued) ||
+      !canAccept()
+    )
+      return false
+    const index = entries.findIndex(
+      (entry) =>
+        entry.line?.type === 'message' && entry.line.id === messageId && entry.line.role === 'user',
+    )
+    if (index < 0) return false
+    // Native steering reviews plain text only. Its admission path rejects
+    // images and attachment-bearing notes, so no optimistic media descriptor
+    // is part of the reviewed provider payload at this durable boundary.
+    // Drop any stale descriptor defensively instead of letting a changed review
+    // inherit display claims that Main did not authenticate.
+    const {
+      attachments: _optimisticAttachments,
+      images: _optimisticImages,
+      ...reviewedSource
+    } = message
+    const reviewed: Message = {
+      ...reviewedSource,
+      content: text,
+      // Only Main reaches this atomic acceptance after protected review and
+      // the live claim both succeed. Crash recovery and later replay must not
+      // reinterpret authored U+FFFC bytes as optimistic attachment sentinels.
+      promptRepresentation: 'canonical-provider',
+    }
+    const exploded = explodeMessage(reviewed, sha256Hex)
+    const { line, files } = withImmutableMessageFiles(exploded)
+    const body = files.find((file) => file.ref === line.content.ref)
+    if (!body) throw new Error('Cannot prepare the reviewed steering body')
+    const previousRefs = new Set(exploded.files.map((file) => file.ref))
+    // Never overwrite a strictly validated file referenced by the old spine.
+    // A cancelled write or failed spine rename leaves only unreachable new
+    // revisions; readers keep the complete original message until the atomic
+    // spine commit. Tool-call blobs retain their old refs and need no rewrite.
+    for (const file of files) {
+      if (!previousRefs.has(file.ref))
+        await writeFileEnsuringDirAsync(contentFilePathForWrite(dir, file.ref), file.contents)
+    }
+    // Keep the sender-bound one-use proof available while immutable body files
+    // are prepared. Stop can still win until this synchronous final cutover;
+    // once the claim succeeds, acceptance owns the atomic spine commit.
+    if (!canAccept() || !claim()) return false
+    entries[index] = { raw: serializeSpineLine(line), line }
+    const accepted = userMessageLifecycleLine(messageId, 'accepted')
+    entries.push({ raw: serializeSpineLine(accepted), line: accepted })
+    await atomicWriteFileAsync(events, serializeSpineEntries(entries))
+    invalidateKnownMessageIds(dir)
+    await mergePrRefsIntoMeta(projectId, threadId, reviewed)
+    return true
+  })
+}
+
+/**
+ * Accept a separately reviewed prompt only while its related Main-owned
+ * authority is live at the exact store-write cutover. An optimistic receipt is
+ * used solely to retain that display identity; protected review may still mint
+ * a fresh identity if the optimistic bubble was retired or changed.
+ */
+export function acceptAuthorizedReviewedUserMessage(
+  projectId: string,
+  threadId: string,
+  options: {
+    authorize: () => boolean
+    requireLiveThreadIds?: string[]
+    optimistic?: { messageId: string; claim: () => boolean }
+  },
+): Promise<string | null> {
+  return runStoreWrite(projectId, async () => {
+    const dir = threadDir(projectId, threadId)
+    const meta = readMeta(dir)
+    if (meta === null) throw new Error('Cannot accept a prompt for a missing thread')
+    if (
+      meta.archivedAt !== undefined ||
+      options.requireLiveThreadIds?.some((id) => {
+        const required = readMeta(threadDir(projectId, id))
+        return required === null || required.archivedAt !== undefined
+      }) === true ||
+      !options.authorize()
+    )
+      return null
+    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE), true)) ?? '')
+    if (!options.authorize()) return null
+    const known = messageIdsFromSpine(serializeSpineEntries(entries))
+    const optimistic = options.optimistic
+    const canReuse =
+      optimistic !== undefined &&
+      !known.deleted.has(optimistic.messageId) &&
+      known.userStates.get(optimistic.messageId) === 'unaccepted' &&
+      entries.some(
+        (entry) =>
+          entry.line?.type === 'message' &&
+          entry.line.id === optimistic.messageId &&
+          entry.line.role === 'user',
+      ) &&
+      optimistic.claim()
+    let messageId = canReuse ? optimistic.messageId : randomUUID()
+    while (!canReuse && (known.ids.has(messageId) || known.userStates.has(messageId)))
+      messageId = randomUUID()
+    const line = userMessageLifecycleLine(messageId, 'accepted')
+    entries.push({ raw: serializeSpineLine(line), line })
+    await atomicWriteFileAsync(join(dir, EVENTS_FILE), serializeSpineEntries(entries))
+    invalidateKnownMessageIds(dir)
+    return messageId
+  })
+}
+
+/**
+ * Accept an already-reviewed existing user identity under the same project queue
+ * as retirement. Unlike ordinary desktop review, this never mints a fallback ID.
+ * The caller supplies its Main-read prompt snapshot and one-use claim; only
+ * derived hook audit cards may change before this write wins the queue.
+ */
+export function acceptExactReviewedUserMessage(
+  projectId: string,
+  threadId: string,
+  optimistic: {
+    message: Message
+    claim: () => boolean
+    requireLiveThreadIds?: string[]
+  },
+): Promise<string | null> {
+  const { hookCards: _derivedAudit, ...snapshot } = structuredClone(optimistic.message)
+  const claim = optimistic.claim
+  return runStoreWrite(projectId, async () => {
+    const dir = threadDir(projectId, threadId)
+    const meta = readMeta(dir)
+    if (meta === null) throw new Error('Cannot accept a prompt for a missing thread')
+    if (
+      meta.archivedAt !== undefined ||
+      optimistic.requireLiveThreadIds?.some((id) => {
+        const required = readMeta(threadDir(projectId, id))
+        return required === null || required.archivedAt !== undefined
+      }) === true
+    )
+      return null
+    const events = join(dir, EVENTS_FILE)
+    const entries = parseSpineEntries((await readOrNull(events, true)) ?? '')
+    if (entries.some((entry) => entry.line === null))
+      throw new Error('Reviewed user message source is incomplete')
+    const known = messageIdsFromSpine(serializeSpineEntries(entries))
+    const thread = await readThread(projectId, threadId, {}, true)
+    const message = thread?.messages.find((entry) => entry.id === snapshot.id)
+    if (
+      snapshot.role !== 'user' ||
+      message?.role !== 'user' ||
+      known.deleted.has(snapshot.id) ||
+      known.userStates.get(snapshot.id) !== 'unaccepted'
+    )
+      return null
+    const { hookCards: _currentAudit, ...current } = message
+    if (!isDeepStrictEqual(current, snapshot) || !claim()) return null
+    const line = userMessageLifecycleLine(snapshot.id, 'accepted')
+    entries.push({ raw: serializeSpineLine(line), line })
+    await atomicWriteFileAsync(events, serializeSpineEntries(entries))
+    invalidateKnownMessageIds(dir)
+    return snapshot.id
+  })
+}
+
+/**
+ * Commit a schedule-owned first prompt only while its main-created run thread
+ * is still pristine. A renderer append that wins the project queue makes this
+ * fail closed; it can never become prior context for an unattended turn.
+ */
+export function appendScheduledFirstUserMessage(
+  projectId: string,
+  threadId: string,
+  prompt: string,
+  automation: NonNullable<Thread['automation']>,
+): Promise<Message> {
+  return runStoreWrite(projectId, async () => {
+    const current = await readThread(projectId, threadId)
+    const dir = threadDir(projectId, threadId)
+    const historyRaw = safeRead(agentHistoryPath(projectId, threadId))
+    if (
+      !current ||
+      current.messages.length !== 0 ||
+      (current.pendingMessages?.length ?? 0) > 0 ||
+      current.automation?.scheduleId !== automation.scheduleId ||
+      current.automation.triggeredAt !== automation.triggeredAt ||
+      historyRaw !== null ||
+      latestStoredPlan(dir, threadId) !== null
+    ) {
+      throw new Error('Scheduled run thread is no longer pristine')
+    }
+    const now = Date.now()
+    const message: Message = {
+      id: randomUUID(),
+      role: 'user',
+      content: prompt,
+      toolCalls: [],
+      createdAt: now,
+    }
+    const next: Thread = {
+      ...current,
+      messages: [message],
+      lastPromptAt: now,
+      updatedAt: Math.max(current.updatedAt, now),
+    }
+    const durable = writeThread(projectId, next)
+    upsertCatalogEntry(projectId, durable)
+    return message
+  })
+}
+
+/** Retire one still-queued user message without editing accepted provider history. */
+export function deleteQueuedMessage(
+  projectId: string,
+  threadId: string,
+  messageId: string,
+  onRetired?: () => void,
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
-    await appendMessageUnqueued(projectId, threadId, message)
+    const dir = threadDir(projectId, threadId)
+    const meta = readMeta(dir)
+    if (meta === null)
+      throw new Error('Thread is not persisted yet; retry deleting the queued message')
+    const entries = parseSpineEntries((await readOrNull(join(dir, EVENTS_FILE), true)) ?? '')
+    const known = messageIdsFromSpine(serializeSpineEntries(entries))
+    if (known.userStates.get(messageId) === 'accepted')
+      throw new Error('An accepted user message cannot be deleted from the queue')
+    const retired = known.deleted.has(messageId)
+    if (!retired) {
+      const index = entries.findIndex(
+        (entry) =>
+          entry.line?.type === 'message' &&
+          entry.line.id === messageId &&
+          entry.line.role === 'user',
+      )
+      if (
+        index < 0 ||
+        known.userStates.get(messageId) !== 'unaccepted' ||
+        !meta.pendingMessages?.some((item) => item.messageId === messageId)
+      ) {
+        throw new Error('Only a saved queued user message can be deleted')
+      }
+      const line: SpineQueuedMessageDeletedLine = {
+        v: SPINE_SCHEMA_VERSION,
+        type: 'queued_message_deleted',
+        id: messageId,
+        recordedAt: Date.now(),
+      }
+      entries[index] = { raw: serializeSpineLine(line), line }
+      // This atomic replacement is the deletion commit. Every later append,
+      // metadata load and full save observes the retired ID, even if meta fails.
+      await atomicWriteFileAsync(join(dir, EVENTS_FILE), serializeSpineEntries(entries))
+      invalidateKnownMessageIds(dir)
+    }
+    onRetired?.()
+    const next = withoutDeletedQueue(meta, deletedMessageIdsFor(dir))
+    atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(next)}\n`)
+    refreshCatalogLine(projectId, threadId)
+  })
+}
+
+/** Place an applied steering note after its completed step, retaining spine attachments. */
+export function placeMessageAfter(
+  projectId: string,
+  threadId: string,
+  messageId: string,
+  previousMessageId: string,
+): Promise<void> {
+  return runStoreWrite(projectId, async () => {
+    const path = join(threadDir(projectId, threadId), EVENTS_FILE)
+    const raw = (await readOrNull(path)) ?? ''
+    const messages = parseSpineEntries(raw).flatMap((entry) =>
+      entry.line?.type === 'message' ? [entry.line] : [],
+    )
+    const note = messages.find((message) => message.id === messageId)
+    const ordered = messages.filter((message) => message.id !== messageId)
+    const previousIndex = ordered.findIndex((message) => message.id === previousMessageId)
+    if (!note || previousIndex < 0)
+      throw new Error('Cannot place the steering note beside its completed step.')
+    ordered.splice(previousIndex + 1, 0, note)
+    const { body } = rebuildSpinePreservingNonMessageLines(raw, ordered)
+    await atomicWriteFileAsync(path, body)
   })
 }
 
@@ -2971,7 +3720,10 @@ export function recordModelSelection(
     }
     const modelSelections = [...(current.modelSelections ?? []), selection]
     const next: ThreadMeta = { ...current, model: line.to, modelSelections, id: threadId }
-    atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(next)}\n`)
+    atomicWriteFile(
+      join(dir, META_FILE),
+      `${JSON.stringify(withoutDeletedQueueFromDisk(next, dir))}\n`,
+    )
     refreshCatalogLine(projectId, threadId)
   })
 }
@@ -3008,7 +3760,7 @@ export function updateMeta(
   threadId: string,
   patch: Partial<ThreadMeta>,
 ): Promise<void> {
-  return runStoreWrite(projectId, () => {
+  return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
     const current = readMeta(dir)
     // updateMeta only patches an existing thread; `createThread` writes the
@@ -3024,7 +3776,8 @@ export function updateMeta(
       ...(current.commitProductions ? { commitProductions: current.commitProductions } : {}),
       ...mergedLinksField(current, patch),
     }
-    atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(merged)}\n`)
+    const durable = await withoutAppliedSteering(dir, withoutDeletedQueueFromDisk(merged, dir))
+    atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(durable)}\n`)
     refreshCatalogLine(projectId, threadId)
   })
 }
@@ -3059,7 +3812,10 @@ export function updateMetaIfUnchanged(
       if (archivedAt === undefined) delete next.archivedAt
       else next.archivedAt = archivedAt
     }
-    atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(next)}\n`)
+    atomicWriteFile(
+      join(dir, META_FILE),
+      `${JSON.stringify(withoutDeletedQueueFromDisk(next, dir))}\n`,
+    )
     refreshCatalogLine(projectId, threadId)
     return true
   })
@@ -3071,7 +3827,7 @@ export function updateMetaOrThrow(
   threadId: string,
   patch: Partial<ThreadMeta>,
 ): Promise<void> {
-  return runStoreWrite(projectId, () => {
+  return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
     const current = readMeta(dir)
     if (current === null) throw new Error('Thread is not persisted yet; retry sending the message')
@@ -3085,7 +3841,8 @@ export function updateMetaOrThrow(
       ...(current.commitProductions ? { commitProductions: current.commitProductions } : {}),
       ...mergedLinksField(current, patch),
     }
-    atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(merged)}\n`)
+    const durable = await withoutAppliedSteering(dir, withoutDeletedQueueFromDisk(merged, dir))
+    atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(durable)}\n`)
     refreshCatalogLine(projectId, threadId)
   })
 }
@@ -3233,7 +3990,7 @@ function writeAgentHistorySnapshot(
 ): void {
   const dir = threadDir(projectId, threadId)
   mkdirSync(dir, { recursive: true })
-  const body = `${JSON.stringify({ v: AGENT_HISTORY_VERSION, messages: stripToolResultImages(messages) })}\n`
+  const body = [...agentHistoryFileChunks(stripToolResultImages(messages))].join('')
   atomicWriteFile(join(dir, AGENT_HISTORY_FILE), body)
 }
 
@@ -3265,8 +4022,8 @@ function recoverPendingHistoryEdit(projectId: string, threadId: string, force = 
   if (rollback === null || rollback.thread.id !== threadId) {
     throw new Error(`Thread history recovery data for "${threadId}" is invalid`)
   }
-  writeThread(projectId, rollback.thread)
-  upsertCatalogEntry(projectId, rollback.thread)
+  const durable = writeThread(projectId, rollback.thread)
+  upsertCatalogEntry(projectId, durable)
   if (rollback.hadAgentHistory) {
     writeAgentHistorySnapshot(projectId, threadId, rollback.agentHistory)
   } else {
@@ -3864,27 +4621,155 @@ export function readThreadDirectory(
   })
 }
 
-/** Load provider history for a thread. Missing/corrupt/future-version → `[]`. */
-export function loadAgentHistory(projectId: string, threadId: string): Promise<LLMMessage[]> {
-  return runSerialized(queueKey(projectId), () => {
+/**
+ * Load provider history for a thread. Missing/corrupt/future-version → `[]`.
+ *
+ * A history that carries prompt images can be tens of megabytes, so the read is
+ * asynchronous and the parse goes a message at a time, letting main run between
+ * slices. Only the read holds the project's write queue: the parse works on the
+ * bytes it got, and other writes to the project need not wait for it.
+ */
+export async function loadAgentHistory(projectId: string, threadId: string): Promise<LLMMessage[]> {
+  const bytes = await runSerialized(queueKey(projectId), () => {
     recoverPendingHistoryEdit(projectId, threadId)
-    const raw = safeRead(agentHistoryPath(projectId, threadId))
-    if (raw === null) return []
-    return parseAgentHistoryFile(raw) ?? []
+    return readBytesOrNull(agentHistoryPath(projectId, threadId))
   })
+  if (bytes === null) return []
+  return (await parseAgentHistoryBytes(bytes)) ?? []
 }
 
-/** Atomically replace the provider-history snapshot for a thread. */
+/**
+ * Atomically replace the provider-history snapshot for a thread: the new file
+ * is written beside the old one and renamed over it, so a crash leaves either
+ * version whole. The write is asynchronous and in pieces, so a large history
+ * does not hold main for the whole serialize-and-write.
+ */
 export function saveAgentHistory(
   projectId: string,
   threadId: string,
-  messages: LLMMessage[],
+  messages: readonly LLMMessage[],
 ): Promise<void> {
-  return runSerialized(queueKey(projectId), () => {
-    // Images a tool produced (video frames) are regenerable from the paths its
-    // text result names, so they never reach the sidecar — see
-    // `stripToolResultImages` for why that matters to file size.
-    writeAgentHistorySnapshot(projectId, threadId, messages)
+  // Images a tool produced (video frames) are regenerable from the paths its
+  // text result names, so they never reach the sidecar — see
+  // `stripToolResultImages` for why that matters to file size. The copy it
+  // returns is taken now, so a caller that goes on to extend its array cannot
+  // change what this save writes while it waits for the queue.
+  const snapshot = stripToolResultImages(messages)
+  return runSerialized(queueKey(projectId), async () => {
+    const dir = threadDir(projectId, threadId)
+    assertStorePath(dir)
+    await fsPromises.mkdir(dir, { recursive: true })
+    await atomicWriteFileAsync(join(dir, AGENT_HISTORY_FILE), agentHistoryFileChunks(snapshot))
+  })
+}
+
+/** Ordered human-steering evidence. These receipts never schedule work. */
+export function appendUserSteeringReceipt(
+  projectId: string,
+  threadId: string,
+  receipt: UserSteeringReceipt,
+): Promise<void> {
+  return runStoreWrite(projectId, async () => {
+    const validated = userSteeringReceiptSchema.parse(receipt)
+    const dir = threadDir(projectId, threadId)
+    if (validated.state === 'applied') {
+      const current = readMeta(dir)
+      if (!current) throw new Error('Cannot settle steering for a missing thread.')
+      // History is already durable. Remove the held item before publishing an
+      // applied receipt, without depending on a connected renderer. Both writes
+      // share the project queue, so an autosave cannot interleave here.
+      const pendingMessages = (current.pendingMessages ?? []).filter(
+        (item) => item.messageId !== validated.messageId,
+      )
+      atomicWriteFile(join(dir, META_FILE), `${JSON.stringify({ ...current, pendingMessages })}\n`)
+      refreshCatalogLine(projectId, threadId)
+    }
+    const path = join(dir, 'user-steering.jsonl')
+    await appendJsonlLine(path, JSON.stringify(validated))
+  })
+}
+
+async function readUserSteeringReceipts(
+  dir: string,
+  skipInvalidLines = false,
+): Promise<UserSteeringReceipt[]> {
+  const raw = await readOrNull(join(dir, 'user-steering.jsonl'), true)
+  if (raw === null) return []
+  return raw
+    .split('\n')
+    .filter((line) => line.trim())
+    .flatMap((line) => {
+      const result = safeJsonParse(line, decodeWithSchema(userSteeringReceiptSchema))
+      if (result === null) {
+        if (skipInvalidLines) return []
+        throw new Error('Cannot read the steering delivery receipts.')
+      }
+      return [result]
+    })
+}
+
+/** A late renderer autosave must not resurrect an already delivered note. */
+async function withoutAppliedSteering(dir: string, meta: ThreadMeta): Promise<ThreadMeta> {
+  const { nativeSteeringRunId: _nativeSteeringRunId, ...durable } = meta
+  if (!durable.pendingMessages?.length) return durable
+  const applied = new Set(
+    (await readUserSteeringReceipts(dir, true))
+      .filter((receipt) => receipt.state === 'applied')
+      .map((receipt) => receipt.messageId),
+  )
+  return {
+    ...durable,
+    pendingMessages: durable.pendingMessages.filter((item) => !applied.has(item.messageId)),
+  }
+}
+
+export function loadUserSteeringReceipts(
+  projectId: string,
+  threadId: string,
+): Promise<UserSteeringReceipt[]> {
+  return runSerialized(queueKey(projectId), () =>
+    readUserSteeringReceipts(threadDir(projectId, threadId)),
+  )
+}
+
+/**
+ * Create a main-owned fork and its provider history as one fresh-target write.
+ *
+ * Unlike {@link saveAgentHistory}, this never targets an existing thread. The
+ * invariant is what lets the renderer request a fork without gaining a general
+ * provider-history replacement capability: even a compromised renderer can
+ * only create a new conversation, never rewrite the context of one that
+ * already owns approvals, automation state, or an accepted prompt.
+ */
+export function createThreadWithAgentHistory(
+  projectId: string,
+  thread: Thread,
+  messages: LLMMessage[],
+  sourceSnapshots: readonly Thread[] = [],
+  providerSource?: { threadId: string; history: readonly LLMMessage[] },
+): Promise<void> {
+  return runStoreWrite(projectId, async () => {
+    for (const snapshot of sourceSnapshots) {
+      if (activeHistoryMutations.has(historyMutationKey(projectId, snapshot.id))) {
+        throw new Error('Fork source history is currently being edited')
+      }
+      const current = await readThread(projectId, snapshot.id)
+      if (!current || !isDeepStrictEqual(current, snapshot)) {
+        throw new Error('Fork source changed while its history was being copied')
+      }
+    }
+    if (providerSource !== undefined) {
+      const raw = safeRead(agentHistoryPath(projectId, providerSource.threadId))
+      const current = raw === null ? [] : (parseAgentHistoryFile(raw) ?? [])
+      if (!isDeepStrictEqual(current, providerSource.history)) {
+        throw new Error('Fork source provider history changed while it was being copied')
+      }
+    }
+    const dir = threadDir(projectId, thread.id)
+    if (existsSync(dir)) throw new Error('Fork target storage already exists')
+    const durable = writeThread(projectId, thread)
+    writeAgentHistorySnapshot(projectId, thread.id, messages)
+    upsertCatalogEntry(projectId, durable)
   })
 }
 
@@ -3963,6 +4848,35 @@ export function clearAgentTurnEpoch(projectId: string, threadId: string): Promis
 /** True when an `agent-history.json` sidecar already exists for the thread. */
 export function agentHistoryExists(projectId: string, threadId: string): Promise<boolean> {
   return runSerialized(queueKey(projectId), () => existsSync(agentHistoryPath(projectId, threadId)))
+}
+
+/**
+ * Require every selected stored user identity to have reached accepted state.
+ * Legacy user messages without a lifecycle line are conservatively accepted;
+ * an explicit `unaccepted` line is never eligible for main-owned fork copying.
+ */
+export function assertAcceptedUserMessageIds(
+  projectId: string,
+  threadId: string,
+  messageIds: readonly string[],
+): Promise<void> {
+  return runSerialized(queueKey(projectId), () => {
+    const dir = threadDir(projectId, threadId)
+    if (readMeta(dir) === null) throw new Error('Fork source thread does not exist')
+    const entries = parseSpineEntries(readSpineForDeletionGuard(dir))
+    const known = messageIdsFromSpine(serializeSpineEntries(entries))
+    const storedUsers = new Set(
+      entries
+        .filter((entry) => entry.line?.type === 'message' && entry.line.role === 'user')
+        .map((entry) => entry.line?.id)
+        .filter(isDefined),
+    )
+    for (const messageId of messageIds) {
+      if (!storedUsers.has(messageId) || known.userStates.get(messageId) === 'unaccepted') {
+        throw new Error('A fork can copy only accepted user messages')
+      }
+    }
+  })
 }
 
 // --- External ACP session sidecar -------------------------------------------
