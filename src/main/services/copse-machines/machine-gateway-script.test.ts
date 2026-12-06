@@ -141,7 +141,12 @@ function ask(port: number, request: string): Promise<string> {
     socket.on('close', () => {
       resolve(answer)
     })
-    socket.on('error', reject)
+    // A gateway that turns the client away may reset the connection before
+    // or while the request is written: it answered what came before.
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ECONNRESET' || error.code === 'EPIPE') resolve(answer)
+      else reject(error)
+    })
     socket.write(request)
   })
 }
