@@ -122,6 +122,8 @@ export interface CopseMachinesClient {
    * swept, or near its end time), each once: taking them clears them.
    */
   takeThreadNotices(): Promise<CopseThreadNotice[]>
+  /** Hear when a thread starts or stops moving: where threads are may have changed. */
+  onThreadsChanged(callback: () => void): () => void
 }
 
 /** What a notice main kept for a thread says, naming the thread. */

@@ -1043,7 +1043,9 @@ Rules every step keeps:
      thread (`oneHandAtATime`), and each reads the placement afresh when its turn comes; a
      machine going away runs a thread's move back and the let-go after it as one hand. So a
      second bring-back finds the thread here and does nothing. `handOffInFlight` tells the
-     placements list, which the menu greys by.
+     placements list, which the menu greys by. Each hand's start and end is pushed to the
+     window (`copse-machines:threads-changed`), so one main starts on its own (the launch's
+     resume, the sweep) shows without the window having to look again.
    - **What runs there.** Once the machine is reached, and before anything is copied, the
      move asks the machine's worker whether it could run the thread's turns
      (`SshTurnHosts.turnCannotRun`, the check each SSH turn makes): its model or the

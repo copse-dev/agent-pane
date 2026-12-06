@@ -3353,6 +3353,13 @@
           1
         ]
       },
+      "copse-machines:threads-changed": {
+        "api": "copseMachines.onThreadsChanged",
+        "args": [
+          0,
+          0
+        ]
+      },
       "deep-links:open-thread": {
         "api": "deepLinks.onOpenThread",
         "args": [
