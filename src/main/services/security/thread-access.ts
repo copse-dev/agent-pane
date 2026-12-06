@@ -2,6 +2,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { threadAccessApproval } from '@shared/approval-copy.ts'
 import { getActiveRunThread } from '../active-run-identity.ts'
 import { currentThreadExecutionContext } from '../thread-execution-context-store.ts'
+import type { ApprovalRequest } from '../approval.ts'
 import { getSetting, updateSetting } from '../storage/settings.ts'
 
 export type ThreadAccess = 'read' | 'send' | 'orchestrate'
@@ -38,13 +39,44 @@ export function threadAccessFromCause(cause: string | undefined): ThreadAccess |
   }
 }
 
+/** The approval that asks for a thread access: the app's own wording and identity. */
+export function threadAccessRequest(access: ThreadAccess): ApprovalRequest {
+  return {
+    ...threadAccessApproval(access),
+    type: 'mcp',
+    cause:
+      access === 'read'
+        ? 'thread-read-access'
+        : access === 'send'
+          ? 'thread-send-access'
+          : 'thread-orchestration-access',
+    scope: `thread-${access}`,
+    subject: `thread-${access}-access`,
+  }
+}
+
+/** How often a thread's access was revoked: read before asking, for {@link grantThreadAccess}. */
+export function threadAccessRevision(threadId: string, access: ThreadAccess): number {
+  return revisions.get(`${threadId}:${access}`) ?? 0
+}
+
 /**
  * Record a grant the user gave in this app's window for a thread whose turn
  * runs elsewhere (the turn host, `docs/plans/local-turn-worker.md` H6): that
- * process cannot save it, as no grant is taken from its writes.
+ * process cannot save it, as no grant is taken from its writes. A revoke
+ * since `revision` was read wins, as it does for {@link ensureThreadAccess}.
  */
-export async function grantThreadAccess(threadId: string, access: ThreadAccess): Promise<void> {
-  await updateSetting<string[]>(keys[access], [], (grants) => [...new Set([...grants, threadId])])
+export async function grantThreadAccess(
+  threadId: string,
+  access: ThreadAccess,
+  revision: number,
+): Promise<boolean> {
+  const current = (): boolean => threadAccessRevision(threadId, access) === revision
+  if (!current()) return false
+  await updateSetting<string[]>(keys[access], [], (grants) =>
+    current() ? [...new Set([...grants, threadId])] : grants,
+  )
+  return current() && hasThreadAccess(threadId, access)
 }
 
 export async function ensureThreadAccess(
@@ -59,21 +91,7 @@ export async function ensureThreadAccess(
   // The approval service coalesces prompts while tracking each caller's signal.
   // Sharing a Promise here would let one caller's cancellation deny its siblings.
   const { requestApproval } = await import('../approval.ts')
-  const { approved } = await requestApproval(
-    {
-      ...threadAccessApproval(access),
-      type: 'mcp',
-      cause:
-        access === 'read'
-          ? 'thread-read-access'
-          : access === 'send'
-            ? 'thread-send-access'
-            : 'thread-orchestration-access',
-      scope: `thread-${access}`,
-      subject: `thread-${access}-access`,
-    },
-    signal,
-  )
+  const { approved } = await requestApproval(threadAccessRequest(access), signal)
   if (!approved || signal?.aborted || (revisions.get(key) ?? 0) !== revision) return false
   await updateSetting<string[]>(keys[access], [], (grants) =>
     signal?.aborted || (revisions.get(key) ?? 0) !== revision

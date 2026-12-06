@@ -24,8 +24,13 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
-import { grantThreadAccess, threadAccessFromCause } from '../security/thread-access.ts'
-import { threadAccessApproval } from '@shared/approval-copy.ts'
+import {
+  grantThreadAccess,
+  threadAccessFromCause,
+  threadAccessRequest,
+  threadAccessRevision,
+  type ThreadAccess,
+} from '../security/thread-access.ts'
 import {
   namesOwners,
   refusesHostChange,
@@ -315,19 +320,37 @@ export async function askHostTurnApproval(
   signal: AbortSignal,
 ): Promise<HostApprovalAnswer> {
   const access = threadAccessFromCause(request.cause)
-  const asked = access === null ? request : { ...request, ...threadAccessApproval(access) }
-  const answer = await askForHost(owner, asHostTurnAsks(asked), signal)
-  if (
-    access !== null &&
-    answer.approved &&
-    (answer.resolution ?? 'user') === 'user' &&
-    !signal.aborted
-  )
-    await grantThreadAccess(owner.threadId, access)
+  if (access !== null) return askHostThreadAccess(owner, access, request, signal)
+  const answer = await askForHost(owner, asHostTurnAsks(request), signal)
   return hostApprovalAnswerHere({
     ...answer,
     remember: keepsChatGrant(request) && answer.remember,
   })
+}
+
+/**
+ * A host turn asks for another thread's access. The dialog is the app's own,
+ * built as {@link ensureThreadAccess} builds it, with nothing of the host's
+ * text, and the grant is saved here only for the user's own Allow.
+ */
+async function askHostThreadAccess(
+  owner: { projectId: string; threadId: string },
+  access: ThreadAccess,
+  request: ApprovalRequest,
+  signal: AbortSignal,
+): Promise<HostApprovalAnswer> {
+  const revision = threadAccessRevision(owner.threadId, access)
+  const asked: ApprovalRequest = {
+    ...threadAccessRequest(access),
+    ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
+  }
+  const answer = await askForHost(owner, asked, signal)
+  const allowed =
+    answer.approved &&
+    (answer.resolution ?? 'user') === 'user' &&
+    !signal.aborted &&
+    (await grantThreadAccess(owner.threadId, access, revision))
+  return hostApprovalAnswerHere({ ...answer, approved: allowed, remember: false })
 }
 
 /** What of the window's answer goes back to the host, which logs it. */
