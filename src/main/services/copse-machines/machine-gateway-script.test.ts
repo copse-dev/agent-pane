@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer, isIP, type Server, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { runInNewContext } from 'node:vm'
@@ -268,6 +268,85 @@ describe('machine gateway', () => {
       assert.match(answer, /^HTTP\/1.1 403/)
     } finally {
       reloading.child.kill()
+    }
+  })
+})
+
+/** A non-loopback IPv4 address of this computer, to stand in for the worker's network. */
+const sharedAddress = Object.values(networkInterfaces())
+  .flatMap((entries) => entries ?? [])
+  .find((entry) => !entry.internal && entry.family === 'IPv4')?.address
+
+describe(
+  'machine gateway SSH from the worker network',
+  { skip: sharedAddress === undefined },
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-gateway-shared-'))
+    let echo: { server: Server; port: number }
+    let gateway: Gateway
+
+    before(async () => {
+      echo = await startEcho()
+      // The worker is on the gateway's own network here, as the worker's network is in a machine.
+      gateway = await startGateway(dir, sharedAddress ?? '', echo.port, [])
+    })
+
+    after(() => {
+      gateway.child.kill()
+      echo.server.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('refuses SSH arriving on the network it shares with the worker', async () => {
+      const reply = await new Promise<string>((resolve) => {
+        const socket = connect(gateway.sshPort, sharedAddress ?? '')
+        let answer = ''
+        socket.on('data', (chunk: Buffer) => {
+          answer += chunk.toString('utf8')
+        })
+        socket.on('close', () => {
+          resolve(answer)
+        })
+        socket.on('error', () => {})
+        socket.write('SSH-2.0-test\r\n')
+      })
+      assert.equal(reply, '')
+      await gateway.logged((event) => event['kind'] === 'refused-ssh-client')
+    })
+  },
+)
+
+describe('machine gateway without its worker', () => {
+  it('stops, exiting 0 so the container stays stopped, once the worker has been gone three checks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-gateway-alone-'))
+    try {
+      const script = join(dir, 'gateway.cjs')
+      writeFileSync(script, MACHINE_GATEWAY_SCRIPT)
+      writeFileSync(join(dir, 'egress.json'), '[]')
+      const child = spawn(process.execPath, [script], {
+        env: {
+          ...process.env,
+          COPSE_EGRESS_RULES: join(dir, 'egress.json'),
+          COPSE_SSH_LISTEN: '0',
+          COPSE_PROXY_LISTEN: '0',
+          COPSE_SSH_TARGET: 'worker.invalid:22',
+          COPSE_WORKER_CHECK_MS: '10',
+        },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      })
+      const lines: string[] = []
+      createInterface({ input: child.stdout }).on('line', (line) => lines.push(line))
+      const code = await new Promise<number | null>((resolve) => {
+        child.on('exit', (exitCode) => {
+          resolve(exitCode)
+        })
+      })
+      assert.equal(code, 0)
+      assert.ok(
+        lines.some((line) => line.includes('"kind":"stopping"') && line.includes('worker gone')),
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

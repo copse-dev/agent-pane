@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { ipcMain } from 'electron'
+import { ipcMain, Notification } from 'electron'
 import { z } from 'zod'
 import type {
   CopseMachineRefusal,
@@ -24,6 +24,17 @@ const machineId = z.string().regex(/^[a-z0-9]{8,32}$/)
 const zMachineId = z.tuple([machineId])
 const zMachineRule = z.tuple([machineId, z.string().min(3).max(260)])
 const ENABLED_SETTING = 'copseMachinesEnabled'
+
+/**
+ * Quitting with a machine running says so (R8 step 3): the machine is not
+ * stopped by a quit, and holds its own idle and lifetime limits.
+ */
+export async function noticeCopseMachinesOnQuit(userDataPath: string): Promise<void> {
+  if (!getSetting<boolean>(ENABLED_SETTING, false)) return
+  const body = await copseMachinesFor(userDataPath).quitNotice()
+  if (body === null || !Notification.isSupported()) return
+  new Notification({ title: 'Copse machine still running', body, silent: true }).show()
+}
 
 function errorText(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
@@ -103,6 +114,8 @@ export function createCopseMachinesHandlers<Sender>(
     if (!(await deps.dockerReachable())) {
       return { enabled: true, docker: false, machines: recorded(), orphans: [] }
     }
+    // A machine past its lifetime has stopped itself. It is not removed here:
+    // its work stays on it until the user tears it down, which asks first.
     const [machines, orphans] = await Promise.all([service.status(), service.orphans()])
     return { enabled: true, docker: true, machines, orphans }
   }

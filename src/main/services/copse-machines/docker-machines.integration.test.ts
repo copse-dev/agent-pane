@@ -148,6 +148,56 @@ describe('a Copse machine on Docker', { skip: !E2E }, () => {
       )
       assert.equal(direct, 'no route')
 
+      // The watchdog holds the limits on the machine, and a machine that stops itself stays stopped.
+      const worker = `copse-m-${record.id}-worker`
+      // Docker's init is PID 1, so orphaned processes are reaped, and the watchdog runs under it.
+      const { stdout: pid1 } = await execFileAsync('docker', [
+        'exec',
+        worker,
+        'cat',
+        '/proc/1/cmdline',
+      ])
+      assert.match(pid1, /docker-init/)
+      const { stdout: watchdog } = await execFileAsync('docker', [
+        'exec',
+        worker,
+        'sh',
+        '-c',
+        'for child in $(cat /proc/1/task/1/children); do tr "\\0" " " < /proc/$child/cmdline; done',
+      ])
+      assert.match(watchdog, /watchdog\.cjs/)
+      // An orphan (a background job whose parent exited) is reaped, not left a zombie.
+      await execFileAsync('docker', ['exec', worker, 'sh', '-c', '(sleep 0.2 &) ; exit 0'])
+      await execFileAsync('docker', ['exec', worker, 'sleep', '1'])
+      const { stdout: zombies } = await execFileAsync('docker', [
+        'exec',
+        worker,
+        'sh',
+        '-c',
+        'grep -l "^State:.*Z" /proc/[0-9]*/status || true',
+      ])
+      assert.equal(zombies.trim(), '', 'no zombie processes')
+      const { stdout: env } = await execFileAsync('docker', [
+        'inspect',
+        '--format',
+        '{{json .Config.Env}}',
+        worker,
+      ])
+      assert.ok(env.includes(`COPSE_ENDS_AT=${String(record.endsAt)}`), env)
+      await execFileAsync('docker', ['exec', worker, 'kill', '-TERM', '1'])
+      await execFileAsync('docker', ['wait', worker])
+      const { stdout: after } = await execFileAsync('docker', [
+        'inspect',
+        '--format',
+        '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}',
+        worker,
+      ])
+      assert.equal(after.trim(), 'exited 0 0')
+      // The app sees that the machine stopped itself.
+      const [shown] = await machines.status()
+      assert.equal(shown?.state, 'stopped')
+      assert.equal(await machines.quitNotice(), null)
+
       await machines.teardown(record.id)
       assert.deepEqual(await listDockerMachines(profileIdFor(dir)), [])
     },
