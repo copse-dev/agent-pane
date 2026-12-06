@@ -89,7 +89,12 @@ export interface ReleaseDispatchContext {
   owner: string
   repo: string
   log: (message: string) => void
+  /** Waits between record-write attempts; defaults to a real timer. */
+  wait?: (ms: number) => Promise<void>
 }
+
+/** Attempts at writing the dispatch record, and the back-off before each retry. */
+const RECORD_RETRY_DELAYS_MS = [2000, 4000]
 
 function field(value: unknown, key: string): unknown {
   if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) return undefined
@@ -295,19 +300,46 @@ export async function startReleaseBuild(
     ref: tag,
     inputs: { tag },
   })
-  // Recorded after the dispatch, so a failed dispatch is retried. If this write
-  // fails the job reports it, and a re-run finds the dispatched run instead.
-  await ctx.github.rest.repos.createCommitStatus({
-    owner: ctx.owner,
-    repo: ctx.repo,
-    sha,
-    state: 'success',
-    context: RELEASE_DISPATCH_CONTEXT,
-    description: `Dispatched Release (macOS) for ${tag}`,
-    target_url: key,
-  })
+  await recordDispatch(ctx, sha, tag, key)
   ctx.log(`Dispatched Release (macOS) for ${tag}.`)
   return 'started'
+}
+
+/**
+ * Writes the dispatch record. It is written after the dispatch, so a failed
+ * dispatch is retried. Once the dispatch has happened, the record is what stops
+ * an evaluation queued behind this one from dispatching again while the run
+ * list has not caught up, so a failed write is retried with a short back-off
+ * (which also gives the run list time to show the new run) before the job gives
+ * up and reports. If every attempt fails, a re-run finds the dispatched run.
+ */
+async function recordDispatch(
+  ctx: ReleaseDispatchContext,
+  sha: string,
+  tag: string,
+  key: string,
+): Promise<void> {
+  const wait =
+    ctx.wait ?? ((ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)))
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await ctx.github.rest.repos.createCommitStatus({
+        owner: ctx.owner,
+        repo: ctx.repo,
+        sha,
+        state: 'success',
+        context: RELEASE_DISPATCH_CONTEXT,
+        description: `Dispatched Release (macOS) for ${tag}`,
+        target_url: key,
+      })
+      return
+    } catch (error) {
+      const delay = RECORD_RETRY_DELAYS_MS[attempt]
+      if (delay === undefined) throw error
+      ctx.log(`Could not record the dispatch for ${tag}; retrying in ${String(delay)} ms.`)
+      await wait(delay)
+    }
+  }
 }
 
 /**

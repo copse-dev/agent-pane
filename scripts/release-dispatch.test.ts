@@ -44,7 +44,8 @@ interface Fake {
   ciError?: { status: number }
   /** The commit's statuses, shared between contexts to model later evaluations. */
   statuses?: Status[]
-  statusWriteError?: boolean
+  /** How many record writes fail before one succeeds. */
+  statusWriteFailures?: number
 }
 
 interface Calls {
@@ -59,10 +60,13 @@ function context(fake: Fake): {
   ctx: ReleaseDispatchContext
   calls: Calls
   logs: string[]
+  waits: number[]
   statuses: Status[]
 } {
   const calls: Calls = { refs: [], tags: [], dispatches: [], runLookups: [], jobLookups: [] }
   const logs: string[] = []
+  const waits: number[] = []
+  let failedWrites = 0
   const statuses = fake.statuses ?? []
   const text =
     fake.packageJson === undefined
@@ -85,7 +89,10 @@ function context(fake: Fake): {
         },
         createCommitStatus: ({ sha, state, context: name, description, target_url }) => {
           assert.equal(sha, SHA)
-          if (fake.statusWriteError) return Promise.reject(new Error('status API'))
+          if ((fake.statusWriteFailures ?? 0) > failedWrites) {
+            failedWrites += 1
+            return Promise.reject(new Error('status API'))
+          }
           statuses.push({ context: name, state, description, target_url, creator: ACTIONS_BOT })
           return Promise.resolve({})
         },
@@ -129,7 +136,17 @@ function context(fake: Fake): {
     },
   }
   return {
-    ctx: { github, owner: 'copse-dev', repo: 'agent-pane', log: (m) => logs.push(m) },
+    ctx: {
+      github,
+      owner: 'copse-dev',
+      repo: 'agent-pane',
+      log: (m) => logs.push(m),
+      wait: (ms): Promise<void> => {
+        waits.push(ms)
+        return Promise.resolve()
+      },
+    },
+    waits,
     calls,
     logs,
     statuses,
@@ -330,11 +347,26 @@ describe('startReleaseBuild', () => {
       assert.deepEqual(calls.dispatches, [], JSON.stringify(fake))
     }
     await assert.rejects(startReleaseBuild(context({}).ctx, 'v1.2.3', 'v1.2.3', CI))
-    // The dispatch happened, so the job fails and reports; a re-run then finds
-    // the dispatched run in the run list.
-    const unrecorded = context({ statusWriteError: true })
+    // Every write attempt failed after the dispatch, so the job fails and
+    // reports; a re-run then finds the dispatched run in the run list.
+    const unrecorded = context({ statusWriteFailures: Number.POSITIVE_INFINITY })
     await assert.rejects(startReleaseBuild(unrecorded.ctx, SHA, 'v1.2.3', CI), /status API/)
     assert.equal(unrecorded.calls.dispatches.length, 1)
+    assert.deepEqual(unrecorded.waits, [2000, 4000], 'three attempts, backing off between them')
+  })
+
+  it('retries a failed record write, so a queued evaluation still sees the record', async () => {
+    // The dispatch succeeded but the first write of its record failed. An
+    // evaluation queued behind this one would otherwise find neither the record
+    // nor (while the run list lags) the new run, and dispatch the tag again.
+    const statuses: Status[] = []
+    const first = context({ statuses, statusWriteFailures: 1 })
+    assert.equal(await startReleaseBuild(first.ctx, SHA, 'v1.2.3', CI), 'started')
+    assert.deepEqual(first.waits, [2000])
+    assert.match(first.logs.join('\n'), /Could not record the dispatch for v1\.2\.3; retrying/)
+    const queued = context({ statuses })
+    assert.equal(await startReleaseBuild(queued.ctx, SHA, 'v1.2.3', CI), 'already-started')
+    assert.equal(first.calls.dispatches.length + queued.calls.dispatches.length, 1)
   })
 })
 
