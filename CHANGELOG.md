@@ -8,6 +8,10 @@ released — rather than copying every published entry.
 
 ## Unreleased
 
+- On Linux without a desktop keyring service, Copse no longer offers to remember
+  a remote desktop password and then fails to save it. It now says from the
+  start that your login is used for that connection only.
+
 ## 0.1.0-beta.17
 
 - Screen readers now announce the Settings dialog by name when it opens.

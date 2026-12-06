@@ -31,6 +31,8 @@ const HEADER_BYTES = KEYRING_CIPHER_MAGIC.length + IV_BYTES + TAG_BYTES
  * Where the data key lives. `read` returns the stored key (base64) or `null`
  * when none has been created yet, and throws when the keyring itself cannot be
  * reached — a locked Linux keyring, no D-Bus session, a denied Keychain ACL.
+ * `write` throws when the keyring will not store the key, which can be true
+ * even of a keyring whose `read` just succeeded.
  */
 export interface DataKeyStore {
   read(): string | null
@@ -59,27 +61,48 @@ export function createKeyringCipher(
 ): SecretCipher {
   const retryMs = options.unavailableRetryMs ?? 30_000
   const now = options.now ?? Date.now
-  // The key never changes once created, so one successful read is sticky. A
+  // The key never changes once created, so one successful probe is sticky. A
   // failed probe is remembered briefly: availability is consulted on render
   // paths, and a Secret Service round-trip per call would be far too slow —
   // but a keyring that unlocks a minute later must become usable without a
   // restart, so the negative verdict expires.
   let key: Buffer | null = null
+  // The keyring has no compare-and-set. Processes that start together — each
+  // `copse --acp` client spawns its own, outside the single-instance lock — can
+  // all find it empty, each write a key, and leave only the last one stored. A
+  // key generated here is therefore re-read at its first use, and the stored
+  // key wins, so no process seals secrets with a key a restart cannot load.
+  let keyGeneratedHere = false
   let unavailableUntil = 0
+
+  function decodeKey(stored: string): Buffer {
+    const bytes = Buffer.from(stored, 'base64')
+    if (bytes.length !== KEY_BYTES) throw new Error('stored data key has the wrong length')
+    return bytes
+  }
 
   function loadKey(create: boolean): Buffer | null {
     if (key) return key
     const stored = store.read()
     if (stored !== null) {
-      const bytes = Buffer.from(stored, 'base64')
-      if (bytes.length !== KEY_BYTES) throw new Error('stored data key has the wrong length')
-      key = bytes
+      key = decodeKey(stored)
       return key
     }
     if (!create) return null
     const fresh = randomBytes(KEY_BYTES)
     store.write(fresh.toString('base64'))
     key = fresh
+    keyGeneratedHere = true
+    return key
+  }
+
+  /** The key to seal or open with: one generated here yields to the stored key. */
+  function keyForUse(create: boolean): Buffer | null {
+    const held = loadKey(create)
+    if (!held || !keyGeneratedHere) return held
+    const stored = store.read()
+    if (stored !== null) key = decodeKey(stored)
+    keyGeneratedHere = false
     return key
   }
 
@@ -88,8 +111,14 @@ export function createKeyringCipher(
       if (key) return true
       if (now() < unavailableUntil) return false
       try {
-        // Reachability is what matters; a missing key is created on first write.
-        store.read()
+        // Hold the data key, creating it if absent: a keyring that can be read
+        // may still refuse the first write. Linux's native keyring without a
+        // Secret Service falls back to kernel keyutils, which reads a missing
+        // item as empty, refuses to store it (AccessDenied) and fails every
+        // read after that. A read-only probe said "available" there until the
+        // first secret was saved and "unavailable" ever after, so a screen that
+        // asked before that save offered storage it could not deliver.
+        loadKey(true)
         return true
       } catch {
         unavailableUntil = now() + retryMs
@@ -97,7 +126,7 @@ export function createKeyringCipher(
       }
     },
     encryptString(plainText: string): Buffer {
-      const dataKey = loadKey(true)
+      const dataKey = keyForUse(true)
       if (!dataKey) throw new Error('no data key')
       const iv = randomBytes(IV_BYTES)
       const cipher = createCipheriv('aes-256-gcm', dataKey, iv)
@@ -107,7 +136,7 @@ export function createKeyringCipher(
     },
     decryptString(encrypted: Buffer): string {
       if (!isKeyringCipherBlob(encrypted)) throw new Error('not a keyring-cipher blob')
-      const dataKey = loadKey(false)
+      const dataKey = keyForUse(false)
       if (!dataKey) throw new Error('no data key in the keyring')
       let offset = KEYRING_CIPHER_MAGIC.length
       const iv = encrypted.subarray(offset, (offset += IV_BYTES))
@@ -151,9 +180,9 @@ export function createMigratingCipher(
       try {
         if (primary.isEncryptionAvailable()) return primary.encryptString(plainText)
       } catch (error) {
-        // A successful read probe does not prove the keyring will permit a
-        // first write. Preserve the existing safeStorage availability contract
-        // when creation is denied or the keyring locks between the two calls.
+        // The keyring cipher holds its data key once it reports available, but
+        // any primary can still fail between the check and the write. Preserve
+        // the existing safeStorage availability contract when it does.
         primaryFailure = { error }
       }
       if (legacy?.isEncryptionAvailable()) return legacy.encryptString(plainText)
