@@ -35,8 +35,8 @@ to the shared chat. A new shell in Swift or GTK would rebuild the window, bridge
 allowlist work the Tauri prototype has done, for one platform at a time. The Electron app in
 the same client-only mode is a by-product of this plan (step 1), not an alternative to it.
 
-Which engine the Tauri shell draws with (the patched Servo runtime it uses today, or Tauri's
-system webview) is open (question 1 below). Steps 1 to 4 do not depend on it.
+The Tauri shell draws with Tauri's system webview, not the patched Servo runtime the
+prototype uses (decision 1 below). Servo stays its own track.
 
 ## What the shell is
 
@@ -94,10 +94,10 @@ From the 90 non-test files under `src/main` that import `electron`, and the shim
 | Open a link, show in folder, trash                                                                                                                        | `shell.*`                                                              | `open` / `xdg-open` from the sidecar; trash does nothing                                                         | Open and show **stay in the sidecar**; trash becomes **shell native**.                                                                                                                |
 | Terminals (`terminal-service.ts`, node-pty)                                                                                                               | Main; they end with the app                                            | Same                                                                                                             | **Stays in the sidecar** and ends with the shell, as in Electron. Agent commands already run in the host.                                                                             |
 | Git reads for the diff panel, branches, PRs                                                                                                               | Main (`git-service.ts`, `gh-handlers.ts`)                              | Same                                                                                                             | **Stays in the sidecar.** Git a turn does runs in the host already.                                                                                                                   |
-| MCP servers and plugins                                                                                                                                   | Settings in main; the host boots MCP for its turns                     | Same                                                                                                             | MCP for turns stays in the host, editing in the sidecar. A plugin with its own runtime makes the host refuse the turn (`pluginRuntimes`); the shell says why (question 3).            |
-| ChatGPT-plan models, remote agents                                                                                                                        | Main, since the host says it cannot run them                           | Same                                                                                                             | **Refused in the shell** until the host can run them (question 3).                                                                                                                    |
+| MCP servers and plugins                                                                                                                                   | Settings in main; the host boots MCP for its turns                     | Same                                                                                                             | MCP for turns stays in the host, editing in the sidecar. A plugin with its own runtime makes the host refuse the turn (`pluginRuntimes`); the shell says why (decision 3).            |
+| ChatGPT-plan models, remote agents                                                                                                                        | Main, since the host says it cannot run them                           | Same                                                                                                             | **Refused in the shell** until the host can run them (decision 3).                                                                                                                    |
 | The agent's browser tool, the browser pane, canvas previews                                                                                               | Electron web contents (`services/browser/session-manager.ts`)          | Not available                                                                                                    | **Out of scope**: they need Chromium. The pane is hidden in the shell. The host's hello does not yet say whether it has the browser tool; step 1 adds that.                           |
-| Updater                                                                                                                                                   | `electron-updater` (macOS)                                             | Stub                                                                                                             | **Out of scope** while the shell is a developer build (question 4). A host of another version retires as today (`local-turn-worker.md` decision 6).                                   |
+| Updater                                                                                                                                                   | `electron-updater` (macOS)                                             | Stub                                                                                                             | **Out of scope** while the shell is a developer build (decision 4). A host of another version retires as today (`local-turn-worker.md` decision 6).                                   |
 | Global shortcuts                                                                                                                                          | `globalShortcut`                                                       | No-op                                                                                                            | **Out of scope.**                                                                                                                                                                     |
 
 ## Native confirmations stay native
@@ -272,9 +272,7 @@ and never settled by any frame the WebSocket client sends.
 
 ### 5. The windowed shell, driven
 
-- WebDriver for the shell's webview: Servo's `webdriver_server` wired through
-  tauri-runtime-servo (the migration plan's "single highest-value next step"), or
-  `tauri-driver` if question 1 moves the shell to the system webview.
+- WebDriver for the shell's system webview through `tauri-driver` (WebKitGTK on Linux).
 - A Linux CI job runs the pinned shell under Xvfb against the built sidecar.
 - What the shell does not offer is hidden or says why: the browser pane, protected prompt
   review, and models the host refuses.
@@ -323,23 +321,17 @@ every pull request; the windowed run is the gate.
   clients write the same stores. Step 3's gate covers Linux and macOS; Windows has no
   `SingletonLock` file and the host already skips schedules there.
 - **A thinner shell than the app.** With the browser pane, protected prompt review and some
-  models missing, the shell is a second-class window until question 3 is settled.
+  models missing, the shell is a second-class window under decision 3.
 
-## Questions for the user
+## Decisions
 
-1. **Which engine?** Keep the patched Servo runtime the prototype uses, or switch the shell to
-   Tauri's system webview (WebKit on macOS and Linux, WebView2 on Windows), which has a
-   working WebDriver on Linux and Windows and none of the memory cost. Recommended: decide
-   before step 5, and try the system webview for this client shell while Servo stays its own
-   track.
-2. **How much CI?** Recommended: the headless gate on every pull request; the windowed Linux
-   gate nightly and on pull requests that touch `src/sidecar/`, `shell-link.ts` or the shell
-   pin; macOS only before a shell release. Shell builds stay in the public tauri-shell
-   repository.
+1. **Engine (user, 6 Dec):** Tauri's system webview (WebKit on macOS and Linux, WebView2 on
+   Windows), driven by `tauri-driver`. The patched Servo runtime stays its own track.
+2. **CI (default):** the headless gate on every pull request; the windowed Linux gate nightly
+   and on pull requests that touch `src/sidecar/`, `shell-link.ts` or the shell pin; macOS
+   only before a shell release. Shell builds stay in the public tauri-shell repository.
 3. **Turns the host cannot run yet** (ChatGPT-plan sign-in, remote agents, models from a
-   plugin with its own runtime, the agent's browser tool). Recommended: refuse them in the
-   shell with a clear message now, and move each into the host as its own follow-up, rather
-   than holding R11 until all of them are there.
-4. **Who gets the shell?** Recommended: a developer build (`pnpm servo`) through R11.
-   Packaging, signing, the updater and a public download are a later phase, once questions 1
-   and 3 are settled.
+   plugin with its own runtime, the agent's browser tool) **(default):** the shell refuses
+   them with a clear message now, and each moves into the host as its own follow-up.
+4. **Who gets the shell (default):** a developer build through R11. Packaging, signing, the
+   updater and a public download are a later phase.
