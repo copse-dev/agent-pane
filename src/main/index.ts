@@ -1426,9 +1426,14 @@ app
       const deps = threadHandOff()
       return deps === null ? [] : bringThreadsBackFrom(deps, hostId, options)
     }, unparkPlacement)
-    // What happened to a thread while nobody watched shows natively too; the
-    // window shows it once it looks.
+    // What happened to a thread while nobody watched shows natively, and the
+    // window shows it once it looks. A window in front shows it only as its
+    // toast, once: it is told to look now.
     onThreadHandOffNotice((notice) => {
+      if (!win.isDestroyed() && win.isFocused()) {
+        win.webContents.send('copse-machines:threads-changed')
+        return
+      }
       if (!Notification.isSupported()) return
       new Notification({ title: 'Copse machine', body: notice.text, silent: true }).show()
     })
@@ -1881,6 +1886,8 @@ app
               reviewed,
               // The host runs its own commands, which the app does not confine.
               { ...(await turnNeeds(projectId, threadId, payload.model)), sandbox: false },
+              // A moved thread's turn the machine cannot run is refused with why.
+              { placed: onSshHost.placed },
             )) === 'host'
           : false
       // A thread moved to a machine lives there: running it here would fork it.

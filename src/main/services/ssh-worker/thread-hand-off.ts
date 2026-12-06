@@ -68,7 +68,10 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
   /** Record the placement; marks the thread's provider history as the machine's. */
   record: (placement: ThreadPlacement) => Promise<void>
   setPhase: (projectId: string, threadId: string, phase: ThreadPlacementPhase) => Promise<void>
-  forget: (projectId: string, threadId: string) => Promise<void>
+  /** Forget the placement; `leftOn` is the machine a let-go leaves the thread's copy on. */
+  forget: (projectId: string, threadId: string, leftOn?: string) => Promise<void>
+  /** Whether a let-go left the thread's copy on that machine, with what it did there since. */
+  leftOn: (projectId: string, threadId: string, hostId: string) => boolean
   /** Make the thread's checkout folder there; resolves its real path. */
   prepareRoot: (
     host: ReachedHost<Connection, Node>,
@@ -154,6 +157,8 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
 export type HandOffResult = { ok: true; notice?: string } | { ok: false; error: string }
 
 const BUSY = 'Wait for this thread’s turn, and anything due to wake it, to finish, then try again.'
+const LEFT_ON_MACHINE =
+  'Copse let go of this thread on that machine, and what the machine did since then stays there. Moving the thread there again would replace it, so move it to another Copse machine.'
 const FORKED =
   'This thread went on both here and on the machine, so the two copies differ. Let go of the machine to keep the copy on this computer.'
 
@@ -226,7 +231,10 @@ export function handOffInFlight(projectId: string, threadId: string): boolean {
  * checks again, so this is what to say before asking the user anything.
  */
 export async function whyNotMoveThread(
-  deps: Pick<ThreadHandOffDependencies, 'placements' | 'isMachine' | 'cannotMove' | 'busyHere'>,
+  deps: Pick<
+    ThreadHandOffDependencies,
+    'placements' | 'isMachine' | 'leftOn' | 'cannotMove' | 'busyHere'
+  >,
   projectId: string,
   threadId: string,
   hostId: string,
@@ -235,6 +243,8 @@ export async function whyNotMoveThread(
   if (placements.some((entry) => entry.projectId === projectId && entry.threadId === threadId))
     return 'Bring this thread back to this computer before moving it again.'
   if (!deps.isMachine(hostId)) return 'Threads move only to a Copse machine.'
+  // Moving there again would replace what the let-go said stays there.
+  if (deps.leftOn(projectId, threadId, hostId)) return LEFT_ON_MACHINE
   // The worker there sees one checkout per project: one placed thread each.
   if (placements.some((entry) => entry.projectId === projectId && entry.hostId === hostId))
     return 'Another thread of this project is on that machine. Bring it back first.'
@@ -281,9 +291,10 @@ async function moveNow<Connection, Node>(
       if (root !== null) await deps.clearRoot(host, project.id, threadId).catch(() => undefined)
     }
     try {
-      // A copy an earlier let-go left there is stale: the thread is not
-      // placed, so this computer's copy is the writer. One a turn there
-      // still holds stays, and the seed says so.
+      // A copy left there earlier (a move that did not finish) is stale: the
+      // thread is not placed, so this computer's copy is the writer. One a
+      // turn there still holds stays, and the seed says so. A let-go's copy
+      // is never replaced: such a move was refused above.
       await deps.retire(host, project.id, threadId).catch(() => undefined)
       root = await deps.prepareRoot(host, project.id, threadId)
       carried = await deps.carryIn(host, project, threadId, root)
@@ -406,13 +417,14 @@ async function bringBackNow<Connection, Node>(
 async function forgetPlacement(
   deps: Pick<ThreadHandOffDependencies, 'forget' | 'unpark' | 'log'>,
   placed: ThreadPlacement,
+  leftOn?: string,
 ): Promise<string | null> {
   const kept =
     placed.checkout?.back === undefined
       ? await deps.unpark(placed).catch((error: unknown) => failed(error))
       : null
   if (kept !== null) deps.log(`[hand-off] ${placed.threadId}: ${kept}`)
-  await deps.forget(placed.projectId, placed.threadId)
+  await deps.forget(placed.projectId, placed.threadId, leftOn)
   return kept
 }
 
@@ -432,7 +444,7 @@ export function letThreadGo(
       .find((entry) => entry.projectId === projectId && entry.threadId === threadId)
     if (placed === undefined) return { ok: true }
     if (deps.busyHere(projectId, threadId)) return { ok: false, error: BUSY }
-    const kept = await forgetPlacement(deps, placed)
+    const kept = await forgetPlacement(deps, placed, placed.hostId)
     deps.log(`[hand-off] let go of ${threadId} on ${placed.hostId}`)
     return kept === null ? { ok: true } : { ok: true, notice: kept }
   })

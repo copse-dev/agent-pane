@@ -1050,8 +1050,16 @@ Rules every step keeps:
      move asks the machine's worker whether it could run the thread's turns
      (`SshTurnHosts.turnCannotRun`, the check each SSH turn makes): its model or the
      default (a ChatGPT plan or a plugin's model), a coding agent the machine cannot host,
-     or a plugin runtime that is on each refuse the move, saying why. A stale copy an
-     earlier let-go left on the machine is removed before the seed.
+     or a plugin runtime that is on each refuse the move, saying why. After the move,
+     the model or plugins can still change: each turn of a placed thread asks the same,
+     and one the machine's worker cannot run is refused, saying why and to pick another
+     model or bring the thread back, never told the machine could not be reached. The
+     input bar does not grey such a model for a placed thread yet. A stale copy a move
+     that did not finish left on the machine is removed before the seed.
+   - **Moving again after a let-go.** A let-go leaves the thread's copy on the machine,
+     with what it did since its last copy back (`threadsLeftOnMachines`), so a later move
+     of the thread to that same machine is refused, saying to move it to another machine;
+     moving it there would replace that copy. The record goes when the machine goes away.
    - **A machine going away.** Tear down, and with it the sweep of a machine past its end
      time, brings the machine's threads back first and lets go of any that cannot come back;
      so does the sweep's delete of an unrecorded Scaleway server past its end time. "Let go"
@@ -1065,10 +1073,13 @@ Rules every step keeps:
      `BRING_BACK_BEFORE_END_MS` (30 minutes) of its end time, longer than the time between
      sweeps, so one falls in it while Copse is open; each thread is told whether it came
      back. One that cannot (a turn still holds it there) stays placed and is told to come
-     back before then. Differs from the plan: the watchdog itself brings nothing back, and
+     back before then, once for each machine and end time however many sweeps try again;
+     the same words not yet shown for a thread are not kept or told twice. Differs from the plan: the watchdog itself brings nothing back, and
      nothing is brought back while Copse is closed. A Docker machine past its end time
      keeps the thread placed, offering only let-go; an expired Scaleway machine is torn
-     down by the sweep, which lets the thread go and says so.
+     down by the sweep, which lets the thread go and says so. With the Experimental switch
+     off, the sweep still runs over the records while any thread is placed, so a thread on
+     a Docker machine comes back before its end time too.
    - **IPC.** In `createCopseMachinesHandlers`: `copse-machines:move-thread` (behind the
      machines switch), `:bring-thread-back`, `:let-thread-go`, `:thread-placements` and
      `:take-thread-notices` (all work with the switch off, so a thread is never stranded).
@@ -1188,7 +1199,8 @@ Rules every step keeps:
      not reach it. A move or bring-back keeps its progress toast up to 15 minutes and
      adds main's notice to the result. While a move, bring-back or let-go of the thread
      runs, from this menu or in main (the placements' `handing`), its entries are greyed
-     "Moving…".
+     "Moving…". A read of the placements asked for while one is under way (a hand that
+     ended meanwhile) runs once more after it, so the menu never stays "Moving…".
    - **Models.** The move is greyed, and refused in main before the user is asked, for a
      thread whose model (its own, or the default) only this computer runs: a ChatGPT
      plan's, a plugin's, or a remote agent (`whyModelCannotMove`). Main asks the reached
@@ -1199,7 +1211,8 @@ Rules every step keeps:
      on focus, after each move) and after Tear down in Settings, and shows each once as a
      toast naming the thread: where the machine's work went (`copse-from-machine/<t>`),
      where parked changes are kept (`refs/copse/parked/<t>`), and what stayed in the
-     machine's folder.
+     machine's folder. With the window in front, main tells it to look now instead of
+     raising a system notification, so a notice shows once.
    - **Where it runs.** A placed thread's row has a "Machine" badge and the composer a "Runs
      on a Copse machine" chip; a thread coming back shows "Coming back" in both. Both use
      `.ui-badge`, with the explanation in `aria-label` and a tooltip; the chip gives way
