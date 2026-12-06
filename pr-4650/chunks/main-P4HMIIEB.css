@@ -18333,6 +18333,14 @@ dialog.activity-panel-overlay {
   display: grid;
   gap: var(--spacing-sm);
 }
+.ssh-host-machine-note {
+  flex: 1 0 100%;
+  margin: 0;
+}
+.ssh-host-machine-badge {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
 .ssh-host-keys-summary {
   width: fit-content;
   color: var(--text-secondary);
