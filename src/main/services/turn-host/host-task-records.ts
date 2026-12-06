@@ -62,8 +62,9 @@ export class HostTaskRecords {
       // settles a task the reconciliation left running for it.
       await this.supervisor.start()
       if (call.op === 'adopt') return await this.adopt(call, owner)
-      // Only tasks a host adopted, in the project that asks: a host does not
-      // settle the app's own.
+      // Only tasks a host adopted: a host does not settle the app's own. The
+      // project check compares two things the host sent, so it catches a
+      // host's mistake, not a host that lies; `has` is the boundary.
       if (!this.has(call) || call.projectId !== owner.projectId) return { error: NOT_A_HOST_TASK }
       switch (call.op) {
         case 'complete':
@@ -98,14 +99,19 @@ export class HostTaskRecords {
     const { input, processHandle } = call
     if (input.handler !== BACKGROUND_PROCESS_HANDLER)
       return { error: 'A turn host records only background commands.' }
+    // Both sides of this come from the host: it catches a mistake, not a lie.
+    // What a lie gains is bounded by the record built below.
     if (input.projectId !== owner.projectId || input.threadId !== owner.threadId)
       return { error: 'A turn host records a command only for the thread that started it.' }
     // A replay of an adopt this app applied before it could answer (it quit
-    // or crashed in between): the task it made then, not a second one.
+    // or crashed in between): the task it made then, not a second one. Only
+    // a task already the host's (the startup check found the host holds its
+    // command), never one of the app's own that shares the handle.
     const made = this.supervisor
       .list(owner.projectId)
       .find(
         (task) =>
+          this.has(task) &&
           task.processHandleId === processHandle &&
           task.threadId === owner.threadId &&
           task.handler === BACKGROUND_PROCESS_HANDLER &&
@@ -137,36 +143,50 @@ export class HostTaskRecords {
    * For the startup reconciliation: whether a host still holds the command
    * behind a running task, a command still running or one whose outcome it
    * has kept for this app. Such a task stays running, and is the host's again.
-   * A host on the line that does not answer in time keeps it too: a stuck host
-   * must not hold up the app's tasks, and the call it keeps settles it later.
+   * A host on the line that does not answer in time keeps it too, for now: a
+   * stuck host must not hold up the app's tasks. When its answer comes, a
+   * command it does not hold fails the task then.
    */
   async isAlive(task: SupervisedTaskMeta): Promise<boolean> {
     if (task.processHandleId === undefined) return false
-    const answer = await this.checkInTime('alive', task)
+    const asked = this.check('alive', task)
+    const answer = await this.inTime(asked)
     if (answer === false || answer === null) return false
     this.ids.add(key(task))
+    if (answer === 'late') {
+      void asked
+        .then(async (late) => {
+          if (late === true) return
+          this.ids.delete(key(task))
+          await this.supervisor.start()
+          await this.supervisor.failExternal(
+            task.projectId,
+            task.taskId,
+            'Its turn host no longer runs the command.',
+          )
+        })
+        .catch(() => undefined)
+    }
     return true
   }
 
   /** Stop a host's command for its cancelled task; false when it is not a host's. */
   async stop(task: SupervisedTaskMeta): Promise<boolean> {
     if (!this.has(task) || task.processHandleId === undefined) return false
-    return (await this.checkInTime('stop', task)) === true
+    return (await this.inTime(this.check('stop', task))) === true
   }
 
   /** The host's answer, or `late` when it gave none in time. */
-  private async checkInTime(
-    op: 'alive' | 'stop',
-    task: SupervisedTaskMeta,
-  ): Promise<boolean | null | 'late'> {
+  private async inTime(answer: Promise<boolean | null>): Promise<boolean | null | 'late'> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<'late'>((resolve) => {
       timer = setTimeout(() => {
         resolve('late')
       }, this.checkTimeoutMs)
+      timer.unref()
     })
     try {
-      return await Promise.race([this.check(op, task), late])
+      return await Promise.race([answer, late])
     } finally {
       clearTimeout(timer)
     }

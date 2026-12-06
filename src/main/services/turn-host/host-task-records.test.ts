@@ -172,14 +172,37 @@ describe('HostTaskRecords', () => {
     assert.ok(second.records.has(again))
   })
 
-  it('keeps a running task when a host on the line does not answer in time', async () => {
+  it('keeps a task a slow host has not answered for, and settles it by the answer', async () => {
     const first = launch(() => Promise.resolve(null))
-    const task = await adopt(first.records, 'bg-stuck')
+    const dead = await adopt(first.records, 'bg-dead')
+    const held = await adopt(first.records, 'bg-held')
     await first.tasks.shutdown()
-    // A stuck host: the question about the command is never answered.
-    const second = launch(() => new Promise<boolean | null>(() => undefined), 0)
+    // A slow host: its answers come after the startup check stopped waiting.
+    const answers = new Map<string, (alive: boolean | null) => void>()
+    const second = launch(
+      (_op, task) =>
+        new Promise<boolean | null>((resolve) => answers.set(task.processHandleId ?? '', resolve)),
+      0,
+    )
     await second.tasks.start()
-    assert.equal(second.tasks.get('p1', task.taskId)?.state, 'running')
-    assert.ok(second.records.has(task), "the host's call that settles it is still taken")
+    assert.equal(second.tasks.get('p1', dead.taskId)?.state, 'running')
+    assert.equal(second.tasks.get('p1', held.taskId)?.state, 'running')
+    assert.ok(second.records.has(held))
+
+    answers.get('bg-held')?.(true)
+    answers.get('bg-dead')?.(false)
+    const settled = (): boolean => second.tasks.get('p1', dead.taskId)?.state === 'failed'
+    for (let turn = 0; turn < 50 && !settled(); turn += 1) await Promise.resolve()
+    assert.ok(settled(), 'a command the host does not hold fails its task once it says so')
+    assert.equal(second.records.has(dead), false)
+    assert.equal(second.tasks.get('p1', held.taskId)?.state, 'running')
+  })
+
+  it("never answers a host's adopt with the app's own task of the same handle", async () => {
+    const { tasks, records } = launch(() => Promise.resolve(null))
+    const own = await tasks.adoptRunning(input, 'bg-shared')
+    const hosts = await adopt(records, 'bg-shared')
+    assert.notEqual(hosts.taskId, own.taskId)
+    assert.equal(records.has(own), false)
   })
 })
