@@ -32460,10 +32460,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 18.9,
+          value: 19,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "QwQ-32B-Preview": [
@@ -32530,10 +32530,10 @@ var init_model_intellect_generated = __esm({
       ],
       "agnes-2-5-pro-theta": [
         {
-          value: 24,
+          value: 24.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "agnes-3-0-flash": [
@@ -32956,10 +32956,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         },
         {
-          value: 49.2,
+          value: 49.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-1-high": [
@@ -33020,18 +33020,18 @@ var init_model_intellect_generated = __esm({
       ],
       "claude-fable-5-2": [
         {
-          value: 64.6,
+          value: 64.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-2-high": [
         {
-          value: 61.8,
+          value: 61.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-2-low": [
@@ -33044,10 +33044,10 @@ var init_model_intellect_generated = __esm({
       ],
       "claude-fable-5-2-medium": [
         {
-          value: 56.4,
+          value: 56.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-2-xhigh": [
@@ -33088,10 +33088,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 29.9,
+          value: 30,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-haiku-5-5-low": [
@@ -33324,10 +33324,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 48.2,
+          value: 48.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-opus-5-5-xhigh": [
@@ -33338,10 +33338,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 57.4,
+          value: 57.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-opus-5-high": [
@@ -33464,10 +33464,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 54.5,
+          value: 54.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-sonnet-5-5-high": [
@@ -33506,10 +33506,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 30.8,
+          value: 30.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-sonnet-5-5-xhigh": [
@@ -34028,18 +34028,18 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 32.6,
+          value: 32.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "deepseek-v4-1-flash-1017-high": [
         {
-          value: 28.6,
+          value: 28.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "deepseek-v4-1-flash-1017-non-reasoning": [
@@ -34358,6 +34358,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'ernie-5-0-thinking-preview', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "ernie-5-5-flash": [
+        {
+          value: 31.3,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'ernie-5-5-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "exaone-4-0-1-2b": [
@@ -35010,10 +35018,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 30.8,
+          value: 30.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-3-8-flash-low": [
@@ -35108,26 +35116,26 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 50.4,
+          value: 50.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-argon-medium": [
         {
-          value: 47.6,
+          value: 47.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-carbon": [
         {
-          value: 60,
+          value: 60.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-carbon-low": [
@@ -35140,26 +35148,26 @@ var init_model_intellect_generated = __esm({
       ],
       "gemini-4-carbon-medium": [
         {
-          value: 58.3,
+          value: 58.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-hydrogen": [
         {
-          value: 53.9,
+          value: 54.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-hydrogen-high": [
         {
-          value: 50.8,
+          value: 51,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-hydrogen-low": [
@@ -35172,26 +35180,26 @@ var init_model_intellect_generated = __esm({
       ],
       "gemini-4-hydrogen-medium": [
         {
-          value: 41.2,
+          value: 41.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-neon": [
         {
-          value: 61.4,
+          value: 61.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-neon-high": [
         {
-          value: 59.6,
+          value: 59.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-neon-low": [
@@ -35348,6 +35356,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'gemma-4-26b-a4b', fetched 2026-09-11",
           asOf: "2026-09-11"
+        },
+        {
+          value: 4,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemma-4-26b-a4b', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemma-4-26b-a4b-non-reasoning": [
@@ -35678,10 +35692,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 31.7,
+          value: 31.6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "glm-5-3-flash": [
@@ -35698,10 +35712,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 27.8,
+          value: 27.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "glm-5-3-low": [
@@ -36508,10 +36522,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 32.3,
+          value: 32.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-5-6-terra-high": [
@@ -36796,10 +36810,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 54.6,
+          value: 54.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-sol-high": [
@@ -36852,10 +36866,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 52.5,
+          value: 52.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra": [
@@ -36866,10 +36880,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 51.3,
+          value: 51.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra-high": [
@@ -36880,10 +36894,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 42.4,
+          value: 42.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra-low": [
@@ -36908,10 +36922,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 38.2,
+          value: 38.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra-non-reasoning": [
@@ -36944,18 +36958,18 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-astra": [
         {
-          value: 62.1,
+          value: 62.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-astra-high": [
         {
-          value: 60.1,
+          value: 60.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-astra-low": [
@@ -36976,10 +36990,10 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-astra-xhigh": [
         {
-          value: 61.6,
+          value: 61.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-sol": [
@@ -36992,10 +37006,10 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-sol-high": [
         {
-          value: 54.9,
+          value: 54.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-sol-low": [
@@ -37008,18 +37022,18 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-sol-medium": [
         {
-          value: 52.7,
+          value: 52.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-sol-xhigh": [
         {
-          value: 55.7,
+          value: 55.6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra": [
@@ -37044,10 +37058,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 54.8,
+          value: 54.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra-low": [
@@ -37058,10 +37072,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 43.3,
+          value: 43.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra-medium": [
@@ -37072,10 +37086,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 51.6,
+          value: 51.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra-non-reasoning": [
@@ -37094,10 +37108,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 55.3,
+          value: 55.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-luna": [
@@ -37122,10 +37136,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 21.4,
+          value: 21.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-luna-low": [
@@ -37192,10 +37206,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 44.2,
+          value: 44.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-sol-high": [
@@ -37794,10 +37808,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 35.5,
+          value: 35.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "grok-4-7-high": [
@@ -38082,10 +38096,10 @@ var init_model_intellect_generated = __esm({
       ],
       "inkling-2-small": [
         {
-          value: 30.6,
+          value: 30.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "inkling-high": [
@@ -38238,10 +38252,10 @@ var init_model_intellect_generated = __esm({
       ],
       "joyai-vl": [
         {
-          value: 28,
+          value: 27.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "jt-35b-flash": [
@@ -38664,10 +38678,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 46.5,
+          value: 46.6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "kimi-k3-low": [
@@ -38954,10 +38968,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 29.6,
+          value: 29.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "ling-3-1-flash-1019": [
@@ -39466,6 +39480,14 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         }
       ],
+      "midm-k-3-0-pro": [
+        {
+          value: 10.6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'midm-k-3-0-pro', fetched 2026-12-01",
+          asOf: "2026-12-01"
+        }
+      ],
       "mimo-v2-0206": [
         {
           value: 34,
@@ -39530,10 +39552,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 26.7,
+          value: 26.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "mimo-v2-6-pro": [
@@ -39918,10 +39940,10 @@ var init_model_intellect_generated = __esm({
       ],
       "mistral-large-4-preview": [
         {
-          value: 25.3,
+          value: 25.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "mistral-medium": [
@@ -40210,18 +40232,18 @@ var init_model_intellect_generated = __esm({
       ],
       "muse-ember": [
         {
-          value: 36,
+          value: 36.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-ember-xhigh": [
         {
-          value: 34.1,
+          value: 34.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-glimmer": [
@@ -40330,10 +40352,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 43.6,
+          value: 43.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-wonder-full": [
@@ -40344,10 +40366,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 50.1,
+          value: 49.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-wonder-high": [
@@ -41124,6 +41146,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'pixtral-large-2411', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "quasar-1-2-358b": [
+        {
+          value: 23.1,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'quasar-1-2-358b', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "quasar-438b": [
@@ -42026,10 +42056,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 28.6,
+          value: 28.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "qwen3-8-max": [
@@ -42384,10 +42414,10 @@ var init_model_intellect_generated = __esm({
       ],
       "qwen4-max": [
         {
-          value: 42.9,
+          value: 42.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "qwq-32b": [
@@ -42818,10 +42848,18 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
+          value: 40.4,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-12-01",
+          asOf: "2026-12-01"
+        }
+      ],
+      "step-5-preview": [
+        {
           value: 28.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'step-5-preview', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "tencent-hy4": [
@@ -51335,7 +51373,7 @@ var init_about_section = __esm({
 });
 
 // src/renderer/views/setup/mobile-companion-section.ts
-function createMobileCompanionSection(api) {
+function createMobileCompanionSection(api, keepConnectedRow = null) {
   const status = el("span", { class: "mobile-companion-status" });
   const enabledInput = el("input", { type: "checkbox", name: "mobileCompanionEnabled" });
   const addressSelect = el("select", { name: "mobileCompanionAddress" });
@@ -51797,6 +51835,7 @@ function createMobileCompanionSection(api) {
   function applyState(state) {
     lastState = state;
     enabledInput.checked = state.enabled;
+    if (keepConnectedRow) keepConnectedRow.hidden = !state.enabled;
     renderAddresses(state);
     renderConnection(state);
     renderPublicName(state);
@@ -51881,9 +51920,10 @@ function createMobileCompanionSection(api) {
     el(
       "p",
       { class: "field-hint" },
-      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. Copse must stay open and this computer must stay awake."
+      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. This computer must stay awake, and Copse must stay open unless you keep the phone connected after it closes."
     ),
     el("label", { class: "checkbox-label" }, enabledInput, " Enable Mobile Companion"),
+    ...keepConnectedRow ? [keepConnectedRow] : [],
     el("label", {}, "Network ", addressSelect),
     addressHint,
     connectionInfo,
@@ -72581,6 +72621,18 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -72748,6 +72800,8 @@ var init_experimental_markup = __esm({
           </section>
 `;
     experimentalFields = [
+      // Moved into the Mobile Companion section, which shows it only while that is on.
+      { name: "mobileConnectedWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "remoteSystemOneModelsEnabled", kind: "checkbox", default: false, save: true },
       { name: "vncEnabled", kind: "checkbox", default: false, save: true },
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
@@ -73126,7 +73180,10 @@ function mountSettingsDialog(store, api) {
   qsRequired(overlay, "#settings-usage-host").append(usageSection.root);
   const aboutSection = createAboutSection(api);
   qsRequired(overlay, "#settings-about-host").append(aboutSection.root);
-  const mobileCompanionSection = createMobileCompanionSection(api);
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector('[data-testid="mobile-keep-connected"]')
+  );
   qsRequired(overlay, "#settings-mobile-companion-host").append(mobileCompanionSection.root);
   const form = qsRequired(overlay, "form");
   const status = qsRequired(overlay, "#settings-save-status");
@@ -73426,6 +73483,11 @@ function mountSettingsDialog(store, api) {
         const on2 = data.get("schedulesRunWhileClosed") === "on";
         if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
           inputControl(form, "schedulesRunWhileClosed").checked = false;
+      }
+      if (savedDirty.has("mobileConnectedWhileClosed")) {
+        const on2 = data.get("mobileConnectedWhileClosed") === "on";
+        if (await api.settings.setMobileConnectedWhileClosed(on2) === "declined")
+          inputControl(form, "mobileConnectedWhileClosed").checked = false;
       }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
