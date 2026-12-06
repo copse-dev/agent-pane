@@ -75,6 +75,20 @@ export interface CopseMachinesClient {
   refusals(id: string): Promise<CopseMachineRefusal[]>
   allow(id: string, rule: string): Promise<CopseMachineResult>
   disallow(id: string, rule: string): Promise<CopseMachineResult>
+  /** Threads of projects on this computer that live on a Copse machine now (R10). */
+  threadPlacements(): Promise<CopseThreadPlacement[]>
+  /** Move a thread to the machine behind this SSH host, at a turn boundary. */
+  moveThread(projectId: string, threadId: string, hostId: string): Promise<CopseMachineResult>
+  /** Bring a thread back to this computer; nothing to do for one that is here. */
+  bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
+}
+
+export interface CopseThreadPlacement {
+  projectId: string
+  threadId: string
+  /** The machine's SSH host. */
+  hostId: string
+  placedAt: number
 }
 
 export interface CopseMachineRefusal {

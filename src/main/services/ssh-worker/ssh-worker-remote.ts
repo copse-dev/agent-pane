@@ -449,3 +449,52 @@ export function replaceHistoryArgv(node: RemoteNode, dir: string, hash: string):
 export function packThreadArgv(node: RemoteNode, dir: string): string[] {
   return [node.execPath, '-e', PACK_THREAD_JS, dir]
 }
+
+/** Where a thread placed on this host keeps its checkout (R10). */
+export function placedCheckoutDir(node: RemoteNode, projectId: string, threadId: string): string {
+  return `${profileDir(node)}/checkouts/${projectId}/${threadId}`
+}
+
+/** Make a directory there, owner-only, and print its real path. */
+const MAKE_DIR_JS = `
+const fs = require('fs')
+const [dir] = process.argv.slice(1)
+fs.promises.mkdir(dir, { recursive: true, mode: 0o700 }).then(() => fs.promises.realpath(dir)).then(
+  (real) => console.log(real),
+  (error) => {
+    console.error(String(error && error.message))
+    process.exit(4)
+  },
+)
+`
+
+export function makeDirArgv(node: RemoteNode, dir: string): string[] {
+  return [node.execPath, '-e', MAKE_DIR_JS, dir]
+}
+
+/**
+ * Take a thread's history off this host once it has gone back to the app,
+ * so a later turn there can never start from a stale copy. Exits
+ * {@link THREAD_HELD_EXIT}, changing nothing, while a turn runs it there.
+ */
+const RETIRE_THREAD_JS = `
+const fs = require('fs'), path = require('path')
+const [dir] = process.argv.slice(1)
+const tops = ${JSON.stringify(HISTORY_TOPS)}
+${LEASE_HELD_JS}
+const main = async () => {
+  if (await leaseHeld(dir)) {
+    console.error('a turn runs the thread there')
+    process.exit(5)
+  }
+  for (const top of tops) await fs.promises.rm(path.join(dir, top), { recursive: true, force: true })
+}
+main().catch((error) => {
+  console.error(String(error && error.message))
+  process.exit(4)
+})
+`
+
+export function retireThreadArgv(node: RemoteNode, dir: string): string[] {
+  return [node.execPath, '-e', RETIRE_THREAD_JS, dir]
+}

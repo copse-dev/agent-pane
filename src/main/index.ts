@@ -189,6 +189,8 @@ import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
+import { initThreadHandOffIpc } from './ipc/thread-hand-off-handlers.ts'
+import { sshThreadHandOffDependencies } from './services/ssh-worker/thread-hand-off-host.ts'
 import { copseMachinesFor } from './services/copse-machines/machines.ts'
 import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
 import { providerEndpointUrl } from './services/providers/provider-description.ts'
@@ -209,9 +211,9 @@ import {
   createSshTurnHosts,
   observeSshHostKeyLeases,
   observeSshHostLetGo,
-  sshProjectOf,
   type SshTurnHosts,
 } from './services/ssh-worker/ssh-turn-hosts.ts'
+import { sshTurnPlaceOf } from './services/ssh-worker/thread-placements.ts'
 import { stopWorkspaceIndexWatcher } from './services/search/workspace-index-watcher.ts'
 import {
   reapOversizedGortexDaemon,
@@ -1208,7 +1210,9 @@ app
         // An SSH thread's agent may be in its host's worker instead (R4 step 2).
         const projectId = getThreadExecutionContext()?.projectId
         const onHost =
-          projectId === undefined ? null : sshProjectOf(storageGet('projects'), projectId)
+          projectId === undefined
+            ? null
+            : sshTurnPlaceOf(storageGet('projects'), projectId, threadId)
         return onHost === null || sshTurnHosts === undefined
           ? true
           : await sshTurnHosts.releaseAgent(onHost.hostId, threadId)
@@ -1355,6 +1359,22 @@ app
     )
     initSshWorkspaceIpc(win)
     initCopseMachinesIpc(win, app.getPath('userData'))
+    // Moving a thread to a Copse machine and back (R10), through the SSH turn hosts.
+    initThreadHandOffIpc(win, () => {
+      const hosts = sshTurnHosts
+      if (hosts === undefined) return null
+      return sshThreadHandOffDependencies({
+        reach: (hostId) => hosts.reach(hostId),
+        busyHere: (_projectId, threadId) =>
+          listRunningThreadIds().includes(threadId) ||
+          foreignTurns.isFollowing(threadId) ||
+          hosts.runningThreadIds().includes(threadId),
+        settings: () => hosts.workerSettings(),
+        log: (line) => {
+          console.log(line)
+        },
+      })
+    })
     observeSshHostKeyLeases(async (hostId, lease) => {
       const machineId = findConfiguredSshHost(hostId)?.copseMachineId
       if (machineId === undefined) return
@@ -1752,7 +1772,7 @@ app
       if (payload.automationRun === true) return false
       const onSshHost =
         sshTurnHosts && !listRunningThreadIds().includes(threadId)
-          ? sshProjectOf(storageGet('projects'), projectId)
+          ? sshTurnPlaceOf(storageGet('projects'), projectId, threadId)
           : null
       const ranOnSshHost =
         onSshHost !== null && sshTurnHosts
@@ -1766,6 +1786,11 @@ app
               { ...(await turnNeeds(projectId, threadId, payload.model)), sandbox: false },
             )) === 'host'
           : false
+      // A thread moved to a machine lives there: running it here would fork it.
+      if (onSshHost?.placed === true && !ranOnSshHost)
+        throw new Error(
+          'This thread is on a Copse machine that Copse could not reach. Start the machine, or bring the thread back to this computer.',
+        )
       const ranInHost =
         ranOnSshHost ||
         (turnHostLink?.ready === true
@@ -2756,7 +2781,7 @@ app
               const ssh =
                 sshTurnHosts === undefined
                   ? null
-                  : sshProjectOf(storageGet('projects'), request.projectId)
+                  : sshTurnPlaceOf(storageGet('projects'), request.projectId, request.threadId)
               if (ssh === null || sshTurnHosts === undefined)
                 return resumeDeps.dispatchMachine(request)
               const frozen =
@@ -2768,7 +2793,9 @@ app
                       await getProjectThread(request.projectId, request.threadId),
                     )
               const onHost = hostMachineDispatch(request, frozen)
-              if (onHost === null) return resumeDeps.dispatchMachine(request)
+              // A thread moved to a machine never continues here: that would fork it.
+              if (onHost === null)
+                return ssh.placed ? 'cancelled' : resumeDeps.dispatchMachine(request)
               const placement = await sshTurnHosts.run(
                 ssh.hostId,
                 ssh.project,
@@ -2780,7 +2807,8 @@ app
                   sandbox: false,
                 },
               )
-              return placement === 'host' ? 'completed' : resumeDeps.dispatchMachine(request)
+              if (placement === 'host') return 'completed'
+              return ssh.placed ? 'cancelled' : resumeDeps.dispatchMachine(request)
             },
           }
           observeSshHostLetGo((projectId, threadId) => {
