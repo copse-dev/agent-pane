@@ -147,8 +147,8 @@ describe("a coding agent's turn on an SSH host with the laptop closed", function
       ...readSeededSettings(),
       model: ROUTE,
       subagentsEnabled: false,
-      // Saved on: only then do an SSH project's turns go to its host's worker.
-      turnsRunInHost: true,
+      // Only then do an SSH project's turns go to its host's worker.
+      sshTurnsRunOnHost: true,
       acpOverSshEnabled: true,
       registeredAcpAgents: [
         // Keep an ambient Codex CLI's adapter-install approval out of this journey.

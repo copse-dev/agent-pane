@@ -17,6 +17,7 @@ import {
   createTurnHostLink,
   startTurnHost,
   turnHostPath,
+  settleSshTurnsSetting,
   sshTurnsRunOnHost,
   turnsRunInHost,
   type TurnHostLaunchDependencies,
@@ -352,7 +353,7 @@ import { installStdioGuard, isLogSinkAlive } from './services/diagnostics/stdio-
 import { runWithDeadline } from './services/diagnostics/shutdown-deadline.ts'
 import { reportStartupBudget } from './services/diagnostics/startup-budget.ts'
 import { destroyAllTerminalSessions } from './services/exec/terminal-service.ts'
-import { getSetting } from './services/storage/settings.ts'
+import { getSetting, setSetting } from './services/storage/settings.ts'
 import { DEVELOPER_MODE_SETTING } from '@shared/developer-mode.ts'
 import {
   hasBackgroundProcessRecord,
@@ -1162,6 +1163,10 @@ app
     // start the host at quit without opening a connection at launch.
     scheduleHostLaunch = launch
     const hostedTurns = turnsRunInHost(getSetting)
+    // SSH workers' own switch, from what the one switch meant before.
+    await settleSshTurnsSetting(getSetting, setSetting).catch((error: unknown) => {
+      console.warn('[ssh-worker] could not record whether SSH hosts run turns:', error)
+    })
     if (hostedTurns) {
       const hostedLaunch = {
         ...launch,
@@ -1193,7 +1198,7 @@ app
       })
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3), when
-      // the switch was turned on by hand rather than left at its default.
+      // its own switch is on.
       if (sshTurnsRunOnHost(getSetting)) {
         const onSshHosts = createSshTurnHosts(
           hostedLaunch,
@@ -2835,7 +2840,7 @@ let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
  * closed (R7 step 1), or once none answered.
  */
 const mobileHostAnswered = Promise.withResolvers<undefined>()
-/** SSH projects' turn hosts, when `turnsRunInHost` was turned on by hand. */
+/** SSH projects' turn hosts, when `sshTurnsRunOnHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
 let sshTurnsAtLaunch: Promise<void> = Promise.resolve()

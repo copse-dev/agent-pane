@@ -429,8 +429,11 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   copseMachinesEnabled: z.boolean(),
   // Run each turn in the resident turn host, outside the app's main process, so
   // a crash of the app does not interrupt it (docs/plans/local-turn-worker.md,
-  // "Every turn in a turn host"). Off by default while it is experimental.
+  // "Every turn in a turn host"). On by default.
   turnsRunInHost: z.boolean(),
+  // Send an SSH project's turns to a worker on its host (harness-worker-roadmap.md,
+  // R3). Off unless turned on; needs turnsRunInHost.
+  sshTurnsRunOnHost: z.boolean(),
   // Experimental living-plan workflow: the composer's "Start planning" button
   // and dialog. Off by default — container, ACP, remote, and plugin-hosted
   // executors still fail closed while a plan is active, and completion is

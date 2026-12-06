@@ -110,6 +110,21 @@ export const experimentalMarkup = `
             </fieldset>
 
             <fieldset>
+              <legend>SSH projects' turns</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="sshTurnsRunOnHost" />
+                Run an SSH project's turns on its host, so they keep going while this computer
+                sleeps
+              </label>
+              <p class="field-hint">
+                Copse installs a small helper on each SSH host and runs those projects' turns
+                there. Background commands started by those turns do not run yet. Needs "Run each
+                turn in a background process" in Settings → Agent. Takes effect when Copse next
+                starts.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Copse machines</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="copseMachinesEnabled" />
@@ -227,6 +242,7 @@ export const experimentalFields: readonly SettingField[] = [
   { name: 'deferredWorktreesEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'containerRunsEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'copseMachinesEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'sshTurnsRunOnHost', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: false },

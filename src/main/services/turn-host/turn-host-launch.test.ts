@@ -13,6 +13,7 @@ import {
   askHostTurnApproval,
   hostApprovalAnswer,
   hostApprovalAnswerHere,
+  settleSshTurnsSetting,
   sshTurnsRunOnHost,
   turnsRunInHost,
 } from './turn-host-launch.ts'
@@ -36,10 +37,32 @@ describe('turnsRunInHost', () => {
     assert.equal(turnsRunInHost(profile({ turnsRunInHost: true })), true)
   })
 
-  it("sends an SSH project's turns to its host only with the switch saved on", () => {
+  it("sends an SSH project's turns to its host only with its own switch on", () => {
     assert.equal(sshTurnsRunOnHost(profile({})), false)
-    assert.equal(sshTurnsRunOnHost(profile({ turnsRunInHost: false })), false)
-    assert.equal(sshTurnsRunOnHost(profile({ turnsRunInHost: true })), true)
+    assert.equal(sshTurnsRunOnHost(profile({ turnsRunInHost: true })), false)
+    assert.equal(sshTurnsRunOnHost(profile({ sshTurnsRunOnHost: true })), true)
+  })
+
+  it('gives SSH hosts their own switch once, keeping what a saved-on switch meant', async () => {
+    const settle = async (saved: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      await settleSshTurnsSetting(
+        (key) => (key in saved ? saved[key] : null),
+        (key, value) => {
+          saved[key] = value
+          return Promise.resolve()
+        },
+      )
+      return saved
+    }
+    // Saved on before: SSH projects' turns kept on their hosts.
+    assert.equal((await settle({ turnsRunInHost: true }))['sshTurnsRunOnHost'], true)
+    // Never touched, or saved off: off.
+    assert.equal((await settle({}))['sshTurnsRunOnHost'], false)
+    assert.equal((await settle({ turnsRunInHost: false }))['sshTurnsRunOnHost'], false)
+    // Once saved, turning the local switch off and on again leaves it alone.
+    const profileOff = await settle({})
+    profileOff['turnsRunInHost'] = true
+    assert.equal((await settle(profileOff))['sshTurnsRunOnHost'], false)
   })
 })
 
