@@ -267,13 +267,14 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
   it('keeps the machine’s copy when its history is there but cannot be read', async () => {
     storageSet(THREAD_PLACEMENTS_KEY, [])
     const host = node('home-unreadable')
+    const here = worktree('unreadable-worktree')
     const local = threadDirectoryPath('p1', 't5')
     writeAll(local, {
       'meta.json': meta('t5', { worktree: { path: '/w', branch: 'b' } }),
       'events.jsonl': userLine('m1'),
       'messages/m1.md': 'hello',
     })
-    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 't5', 'machine-a'), {
+    assert.deepEqual(await moveThreadToHost(handOff(host, here), PROJECT, 't5', 'machine-a'), {
       ok: true,
     })
     // Its events there exist but cannot be read (a directory in their place).
@@ -286,12 +287,18 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
     assert.equal(spawnSync(command, args, { encoding: 'utf8' }).status, 4)
     assert.ok(existsSync(join(remote, 'events.jsonl/turns')))
 
-    const back = await bringThreadBack(handOff(host), 'p1', 't5')
+    const back = await bringThreadBack(handOff(host, here), 'p1', 't5')
     assert.equal(back.ok, false)
     assert.ok(existsSync(join(remote, 'events.jsonl/turns')), 'the machine keeps its copy')
     assert.ok(existsSync(join(remote, 'meta.json')))
     assert.equal(threadPlacements()[0]?.threadId, 't5', 'the thread stays on the machine')
     assert.equal(readFileSync(join(local, 'events.jsonl'), 'utf8'), userLine('m1'))
+    assert.ok(existsSync(join(placedCheckoutDir(host, 'p1', 't5'), 'a.txt')), 'and its checkout')
+    assert.notEqual(
+      git(here, 'rev-parse', 'refs/copse/parked/t5'),
+      '',
+      'the edit stays parked here',
+    )
     storageSet(THREAD_PLACEMENTS_KEY, [])
   })
 
