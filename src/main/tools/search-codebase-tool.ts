@@ -8,6 +8,7 @@ import {
 } from '../services/workspace.ts'
 import { getAgentExecutionRoot } from '../services/execution-root.ts'
 import { externalToolRead } from '../services/security/external-tool-read.ts'
+import { wrapExternalContent } from '@copse/agent/external-content.ts'
 import { isActiveSshWorkspace } from '../services/ssh-workspace/execution-target.ts'
 import { isRgAvailableForTarget } from '../services/tool-availability.ts'
 import { formatCodeSearchResults, searchCodeContent } from '../services/search/indexed-grep.ts'
@@ -95,7 +96,8 @@ export const searchCodebaseTool = defineTool({
         },
         signal,
       )
-      if (external !== null) return '[regex search]\n' + external
+      if (external !== null)
+        return wrapExternalContent('search_codebase', '[regex search]\n' + external)
     }
     const resolvedMode = mode === 'auto' ? classifySearchQuery(searchText) : mode
     const filterPath =

@@ -1003,7 +1003,8 @@ its canonical destination, and rechecks the target identity after approval.
 Directory scans omit credential paths, the chat store, and nested symlinks.
 External search is a bounded filesystem scan, not a workspace index query: it
 skips `.git`, `node_modules`, `dist`, and `vendor`, and reports scan limits or
-unreadable files. Explicit semantic search remains workspace-only.
+unreadable files. Explicit semantic search remains workspace-only. Results reach the agent
+as external content, wrapped like chat-store reads, and mark the turn for memory provenance.
 
 ACP `fs/read_text_file` uses the native `read_file` gate (including Blocked,
 Always ask and hooks) and this same scoped worker for absolute outside paths.

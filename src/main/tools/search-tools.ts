@@ -10,6 +10,7 @@ import { slowCodeSearch } from '../services/search/slow-code-search.ts'
 import { GLOB_TIMEOUT_HINT, globFilterWithin } from '../services/search/bounded-glob.ts'
 import { isActiveSshWorkspace } from '../services/ssh-workspace/execution-target.ts'
 import { externalToolRead } from '../services/security/external-tool-read.ts'
+import { wrapExternalContent } from '@copse/agent/external-content.ts'
 
 export const searchCodeTool = defineTool({
   name: 'search_code',
@@ -62,7 +63,7 @@ export const searchCodeTool = defineTool({
         },
         signal,
       )
-      if (external !== null) return external
+      if (external !== null) return wrapExternalContent('search_code', external)
     }
     const searchRoot = path ? await resolveReadablePathWithinRoot(path, root) : root
 

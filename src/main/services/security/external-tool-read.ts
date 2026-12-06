@@ -31,6 +31,7 @@ import { grantReadOutsideProject, hasReadOutsideProjectGrant } from './read-outs
 import { shellPromptToApprovalFields } from './permission-policy.ts'
 import { resolveToolPermission } from './tool-permissions.ts'
 import { recordDecision } from './decision-log-store.ts'
+import { markTurnExternalIngestion } from './turn-taint.ts'
 
 const responseSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), data: z.string() }),
@@ -98,6 +99,8 @@ async function readExternalTool(
   // a remembered approval would otherwise grant the whole directory.
   if (action.kind === 'read' && !before.isFile())
     throw new Error('External file reads require a regular file.')
+  if (action.kind === 'list' && !before.isDirectory())
+    throw new Error('External listing requires a directory.')
   const policy = resolveToolPermission(toolName)?.policy
   if (policy === 'block') throw new Error('This tool is blocked.')
   let remember = false
@@ -185,6 +188,9 @@ async function readExternalTool(
     reasons: [canonical],
     source: 'external-tool-read',
   })
+  // Bytes from outside the workspace boundary are external provenance: callers
+  // wrap what they return, and the turn is marked for memory provenance.
+  markTurnExternalIngestion()
   return response.data
 }
 

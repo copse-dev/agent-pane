@@ -106,10 +106,11 @@ export const readFileTool = defineTool({
     // Fix 0). Skipped when a staged diff is pending (str_replace edits that
     // proposed content, not these on-disk bytes), when nothing was read, and
     // when the char cap left a single line that may be only a prefix. Also
-    // skipped for the chat store: the excerpts reach the parent unwrapped, and
-    // that read-only store is never a str_replace target.
+    // skipped for the chat store and outside-project files: the excerpts reach
+    // the parent unwrapped, and neither is a str_replace target.
     if (
       !fromChatStore &&
+      externalContent === null &&
       !pending &&
       result.endLine >= result.startLine &&
       !(result.charTruncated && result.endLine === result.startLine)
@@ -126,7 +127,7 @@ export const readFileTool = defineTool({
       : ''
     const output =
       result.text + formatReadFilePageFooter(pageMeta, result.charTruncated) + pendingNote
-    if (fromChatStore) {
+    if (fromChatStore || externalContent !== null) {
       markTurnExternalIngestion()
       return wrapExternalContent('read_file', output)
     }
@@ -155,7 +156,7 @@ export const listDirTool = defineTool({
       { kind: 'list', recursive },
       signal,
     )
-    if (external !== null) return external
+    if (external !== null) return wrapExternalContent('list_dir', external)
     const absPath = await resolveReadablePathWithinRoot(path || '.', root)
     const absRoot = resolve(root)
 

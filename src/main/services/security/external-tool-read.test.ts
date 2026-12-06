@@ -11,6 +11,7 @@ import {
   grantReadOutsideProject,
   hasReadOutsideProjectGrant,
 } from './read-outside-grant.ts'
+import { turnIngestedExternalContent } from './turn-taint.ts'
 import { setSetting } from '../storage/settings.ts'
 import type { RunCommandOptions } from '../exec/command-runner.ts'
 import { resolveReadablePathWithinRoot } from '../workspace.ts'
@@ -151,6 +152,33 @@ describe('external file tool approval', () => {
     assert.equal(prompts, 0)
     assert.equal(calls.length, 0)
     assert.equal(hasReadOutsideProjectGrant('reader', [directory]), false)
+  })
+  it('refuses a listing of a file before prompting or granting it', async () => {
+    const list = runWithActiveRunIdentity('reader', () =>
+      reader(file, root, 'list_dir', { kind: 'list', recursive: false }),
+    )
+    await assert.rejects(list, /requires a directory/)
+    assert.equal(prompts, 0)
+    assert.equal(calls.length, 0)
+    assert.equal(hasReadOutsideProjectGrant('reader', [file]), false)
+  })
+  it('marks the turn as having ingested external content only after a read returns', async () => {
+    const context: ThreadExecutionContext = {
+      projectId: 'project',
+      threadId: 'reader',
+      projectRoot: root,
+      root,
+      checkoutMode: 'shared',
+      branch: null,
+    }
+    await runWithThreadExecutionContext(context, async () => {
+      approve = false
+      await assert.rejects(read(), /declined/)
+      assert.equal(turnIngestedExternalContent(), false)
+      approve = true
+      assert.equal(await read(), 'fixture')
+      assert.equal(turnIngestedExternalContent(), true)
+    })
   })
   it('does not reuse a parent grant for a symlink to an unapproved sibling', async () => {
     const directory = join(base, 'approved-directory')
