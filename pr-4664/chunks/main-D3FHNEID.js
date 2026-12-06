@@ -89,6 +89,7 @@ import {
   buildToolRunDisplayItems,
   bumpUiScale,
   canOpenWorkspaceFileInBrowser,
+  canSteerQueuedMessage,
   canonicalAcpAgentId,
   clamp,
   classifyAutomationFailureMessage,
@@ -389,6 +390,7 @@ import {
   proposingThreadId,
   queuedMessageIds,
   queuedPayloadText,
+  queuedSteeringIsBusy,
   recordContextTrim,
   recordThreadArchives,
   recordThreadVideos,
@@ -466,6 +468,7 @@ import {
   sortThreadsNewestFirst,
   splitAppendedReminders,
   startHumanTurnTree,
+  steerQueuedMessage,
   stripShellCdPrefix,
   stripUrlTrailingPunctuation,
   sumSubagentUsage,
@@ -495,7 +498,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-7SWHIKDZ.js";
+} from "./chunk-DBUHCSLE.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -4050,9 +4053,38 @@ var init_automation_dialog = __esm({
   }
 });
 
+// src/shared/thread-movable.ts
+function hasValue(meta, field) {
+  const value = Reflect.get(meta, field);
+  if (value === void 0 || value === null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return true;
+}
+function whyThreadCannotMove(facts) {
+  const { meta } = facts;
+  if (meta === null) return "There is no such thread.";
+  if (hasValue(meta, "sideChat")) return "A side chat stays with its thread.";
+  if (hasValue(meta, "automation")) return "An automation\u2019s thread stays on this computer.";
+  if (facts.agentSession || hasValue(meta, "remoteAgentLink") || hasValue(meta, "cursorAgentIds") || hasValue(meta, "importedSession"))
+    return "This thread is tied to an agent session that cannot move with it.";
+  if (facts.containerRun) return "Wait for this thread\u2019s container run to finish.";
+  if (!hasValue(meta, "worktree"))
+    return "Only a thread with its own worktree can move. Give it one first.";
+  if (hasValue(meta, "pendingMessages"))
+    return "This thread has queued prompts. Send or remove them first.";
+  return null;
+}
+var init_thread_movable = __esm({
+  "src/shared/thread-movable.ts"() {
+  }
+});
+
 // src/renderer/views/thread-machine-placement.ts
 function keyOf(list) {
-  return list.map((entry) => `${entry.projectId}/${entry.threadId}@${entry.hostId}`).join("\n");
+  return list.map(
+    (entry) => `${entry.projectId}/${entry.threadId}@${entry.hostId}:${String(entry.comingBack)}:${entry.machine?.state ?? "gone"}`
+  ).join("\n");
 }
 function refreshThreadPlacements(api2) {
   pending ??= Promise.all([
@@ -4074,80 +4106,173 @@ function onThreadPlacementsChange(listener) {
     listeners.delete(listener);
   };
 }
-function threadPlacedOn(projectId, threadId) {
-  return placements.find((entry) => entry.projectId === projectId && entry.threadId === threadId)?.hostId ?? null;
+function threadPlacementOf(projectId, threadId) {
+  return placements.find((entry) => entry.projectId === projectId && entry.threadId === threadId) ?? null;
+}
+function placementLabels(placement) {
+  return placement.comingBack ? {
+    badge: "Coming back",
+    chip: "Coming back from a Copse machine",
+    explanation: "This thread is on its way back from a Copse machine and runs nowhere until it arrives. Bring it back again, or let go of the machine, from its menu in the sidebar."
+  } : {
+    badge: "Machine",
+    chip: "Runs on a Copse machine",
+    explanation: "This thread\u2019s turns run on a Copse machine. Bring it back from its menu in the sidebar."
+  };
+}
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 async function hand(api2, doing, done, run4) {
-  const dismiss = showToast(doing, { durationMs: 12e4 });
+  const dismiss = showToast(doing, { durationMs: HAND_TOAST_MS });
   const result = await run4().catch((error) => ({
     ok: false,
-    error: error instanceof Error ? error.message : String(error)
+    error: errorText(error)
   }));
   dismiss();
   await refreshThreadPlacements(api2);
-  if (result.ok) showToast(done);
-  else showToast(result.error, { variant: "error" });
+  if (result.ok) showToast(result.notice === void 0 ? done : `${done} ${result.notice}`);
+  else if (result.error !== "declined") showToast(result.error, { variant: "error" });
+  return result;
+}
+function machinesToMoveTo(machines, now) {
+  return machines.filter(
+    (machine) => machine.state === "running" && (machine.endsAt === void 0 || machine.endsAt === 0 || machine.endsAt - now > MIN_LEFT_MS)
+  );
+}
+function unavailable(label, detail) {
+  return {
+    label,
+    disabled: true,
+    ...detail === void 0 ? {} : { detail },
+    onSelect: () => {
+    }
+  };
+}
+function machineChoices(view, taken, now, move) {
+  if (view.threadsMove === false)
+    return [
+      unavailable(
+        "Threads move only with background turns on",
+        "Settings \u2192 Experimental \u2192 \u201CRun each turn in a background process\u201D, then relaunch Copse"
+      )
+    ];
+  const open = machinesToMoveTo(view.machines, now);
+  if (open.length === 0)
+    return [
+      unavailable(
+        view.machines.some((machine) => machine.state === "running") ? "No Copse machine has an hour left" : "No Copse machine is running"
+      )
+    ];
+  return open.map((machine) => ({
+    label: machineTitle(machine),
+    ...taken.has(machine.hostId) ? { disabled: true, detail: "has a thread of this project" } : {},
+    onSelect: () => {
+      move(machine.hostId);
+    }
+  }));
 }
 async function chooseMachine(api2, projectId, threadId, x2, y2) {
   const view = await api2.copseMachines.view();
-  const running = view.machines.filter((machine) => machine.state === "running");
-  const busy = new Set(
+  const taken = new Set(
     placements.filter((entry) => entry.projectId === projectId).map((entry) => entry.hostId)
   );
   showContextMenu(x2, y2, [
     { heading: "Move to machine" },
-    ...running.length === 0 ? [{ label: "No Copse machine is running", disabled: true, onSelect: () => {
-    } }] : running.map((machine) => ({
-      label: machineTitle(machine),
-      ...busy.has(machine.hostId) ? { disabled: true, detail: "has a thread of this project" } : {},
+    ...machineChoices(view, taken, Date.now(), (hostId) => {
+      void hand(
+        api2,
+        "Moving the thread to the machine\u2026",
+        "The thread is on the machine now.",
+        () => api2.copseMachines.moveThread(projectId, threadId, hostId)
+      );
+    })
+  ]);
+}
+function placedEntries(api2, placement, running) {
+  const { projectId, threadId, machine, hostId } = placement;
+  const busy = running ? { disabled: true, detail: TURN_RUNS } : {};
+  const entries = [
+    {
+      label: "Bring back to this computer",
+      ...busy,
       onSelect: () => {
         void hand(
           api2,
-          "Moving the thread to the machine\u2026",
-          "The thread is on the machine now.",
-          () => api2.copseMachines.moveThread(projectId, threadId, machine.hostId)
+          "Bringing the thread back\u2026",
+          "The thread is back on this computer.",
+          () => api2.copseMachines.bringThreadBack(projectId, threadId)
+        ).then((result) => {
+          if (result.ok) unreachable.delete(hostId);
+          else unreachable.add(hostId);
+          for (const listener of listeners) listener();
+        });
+      }
+    }
+  ];
+  if (machine?.state === "stopped")
+    entries.push({
+      label: "Start the machine",
+      onSelect: () => {
+        void hand(
+          api2,
+          "Starting the machine\u2026",
+          "The machine is running again.",
+          () => api2.copseMachines.resume(machine.id)
+        ).then((result) => {
+          if (result.ok) unreachable.delete(hostId);
+        });
+      }
+    });
+  if (machine === null || machine.state !== "running" || unreachable.has(hostId))
+    entries.push({
+      label: "Let go of the machine\u2026",
+      ...busy,
+      onSelect: () => {
+        void hand(
+          api2,
+          "Letting go of the machine\u2026",
+          "The thread continues on this computer.",
+          () => api2.copseMachines.letThreadGo(projectId, threadId)
         );
       }
-    }))
-  ]);
+    });
+  return entries;
 }
-function threadMachineMenuEntries(api2, project, threadId, at2) {
-  if (threadPlacedOn(project.id, threadId) !== null)
-    return [
-      {
-        label: "Bring back to this computer",
-        onSelect: () => {
-          void hand(
-            api2,
-            "Bringing the thread back\u2026",
-            "The thread is back on this computer.",
-            () => api2.copseMachines.bringThreadBack(project.id, threadId)
-          );
-        }
-      }
-    ];
-  if (!machinesOn || project.sshHost !== void 0 || project.missing === true) return [];
+function threadMachineMenuEntries(api2, project, thread, at2) {
+  const running = thread.status === "running";
+  const placement = threadPlacementOf(project.id, thread.id);
+  if (placement !== null) return placedEntries(api2, placement, running);
+  if (!at2.canMutate || !machinesOn || project.sshHost !== void 0 || project.missing === true)
+    return [];
+  const cannot = whyThreadCannotMove({ meta: thread, agentSession: false, containerRun: false }) ?? (running ? TURN_RUNS : null);
   return [
     {
       label: "Move to machine\u2026",
+      ...cannot === null ? {} : { disabled: true, detail: cannot },
       onSelect: () => {
-        void chooseMachine(api2, project.id, threadId, at2.x, at2.y).catch((error) => {
-          showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
+        void chooseMachine(api2, project.id, thread.id, at2.x, at2.y).catch((error) => {
+          showToast(errorText(error), { variant: "error" });
         });
       }
     }
   ];
 }
-var placements, machinesOn, pending, listeners;
+var MIN_LEFT_MS, HAND_TOAST_MS, placements, machinesOn, pending, unreachable, listeners, TURN_RUNS;
 var init_thread_machine_placement = __esm({
   "src/renderer/views/thread-machine-placement.ts"() {
+    init_thread_movable();
     init_context_menu();
     init_copse_machines_section();
     init_toast();
+    MIN_LEFT_MS = 60 * 6e4;
+    HAND_TOAST_MS = 15 * 6e4;
     placements = [];
     machinesOn = false;
     pending = null;
+    unreachable = /* @__PURE__ */ new Set();
     listeners = /* @__PURE__ */ new Set();
+    TURN_RUNS = "Wait for this thread\u2019s turn to finish.";
   }
 });
 
@@ -9296,16 +9421,19 @@ function mountProjectsPane(root, store2, api2) {
         },
         content
       );
-      if (threadPlacedOn(project.id, thread.id) !== null) {
-        chatRow.classList.add("is-placed");
+      const placement = threadPlacementOf(project.id, thread.id);
+      if (placement !== null) {
+        const labels = placementLabels(placement);
         chatRow.append(
           el(
             "span",
             {
-              class: "chat-placement-badge",
-              title: "This thread\u2019s turns run on a Copse machine"
+              class: "chat-placement-badge ui-badge",
+              role: "img",
+              "aria-label": labels.explanation,
+              "data-tooltip": labels.explanation
             },
-            "Machine"
+            labels.badge
           )
         );
       }
@@ -9315,6 +9443,8 @@ function mountProjectsPane(root, store2, api2) {
       });
       const openThreadMenu = (x2, y2) => {
         showContextMenu(x2, y2, [
+          // A placed thread of another project can still come back from here.
+          ...canMutate ? [] : threadMachineMenuEntries(api2, project, thread, { x: x2, y: y2, canMutate }),
           ...canMutate ? [
             ...allowRename ? [
               {
@@ -9353,7 +9483,7 @@ function mountProjectsPane(root, store2, api2) {
                 followUpProjectThread(project.id, thread.id);
               }
             },
-            ...threadMachineMenuEntries(api2, project, thread.id, { x: x2, y: y2 }),
+            ...threadMachineMenuEntries(api2, project, thread, { x: x2, y: y2, canMutate }),
             {
               label: "Archive",
               onSelect: () => {
@@ -9417,7 +9547,7 @@ function mountProjectsPane(root, store2, api2) {
           ] : []
         ]);
       };
-      if (canMutate || scheduleId) {
+      if (canMutate || scheduleId || placement !== null) {
         chatRow.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -22811,6 +22941,16 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildHeldActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const projectId = store2.getState().activeProjectId;
+    if (projectId && thread && queued && queuedSteeringIsBusy(store2, projectId, thread, queued)) {
+      return el(
+        "div",
+        { class: "message-queued-ui steering-pending", role: "status" },
+        "Waiting for the next agent step\u2026"
+      );
+    }
     const releaseBtn = el(
       "button",
       { class: "queued-action queued-release", type: "button" },
@@ -22847,6 +22987,21 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildQueuedActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const steerBtn = el(
+      "button",
+      {
+        class: "queued-action queued-steer",
+        type: "button",
+        title: "Add this note at the next native agent step without interrupting the turn"
+      },
+      "Steer"
+    );
+    steerBtn.addEventListener("click", () => {
+      const threadId = store2.getState().activeThreadId;
+      if (threadId) void steerQueuedMessage(store2, api2, threadId, messageId);
+    });
     const editBtn = el("button", { class: "queued-action queued-edit", type: "button" }, "Edit");
     editBtn.addEventListener("click", () => {
       startEditing(messageId);
@@ -22877,6 +23032,7 @@ function mountConversation(root, store2, api2, options = {}) {
         buildQueuedModelPicker(messageId),
         editBtn,
         sendNowBtn,
+        ...thread && queued && canSteerQueuedMessage(thread, queued) ? [steerBtn] : [],
         deleteBtn
       )
     );
@@ -59536,18 +59692,24 @@ ${context}` : text;
   checkoutMenu.append(sharedCheckoutBtn, isolatedCheckoutBtn);
   checkoutHost.append(checkoutBtn, checkoutMenu);
   const branchHost = el("div", { class: "footer-branch-host" });
-  const placementChip = el(
-    "span",
-    {
-      class: "footer-placement",
-      hidden: "",
-      title: "This thread lives on a Copse machine. Bring it back from its menu in the sidebar."
-    },
-    "Runs on a Copse machine"
-  );
+  const placementChip = el("span", {
+    class: "footer-placement ui-badge",
+    "data-testid": "footer-placement",
+    role: "note",
+    hidden: ""
+  });
   const updatePlacementChip = () => {
     const { activeProjectId, activeThreadId } = store2.getState();
-    placementChip.hidden = activeProjectId === null || activeThreadId === null || threadPlacedOn(activeProjectId, activeThreadId) === null;
+    const placement = activeProjectId === null || activeThreadId === null ? null : threadPlacementOf(activeProjectId, activeThreadId);
+    placementChip.hidden = placement === null;
+    if (placement === null) return;
+    const labels = placementLabels(placement);
+    placementChip.textContent = labels.chip;
+    placementChip.classList.toggle("is-coming-back", placement.comingBack);
+    placementChip.setAttribute("aria-label", `${labels.chip}. ${labels.explanation}`);
+    placementChip.setAttribute("data-tooltip", labels.explanation);
+    placementChip.setAttribute("data-tooltip-placement", "top");
+    placementChip.tabIndex = 0;
   };
   updatePlacementChip();
   const usageGroup = el("div", { class: "footer-usage-group" });
@@ -91706,6 +91868,46 @@ function createTranscriptReducer(store2, hooks = {}) {
   const apply2 = (threadId, chunk) => {
     const st = get2(threadId);
     switch (chunk.type) {
+      case "steering_ready":
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const { nativeSteeringRunId: _old, ...rest } = current;
+          return chunk.runId === null ? rest : { ...rest, nativeSteeringRunId: chunk.runId };
+        });
+        store2.emit("threads_changed");
+        break;
+      case "steering_applied": {
+        if (st.msgId) store2.emit("message_done", st.msgId);
+        st.msgId = null;
+        st.toolSinceText = false;
+        st.currentText = "";
+        const thread = getThreadById(store2, threadId);
+        if (!thread?.messages.some((message2) => message2.id === chunk.messageId)) {
+          addMessage(store2, threadId, "user", chunk.text, void 0, void 0, {
+            id: chunk.messageId
+          });
+        } else {
+          setMessagePromptContent(store2, threadId, chunk.messageId, chunk.text, void 0);
+          store2.emit("message_done", chunk.messageId);
+        }
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const note = current.messages.find((message2) => message2.id === chunk.messageId);
+          const messages = current.messages.filter((message2) => message2.id !== chunk.messageId);
+          const pendingIds = new Set(current.pendingMessages?.map((item) => item.messageId));
+          let boundary = 0;
+          messages.forEach((message2, index) => {
+            if (!pendingIds.has(message2.id)) boundary = index + 1;
+          });
+          if (note) messages.splice(boundary, 0, note);
+          return {
+            ...current,
+            messages,
+            pendingMessages: (current.pendingMessages ?? []).filter(
+              (item) => item.messageId !== chunk.messageId
+            )
+          };
+        });
+        break;
+      }
       case "machine_turn_start": {
         patchThreadAnywhere(store2, threadId, (thread) => {
           if (thread.interruptedTurnAt === void 0) return thread;
@@ -92412,9 +92614,11 @@ function startAgentController(store2, api2) {
         thread.messages.map((message2) => message2.id),
         () => {
           patchThreadAnywhere(store2, thread.id, (current2) => {
+            const { nativeSteeringRunId: _staleRunId, ...runtimeBase } = current2;
             return {
-              ...current2,
+              ...source === "runtime" ? runtimeBase : current2,
               ...transcriptMeta(thread),
+              ...source === "runtime" && thread.nativeSteeringRunId !== void 0 ? { nativeSteeringRunId: thread.nativeSteeringRunId } : {},
               // A cold read can arrive while a queued dispatch awaits its grant,
               // or after that dispatch has been denied and restored as held.
               // Preserve that local status/interruption decision against an
