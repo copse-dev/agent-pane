@@ -106,7 +106,6 @@ export function setThreadPlacementPhase(
   )
 }
 
-/** The thread lives on this computer again. */
 /**
  * Forget where the thread lives. `leftOn` is the machine a let-go leaves the
  * thread's copy on, still holding what it did since its last copy back: kept
@@ -164,8 +163,12 @@ export function threadLeftOn(projectId: string, threadId: string, hostId: string
   )
 }
 
-/** The machine is going away, and what was left on it with it. */
-async function forgetLeftOn(hostId: string): Promise<void> {
+/**
+ * The machine is gone, and what was left on it with it. Called only once it
+ * is removed: while a failed delete leaves it running, a move there would
+ * still replace what a let-go left on it.
+ */
+export async function forgetThreadsLeftOn(hostId: string): Promise<void> {
   if (!parseLeftOn(storageGet(THREAD_LEFT_ON_KEY)).some((entry) => entry.hostId === hostId)) return
   await storageUpdate(THREAD_LEFT_ON_KEY, (current) =>
     parseLeftOn(current).filter((entry) => entry.hostId !== hostId),
@@ -297,7 +300,6 @@ export async function releasePlacedThreads(
     console.warn(line)
   },
 ): Promise<void> {
-  await forgetLeftOn(hostId)
   if (!threadPlacements().some((entry) => entry.hostId === hostId)) return
   let outcomes: BroughtBack[] = []
   try {
