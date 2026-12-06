@@ -1390,6 +1390,15 @@ const api: ApiClient = {
     bringThreadBack: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('copse-machines:bring-thread-back', projectId, threadId),
     takeThreadNotices: () => ipcRenderer.invoke('copse-machines:take-thread-notices'),
+    onThreadsChanged: (callback: () => void) => {
+      const listener = (): void => {
+        callback()
+      }
+      ipcRenderer.on('copse-machines:threads-changed', listener)
+      return () => {
+        ipcRenderer.removeListener('copse-machines:threads-changed', listener)
+      }
+    },
     letThreadGo: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('copse-machines:let-thread-go', projectId, threadId),
   },

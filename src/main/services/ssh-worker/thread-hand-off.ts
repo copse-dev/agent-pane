@@ -190,10 +190,30 @@ export function oneHandAtATime<T>(
     () => undefined,
   )
   handing.set(key, settled)
+  handsChanged()
   void settled.then(() => {
     if (handing.get(key) === settled) handing.delete(key)
+    handsChanged()
   })
   return run
+}
+
+const handListeners = new Set<() => void>()
+
+function handsChanged(): void {
+  for (const listener of handListeners) listener()
+}
+
+/**
+ * Hear each time a hand of any thread starts or ends: the thread's placement
+ * may have changed with it, whether the window or main started it (a move
+ * back at launch, the sweep, a machine near its end time).
+ */
+export function onThreadHandsChanged(listener: () => void): () => void {
+  handListeners.add(listener)
+  return () => {
+    handListeners.delete(listener)
+  }
 }
 
 /** Whether a move, move back or let-go of the thread is running or waiting now. */
