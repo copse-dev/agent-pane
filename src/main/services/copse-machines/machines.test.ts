@@ -641,6 +641,7 @@ describe('Copse machines on Scaleway', () => {
     commercialType: 'PLAY2-MICRO',
   }
   const KEY = '11111111-2222-4333-8444-555555555555'
+  const NEW_KEY = '22222222-2222-4333-8444-555555555555'
   /** Where the service keeps its Scaleway settings in its store. */
   const SCALEWAY_KEY_FOR_TEST = 'scaleway'
   const yes = (): Promise<boolean> => Promise.resolve(true)
@@ -883,7 +884,7 @@ describe('Copse machines on Scaleway', () => {
     assert.equal(await reopened.quitNotice(), null)
   })
 
-  it('keeps the project and key a machine was made with, and refuses to change them under it', async () => {
+  it('keeps the project a machine was made in, and refuses to change it under it', async () => {
     const { service, scw } = machines()
     service.setScalewaySettings(settings, KEY)
     const record = await approvedStart(service)
@@ -891,9 +892,6 @@ describe('Copse machines on Scaleway', () => {
     const otherProject = { ...settings, projectId: '77777777-7777-4888-9999-000000000000' }
     assert.throws(() => {
       service.setScalewaySettings(otherProject)
-    }, /Tear down Copse machine/)
-    assert.throws(() => {
-      service.setScalewaySettings(settings, '99999999-2222-4333-8444-555555555555')
     }, /Tear down Copse machine/)
     // A zone or size change is fine: the record keeps its own zone.
     service.setScalewaySettings({ ...settings, zone: 'nl-ams-1', commercialType: 'PRO2-S' })
@@ -906,6 +904,40 @@ describe('Copse machines on Scaleway', () => {
     await service.teardown(record.id)
     assert.equal(scw.servers.size, 0)
     assert.deepEqual(service.list(), [])
+  })
+
+  it('takes a rotated key for the same project once it can see the machine', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    // The old key leaked: the user revokes it in Scaleway and saves a new one here.
+    scw.validKeys = new Set([NEW_KEY])
+    service.setScalewaySettings(settings, NEW_KEY)
+    await service.teardown(record.id)
+    assert.equal(scw.servers.size, 0)
+    assert.equal(scw.volumes.size, 0)
+    assert.deepEqual(service.list(), [])
+  })
+
+  it('never takes a key that cannot see the machine as proof it is gone, and can forget it', async () => {
+    const { service, scw } = machines()
+    service.setScalewaySettings(settings, KEY)
+    const record = await approvedStart(service)
+    // A key for the project that Scaleway refuses (or one that cannot see the server).
+    scw.validKeys = new Set([KEY])
+    service.setScalewaySettings(settings, NEW_KEY)
+    await assert.rejects(service.teardown(record.id), /cannot tell/)
+    await service.sweepExpired()
+    clock = record.endsAt
+    await service.sweepExpired()
+    assert.equal(service.list().length, 1)
+    assert.equal(scw.servers.size, 1)
+    // The way out: forget it here, and delete the server by hand.
+    assert.equal(hosts.length, 1)
+    await service.forget(record.id)
+    assert.deepEqual(service.list(), [])
+    assert.deepEqual(hosts, [])
+    assert.equal(scw.servers.size, 1, 'forgetting touches nothing on Scaleway')
   })
 
   it('still lists machines when the key cannot be read', async () => {

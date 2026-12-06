@@ -34,6 +34,10 @@ export interface CopseMachineView {
         serverId?: string | undefined
         ipId?: string | undefined
         securityGroupId?: string | undefined
+        /** The Scaleway project it was made in. */
+        projectId?: string | undefined
+        /** A failed start whose parts Copse has deleted; until then its server may bill. */
+        cleaned?: boolean | undefined
       }
     | undefined
   createdAt: number
@@ -84,6 +88,11 @@ export interface CopseMachinesClient {
   stop(id: string): Promise<CopseMachineResult>
   resume(id: string): Promise<CopseMachineResult>
   teardown(id: string): Promise<CopseMachineResult>
+  /**
+   * Remove a Scaleway machine Copse cannot reach or see from this computer
+   * only, once the user is told what to delete in Scaleway's console.
+   */
+  forget(id: string): Promise<CopseMachineResult>
   /** What the machine's gateway refused lately, newest first, one per destination. */
   refusals(id: string): Promise<CopseMachineRefusal[]>
   allow(id: string, rule: string): Promise<CopseMachineResult>

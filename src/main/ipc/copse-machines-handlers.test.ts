@@ -134,8 +134,9 @@ function setup(options: Setup = {}): {
     setScalewaySettings: (settings, secretKey) => {
       calls.push(`set-scaleway:${settings.projectId}:${secretKey ?? ''}`)
     },
-    sweepExpired: () => {
-      calls.push('sweep')
+    forget: (id) => act(`forget:${id}`),
+    sweepExpired: (sweepOptions) => {
+      calls.push(sweepOptions?.recordsOnly === true ? 'sweep:records' : 'sweep')
       return options.sweepFails === true
         ? Promise.reject(new Error('Scaleway unreachable'))
         : Promise.resolve([])
@@ -483,13 +484,49 @@ describe('Copse machines IPC handlers', () => {
     )
   })
 
-  it('sweeps only while the switch is on, and swallows a failed sweep', async () => {
+  it('sweeps fully with the switch on, only recorded Scaleway machines with it off, and swallows a failure', async () => {
     const off = setup({ enabled: false })
     await off.handlers.sweep()
     assert.deepEqual(off.calls, [])
+    // A Scaleway machine left from before the switch went off still bills.
+    const offWithVm = setup({ enabled: false, records: [SCALEWAY_RECORD] })
+    await offWithVm.handlers.sweep()
+    assert.deepEqual(offWithVm.calls, ['sweep:records'])
 
     const on = setup({ sweepFails: true })
     await on.handlers.sweep()
     assert.deepEqual(on.calls, ['sweep'])
+  })
+
+  it('forgets a Scaleway machine only once asked, naming the server and project to delete', async () => {
+    const record: MachineRecord = {
+      ...SCALEWAY_RECORD,
+      scaleway: { ...SCALEWAY_RECORD.scaleway, projectId: PROJECT_A.projectId },
+    }
+    const declined = setup({ records: [record], confirm: false })
+    assert.deepEqual(await declined.handlers.forget('main', SCALEWAY_ID), {
+      ok: false,
+      error: 'declined',
+    })
+    assert.deepEqual(declined.calls, [])
+    assert.match(declined.asked[0]?.options.title ?? '', /Forget Copse machine scal1234/)
+    assert.match(
+      declined.asked[0]?.options.detail ?? '',
+      new RegExp(
+        `copse-m-${SCALEWAY_ID} in fr-par-2, in Scaleway project ${PROJECT_A.projectId},.*console`,
+      ),
+    )
+
+    const { handlers, calls } = setup({ records: [record] })
+    assert.deepEqual(await handlers.forget('main', SCALEWAY_ID), { ok: true })
+    assert.deepEqual(calls, [`forget:${SCALEWAY_ID}`])
+  })
+
+  it('does not forget a Docker machine, which Tear down can always remove', async () => {
+    const { handlers, calls, asked } = setup()
+    const result = await handlers.forget('main', ID)
+    assert.equal(result.ok, false)
+    assert.deepEqual(calls, [])
+    assert.deepEqual(asked, [])
   })
 })
