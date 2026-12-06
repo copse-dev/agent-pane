@@ -5,6 +5,7 @@ import { SSH_THREAD_FORKED } from './ssh-worker-seed.ts'
 import {
   bringThreadBack,
   bringThreadsBackFrom,
+  handOffInFlight,
   letThreadGo,
   moveThreadToHost,
   whyThreadCannotMove,
@@ -21,6 +22,8 @@ interface World {
   /** The lease here is someone else's. */
   heldHere?: boolean
   cannotMove?: string
+  /** The machine's worker cannot run the thread's turns. */
+  cannotRun?: string
   seedFails?: Error
   catchUpFails?: Error | undefined
   /** The machine's events moved on after the copy back. */
@@ -38,6 +41,7 @@ function deps(world: World): ThreadHandOffDependencies<string, string> {
   return {
     busyHere: () => world.busy,
     cannotMove: () => Promise.resolve(world.cannotMove ?? null),
+    cannotRunOn: () => Promise.resolve(world.cannotRun ?? null),
     holdHere: (_projectId, threadId): Promise<(() => Promise<void>) | null> => {
       if (world.heldHere === true) return Promise.resolve(null)
       world.steps.push(`hold ${threadId}`)
@@ -119,6 +123,8 @@ describe('moving a thread to a machine', () => {
     assert.deepEqual(await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a'), { ok: true })
     assert.deepEqual(w.steps, [
       'hold t1',
+      // A stale copy an earlier let-go left there goes first.
+      'retire t1',
       'seed t1 at /home/copse/checkouts/p1/t1',
       'record t1 /home/copse/checkouts/p1/t1',
       'release t1',
@@ -175,7 +181,7 @@ describe('moving a thread to a machine', () => {
     const w = world({ seedFails: new Error('disk full') })
     const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
     assert.deepEqual(moved, { ok: false, error: 'Copse could not copy the thread there.' })
-    assert.deepEqual(w.steps, ['hold t1', 'retire t1', 'release t1'])
+    assert.deepEqual(w.steps, ['hold t1', 'retire t1', 'retire t1', 'release t1'])
     assert.deepEqual(w.placements, [])
   })
 
@@ -192,10 +198,23 @@ describe('moving a thread to a machine', () => {
     assert.equal(moved.ok, false)
     assert.deepEqual(w.steps, [
       'hold t1',
+      'retire t1',
       'seed t1 at /home/copse/checkouts/p1/t1',
       'retire t1',
       'release t1',
     ])
+    assert.deepEqual(w.placements, [])
+  })
+
+  it('refuses a thread whose turns the machine cannot run, before anything is copied', async () => {
+    const why =
+      'This thread cannot run on that machine, because its model signs in with ChatGPT. It stays on this computer.'
+    const w = world({ cannotRun: why })
+    assert.deepEqual(await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a'), {
+      ok: false,
+      error: why,
+    })
+    assert.deepEqual(w.steps, [])
     assert.deepEqual(w.placements, [])
   })
 
@@ -279,7 +298,9 @@ describe('bringing a thread back', () => {
 
   it('lets go of what cannot come back from a machine that is going away', async () => {
     const w = { ...placed(), reachable: false }
-    await bringThreadsBackFrom(deps(w), 'machine-a', { letGo: true })
+    const [outcome] = await bringThreadsBackFrom(deps(w), 'machine-a', { letGo: true })
+    assert.equal(outcome?.letGo, true)
+    assert.equal(outcome.result.ok, false)
     assert.deepEqual(w.placements, [])
     assert.deepEqual(w.steps, ['forget t1'])
   })
@@ -289,6 +310,94 @@ describe('bringing a thread back', () => {
     await bringThreadsBackFrom(deps(w), null, { letGo: false, onlyComingBack: true })
     assert.equal(w.placements.length, 1)
     assert.deepEqual(w.steps, [])
+  })
+})
+
+describe('one hand of a thread at a time', () => {
+  const placedWorld = (): World =>
+    world({
+      placements: [
+        {
+          projectId: 'p1',
+          threadId: 't1',
+          hostId: 'machine-a',
+          root: '/r',
+          placedAt: 1,
+          phase: 'coming-back',
+        },
+      ],
+    })
+
+  /** Hold the first copy back until `open` runs, as a slow machine would. */
+  function gated(w: World): { deps: ThreadHandOffDependencies<string, string>; open: () => void } {
+    const base = deps(w)
+    let open = (): void => undefined
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    let first = true
+    return {
+      deps: {
+        ...base,
+        catchUp: async (host, projectId, threadId): Promise<{ size: number; hash: string }> => {
+          if (first) {
+            first = false
+            await gate
+          }
+          return base.catchUp(host, projectId, threadId)
+        },
+      },
+      open,
+    }
+  }
+
+  it('runs a second bring-back only once the first is done, and it finds nothing to do', async () => {
+    const w = placedWorld()
+    const { deps: slow, open } = gated(w)
+    const first = bringThreadBack(slow, 'p1', 't1')
+    const second = bringThreadBack(slow, 'p1', 't1')
+    const letGo = letThreadGo(slow, 'p1', 't1')
+    await Promise.resolve()
+    assert.equal(handOffInFlight('p1', 't1'), true)
+    assert.equal(handOffInFlight('p1', 't2'), false)
+    open()
+    assert.deepEqual(await Promise.all([first, second, letGo]), [
+      { ok: true },
+      { ok: true },
+      { ok: true },
+    ])
+    // One fence, one copy back and one removal: the second hand saw the thread here.
+    assert.deepEqual(w.steps, [
+      'coming-back t1',
+      'fence t1',
+      'catch up t1',
+      'settle t1',
+      'retire t1 at h',
+      'forget t1',
+    ])
+    assert.equal(handOffInFlight('p1', 't1'), false)
+  })
+
+  it('makes a machine going away wait for a bring-back already running', async () => {
+    const w = placedWorld()
+    const { deps: slow, open } = gated(w)
+    const byMenu = bringThreadBack(slow, 'p1', 't1')
+    const going = bringThreadsBackFrom(slow, 'machine-a', { letGo: true })
+    open()
+    assert.deepEqual(await byMenu, { ok: true })
+    assert.deepEqual(await going, [
+      { projectId: 'p1', threadId: 't1', hostId: 'machine-a', result: { ok: true }, letGo: false },
+    ])
+    assert.equal(w.steps.filter((step) => step === 'fence t1').length, 1)
+  })
+
+  it('goes on after a hand that failed', async () => {
+    const w: World = { ...placedWorld(), catchUpFails: new Error('cut short') }
+    const failed = bringThreadBack(deps(w), 'p1', 't1')
+    const after = letThreadGo(deps(w), 'p1', 't1')
+    assert.equal((await failed).ok, false)
+    assert.deepEqual(await after, { ok: true })
+    assert.deepEqual(w.placements, [])
   })
 })
 

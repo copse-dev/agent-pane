@@ -1016,16 +1016,38 @@ Rules every step keeps:
      taken; a crash between the two re-runs as a no-op copy back. A crash anywhere before
      the placement is cleared leaves `coming-back`, which the next launch runs again from
      the start. Bringing back says when the machine's checkout folder still holds files.
+   - **One hand at a time.** Every move, move back and let-go of a thread, whoever starts
+     it (the menu, the launch's resume, Tear down, the sweep), runs through one queue per
+     thread (`oneHandAtATime`), and each reads the placement afresh when its turn comes; a
+     machine going away runs a thread's move back and the let-go after it as one hand. So a
+     second bring-back finds the thread here and does nothing. `handOffInFlight` tells the
+     placements list, which the menu greys by.
+   - **What runs there.** Once the machine is reached, and before anything is copied, the
+     move asks the machine's worker whether it could run the thread's turns
+     (`SshTurnHosts.turnCannotRun`, the check each SSH turn makes): its model or the
+     default (a ChatGPT plan or a plugin's model), a coding agent the machine cannot host,
+     or a plugin runtime that is on each refuse the move, saying why. A stale copy an
+     earlier let-go left on the machine is removed before the seed.
    - **A machine going away.** Tear down, and with it the sweep of a machine past its end
      time, brings the machine's threads back first and lets go of any that cannot come back;
      so does the sweep's delete of an unrecorded Scaleway server past its end time. "Let go"
      (`copse-machines:let-thread-go`, asked natively) forgets a placement without reaching
      the machine, keeping this computer's copy up to its last copy back. Deleting a thread
-     forgets its placement. The watchdog's idle and lifetime stops do not bring threads
-     back yet: the thread stays placed and offers bringing back or letting go.
+     forgets its placement. Each thread is told what became of it: the notice is kept in
+     `threadHandOffNotices` until the window takes it (`copse-machines:take-thread-notices`)
+     and shows it, and shows as a system notification too.
+   - **Before the end time.** The sweep (at launch, when Settings looks, and every 15
+     minutes) brings a running machine's threads back once it is within
+     `BRING_BACK_BEFORE_END_MS` (30 minutes) of its end time, longer than the time between
+     sweeps, so one falls in it while Copse is open; each thread is told whether it came
+     back. One that cannot (a turn still holds it there) stays placed and is told to come
+     back before then. Differs from the plan: the watchdog itself brings nothing back, and
+     nothing is brought back while Copse is closed. A Docker machine past its end time
+     keeps the thread placed, offering only let-go; an expired Scaleway machine is torn
+     down by the sweep, which lets the thread go and says so.
    - **IPC.** In `createCopseMachinesHandlers`: `copse-machines:move-thread` (behind the
-     machines switch), `:bring-thread-back`, `:let-thread-go` and `:thread-placements` (all
-     three work with the switch off, so a thread is never stranded). Differs from the plan:
+     machines switch), `:bring-thread-back`, `:let-thread-go`, `:thread-placements` and
+     `:take-thread-notices` (all work with the switch off, so a thread is never stranded). Differs from the plan:
      the per-machine consent to move a thread is not asked yet (step 3 adds it with the
      menu); nothing in the window offers a move before then.
 

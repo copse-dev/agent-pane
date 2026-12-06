@@ -39,6 +39,7 @@ function sectionWith(view: CopseMachinesView): ReturnType<typeof createCopseMach
       moveThread: ok,
       bringThreadBack: ok,
       letThreadGo: ok,
+      takeThreadNotices: () => Promise.resolve([]),
     },
   })
 }

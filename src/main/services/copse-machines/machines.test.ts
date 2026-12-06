@@ -11,6 +11,7 @@ import type { ProviderDescription } from '../providers/provider-description.ts'
 import type { HostKeyLease } from '../turn-host/turn-host-protocol.ts'
 import { sshHostKeyLease } from '../ssh-worker/ssh-host-keys.ts'
 import { observedHostKeyLease } from '../ssh-worker/ssh-turn-hosts.ts'
+import { BRING_BACK_BEFORE_END_MS } from '../ssh-worker/thread-placements.ts'
 import {
   admitLeasedProviders,
   CopseMachines,
@@ -77,8 +78,12 @@ describe('Copse machines', () => {
   let records: Map<string, unknown>
   let clock: number
 
-  function machines(docker: DockerRunner): CopseMachines {
+  function machines(
+    docker: DockerRunner,
+    extra: Partial<MachinesDependencies> = {},
+  ): CopseMachines {
     const deps: MachinesDependencies = {
+      ...extra,
       userDataPath: dir,
       docker,
       store: { get: (key) => records.get(key), set: (key, value) => records.set(key, value) },
@@ -293,6 +298,28 @@ describe('Copse machines', () => {
     )
     await service.status()
     assert.ok(!calls.slice(before).some((args) => args[0] === 'rm'))
+  })
+
+  it('brings its threads back as it nears its end time, while it still runs', async () => {
+    const { docker } = fakeDocker()
+    const asked: string[] = []
+    const service = machines(docker, {
+      bringThreadsBackBeforeEnd: (hostId, endsAt) => {
+        asked.push(`${hostId}@${String(endsAt)}`)
+        return Promise.resolve()
+      },
+    })
+    const record = await service.start()
+    clock = record.endsAt - BRING_BACK_BEFORE_END_MS - 1
+    await service.sweepExpired()
+    assert.deepEqual(asked, [])
+    clock = record.endsAt - BRING_BACK_BEFORE_END_MS
+    await service.sweepExpired()
+    assert.deepEqual(asked, [`${record.hostId}@${String(record.endsAt)}`])
+    // Past its end time its watchdog has stopped it: nothing can come back from it now.
+    clock = record.endsAt
+    await service.sweepExpired()
+    assert.equal(asked.length, 1)
   })
 
   it('does not promise limits to a machine made before it had them', async () => {

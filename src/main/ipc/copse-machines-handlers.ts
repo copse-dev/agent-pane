@@ -6,6 +6,7 @@ import type {
   CopseMachineResult,
   CopseMachinesView,
   CopseScalewaySettings,
+  CopseThreadNotice,
   CopseThreadPlacement,
 } from '@shared/copse-machines.ts'
 import { assertMainFrameSender } from './ipc-guards.ts'
@@ -26,12 +27,19 @@ import {
 import { scalewayServerName } from '../services/copse-machines/scaleway-machines.ts'
 import { formatEgressRule, parseEgressRule } from '../services/container-runtime/egress-rules.ts'
 import { storageGet } from '../services/storage/storage.ts'
-import { letThreadGo, type ThreadHandOffRunner } from '../services/ssh-worker/thread-hand-off.ts'
+import {
+  handOffInFlight,
+  letThreadGo,
+  type ThreadHandOffRunner,
+} from '../services/ssh-worker/thread-hand-off.ts'
 import {
   forgetThreadPlacement,
+  takeThreadHandOffNotices,
   threadPlacements,
+  type ThreadHandOffNotice,
   type ThreadPlacement,
 } from '../services/ssh-worker/thread-placements.ts'
+import { getThreadMeta } from '../services/thread-store.ts'
 
 /**
  * Settings → Machines → Copse machines (R8 step 1). Every lifecycle change
@@ -141,6 +149,12 @@ export interface CopseMachineThreadDependencies {
   projects: () => unknown
   placements: () => readonly ThreadPlacement[]
   forget: (projectId: string, threadId: string) => Promise<void>
+  /** Whether a move, move back or let-go of the thread runs or waits now. */
+  handing: (projectId: string, threadId: string) => boolean
+  /** The notices kept for threads while nobody watched; taking them clears them. */
+  takeNotices: () => Promise<ThreadHandOffNotice[]>
+  /** A thread's title here, or null. */
+  threadTitle: (projectId: string, threadId: string) => Promise<string | null>
   log: (line: string) => void
 }
 
@@ -169,6 +183,8 @@ export interface CopseMachinesHandlers<Sender> {
   bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
   /** Forget where a thread was placed, without its machine; asks natively. */
   letThreadGo(sender: Sender, projectId: string, threadId: string): Promise<CopseMachineResult>
+  /** With the switch off too: what happened to threads while nobody watched, once each. */
+  takeThreadNotices(): Promise<CopseThreadNotice[]>
 }
 
 async function settle(action: () => Promise<unknown>): Promise<CopseMachineResult> {
@@ -363,7 +379,22 @@ export function createCopseMachinesHandlers<Sender>(
         hostId,
         placedAt,
         comingBack: phase === 'coming-back',
+        handing: deps.threads?.handing(projectId, thread) ?? false,
       }),
+    )
+  }
+
+  async function takeThreadNotices(): Promise<CopseThreadNotice[]> {
+    const threads = deps.threads
+    if (threads === undefined) return []
+    const taken = await threads.takeNotices().catch(() => [])
+    return Promise.all(
+      taken.map(async ({ projectId, threadId: thread, text }): Promise<CopseThreadNotice> => ({
+        projectId,
+        threadId: thread,
+        title: await threads.threadTitle(projectId, thread).catch(() => null),
+        text,
+      })),
     )
   }
 
@@ -436,8 +467,15 @@ export function createCopseMachinesHandlers<Sender>(
     moveThread,
     bringThreadBack,
     letThreadGo: letGo,
+    takeThreadNotices,
   }
 }
+
+/**
+ * How often the sweep runs while Copse is open: shorter than the margin
+ * before a machine's end time in which its threads are brought back.
+ */
+export const SWEEP_EVERY_MS = 15 * 60_000
 
 export function initCopseMachinesIpc(
   win: BrowserWindow,
@@ -458,6 +496,10 @@ export function initCopseMachinesIpc(
             projects: (): unknown => storageGet('projects'),
             placements: (): ThreadPlacement[] => threadPlacements(),
             forget: forgetThreadPlacement,
+            handing: handOffInFlight,
+            takeNotices: takeThreadHandOffNotices,
+            threadTitle: async (projectId: string, thread: string): Promise<string | null> =>
+              (await getThreadMeta(projectId, thread))?.title ?? null,
             log: (line: string): void => {
               console.log(line)
             },
@@ -487,7 +529,7 @@ export function initCopseMachinesIpc(
     void handlers.sweep()
   }
   runSweep()
-  const sweep = setInterval(runSweep, 15 * 60_000)
+  const sweep = setInterval(runSweep, SWEEP_EVERY_MS)
   sweep.unref()
 
   ipcMain.handle('copse-machines:stop', async (event, ...rawArgs) => {
@@ -547,5 +589,10 @@ export function initCopseMachinesIpc(
     assertMainFrameSender(event, win)
     const [projectId, thread] = parsePositionalIpcArgs(zThread, rawArgs)
     return handlers.letThreadGo(event.sender, projectId, thread)
+  })
+
+  ipcMain.handle('copse-machines:take-thread-notices', (event) => {
+    assertMainFrameSender(event, win)
+    return handlers.takeThreadNotices()
   })
 }

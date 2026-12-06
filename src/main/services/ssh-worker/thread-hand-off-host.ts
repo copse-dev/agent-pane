@@ -62,6 +62,11 @@ export function sshThreadHandOffDependencies(input: {
   busyHere: (projectId: string, threadId: string) => boolean
   /** Whether a container run holds the thread now. */
   containerRun: (threadId: string) => boolean
+  /**
+   * Why a turn of the thread cannot run on that reached host, in words for
+   * the log, or null when it can: as the SSH turn hosts decide for a turn.
+   */
+  turnCannotRun: (hostId: string, projectId: string, threadId: string) => Promise<string | null>
   settings: () => Promise<Record<string, unknown>>
   log: (line: string) => void
 }): ThreadHandOffDependencies<SshConnection, RemoteNode> {
@@ -78,6 +83,12 @@ export function sshThreadHandOffDependencies(input: {
           (await exists(join(dir, ACP_AGENT_CONFIG_DIR_NAME))),
         containerRun: input.containerRun(threadId),
       })
+    },
+    cannotRunOn: async (hostId, projectId, threadId): Promise<string | null> => {
+      const why = await input.turnCannotRun(hostId, projectId, threadId)
+      return why === null
+        ? null
+        : `This thread cannot run on that machine, because ${why}. It stays on this computer.`
     },
     holdHere: async (projectId, threadId): Promise<(() => Promise<void>) | null> => {
       const claimed = await claimThreadWriter(projectId, threadId, {

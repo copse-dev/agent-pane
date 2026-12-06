@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { storageGet, storageUpdate } from '../storage/storage.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
 import type { SeededProject } from './ssh-worker-seed.ts'
+import { oneHandAtATime, type BroughtBack } from './thread-hand-off.ts'
 
 /**
  * Threads of a project on this computer that live on an SSH host for now
@@ -114,18 +115,117 @@ export function forgetThreadPlacement(projectId: string, threadId: string): Prom
   )
 }
 
-let bringBackFrom: ((hostId: string) => Promise<void>) | null = null
+type BringBackFrom = (hostId: string, options: { letGo: boolean }) => Promise<BroughtBack[]>
 
-/** How the app brings a machine's threads back before it goes away; null while it cannot. */
-export function setPlacedThreadsRelease(release: ((hostId: string) => Promise<void>) | null): void {
+let bringBackFrom: BringBackFrom | null = null
+
+/** How the app brings a machine's threads back; null while it cannot. */
+export function setPlacedThreadsRelease(release: BringBackFrom | null): void {
   bringBackFrom = release
+}
+
+/** Something that happened to a thread that nobody was watching: kept until the window shows it. */
+export interface ThreadHandOffNotice {
+  projectId: string
+  threadId: string
+  text: string
+  at: number
+}
+
+export const THREAD_HAND_OFF_NOTICES_KEY = 'threadHandOffNotices'
+const MAX_NOTICES = 50
+
+const noticeSchema = z.object({
+  projectId: id,
+  threadId: id,
+  text: z.string().max(10_000),
+  at: z.number().int().nonnegative(),
+})
+
+function parseNotices(value: unknown): ThreadHandOffNotice[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const parsed = noticeSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+let noticeListener: ((notice: ThreadHandOffNotice) => void) | null = null
+
+/** Also hear each notice as it is kept: the app shows it as a system notification. */
+export function onThreadHandOffNotice(
+  listener: ((notice: ThreadHandOffNotice) => void) | null,
+): void {
+  noticeListener = listener
+}
+
+/** Keep a notice for the thread until the window takes it. */
+export async function recordThreadHandOffNotice(
+  notice: Omit<ThreadHandOffNotice, 'at'>,
+  now: () => number = Date.now,
+): Promise<void> {
+  const kept = { ...notice, at: now() }
+  await storageUpdate(THREAD_HAND_OFF_NOTICES_KEY, (current) =>
+    [...parseNotices(current), kept].slice(-MAX_NOTICES),
+  )
+  noticeListener?.(kept)
+}
+
+/** The notices kept since the window last took them; taking them clears them. */
+export async function takeThreadHandOffNotices(): Promise<ThreadHandOffNotice[]> {
+  const taken = parseNotices(storageGet(THREAD_HAND_OFF_NOTICES_KEY))
+  if (taken.length === 0) return []
+  await storageUpdate(THREAD_HAND_OFF_NOTICES_KEY, (current) =>
+    parseNotices(current).filter((entry) => !taken.some((done) => sameNotice(done, entry))),
+  )
+  return taken
+}
+
+function sameNotice(a: ThreadHandOffNotice, b: ThreadHandOffNotice): boolean {
+  return (
+    a.projectId === b.projectId && a.threadId === b.threadId && a.at === b.at && a.text === b.text
+  )
+}
+
+function machineName(hostId: string): string {
+  const machine = /^copse-machine-([a-z0-9]{8,32})$/.exec(hostId)
+  const id = machine?.[1]
+  return id === undefined ? hostId : `Copse machine ${id}`
+}
+
+function withNotice(text: string, notice: string | undefined): string {
+  return notice === undefined || notice === '' ? text : `${text} ${notice}`
+}
+
+/** What a thread let go of because its machine is going away is told. */
+function letGoNotice(hostId: string, why: string | undefined): string {
+  return withNotice(
+    `Copse could not bring this thread back from ${machineName(hostId)} before the machine went away, so it continues from its last copy back on this computer. What the machine did since then was not brought back.`,
+    why === undefined ? undefined : `(${why})`,
+  )
+}
+
+async function tellOf(
+  outcome: BroughtBack,
+  text: string,
+  log: (line: string) => void,
+): Promise<void> {
+  log(`[hand-off] ${outcome.threadId}: ${text}`)
+  await recordThreadHandOffNotice({
+    projectId: outcome.projectId,
+    threadId: outcome.threadId,
+    text,
+  }).catch((error: unknown) => {
+    log(`[hand-off] could not keep a notice for ${outcome.threadId}: ${String(error)}`)
+  })
 }
 
 /**
  * A machine is going away (torn down, or swept past its lifetime): bring its
  * threads back while it can still be reached, and let go of any that cannot
  * come back, so no thread is left placed on a machine that no longer exists.
- * Each keeps this computer's copy up to its last copy back.
+ * Each keeps this computer's copy up to its last copy back, and each is told
+ * what became of it, where its work is kept, and what stayed behind.
  */
 export async function releasePlacedThreads(
   hostId: string,
@@ -134,14 +234,73 @@ export async function releasePlacedThreads(
   },
 ): Promise<void> {
   if (!threadPlacements().some((entry) => entry.hostId === hostId)) return
+  let outcomes: BroughtBack[] = []
   try {
-    await bringBackFrom?.(hostId)
+    outcomes = (await bringBackFrom?.(hostId, { letGo: true })) ?? []
   } catch (error) {
     log(`[hand-off] could not bring threads back from ${hostId}: ${String(error)}`)
   }
+  for (const outcome of outcomes) {
+    const { result } = outcome
+    if (result.ok)
+      await tellOf(
+        outcome,
+        withNotice(
+          `Copse brought this thread back from ${machineName(hostId)} before the machine went away.`,
+          result.notice,
+        ),
+        log,
+      )
+    else if (outcome.letGo)
+      await tellOf(outcome, withNotice(letGoNotice(hostId, result.error), outcome.notice), log)
+  }
   for (const left of threadPlacements().filter((entry) => entry.hostId === hostId)) {
-    log(`[hand-off] let go of ${left.threadId} on ${hostId}, which is going away`)
-    await forgetThreadPlacement(left.projectId, left.threadId)
+    await oneHandAtATime(left.projectId, left.threadId, async () => {
+      if (threadPlacementOf(left.projectId, left.threadId)?.hostId !== hostId) return
+      log(`[hand-off] let go of ${left.threadId} on ${hostId}, which is going away`)
+      await forgetThreadPlacement(left.projectId, left.threadId)
+      await tellOf(
+        { ...left, result: { ok: false, error: '' }, letGo: true },
+        letGoNotice(hostId, undefined),
+        log,
+      )
+    })
+  }
+}
+
+/** Threads come back from a machine this long before its end time, while it still runs. */
+export const BRING_BACK_BEFORE_END_MS = 30 * 60_000
+
+/**
+ * A machine nears its end time, when its watchdog stops it: bring its threads
+ * back while it still runs, and tell each what became of it. A thread that
+ * cannot come back stays placed, and is told to come back before then.
+ */
+export async function bringPlacedThreadsBackBeforeEnd(
+  hostId: string,
+  endsAt: number,
+  log: (line: string) => void = (line) => {
+    console.warn(line)
+  },
+): Promise<void> {
+  if (!threadPlacements().some((entry) => entry.hostId === hostId)) return
+  const ends = new Date(endsAt).toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const outcomes = (await bringBackFrom?.(hostId, { letGo: false })) ?? []
+  for (const outcome of outcomes) {
+    const { result } = outcome
+    await tellOf(
+      outcome,
+      result.ok
+        ? withNotice(
+            `Copse brought this thread back from ${machineName(hostId)}, which stops for good at ${ends}.`,
+            result.notice,
+          )
+        : `Copse could not bring this thread back from ${machineName(hostId)}, which stops for good at ${ends}: ${result.error} Bring it back before then: once the machine stops, what it did since the thread’s last copy back stays on it.`,
+      log,
+    )
   }
 }
 

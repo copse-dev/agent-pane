@@ -104,6 +104,7 @@ function handOff(
     reach: () => Promise.resolve({ connection: localHost(), node: host }),
     busyHere: () => busy,
     containerRun: () => false,
+    turnCannotRun: () => Promise.resolve(null),
     settings: () => Promise.resolve({}),
     log: () => undefined,
   })

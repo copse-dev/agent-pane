@@ -857,6 +857,13 @@
           1
         ]
       },
+      "copse-machines:take-thread-notices": {
+        "api": "copseMachines.takeThreadNotices",
+        "args": [
+          0,
+          0
+        ]
+      },
       "copse-machines:teardown": {
         "api": "copseMachines.teardown",
         "args": [

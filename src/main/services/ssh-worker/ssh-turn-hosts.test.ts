@@ -345,6 +345,28 @@ describe("an SSH thread's turns on its host", () => {
     assert.ok(events.includes('run'))
   })
 
+  it('says, before a thread moves there, why its turns could not run on the worker', async () => {
+    const { hosts: turnHosts, deps } = hosts(connection().connection, 'host')
+    assert.equal(await turnHosts.turnCannotRun('dev', NEEDS), null)
+    assert.match(
+      (await turnHosts.turnCannotRun('dev', { ...NEEDS, model: 'chatgpt-plan:acct#gpt' })) ?? '',
+      /ChatGPT/,
+    )
+    assert.match(
+      (await turnHosts.turnCannotRun('dev', { ...NEEDS, pluginRuntimes: true })) ?? '',
+      /plugin/,
+    )
+    deps.hostAgent = (): HostAgentChoice => ({
+      cannot: 'coding agents on the remote machine are off',
+    })
+    assert.match(
+      (await turnHosts.turnCannotRun('dev', { ...NEEDS, model: 'acp:claude' })) ?? '',
+      /coding agents on the remote machine are off|external coding agent/,
+    )
+    const unable = hosts(connection().connection, 'host', false)
+    assert.notEqual(await unable.hosts.turnCannotRun('dev', NEEDS), null)
+  })
+
   it("stops an agent's own turn on each worker this app opened", async () => {
     const { hosts: turnHosts, events } = hosts(connection().connection, 'host')
     turnHosts.stopAgent('t1')
