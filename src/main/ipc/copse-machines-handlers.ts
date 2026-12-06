@@ -150,7 +150,8 @@ export interface CopseMachineThreadDependencies {
   busyHere: (projectId: string, threadId: string) => boolean
   projects: () => unknown
   placements: () => readonly ThreadPlacement[]
-  forget: (projectId: string, threadId: string) => Promise<void>
+  /** Forget the placement; `leftOn` is the machine a let-go leaves the thread's copy on. */
+  forget: (projectId: string, threadId: string, leftOn?: string) => Promise<void>
   /**
    * Take a let-go thread's parked changes back into its worktree; resolves
    * where they are kept when they could not go back.
@@ -307,8 +308,14 @@ export function createCopseMachinesHandlers<Sender>(
     const service = deps.service()
     // With the switch off, a Scaleway machine left from before still bills: sweep what the
     // records name (power off a halted VM, delete a failed start), and search for nothing.
+    // A thread still on a machine comes back before its end time, on Docker too.
     const enabled = deps.enabled()
-    if (!enabled && !service.list().some((record) => record.provider === 'scaleway')) return
+    if (
+      !enabled &&
+      !service.list().some((record) => record.provider === 'scaleway') &&
+      (deps.threads?.placements().length ?? 0) === 0
+    )
+      return
     await service.sweepExpired({ recordsOnly: !enabled }).catch((error: unknown) => {
       console.warn('[copse-machines] sweep failed:', errorText(error))
     })
