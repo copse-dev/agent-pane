@@ -1754,6 +1754,8 @@ app
       // the turn as running. `ended` comes after that write: paint it again.
       if (ranInHost) {
         agentDispatcher.forgetHistory(projectId, threadId)
+        // The host has let the thread go: it is no longer running anywhere.
+        await foreignTurns.ended(threadId)
         await foreignTurnDependencies.repaint({ projectId, threadId }).catch((error: unknown) => {
           console.warn('[turn-host] could not repaint a finished host turn:', error)
         })
