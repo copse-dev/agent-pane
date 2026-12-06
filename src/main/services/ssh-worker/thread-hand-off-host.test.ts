@@ -210,6 +210,37 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
     assert.ok(existsSync(join(remote, 'events.jsonl')))
   })
 
+  it('keeps the machine’s copy when its history is there but cannot be read', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    const host = node('home-unreadable')
+    const local = threadDirectoryPath('p1', 't5')
+    writeAll(local, {
+      'meta.json': meta('t5', { worktree: { path: '/w', branch: 'b' } }),
+      'events.jsonl': userLine('m1'),
+      'messages/m1.md': 'hello',
+    })
+    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 't5', 'machine-a'), {
+      ok: true,
+    })
+    // Its events there exist but cannot be read (a directory in their place).
+    const remote = remoteThreadDir(host, 'p1', 't5')
+    rmSync(join(remote, 'events.jsonl'), { force: true })
+    writeAll(remote, { 'events.jsonl/turns': userLine('m1') + userLine('m2') })
+
+    // Taken for absent, the retire would match "none" and remove it.
+    const [command = '', ...args] = retireThreadArgv(host, remote, 't5', { size: -1, hash: '' })
+    assert.equal(spawnSync(command, args, { encoding: 'utf8' }).status, 4)
+    assert.ok(existsSync(join(remote, 'events.jsonl/turns')))
+
+    const back = await bringThreadBack(handOff(host), 'p1', 't5')
+    assert.equal(back.ok, false)
+    assert.ok(existsSync(join(remote, 'events.jsonl/turns')), 'the machine keeps its copy')
+    assert.ok(existsSync(join(remote, 'meta.json')))
+    assert.equal(threadPlacements()[0]?.threadId, 't5', 'the thread stays on the machine')
+    assert.equal(readFileSync(join(local, 'events.jsonl'), 'utf8'), userLine('m1'))
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+  })
+
   it('lands the spine last, so a copy back cut short is taken again', async () => {
     const host = node('home-cut-short')
     const remote = remoteThreadDir(host, 'p1', 't4')
