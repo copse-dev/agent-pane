@@ -6,7 +6,8 @@ import { setInlineStatus } from '../../dom/inline-status.ts'
 /**
  * Settings → Machines → Copse machines (`docs/plans/harness-worker-roadmap.md`,
  * R8 steps 1-3): machines Copse starts and adds to the SSH hosts, with the
- * limits each holds on itself. Shown only with the Experimental switch on.
+ * limits each holds on itself. Shown with the Experimental switch on, or while
+ * a machine is left over from before it went off, so it can still be torn down.
  */
 
 const STATE_TEXT: Record<CopseMachineView['state'], string> = {
@@ -14,6 +15,20 @@ const STATE_TEXT: Record<CopseMachineView['state'], string> = {
   running: 'Running',
   stopped: 'Stopped',
   failed: 'Failed to start',
+}
+
+/** What a row says of its machine, from the record and what Docker answered. */
+export function machineStateText(machine: CopseMachineView, docker: boolean): string {
+  if (machine.state === 'starting' || machine.state === 'failed') return STATE_TEXT[machine.state]
+  if (!docker) return 'Docker is not running'
+  if (machine.worker === null || machine.gateway === null)
+    return 'Its containers are gone. Tear it down to remove the rest'
+  if (
+    machine.state === 'running' &&
+    (machine.worker !== 'running' || machine.gateway !== 'running')
+  )
+    return `Running, containers ${machine.worker} and ${machine.gateway}`
+  return STATE_TEXT[machine.state]
 }
 
 function since(createdAt: number, now: number): string {
@@ -56,7 +71,13 @@ export function limitsText(
   return `Stops after ${idle} idle, unless something left running keeps it busy, and in ${left} at the latest · ${cost}`
 }
 
-export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>): {
+export function createCopseMachinesSection(
+  api: Pick<ApiClient, 'copseMachines'>,
+  opts: {
+    /** After a machine starts, stops or is torn down: its SSH host was added or removed. */
+    onChanged?: () => void
+  } = {},
+): {
   root: HTMLFieldSetElement
   refresh: (signal?: AbortSignal) => Promise<void>
 } {
@@ -75,7 +96,7 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     el(
       'p',
       { class: 'settings-fieldset-desc' },
-      'A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub.',
+      'A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now.',
     ),
     list,
     orphans,
@@ -99,18 +120,17 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
       else status.replaceChildren()
     } finally {
       busy = false
+      opts.onChanged?.()
       await refresh()
     }
   }
 
-  const row = (machine: CopseMachineView, now: number): HTMLElement => {
-    const live = machine.worker === 'running' && machine.gateway === 'running'
-    const state =
-      machine.state === 'running' && !live && machine.worker !== null
-        ? `Running, container ${machine.worker}`
-        : STATE_TEXT[machine.state]
+  const row = (machine: CopseMachineView, view: CopseMachinesView, now: number): HTMLElement => {
+    const state = machineStateText(machine, view.docker)
     const actions = el('div', { class: 'provider-actions' })
-    if (machine.state === 'running') {
+    if (!view.enabled) {
+      // Stop and Start need the switch; Tear down does not.
+    } else if (machine.state === 'running') {
       actions.append(
         el(
           'button',
@@ -146,7 +166,7 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
     return el(
       'div',
       { class: 'copse-machine-row', 'data-machine-id': machine.id },
-      el('strong', {}, 'Copse machine (Docker)'),
+      el('strong', {}, `Copse machine ${machine.id} (Docker)`),
       el(
         'p',
         { class: 'field-hint' },
@@ -188,7 +208,8 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
       el('p', { class: 'field-hint' }, 'Refused lately:'),
       refused,
     )
-    if (machine.state === 'running') {
+    // Only a running gateway has a log to read.
+    if (machine.state === 'running' && machine.gateway === 'running') {
       void api.copseMachines.refusals(machine.id).then((refusals) => {
         refused.replaceChildren(
           ...refusals.map((refusal) => {
@@ -227,12 +248,20 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
   }
 
   const render = (view: CopseMachinesView): void => {
-    root.hidden = !view.enabled
-    if (!view.enabled) return
+    root.hidden = !view.enabled && view.machines.length === 0
+    if (root.hidden) return
     const now = Date.now()
-    list.replaceChildren(...view.machines.map((machine) => row(machine, now)))
-    start.disabled = busy || !view.docker || view.machines.length > 0
-    if (!view.docker && !busy)
+    list.replaceChildren(...view.machines.map((machine) => row(machine, view, now)))
+    start.hidden = !view.enabled
+    start.disabled = busy || !view.enabled || !view.docker || view.machines.length > 0
+    if (!view.enabled) {
+      if (!busy)
+        setInlineStatus(
+          status,
+          'warn',
+          'Copse machines are off in Settings → Experimental. This machine still runs until you tear it down.',
+        )
+    } else if (!view.docker && !busy)
       setInlineStatus(status, 'error', 'Docker is not running on this computer.')
     orphans.replaceChildren()
     if (view.orphans.length > 0) {

@@ -96,6 +96,7 @@ export interface MachinesDependencies {
   writeHosts: (update: (hosts: SshWorkspaceHost[]) => SshWorkspaceHost[]) => Promise<void>
   forgetHostKeys: (hostId: string) => void
   now: () => number
+  /** Only the Docker integration test sets this, for a sandbox that cannot reach Debian's mirrors. */
   imageOptions?: { baseImage?: string; buildNetwork?: string }
 }
 
@@ -148,8 +149,6 @@ export function machineDir(userDataPath: string, id: string): string {
 
 export function defaultMachinesDependencies(userDataPath: string): MachinesDependencies {
   const store = lazyPersistentStore({ name: 'copse-machines' })
-  const baseImage = process.env['COPSE_MACHINE_BASE_IMAGE']
-  const buildNetwork = process.env['COPSE_MACHINE_BUILD_NETWORK']
   return {
     userDataPath,
     docker: runDocker,
@@ -161,10 +160,6 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
     },
     forgetHostKeys: forgetSshHostKeys,
     now: Date.now,
-    imageOptions: {
-      ...(baseImage ? { baseImage } : {}),
-      ...(buildNetwork ? { buildNetwork } : {}),
-    },
   }
 }
 
@@ -294,16 +289,26 @@ export class CopseMachines {
           'This machine has reached its end time. Its files stay on it until you tear it down; start a new machine to keep working.',
         )
       }
+      // The record is what the user sees, so the gateway starts from it.
+      await setDockerMachineEgress(id, record.egressRules, this.deps.docker)
       await startDockerMachine(id, this.deps.docker)
       this.update(id, { state: 'running' })
     })
   }
 
-  /** Remove the machine, its SSH host, the keys that host was given, and its files. */
+  /**
+   * Remove the machine, its SSH host, the keys that host was given, and its
+   * files. It can be repeated. Docker resources are removed only for a machine
+   * this profile records or one Docker lists with this profile's label, so an
+   * id another profile made leaves that profile's containers alone.
+   */
   teardown(id: string): Promise<void> {
     return this.serial(async () => {
       if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
-      await teardownDockerMachine(id, this.deps.docker)
+      const recorded = this.list().some((record) => record.id === id)
+      if (recorded || (await this.orphans()).includes(id)) {
+        await teardownDockerMachine(id, this.deps.docker)
+      }
       const hostId = machineHostId(id)
       await this.deps.writeHosts((hosts) =>
         hosts.filter((host) => host.id !== hostId && host.copseMachineId !== id),
@@ -346,11 +351,10 @@ export class CopseMachines {
     return `${opening} It stops itself after ${String(hours)} h with nothing to do, and by ${ends} at the latest. ${closing}`
   }
 
-  /** Replace a machine's allowlist. Each rule is `host:port` or `*.suffix:port`. */
-  setEgress(id: string, rules: readonly string[]): Promise<void> {
-    return this.serial(() => this.writeEgress(id, rules))
-  }
-
+  /**
+   * Replace a machine's allowlist; each rule is `host:port` or `*.suffix:port`.
+   * A stopped machine's gateway gets the file now and reads it when it starts.
+   */
   private async writeEgress(id: string, rules: readonly string[]): Promise<void> {
     this.require(id)
     const normal = [...new Set(rules.map((rule) => formatEgressRule(parseEgressRule(rule))))]
