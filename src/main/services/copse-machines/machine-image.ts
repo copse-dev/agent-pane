@@ -1,6 +1,7 @@
 import { sha256Hex } from '@copse/std/sha256.ts'
 import { WORKER_BASE_IMAGE } from '../container-runtime/worker-image-files.ts'
 import { MACHINE_GATEWAY_SCRIPT } from './machine-gateway-script.ts'
+import { MACHINE_WATCHDOG_SCRIPT } from './machine-watchdog-script.ts'
 
 /**
  * The image a Copse machine runs (`docs/plans/harness-worker-roadmap.md`, R8
@@ -59,7 +60,8 @@ case "\${1:-}" in
     chmod 0600 ${MACHINE_CONFIG_DIR}/ssh_host_ed25519_key
     chmod 0644 ${MACHINE_CONFIG_DIR}/authorized_keys
     mkdir -p /run/sshd
-    exec /usr/sbin/sshd -D -e -f ${MACHINE_CONFIG_DIR}/sshd_config
+    # The watchdog runs sshd and holds the machine's idle and lifetime limits.
+    exec node /opt/copse/watchdog.cjs
     ;;
   gateway)
     # The container runs as nobody, with no root privileges at all (docker-machines.ts).
@@ -88,9 +90,9 @@ RUN apt-get update \\
 RUN useradd --create-home --uid 1001 --shell /bin/bash ${MACHINE_USER} \\
     && usermod --password '*' ${MACHINE_USER}
 COPY sshd_config ${MACHINE_CONFIG_DIR}/sshd_config
-COPY gateway.cjs /opt/copse/gateway.cjs
+COPY gateway.cjs watchdog.cjs /opt/copse/
 COPY entrypoint.sh /usr/local/bin/copse-machine
-RUN chmod 0644 ${MACHINE_CONFIG_DIR}/sshd_config /opt/copse/gateway.cjs \\
+RUN chmod 0644 ${MACHINE_CONFIG_DIR}/sshd_config /opt/copse/gateway.cjs /opt/copse/watchdog.cjs \\
     && chmod 0755 /usr/local/bin/copse-machine
 ENTRYPOINT ["/usr/local/bin/copse-machine"]
 `
@@ -101,6 +103,7 @@ export function machineImageFiles(): Record<string, string> {
     Dockerfile: MACHINE_DOCKERFILE,
     sshd_config: MACHINE_SSHD_CONFIG,
     'gateway.cjs': MACHINE_GATEWAY_SCRIPT,
+    'watchdog.cjs': MACHINE_WATCHDOG_SCRIPT,
     'entrypoint.sh': MACHINE_ENTRYPOINT,
   }
 }

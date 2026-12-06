@@ -26,7 +26,8 @@ import {
  * - `copse-m-<id>-out`, the gateway's own way out. It is not Docker's default
  *   network, so other containers on this computer cannot reach the gateway's
  *   SSH forward;
- * - `copse-m-<id>-worker` on the internal network only, running `sshd`;
+ * - `copse-m-<id>-worker` on the internal network only, running `sshd` under its
+ *   watchdog (`machine-watchdog-script.ts`);
  * - `copse-m-<id>-gateway` on both networks, with its SSH port published on
  *   this computer's loopback only. It is the worker's proxy, and its only way
  *   out.
@@ -83,6 +84,8 @@ export interface DockerMachineSpec {
   sshPort: number
   image: string
   files: DockerMachineFiles
+  /** Held on the machine by its watchdog (`machine-watchdog-script.ts`). */
+  limits: { idleMinutes: number; endsAt: number }
 }
 
 export interface DockerMachineState {
@@ -227,10 +230,18 @@ export async function createDockerMachine(
       network,
       '--network-alias',
       MACHINE_WORKER_ALIAS,
+      // Docker's init is the first process: it reaps what turns leave behind,
+      // and passes `docker stop`'s SIGTERM to the watchdog.
+      '--init',
+      // A machine that stops itself (idle, or at its lifetime) exits 0 and stays stopped.
       '--restart',
-      'unless-stopped',
+      'on-failure:5',
       '--cap-drop',
       'NET_RAW',
+      '--env',
+      `COPSE_IDLE_MINUTES=${String(spec.limits.idleMinutes)}`,
+      '--env',
+      `COPSE_ENDS_AT=${String(spec.limits.endsAt)}`,
       ...labels(spec),
       spec.image,
       'worker',
@@ -247,8 +258,9 @@ export async function createDockerMachine(
       outside,
       '--publish',
       `127.0.0.1:${String(spec.sshPort)}:${String(MACHINE_GATEWAY_SSH_PORT)}`,
+      // A machine that stops itself (idle, or at its lifetime) exits 0 and stays stopped.
       '--restart',
-      'unless-stopped',
+      'on-failure:5',
       '--user',
       '65534:65534',
       '--cap-drop',
