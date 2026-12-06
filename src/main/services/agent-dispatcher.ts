@@ -25,6 +25,7 @@ import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import type { AgentInitiatedTurnClaim } from './acp/agent-initiated-turn.ts'
 import { abortAgent, runAgent, type RunAgentOptions } from './agent-service.ts'
 import { claimThreadWriter, type ThreadWriterClaimResult } from './thread-writer-lease.ts'
+import { threadPlacedElsewhere } from './ssh-worker/thread-placements.ts'
 import { TranscriptSettlementTimeoutError, type TurnTranscript } from './turn-transcript-writer.ts'
 import { contextLossNotice, contextWasLost } from './context-loss-notice.ts'
 import { recoverThreadHistory } from './history-recovery.ts'
@@ -154,6 +155,19 @@ export class WriterLeaseLostError extends Error {
   }
 }
 
+/**
+ * A turn refused because the thread lives on a Copse machine, or is on its
+ * way back from one (`harness-worker-roadmap.md` R10): this computer does not
+ * hold the thread, so it must not advance it (`cross-device-harness-offload.md`
+ * decision 2).
+ */
+export class ThreadPlacedElsewhereError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ThreadPlacedElsewhereError'
+  }
+}
+
 export interface AgentDispatcherDependencies {
   loadPlan: (projectId: string, threadId: string) => Promise<StoredThreadPlan | null>
   loadHistory: (projectId: string, threadId: string) => Promise<LLMMessage[]>
@@ -209,6 +223,12 @@ export interface AgentDispatcherDependencies {
     threadId: string,
     onLost: () => void,
   ) => Promise<ThreadWriterClaimResult>
+  /**
+   * Why this process must not run the thread now, or null when it may: it
+   * lives on a Copse machine (R10). Every turn and history edit is admitted
+   * through here, whichever path asked for it. Absent, nothing is refused.
+   */
+  placedElsewhere?: (projectId: string, threadId: string) => string | null
 }
 
 async function threadTranscriptLength(projectId: string, threadId: string): Promise<number> {
@@ -316,6 +336,7 @@ export const defaultAgentDispatcherDependencies: AgentDispatcherDependencies = {
   loadThreadSelection,
   run: runAgent,
   claimWriter: (projectId, threadId, onLost) => claimThreadWriter(projectId, threadId, { onLost }),
+  placedElsewhere: (projectId, threadId) => threadPlacedElsewhere(projectId, threadId),
 }
 
 function dispatchKey(projectId: string, threadId: string): string {
@@ -600,6 +621,13 @@ export class AgentDispatcher {
   }
 
   async dispatchMachine(request: MachineAgentDispatchRequest): Promise<MachineDispatchResult> {
+    // A wake or continuation for a thread on a machine never runs here.
+    const elsewhere =
+      this.dependencies.placedElsewhere?.(request.projectId, request.threadId) ?? null
+    if (elsewhere !== null) {
+      console.info(`[dispatch] ${request.threadId} is on a Copse machine; not continued here`)
+      return 'cancelled'
+    }
     this.assertDispatchable(request.projectId, request.threadId)
     const operationKey = `${dispatchKey(request.projectId, request.threadId)}\0${request.operationId}`
     const existing = this.machineOperations.get(operationKey)
@@ -698,6 +726,8 @@ export class AgentDispatcher {
     op: () => Promise<T>,
   ): Promise<T> {
     const key = dispatchKey(projectId, threadId)
+    const elsewhere = this.dependencies.placedElsewhere?.(projectId, threadId) ?? null
+    if (elsewhere !== null) throw new ThreadPlacedElsewhereError(elsewhere)
     for (;;) {
       const failure = this.pendingPersistence.get(key)
       if (failure) throw failure
@@ -1143,6 +1173,8 @@ export class AgentDispatcher {
   }
 
   private assertDispatchable(projectId: string, threadId: string): void {
+    const elsewhere = this.dependencies.placedElsewhere?.(projectId, threadId) ?? null
+    if (elsewhere !== null) throw new ThreadPlacedElsewhereError(elsewhere)
     const key = dispatchKey(projectId, threadId)
     const failure = this.pendingPersistence.get(key)
     if (failure) throw failure

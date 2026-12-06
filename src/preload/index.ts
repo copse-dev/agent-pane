@@ -1386,6 +1386,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('copse-machines:move-thread', projectId, threadId, hostId),
     bringThreadBack: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('copse-machines:bring-thread-back', projectId, threadId),
+    letThreadGo: (projectId: string, threadId: string) =>
+      ipcRenderer.invoke('copse-machines:let-thread-go', projectId, threadId),
   },
   classifiers: {
     list: () => ipcRenderer.invoke('classifiers:list'),

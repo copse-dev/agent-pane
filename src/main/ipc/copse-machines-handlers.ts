@@ -184,7 +184,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     const confirmed = await confirmNativeAction(event.sender, {
       title: 'Tear down this Copse machine?',
       detail:
-        'The machine, its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.',
+        'The machine, its SSH host entry and everything on it are removed, including any turn running there. Threads on it are brought back to this computer first; one that cannot be keeps the copy here from its last copy back.',
       approveLabel: 'Tear down',
     })
     if (!confirmed) return { ok: false as const, error: 'declined' }

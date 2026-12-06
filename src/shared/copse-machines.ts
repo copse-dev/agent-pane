@@ -61,7 +61,8 @@ export interface CopseScalewaySettings {
   commercialType: string
 }
 
-export type CopseMachineResult = { ok: true } | { ok: false; error: string }
+/** `notice`: something the user should know about a change that went through. */
+export type CopseMachineResult = { ok: true; notice?: string } | { ok: false; error: string }
 
 export interface CopseMachinesClient {
   view(): Promise<CopseMachinesView>
@@ -81,6 +82,11 @@ export interface CopseMachinesClient {
   moveThread(projectId: string, threadId: string, hostId: string): Promise<CopseMachineResult>
   /** Bring a thread back to this computer; nothing to do for one that is here. */
   bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
+  /**
+   * Forget where a thread was placed, without reaching its machine, keeping
+   * this computer's copy up to its last copy back. Asks natively.
+   */
+  letThreadGo(projectId: string, threadId: string): Promise<CopseMachineResult>
 }
 
 export interface CopseThreadPlacement {
@@ -89,6 +95,8 @@ export interface CopseThreadPlacement {
   /** The machine's SSH host. */
   hostId: string
   placedAt: number
+  /** A move back started and has not finished; nothing runs the thread until it does. */
+  comingBack: boolean
 }
 
 export interface CopseMachineRefusal {

@@ -801,6 +801,13 @@
           2
         ]
       },
+      "copse-machines:let-thread-go": {
+        "api": "copseMachines.letThreadGo",
+        "args": [
+          2,
+          2
+        ]
+      },
       "copse-machines:move-thread": {
         "api": "copseMachines.moveThread",
         "args": [

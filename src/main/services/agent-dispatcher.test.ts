@@ -85,6 +85,41 @@ function dependencies(
 }
 
 describe('AgentDispatcher', () => {
+  it('runs no turn, wake or history edit for a thread placed on a Copse machine', async () => {
+    let ran = 0
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        placedElsewhere: () => 'This thread is on a Copse machine.',
+        run: async (_id, content, messages) => {
+          ran++
+          return {
+            usage: { inputTokens: 0, outputTokens: 0 },
+            messages: [...messages, { role: 'user', content }],
+          }
+        },
+      }),
+    )
+    await assert.rejects(dispatcher.dispatch(request()), {
+      name: 'ThreadPlacedElsewhereError',
+    })
+    assert.equal(
+      await dispatcher.dispatchMachine({
+        ...request(),
+        operationId: 'wake',
+        turnTreeId: 'tree',
+        display: 'hidden',
+      }),
+      'cancelled',
+    )
+    await assert.rejects(
+      dispatcher.withExclusiveHistory(context.projectId, context.threadId, async () => undefined),
+      /Copse machine/,
+    )
+    assert.equal(ran, 0)
+  })
+
   it('loads main-owned allowances on every turn without trusting the renderer marker', async () => {
     const threadId = 'allowance-dispatch'
     await createAutomationBudget(context.projectId, threadId, 10)

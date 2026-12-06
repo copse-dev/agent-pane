@@ -213,6 +213,28 @@ function harness(
 describe('resumeInterruptedTurns', () => {
   const cutOff = transcript((add) => add('user', 'fix it'))
 
+  it('asks a person first when the provider history came from a Copse machine', async () => {
+    const rechecked: string[] = []
+    const { deps, dispatched, reviewed } = harness(
+      { 'project-a': [meta({ id: 'a1', todos: [] }), meta({ id: 'a2', todos: [] })] },
+      { a1: cutOff, a2: cutOff },
+    )
+    const resumed = await resumeInterruptedTurns({
+      ...deps,
+      historyFromElsewhere: async (_projectId, threadId) => threadId === 'a1',
+      savedStateRechecked: async (_projectId, threadId) => {
+        rechecked.push(threadId)
+      },
+    })
+    assert.equal(resumed.length, 2)
+    assert.deepEqual(
+      reviewed.map((request) => request.threadId),
+      ['a1'],
+    )
+    assert.deepEqual(rechecked, ['a1'])
+    assert.equal(dispatched.length, 2)
+  })
+
   it('dispatches one continuation per cut-off thread, across projects', async () => {
     const { deps, dispatched } = harness(
       {

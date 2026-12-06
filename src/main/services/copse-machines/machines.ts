@@ -26,6 +26,7 @@ import { MACHINE_USER } from './machine-image.ts'
 import { generateOpenSshKeyPair, knownHostsLine } from './machine-ssh-keys.ts'
 import { remoteDockerRunner, remoteShell, type RemoteDockerTarget } from './remote-docker.ts'
 import { SCALEWAY_MACHINE_ZONES, type CopseScalewaySettings } from '@shared/copse-machines.ts'
+import { releasePlacedThreads } from '../ssh-worker/thread-placements.ts'
 import { ScalewayApi, type ScalewayFetch } from './scaleway-api.ts'
 import {
   createScalewayServer,
@@ -122,6 +123,11 @@ export interface MachinesDependencies {
   remoteShell?: (target: RemoteDockerTarget, command: string) => Promise<string>
   /** Pauses between looks at a VM that is starting or going; tests return at once. */
   waits?: DeleteWaits
+  /**
+   * Before a machine goes: bring back the threads placed on its SSH host
+   * while it can still be reached, and let go of the rest (R10).
+   */
+  releaseThreads?: (hostId: string) => Promise<void>
 }
 
 /** The Scaleway project, zone and size machines start with; the secret key is kept apart. */
@@ -195,6 +201,7 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
       await updateSetting<SshWorkspaceHost[]>(SSH_HOSTS_SETTING, [], update)
     },
     forgetHostKeys: forgetSshHostKeys,
+    releaseThreads: (hostId) => releasePlacedThreads(hostId),
     now: Date.now,
     imageOptions: {
       ...(baseImage ? { baseImage } : {}),
@@ -553,6 +560,8 @@ export class CopseMachines {
   teardown(id: string): Promise<void> {
     return this.serial(async () => {
       if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
+      // Its threads come home first; none is left placed on a machine that is gone.
+      await this.deps.releaseThreads?.(machineHostId(id))
       const record = this.list().find((entry) => entry.id === id)
       if (record?.provider === 'scaleway') {
         await deleteScalewayServer(

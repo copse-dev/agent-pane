@@ -14,6 +14,7 @@ import type { MachineAgentDispatchRequest } from './agent-dispatcher.ts'
 import { listRunningThreadIds } from './agent-service.ts'
 import { previousRun, previousRunAllowsResume, type LastRunRecord } from './last-run.ts'
 import { storageGet } from './storage/storage.ts'
+import { clearHistoryFromMachine, historyFromMachine } from './ssh-worker/thread-placements.ts'
 import {
   loadAgentHistory,
   loadAgentTurnEpoch,
@@ -148,6 +149,15 @@ export interface InterruptedTurnResumeDependencies {
   reviewSavedState: (
     request: MachineAgentDispatchRequest,
   ) => Promise<MachineAgentDispatchRequest | null>
+  /**
+   * Whether the thread's provider history came from another machine (a
+   * Copse machine it was moved to, R10), so it is not main's own and cannot
+   * vouch for the saved state: the continuation then always asks a person.
+   * Absent, the history is main's own.
+   */
+  historyFromElsewhere?: (projectId: string, threadId: string) => Promise<boolean>
+  /** A person rechecked the thread's saved state in that review. */
+  savedStateRechecked?: (projectId: string, threadId: string) => Promise<void>
   createId: () => string
   /** When this process started, to tell this launch's interruption stamps from older ones. */
   bootedAt: number
@@ -226,15 +236,18 @@ async function continueThread(
     const history = await deps.loadHistory(projectId, threadId)
     // With no provider history of main's own, the dispatcher would rebuild
     // one from the window-writable transcript; only a person may vouch for that.
+    // Nor may a history another machine wrote.
     const confirmed =
-      history.length > 0 && savedStateMatchesHistory(history, priorTodos, thread.workingBrief)
+      history.length > 0 &&
+      (await deps.historyFromElsewhere?.(projectId, threadId)) !== true &&
+      savedStateMatchesHistory(history, priorTodos, thread.workingBrief)
     const run = (
       !confirmed
-        ? deps
-            .reviewSavedState(request)
-            .then((reviewed) =>
-              reviewed === null ? ('cancelled' as const) : deps.dispatchMachine(reviewed),
-            )
+        ? deps.reviewSavedState(request).then(async (reviewed) => {
+            if (reviewed === null) return 'cancelled' as const
+            await deps.savedStateRechecked?.(projectId, threadId)
+            return deps.dispatchMachine(reviewed)
+          })
         : deps.dispatchMachine(request)
     ).then(
       (result): ResumedTurn => ({ projectId, threadId, result }),
@@ -399,6 +412,8 @@ export function defaultInterruptedTurnResumeDependencies(
     isRunning: (threadId) => listRunningThreadIds().includes(threadId),
     dispatchMachine: (request) => dispatcher.dispatchMachine(request),
     reviewSavedState,
+    historyFromElsewhere: historyFromMachine,
+    savedStateRechecked: clearHistoryFromMachine,
     createId: randomUUID,
     bootedAt: Date.now() - process.uptime() * 1_000,
     previousRun,
