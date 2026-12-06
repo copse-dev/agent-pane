@@ -22,6 +22,7 @@ import {
   profileIdFor,
   type MachineRecord,
   type MachinesDependencies,
+  admits,
 } from './machines.ts'
 
 /** The machine ids in the fake record store. */
@@ -515,6 +516,8 @@ describe('Copse machine egress', () => {
     ]
     await machines.admitProviders(id, endpoints)
     await machines.admitProviders(id, endpoints)
+    // One a wildcard rule already admits adds nothing.
+    await machines.admitProviders(id, ['https://objects.githubusercontent.com/v1'])
     assert.deepEqual(machines.list()[0]?.egressRules, [
       ...DEFAULT_EGRESS_RULES,
       'api.anthropic.com:443',
@@ -624,11 +627,13 @@ describe('Copse machine egress', () => {
         reason: "not on this machine's allowlist",
       },
       { at: '2', kind: 'admitted', target: 'github.com:443' },
+      { at: '2', kind: 'refused', target: 'Raw.GitHubUserContent.com:443', reason: 'x' },
       { at: '3', kind: 'refused', target: 'github.com:443', reason: 'x' },
+      { at: '3', kind: 'refused', target: 'GitHub.com:443', reason: 'x' },
       {
         at: '4',
         kind: 'refused',
-        target: 'a.example:443',
+        target: 'A.Example:443',
         reason: "not on this machine's allowlist",
       },
     ]
@@ -1035,5 +1040,16 @@ describe('Copse machines on Scaleway', () => {
     assert.deepEqual(await service.sweepExpired(), [record.id])
     assert.equal(scw.servers.size, 0)
     assert.equal(scw.volumes.size, 0)
+  })
+})
+
+describe('admits', () => {
+  it('matches a rule as the gateway does', () => {
+    assert.equal(admits('github.com:443', 'github.com:443'), true)
+    assert.equal(admits('github.com:443', 'github.com:80'), false)
+    assert.equal(admits('*.example.com:443', 'api.example.com:443'), true)
+    assert.equal(admits('*.example.com:443', 'example.com:443'), false)
+    assert.equal(admits('*.example.com:443', 'evilexample.com:443'), false)
+    assert.equal(admits('*.example.com:443', 'api.example.com:80'), false)
   })
 })
