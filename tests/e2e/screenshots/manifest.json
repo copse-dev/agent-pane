@@ -4821,17 +4821,21 @@
       "sha256": "8a4cb52e7f5b13c37868bb140a7e631571dfa89b870d2d9eaee55324f0579a01",
       "bytes": 38521
     },
+    "settings-copse-machine-egress.png": {
+      "sha256": "0749478f99ceb6fd447505ef4f84256ac6b09ad7761b7a8b5f4e065eafb42892",
+      "bytes": 50835
+    },
     "settings-copse-machines-docker-up.png": {
       "sha256": "ea1ef20153af15102ff2c818146392cfbe34f1d97f71ce2416508e2703c266f0",
       "bytes": 35970
     },
     "settings-copse-machines-experimental.png": {
-      "sha256": "83621401e6ce4a237e3590e7093a88a0ffe7b255fdd876ed2163e9ca4ad0bcd6",
-      "bytes": 55670
+      "sha256": "cd951720954bbacbd00e9a9e2ee8a5f857f32d20fffb032b24d4410328cf4056",
+      "bytes": 57666
     },
     "settings-copse-machines-ssh-hosts.png": {
-      "sha256": "b4b2c8c2d640816d6f94426071648bdaaa74abeef33a62b6774b72ccfdf76d77",
-      "bytes": 68677
+      "sha256": "13bf781e4eaaf36bc577a38e15140d4a109a5e8074af9eee4e46ae26d9bb1ab3",
+      "bytes": 73162
     },
     "settings-cursor-agents-hint.png": {
       "sha256": "cc1b843dc719034faba2aa638600a82b6825211e5189dcd949dcd4c259fc818d",
