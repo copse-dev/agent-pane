@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { LLMMessage } from '@copse/llm/wire-types.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
-import { reviewedRequest } from './reviewed-request.ts'
+import { parseAgentRunPayload } from '@copse/agent/parse-agent-run-payload.ts'
+import { hostMachineDispatch, machineRequest, reviewedRequest } from './reviewed-request.ts'
 import { reviewedTurnSchema, type ReviewedTurn } from './reviewed-turn.ts'
 import { appToHostSchema } from './turn-host-protocol.ts'
 
@@ -47,6 +48,39 @@ describe('reviewed turn', () => {
     const parsed = reviewedTurnSchema.safeParse(wire(reviewed))
     assert.ok(parsed.success, parsed.success ? '' : parsed.error.message)
     assert.deepEqual(parsed.data, reviewed)
+  })
+
+  it("carries main's continuation across the line as the machine turn main settled on", () => {
+    const request = {
+      projectId: 'p1',
+      threadId: 't1',
+      operationId: 'resume-1',
+      turnTreeId: 'tree-1',
+      display: { content: 'Continuing where it stopped.' },
+      payload: {
+        userContent: 'Continue the interrupted turn.',
+        invokedSkills: [],
+        priorTodos: [],
+        workingBrief: 'Ship it',
+      },
+    }
+    const onHost = hostMachineDispatch(request, { history: HISTORY, plan: PLAN })
+    assert.ok(onHost)
+    const wire = reviewedTurnSchema.parse(JSON.parse(JSON.stringify(onHost.reviewed)))
+    const payload = parseAgentRunPayload(onHost.payload)
+    const ran = machineRequest('p1', 't1', payload, wire.machine ?? assert.fail(), wire)
+    assert.equal(ran.operationId, 'resume-1')
+    assert.equal(ran.turnTreeId, 'tree-1')
+    assert.deepEqual(ran.display, { content: 'Continuing where it stopped.' })
+    assert.equal(ran.payload.userContent, 'Continue the interrupted turn.')
+    assert.equal(ran.payload.workingBrief, 'Ship it')
+    assert.deepEqual(ran.protectedHistory, HISTORY)
+    assert.equal(ran.canonicalPrompt, true)
+    // A turn with no transcript line stays in the app.
+    assert.equal(
+      hostMachineDispatch({ ...request, display: 'hidden' }, { history: [], plan: null }),
+      null,
+    )
   })
 
   it('refuses a dispatch that carries no review', () => {

@@ -73,6 +73,18 @@ export function observeSshHostKeyLeases(observer: LeaseObserver | null): void {
   leaseObserver = observer
 }
 
+type LetGoObserver = (projectId: string, threadId: string) => void
+let letGoObserver: LetGoObserver | null = null
+
+/**
+ * Be told each time a host lets go of a turn this app followed there, once its
+ * copy is back here. A turn its worker was cut off in (the machine restarted)
+ * is left running in that copy, and the app continues it (R8 step 5).
+ */
+export function observeSshHostLetGo(observer: LetGoObserver | null): void {
+  letGoObserver = observer
+}
+
 export interface SshTurnHostDependencies {
   start: (hostId: string) => Promise<SshWorkerStart>
   connection: (hostId: string) => SshConnection | null
@@ -109,6 +121,8 @@ export interface SshTurnHostDependencies {
   }
   /** Show the window the thread as its copy back left it. */
   repaint?: (projectId: string, threadId: string) => Promise<void>
+  /** A followed turn's host let go of it and its copy is back, with the thread free here. */
+  letGo?: (projectId: string, threadId: string) => void
   /**
    * Keep the prompt just written here for a thread its host still runs as
    * refused, so the copy back puts it after the host's turn.
@@ -381,6 +395,7 @@ export class SshTurnHosts {
       return
     }
     this.heldThere.delete(threadId)
+    let letGo = false
     // Admitted before the line attaches, so the host's replayed prompts are asked.
     const thread: RunningThread = {
       hostId,
@@ -413,6 +428,7 @@ export class SshTurnHosts {
         if (await this.whileHeld(hostId, host.node, project.id, threadId, thread.startedAt)) {
           await this.mirror(hostId, host.node, project.id, threadId, turn.seeded)
           await this.deps.repaint?.(project.id, threadId)
+          letGo = true
         } else {
           // Lost again: followed once the host is back.
           again()
@@ -423,6 +439,7 @@ export class SshTurnHosts {
     } finally {
       this.running.delete(threadId)
     }
+    if (letGo) this.deps.letGo?.(project.id, threadId)
   }
 
   /** Threads whose turn runs on an SSH host now. */
@@ -957,6 +974,9 @@ export function createSshTurnHosts(
     notes: {
       write: noteHostTurn,
       clear: clearSshHostTurnNote,
+    },
+    letGo: (projectId, threadId): void => {
+      letGoObserver?.(projectId, threadId)
     },
     refused: keepRefusedPrompt,
     ...(repaint ? { repaint } : {}),
