@@ -274,10 +274,16 @@ in it, and folding container runs into it are separate steps, not part of this o
    the socket. The per-turn hand-off (W2) stays for turns that were running in main.
    Signals, faults and update installs stop the host's turns as they stop handed-off ones,
    and with `continueTurnsAfterQuit` off, quit stops them too.
-8. **Experimental first.** The setting `turnsRunInHost` (Experimental, off) routes turns to
-   the host. A crash mid-turn is now shown not to interrupt the turn, in an e2e that kills
-   the app's main process (`tests/e2e/turn-host.e2e.ts`, H5). It becomes the default once
-   the e2e suite passes with it on (H6).
+8. **On by default, with an off switch.** The setting `turnsRunInHost` routes turns to the
+   host. It started in Experimental, off; a crash mid-turn was shown not to interrupt the
+   turn in an e2e that kills the app's main process (`tests/e2e/turn-host.e2e.ts`, H5), and
+   it is on by default since H6, in Settings → Agent ("When Copse closes", "Run each turn in
+   a background process"). Settings saves only the switches a user changed, so a profile
+   that never touched it gets the new default and one that saved it keeps its choice. An
+   SSH project's turns go to a worker on its host (`harness-worker-roadmap.md` R3) only when
+   the switch is saved on: the default does not install a worker on every SSH host, where
+   background commands do not run yet. With the default, those turns run in this
+   computer's host, reaching the SSH host as an in-app turn does.
 
 ### Slices
 
@@ -343,7 +349,7 @@ in it, and folding container runs into it are separate steps, not part of this o
   mid-turn, relaunches and sees the turn finish once with no Retry card, and answers a host
   turn's approval in the window. It found the follower missing a turn the host took before
   writing its running status; the link now hands the follower the taken thread directly.
-- **H6, on by default.** Run with the setting on, a sample of e2e specs found these that pass
+- **H6, on by default.** Built. Run with the setting on, a sample of e2e specs found these that pass
   with it off and fail with it on. Fixed:
   - A host turn's tool card showed `done` while its command still ran (`tool-activity-icon`):
     a host left by an earlier spec served the next with its stale profile. The e2e launcher
@@ -360,14 +366,42 @@ in it, and folding container runs into it are separate steps, not part of this o
   - A crash no longer needs the app's restart continuation (`reopen-turn-recovery`), which
     now pins the setting off to keep covering it.
 
-  Still open, so the default stays off:
-  - **Background tasks** (`foreground-shell-yield`). The task supervisor, which gives a
-    background command its durable, cancellable handle and its completion wake, runs in the
-    app; a host turn has none, so `run_shell` with `yield_after_ms` (and `run_background`)
-    refuse to start. The command runs in the host while its task record and the Background
-    tasks control are the app's, so this needs the host to adopt, settle and cancel its
-    processes through the app's supervisor over the line, and the app's startup
-    reconciliation to leave tasks a live host owns alone.
+  - A prompt sent right after a Stop (`close-confirm`): the follower kept counting the
+    stopped host turn as running until its next two-second check, so the window queued the
+    prompt behind it. The app now has the follower check the thread as soon as the host says
+    the turn ended. Looking into it also found a Stop pressed just after Send lost: it
+    reached the host while the turn was still being checked, before its run existed. The
+    host now keeps a Stop for a turn that is starting and aborts the run as soon as it
+    begins.
+  - **Background tasks** (`foreground-shell-yield`). A background command a host turn
+    starts (`run_shell` with `yield_after_ms`, `run_background`) runs in the host, while
+    its task record, the Background tasks control and cancelling are the app's. The host's
+    supervisor (`host-task-supervisor.ts`) asks the app to adopt, complete, fail and cancel
+    each task over the prompt line (`task-call`), replayed on attach as approvals are; the
+    app answers through `host-task-records.ts` and sends later changes back
+    (`task-changed`), so a cancel from the control stops the command in the host. The
+    app's startup reconciliation asks the host about each running task (`process`
+    `alive`) before it fails one as lost, and a task the host says it holds is the host's
+    again. An app with the switch off attaches to a host whose lock file
+    (`turn-host/host.pid`) is there, so a host still running commands from before the
+    switch was turned off hands them over too.
+
+  With no app attached, the host keeps the command running and its task calls wait for
+  the next app, as approvals do (decision 4): nothing about the record is decided without
+  the app that owns the store. While a call waits the host stays up, and it answers
+  `alive` for a command that has exited but whose outcome the app does not have yet, so a
+  relaunched app keeps that task running until the replayed call settles it and the
+  turn's completion wake runs in the host. The exceptions: a scheduled run fired while
+  Copse is closed fails its background command at once (R6), and a host told to stop
+  (signal, quit that keeps no turns) cancels its commands with a time limit and exits,
+  after which the next app fails the tasks as lost. A host of another version retiring
+  after an update does not send its calls to the new app, so its tasks are failed as lost
+  there.
+
+  So H6 is done and the switch is on by default. Specs that cover the app's own path pin it
+  off: `reopen-turn-recovery` (the restart continuation after a crash),
+  `continue-after-quit-visuals` (the per-turn hand-off at quit), `turn-host-schedules`
+  (a host the quit starts) and the second and third cases of `turn-host-mobile`.
 
   The e2e seed helpers stop the profile's host before they write a new profile, since the
   host outlives each spec's app and would serve the next one with what it read before.

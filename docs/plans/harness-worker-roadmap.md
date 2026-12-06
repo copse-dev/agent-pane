@@ -63,6 +63,14 @@ shared-store writes and profile changes. Container slice C3 lands alongside.
 _Exit gate:_ an e2e kills the app's main process mid-turn, relaunches, and sees the turn
 finish once with no Retry card. Then the host is on by default.
 
+_As built:_ the gate is `tests/e2e/turn-host.e2e.ts` (H5). The host is on by default since
+H6, with its switch in Settings → Agent; a profile that saved it off keeps it off. H6
+closed the last gap the e2e suite found: a host turn's background commands keep their task
+records in the app's supervisor over the host line, replayed on attach, and the app's
+startup reconciliation leaves a task alone while a live host holds its command. With no app
+attached the host keeps the command and its calls wait for the next app. An SSH project's
+turns still go to its host's worker (R3) only with the switch saved on.
+
 ### R2. One protocol, written down
 
 _Unlocks:_ every later phase talks to a worker the same way. _Owner:_
@@ -167,7 +175,7 @@ _State._ R3 is built in five steps:
      then removed. Two builds that share a version number (developer builds) count as
      one.
    - **The thread on the host, and turns go there (done, behind Experimental).** With
-     "Run each turn in a background process" (Experimental, Background turn host) on, an SSH project's prompt starts its host's
+     "Run each turn in a background process" (Settings → Agent) saved on, an SSH project's prompt starts its host's
      worker (`ssh-worker/ssh-turn-hosts.ts`), which gets the project as its own, rooted at
      the remote path with no SSH host, so its tools run there directly, and the settings
      the renderer may write, which hold no keys, less those naming other machines or
@@ -499,10 +507,11 @@ Steps (planned 1 December 2026):
    `attached`, after the writes it kept and after any scheduled minute it is in the middle of; the app's link counts as connected only then, and
    the app's schedules wait for that (at most 15 seconds) before reading anything.
 
-Background commands for a host turn with no app attached (the task supervisor, H7) still
-refuse, so a scheduled turn that sends a command to the background fails that call; moving
-the supervisor into the host is later work, as is approving and replaying deferred items
-from D2's list.
+A scheduled run fired while Copse is closed still fails a background command at once: the
+task record is the app's (`local-turn-worker.md` H6), and an ordinary host turn's command
+waits for the next app instead, which would hold the scheduled run's thread all night.
+Moving the supervisor into the host is later work, as is approving and replaying deferred
+items from D2's list.
 
 ### R7. The phone attaches to the worker
 
