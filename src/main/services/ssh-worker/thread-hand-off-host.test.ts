@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
@@ -21,7 +21,12 @@ import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import { storageSet } from '../storage/storage.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
 import { pullThreadMirror } from './ssh-worker-seed.ts'
-import { remoteThreadDir, retireThreadArgv, type RemoteNode } from './ssh-worker-remote.ts'
+import {
+  placedCheckoutDir,
+  remoteThreadDir,
+  retireThreadArgv,
+  type RemoteNode,
+} from './ssh-worker-remote.ts'
 import {
   bringThreadBack,
   moveThreadToHost,
@@ -96,8 +101,34 @@ function writeAll(dir: string, files: Record<string, string>): void {
   }
 }
 
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    },
+  }).trim()
+}
+
+/** The thread's worktree here: one commit on `work`, and an edit left uncommitted. */
+function worktree(name: string): string {
+  const dir = join(scratch, name)
+  mkdirSync(dir)
+  git(dir, 'init', '-q', '-b', 'work')
+  writeFileSync(join(dir, 'a.txt'), 'one\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-q', '-m', 'first')
+  writeFileSync(join(dir, 'a.txt'), 'one\nedited here\n')
+  return dir
+}
+
 function handOff(
   host: RemoteNode,
+  workspace: string,
   busy = false,
 ): ThreadHandOffDependencies<SshConnection, RemoteNode> {
   const deps = sshThreadHandOffDependencies({
@@ -106,11 +137,12 @@ function handOff(
     containerRun: () => false,
     settings: () => Promise.resolve({}),
     log: () => undefined,
+    workspaceOf: () => Promise.resolve(workspace),
   })
   return { ...deps, isMachine: () => true }
 }
 
-const PROJECT = { id: 'p1', name: 'Site' }
+const PROJECT = { id: 'p1', name: 'Site', path: '/projects/site' }
 
 function readJson(path: string): Record<string, unknown> {
   const value = safeJsonParse(readFileSync(path, 'utf8'))
@@ -122,18 +154,31 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
   it('moves out and back; nothing the machine sets of the laptop’s state comes back', async () => {
     storageSet(THREAD_PLACEMENTS_KEY, [])
     const host = node('home-trust')
+    const here = worktree('trust-worktree')
     const local = threadDirectoryPath('p1', 't1')
     writeAll(local, {
       'meta.json': meta('t1', { worktree: { path: '/w', branch: 'b' }, updatedAt: 3 }),
       'events.jsonl': userLine('m1'),
       'messages/m1.md': 'hello',
     })
-    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 't1', 'machine-a'), {
+    assert.deepEqual(await moveThreadToHost(handOff(host, here), PROJECT, 't1', 'machine-a'), {
       ok: true,
     })
     const placed = threadPlacements()
     assert.equal(placed[0]?.phase, 'placed')
     assert.ok(await historyFromMachine('p1', 't1'))
+    // The edit lives in one place while the thread is away: parked here, and there.
+    assert.equal(git(here, 'status', '--porcelain'), '')
+    assert.equal(
+      git(here, 'rev-parse', 'refs/copse/parked/t1'),
+      placed.at(0)?.checkout?.parked ?? '',
+    )
+    const checkout = placedCheckoutDir(host, 'p1', 't1')
+    assert.equal(readFileSync(join(checkout, 'a.txt'), 'utf8'), 'one\nedited here\n')
+
+    // The turn there commits the edit and leaves another change.
+    git(checkout, 'commit', '-q', '-am', 'from the machine')
+    writeFileSync(join(checkout, 'b.txt'), 'left uncommitted there\n')
 
     // A turn there, and whatever else anything on the machine wrote.
     const remote = remoteThreadDir(host, 'p1', 't1')
@@ -152,7 +197,16 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
       }),
     })
 
-    assert.deepEqual(await bringThreadBack(handOff(host), 'p1', 't1'), { ok: true })
+    assert.deepEqual(await bringThreadBack(handOff(host, here), 'p1', 't1'), {
+      ok: true,
+      notice: 'From the machine: 1 commit on work, changing a.txt, b.txt.',
+    })
+    assert.equal(git(here, 'log', '-1', '--format=%s'), 'from the machine')
+    assert.equal(git(here, 'status', '--porcelain'), '?? b.txt')
+    assert.equal(git(here, 'for-each-ref', 'refs/copse'), '', 'nothing is left parked or kept')
+    assert.equal(existsSync(checkout), false, 'its checkout there is gone with it')
+    // Bringing it back again does nothing.
+    assert.deepEqual(await bringThreadBack(handOff(host, here), 'p1', 't1'), { ok: true })
     const back = readJson(join(local, 'meta.json'))
     assert.deepEqual(back['usage'], { inputTokens: 5, outputTokens: 7 }, 'the turn’s own come back')
     assert.equal(back['status'], 'idle')
@@ -182,7 +236,7 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
     // A turn there holds the thread: the move back waits for it.
     const turn = await acquireWriterLease(remote, 't2', env)
     assert.equal(turn.status, 'acquired')
-    const deps = handOff(host)
+    const deps = handOff(host, scratch)
     const reached = { connection: localHost(), node: host }
     await assert.rejects(deps.fence(reached, 'p1', 't2'), /still running/)
     await assert.rejects(deps.retire(reached, 'p1', 't2'), /still running/)

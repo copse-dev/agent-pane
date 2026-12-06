@@ -551,6 +551,10 @@ describe('moving threads to a machine and back (R10)', () => {
           placements.splice(0, placements.length)
           return Promise.resolve()
         },
+        unpark: (placed): Promise<string | null> => {
+          calls.push(`unpark:${placed.threadId}`)
+          return Promise.resolve(null)
+        },
         log: () => undefined,
       },
     })
@@ -572,15 +576,37 @@ describe('moving threads to a machine and back (R10)', () => {
 
   it('moves only a local project’s thread, and only with the switch on', async () => {
     const { handlers, calls } = threadSetup()
-    assert.deepEqual(await handlers.moveThread('here', 't2', 'copse-machine-abcd1234'), {
+    assert.deepEqual(await handlers.moveThread('win', 'here', 't2', 'copse-machine-abcd1234'), {
       ok: true,
     })
-    assert.equal((await handlers.moveThread('ssh', 't2', 'copse-machine-abcd1234')).ok, false)
-    assert.equal((await handlers.moveThread('gone', 't2', 'copse-machine-abcd1234')).ok, false)
+    assert.equal(
+      (await handlers.moveThread('win', 'ssh', 't2', 'copse-machine-abcd1234')).ok,
+      false,
+    )
+    assert.equal(
+      (await handlers.moveThread('win', 'gone', 't2', 'copse-machine-abcd1234')).ok,
+      false,
+    )
     assert.deepEqual(calls, ['move:here:t2:copse-machine-abcd1234'])
     const off = threadSetup({ enabled: false })
-    assert.equal((await off.handlers.moveThread('here', 't2', 'copse-machine-abcd1234')).ok, false)
+    assert.equal(
+      (await off.handlers.moveThread('win', 'here', 't2', 'copse-machine-abcd1234')).ok,
+      false,
+    )
     assert.deepEqual(off.calls, [])
+  })
+
+  it('asks natively before a thread’s code goes to a machine', async () => {
+    const declined = threadSetup({ confirm: false })
+    assert.deepEqual(
+      await declined.handlers.moveThread('win', 'here', 't2', 'copse-machine-abcd1234'),
+      {
+        ok: false,
+        error: 'declined',
+      },
+    )
+    assert.deepEqual(declined.calls, [])
+    assert.match(declined.asked[0]?.detail ?? '', /uncommitted changes/)
   })
 
   it('brings back with the switch off, and says how out when the hosts are not running', async () => {
@@ -606,7 +632,7 @@ describe('moving threads to a machine and back (R10)', () => {
     assert.equal(busy.placements.length, 1)
     const { handlers, calls, asked, placements } = threadSetup()
     assert.deepEqual(await handlers.letThreadGo('win', 'here', 't1'), { ok: true })
-    assert.deepEqual(calls, ['forget:here:t1'])
+    assert.deepEqual(calls, ['unpark:t1', 'forget:here:t1'])
     assert.equal(asked.length, 1)
     assert.deepEqual(placements, [])
     // Nothing placed: nothing to ask.
@@ -620,7 +646,7 @@ describe('moving threads to a machine and back (R10)', () => {
       { id: 'ssh', name: 'SSH', path: '/b', sshHost: 'box' },
       { id: 'gone', name: 'Gone', path: '/c', missing: true },
     ]
-    assert.deepEqual(localProject(projects, 'here'), { id: 'here', name: 'Here' })
+    assert.deepEqual(localProject(projects, 'here'), { id: 'here', name: 'Here', path: '/a' })
     assert.equal(localProject(projects, 'ssh'), null)
     assert.equal(localProject(projects, 'gone'), null)
     assert.equal(localProject(projects, 'other'), null)

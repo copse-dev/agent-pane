@@ -1025,9 +1025,9 @@ Rules every step keeps:
      back yet: the thread stays placed and offers bringing back or letting go.
    - **IPC.** In `createCopseMachinesHandlers`: `copse-machines:move-thread` (behind the
      machines switch), `:bring-thread-back`, `:let-thread-go` and `:thread-placements` (all
-     three work with the switch off, so a thread is never stranded). Differs from the plan:
-     the per-machine consent to move a thread is not asked yet (step 3 adds it with the
-     menu); nothing in the window offers a move before then.
+     three work with the switch off, so a thread is never stranded). Each move asks natively
+     (added with step 2, since code moves); remembering the answer per machine waits for
+     step 3's menu, and nothing in the window offers a move before then.
 
 2. **The checkout travels.** The machine has no clone, and its egress may not reach the
    repository. Moving out carries the thread's worktree in as a git bundle, the container
@@ -1047,6 +1047,51 @@ Rules every step keeps:
    cleanly, is left under its ref and the parked ref is kept; the thread says so. Once the
    restore succeeds the parked ref is dropped. A carry-out that cannot be adopted (the
    branch moved here meanwhile) keeps the ref and says so, rather than merging.
+
+   _As built:_ `ssh-worker/thread-checkout-carry.ts`, run from `thread-hand-off.ts`.
+   - **Out.** The folder is the thread's own worktree (its validated `meta.worktree`). The
+     move bundles the branch with a snapshot commit of what is uncommitted and unpacks it
+     there with the machine's git into `checkouts/<project>/<thread>`, branch at the base
+     and the snapshot's files uncommitted. Refused before anything changes: a detached
+     checkout, an untracked repository inside the worktree (a snapshot keeps only its
+     commit), and a bundle over 256 MB. The move then copies the history, checks nothing
+     became due here, and parks as its last step before recording the placement: it checks
+     the worktree is still what went (same branch, HEAD and snapshot tree), never parks
+     over an earlier park, and a park that fails part way puts the changes back. The
+     writer lease here is held throughout, so no turn here runs in the parked worktree. A
+     placement that cannot be recorded unparks; a failed move removes the history and
+     checkout there. The placement keeps what went (`checkout`).
+   - **Back.** After the history comes back, the machine bundles a snapshot commit of what
+     it left uncommitted on top of its HEAD, with only the history past the base. Here it
+     is always fetched first, under `refs/copse/runs/<thread>` and `-uncommitted`. It is
+     laid into the worktree only when the worktree is still parked (on its branch, at the
+     base, clean), the machine's branch follows on from the base, and the change from the
+     base passes the plan's checks plus three: no file on the workspace-integrity guard
+     list or the mandatory write denies (`.claude/settings.json`, `.copse/hooks.json`,
+     `.envrc`, mise, `.vscode/`, `.gitmodules` and the rest, case ignored), no
+     `.gitattributes`, and no added file over one git ignores here (a `.env`). Then the
+     worktree takes the machine's tree, the branch moves by compare-and-swap from the base,
+     the index follows, and the parked ref is dropped, all with every content filter in
+     this computer's Git configuration turned off (Git LFS's included), so no filter
+     program runs on the machine's files. Otherwise the machine's work goes on the branch
+     `copse-from-machine/<thread>` (its commits, then one commit of what it left
+     uncommitted), the parked changes go back into the worktree when it is still as
+     parked (else they stay under their ref), and the thread comes back anyway, saying
+     where each is. Bringing back reports the commits and changed paths that came in. The
+     placement records that the checkout came back before the machine's copy is removed,
+     so a move back run again does not take it twice; a worktree that already holds
+     exactly the machine's work is also taken as adopted. Taking the thread back removes
+     its checkout there.
+   - **Let go.** Letting go of a machine, here or when it goes away, unparks the changes,
+     or says where they are kept. At launch, a park with no placement (the app stopped
+     between parking and recording) goes back into its worktree when that is still as
+     parked, else it is logged and kept.
+   - **Consent.** Differs from the plan's rule: until step 3, every move asks natively,
+     naming the project and saying the branch's history and uncommitted changes go to
+     the machine; it is not remembered per machine yet.
+   - **Not done.** Staged changes come back unstaged (the snapshot carries one tree). The
+     bundle travels as one base64 string, which the 256 MB cap keeps inside Node's
+     string limit; streaming it is left for later.
 
 3. **Turns follow the thread.** A placed thread's turns go to its machine as SSH turns
    rooted at its checkout there, with R3's inference relay, the machine's key switch, and

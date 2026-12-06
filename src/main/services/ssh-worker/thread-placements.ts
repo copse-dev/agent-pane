@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { storageGet, storageUpdate } from '../storage/storage.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
 import type { SeededProject } from './ssh-worker-seed.ts'
+import type { CarriedCheckout } from './thread-checkout-carry.ts'
 
 /**
  * Threads of a project on this computer that live on an SSH host for now
@@ -27,11 +28,22 @@ export interface ThreadPlacement {
   root: string
   placedAt: number
   phase: ThreadPlacementPhase
+  /** The checkout that went with it (R10 step 2), to bring back by. */
+  checkout?: CarriedCheckout
 }
 
 export const THREAD_PLACEMENTS_KEY = 'threadPlacements'
 
 const id = z.string().regex(/^[\w-]{1,128}$/)
+const sha = z.string().regex(/^[a-f0-9]{40}$/)
+const checkoutSchema = z.object({
+  workspace: z.string().startsWith('/').max(4096),
+  branch: z.string().min(1).max(200),
+  base: sha,
+  snapshot: sha,
+  parked: sha.nullable(),
+  back: z.object({ notice: z.string().max(8000) }).optional(),
+})
 const placementSchema = z.object({
   projectId: id,
   threadId: id,
@@ -39,13 +51,18 @@ const placementSchema = z.object({
   root: z.string().startsWith('/').max(4096),
   placedAt: z.number().int().nonnegative(),
   phase: z.enum(['placed', 'coming-back']).default('placed'),
+  checkout: checkoutSchema.optional(),
 })
 
 function parsePlacements(value: unknown): ThreadPlacement[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((entry) => {
     const parsed = placementSchema.safeParse(entry)
-    return parsed.success ? [parsed.data] : []
+    if (!parsed.success) return []
+    const { checkout, ...placement } = parsed.data
+    if (checkout === undefined) return [placement]
+    const { back, ...carried } = checkout
+    return [{ ...placement, checkout: back === undefined ? carried : { ...carried, back } }]
   })
 }
 
@@ -105,6 +122,19 @@ export function setThreadPlacementPhase(
   )
 }
 
+/** Record that a placed thread's checkout came back, and what the user was told. */
+export function setThreadPlacementCheckout(
+  projectId: string,
+  threadId: string,
+  checkout: CarriedCheckout,
+): Promise<void> {
+  return storageUpdate(THREAD_PLACEMENTS_KEY, (current) =>
+    parsePlacements(current).map((entry) =>
+      entry.projectId === projectId && entry.threadId === threadId ? { ...entry, checkout } : entry,
+    ),
+  )
+}
+
 /** The thread lives on this computer again. */
 export function forgetThreadPlacement(projectId: string, threadId: string): Promise<void> {
   return storageUpdate(THREAD_PLACEMENTS_KEY, (current) =>
@@ -115,10 +145,19 @@ export function forgetThreadPlacement(projectId: string, threadId: string): Prom
 }
 
 let bringBackFrom: ((hostId: string) => Promise<void>) | null = null
+let unparkLeft: ((placed: ThreadPlacement) => Promise<string | null>) | null = null
 
-/** How the app brings a machine's threads back before it goes away; null while it cannot. */
-export function setPlacedThreadsRelease(release: ((hostId: string) => Promise<void>) | null): void {
+/**
+ * How the app brings a machine's threads back before it goes away, and takes
+ * a thread's parked changes back into its folder when it is let go of; null
+ * while it cannot.
+ */
+export function setPlacedThreadsRelease(
+  release: ((hostId: string) => Promise<void>) | null,
+  unpark: ((placed: ThreadPlacement) => Promise<string | null>) | null = null,
+): void {
   bringBackFrom = release
+  unparkLeft = unpark
 }
 
 /**
@@ -141,6 +180,8 @@ export async function releasePlacedThreads(
   }
   for (const left of threadPlacements().filter((entry) => entry.hostId === hostId)) {
     log(`[hand-off] let go of ${left.threadId} on ${hostId}, which is going away`)
+    const kept = await unparkLeft?.(left).catch((error: unknown) => String(error))
+    if (typeof kept === 'string') log(`[hand-off] ${left.threadId}: ${kept}`)
     await forgetThreadPlacement(left.projectId, left.threadId)
   }
 }

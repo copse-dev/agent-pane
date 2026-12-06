@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -7,34 +7,60 @@ import {
   internalGitBundleCreate,
   internalGitRaw,
 } from '../security/internal-git-exec.ts'
+import { filterOffArgs } from '../security/git-invocation.ts'
 import { createSnapshotCommit } from '../container-runtime/thread-container.ts'
+import {
+  GUARDED_AGENT_CONFIG_DIRS,
+  GUARDED_AGENT_CONFIG_FILES,
+} from '../../project-sandbox/workspace-integrity.ts'
+import {
+  DANGEROUS_CONFIG_DIR_NAMES,
+  DANGEROUS_CONFIG_FILENAMES,
+} from '../../project-sandbox/mandatory-write-deny.ts'
 
 /**
  * A placed thread's checkout, carried to its machine and back
  * (`docs/plans/harness-worker-roadmap.md`, R10 step 2). The machine has no
  * clone and may not reach the repository, so the checkout travels as a git
- * bundle, as a container run's does: in, the branch with a snapshot of what
- * was uncommitted; out, the machine's commits and what it left uncommitted.
+ * bundle, as a container run's does: in, the branch with a snapshot commit
+ * of what was uncommitted; out, a snapshot commit of what the machine left
+ * uncommitted, on top of its commits since the base.
  *
- * While the thread is away its folder here is set aside: what was
- * uncommitted is kept under a ref and the folder returns to its HEAD, so
- * nothing here moves apart from the copy there. Coming back, the branch
- * moves on to the machine's commits (they follow on from it, since nothing
- * here moved) and the machine's uncommitted changes are laid over them.
- * Only plumbing runs here: no hooks, no filters' programs, no stash.
+ * While the thread is away its worktree here is parked: what was uncommitted
+ * is kept under `refs/copse/parked/<thread>` and the worktree returns to its
+ * HEAD, so the change lives in one place and cannot arrive twice. Parking is
+ * the move's last step before its placement is recorded, and a park that
+ * fails part way puts the changes back.
+ *
+ * Coming back, the machine's work is always fetched first, under
+ * `refs/copse/runs/<thread>`. It is laid into the worktree only when the
+ * worktree is still parked (clean, on its branch, at the base), the machine's
+ * branch follows on from the base, and the change from the base passes every
+ * check here: each path inside the checkout and none under `.git`, no symlink
+ * or submodule added or changed, no file that configures a program this
+ * computer runs outside the sandbox (the workspace-integrity guard list, the
+ * mandatory write denies, and `.gitattributes`), and under 256 MB. That
+ * checkout runs with every content filter this computer's Git configuration
+ * defines turned off (Git LFS's included), so none of its programs runs on
+ * the machine's files. Otherwise the machine's work is put on a branch of its
+ * own, the parked changes go back into the worktree, and the user is told
+ * where each is. Hooks and fsmonitor are off as for all internal Git; there
+ * is no stash, reset, clean or checkout here.
  */
 
 /** What went to the machine, kept with the placement for the way back. */
 export interface CarriedCheckout {
-  /** The folder here the thread works in. */
+  /** The thread's worktree here. */
   workspace: string
   branch: string
-  /** HEAD here when it moved: the machine's commits are picked from here. */
+  /** HEAD here when it moved: the machine's commits follow on from it. */
   base: string
   /** HEAD plus what was uncommitted, or `base` when nothing was. */
   snapshot: string
-  /** What was uncommitted here, set aside while the thread is away, or null when nothing was. */
-  setAside: string | null
+  /** What was uncommitted here, parked while the thread is away, or null when nothing was. */
+  parked: string | null
+  /** The machine's checkout came back, with what the user was told; a move back run again skips it. */
+  back?: { notice: string }
 }
 
 /** A carry Copse would not make, with a sentence for the user. */
@@ -42,57 +68,38 @@ export class CheckoutCarryRefused extends Error {
   override name = 'CheckoutCarryRefused'
 }
 
+/** A carried checkout's bundle, either way, and the change it brings back are at most this big. */
+export const MAX_CHECKOUT_BYTES = 256 * 1024 * 1024
+
 const SHA = /^[a-f0-9]{40}$/
 const BRANCH = /^(?!-)[\w./-]{1,200}$/
 const CARRY_IN_REF = 'refs/copse/carry-in/'
 const CARRY_OUT_REF = 'refs/copse/runs/'
+const PARKED_REF = 'refs/copse/parked/'
+const KEPT_BRANCH = 'copse-from-machine/'
 const IDENTITY = { name: 'Copse', email: 'copse@copse.invalid' }
+const NO_SHA = '0'.repeat(40)
+/** Paths a notice names before "and N more". */
+const LISTED_PATHS = 12
 
 function git(cwd: string, args: string[]): Promise<string> {
   return internalGit(cwd, args)
 }
 
-/** The branch the folder is on; throws for a detached checkout. */
-async function currentBranch(workspace: string): Promise<string> {
+/** The branch the folder is on, or null for a detached checkout. */
+async function branchOf(workspace: string): Promise<string | null> {
   const branch = await git(workspace, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(
     () => '',
   )
-  if (!BRANCH.test(branch))
-    throw new CheckoutCarryRefused('The thread’s checkout is not on a branch, so it cannot move.')
-  return branch
+  return BRANCH.test(branch) ? branch : null
 }
 
-/**
- * Bundle the folder's branch with a snapshot of what is uncommitted, for the
- * machine. Nothing here changes yet.
- */
-export async function packCheckout(
-  workspace: string,
-  threadId: string,
-): Promise<{ bundle: Buffer; carried: Omit<CarriedCheckout, 'setAside'> }> {
-  const branch = await currentBranch(workspace)
-  const base = await git(workspace, ['rev-parse', '--verify', 'HEAD^{commit}'])
-  const snapshot = await createSnapshotCommit(workspace)
-  const ref = `${CARRY_IN_REF}${threadId}`
-  const dir = mkdtempSync(join(tmpdir(), 'copse-carry-'))
-  try {
-    await git(workspace, ['update-ref', ref, snapshot.sha])
-    const path = join(dir, 'in.bundle')
-    await internalGitBundleCreate(workspace, path, [ref])
-    return {
-      bundle: await readFile(path),
-      carried: { workspace, branch, base, snapshot: snapshot.sha },
-    }
-  } finally {
-    await git(workspace, ['update-ref', '-d', ref]).catch(() => undefined)
-    rmSync(dir, { recursive: true, force: true })
-  }
+function treeOf(workspace: string, commit: string): Promise<string> {
+  return git(workspace, ['rev-parse', '--verify', `${commit}^{tree}`])
 }
 
-const SET_ASIDE_REF = 'refs/copse/set-aside/'
-
-/** Files git does not track and does not ignore, relative to the folder. */
-async function untrackedFiles(workspace: string): Promise<string[]> {
+/** Files and nested repositories (`dir/`) git neither tracks nor ignores, relative to the folder. */
+async function untrackedEntries(workspace: string): Promise<string[]> {
   const listed = await internalGitRaw(workspace, [
     'ls-files',
     '--others',
@@ -103,59 +110,346 @@ async function untrackedFiles(workspace: string): Promise<string[]> {
 }
 
 /**
- * Put what is uncommitted here aside while the thread is away: keep the
- * snapshot under a ref, and return the folder to its HEAD. Resolves what was
- * set aside, or null when nothing was.
+ * Bundle the folder's branch with a snapshot of what is uncommitted, for the
+ * machine. Nothing here changes. Refuses a detached checkout, an untracked
+ * repository inside it (a snapshot keeps only its commit, so parking would
+ * lose it), and a bundle over {@link MAX_CHECKOUT_BYTES}.
  */
-export async function setAsideChanges(
-  carried: Pick<CarriedCheckout, 'workspace' | 'base' | 'snapshot'>,
-  threadId: string,
-): Promise<string | null> {
-  const { workspace, base, snapshot } = carried
-  if (snapshot === base) return null
-  await git(workspace, ['update-ref', `${SET_ASIDE_REF}${threadId}`, snapshot])
-  await git(workspace, ['read-tree', '--reset', '-u', 'HEAD'])
-  for (const path of await untrackedFiles(workspace))
-    await rm(join(workspace, path), { force: true })
-  return snapshot
-}
-
-/** Undo {@link setAsideChanges}: a move that did not happen leaves the folder as it was. */
-export async function restoreSetAside(
+export async function packCheckout(
   workspace: string,
   threadId: string,
-  setAside: string | null,
-): Promise<void> {
-  if (setAside === null) return
-  await git(workspace, ['read-tree', '--reset', '-u', setAside])
+): Promise<{ bundle: Buffer; carried: Omit<CarriedCheckout, 'parked'> }> {
+  const branch = await branchOf(workspace)
+  if (branch === null)
+    throw new CheckoutCarryRefused('The thread’s checkout is not on a branch, so it cannot move.')
+  const nested = (await untrackedEntries(workspace)).find((path) => path.endsWith('/'))
+  if (nested !== undefined)
+    throw new CheckoutCarryRefused(
+      `The thread’s checkout holds a repository that git does not track (${nested}). Move it out or ignore it, then move the thread.`,
+    )
+  const base = await git(workspace, ['rev-parse', '--verify', 'HEAD^{commit}'])
+  const snapshot = await createSnapshotCommit(workspace)
+  const ref = `${CARRY_IN_REF}${threadId}`
+  const dir = mkdtempSync(join(tmpdir(), 'copse-carry-'))
+  try {
+    await git(workspace, ['update-ref', ref, snapshot.sha])
+    const path = join(dir, 'in.bundle')
+    await internalGitBundleCreate(workspace, path, [ref])
+    if ((await stat(path)).size > MAX_CHECKOUT_BYTES)
+      throw new CheckoutCarryRefused(
+        'The thread’s branch and changes are over 256 MB as a bundle, too large to move.',
+      )
+    return {
+      bundle: await readFile(path),
+      carried: { workspace, branch, base, snapshot: snapshot.sha },
+    }
+  } finally {
+    await git(workspace, ['update-ref', '-d', ref]).catch(() => undefined)
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** Where a thread's parked changes are kept. */
+export function parkedRef(threadId: string): string {
+  return `${PARKED_REF}${threadId}`
+}
+
+/** Lay the parked snapshot back over the worktree, its untracked files untracked again. */
+async function restoreParkedTree(workspace: string, parked: string): Promise<void> {
+  await git(workspace, ['read-tree', '--reset', '-u', parked])
   await git(workspace, ['read-tree', 'HEAD'])
-  await git(workspace, ['update-ref', '-d', `${SET_ASIDE_REF}${threadId}`])
 }
 
 /**
- * Take the machine's bundle back: move the branch here on to the machine's
- * commits, then lay what it left uncommitted over them. What was set aside
- * here went to the machine with the thread, so its ref is dropped. Throws,
- * changing nothing here, when the folder here changed meanwhile.
+ * Park what is uncommitted in the worktree while the thread is away: keep
+ * the snapshot under {@link parkedRef}, and return the worktree to its HEAD.
+ * Refuses, changing nothing, when the worktree is no longer what went to the
+ * machine. A park that fails part way puts the changes back before it
+ * throws. Resolves what was parked, or null when nothing was.
+ */
+export async function parkChanges(
+  carried: Omit<CarriedCheckout, 'parked'>,
+  threadId: string,
+): Promise<string | null> {
+  const { workspace, base, snapshot, branch } = carried
+  const now = await createSnapshotCommit(workspace)
+  if (
+    (await branchOf(workspace)) !== branch ||
+    (await git(workspace, ['rev-parse', 'HEAD'])) !== base ||
+    (await treeOf(workspace, now.sha)) !== (await treeOf(workspace, snapshot))
+  )
+    throw new CheckoutCarryRefused(
+      'The thread’s folder changed while it was being copied to the machine. Try again.',
+    )
+  if (snapshot === base) return null
+  // Never over an earlier park: that would lose it.
+  await git(workspace, ['update-ref', parkedRef(threadId), snapshot, NO_SHA]).catch(() => {
+    throw new CheckoutCarryRefused(
+      `An earlier move left this thread’s changes under ${parkedRef(threadId)}. Take them back first.`,
+    )
+  })
+  try {
+    await git(workspace, ['read-tree', '--reset', '-u', 'HEAD'])
+    for (const path of await untrackedEntries(workspace))
+      await rm(join(workspace, path), { force: true })
+  } catch (error) {
+    await restoreParkedTree(workspace, snapshot)
+    await git(workspace, ['update-ref', '-d', parkedRef(threadId), snapshot])
+    throw error
+  }
+  return snapshot
+}
+
+/**
+ * Take the parked changes back into the worktree, and drop their ref. Only
+ * over a worktree that is still as parking left it: on its branch at the
+ * base, with nothing uncommitted. Otherwise, or when the restore fails, the
+ * ref is kept and this throws a `CheckoutCarryRefused` saying where they are.
+ */
+export async function unparkChanges(
+  checkout: Pick<CarriedCheckout, 'workspace' | 'branch' | 'base' | 'parked'>,
+  threadId: string,
+): Promise<void> {
+  const { workspace, parked } = checkout
+  if (parked === null) return
+  const ref = parkedRef(threadId)
+  const at = await git(workspace, ['rev-parse', '--verify', '--quiet', ref]).catch(() => '')
+  if (at === '') return
+  if (
+    at !== parked ||
+    (await branchOf(workspace)) !== checkout.branch ||
+    (await git(workspace, ['rev-parse', 'HEAD'])) !== checkout.base ||
+    (await git(workspace, ['status', '--porcelain'])) !== ''
+  )
+    throw new CheckoutCarryRefused(
+      `Your uncommitted changes from before the move are kept under ${ref}, since the thread’s folder changed meanwhile.`,
+    )
+  try {
+    await restoreParkedTree(workspace, parked)
+  } catch {
+    throw new CheckoutCarryRefused(
+      `Your uncommitted changes from before the move could not be put back, and are kept under ${ref}.`,
+    )
+  }
+  await git(workspace, ['update-ref', '-d', ref, parked])
+}
+
+/** One entry of `git diff --raw -z`. */
+interface ChangedPath {
+  oldMode: string
+  newMode: string
+  path: string
+}
+
+async function changedPaths(workspace: string, from: string, to: string): Promise<ChangedPath[]> {
+  const raw = await internalGitRaw(
+    workspace,
+    ['diff', '--raw', '-z', '--no-renames', '--no-abbrev', from, to],
+    { maxBuffer: MAX_CHECKOUT_BYTES },
+  )
+  const fields = raw.split('\0')
+  const changes: ChangedPath[] = []
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [oldMode = '', newMode = ''] = (fields[index] ?? '').slice(1).split(' ')
+    changes.push({ oldMode, newMode, path: fields[index + 1] ?? '' })
+  }
+  return changes
+}
+
+function segmentsOf(path: string): string[] {
+  return path.toLowerCase().split('/')
+}
+
+function startsWithSegments(segments: readonly string[], prefix: string): boolean {
+  return segmentsOf(prefix).every((segment, index) => segments[index] === segment)
+}
+
+function containsSegments(segments: readonly string[], run: string): boolean {
+  const wanted = segmentsOf(run)
+  for (let start = 0; start + wanted.length <= segments.length; start += 1)
+    if (wanted.every((segment, index) => segments[start + index] === segment)) return true
+  return false
+}
+
+/**
+ * Why a path the machine changed may not be written here, or null. Case is
+ * ignored, as a macOS folder ignores it.
+ */
+export function guardedCarriedPath(path: string): string | null {
+  const segments = segmentsOf(path)
+  if (path.startsWith('/') || segments.some((part) => part === '' || part === '.' || part === '..'))
+    return 'outside the checkout'
+  if (segments.some((part) => part.replace(/[ .]+$/, '') === '.git')) return 'inside .git'
+  const last = segments.at(-1) ?? ''
+  const whole = segments.join('/')
+  if (
+    last === '.gitattributes' ||
+    GUARDED_AGENT_CONFIG_FILES.some((file) => whole === file.toLowerCase()) ||
+    GUARDED_AGENT_CONFIG_DIRS.some(
+      (dir) => segments.length > segmentsOf(dir).length && startsWithSegments(segments, dir),
+    ) ||
+    DANGEROUS_CONFIG_FILENAMES.some((name) => last === name.toLowerCase()) ||
+    DANGEROUS_CONFIG_DIR_NAMES.some((dir) => containsSegments(segments.slice(0, -1), dir))
+  )
+    return 'a file that configures a program this computer runs'
+  return null
+}
+
+const SYMLINK = '120000'
+const GITLINK = '160000'
+const DELETED = '000000'
+
+/** Bytes of the blobs a change writes, listed in chunks of paths. */
+async function writtenBytes(workspace: string, to: string, paths: string[]): Promise<number> {
+  let total = 0
+  for (let start = 0; start < paths.length; start += 200) {
+    const listed = await internalGitRaw(workspace, [
+      'ls-tree',
+      '-l',
+      '-z',
+      to,
+      '--',
+      ...paths.slice(start, start + 200).map((path) => `:(literal)${path}`),
+    ])
+    for (const entry of listed.split('\0')) {
+      const size = Number(entry.split('\t')[0]?.trim().split(/\s+/)[3])
+      if (Number.isFinite(size)) total += size
+    }
+  }
+  return total
+}
+
+/** Why a change from the base may not be laid into the worktree, or null. */
+async function whyNotApplied(
+  workspace: string,
+  to: string,
+  changes: readonly ChangedPath[],
+): Promise<string | null> {
+  for (const change of changes) {
+    const guarded = guardedCarriedPath(change.path)
+    if (guarded !== null) return `${change.path} is ${guarded}`
+    if (change.newMode === DELETED) continue
+    if ([change.oldMode, change.newMode].includes(SYMLINK))
+      return `it adds or changes a symbolic link (${change.path})`
+    if ([change.oldMode, change.newMode].includes(GITLINK))
+      return `it adds or changes a submodule (${change.path})`
+  }
+  const written = changes.filter((change) => change.newMode !== DELETED).map((c) => c.path)
+  if ((await writtenBytes(workspace, to, written)) > MAX_CHECKOUT_BYTES)
+    return 'its changes are over 256 MB'
+  // The worktree is clean, so anything already where the machine adds a file
+  // is something git ignores here, such as a `.env`, which must not be replaced.
+  for (const change of changes) {
+    if (change.oldMode !== DELETED) continue
+    const parts = change.path.split('/')
+    for (let length = 1; length <= parts.length; length += 1) {
+      const found = await lstat(join(workspace, ...parts.slice(0, length))).catch(() => null)
+      if (found === null) break
+      if (length === parts.length || !found.isDirectory())
+        return `it would replace ${parts.slice(0, length).join('/')}, which git ignores here`
+    }
+  }
+  return null
+}
+
+/** The name of every content filter this checkout's Git configuration defines, in any scope. */
+async function configuredFilters(workspace: string): Promise<string[]> {
+  const listed = await git(workspace, [
+    'config',
+    '--name-only',
+    '--get-regexp',
+    '^filter\\.',
+  ]).catch(() => '')
+  const names = new Set<string>()
+  for (const key of listed.split('\n')) {
+    const name = key.slice('filter.'.length, key.lastIndexOf('.'))
+    if (key.startsWith('filter.') && name !== '') names.add(name)
+  }
+  return [...names]
+}
+
+/**
+ * The tree of everything in the worktree that git does not ignore, read with
+ * the given filters off, through a throwaway index.
+ */
+async function worktreeTree(workspace: string, filtersOff: string[]): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'copse-carry-index-'))
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, 'index') }
+    await internalGit(workspace, [...filtersOff, 'read-tree', 'HEAD'], { env })
+    await internalGit(workspace, [...filtersOff, 'add', '-A'], { env })
+    return await internalGit(workspace, [...filtersOff, 'write-tree'], { env })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function listPaths(paths: readonly string[]): string {
+  const shown = paths.slice(0, LISTED_PATHS).join(', ')
+  return paths.length > LISTED_PATHS
+    ? `${shown}, and ${String(paths.length - LISTED_PATHS)} more`
+    : shown
+}
+
+async function dropRefs(
+  workspace: string,
+  threadId: string,
+  parked: string | null,
+  refs: readonly string[],
+): Promise<void> {
+  if (parked !== null)
+    await git(workspace, ['update-ref', '-d', parkedRef(threadId), parked]).catch(() => undefined)
+  for (const ref of refs) await git(workspace, ['update-ref', '-d', ref]).catch(() => undefined)
+}
+
+/**
+ * The machine's work could not come into the worktree: put it on a branch of
+ * its own (its commits, then one commit of what it left uncommitted), take
+ * the parked changes back, and say where each is.
+ */
+async function keepAside(
+  carried: CarriedCheckout,
+  threadId: string,
+  uncommitted: string,
+  why: string,
+): Promise<string> {
+  const { workspace } = carried
+  let kept = `${KEPT_BRANCH}${threadId}`
+  const made = await git(workspace, ['update-ref', `refs/heads/${kept}`, uncommitted, NO_SHA])
+    .then(() => true)
+    .catch(() => false)
+  if (!made) {
+    kept = `${kept}-${uncommitted.slice(0, 8)}`
+    await git(workspace, ['update-ref', `refs/heads/${kept}`, uncommitted])
+  }
+  let parked = ''
+  try {
+    await unparkChanges(carried, threadId)
+    if (carried.parked !== null)
+      parked = ' Your uncommitted changes from before the move are back in the folder.'
+  } catch (error) {
+    parked = ` ${error instanceof Error ? error.message : String(error)}`
+  }
+  return `The machine’s work did not come into the thread’s folder, because ${why}. It is on the branch ${kept}, with what it left uncommitted as that branch’s last commit.${parked}`
+}
+
+/**
+ * Take the machine's bundle back. The machine's work is fetched first, and
+ * kept whatever happens. When it may be laid into the worktree (see the
+ * module comment), the branch fast-forwards to the machine's commits, the
+ * worktree takes the machine's uncommitted changes, and the parked ref is
+ * dropped: those changes went to the machine with the thread. Otherwise the
+ * machine's work goes on a branch of its own, the parked changes go back
+ * into the worktree, and the notice says where each is. A worktree that
+ * already holds exactly the machine's work (a move back run again) is left
+ * as it is. Resolves what to tell the user ('' for nothing).
  */
 export async function adoptMachineCheckout(
   carried: CarriedCheckout,
   threadId: string,
   bundle: Buffer,
-): Promise<{ applied: string[] }> {
+): Promise<{ notice: string; applied: string[] }> {
   const { workspace, base, branch } = carried
-  if ((await git(workspace, ['status', '--porcelain'])) !== '')
-    throw new CheckoutCarryRefused(
-      'The thread’s folder on this computer changed while the thread was away. Commit or stash those changes, then bring it back.',
-    )
-  if ((await currentBranch(workspace)) !== branch)
-    throw new CheckoutCarryRefused(
-      `Switch the thread’s folder back to ${branch}, then bring it back.`,
-    )
-  if ((await git(workspace, ['rev-parse', 'HEAD'])) !== base)
-    throw new CheckoutCarryRefused(
-      `${branch} moved on this computer while the thread was away. Move those commits off it, then bring the thread back.`,
-    )
   const dir = mkdtempSync(join(tmpdir(), 'copse-carry-'))
   const head = `${CARRY_OUT_REF}${threadId}`
   const dirty = `${head}-uncommitted`
@@ -167,11 +461,29 @@ export async function adoptMachineCheckout(
       '--no-tags',
       '--force',
       path,
-      `refs/copse/carry-out/head:${head}`,
       `refs/copse/carry-out/uncommitted:${dirty}`,
     ])
-    const machineHead = await git(workspace, ['rev-parse', '--verify', `${head}^{commit}`])
-    const ahead = await internalGitRaw(workspace, [
+    const uncommitted = await git(workspace, ['rev-parse', '--verify', `${dirty}^{commit}`])
+    const [, machineHead, ...extra] = (
+      await git(workspace, ['rev-list', '--parents', '-n', '1', uncommitted])
+    ).split(' ')
+    if (machineHead === undefined || extra.length > 0)
+      throw new Error('The machine’s checkout came back malformed.')
+    await git(workspace, ['update-ref', head, machineHead])
+    // Every read of the worktree from here on runs with no content filter:
+    // it may hold the machine's files.
+    const filtersOff = filterOffArgs(await configuredFilters(workspace))
+    const unfiltered = (args: string[]): Promise<string> => git(workspace, [...filtersOff, ...args])
+
+    const here = await git(workspace, ['rev-parse', 'HEAD'])
+    const onBranch = (await branchOf(workspace)) === branch
+    if (onBranch && here === machineHead) {
+      if ((await worktreeTree(workspace, filtersOff)) === (await treeOf(workspace, uncommitted))) {
+        await dropRefs(workspace, threadId, carried.parked, [head, dirty])
+        return { notice: '', applied: [] }
+      }
+    }
+    const follows = await internalGitRaw(workspace, [
       'merge-base',
       '--is-ancestor',
       base,
@@ -179,31 +491,42 @@ export async function adoptMachineCheckout(
     ])
       .then(() => true)
       .catch(() => false)
-    if (!ahead)
-      throw new CheckoutCarryRefused(
-        `The machine’s ${branch} does not follow on from this computer’s, so it was kept as ${head}.`,
-      )
+    const changes = follows ? await changedPaths(workspace, base, uncommitted) : []
+    const why = !follows
+      ? `the machine’s ${branch} does not follow on from this computer’s`
+      : !onBranch || here !== base
+        ? `${branch} moved on this computer meanwhile`
+        : (await unfiltered(['status', '--porcelain'])) !== ''
+          ? 'the thread’s folder changed on this computer meanwhile'
+          : await whyNotApplied(workspace, uncommitted, changes)
+    if (why !== null)
+      return { notice: await keepAside(carried, threadId, uncommitted, why), applied: [] }
+
     const log = await git(workspace, [
       'log',
       '--reverse',
       '--format=%h %s',
       `${base}..${machineHead}`,
     ])
-    // A fast-forward in plumbing: the branch, then the folder (clean, as checked
-    // above) to the machine's working tree, then the index back to the branch.
-    await git(workspace, ['update-ref', `refs/heads/${branch}`, machineHead, base])
+    // A fast-forward in plumbing: the worktree (clean, as checked above) to
+    // the machine's, then the branch, then the index.
+    await unfiltered(['read-tree', '--reset', '-u', uncommitted])
     try {
-      await git(workspace, ['read-tree', '--reset', '-u', dirty])
+      await git(workspace, ['update-ref', `refs/heads/${branch}`, machineHead, base])
     } catch (error) {
-      await git(workspace, ['update-ref', `refs/heads/${branch}`, base, machineHead])
-      await git(workspace, ['read-tree', '--reset', '-u', 'HEAD']).catch(() => undefined)
+      await unfiltered(['read-tree', '--reset', '-u', 'HEAD'])
       throw error
     }
-    await git(workspace, ['read-tree', 'HEAD'])
-    await git(workspace, ['update-ref', '-d', `${SET_ASIDE_REF}${threadId}`]).catch(() => undefined)
-    await git(workspace, ['update-ref', '-d', head]).catch(() => undefined)
-    await git(workspace, ['update-ref', '-d', dirty]).catch(() => undefined)
-    return { applied: log === '' ? [] : log.split('\n') }
+    await unfiltered(['read-tree', 'HEAD'])
+    await dropRefs(workspace, threadId, carried.parked, [head, dirty])
+    const applied = log === '' ? [] : log.split('\n')
+    const paths = changes.map((change) => change.path)
+    const commits = `${String(applied.length)} commit${applied.length === 1 ? '' : 's'}`
+    const notice =
+      applied.length === 0 && paths.length === 0
+        ? ''
+        : `From the machine: ${commits} on ${branch}${paths.length === 0 ? '' : `, changing ${listPaths(paths)}`}.`
+    return { notice, applied }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -254,13 +577,14 @@ process.stdin.on('end', () => {
 `
 
 /**
- * Print the machine's checkout as a bundle in base64: its branch, and a
- * commit of what it left uncommitted, without moving its HEAD.
+ * Print the machine's checkout as a bundle in base64: a commit of what it
+ * left uncommitted on top of its HEAD, with only the history past the base
+ * (which this computer has), without moving its HEAD.
  */
 const PACK_CHECKOUT_JS = `
 const fs = require('fs'), os = require('os'), path = require('path')
 ${MACHINE_GIT_JS}
-const [root] = process.argv.slice(1)
+const [root, base] = process.argv.slice(1)
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copse-carry-'))
 try {
   const head = git(root, 'rev-parse', '--verify', 'HEAD^{commit}')
@@ -270,12 +594,9 @@ try {
   run('add', '-A')
   const tree = run('write-tree')
   const uncommitted = git(root, '-c', 'user.name=${IDENTITY.name}', '-c', 'user.email=${IDENTITY.email}', 'commit-tree', tree, '-p', head, '-m', 'copse: uncommitted on the machine')
-  git(root, 'update-ref', 'refs/copse/carry-out/head', head)
   git(root, 'update-ref', 'refs/copse/carry-out/uncommitted', uncommitted)
   const bundle = path.join(dir, 'out.bundle')
-  // The whole history: the base may be all the machine's branch has, and a ref at an
-  // excluded commit would be left out of the bundle.
-  git(root, 'bundle', 'create', '-q', bundle, 'refs/copse/carry-out/head', 'refs/copse/carry-out/uncommitted')
+  git(root, 'bundle', 'create', '-q', bundle, 'refs/copse/carry-out/uncommitted', '^' + base)
   const text = fs.readFileSync(bundle).toString('base64')
   process.stdout.write(text + '\\nend ' + text.length + '\\n')
 } catch (error) {
@@ -300,8 +621,9 @@ export function unpackCheckoutArgv(
   return [execPath, '-e', UNPACK_CHECKOUT_JS, root, carried.branch, carried.base, carried.snapshot]
 }
 
-export function packCheckoutArgv(execPath: string, root: string): string[] {
-  return [execPath, '-e', PACK_CHECKOUT_JS, root]
+export function packCheckoutArgv(execPath: string, root: string, base: string): string[] {
+  if (!SHA.test(base)) throw new Error('The carried checkout is malformed.')
+  return [execPath, '-e', PACK_CHECKOUT_JS, root, base]
 }
 
 /** The bundle {@link packCheckoutArgv} printed; throws for one cut short. */

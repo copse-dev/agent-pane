@@ -480,6 +480,20 @@ export function makeDirArgv(node: RemoteNode, dir: string): string[] {
   return [node.execPath, '-e', MAKE_DIR_JS, dir]
 }
 
+/** Remove a thread's checkout directory there, and everything in it, once it came back (R10). */
+const REMOVE_DIR_JS = `
+const fs = require('fs')
+const [dir] = process.argv.slice(1)
+fs.promises.rm(dir, { recursive: true, force: true }).catch((error) => {
+  console.error(String(error && error.message))
+  process.exit(4)
+})
+`
+
+export function removeDirArgv(node: RemoteNode, dir: string): string[] {
+  return [node.execPath, '-e', REMOVE_DIR_JS, dir]
+}
+
 /** Print how many entries a directory there holds (0 for none or no directory). */
 const COUNT_ENTRIES_JS = `
 const fs = require('fs')

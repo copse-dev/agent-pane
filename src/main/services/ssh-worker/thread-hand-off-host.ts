@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { safeJsonParse } from '@shared/safe-json.ts'
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import { isRecord } from '@shared/unknown-value.ts'
+import { z } from 'zod'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { findConfiguredSshHost } from '../ssh-workspace/hosts.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
@@ -23,6 +24,7 @@ import {
   makeDirArgv,
   placedCheckoutDir,
   remoteThreadDir,
+  removeDirArgv,
   retireThreadArgv,
   THREAD_HELD_EXIT,
   THREAD_MOVED_ON_EXIT,
@@ -33,9 +35,27 @@ import {
   forgetThreadPlacement,
   markHistoryFromMachine,
   recordThreadPlacement,
+  setThreadPlacementCheckout,
   setThreadPlacementPhase,
   threadPlacements,
+  type ThreadPlacement,
 } from './thread-placements.ts'
+import {
+  adoptMachineCheckout,
+  CheckoutCarryRefused,
+  MAX_CHECKOUT_BYTES,
+  type CarriedCheckout,
+  packCheckout,
+  packCheckoutArgv,
+  parkChanges,
+  readPackedCheckout,
+  unpackCheckoutArgv,
+  unparkChanges,
+} from './thread-checkout-carry.ts'
+import type { SeededProject } from './ssh-worker-seed.ts'
+import { getThreadMeta } from '../thread-store.ts'
+import { validateThreadWorktree } from '../worktree-manager.ts'
+import { internalGit } from '../security/internal-git-exec.ts'
 
 function lastLine(text: string): string {
   return text.trim().split('\n').at(-1) ?? ''
@@ -56,6 +76,95 @@ async function localEvents(dir: string): Promise<{ size: number; hash: string }>
     : { size: data.length, hash: createHash('sha256').update(data).digest('hex') }
 }
 
+const CARRY_TIMEOUT_MS = 10 * 60_000
+
+type CarriedIn = Omit<CarriedCheckout, 'parked'>
+
+/** The thread's own worktree here, which is what moves (R10: no thread on the shared folder). */
+async function threadWorkspace(project: SeededProject, threadId: string): Promise<string> {
+  const meta = await getThreadMeta(project.id, threadId)
+  if (meta?.worktree === undefined || meta.worktree.retiredAt !== undefined)
+    throw new CheckoutCarryRefused(
+      'Only a thread with its own worktree can move. Give it one first.',
+    )
+  const checkout = await validateThreadWorktree({
+    projectId: project.id,
+    threadId,
+    projectRoot: project.path,
+    worktree: meta.worktree,
+  })
+  return checkout.path
+}
+
+/**
+ * Take a placement's parked changes back into its worktree; resolves where
+ * they are kept when they could not go back, or null.
+ */
+export async function unparkPlacement(placed: ThreadPlacement): Promise<string | null> {
+  if (placed.checkout === undefined) return null
+  try {
+    await unparkChanges(placed.checkout, placed.threadId)
+    return null
+  } catch (error) {
+    if (error instanceof CheckoutCarryRefused) return error.message
+    throw error
+  }
+}
+
+const parkedProjectSchema = z.looseObject({
+  id: z.string().min(1),
+  path: z.string().startsWith('/'),
+  sshHost: z.string().optional(),
+  missing: z.boolean().optional(),
+})
+
+/**
+ * At launch: a move that stopped between parking a worktree's changes and
+ * recording its placement (the app quit or crashed) leaves them parked with
+ * no placement. Take each such park back into its thread's worktree, or log
+ * where it is kept.
+ */
+export async function restoreOrphanedParks(
+  projects: unknown,
+  placements: readonly ThreadPlacement[],
+  log: (line: string) => void,
+): Promise<void> {
+  if (!Array.isArray(projects)) return
+  for (const entry of projects) {
+    const parsed = parkedProjectSchema.safeParse(entry)
+    if (!parsed.success || parsed.data.sshHost !== undefined || parsed.data.missing === true)
+      continue
+    const project = parsed.data
+    const listed = await internalGit(project.path, [
+      'for-each-ref',
+      '--format=%(refname) %(objectname)',
+      'refs/copse/parked/',
+    ]).catch(() => '')
+    for (const line of listed.split('\n')) {
+      const [ref = '', parked = ''] = line.split(' ')
+      const threadId = ref.slice('refs/copse/parked/'.length)
+      if (threadId === '' || !/^[\w-]{1,128}$/.test(threadId)) continue
+      if (placements.some((p) => p.projectId === project.id && p.threadId === threadId)) continue
+      const meta = await getThreadMeta(project.id, threadId).catch(() => null)
+      if (meta?.worktree === undefined) continue
+      try {
+        const workspace = await threadWorkspace(
+          { id: project.id, name: '', path: project.path },
+          threadId,
+        )
+        const branch = await internalGit(workspace, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+        const base = await internalGit(workspace, ['rev-parse', '--verify', `${parked}^1`])
+        await unparkChanges({ workspace, branch, base, parked }, threadId)
+        log(`[hand-off] ${threadId}: took back the changes a move left parked`)
+      } catch (error) {
+        log(
+          `[hand-off] ${threadId}: changes a move left parked stay under ${ref}: ${String(error)}`,
+        )
+      }
+    }
+  }
+}
+
 /** The hand-off's dependencies on real hosts, through the app's SSH turn hosts (R10 step 1). */
 export function sshThreadHandOffDependencies(input: {
   reach: (hostId: string) => Promise<{ connection: SshConnection; node: RemoteNode } | null>
@@ -64,7 +173,10 @@ export function sshThreadHandOffDependencies(input: {
   containerRun: (threadId: string) => boolean
   settings: () => Promise<Record<string, unknown>>
   log: (line: string) => void
+  /** The thread's worktree here; its validated `meta.worktree` unless a test says otherwise. */
+  workspaceOf?: (project: SeededProject, threadId: string) => Promise<string>
 }): ThreadHandOffDependencies<SshConnection, RemoteNode> {
+  const workspaceOf = input.workspaceOf ?? threadWorkspace
   return {
     busyHere: input.busyHere,
     cannotMove: async (projectId, threadId): Promise<string | null> => {
@@ -104,6 +216,47 @@ export function sshThreadHandOffDependencies(input: {
       if (made.code !== 0 || !root.startsWith('/'))
         throw new Error(`could not make the thread's folder there: ${lastLine(made.stderr)}`)
       return root
+    },
+    carryIn: async ({ connection, node }, project, threadId, root): Promise<CarriedIn> => {
+      const workspace = await workspaceOf(project, threadId)
+      const { bundle, carried } = await packCheckout(workspace, threadId)
+      // Under the cap, the base64 text is well inside Node's longest string.
+      const made = await connection.execArgv(unpackCheckoutArgv(node.execPath, root, carried), {
+        stdin: bundle.toString('base64'),
+        timeoutMs: CARRY_TIMEOUT_MS,
+      })
+      if (made.code !== 0)
+        throw new Error(`could not make the checkout there: ${lastLine(made.stderr)}`)
+      return carried
+    },
+    park: parkChanges,
+    unpark: unparkPlacement,
+    carryOut: async ({ connection, node }, placed): Promise<string> => {
+      const packed = await connection.execArgv(
+        packCheckoutArgv(node.execPath, placed.root, placed.checkout.base),
+        {
+          timeoutMs: CARRY_TIMEOUT_MS,
+          maxBytes: Math.ceil((MAX_CHECKOUT_BYTES * 4) / 3) + 64,
+        },
+      )
+      if (packed.code !== 0)
+        throw new Error(`could not pack the checkout there: ${lastLine(packed.stderr)}`)
+      const { notice, applied } = await adoptMachineCheckout(
+        placed.checkout,
+        placed.threadId,
+        readPackedCheckout(packed.stdout),
+      )
+      input.log(`[hand-off] ${placed.threadId}: ${String(applied.length)} commit(s) came back`)
+      return notice
+    },
+    recordCheckout: setThreadPlacementCheckout,
+    clearRoot: async ({ connection, node }, projectId, threadId): Promise<void> => {
+      const removed = await connection.execArgv(
+        removeDirArgv(node, placedCheckoutDir(node, projectId, threadId)),
+        { timeoutMs: 60_000 },
+      )
+      if (removed.code !== 0)
+        throw new Error(`could not remove the checkout there: ${lastLine(removed.stderr)}`)
     },
     seed: async ({ connection, node }, project, threadId): Promise<void> => {
       await seedSshWorker(connection, node, {

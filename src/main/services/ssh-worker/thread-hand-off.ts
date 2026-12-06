@@ -1,5 +1,6 @@
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import { SSH_THREAD_FORKED, type SeededProject } from './ssh-worker-seed.ts'
+import { CheckoutCarryRefused, type CarriedCheckout } from './thread-checkout-carry.ts'
 import type { ThreadPlacement, ThreadPlacementPhase } from './thread-placements.ts'
 
 /**
@@ -16,6 +17,13 @@ import type { ThreadPlacement, ThreadPlacementPhase } from './thread-placements.
  * copy only if it is still the one taken, and only then forgets the
  * placement. Either way a move that fails part way leaves the thread where it
  * was, or `coming-back`, which runs again from the start.
+ *
+ * The thread's checkout travels with it (R10 step 2): out, it is made there
+ * before the history is copied, and this computer's worktree is parked only
+ * after the copy, as the last step before the placement is recorded; back,
+ * it comes back after the history and before the machine's copy is taken off
+ * it, and the placement records that it did, so a move back run again does
+ * not take it twice.
  */
 
 /** A host the app reached, with its worker's Node there. */
@@ -57,6 +65,42 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
     projectId: string,
     threadId: string,
   ) => Promise<string>
+  /**
+   * Make the thread's checkout there from its worktree here, changing
+   * nothing here; resolves what went, to bring it back by.
+   */
+  carryIn: (
+    host: ReachedHost<Connection, Node>,
+    project: SeededProject,
+    threadId: string,
+    root: string,
+  ) => Promise<Omit<CarriedCheckout, 'parked'>>
+  /**
+   * Park the worktree's uncommitted changes while the thread is away; puts
+   * them back itself when it fails. Resolves what was parked, or null.
+   */
+  park: (carried: Omit<CarriedCheckout, 'parked'>, threadId: string) => Promise<string | null>
+  /**
+   * Take a placement's parked changes back into its worktree; resolves a
+   * sentence saying where they are kept when they could not go back.
+   */
+  unpark: (placed: ThreadPlacement) => Promise<string | null>
+  /**
+   * Bring the machine's checkout back into the worktree here, or onto a
+   * branch of its own; resolves what to tell the user ('' for nothing).
+   */
+  carryOut: (
+    host: ReachedHost<Connection, Node>,
+    placed: ThreadPlacement & { checkout: CarriedCheckout },
+  ) => Promise<string>
+  /** Record on the placement that its checkout came back. */
+  recordCheckout: (projectId: string, threadId: string, checkout: CarriedCheckout) => Promise<void>
+  /** Remove the thread's checkout folder there, a partial one or one that came back. */
+  clearRoot: (
+    host: ReachedHost<Connection, Node>,
+    projectId: string,
+    threadId: string,
+  ) => Promise<void>
   /** Give the host this computer's copy of the thread (R3's seed for one thread). */
   seed: (
     host: ReachedHost<Connection, Node>,
@@ -108,6 +152,7 @@ function failed(error: unknown): string {
 }
 
 function refusal(error: unknown, otherwise: string): string {
+  if (error instanceof CheckoutCarryRefused) return error.message
   if (!(error instanceof SshThreadRefused)) return otherwise
   return error.message === SSH_THREAD_FORKED ? FORKED : BUSY
 }
@@ -115,7 +160,7 @@ function refusal(error: unknown, otherwise: string): string {
 /** Move a thread of a project on this computer to a Copse machine. */
 export async function moveThreadToHost<Connection, Node>(
   deps: ThreadHandOffDependencies<Connection, Node>,
-  project: { id: string; name: string },
+  project: SeededProject,
   threadId: string,
   hostId: string,
 ): Promise<HandOffResult> {
@@ -141,28 +186,56 @@ export async function moveThreadToHost<Connection, Node>(
   const release = await deps.holdHere(project.id, threadId)
   if (release === null) return { ok: false, error: BUSY }
   try {
-    let root: string
+    let root: string | null = null
+    let carried: Omit<CarriedCheckout, 'parked'>
+    // A partial copy there is removed: the history, then the checkout.
+    const undo = async (): Promise<void> => {
+      await deps.retire(host, project.id, threadId).catch(() => undefined)
+      if (root !== null) await deps.clearRoot(host, project.id, threadId).catch(() => undefined)
+    }
     try {
       root = await deps.prepareRoot(host, project.id, threadId)
+      carried = await deps.carryIn(host, project, threadId, root)
       await deps.seed(host, { id: project.id, name: project.name, path: root }, threadId)
     } catch (error) {
       deps.log(`[hand-off] ${threadId} stays here: ${failed(error)}`)
-      await deps.retire(host, project.id, threadId).catch(() => undefined)
+      await undo()
       return { ok: false, error: refusal(error, 'Copse could not copy the thread there.') }
     }
     // Something may have become due here while the thread was copied: it wins.
     if (deps.busyHere(project.id, threadId)) {
-      await deps.retire(host, project.id, threadId).catch(() => undefined)
+      await undo()
       return { ok: false, error: BUSY }
     }
-    await deps.record({
+    // Parked last, so a move that stops earlier leaves the worktree as it was.
+    let parked: string | null
+    try {
+      parked = await deps.park(carried, threadId)
+    } catch (error) {
+      deps.log(`[hand-off] ${threadId} stays here: ${failed(error)}`)
+      await undo()
+      return {
+        ok: false,
+        error: refusal(error, 'Copse could not set this thread’s changes aside.'),
+      }
+    }
+    const placement: ThreadPlacement = {
       projectId: project.id,
       threadId,
       hostId,
       root,
       placedAt: deps.now(),
       phase: 'placed',
-    })
+      checkout: { ...carried, parked },
+    }
+    try {
+      await deps.record(placement)
+    } catch (error) {
+      deps.log(`[hand-off] ${threadId} stays here: ${failed(error)}`)
+      const kept = await deps.unpark(placement).catch((unparked: unknown) => failed(unparked))
+      await undo()
+      return { ok: false, error: kept ?? 'Copse could not record where this thread is.' }
+    }
   } finally {
     await release()
   }
@@ -194,11 +267,18 @@ export async function bringThreadBack<Connection, Node>(
   const wasPlaced = placed.phase === 'placed'
   await deps.setPhase(projectId, threadId, 'coming-back')
   let fenced = false
+  let carriedNotice: string
   try {
     await deps.fence(host, projectId, threadId)
     fenced = true
     const taken = await deps.catchUp(host, projectId, threadId)
     await deps.settle(projectId, threadId)
+    const checkout = placed.checkout
+    if (checkout !== undefined && checkout.back === undefined) {
+      const notice = await deps.carryOut(host, { ...placed, checkout })
+      await deps.recordCheckout(projectId, threadId, { ...checkout, back: { notice } })
+      carriedNotice = notice
+    } else carriedNotice = checkout?.back?.notice ?? ''
     await deps.retire(host, projectId, threadId, taken)
   } catch (error) {
     deps.log(`[hand-off] ${threadId} stays on ${placed.hostId}: ${failed(error)}`)
@@ -206,12 +286,35 @@ export async function bringThreadBack<Connection, Node>(
     if (!fenced && wasPlaced) await deps.setPhase(projectId, threadId, 'placed')
     return { ok: false, error: refusal(error, 'Copse could not copy the thread back from there.') }
   }
+  // The checkout came back with the thread: its folder there goes too.
+  if (placed.checkout !== undefined)
+    await deps.clearRoot(host, projectId, threadId).catch(() => undefined)
   const left = await deps.leftBehind(host, placed.root).catch(() => false)
   await deps.forget(projectId, threadId)
   deps.log(`[hand-off] ${threadId} came back from ${placed.hostId}`)
-  return left
-    ? { ok: true, notice: `Files this thread wrote on the machine stay there in ${placed.root}.` }
-    : { ok: true }
+  if (carriedNotice !== '') deps.log(`[hand-off] ${threadId}: ${carriedNotice}`)
+  const notices = [
+    carriedNotice,
+    left ? `Files this thread wrote on the machine stay there in ${placed.root}.` : '',
+  ].filter((line) => line !== '')
+  return notices.length === 0 ? { ok: true } : { ok: true, notice: notices.join(' ') }
+}
+
+/**
+ * Forget a placement, first taking its parked changes back into the
+ * worktree; resolves where they are kept when they could not go back.
+ */
+async function forgetPlacement(
+  deps: Pick<ThreadHandOffDependencies, 'forget' | 'unpark' | 'log'>,
+  placed: ThreadPlacement,
+): Promise<string | null> {
+  const kept =
+    placed.checkout?.back === undefined
+      ? await deps.unpark(placed).catch((error: unknown) => failed(error))
+      : null
+  if (kept !== null) deps.log(`[hand-off] ${placed.threadId}: ${kept}`)
+  await deps.forget(placed.projectId, placed.threadId)
+  return kept
 }
 
 /**
@@ -220,7 +323,7 @@ export async function bringThreadBack<Connection, Node>(
  * up to its last copy back, and the machine's turns since then stay there.
  */
 export async function letThreadGo(
-  deps: Pick<ThreadHandOffDependencies, 'busyHere' | 'placements' | 'forget' | 'log'>,
+  deps: Pick<ThreadHandOffDependencies, 'busyHere' | 'placements' | 'forget' | 'unpark' | 'log'>,
   projectId: string,
   threadId: string,
 ): Promise<HandOffResult> {
@@ -229,9 +332,9 @@ export async function letThreadGo(
     .find((entry) => entry.projectId === projectId && entry.threadId === threadId)
   if (placed === undefined) return { ok: true }
   if (deps.busyHere(projectId, threadId)) return { ok: false, error: BUSY }
-  await deps.forget(projectId, threadId)
+  const kept = await forgetPlacement(deps, placed)
   deps.log(`[hand-off] let go of ${threadId} on ${placed.hostId}`)
-  return { ok: true }
+  return kept === null ? { ok: true } : { ok: true, notice: kept }
 }
 
 /**
@@ -250,7 +353,7 @@ export async function bringThreadsBackFrom<Connection, Node>(
     const back = await bringThreadBack(deps, placed.projectId, placed.threadId)
     if (back.ok || !options.letGo) continue
     deps.log(`[hand-off] let go of ${placed.threadId}, which could not come back: ${back.error}`)
-    await deps.forget(placed.projectId, placed.threadId)
+    await forgetPlacement(deps, placed)
   }
 }
 
@@ -301,11 +404,7 @@ export function whyThreadCannotMove(facts: MovableThreadFacts): string | null {
 
 /** Moving and bringing back over one set of dependencies, as the IPC handlers call them. */
 export interface ThreadHandOffRunner {
-  move(
-    project: { id: string; name: string },
-    threadId: string,
-    hostId: string,
-  ): Promise<HandOffResult>
+  move(project: SeededProject, threadId: string, hostId: string): Promise<HandOffResult>
   bringBack(projectId: string, threadId: string): Promise<HandOffResult>
 }
 
