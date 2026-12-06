@@ -108,6 +108,27 @@ export interface CopseMachinesClient {
    * this computer's copy up to its last copy back. Asks natively.
    */
   letThreadGo(projectId: string, threadId: string): Promise<CopseMachineResult>
+  /**
+   * What happened to threads while nobody watched (a machine torn down,
+   * swept, or near its end time), each once: taking them clears them.
+   */
+  takeThreadNotices(): Promise<CopseThreadNotice[]>
+}
+
+/** What a notice main kept for a thread says, naming the thread. */
+export function threadNoticeText(notice: CopseThreadNotice): string {
+  return notice.title === null || notice.title === ''
+    ? notice.text
+    : `“${notice.title}”: ${notice.text}`
+}
+
+/** Something that happened to a thread on a machine that the window has not shown yet. */
+export interface CopseThreadNotice {
+  projectId: string
+  threadId: string
+  /** The thread's title, or null when it has none here. */
+  title: string | null
+  text: string
 }
 
 export interface CopseThreadPlacement {
@@ -120,6 +141,8 @@ export interface CopseThreadPlacement {
   comingBack: boolean
   /** The machine as Copse last recorded it; null when Copse has no such machine any more. */
   machine: { id: string; state: CopseMachineView['state'] } | null
+  /** A move, move back or let-go of the thread runs or waits in main now. */
+  handing: boolean
 }
 
 export interface CopseMachineRefusal {

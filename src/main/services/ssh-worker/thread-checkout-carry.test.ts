@@ -122,7 +122,7 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     assert.match(applied[0] ?? '', /from the machine/)
     assert.equal(
       notice,
-      'From the machine: 1 commit on work, changing a.txt, gone.txt, machine.txt, new.txt.',
+      'From the machine: 1 commit on work, changing "a.txt", "gone.txt", "machine.txt", "new.txt".',
     )
     assert.equal(git(here, 'log', '-1', '--format=%s'), 'from the machine')
     assert.equal(readFileSync(join(here, 'machine.txt'), 'utf8'), 'committed there\n')
@@ -136,6 +136,47 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     const again = await adoptMachineCheckout(carried, 't1', back)
     assert.deepEqual(again, { notice: '', applied: [] })
     assert.equal(git(here, 'status', '--porcelain'), 'M a.txt\n D gone.txt\n?? new.txt')
+  })
+
+  it('loses nothing when two bring-backs of the thread run at once', async () => {
+    const here = workspace()
+    const { carried, root } = await moveOut(here, 't9')
+    write(root, 'machine.txt', 'committed there\n')
+    git(root, 'add', 'machine.txt')
+    git(root, 'commit', '-q', '-m', 'from the machine')
+    write(root, 'a.txt', 'one\nedited here\nand there\n')
+    const back = packBack(root, carried)
+    const results = await Promise.allSettled([
+      adoptMachineCheckout(carried, 't9', back),
+      adoptMachineCheckout(carried, 't9', back),
+    ])
+    assert.ok(results.some((result) => result.status === 'fulfilled'))
+    // Both the user's change from before the move and the machine's are in the folder.
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\nand there\n')
+    assert.equal(readFileSync(join(here, 'new.txt'), 'utf8'), 'untracked here\n')
+    assert.equal(existsSync(join(here, 'gone.txt')), false)
+    assert.equal(git(here, 'status', '--porcelain'), 'M a.txt\n D gone.txt\n?? new.txt')
+    assert.equal(git(here, 'log', '-1', '--format=%s'), 'from the machine')
+  })
+
+  it('keeps the machine’s work aside, once, when a content filter cannot be turned off', async () => {
+    const here = workspace()
+    const { carried, root } = await moveOut(here, 't10')
+    write(root, 'there.txt', 'from there\n')
+    const back = packBack(root, carried)
+    git(here, 'config', 'filter.my filter.smudge', 'cat')
+    const { notice } = await adoptMachineCheckout(carried, 't10', back)
+    assert.match(notice, /content filter configured here could not be turned off/)
+    assert.match(notice, /copse-from-machine\/t10,/)
+    assert.equal(git(here, 'show', 'copse-from-machine/t10:there.txt'), 'from there')
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
+    // Run again, as after a crash before the placement noted it: the same branch.
+    const again = await adoptMachineCheckout(carried, 't10', back)
+    assert.match(again.notice, /copse-from-machine\/t10,/)
+    assert.equal(
+      git(here, 'for-each-ref', '--format=%(refname)', 'refs/heads/copse-from-machine'),
+      'refs/heads/copse-from-machine/t10',
+    )
   })
 
   it('brings back a machine that made no commits', async () => {
@@ -245,7 +286,7 @@ describe('carrying a thread’s checkout to a machine and back', () => {
         (root): void => {
           symlinkSync('/etc', join(root, 'etc'))
         },
-        /symbolic link \(etc\)/,
+        /symbolic link \("etc"\)/,
       ],
       [
         'ignored',

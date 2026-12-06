@@ -1,6 +1,11 @@
+import '../../../tests/setup-dom.ts'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import type { CopseMachineView, CopseThreadPlacement } from '@shared/copse-machines.ts'
+import type {
+  CopseMachineView,
+  CopseThreadNotice,
+  CopseThreadPlacement,
+} from '@shared/copse-machines.ts'
 import {
   machineChoices,
   onThreadPlacementsChange,
@@ -11,8 +16,13 @@ import {
   type PlacementApi,
 } from './thread-machine-placement.ts'
 
-function fakeApi(placements: CopseThreadPlacement[], enabled: boolean): PlacementApi {
+function fakeApi(
+  placements: CopseThreadPlacement[],
+  enabled: boolean,
+  options: { model?: string; notices?: CopseThreadNotice[] } = {},
+): PlacementApi {
   const refused = (): Promise<never> => Promise.reject(new Error('not in this test'))
+  const notices = options.notices ?? []
   return {
     copseMachines: {
       threadPlacements: () => Promise.resolve(placements),
@@ -21,8 +31,11 @@ function fakeApi(placements: CopseThreadPlacement[], enabled: boolean): Placemen
       bringThreadBack: refused,
       letThreadGo: refused,
       resume: refused,
+      takeThreadNotices: () => Promise.resolve(notices.splice(0, notices.length)),
     },
-    settings: { get: () => Promise.resolve(enabled) },
+    settings: {
+      get: (key: string) => Promise.resolve(key === 'model' ? options.model : enabled),
+    },
   }
 }
 
@@ -51,6 +64,7 @@ function placed(over: Partial<CopseThreadPlacement> = {}): CopseThreadPlacement 
     placedAt: 1,
     comingBack: false,
     machine: { id: 'aaaa1111', state: 'running' },
+    handing: false,
     ...over,
   }
 }
@@ -127,6 +141,41 @@ describe('moving a thread to a Copse machine from its menu', () => {
       'Let go of the machine…',
     ])
     await refreshThreadPlacements(fakeApi([], true))
+  })
+
+  it('greys bringing back and letting go while a hand of the thread is in flight', async () => {
+    const handing = [placed({ machine: null, handing: true })]
+    await refreshThreadPlacements(fakeApi(handing, true))
+    const entries = threadMachineMenuEntries(fakeApi(handing, true), local, own, at)
+    assert.deepEqual(labels(entries), ['Bring back to this computer', 'Let go of the machine…'])
+    assert.deepEqual(greyed(entries), ['Moving…', 'Moving…'])
+    await refreshThreadPlacements(fakeApi([], true))
+  })
+
+  it('greys the move for a model only this computer runs, the thread’s or the default', async () => {
+    await refreshThreadPlacements(fakeApi([], true, { model: 'chatgpt-plan:acct#gpt' }))
+    const api = fakeApi([], true)
+    assert.match(greyed(threadMachineMenuEntries(api, local, own, at))[0] ?? '', /ChatGPT plan/)
+    const own2 = { ...own, model: 'claude-sonnet-4-6' }
+    assert.deepEqual(greyed(threadMachineMenuEntries(api, local, own2, at)), [])
+    await refreshThreadPlacements(fakeApi([], true))
+    const plugin = { ...own, model: 'plugin-model:acme:model' }
+    assert.match(greyed(threadMachineMenuEntries(api, local, plugin, at))[0] ?? '', /plugin/)
+  })
+
+  it('shows once each notice main kept while nobody watched, naming the thread', async () => {
+    const notices: CopseThreadNotice[] = [
+      { projectId: 'p1', threadId: 't1', title: 'Fix it', text: 'Copse brought this thread back.' },
+    ]
+    await refreshThreadPlacements(fakeApi([], true, { notices }))
+    const shown = [...document.querySelectorAll<HTMLElement>('.toast')]
+    assert.deepEqual(
+      shown.map((toast) => toast.textContent),
+      ['“Fix it”: Copse brought this thread back.'],
+    )
+    for (const toast of shown) toast.click()
+    await refreshThreadPlacements(fakeApi([], true, { notices }))
+    assert.equal(document.querySelectorAll('.toast').length, 0)
   })
 
   it('says when a thread is coming back', () => {

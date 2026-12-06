@@ -30,7 +30,8 @@ import {
   THREAD_MOVED_ON_EXIT,
   type RemoteNode,
 } from './ssh-worker-remote.ts'
-import { whyThreadCannotMove } from '@shared/thread-movable.ts'
+import { whyModelCannotMove, whyThreadCannotMove } from '@shared/thread-movable.ts'
+import { getSetting } from '../storage/settings.ts'
 import type { ThreadHandOffDependencies } from './thread-hand-off.ts'
 import {
   forgetThreadPlacement,
@@ -172,6 +173,11 @@ export function sshThreadHandOffDependencies(input: {
   busyHere: (projectId: string, threadId: string) => boolean
   /** Whether a container run holds the thread now. */
   containerRun: (threadId: string) => boolean
+  /**
+   * Why a turn of the thread cannot run on that reached host, in words for
+   * the log, or null when it can: as the SSH turn hosts decide for a turn.
+   */
+  turnCannotRun: (hostId: string, projectId: string, threadId: string) => Promise<string | null>
   settings: () => Promise<Record<string, unknown>>
   log: (line: string) => void
   /** The thread's worktree here; its validated `meta.worktree` unless a test says otherwise. */
@@ -184,13 +190,26 @@ export function sshThreadHandOffDependencies(input: {
       const dir = threadDirectoryPath(projectId, threadId)
       const text = await readFile(join(dir, 'meta.json'), 'utf8').catch(() => null)
       const meta = text === null ? null : safeJsonParse(text)
-      return whyThreadCannotMove({
+      const cannot = whyThreadCannotMove({
         meta: isRecord(meta) ? meta : null,
         agentSession:
           (await exists(join(dir, 'acp-session.json'))) ||
           (await exists(join(dir, ACP_AGENT_CONFIG_DIR_NAME))),
         containerRun: input.containerRun(threadId),
       })
+      if (cannot !== null || !isRecord(meta)) return cannot
+      // What the model alone tells, before the user is asked; the reached
+      // machine's worker is asked about the rest (`cannotRunOn`).
+      const model =
+        typeof meta['model'] === 'string' ? meta['model'] : getSetting<unknown>('model', undefined)
+      const why = whyModelCannotMove(typeof model === 'string' ? model : undefined)
+      return why === null ? null : `This thread cannot move to a Copse machine. ${why}`
+    },
+    cannotRunOn: async (hostId, projectId, threadId): Promise<string | null> => {
+      const why = await input.turnCannotRun(hostId, projectId, threadId)
+      return why === null
+        ? null
+        : `This thread cannot run on that machine, because ${why}. It stays on this computer.`
     },
     holdHere: async (projectId, threadId): Promise<(() => Promise<void>) | null> => {
       const claimed = await claimThreadWriter(projectId, threadId, {

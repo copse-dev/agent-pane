@@ -2,8 +2,13 @@ import type { ApiClient } from '../../../preload/api.d.ts'
 import {
   SCALEWAY_MACHINE_ZONES,
   type CopseMachineView,
+  threadNoticeText,
   type CopseMachinesView,
 } from '@shared/copse-machines.ts'
+import { showToast } from '../toast.ts'
+
+/** How long what became of a torn-down machine's threads stays shown. */
+const TEARDOWN_NOTICE_MS = 60_000
 import { el } from '../../dom/helpers.ts'
 import { setInlineStatus } from '../../dom/inline-status.ts'
 
@@ -297,7 +302,14 @@ export function createCopseMachinesSection(
       void act('Starting…', () => api.copseMachines.resume(machine.id))
     })
     actions.querySelector('.copse-machine-teardown')?.addEventListener('click', () => {
-      void act('Tearing down…', () => api.copseMachines.teardown(machine.id))
+      void act('Tearing down…', async () => {
+        const result = await api.copseMachines.teardown(machine.id)
+        // Each thread the machine had is told what became of its work.
+        const notices = await api.copseMachines.takeThreadNotices().catch(() => [])
+        for (const notice of notices)
+          showToast(threadNoticeText(notice), { durationMs: TEARDOWN_NOTICE_MS })
+        return result
+      })
     })
     return el(
       'div',

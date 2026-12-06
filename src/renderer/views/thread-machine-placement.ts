@@ -3,9 +3,11 @@ import type {
   CopseMachineResult,
   CopseMachinesClient,
   CopseMachineView,
+  CopseThreadNotice,
   CopseThreadPlacement,
 } from '@shared/copse-machines.ts'
-import { whyThreadCannotMove } from '@shared/thread-movable.ts'
+import { threadNoticeText } from '@shared/copse-machines.ts'
+import { whyModelCannotMove, whyThreadCannotMove } from '@shared/thread-movable.ts'
 import type { ContextMenuEntry } from '../dom/context-menu.ts'
 import { showContextMenu } from '../dom/context-menu.ts'
 import { machineTitle } from './setup/copse-machines-section.ts'
@@ -22,7 +24,13 @@ import { showToast } from './toast.ts'
 export interface PlacementApi {
   copseMachines: Pick<
     CopseMachinesClient,
-    'threadPlacements' | 'view' | 'moveThread' | 'bringThreadBack' | 'letThreadGo' | 'resume'
+    | 'threadPlacements'
+    | 'view'
+    | 'moveThread'
+    | 'bringThreadBack'
+    | 'letThreadGo'
+    | 'resume'
+    | 'takeThreadNotices'
   >
   settings: Pick<ApiClient['settings'], 'get'>
 }
@@ -31,9 +39,15 @@ export interface PlacementApi {
 const MIN_LEFT_MS = 60 * 60_000
 /** A move copies a checkout, which may take up to ten minutes. */
 const HAND_TOAST_MS = 15 * 60_000
+/** A notice of something that happened while nobody watched stays until read. */
+const NOTICE_TOAST_MS = 60_000
 
 let placements: readonly CopseThreadPlacement[] = []
 let machinesOn = false
+/** The model a thread without one of its own runs on. */
+let defaultModel: string | undefined
+/** Threads this window is moving, bringing back or letting go of now. */
+const handingHere = new Set<string>()
 let pending: Promise<void> | null = null
 /** Machines a bring-back could not reach this session: their threads offer letting go. */
 const unreachable = new Set<string>()
@@ -43,9 +57,20 @@ function keyOf(list: readonly CopseThreadPlacement[]): string {
   return list
     .map(
       (entry) =>
-        `${entry.projectId}/${entry.threadId}@${entry.hostId}:${String(entry.comingBack)}:${entry.machine?.state ?? 'gone'}`,
+        `${entry.projectId}/${entry.threadId}@${entry.hostId}:${String(entry.comingBack)}:${String(entry.handing)}:${entry.machine?.state ?? 'gone'}`,
     )
     .join('\n')
+}
+
+/**
+ * Show what happened to threads while nobody watched (a machine torn down,
+ * swept, or near its end time), each once.
+ */
+export async function showThreadNotices(
+  api: Pick<PlacementApi['copseMachines'], 'takeThreadNotices'>,
+): Promise<void> {
+  const notices = await api.takeThreadNotices().catch((): CopseThreadNotice[] => [])
+  for (const notice of notices) showToast(threadNoticeText(notice), { durationMs: NOTICE_TOAST_MS })
 }
 
 /** Read the placements and the machines switch again; listeners hear of a change. */
@@ -53,11 +78,14 @@ export function refreshThreadPlacements(api: PlacementApi): Promise<void> {
   pending ??= Promise.all([
     api.copseMachines.threadPlacements().catch(() => placements),
     api.settings.get('copseMachinesEnabled').catch(() => false),
+    api.settings.get('model').catch(() => undefined),
+    showThreadNotices(api.copseMachines),
   ])
-    .then(([next, enabled]) => {
+    .then(([next, enabled, model]) => {
       const changed = keyOf(placements) !== keyOf(next) || machinesOn !== (enabled === true)
       placements = next
       machinesOn = enabled === true
+      defaultModel = typeof model === 'string' ? model : undefined
       if (changed) for (const listener of listeners) listener()
     })
     .finally(() => {
@@ -108,19 +136,37 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function handKey(projectId: string, threadId: string): string {
+  return `${projectId}/${threadId}`
+}
+
+/** Whether a move, move back or let-go of the thread runs now, here or in main. */
+export function handingThread(projectId: string, threadId: string): boolean {
+  return (
+    handingHere.has(handKey(projectId, threadId)) ||
+    threadPlacementOf(projectId, threadId)?.handing === true
+  )
+}
+
 async function hand(
   api: PlacementApi,
+  thread: { projectId: string; threadId: string },
   doing: string,
   done: string,
   run: () => Promise<CopseMachineResult>,
 ): Promise<CopseMachineResult> {
+  const key = handKey(thread.projectId, thread.threadId)
+  handingHere.add(key)
+  for (const listener of listeners) listener()
   const dismiss = showToast(doing, { durationMs: HAND_TOAST_MS })
   const result = await run().catch((error: unknown): CopseMachineResult => ({
     ok: false,
     error: errorText(error),
   }))
+  handingHere.delete(key)
   dismiss()
   await refreshThreadPlacements(api)
+  for (const listener of listeners) listener()
   if (result.ok) showToast(result.notice === undefined ? done : `${done} ${result.notice}`)
   // The user said no in the native ask: nothing to report.
   else if (result.error !== 'declined') showToast(result.error, { variant: 'error' })
@@ -197,8 +243,12 @@ async function chooseMachine(
   showContextMenu(x, y, [
     { heading: 'Move to machine' },
     ...machineChoices(view, taken, Date.now(), (hostId) => {
-      void hand(api, 'Moving the thread to the machine…', 'The thread is on the machine now.', () =>
-        api.copseMachines.moveThread(projectId, threadId, hostId),
+      void hand(
+        api,
+        { projectId, threadId },
+        'Moving the thread to the machine…',
+        'The thread is on the machine now.',
+        () => api.copseMachines.moveThread(projectId, threadId, hostId),
       )
     }),
   ])
@@ -208,9 +258,11 @@ async function chooseMachine(
 export interface MenuThread {
   id: string
   status?: string | undefined
+  model?: string | undefined
 }
 
 const TURN_RUNS = 'Wait for this thread’s turn to finish.'
+const HANDING = 'Moving…'
 
 function placedEntries(
   api: PlacementApi,
@@ -218,14 +270,23 @@ function placedEntries(
   running: boolean,
 ): ContextMenuEntry[] {
   const { projectId, threadId, machine, hostId } = placement
-  const busy = running ? { disabled: true, detail: TURN_RUNS } : {}
+  const busy = handingThread(projectId, threadId)
+    ? { disabled: true, detail: HANDING }
+    : running
+      ? { disabled: true, detail: TURN_RUNS }
+      : {}
+  const thread = { projectId, threadId }
   const entries: ContextMenuEntry[] = [
     {
       label: 'Bring back to this computer',
       ...busy,
       onSelect: (): void => {
-        void hand(api, 'Bringing the thread back…', 'The thread is back on this computer.', () =>
-          api.copseMachines.bringThreadBack(projectId, threadId),
+        void hand(
+          api,
+          thread,
+          'Bringing the thread back…',
+          'The thread is back on this computer.',
+          () => api.copseMachines.bringThreadBack(projectId, threadId),
         ).then((result) => {
           if (result.ok) unreachable.delete(hostId)
           else unreachable.add(hostId)
@@ -238,7 +299,7 @@ function placedEntries(
     entries.push({
       label: 'Start the machine',
       onSelect: (): void => {
-        void hand(api, 'Starting the machine…', 'The machine is running again.', () =>
+        void hand(api, thread, 'Starting the machine…', 'The machine is running again.', () =>
           api.copseMachines.resume(machine.id),
         ).then((result) => {
           if (result.ok) unreachable.delete(hostId)
@@ -250,8 +311,12 @@ function placedEntries(
       label: 'Let go of the machine…',
       ...busy,
       onSelect: (): void => {
-        void hand(api, 'Letting go of the machine…', 'The thread continues on this computer.', () =>
-          api.copseMachines.letThreadGo(projectId, threadId),
+        void hand(
+          api,
+          thread,
+          'Letting go of the machine…',
+          'The thread continues on this computer.',
+          () => api.copseMachines.letThreadGo(projectId, threadId),
         )
       },
     })
@@ -279,7 +344,8 @@ export function threadMachineMenuEntries(
   // The window cannot see agent session files or container runs; main checks those.
   const cannot =
     whyThreadCannotMove({ meta: thread, agentSession: false, containerRun: false }) ??
-    (running ? TURN_RUNS : null)
+    whyModelCannotMove(thread.model ?? defaultModel) ??
+    (handingThread(project.id, thread.id) ? HANDING : running ? TURN_RUNS : null)
   return [
     {
       label: 'Move to machine…',

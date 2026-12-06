@@ -1379,6 +1379,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       moveThread: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
       bringThreadBack: () => resolved({ ok: true as const }),
       letThreadGo: () => resolved({ ok: true as const }),
+      takeThreadNotices: () => resolved([]),
     },
     machines: {
       state: () =>
