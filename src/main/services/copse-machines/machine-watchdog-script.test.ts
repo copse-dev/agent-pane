@@ -203,23 +203,29 @@ describe('Copse machine watchdog decisions', () => {
       utimesSync(path, ms / 1000, ms / 1000)
     }
     mkdirSync(join(home, 'project', 'node_modules', 'dep'), { recursive: true })
-    mkdirSync(join(home, 'turn-host'), { recursive: true })
+    // The R3 worker's layout under ~/.copse: its shared profile holds the turn host's lock.
+    const profile = join(home, 'worker', 'profile')
+    const turnHost = join(profile, 'user-data', 'turn-host')
+    mkdirSync(turnHost, { recursive: true })
     for (let i = 0; i < 50; i++) writeFileSync(join(home, 'project', `file-${String(i)}`), '')
     writeFileSync(join(home, 'project', 'node_modules', 'dep', 'index.js'), '')
-    writeFileSync(join(home, 'turn-host', 'host.pid'), '1\n')
+    writeFileSync(join(turnHost, 'host.pid'), '1\n')
     writeFileSync(join(home, 'later'), '')
     for (const path of [
       home,
       join(home, 'project'),
       join(home, 'project', 'node_modules'),
-      join(home, 'turn-host'),
+      join(home, 'worker'),
+      profile,
+      join(profile, 'user-data'),
+      turnHost,
       ...Array.from({ length: 50 }, (_, i) => join(home, 'project', `file-${String(i)}`)),
     ]) {
       at(path, now - 10 * HOUR)
     }
     at(join(home, 'project', 'node_modules', 'dep', 'index.js'), now - HOUR)
     at(join(home, 'project', 'node_modules', 'dep'), now - HOUR)
-    at(join(home, 'turn-host', 'host.pid'), now - 2 * HOUR)
+    at(join(turnHost, 'host.pid'), now - 2 * HOUR)
     at(join(home, 'later'), now + HOUR)
 
     // A write dated in the future is ignored, and node_modules is never walked.

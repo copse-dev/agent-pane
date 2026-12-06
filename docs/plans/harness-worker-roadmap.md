@@ -698,7 +698,10 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      connection from the gateway is open, or while something under the worker's home
      (`~/.copse`, the R3 worker's store, worktrees and turn host heartbeat) was written
      lately. Writes dated in the future are ignored, and `node_modules` and `.git` are not
-     walked. After 4 hours of neither it stops. Agent commands run as the same user as the
+     walked. The turn host's heartbeat (`worker/profile/user-data/turn-host/host.pid`) is
+     read first. The gateway forwards SSH only from the outside network, so the worker
+     cannot hold a connection open to itself through it. After 4 hours of neither it
+     stops. Agent commands run as the same user as the
      R3 worker, so something they leave running can keep the machine from going idle; the
      end time still stops it.
    - **Stopping is exiting 0.** The containers restart only `on-failure`, so a machine
