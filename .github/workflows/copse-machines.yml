@@ -20,6 +20,10 @@ on:
       - 'tests/e2e/thread-hand-off-exit-gate.e2e.ts'
       - 'tests/e2e/helpers/copse-machine.ts'
       - 'src/main/ipc/copse-machines-handlers.ts'
+      # The hand-off exit gate drives the thread menu, the footer chip and its toasts.
+      - 'src/renderer/views/input-bar.ts'
+      - 'src/renderer/views/projects-pane.ts'
+      - 'src/preload/index.ts'
       - 'src/renderer/views/thread-machine-placement.ts'
       - 'src/main/services/agent-dispatcher.ts'
       - 'src/main/services/security/git-invocation.ts'
