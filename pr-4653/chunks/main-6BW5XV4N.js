@@ -496,7 +496,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-VASWE474.js";
+} from "./chunk-XHI77GIU.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
