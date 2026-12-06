@@ -28,7 +28,12 @@ import {
 import type { HostToApp, TurnHostClient } from './turn-host-protocol.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import { AGENT_BUSY_LIMIT_MS, RETIRING_COMMANDS_LIMIT_MS, TurnHost } from './turn-host.ts'
+import {
+  AGENT_BUSY_LIMIT_MS,
+  RETIRING_COMMANDS_LIMIT_MS,
+  RETIRING_FAIL_WAIT_MS,
+  TurnHost,
+} from './turn-host.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
@@ -1019,7 +1024,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0
     let now = 0
-    const { host: turnHost } = host({ onIdle: () => (idle += 1), now: () => now })
+    const { host: turnHost, broadcast } = host({ onIdle: () => (idle += 1), now: () => now })
     const input: EnqueueSupervisedTaskInput = {
       projectId: 'p1',
       threadId: 't1',
@@ -1043,7 +1048,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     context.mock.timers.tick(60_000)
     assert.equal(idle, 0, 'a task call no app took keeps a retiring host up')
 
-    // The updated app, of another version, attaches and takes it.
+    // The updated app, of another version, attaches and records it.
     const peer = app()
     turnHost.handle({ t: 'hello', version: '9.9.9', protocol: 2 }, peer.client)
     turnHost.handle({ t: 'attach' }, peer.client)
@@ -1070,17 +1075,45 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.handle({ t: 'task-call-answer', id: asked.id, result: { task } }, peer.client)
     await adopted
     context.mock.timers.tick(5_000)
+    assert.equal(idle, 0, 'a command the app holds as running keeps it up')
+
+    // Past the limit it stops the command and tells the app its task failed.
+    now = RETIRING_COMMANDS_LIMIT_MS
+    context.mock.timers.tick(5_000)
+    await until(
+      () => broadcast.some((m) => m.t === 'task-call' && m.call.op === 'fail'),
+      'the fail call',
+    )
+    const failed = broadcast.find((m) => m.t === 'task-call' && m.call.op === 'fail')
+    assert.ok(failed?.t === 'task-call' && failed.call.op === 'fail')
+    assert.equal(failed.call.taskId, 'task-1')
+    turnHost.handle(
+      {
+        t: 'task-call-answer',
+        id: failed.id,
+        result: { task: { ...task, state: 'failed' } },
+      },
+      peer.client,
+    )
+    // The answer settles the call a few promise turns later.
+    for (let turn = 0; turn < 20 && turnHost.tasks.unsettled; turn += 1) await Promise.resolve()
+    assert.equal(turnHost.tasks.unsettled, false)
+    context.mock.timers.tick(5_000)
     assert.equal(idle, 1, 'nothing left for an app: it retires')
 
-    // One no app ever takes holds it up only so long.
-    const { host: second } = host({ onIdle: () => (idle += 1), now: () => now })
+    // A call no app ever takes holds it up only so long.
+    let later = 0
+    const { host: second } = host({ onIdle: () => (idle += 1), now: () => later })
     void second.tasks.adoptRunning(input, 'bg-unanswered').catch(() => undefined)
     second.retire()
     context.mock.timers.tick(5_000)
     assert.equal(idle, 1)
-    now = RETIRING_COMMANDS_LIMIT_MS
+    later = RETIRING_COMMANDS_LIMIT_MS
     context.mock.timers.tick(5_000)
-    assert.equal(idle, 2, 'past the limit it retires all the same')
+    assert.equal(idle, 1, 'a little longer for the app to take what it stopped')
+    later = RETIRING_COMMANDS_LIMIT_MS + RETIRING_FAIL_WAIT_MS
+    context.mock.timers.tick(5_000)
+    assert.equal(idle, 2, 'then it retires all the same')
     turnHost.dispose()
     second.dispose()
   })

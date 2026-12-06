@@ -132,6 +132,19 @@ export class HostTaskSupervisor implements BackgroundProcessSupervisor {
     return this.open > 0
   }
 
+  /** Whether the app holds a task of this host's as running. */
+  get running(): boolean {
+    return [...this.tasks.values()].some((task) => task.state === 'running')
+  }
+
+  /** Tell the app every task it holds as running here has failed, as the host gives up on them. */
+  async failRunning(reason: string): Promise<void> {
+    const running = [...this.tasks.values()].filter((task) => task.state === 'running')
+    await Promise.allSettled(
+      running.map((task) => this.failExternal(task.projectId, task.taskId, reason)),
+    )
+  }
+
   private async ask(call: HostTaskCall): Promise<SupervisedTaskMeta | null> {
     this.open += 1
     let result: HostTaskCallResult

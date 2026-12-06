@@ -34,6 +34,7 @@ import { HostApprovals, type HostPhoneDecisions } from './host-approvals.ts'
 import { HostTaskSupervisor, type HostTaskCall } from './host-task-supervisor.ts'
 import {
   listBackgroundProcessPids,
+  stopAllBackgroundProcesses,
   peekBackgroundProcessLogs,
   stopBackgroundProcess,
 } from '../exec/background-process.ts'
@@ -102,6 +103,8 @@ export const AGENT_BUSY_LIMIT_MS = 30 * 60_000
  * its task (it asks this host, of the old version, about the command).
  */
 export const RETIRING_COMMANDS_LIMIT_MS = 30 * 60_000
+/** Past that, how long it waits for the app to take the failures of the commands it stopped. */
+export const RETIRING_FAIL_WAIT_MS = 60_000
 
 export interface TurnHostDependencies {
   registry: ToolRegistry
@@ -210,6 +213,8 @@ export class TurnHost {
   private retiring = false
   /** Since when this host retires, while it waits for its commands. */
   private retiringSince: number | null = null
+  /** When a retiring host stopped the commands it waited for too long. */
+  private commandsAbandonedAt: number | null = null
   /** Stopped for a quit: the agents here start no turns of their own until an app attaches. */
   private quitStopped = false
   /** Since when the host's agents have been at work on their own, while they are. */
@@ -1194,10 +1199,21 @@ export class TurnHost {
    * {@link RETIRING_COMMANDS_LIMIT_MS}, so the updated app keeps their tasks.
    */
   private commandsHoldRetiringHost(): boolean {
-    if (!this.tasks.unsettled && listBackgroundProcessPids().length === 0) return false
+    if (!this.tasks.unsettled && !this.tasks.running && listBackgroundProcessPids().length === 0)
+      return false
     const now = (this.deps.now ?? Date.now)()
     this.retiringSince ??= now
-    return now - this.retiringSince < RETIRING_COMMANDS_LIMIT_MS
+    if (now - this.retiringSince < RETIRING_COMMANDS_LIMIT_MS) return true
+    // Waited long enough: stop the commands and tell the app their tasks
+    // failed, rather than leave them running in its list with nobody to end
+    // them. It waits a little for the app to take that.
+    if (this.commandsAbandonedAt === null) {
+      this.commandsAbandonedAt = now
+      this.deps.log('retiring: stopping the background commands still running')
+      stopAllBackgroundProcesses()
+      void this.tasks.failRunning('The turn host stopped it on retiring after an update.')
+    }
+    return this.tasks.unsettled && now - this.commandsAbandonedAt < RETIRING_FAIL_WAIT_MS
   }
 
   private agentsStillBusy(): boolean {
