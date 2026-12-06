@@ -1,0 +1,204 @@
+import type { ApiClient } from '../../../preload/api.d.ts'
+import type { CopseMachineView, CopseMachinesView } from '@shared/copse-machines.ts'
+import { el } from '../../dom/helpers.ts'
+import { setInlineStatus } from '../../dom/inline-status.ts'
+
+/**
+ * Settings → Machines → Copse machines (`docs/plans/harness-worker-roadmap.md`,
+ * R8 step 1): machines Copse starts and adds to the SSH hosts. Shown with the
+ * Experimental switch on, or while a machine is left over from before it went
+ * off, so that machine can still be torn down.
+ */
+
+const STATE_TEXT: Record<CopseMachineView['state'], string> = {
+  starting: 'Starting',
+  running: 'Running',
+  stopped: 'Stopped',
+  failed: 'Failed to start',
+}
+
+/** What a row says of its machine, from the record and what Docker answered. */
+export function machineStateText(machine: CopseMachineView, docker: boolean): string {
+  if (machine.state === 'starting' || machine.state === 'failed') return STATE_TEXT[machine.state]
+  if (!docker) return 'Docker is not running'
+  if (machine.worker === null || machine.gateway === null)
+    return 'Its containers are gone. Tear it down to remove the rest'
+  if (
+    machine.state === 'running' &&
+    (machine.worker !== 'running' || machine.gateway !== 'running')
+  )
+    return `Running, containers ${machine.worker} and ${machine.gateway}`
+  return STATE_TEXT[machine.state]
+}
+
+function since(createdAt: number, now: number): string {
+  const minutes = Math.max(0, Math.round((now - createdAt) / 60_000))
+  if (minutes < 60) return `${String(minutes)} min`
+  const hours = Math.floor(minutes / 60)
+  return `${String(hours)} h ${String(minutes % 60)} min`
+}
+
+export function createCopseMachinesSection(
+  api: Pick<ApiClient, 'copseMachines'>,
+  opts: {
+    /** After a machine starts, stops or is torn down: its SSH host was added or removed. */
+    onChanged?: () => void
+  } = {},
+): {
+  root: HTMLFieldSetElement
+  refresh: (signal?: AbortSignal) => Promise<void>
+} {
+  const status = el('div', { class: 'copse-machine-status', role: 'status' })
+  const list = el('div', { class: 'copse-machine-list' })
+  const orphans = el('div', { class: 'copse-machine-orphans' })
+  const start = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-primary copse-machine-start' },
+    'Start a machine',
+  )
+  const root = el(
+    'fieldset',
+    { class: 'copse-machines-section', 'data-testid': 'copse-machines', hidden: true },
+    el('legend', {}, 'Copse machines'),
+    el(
+      'p',
+      { class: 'settings-fieldset-desc' },
+      'A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now.',
+    ),
+    list,
+    orphans,
+    el('div', { class: 'provider-actions' }, start),
+    status,
+  )
+  let busy = false
+
+  const act = async (
+    label: string,
+    work: () => Promise<{ ok: boolean; error?: string }>,
+  ): Promise<void> => {
+    if (busy) return
+    busy = true
+    setInlineStatus(status, 'pending', label)
+    try {
+      const result = await work()
+      if (result.ok) status.replaceChildren()
+      else if (result.error !== 'declined')
+        setInlineStatus(status, 'error', result.error ?? 'Failed')
+      else status.replaceChildren()
+    } finally {
+      busy = false
+      opts.onChanged?.()
+      await refresh()
+    }
+  }
+
+  const row = (machine: CopseMachineView, view: CopseMachinesView, now: number): HTMLElement => {
+    const state = machineStateText(machine, view.docker)
+    const actions = el('div', { class: 'provider-actions' })
+    if (!view.enabled) {
+      // Stop and Start need the switch; Tear down does not.
+    } else if (machine.state === 'running') {
+      actions.append(
+        el(
+          'button',
+          { type: 'button', class: 'ui-btn ui-btn-secondary copse-machine-stop' },
+          'Stop',
+        ),
+      )
+    } else if (machine.state === 'stopped') {
+      actions.append(
+        el(
+          'button',
+          { type: 'button', class: 'ui-btn ui-btn-secondary copse-machine-resume' },
+          'Start',
+        ),
+      )
+    }
+    actions.append(
+      el(
+        'button',
+        { type: 'button', class: 'ui-btn ui-btn-danger copse-machine-teardown' },
+        'Tear down',
+      ),
+    )
+    actions.querySelector('.copse-machine-stop')?.addEventListener('click', () => {
+      void act('Stopping…', () => api.copseMachines.stop(machine.id))
+    })
+    actions.querySelector('.copse-machine-resume')?.addEventListener('click', () => {
+      void act('Starting…', () => api.copseMachines.resume(machine.id))
+    })
+    actions.querySelector('.copse-machine-teardown')?.addEventListener('click', () => {
+      void act('Tearing down…', () => api.copseMachines.teardown(machine.id))
+    })
+    return el(
+      'div',
+      { class: 'copse-machine-row', 'data-machine-id': machine.id },
+      el('strong', {}, `Copse machine ${machine.id} (Docker)`),
+      el(
+        'p',
+        { class: 'field-hint' },
+        `${state} · up ${since(machine.createdAt, now)} · SSH on 127.0.0.1:${String(machine.sshPort)}`,
+      ),
+      ...(machine.error ? [el('p', { class: 'field-hint' }, machine.error)] : []),
+      el('p', { class: 'field-hint' }, `Allowed out: ${machine.egressRules.join(', ')}`),
+      actions,
+    )
+  }
+
+  const render = (view: CopseMachinesView): void => {
+    root.hidden = !view.enabled && view.machines.length === 0
+    if (root.hidden) return
+    const now = Date.now()
+    list.replaceChildren(...view.machines.map((machine) => row(machine, view, now)))
+    start.hidden = !view.enabled
+    start.disabled = busy || !view.enabled || !view.docker || view.machines.length > 0
+    if (!view.enabled) {
+      if (!busy)
+        setInlineStatus(
+          status,
+          'warn',
+          'Copse machines are off in Settings → Experimental. This machine still runs until you tear it down.',
+        )
+    } else if (!view.docker && !busy)
+      setInlineStatus(status, 'error', 'Docker is not running on this computer.')
+    orphans.replaceChildren()
+    if (view.orphans.length > 0) {
+      const button = el(
+        'button',
+        { type: 'button', class: 'ui-btn ui-btn-secondary copse-machine-orphans-teardown' },
+        'Tear them down',
+      )
+      button.addEventListener('click', () => {
+        void act('Tearing down…', async () => {
+          for (const id of view.orphans) {
+            const result = await api.copseMachines.teardown(id)
+            if (!result.ok) return result
+          }
+          return { ok: true }
+        })
+      })
+      orphans.append(
+        el(
+          'p',
+          { class: 'field-hint' },
+          `Copse found ${String(view.orphans.length)} machine${view.orphans.length === 1 ? '' : 's'} on Docker it no longer tracks.`,
+        ),
+        button,
+      )
+    }
+  }
+
+  async function refresh(signal?: AbortSignal): Promise<void> {
+    const view = await api.copseMachines.view()
+    if (signal?.aborted) return
+    render(view)
+  }
+
+  start.addEventListener('click', () => {
+    void act('Starting a machine. The first one builds its image, which takes a few minutes…', () =>
+      api.copseMachines.start(),
+    )
+  })
+
+  return { root, refresh }
+}

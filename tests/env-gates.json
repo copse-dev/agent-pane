@@ -28,6 +28,11 @@
       }
     },
     {
+      "variable": "COPSE_MACHINE_E2E",
+      "files": ["src/main/services/copse-machines/docker-machines.integration.test.ts"],
+      "workflows": [".github/workflows/copse-machines.yml"]
+    },
+    {
       "variable": "COPSE_TURN_HOST_E2E",
       "files": ["src/main/services/turn-host/turn-host.integration.test.ts"],
       "workflows": [".github/workflows/ci.yml"]

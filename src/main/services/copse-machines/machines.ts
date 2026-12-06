@@ -1,0 +1,325 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { sha256Hex } from '@copse/std/sha256.ts'
+import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
+import { lazyPersistentStore } from '../storage/persistent-store.ts'
+import { getSetting, updateSetting } from '../storage/settings.ts'
+import { forgetSshHostKeys } from '../ssh-worker/ssh-host-keys.ts'
+import {
+  createDockerMachine,
+  ensureMachineImage,
+  listDockerMachineNetworks,
+  listDockerMachines,
+  runDocker,
+  setDockerMachineEgress,
+  startDockerMachine,
+  stopDockerMachine,
+  teardownDockerMachine,
+  type DockerRunner,
+} from './docker-machines.ts'
+import { MACHINE_USER } from './machine-image.ts'
+import { generateOpenSshKeyPair, knownHostsLine } from './machine-ssh-keys.ts'
+
+/**
+ * Copse machines (`docs/plans/harness-worker-roadmap.md`, R8): machines Copse
+ * starts, each an SSH host Copse owns, so everything above the transport is R3
+ * unchanged. This keeps their records and does the lifecycle around them:
+ *
+ * - **Start** makes the login key and the host key here, writes the private
+ *   login key and a `known_hosts` that pins the host key into the profile,
+ *   starts the machine with only the public login key and the host key, and
+ *   adds it to the SSH hosts marked as a Copse machine.
+ * - **Tear down** removes the machine, its SSH host, any keys the host was
+ *   given, and its files. It can be repeated.
+ * - **Reconcile** finds machine resources this profile made that no record
+ *   names (a crash between creating and recording, say), so the user can tear
+ *   them down.
+ *
+ * A record is written before anything is created, so a crash part way leaves
+ * a record to tear down rather than resources nobody knows about.
+ */
+
+export const SSH_HOSTS_SETTING = 'sshWorkspaceHosts'
+/** How many machines a profile may hold at once (R8 step 3 makes this a setting). */
+export const MAX_MACHINES = 1
+/** Rules every machine's gateway starts with: the thread's Git host, over TLS. */
+export const DEFAULT_EGRESS_RULES: readonly string[] = [
+  'github.com:443',
+  'api.github.com:443',
+  '*.githubusercontent.com:443',
+]
+
+const machineRecordSchema = z.object({
+  id: z.string().regex(/^[a-z0-9]{8,32}$/),
+  provider: z.literal('docker'),
+  createdAt: z.number(),
+  sshPort: z.number().int().min(1).max(65535),
+  hostId: z.string(),
+  state: z.enum(['starting', 'running', 'stopped', 'failed']),
+  error: z.string().optional(),
+  egressRules: z.array(z.string()),
+})
+export type MachineRecord = z.infer<typeof machineRecordSchema>
+
+export interface MachinesDependencies {
+  userDataPath: string
+  docker: DockerRunner
+  /** The record store; tests pass an in-memory one. */
+  store: { get(key: string): unknown; set(key: string, value: unknown): void }
+  /** A free port on this computer's loopback. */
+  freePort: () => Promise<number>
+  /** SSH hosts, read and written as settings. */
+  readHosts: () => SshWorkspaceHost[]
+  writeHosts: (update: (hosts: SshWorkspaceHost[]) => SshWorkspaceHost[]) => Promise<void>
+  forgetHostKeys: (hostId: string) => void
+  now: () => number
+  /** Only the Docker integration test sets this, for a sandbox that cannot reach Debian's mirrors. */
+  imageOptions?: { baseImage?: string; buildNetwork?: string }
+}
+
+const RECORDS_KEY = 'machines'
+
+export function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      server.close(() => {
+        if (address !== null && typeof address === 'object') resolve(address.port)
+        else reject(new Error('No port'))
+      })
+    })
+  })
+}
+
+/** The label a profile's machine resources carry, so two profiles never touch each other's. */
+export function profileIdFor(userDataPath: string): string {
+  return sha256Hex(userDataPath).slice(0, 16)
+}
+
+export function machineHostId(id: string): string {
+  return `copse-machine-${id}`
+}
+
+export function machineDir(userDataPath: string, id: string): string {
+  return join(userDataPath, 'copse-machines', id)
+}
+
+export function defaultMachinesDependencies(userDataPath: string): MachinesDependencies {
+  const store = lazyPersistentStore({ name: 'copse-machines' })
+  return {
+    userDataPath,
+    docker: runDocker,
+    store,
+    freePort: freeLoopbackPort,
+    readHosts: () => getSetting<SshWorkspaceHost[]>(SSH_HOSTS_SETTING, []),
+    writeHosts: async (update): Promise<void> => {
+      await updateSetting<SshWorkspaceHost[]>(SSH_HOSTS_SETTING, [], update)
+    },
+    forgetHostKeys: forgetSshHostKeys,
+    now: Date.now,
+  }
+}
+
+export class CopseMachines {
+  /** One lifecycle change at a time, so two clicks never race a create and a teardown. */
+  private tail: Promise<unknown> = Promise.resolve()
+
+  private readonly deps: MachinesDependencies
+
+  constructor(deps: MachinesDependencies) {
+    this.deps = deps
+  }
+
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(work, work)
+    this.tail = result.catch(() => {})
+    return result
+  }
+
+  list(): MachineRecord[] {
+    const raw = this.deps.store.get(RECORDS_KEY)
+    const parsed = z.array(z.unknown()).safeParse(raw)
+    if (!parsed.success) return []
+    return parsed.data.flatMap((entry) => {
+      const record = machineRecordSchema.safeParse(entry)
+      return record.success ? [record.data] : []
+    })
+  }
+
+  private save(records: MachineRecord[]): void {
+    this.deps.store.set(RECORDS_KEY, records)
+  }
+
+  private update(id: string, change: Partial<MachineRecord>): void {
+    this.save(this.list().map((record) => (record.id === id ? { ...record, ...change } : record)))
+  }
+
+  private get profileId(): string {
+    return profileIdFor(this.deps.userDataPath)
+  }
+
+  /** Start a new machine on Docker and add it to the SSH hosts. */
+  start(): Promise<MachineRecord> {
+    return this.serial(async () => {
+      if (this.list().length >= MAX_MACHINES) {
+        throw new Error(
+          `This profile already has ${String(MAX_MACHINES)} Copse machine. Tear it down first.`,
+        )
+      }
+      const id = randomBytes(6).toString('hex')
+      const hostId = machineHostId(id)
+      const sshPort = await this.deps.freePort()
+      const record: MachineRecord = {
+        id,
+        provider: 'docker',
+        createdAt: this.deps.now(),
+        sshPort,
+        hostId,
+        state: 'starting',
+        egressRules: [...DEFAULT_EGRESS_RULES],
+      }
+      this.save([...this.list(), record])
+
+      const dir = machineDir(this.deps.userDataPath, id)
+      const login = generateOpenSshKeyPair(`copse-machine-${id}`)
+      const hostKey = generateOpenSshKeyPair(`copse-machine-${id}-host`)
+      const identityFile = join(dir, 'id_ed25519')
+      const knownHostsFile = join(dir, 'known_hosts')
+      try {
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+        await writeFile(identityFile, login.privateKey, { mode: 0o600 })
+        await writeFile(knownHostsFile, knownHostsLine('127.0.0.1', sshPort, hostKey.publicKey), {
+          mode: 0o600,
+        })
+        const image = await ensureMachineImage(this.deps.docker, this.deps.imageOptions)
+        await createDockerMachine(
+          {
+            id,
+            profileId: this.profileId,
+            sshPort,
+            image,
+            files: {
+              authorizedKey: login.publicKey,
+              hostPrivateKey: hostKey.privateKey,
+              egressRules: record.egressRules,
+            },
+          },
+          this.deps.docker,
+        )
+        const host: SshWorkspaceHost = {
+          id: hostId,
+          label: 'Copse machine (Docker)',
+          host: '127.0.0.1',
+          port: sshPort,
+          user: MACHINE_USER,
+          identityFile,
+          knownHostsFile,
+          copseMachineId: id,
+        }
+        await this.deps.writeHosts((hosts) => [...hosts.filter((h) => h.id !== hostId), host])
+        this.update(id, { state: 'running' })
+        return { ...record, state: 'running' }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.update(id, { state: 'failed', error: message.slice(0, 500) })
+        throw error
+      }
+    })
+  }
+
+  stop(id: string): Promise<void> {
+    return this.serial(async () => {
+      this.require(id)
+      await stopDockerMachine(id, this.deps.docker)
+      this.update(id, { state: 'stopped' })
+    })
+  }
+
+  resume(id: string): Promise<void> {
+    return this.serial(async () => {
+      this.require(id)
+      await startDockerMachine(id, this.deps.docker)
+      this.update(id, { state: 'running' })
+    })
+  }
+
+  /**
+   * Remove the machine, its SSH host, the keys that host was given, and its
+   * files. It can be repeated. Docker resources are removed only for a machine
+   * this profile records or one Docker lists with this profile's label, so an
+   * id another profile made leaves that profile's containers alone. For an id
+   * this profile does not own, only an SSH host Copse made for that machine
+   * (both its id and its machine id match) is removed, so a host someone
+   * configured by hand under a colliding id keeps its entry and its keys.
+   */
+  teardown(id: string): Promise<void> {
+    return this.serial(async () => {
+      if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
+      const recorded = this.list().some((record) => record.id === id)
+      const owned = recorded || (await this.orphans()).includes(id)
+      if (owned) await teardownDockerMachine(id, this.deps.docker)
+      const hostId = machineHostId(id)
+      const madeHere = (host: { id: string; copseMachineId?: string | undefined }): boolean =>
+        host.id === hostId && host.copseMachineId === id
+      const removed = { host: false }
+      await this.deps.writeHosts((hosts) =>
+        hosts.filter((host) => {
+          const remove = owned ? host.id === hostId || host.copseMachineId === id : madeHere(host)
+          if (remove && host.id === hostId) removed.host = true
+          return !remove
+        }),
+      )
+      if (owned || removed.host) this.deps.forgetHostKeys(hostId)
+      await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
+      this.save(this.list().filter((record) => record.id !== id))
+    })
+  }
+
+  /** Replace a machine's allowlist. */
+  setEgress(id: string, rules: readonly string[]): Promise<void> {
+    return this.serial(async () => {
+      this.require(id)
+      await setDockerMachineEgress(id, rules, this.deps.docker)
+      this.update(id, { egressRules: [...rules] })
+    })
+  }
+
+  /** Machine ids this profile's labels name on Docker that no record does. */
+  async orphans(): Promise<string[]> {
+    const known = new Set(this.list().map((record) => record.id))
+    const [containers, networks] = await Promise.all([
+      listDockerMachines(this.profileId, this.deps.docker),
+      listDockerMachineNetworks(this.profileId, this.deps.docker),
+    ])
+    const ids = new Set([...containers.map((machine) => machine.id), ...networks])
+    return [...ids].filter((id) => !known.has(id)).sort()
+  }
+
+  /** Each recorded machine with what Docker says of it now. */
+  async status(): Promise<
+    Array<MachineRecord & { worker: string | null; gateway: string | null }>
+  > {
+    const live = new Map(
+      (await listDockerMachines(this.profileId, this.deps.docker)).map((machine) => [
+        machine.id,
+        machine,
+      ]),
+    )
+    return this.list().map((record) => ({
+      ...record,
+      worker: live.get(record.id)?.worker ?? null,
+      gateway: live.get(record.id)?.gateway ?? null,
+    }))
+  }
+
+  private require(id: string): MachineRecord {
+    const record = this.list().find((entry) => entry.id === id)
+    if (record === undefined) throw new Error('No such Copse machine')
+    return record
+  }
+}

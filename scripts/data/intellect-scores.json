@@ -9409,10 +9409,10 @@
     },
     {
       "modelId": "claude-sonnet-5-5-medium",
-      "value": 30.8,
+      "value": 30.9,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-fable-5-1-low",
@@ -9423,10 +9423,10 @@
     },
     {
       "modelId": "gpt-6-1-sol-xhigh",
-      "value": 52.5,
+      "value": 52.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-3-5-flash-lite",
@@ -9437,10 +9437,10 @@
     },
     {
       "modelId": "step-5",
-      "value": 28.5,
+      "value": 40.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'step-5', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'step-5', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-1-terra-non-reasoning",
@@ -9458,10 +9458,10 @@
     },
     {
       "modelId": "mimo-v2-6-flash",
-      "value": 26.7,
+      "value": 26.8,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-luna-xhigh",
@@ -9472,17 +9472,17 @@
     },
     {
       "modelId": "gpt-6-astra-xhigh",
-      "value": 55.3,
+      "value": 55.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-haiku-5-5-high",
-      "value": 29.9,
+      "value": 30,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "grok-4-7-low",
@@ -9514,10 +9514,10 @@
     },
     {
       "modelId": "MiniMaxAI/MiniMax-M3",
-      "value": 18.9,
+      "value": 19,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-11-10",
-      "asOf": "2026-11-10",
+      "source": "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-12-01",
+      "asOf": "2026-12-01",
       "aliases": ["MiniMax-M3", "minimax/minimax-m3", "minimax-m3"]
     },
     {
@@ -9551,10 +9551,10 @@
     },
     {
       "modelId": "mistral-large-4-preview",
-      "value": 25.3,
+      "value": 25.2,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "muse-spark-open",
@@ -9586,10 +9586,10 @@
     },
     {
       "modelId": "claude-fable-5-1",
-      "value": 49.2,
+      "value": 49.3,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-haiku-5-5-xhigh",
@@ -9628,10 +9628,10 @@
     },
     {
       "modelId": "grok-4-7",
-      "value": 35.5,
+      "value": 35.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "nvidia-nemotron-3-ultra-550b-a55b",
@@ -9649,10 +9649,10 @@
     },
     {
       "modelId": "kimi-k3-1-pro",
-      "value": 46.5,
+      "value": 46.6,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "reflection-beam",
@@ -9691,10 +9691,10 @@
     },
     {
       "modelId": "gpt-6-luna-high",
-      "value": 21.4,
+      "value": 21.5,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "deepseek-v4-pro",
@@ -9705,17 +9705,17 @@
     },
     {
       "modelId": "gemini-3-8-flash",
-      "value": 30.8,
+      "value": 30.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-4-carbon",
-      "value": 60,
+      "value": 60.1,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-sonnet-5-5-xhigh",
@@ -9761,10 +9761,10 @@
     },
     {
       "modelId": "gpt-6-astra-low",
-      "value": 43.3,
+      "value": 43.5,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-haiku-5-5-medium",
@@ -9782,10 +9782,10 @@
     },
     {
       "modelId": "gpt-6-1-terra",
-      "value": 51.3,
+      "value": 51.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "qwen3-8-max",
@@ -9796,17 +9796,17 @@
     },
     {
       "modelId": "claude-sonnet-5-5",
-      "value": 54.5,
+      "value": 54.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-1-sol",
-      "value": 54.6,
+      "value": 54.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-11-10",
-      "asOf": "2026-11-10",
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-12-01",
+      "asOf": "2026-12-01",
       "aliases": ["GPT-6.1 Sol", "gpt-6.1-sol", "openai/gpt-6.1-sol"]
     },
     {
@@ -9832,10 +9832,10 @@
     },
     {
       "modelId": "gpt-6-1-terra-medium",
-      "value": 38.2,
+      "value": 38.1,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-1-terra-low",
@@ -9853,17 +9853,17 @@
     },
     {
       "modelId": "glm-5-3",
-      "value": 31.7,
+      "value": 31.6,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-4-argon",
-      "value": 50.4,
+      "value": 50.5,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "minimax-m3-1-flash",
@@ -9874,17 +9874,17 @@
     },
     {
       "modelId": "claude-opus-5-5-xhigh",
-      "value": 57.4,
+      "value": 57.5,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-astra-high",
-      "value": 54.8,
+      "value": 54.9,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-10-29",
-      "asOf": "2026-10-29"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "nemotron-3-5-super-vl",
@@ -9909,24 +9909,24 @@
     },
     {
       "modelId": "gpt-6-astra-medium",
-      "value": 51.6,
+      "value": 51.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "muse-wonder-full",
-      "value": 50.1,
+      "value": 49.9,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-1-terra-high",
-      "value": 42.4,
+      "value": 42.5,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "mistral-large-4",
@@ -9937,17 +9937,17 @@
     },
     {
       "modelId": "claude-opus-5-5-medium",
-      "value": 48.2,
+      "value": 48.3,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "deepseek-v4-1-flash-1017",
-      "value": 32.6,
+      "value": 32.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-opus-5-5-high",
@@ -9965,10 +9965,10 @@
     },
     {
       "modelId": "muse-wonder",
-      "value": 43.6,
+      "value": 43.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "granite-4-2-3b",
@@ -9979,17 +9979,17 @@
     },
     {
       "modelId": "gemini-4-carbon-medium",
-      "value": 58.3,
+      "value": 58.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "glm-5-3-flash",
-      "value": 27.8,
+      "value": 27.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-11-03",
-      "asOf": "2026-11-03"
+      "source": "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "nemotron-3-5-lightning",
@@ -10063,17 +10063,17 @@
     },
     {
       "modelId": "deepseek-v4-1-flash-1017-high",
-      "value": 28.6,
+      "value": 28.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-fable-5-2-medium",
-      "value": 56.4,
+      "value": 56.3,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "k-exaone-2-0-0803",
@@ -10106,10 +10106,10 @@
     },
     {
       "modelId": "claude-fable-5-2",
-      "value": 64.6,
+      "value": 64.8,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-3-1-flash-lite-preview",
@@ -10127,10 +10127,10 @@
     },
     {
       "modelId": "muse-ember-xhigh",
-      "value": 34.1,
+      "value": 34.2,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "claude-4-5-haiku-reasoning",
@@ -10149,17 +10149,17 @@
     },
     {
       "modelId": "gpt-5-6-terra",
-      "value": 32.3,
+      "value": 32.2,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-sol",
-      "value": 44.2,
+      "value": 44.1,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemma-4-31b",
@@ -10184,10 +10184,10 @@
     },
     {
       "modelId": "agnes-2-5-pro-theta",
-      "value": 24,
+      "value": 24.1,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "deepseek-v4-pro-non-reasoning",
@@ -10205,10 +10205,10 @@
     },
     {
       "modelId": "muse-ember",
-      "value": 36,
+      "value": 36.1,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "mistral-medium-3-5",
@@ -10219,10 +10219,10 @@
     },
     {
       "modelId": "inkling-2-small",
-      "value": 30.6,
+      "value": 30.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-oss-120b",
@@ -10233,10 +10233,10 @@
     },
     {
       "modelId": "claude-fable-5-2-high",
-      "value": 61.8,
+      "value": 61.9,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-11-10",
-      "asOf": "2026-11-10"
+      "source": "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "apodex-1-1",
@@ -10261,17 +10261,17 @@
     },
     {
       "modelId": "gemini-4-argon-medium",
-      "value": 47.6,
+      "value": 47.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-11-17",
-      "asOf": "2026-11-17"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "ling-3-1-flash",
-      "value": 29.6,
+      "value": 29.7,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-11-17",
-      "asOf": "2026-11-17"
+      "source": "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-4-hydrogen-low",
@@ -10282,10 +10282,10 @@
     },
     {
       "modelId": "qwen3-8-flash-next",
-      "value": 28.6,
+      "value": 28.5,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-11-17",
-      "asOf": "2026-11-17"
+      "source": "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "jt-4-1-flash-236b-a21b",
@@ -10304,17 +10304,17 @@
     },
     {
       "modelId": "gemini-4-hydrogen",
-      "value": 53.9,
+      "value": 54.1,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-11-17",
-      "asOf": "2026-11-17"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-4-hydrogen-high",
-      "value": 50.8,
+      "value": 51,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-11-17",
-      "asOf": "2026-11-17"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "deepseek-v4-pro-high",
@@ -10325,17 +10325,17 @@
     },
     {
       "modelId": "gemini-4-hydrogen-medium",
-      "value": 41.2,
+      "value": 41.1,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-11-17",
-      "asOf": "2026-11-17"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "qwen4-max",
-      "value": 42.9,
+      "value": 42.8,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-11-17",
-      "asOf": "2026-11-17"
+      "source": "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-4-neon-low",
@@ -10360,10 +10360,10 @@
     },
     {
       "modelId": "gpt-6-2-sol-xhigh",
-      "value": 55.7,
+      "value": 55.6,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "lfm3-vl-2b",
@@ -10395,31 +10395,31 @@
     },
     {
       "modelId": "gpt-6-2-astra-xhigh",
-      "value": 61.6,
+      "value": 61.8,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "joyai-vl",
-      "value": 28,
+      "value": 27.9,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-2-astra",
-      "value": 62.1,
+      "value": 62.2,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gemini-4-neon",
-      "value": 61.4,
+      "value": 61.5,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "a-x-k2",
@@ -10430,10 +10430,10 @@
     },
     {
       "modelId": "gpt-6-2-sol-medium",
-      "value": 52.7,
+      "value": 52.4,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "gpt-6-2-astra-medium",
@@ -10451,10 +10451,10 @@
     },
     {
       "modelId": "gemini-4-neon-high",
-      "value": 59.6,
+      "value": 59.8,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "k2-horizon-0-9b",
@@ -10500,10 +10500,10 @@
     },
     {
       "modelId": "gpt-6-2-sol-high",
-      "value": 54.9,
+      "value": 54.8,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     },
     {
       "modelId": "inkling-2-mini",
@@ -10528,10 +10528,45 @@
     },
     {
       "modelId": "gpt-6-2-astra-high",
-      "value": 60.1,
+      "value": 60.3,
       "indexVersion": "v5",
-      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-11-24",
-      "asOf": "2026-11-24"
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-12-01",
+      "asOf": "2026-12-01"
+    },
+    {
+      "modelId": "step-5-preview",
+      "value": 28.5,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'step-5-preview', fetched 2026-12-01",
+      "asOf": "2026-12-01"
+    },
+    {
+      "modelId": "ernie-5-5-flash",
+      "value": 31.3,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'ernie-5-5-flash', fetched 2026-12-01",
+      "asOf": "2026-12-01"
+    },
+    {
+      "modelId": "quasar-1-2-358b",
+      "value": 23.1,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'quasar-1-2-358b', fetched 2026-12-01",
+      "asOf": "2026-12-01"
+    },
+    {
+      "modelId": "gemma-4-26b-a4b",
+      "value": 4,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gemma-4-26b-a4b', fetched 2026-12-01",
+      "asOf": "2026-12-01"
+    },
+    {
+      "modelId": "midm-k-3-0-pro",
+      "value": 10.6,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'midm-k-3-0-pro', fetched 2026-12-01",
+      "asOf": "2026-12-01"
     }
   ],
   "wanted": [

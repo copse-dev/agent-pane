@@ -54,6 +54,7 @@ import {
   sendThreadPrompt,
 } from './services/thread-prompts.ts'
 import { SubthreadPromptHeldError } from '@shared/thread-prompt.ts'
+import { steerNativeParent } from './services/native-steering.ts'
 import { recordForeignNestedActivation } from './services/project-instructions.ts'
 import { startStorageMaintenance } from './services/storage-maintenance.ts'
 import { abortScratchFetchesForQuit } from './services/default-branch-fetch.ts'
@@ -188,6 +189,7 @@ import { canStoreSshCredentials } from './services/ssh-workspace/ssh-credential-
 import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
+import { initCopseMachinesIpc } from './ipc/copse-machines-handlers.ts'
 import { clearSshWorkspaceFsCache } from './services/workspace-fs/ssh-workspace-fs.ts'
 import { initDiffQueue } from './services/diff-queue.ts'
 import { senderProjectId } from './ipc/sender-project-root.ts'
@@ -261,6 +263,7 @@ import {
   acceptAuthorizedReviewedUserMessage,
   acceptReviewedUserMessage,
   appendMessage,
+  placeMessageAfter,
   closeThreadStoreIndexes,
   getProjectThread,
   getThreadMeta,
@@ -285,6 +288,7 @@ import {
   reviewedTranscriptAttachments,
   protectedPromptSubmissionIsUnchanged,
   protectedPromptStoredContext,
+  protectedPromptWasInterrupted,
   ProtectedPromptReviewService,
   unreviewedPromptSubmission,
   withProtectedPromptText,
@@ -1116,6 +1120,7 @@ app
       },
       loadThread: getProjectThread,
       appendMessage,
+      placeMessageAfter,
       updateMeta,
       defaultModel: (): string | undefined => {
         const model = getSetting<unknown>('model', undefined)
@@ -1349,6 +1354,7 @@ app
       }),
     )
     initSshWorkspaceIpc(win)
+    initCopseMachinesIpc(win, app.getPath('userData'))
     initDiffQueue(win, ipcMain, senderProjectId)
     initFsWatcher(win)
     // Remote watcher install prompts route through the real approval dialog.
@@ -2046,7 +2052,9 @@ app
                   context: protectedPromptContext(payload, protectedInputs),
                   kind: 'human',
                 })
-                if (!submission) throw new ProtectedPromptAdmissionCancelledError()
+                if (!submission || protectedPromptWasInterrupted(submission)) {
+                  throw new ProtectedPromptAdmissionCancelledError()
+                }
                 const reviewedContent = withProtectedPromptText(
                   payload.userContent,
                   submission.text,
@@ -2187,7 +2195,7 @@ app
                   context: protectedPromptContext(payload, protectedInputs),
                   kind: 'human',
                 })
-            if (!submission) return 'cancelled'
+            if (!submission || protectedPromptWasInterrupted(submission)) return 'cancelled'
             const reviewedContent = withProtectedPromptText(payload.userContent, submission.text)
             const preserveOptimisticDisplay =
               optimistic !== undefined &&
@@ -2273,7 +2281,7 @@ app
         context: protectedPromptContext(payload, protectedInputs),
         kind: 'machine',
       })
-      if (!submission) return 'cancelled'
+      if (!submission || protectedPromptWasInterrupted(submission)) return 'cancelled'
       const unchanged = protectedPromptSubmissionIsUnchanged(payload.userContent, submission)
       const result = await agentDispatcher.dispatchMachine({
         projectId: request.projectId,
@@ -2419,6 +2427,60 @@ app
         sshTurnHosts?.stopAgent(threadId)
       } else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
     })
+
+    ipcMain.handle(
+      'agent:steer',
+      (
+        event,
+        projectIdArg: unknown,
+        threadIdArg: unknown,
+        messageIdArg: unknown,
+        runIdArg: unknown,
+      ) => {
+        assertMainFrameSender(event, win)
+        assertPrimaryMainWindow(event.sender)
+        const projectId = parseIpcArgs(zProjectId, [projectIdArg])
+        const threadId = parseIpcArgs(zThreadId, [threadIdArg])
+        const messageId = z.string().min(1).max(200).parse(messageIdArg)
+        const runId = parseIpcArgs(z.uuid(), [runIdArg])
+        return steerNativeParent(projectId, threadId, messageId, runId, async (note) => {
+          if (!hasProtectedPromptMessageAppend(event.sender.id, projectId, threadId, messageId))
+            return null
+          const submission = await protectedPromptReview.review(win, {
+            projectId,
+            threadId,
+            content: note.text,
+            model: note.model,
+            kind: 'human',
+            signal: note.signal,
+            context: [
+              {
+                label: 'Action',
+                value: 'Steer the current native turn after its complete tool batch',
+              },
+              { label: 'Active turn', value: note.runId },
+              { label: 'Queued message', value: note.messageId },
+              { label: 'Frozen revision', value: note.revision },
+            ],
+          })
+          if (protectedPromptWasInterrupted(submission)) {
+            return { state: 'interrupted', draft: submission.text }
+          }
+          return submission
+            ? {
+                text: submission.text,
+                claim: (): boolean =>
+                  consumeProtectedPromptMessageAppend(
+                    event.sender.id,
+                    projectId,
+                    threadId,
+                    messageId,
+                  ),
+              }
+            : null
+        })
+      },
+    )
 
     // Thread ids with a live in-process run, so a renderer that's just loaded a
     // project's threads can tell a genuinely still-running turn apart from a
@@ -2714,7 +2776,7 @@ app
                 context: protectedPromptContext(payload, protectedInputs),
                 kind: 'machine',
               })
-              if (!submission) return null
+              if (!submission || protectedPromptWasInterrupted(submission)) return null
               const unchanged = protectedPromptSubmissionIsUnchanged(
                 payload.userContent,
                 submission,
