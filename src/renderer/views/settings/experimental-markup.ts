@@ -134,7 +134,8 @@ export const experimentalMarkup = `
                 Adds "Copse machines" to Settings → Machines. A Copse machine is a container that
                 Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
                 run there like on any SSH host. It reaches the internet only through Copse's
-                gateway, which admits GitHub unless you allow more.
+                gateway, which admits only GitHub for now, so turns there still ask this
+                computer for every model call.
               </p>
             </fieldset>
 

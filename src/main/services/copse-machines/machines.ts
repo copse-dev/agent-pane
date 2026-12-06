@@ -78,6 +78,7 @@ export interface MachinesDependencies {
   writeHosts: (update: (hosts: SshWorkspaceHost[]) => SshWorkspaceHost[]) => Promise<void>
   forgetHostKeys: (hostId: string) => void
   now: () => number
+  /** Only the Docker integration test sets this, for a sandbox that cannot reach Debian's mirrors. */
   imageOptions?: { baseImage?: string; buildNetwork?: string }
 }
 
@@ -130,8 +131,6 @@ export function machineDir(userDataPath: string, id: string): string {
 
 export function defaultMachinesDependencies(userDataPath: string): MachinesDependencies {
   const store = lazyPersistentStore({ name: 'copse-machines' })
-  const baseImage = process.env['COPSE_MACHINE_BASE_IMAGE']
-  const buildNetwork = process.env['COPSE_MACHINE_BUILD_NETWORK']
   return {
     userDataPath,
     docker: runDocker,
@@ -143,10 +142,6 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
     },
     forgetHostKeys: forgetSshHostKeys,
     now: Date.now,
-    imageOptions: {
-      ...(baseImage ? { baseImage } : {}),
-      ...(buildNetwork ? { buildNetwork } : {}),
-    },
   }
 }
 
@@ -275,11 +270,19 @@ export class CopseMachines {
     })
   }
 
-  /** Remove the machine, its SSH host, the keys that host was given, and its files. */
+  /**
+   * Remove the machine, its SSH host, the keys that host was given, and its
+   * files. It can be repeated. Docker resources are removed only for a machine
+   * this profile records or one Docker lists with this profile's label, so an
+   * id another profile made leaves that profile's containers alone.
+   */
   teardown(id: string): Promise<void> {
     return this.serial(async () => {
       if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
-      await teardownDockerMachine(id, this.deps.docker)
+      const recorded = this.list().some((record) => record.id === id)
+      if (recorded || (await this.orphans()).includes(id)) {
+        await teardownDockerMachine(id, this.deps.docker)
+      }
       const hostId = machineHostId(id)
       await this.deps.writeHosts((hosts) =>
         hosts.filter((host) => host.id !== hostId && host.copseMachineId !== id),

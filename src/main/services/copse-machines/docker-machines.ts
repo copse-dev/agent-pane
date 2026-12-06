@@ -3,6 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { z } from 'zod'
+import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import {
   MACHINE_CONFIG_DIR,
   MACHINE_GATEWAY_ALIAS,
@@ -17,14 +19,17 @@ import {
  * R8 step 1): free, quick, and enough to prove a machine's whole lifecycle
  * without cloud credentials.
  *
- * A machine is a network and two containers, all labelled with the machine and
- * the profile that made them:
+ * A machine is two networks and two containers, all labelled with the machine
+ * and the profile that made them:
  *
  * - `copse-m-<id>`, an internal network, so nothing on it has a route out;
- * - `copse-m-<id>-worker` on that network only, running `sshd`;
- * - `copse-m-<id>-gateway` on that network and Docker's default one, with its
- *   SSH port published on this computer's loopback only. It is the worker's
- *   proxy, and its only way out.
+ * - `copse-m-<id>-out`, the gateway's own way out. It is not Docker's default
+ *   network, so other containers on this computer cannot reach the gateway's
+ *   SSH forward;
+ * - `copse-m-<id>-worker` on the internal network only, running `sshd`;
+ * - `copse-m-<id>-gateway` on both networks, with its SSH port published on
+ *   this computer's loopback only. It is the worker's proxy, and its only way
+ *   out.
  *
  * Every call here can be repeated: creating a machine that half exists removes
  * what is there first, and tearing down what is gone succeeds.
@@ -49,6 +54,10 @@ export const runDocker: DockerRunner = async (args, options = {}) => {
 
 export function machineNetwork(id: string): string {
   return `copse-m-${id}`
+}
+/** The gateway's outside network, shared with no other container. */
+export function machineOutsideNetwork(id: string): string {
+  return `copse-m-${id}-out`
 }
 export function machineWorker(id: string): string {
   return `copse-m-${id}-worker`
@@ -114,6 +123,32 @@ async function ignoreMissing(run: Promise<unknown>): Promise<void> {
   }
 }
 
+const MACHINE_IMAGE_LABEL = `${MACHINE_LABEL}-image`
+
+/**
+ * Remove machine images other than `keep`, which earlier versions of Copse
+ * built. One a container still uses stays: Docker refuses, and that is fine.
+ */
+async function removeOldMachineImages(docker: DockerRunner, keep: string): Promise<void> {
+  let out: string
+  try {
+    out = await docker([
+      'image',
+      'ls',
+      '--filter',
+      `label=${MACHINE_IMAGE_LABEL}=1`,
+      '--format',
+      '{{.Repository}}:{{.Tag}}',
+    ])
+  } catch {
+    return
+  }
+  for (const tag of out.split('\n')) {
+    if (tag.length === 0 || tag === keep || tag.endsWith(':<none>')) continue
+    await docker(['image', 'rm', tag]).catch(() => {})
+  }
+}
+
 /** Build the machine image unless this Copse's one is already there. */
 export async function ensureMachineImage(
   docker: DockerRunner = runDocker,
@@ -134,11 +169,12 @@ export async function ensureMachineImage(
         mode: name === 'entrypoint.sh' ? 0o755 : 0o644,
       })
     }
-    const args = ['build', '--tag', tag, '--label', `${MACHINE_LABEL}-image=1`]
+    const args = ['build', '--tag', tag, '--label', `${MACHINE_IMAGE_LABEL}=1`]
     if (options.baseImage) args.push('--build-arg', `BASE_IMAGE=${options.baseImage}`)
     if (options.buildNetwork) args.push('--network', options.buildNetwork)
     args.push(context)
     await docker(args, { timeoutMs: 15 * 60_000 })
+    await removeOldMachineImages(docker, tag)
     return tag
   } finally {
     await rm(context, { recursive: true, force: true })
@@ -175,10 +211,12 @@ export async function createDockerMachine(
 ): Promise<void> {
   await teardownDockerMachine(spec.id, docker)
   const network = machineNetwork(spec.id)
+  const outside = machineOutsideNetwork(spec.id)
   const worker = machineWorker(spec.id)
   const gateway = machineGateway(spec.id)
   try {
     await docker(['network', 'create', '--internal', ...labels(spec), network])
+    await docker(['network', 'create', ...labels(spec), outside])
     await docker([
       'create',
       '--name',
@@ -205,6 +243,8 @@ export async function createDockerMachine(
       'create',
       '--name',
       gateway,
+      '--network',
+      outside,
       '--publish',
       `127.0.0.1:${String(spec.sshPort)}:${String(MACHINE_GATEWAY_SSH_PORT)}`,
       '--restart',
@@ -259,6 +299,7 @@ export async function teardownDockerMachine(
 ): Promise<void> {
   await ignoreMissing(docker(['rm', '--force', '--volumes', machineGateway(id), machineWorker(id)]))
   await ignoreMissing(docker(['network', 'rm', machineNetwork(id)]))
+  await ignoreMissing(docker(['network', 'rm', machineOutsideNetwork(id)]))
 }
 
 /** Stop a machine without removing it. */
@@ -337,32 +378,41 @@ export async function listDockerMachineNetworks(
     '--format',
     `{{.Label "${MACHINE_LABEL}"}}`,
   ])
-  return out.split('\n').filter((id) => id.length > 0)
+  return [...new Set(out.split('\n').filter((id) => id.length > 0))]
 }
 
-/** The gateway's recent refusals, newest last, from its log. */
+const gatewayEventSchema = z.object({
+  at: z.string(),
+  kind: z.enum(['refused', 'admitted']),
+  target: z.string(),
+  reason: z.string().optional(),
+})
+export type GatewayEvent = z.infer<typeof gatewayEventSchema>
+
+/** What the gateway let through and refused, oldest first, from its log. */
+export async function dockerMachineGatewayEvents(
+  id: string,
+  docker: DockerRunner = runDocker,
+  tail = 200,
+): Promise<GatewayEvent[]> {
+  const out = await docker(['logs', '--tail', String(tail), machineGateway(id)])
+  const decode = decodeWithSchema(gatewayEventSchema)
+  return out.split('\n').flatMap((line) => {
+    // Other lines (rules loaded, listening) do not match the schema and are skipped.
+    const event = safeJsonParse(line, decode)
+    return event === null ? [] : [event]
+  })
+}
+
+/** The gateway's refusals, oldest first, from its log. */
 export async function dockerMachineRefusals(
   id: string,
   docker: DockerRunner = runDocker,
   tail = 200,
 ): Promise<Array<{ at: string; target: string; reason: string }>> {
-  const out = await docker(['logs', '--tail', String(tail), machineGateway(id)])
-  const refusals: Array<{ at: string; target: string; reason: string }> = []
-  for (const line of out.split('\n')) {
-    try {
-      const event: unknown = JSON.parse(line)
-      if (
-        typeof event === 'object' &&
-        event !== null &&
-        (event as { kind?: unknown }).kind === 'refused'
-      ) {
-        const { at, target, reason } = event as { at?: unknown; target?: unknown; reason?: unknown }
-        if (typeof at === 'string' && typeof target === 'string' && typeof reason === 'string')
-          refusals.push({ at, target, reason })
-      }
-    } catch {
-      // Not one of the gateway's lines.
-    }
-  }
-  return refusals
+  return (await dockerMachineGatewayEvents(id, docker, tail)).flatMap((event) =>
+    event.kind === 'refused'
+      ? [{ at: event.at, target: event.target, reason: event.reason ?? '' }]
+      : [],
+  )
 }

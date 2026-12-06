@@ -35,10 +35,17 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
 
   ipcMain.handle('copse-machines:view', async (event): Promise<CopseMachinesView> => {
     assertMainFrameSender(event, win)
-    if (!getSetting<boolean>(ENABLED_SETTING, false)) {
-      return { enabled: false, docker: false, machines: [], orphans: [] }
-    }
     const service = copseMachinesFor(userDataPath)
+    if (!getSetting<boolean>(ENABLED_SETTING, false)) {
+      // A machine started before the switch went off still runs; list it so
+      // it can be torn down without turning the switch back on.
+      return {
+        enabled: false,
+        docker: false,
+        machines: service.list().map((record) => ({ ...record, worker: null, gateway: null })),
+        orphans: [],
+      }
+    }
     const docker = await dockerDaemonReachable()
     if (!docker) {
       return {
@@ -142,8 +149,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     const confirmed = await confirmNativeAction(event.sender, {
       title: 'Tear down this Copse machine?',
-      detail:
-        'The machine, its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.',
+      detail: `Machine ${id} (Docker containers copse-m-${id}-worker and copse-m-${id}-gateway), its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.`,
       approveLabel: 'Tear down',
     })
     if (!confirmed) return { ok: false as const, error: 'declined' }
