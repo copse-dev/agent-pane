@@ -133,25 +133,6 @@ export async function restoreSetAside(
 }
 
 /**
- * When the machine a thread was on is gone, put back what was set aside here,
- * provided the folder is still as the thread left it; otherwise keep it under
- * its ref. Resolves whether it was put back.
- */
-export async function restoreSetAsideIfUnchanged(
-  carried: CarriedCheckout,
-  threadId: string,
-): Promise<boolean> {
-  const { workspace, base, branch } = carried
-  const unchanged =
-    (await git(workspace, ['status', '--porcelain'])) === '' &&
-    (await currentBranch(workspace).catch(() => '')) === branch &&
-    (await git(workspace, ['rev-parse', 'HEAD'])) === base
-  if (!unchanged) return false
-  await restoreSetAside(workspace, threadId, carried.setAside)
-  return true
-}
-
-/**
  * Take the machine's bundle back: move the branch here on to the machine's
  * commits, then lay what it left uncommitted over them. What was set aside
  * here went to the machine with the thread, so its ref is dropped. Throws,

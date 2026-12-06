@@ -251,6 +251,18 @@ export function createSshWorkspaceSection(
     return box
   }
 
+  /**
+   * What a Copse machine's row adds above its keys box: keys given to its
+   * turns also open its gateway to their model providers (R8 step 2).
+   */
+  function machineNote(): HTMLElement {
+    return el(
+      'p',
+      { class: 'field-hint ssh-host-machine-note' },
+      "Copse machine. Keys its turns take also let it reach those keys' model providers. Tear it down under Copse machines below.",
+    )
+  }
+
   // Each render's number; one overtaken by a later render while it waits on
   // the main process adds nothing, so quick toggles cannot list a host twice.
   let renderGeneration = 0
@@ -288,7 +300,15 @@ export function createSshWorkspaceSection(
       const summary = el(
         'div',
         { class: 'ssh-host-summary' },
-        el('div', {}, el('strong', {}, host.label), `: ${target}`),
+        el(
+          'div',
+          {},
+          el('strong', {}, host.label),
+          `: ${target}`,
+          ...(host.copseMachineId
+            ? [el('span', { class: 'ssh-host-machine-badge' }, ' · Copse machine')]
+            : []),
+        ),
         el(
           'div',
           {
@@ -318,9 +338,16 @@ export function createSshWorkspaceSection(
         })
         actions.append(forget)
       }
-      actions.append(el('button', { type: 'button', class: 'ssh-host-delete' }, 'Remove'))
+      // A Copse machine's host goes with the machine: Tear down removes both.
+      if (!host.copseMachineId)
+        actions.append(el('button', { type: 'button', class: 'ssh-host-delete' }, 'Remove'))
       const keys = keyState.get(host.id)
-      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false))
+      row.append(
+        summary,
+        actions,
+        ...(host.copseMachineId ? [machineNote()] : []),
+        hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false),
+      )
       row.querySelector('.ssh-host-edit')?.addEventListener('click', () => {
         hostFields.edit(host)
       })
@@ -328,7 +355,15 @@ export function createSshWorkspaceSection(
         void api.sshWorkspace
           .forgetCredentials(host.id)
           .then(() => api.sshWorkspace.forgetHostKeys(host.id))
-          .then(() => persistHosts(removeHost(list, host.id)))
+          // Read the list again: a Copse machine may have added its host since this render.
+          .then(async () =>
+            persistHosts(
+              removeHost(
+                parseSshWorkspaceHosts(await api.settings.get('sshWorkspaceHosts')),
+                host.id,
+              ),
+            ),
+          )
       })
       hostList.append(row)
     }

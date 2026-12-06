@@ -471,6 +471,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('agent:estimate-context', projectId, threadId, payload),
     abort: (threadId: string, reason?: 'send_now') =>
       ipcRenderer.invoke('agent:abort', threadId, reason),
+    steer: (projectId: string, threadId: string, messageId: string, runId: string) =>
+      ipcRenderer.invoke('agent:steer', projectId, threadId, messageId, runId),
     runningThreadIds: () => ipcRenderer.invoke('agent:running-thread-ids'),
     retryReview: (projectId: string, threadId: string, payload: string) =>
       ipcRenderer.invoke('agent:retry-review', projectId, threadId, payload),
@@ -1386,6 +1388,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('copse-machines:move-thread', projectId, threadId, hostId),
     bringThreadBack: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('copse-machines:bring-thread-back', projectId, threadId),
+    letThreadGo: (projectId: string, threadId: string) =>
+      ipcRenderer.invoke('copse-machines:let-thread-go', projectId, threadId),
   },
   classifiers: {
     list: () => ipcRenderer.invoke('classifiers:list'),

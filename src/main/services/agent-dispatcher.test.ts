@@ -85,6 +85,107 @@ function dependencies(
 }
 
 describe('AgentDispatcher', () => {
+  it('runs no turn, wake or history edit for a thread placed on a Copse machine', async () => {
+    let ran = 0
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        placedElsewhere: () => 'This thread is on a Copse machine.',
+        run: async (_id, content, messages) => {
+          ran++
+          return {
+            usage: { inputTokens: 0, outputTokens: 0 },
+            messages: [...messages, { role: 'user', content }],
+          }
+        },
+      }),
+    )
+    await assert.rejects(dispatcher.dispatch(request()), {
+      name: 'ThreadPlacedElsewhereError',
+    })
+    assert.equal(
+      await dispatcher.dispatchMachine({
+        ...request(),
+        operationId: 'wake',
+        turnTreeId: 'tree',
+        display: 'hidden',
+      }),
+      'cancelled',
+    )
+    await assert.rejects(
+      dispatcher.withExclusiveHistory(context.projectId, context.threadId, async () => undefined),
+      /Copse machine/,
+    )
+    assert.equal(ran, 0)
+  })
+
+  it('orders an awaited steering checkpoint between earlier and later observational writes', async () => {
+    const saved: string[] = []
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        saveHistory: async (_project, _thread, messages) => {
+          const first = messages[0]
+          assert.ok(first?.role === 'user' && typeof first.content === 'string')
+          saved.push(first.content)
+        },
+        run: async (_id, _content, _prior, _host, _registry, options) => {
+          options.onHistoryCheckpoint?.([{ role: 'user', content: 'before' }])
+          const committed = options.onSteeringCheckpoint?.([{ role: 'user', content: 'steering' }])
+          assert.ok(committed)
+          options.onHistoryCheckpoint?.([{ role: 'user', content: 'after' }])
+          await committed
+          return {
+            usage: { inputTokens: 0, outputTokens: 0 },
+            messages: [{ role: 'user', content: 'final' }],
+          }
+        },
+      }),
+    )
+    await dispatcher.dispatch(request())
+    assert.deepEqual(saved, ['before', 'steering', 'after', 'final'])
+  })
+
+  it('reports a steering checkpoint failure to the running host', async () => {
+    let sawFailure = false
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        saveHistory: async () => {
+          throw new Error('disk full')
+        },
+        run: async (_id, _content, _prior, _host, _registry, options) => {
+          assert.ok(options.onSteeringCheckpoint)
+          await assert.rejects(options.onSteeringCheckpoint([]), /disk full/)
+          sawFailure = true
+          return { usage: { inputTokens: 0, outputTokens: 0 }, messages: [] }
+        },
+      }),
+    )
+    await assert.rejects(dispatcher.dispatch(request()), /disk full/)
+    assert.equal(sawFailure, true)
+  })
+
+  it('offers no steering checkpoint where the window cannot steer the run', async () => {
+    let offered: boolean | undefined
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        nativeSteering: false,
+        run: async (_id, _content, _prior, _host, _registry, options) => {
+          offered = options.onSteeringCheckpoint !== undefined
+          return { usage: { inputTokens: 0, outputTokens: 0 }, messages: [] }
+        },
+      }),
+    )
+    await dispatcher.dispatch(request())
+    assert.equal(offered, false)
+  })
+
   it('loads main-owned allowances on every turn without trusting the renderer marker', async () => {
     const threadId = 'allowance-dispatch'
     await createAutomationBudget(context.projectId, threadId, 10)
