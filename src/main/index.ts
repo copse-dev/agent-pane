@@ -17,6 +17,8 @@ import {
   createTurnHostLink,
   startTurnHost,
   turnHostPath,
+  sshTurnsRunOnHost,
+  turnsRunInHost,
   type TurnHostLaunchDependencies,
 } from './services/turn-host/turn-host-launch.ts'
 import { hostLockPath } from './services/turn-host/host-lock.ts'
@@ -1159,7 +1161,8 @@ app
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.
     scheduleHostLaunch = launch
-    if (getSetting<unknown>('turnsRunInHost', false) === true) {
+    const hostedTurns = turnsRunInHost(getSetting)
+    if (hostedTurns) {
       const hostedLaunch = {
         ...launch,
         onUnfollowedChunk: ({
@@ -1189,21 +1192,25 @@ app
           : await sshTurnHosts.releaseAgent(onHost.hostId, threadId)
       })
       // An SSH project's turns run on its host's worker, which keeps the
-      // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
-      sshTurnHosts = createSshTurnHosts(
-        hostedLaunch,
-        (message) => {
-          foreignTurnDependencies.deliver?.(message)
-        },
-        (projectId, threadId) => foreignTurnDependencies.repaint({ projectId, threadId }),
-      )
-      // Turns a host kept running after this app last stopped wait for it,
-      // rather than being continued here (R3 step 5).
-      sshTurnsAtLaunch = awaitSshHostTurnsAtLaunch(sshTurnHosts, storageGet('projects')).catch(
-        (error: unknown) => {
-          console.warn('[ssh-worker] could not look for turns left on SSH hosts:', error)
-        },
-      )
+      // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3), when
+      // the switch was turned on by hand rather than left at its default.
+      if (sshTurnsRunOnHost(getSetting)) {
+        const onSshHosts = createSshTurnHosts(
+          hostedLaunch,
+          (message) => {
+            foreignTurnDependencies.deliver?.(message)
+          },
+          (projectId, threadId) => foreignTurnDependencies.repaint({ projectId, threadId }),
+        )
+        sshTurnHosts = onSshHosts
+        // Turns a host kept running after this app last stopped wait for it,
+        // rather than being continued here (R3 step 5).
+        sshTurnsAtLaunch = awaitSshHostTurnsAtLaunch(onSshHosts, storageGet('projects')).catch(
+          (error: unknown) => {
+            console.warn('[ssh-worker] could not look for turns left on SSH hosts:', error)
+          },
+        )
+      }
       // The host re-reads the profile before its next turn once the app wrote
       // it; one notice for every write made in the same tick.
       let profileNoticePending = false
@@ -1238,7 +1245,7 @@ app
       }
     }
     if (
-      getSetting<unknown>('turnsRunInHost', false) !== true &&
+      !hostedTurns &&
       ((schedulesCanRunWhileClosed() &&
         getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true) ||
         (mobileCanStayConnectedWhileClosed() &&
@@ -2826,7 +2833,7 @@ let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
  * closed (R7 step 1), or once none answered.
  */
 const mobileHostAnswered = Promise.withResolvers<undefined>()
-/** SSH projects' turn hosts, when `turnsRunInHost` is on. */
+/** SSH projects' turn hosts, when `turnsRunInHost` was turned on by hand. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
 let sshTurnsAtLaunch: Promise<void> = Promise.resolve()

@@ -55,6 +55,30 @@ import {
  * until the link reports ready.
  */
 
+/** Whether turns run in the profile's turn host rather than in the app's main process. */
+export const TURNS_RUN_IN_HOST_SETTING = 'turnsRunInHost'
+/**
+ * On since the e2e suite passes with it on (H6). Only a profile that saved the
+ * switch has the setting at all (Settings saves the fields a user changed), so
+ * one that never touched it gets this default and one that did keeps its choice.
+ */
+export const TURNS_RUN_IN_HOST_DEFAULT = true
+
+/** Whether this app sends its turns to the turn host. */
+export function turnsRunInHost(read: (key: string, fallback: boolean) => unknown): boolean {
+  return read(TURNS_RUN_IN_HOST_SETTING, TURNS_RUN_IN_HOST_DEFAULT) === true
+}
+
+/**
+ * Whether an SSH project's turns go to a worker on its host
+ * (`harness-worker-roadmap.md`, R3). Only with the switch turned on by hand:
+ * the default covers this computer's host, not installing a worker on every
+ * SSH host, where background commands do not run yet.
+ */
+export function sshTurnsRunOnHost(read: (key: string, fallback: boolean) => unknown): boolean {
+  return read(TURNS_RUN_IN_HOST_SETTING, false) === true
+}
+
 type Spawn = (
   command: string,
   args: readonly string[],

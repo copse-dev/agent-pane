@@ -12,12 +12,34 @@ import {
   askHostTurnApproval,
   hostApprovalAnswer,
   hostApprovalAnswerHere,
+  sshTurnsRunOnHost,
+  turnsRunInHost,
 } from './turn-host-launch.ts'
 import type { HostApprovalAnswer } from './turn-host-protocol.ts'
 import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 
 const probe = (at: number): Record<string, { ok: boolean; at: number }> => ({
   'https://cards.example/m': { ok: true, at },
+})
+
+describe('turnsRunInHost', () => {
+  /** A profile's settings, as `getSetting` reads them. */
+  const profile =
+    (saved: Record<string, unknown>) =>
+    (key: string, fallback: boolean): unknown =>
+      key in saved ? saved[key] : fallback
+
+  it('runs turns in the host unless the switch was saved off', () => {
+    assert.equal(turnsRunInHost(profile({})), true, 'never touched: the default')
+    assert.equal(turnsRunInHost(profile({ turnsRunInHost: false })), false)
+    assert.equal(turnsRunInHost(profile({ turnsRunInHost: true })), true)
+  })
+
+  it("sends an SSH project's turns to its host only with the switch saved on", () => {
+    assert.equal(sshTurnsRunOnHost(profile({})), false)
+    assert.equal(sshTurnsRunOnHost(profile({ turnsRunInHost: false })), false)
+    assert.equal(sshTurnsRunOnHost(profile({ turnsRunInHost: true })), true)
+  })
 })
 
 describe('applyHostStoreWrite', () => {
