@@ -47776,6 +47776,28 @@ function since(createdAt, now) {
   const hours = Math.floor(minutes / 60);
   return `${String(hours)} h ${String(minutes % 60)} min`;
 }
+function ended(machine, now) {
+  const endsAt = machine.endsAt ?? 0;
+  return endsAt > 0 && now >= endsAt;
+}
+function limitsText(machine, now) {
+  const cost = "No charge on this computer's Docker";
+  const endsAt = machine.endsAt ?? 0;
+  if (endsAt === 0) {
+    return `Made before machines stopped on their own: it runs until you stop it. Start a new one to get the limits \xB7 ${cost}`;
+  }
+  if (ended(machine, now)) {
+    return `Reached its end time and stopped. Its files stay on it until you tear it down \xB7 ${cost}`;
+  }
+  const idleMinutes = machine.idleMinutes ?? 240;
+  const idleHours = idleMinutes / 60;
+  const idle = Number.isInteger(idleHours) ? `${String(idleHours)} h` : `${String(idleMinutes)} min`;
+  const left = since(now, endsAt);
+  if (machine.state === "stopped") {
+    return `Stays stopped, also after Docker restarts, until you start it. Ends in ${left} \xB7 ${cost}`;
+  }
+  return `Stops after ${idle} idle, unless something left running keeps it busy, and in ${left} at the latest \xB7 ${cost}`;
+}
 function createCopseMachinesSection(api, opts = {}) {
   const status = el("div", { class: "copse-machine-status", role: "status" });
   const list = el("div", { class: "copse-machine-list" });
@@ -47828,7 +47850,7 @@ function createCopseMachinesSection(api, opts = {}) {
           "Stop"
         )
       );
-    } else if (machine.state === "stopped") {
+    } else if (machine.state === "stopped" && !ended(machine, now)) {
       actions.append(
         el(
           "button",
@@ -47862,6 +47884,7 @@ function createCopseMachinesSection(api, opts = {}) {
         { class: "field-hint" },
         `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on 127.0.0.1:${String(machine.sshPort)}`
       ),
+      el("p", { class: "field-hint copse-machine-limits" }, limitsText(machine, now)),
       ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
       egress(machine, view.enabled),
       actions
