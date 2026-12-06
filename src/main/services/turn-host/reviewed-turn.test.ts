@@ -76,6 +76,12 @@ describe('reviewed turn', () => {
     assert.equal(ran.payload.workingBrief, 'Ship it')
     assert.deepEqual(ran.protectedHistory, HISTORY)
     assert.equal(ran.canonicalPrompt, true)
+    // A line a person lengthened in review is cut to what the host takes.
+    const long = hostMachineDispatch(
+      { ...request, display: { content: 'x'.repeat(5_000) } },
+      { history: [], plan: null },
+    )
+    assert.ok(reviewedTurnSchema.safeParse(long?.reviewed).success)
     // A turn with no transcript line stays in the app.
     assert.equal(
       hostMachineDispatch({ ...request, display: 'hidden' }, { history: [], plan: null }),

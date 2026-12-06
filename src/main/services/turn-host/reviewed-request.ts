@@ -1,7 +1,11 @@
 import type { parseAgentRunPayload } from '@copse/agent/parse-agent-run-payload.ts'
 import type { AgentDispatchRequest, MachineAgentDispatchRequest } from '../agent-dispatcher.ts'
 import { acceptReviewedUserMessage } from '../thread-store.ts'
-import type { ReviewedMachineTurn, ReviewedTurn } from './reviewed-turn.ts'
+import {
+  MACHINE_DISPLAY_MAX,
+  type ReviewedMachineTurn,
+  type ReviewedTurn,
+} from './reviewed-turn.ts'
 
 /**
  * The turn main's protected review approved, as the dispatcher runs it in
@@ -88,7 +92,9 @@ export function hostMachineDispatch(
       machine: {
         operationId: request.operationId,
         turnTreeId: request.turnTreeId,
-        display: request.display.content,
+        // A person's edit in protected review is theirs, of any length: cut
+        // to what the host takes, so the dispatch is not dropped there.
+        display: request.display.content.slice(0, MACHINE_DISPLAY_MAX),
       },
     },
   }

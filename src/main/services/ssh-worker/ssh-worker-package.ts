@@ -83,8 +83,12 @@ export function readArchive(archive: Buffer): ArchiveEntry[] {
     if (header === null) throw new Error('the archive has a damaged entry')
     at = end + 1
     const parts = header.path.split('/')
+    // A backslash or a drive is a separator or a root on Windows, whatever
+    // this side splits on.
     if (
       header.path.startsWith('/') ||
+      /[\\\0]/.test(header.path) ||
+      /^[A-Za-z]:/.test(header.path) ||
       parts.some((part) => part === '' || part === '.' || part === '..')
     )
       throw new Error(`the archive names a path outside its root: ${header.path}`)

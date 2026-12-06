@@ -15,6 +15,7 @@ import type { MachineAgentDispatchRequest } from './agent-dispatcher.ts'
 import type { LastRunRecord } from './last-run.ts'
 import {
   continueAfterHostLetGo,
+  HOST_RESUME_DISPLAY,
   RESTART_RESUME_DISPLAY,
   RESTART_RESUME_OPERATION_PREFIX,
   resumeInterruptedTurns,
@@ -212,6 +213,28 @@ function harness(
 
 describe('resumeInterruptedTurns', () => {
   const cutOff = transcript((add) => add('user', 'fix it'))
+
+  it('asks a person first when the provider history came from a Copse machine', async () => {
+    const rechecked: string[] = []
+    const { deps, dispatched, reviewed } = harness(
+      { 'project-a': [meta({ id: 'a1', todos: [] }), meta({ id: 'a2', todos: [] })] },
+      { a1: cutOff, a2: cutOff },
+    )
+    const resumed = await resumeInterruptedTurns({
+      ...deps,
+      historyFromElsewhere: async (_projectId, threadId) => threadId === 'a1',
+      savedStateRechecked: async (_projectId, threadId) => {
+        rechecked.push(threadId)
+      },
+    })
+    assert.equal(resumed.length, 2)
+    assert.deepEqual(
+      reviewed.map((request) => request.threadId),
+      ['a1'],
+    )
+    assert.deepEqual(rechecked, ['a1'])
+    assert.equal(dispatched.length, 2)
+  })
 
   it('dispatches one continuation per cut-off thread, across projects', async () => {
     const { deps, dispatched } = harness(
@@ -626,7 +649,8 @@ describe('continueAfterHostLetGo', () => {
     )
     const resumed = await continueAfterHostLetGo(deps, 'p', 't')
     assert.equal(resumed?.result, 'completed')
-    assert.deepEqual(dispatched[0]?.display, { content: RESTART_RESUME_DISPLAY })
+    // Says it was the machine's worker that stopped, not this app.
+    assert.deepEqual(dispatched[0]?.display, { content: HOST_RESUME_DISPLAY })
   })
 
   it('leaves a turn the host finished, one running here, and a continuation cut off again', async () => {

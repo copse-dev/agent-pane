@@ -141,7 +141,13 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
     },
   })
   qsRequired(overlay, '#settings-ssh-workspace-host').append(sshWorkspaceSection.root)
-  const copseMachinesSection = createCopseMachinesSection(api)
+  const copseMachinesSection = createCopseMachinesSection(api, {
+    // Starting or tearing down a machine adds or removes its SSH host above.
+    onChanged: (): void => {
+      void sshWorkspaceSection.refresh()
+      store.emit('settings_changed')
+    },
+  })
   qsRequired(overlay, '#settings-copse-machines-host').append(copseMachinesSection.root)
 
   const providersSection = createProvidersSection(overlay, api, {
