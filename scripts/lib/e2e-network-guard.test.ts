@@ -381,7 +381,7 @@ describe('e2e network guard: Chromium proxy', () => {
   it('routes Chromium through the proxy without proxying loopback', () => {
     assert.deepEqual(networkGuardChromiumArgs(4321), [
       '--proxy-server=http://127.0.0.1:4321',
-      '--proxy-bypass-list=<local>;localhost;*.localhost;127.0.0.1;[::1]',
+      '--proxy-bypass-list=<-loopback>;localhost;*.localhost;127.0.0.1/8;[::1]',
     ])
   })
 })

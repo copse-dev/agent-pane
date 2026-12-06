@@ -257,9 +257,11 @@ function forwardedHeaders(headers: OutgoingHttpHeaders): OutgoingHttpHeaders {
 export function networkGuardChromiumArgs(proxyPort: number): string[] {
   return [
     `--proxy-server=http://127.0.0.1:${String(proxyPort)}`,
-    // Chromium already bypasses the proxy for loopback; state it so a future
-    // default change cannot route the app's own loopback servers through it.
-    '--proxy-bypass-list=<local>;localhost;*.localhost;127.0.0.1;[::1]',
+    // Bypass loopback only. `<-loopback>` drops Chromium's implicit bypass, which
+    // also covers link-local (169.254/16, cloud metadata); the entries after it
+    // restore loopback. Never add `<local>`: it matches every dotless hostname,
+    // so a resolvable single-label name would skip the guard unrecorded.
+    '--proxy-bypass-list=<-loopback>;localhost;*.localhost;127.0.0.1/8;[::1]',
   ]
 }
 
