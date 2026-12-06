@@ -280,6 +280,31 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it('stops a turn whose Stop came while it was still starting', async () => {
+    await saveProjectThread('p1', idleThread('early-stop'))
+    const { host: turnHost, broadcast } = host()
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    turnHost.handle(
+      {
+        t: 'dispatch',
+        id: 'd-early',
+        projectId: 'p1',
+        threadId: 'early-stop',
+        payload: 'Summarise PLAN.md',
+        reviewed: reviewed('Summarise PLAN.md'),
+      },
+      peer.client,
+    )
+    // Before the host has checked the turn, read the profile or claimed the thread.
+    turnHost.handle({ t: 'stop', threadId: 'early-stop' }, peer.client)
+    await until(() => ended([...peer.sent, ...broadcast], 'd-early'), 'the turn')
+    const roles = (await loadThreadMessages('p1', 'early-stop')).map((m) => m.role)
+    assert.ok(!roles.includes('assistant'), `the stopped turn wrote no reply: ${roles.join()}`)
+    turnHost.dispose()
+  })
+
   it("asks the window about a turn's prompt, again of a window that opens later", async () => {
     await saveProjectThread('p1', idleThread('q'))
     const answers: boolean[] = []
