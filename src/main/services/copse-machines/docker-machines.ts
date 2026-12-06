@@ -21,7 +21,8 @@ import {
  * the profile that made them:
  *
  * - `copse-m-<id>`, an internal network, so nothing on it has a route out;
- * - `copse-m-<id>-worker` on that network only, running `sshd`;
+ * - `copse-m-<id>-worker` on that network only, running `sshd` under its
+ *   watchdog (`machine-watchdog-script.ts`);
  * - `copse-m-<id>-gateway` on that network and Docker's default one, with its
  *   SSH port published on this computer's loopback only. It is the worker's
  *   proxy, and its only way out.
@@ -191,6 +192,9 @@ export async function createDockerMachine(
       network,
       '--network-alias',
       MACHINE_WORKER_ALIAS,
+      // Docker's init is the first process: it reaps what turns leave behind,
+      // and passes `docker stop`'s SIGTERM to the watchdog.
+      '--init',
       // A machine that stops itself (idle, or at its lifetime) exits 0 and stays stopped.
       '--restart',
       'on-failure:5',

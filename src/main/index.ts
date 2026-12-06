@@ -2948,13 +2948,6 @@ app.on('before-quit', (event) => {
   // the prompt timed out) has nobody at the keyboard, so it stops them too.
   quitAttended = !unattendedQuit && !closeWentUnanswered()
   quitHandsOff = quitAttended && continuesTurnsAfterQuit(getSetting)
-  if (quitAttended) {
-    try {
-      noticeCopseMachinesOnQuit(app.getPath('userData'))
-    } catch (err) {
-      console.warn('[copse-machines] quit notice failed:', err)
-    }
-  }
   const runEnded = recordRunEnd(quitHandsOff)
   beginMainWindowQuit()
   destroyAllTerminalSessions()
@@ -2966,10 +2959,16 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitCleanupStarted) return
   quitCleanupStarted = true
+  // Asks Docker whether a machine still runs, so it waits (a few seconds at most) with the cleanup.
+  const machineNotice = quitAttended
+    ? noticeCopseMachinesOnQuit(app.getPath('userData')).catch((err: unknown) => {
+        console.warn('[copse-machines] quit notice failed:', err)
+      })
+    : Promise.resolve()
   void runWithDeadline(
     async () => {
       await runEnded
-      await cleanupBeforeQuit()
+      await Promise.all([machineNotice, cleanupBeforeQuit()])
     },
     QUIT_CLEANUP_DEADLINE_MS,
     {

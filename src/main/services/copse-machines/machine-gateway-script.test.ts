@@ -178,3 +178,38 @@ describe('machine gateway', () => {
     assert.equal(reply, 'SSH-2.0-test\r\n')
   })
 })
+
+describe('machine gateway without its worker', () => {
+  it('stops, exiting 0 so the container stays stopped, once the worker has been gone three checks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-gateway-alone-'))
+    try {
+      const script = join(dir, 'gateway.cjs')
+      writeFileSync(script, MACHINE_GATEWAY_SCRIPT)
+      writeFileSync(join(dir, 'egress.json'), '[]')
+      const child = spawn(process.execPath, [script], {
+        env: {
+          ...process.env,
+          COPSE_EGRESS_RULES: join(dir, 'egress.json'),
+          COPSE_SSH_LISTEN: '0',
+          COPSE_PROXY_LISTEN: '0',
+          COPSE_SSH_TARGET: 'worker.invalid:22',
+          COPSE_WORKER_CHECK_MS: '10',
+        },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      })
+      const lines: string[] = []
+      createInterface({ input: child.stdout }).on('line', (line) => lines.push(line))
+      const code = await new Promise<number | null>((resolve) => {
+        child.on('exit', (exitCode) => {
+          resolve(exitCode)
+        })
+      })
+      assert.equal(code, 0)
+      assert.ok(
+        lines.some((line) => line.includes('"kind":"stopping"') && line.includes('worker gone')),
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

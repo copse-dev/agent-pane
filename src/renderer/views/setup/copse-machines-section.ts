@@ -5,8 +5,8 @@ import { setInlineStatus } from '../../dom/inline-status.ts'
 
 /**
  * Settings → Machines → Copse machines (`docs/plans/harness-worker-roadmap.md`,
- * R8 step 1): machines Copse starts and adds to the SSH hosts. Shown only with
- * the Experimental switch on.
+ * R8 steps 1-3): machines Copse starts and adds to the SSH hosts, with the
+ * limits each holds on itself. Shown only with the Experimental switch on.
  */
 
 const STATE_TEXT: Record<CopseMachineView['state'], string> = {
@@ -23,17 +23,37 @@ function since(createdAt: number, now: number): string {
   return `${String(hours)} h ${String(minutes % 60)} min`
 }
 
-/** When a machine stops on its own, and what it costs: nothing, on this computer's Docker. */
+/** Whether a machine has reached its end time, after which it cannot be started again. */
+function ended(machine: Pick<CopseMachineView, 'endsAt'>, now: number): boolean {
+  const endsAt = machine.endsAt ?? 0
+  return endsAt > 0 && now >= endsAt
+}
+
+/**
+ * When a machine stops on its own, and what it costs: nothing, on this
+ * computer's Docker. The end time is the cap; the idle limit is best-effort,
+ * because something left running on the machine can keep it busy.
+ */
 export function limitsText(
-  machine: Pick<CopseMachineView, 'idleMinutes' | 'endsAt'>,
+  machine: Pick<CopseMachineView, 'idleMinutes' | 'endsAt' | 'state'>,
   now: number,
 ): string {
-  const idleHours = machine.idleMinutes / 60
-  const idle = Number.isInteger(idleHours)
-    ? `${String(idleHours)} h`
-    : `${String(machine.idleMinutes)} min`
-  const left = machine.endsAt > 0 ? `, and ends in ${since(now, machine.endsAt)}` : ''
-  return `Stops after ${idle} idle${left} · No charge on this computer's Docker`
+  const cost = "No charge on this computer's Docker"
+  const endsAt = machine.endsAt ?? 0
+  if (endsAt === 0) {
+    return `Made before machines stopped on their own: it runs until you stop it. Start a new one to get the limits · ${cost}`
+  }
+  if (ended(machine, now)) {
+    return `Reached its end time and stopped. Its files stay on it until you tear it down · ${cost}`
+  }
+  const idleMinutes = machine.idleMinutes ?? 240
+  const idleHours = idleMinutes / 60
+  const idle = Number.isInteger(idleHours) ? `${String(idleHours)} h` : `${String(idleMinutes)} min`
+  const left = since(now, endsAt)
+  if (machine.state === 'stopped') {
+    return `Stays stopped, also after Docker restarts, until you start it. Ends in ${left} · ${cost}`
+  }
+  return `Stops after ${idle} idle, unless something left running keeps it busy, and in ${left} at the latest · ${cost}`
 }
 
 export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>): {
@@ -98,7 +118,7 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
           'Stop',
         ),
       )
-    } else if (machine.state === 'stopped') {
+    } else if (machine.state === 'stopped' && !ended(machine, now)) {
       actions.append(
         el(
           'button',

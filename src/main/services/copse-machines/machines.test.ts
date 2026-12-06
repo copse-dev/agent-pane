@@ -15,6 +15,17 @@ import {
   type MachinesDependencies,
 } from './machines.ts'
 
+/** The machine ids in the fake record store. */
+function machinesIn(records: Map<string, unknown>): string[] {
+  const raw = records.get('machines')
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((entry: unknown) =>
+    typeof entry === 'object' && entry !== null && 'id' in entry && typeof entry.id === 'string'
+      ? [entry.id]
+      : [],
+  )
+}
+
 /** A Docker that records what it was asked and answers from a script. */
 function fakeDocker(answer: (args: string[]) => string = () => ''): {
   docker: DockerRunner
@@ -182,24 +193,69 @@ describe('Copse machines', () => {
     assert.deepEqual(await service.orphans(), ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
   })
 
-  it('gives the machine its idle and lifetime limits, and tears it down once past its lifetime', async () => {
-    const { docker, calls } = fakeDocker()
+  it('gives the machine its idle and lifetime limits, and keeps it past its lifetime until torn down', async () => {
+    let worker = 'running'
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] !== 'ps') return ''
+      const id = machinesIn(records)[0] ?? ''
+      return `${id}\tcopse-m-${id}-worker\t${worker}\n${id}\tcopse-m-${id}-gateway\trunning`
+    })
     const service = machines(docker)
     const record = await service.start()
     assert.equal(record.idleMinutes, DEFAULT_IDLE_MINUTES)
     assert.equal(record.endsAt, 1_000 + DEFAULT_LIFETIME_MS)
-    const create = calls.find((args) => args[0] === 'create' && args.includes('worker'))
+    const create = calls.find((args) => args[0] === 'create' && args.at(-1) === 'worker')
     assert.ok(create)
+    assert.ok(create.includes('--init'), "Docker's init reaps orphaned processes")
     assert.ok(create.includes(`COPSE_IDLE_MINUTES=${String(DEFAULT_IDLE_MINUTES)}`))
     assert.ok(create.includes(`COPSE_ENDS_AT=${String(record.endsAt)}`))
-    assert.match(service.quitNotice() ?? '', /keeps running after Copse closes.*4 h/)
+    assert.match((await service.quitNotice()) ?? '', /keeps running after Copse closes.*4 h.*by /)
 
-    assert.deepEqual(await service.sweepExpired(), [])
+    // The machine stopped itself: shown as stopped, and quitting says nothing of it.
+    worker = 'exited'
+    assert.equal((await service.status())[0]?.state, 'stopped')
+    assert.equal(await service.quitNotice(), null)
+
+    // Past its lifetime it cannot be started again, but nothing removes it unasked.
     clock = record.endsAt
-    assert.equal(service.quitNotice(), null)
-    await assert.rejects(service.resume(record.id), /reached its lifetime/)
-    assert.deepEqual(await service.sweepExpired(), [record.id])
-    assert.deepEqual(service.list(), [])
+    const before = calls.length
+    await assert.rejects(service.resume(record.id), /reached its end time/)
+    assert.deepEqual(
+      service.list().map((entry) => entry.id),
+      [record.id],
+    )
+    await service.status()
+    assert.ok(!calls.slice(before).some((args) => args[0] === 'rm'))
+  })
+
+  it('does not promise limits to a machine made before it had them', async () => {
+    records.set('machines', [
+      {
+        id: 'aaaaaaaaaaaa',
+        provider: 'docker',
+        createdAt: 1_000,
+        sshPort: 40123,
+        hostId: machineHostId('aaaaaaaaaaaa'),
+        state: 'running',
+        egressRules: [],
+      },
+    ])
+    const { docker } = fakeDocker((args) =>
+      args[0] === 'ps' ? 'aaaaaaaaaaaa\tcopse-m-aaaaaaaaaaaa-worker\trunning' : '',
+    )
+    const service = machines(docker)
+    assert.equal(service.list()[0]?.endsAt, 0)
+    assert.match((await service.quitNotice()) ?? '', /made before machines stopped on their own/)
+  })
+
+  it('says nothing on quit when Docker does not answer', async () => {
+    const { docker } = fakeDocker((args) => {
+      if (args[0] === 'ps') throw new Error('Cannot connect to the Docker daemon')
+      return ''
+    })
+    const service = machines(docker)
+    await service.start()
+    assert.equal(await service.quitNotice(), null)
   })
 
   it('refuses to tear down something that is not a machine id', async () => {

@@ -24,9 +24,9 @@ const ENABLED_SETTING = 'copseMachinesEnabled'
  * Quitting with a machine running says so (R8 step 3): the machine is not
  * stopped by a quit, and holds its own idle and lifetime limits.
  */
-export function noticeCopseMachinesOnQuit(userDataPath: string): void {
+export async function noticeCopseMachinesOnQuit(userDataPath: string): Promise<void> {
   if (!getSetting<boolean>(ENABLED_SETTING, false)) return
-  const body = copseMachinesFor(userDataPath).quitNotice()
+  const body = await copseMachinesFor(userDataPath).quitNotice()
   if (body === null || !Notification.isSupported()) return
   new Notification({ title: 'Copse machine still running', body, silent: true }).show()
 }
@@ -58,8 +58,8 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
         orphans: [],
       }
     }
-    // A machine past its lifetime has stopped itself; remove it now Copse is looking.
-    await service.sweepExpired().catch(() => [])
+    // A machine past its lifetime has stopped itself. It is not removed here:
+    // its work stays on it until the user tears it down, which asks first.
     const [machines, orphans] = await Promise.all([service.status(), service.orphans()])
     return { enabled: true, docker, machines, orphans }
   })
