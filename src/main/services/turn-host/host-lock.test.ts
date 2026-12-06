@@ -6,7 +6,21 @@ import { after, describe, it } from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
-import { claimHostLock, processStart } from './host-lock.ts'
+import { claimHostLock as claimNamingStart, processStart, type HostLock } from './host-lock.ts'
+
+/**
+ * The lock with no start time read from the system unless a case gives one:
+ * the made-up pids here may be real processes on the machine running the
+ * tests, whose start times would make every lock file name one.
+ */
+function claimHostLock(
+  path: string,
+  pid: number,
+  alive: (pid: number) => boolean,
+  startOf: (pid: number) => Promise<string | null> = () => Promise.resolve(null),
+): Promise<HostLock | null> {
+  return claimNamingStart(path, pid, alive, startOf)
+}
 
 const dir = mkdtempSync(join(tmpdir(), 'copse-host-lock-'))
 after(() => {
