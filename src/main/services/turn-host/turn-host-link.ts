@@ -186,8 +186,11 @@ export class TurnHostLink {
   private liveWritesApplied: Promise<void> = Promise.resolve()
   /** Writes, live or kept, being applied now; prompts wait while there are any. */
   private writesInFlight = 0
-  /** Prompts waiting on those writes, and those the host took down meanwhile. */
-  private readonly promptsAfterWrites = new Set<string>()
+  /**
+   * Prompts waiting on those writes, once each, with the line they came on;
+   * the host replays every prompt on each attach. And those it took down meanwhile.
+   */
+  private readonly promptsAfterWrites = new Map<string, TurnHostConnection | null>()
   private readonly withdrawnBeforeAsked = new Set<string>()
   private stoppedAllWaiters: (() => void)[] = []
   private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
@@ -581,8 +584,12 @@ export class TurnHostLink {
         }
         // After the writes the host made before it asked, as it made them.
         const connection = this.connection
-        this.promptsAfterWrites.add(message.id)
+        // A replay of a prompt already waiting here: the one copy answers it.
+        if (this.promptsAfterWrites.get(message.id) === connection) return
+        this.promptsAfterWrites.set(message.id, connection)
+        this.withdrawnBeforeAsked.delete(message.id)
         void Promise.all([this.liveWritesApplied, this.keptWritesSaved]).then(() => {
+          if (this.promptsAfterWrites.get(message.id) !== connection) return
           this.promptsAfterWrites.delete(message.id)
           const withdrawn = this.withdrawnBeforeAsked.delete(message.id)
           if (this.connection === connection && !withdrawn) this.ask(message)

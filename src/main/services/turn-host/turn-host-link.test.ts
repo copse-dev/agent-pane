@@ -936,6 +936,9 @@ describe('TurnHostLink', () => {
     host.say(prompt('q1', 'first'))
     // One the host takes down before it was asked is never asked.
     host.say(prompt('q2', 'withdrawn'))
+    // A window that attached meanwhile has the host replay both: still one each.
+    host.say(prompt('q1', 'first'))
+    host.say(prompt('q2', 'withdrawn'))
     host.say({ t: 'approval-cancel', id: 'q2' })
     await settle()
     assert.deepEqual(order, ['write started'])
