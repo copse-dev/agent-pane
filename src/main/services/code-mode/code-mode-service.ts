@@ -86,17 +86,20 @@ async function sweepCodeCellContainers(): Promise<void> {
 
 let pool: CodeCellPool | null = null
 
-/** The profile's turn host, when the app has a line to it; each call sends and returns. */
-export interface TurnHostCodeCells {
-  discard: (owner: CodeCellOwner) => void
-  stopAll: () => void
+/** The app's line to the profile's turn host (`TurnHostLink`); each call sends and returns. */
+export interface TurnHostCodeCellLine {
+  discardCodeCells: (owner: CodeCellOwner) => void
+  stopCodeCells: () => void
 }
 
-let turnHost: TurnHostCodeCells | null = null
+let turnHostLine: () => TurnHostCodeCellLine | undefined = () => undefined
 
-/** Pass the turn host's code cells on to it from here on (null: stop). Set by the app only. */
-export function setTurnHostCodeCells(next: TurnHostCodeCells | null): void {
-  turnHost = next
+/**
+ * Where the app finds its line to the turn host, asked at each use: the line
+ * attaches after start-up, and may change. Set by the app only.
+ */
+export function setTurnHostCodeCells(line: () => TurnHostCodeCellLine | undefined): void {
+  turnHostLine = line
 }
 
 export function getCodeCellPool(): CodeCellPool {
@@ -123,13 +126,13 @@ export async function syncCodeCellPool(): Promise<void> {
     getCodeCellPool().enable()
     return
   }
-  turnHost?.stopAll()
+  turnHostLine()?.stopCodeCells()
   await pool?.disable()
 }
 
 /** Remove a thread's container, when it has one, here and in the turn host: on archive and delete. */
 export async function discardCodeCellContainer(owner: CodeCellOwner): Promise<void> {
-  turnHost?.discard(owner)
+  turnHostLine()?.discardCodeCells(owner)
   await pool?.discard(owner)
 }
 
@@ -141,4 +144,13 @@ export async function discardCodeCellContainer(owner: CodeCellOwner): Promise<vo
  */
 export async function stopAllCodeCellContainers(): Promise<void> {
   await pool?.disable()
+}
+
+/**
+ * Remove every code-cell container if code mode is off. The turn host runs it
+ * after reading the profile again: a turn that ran on the profile read before
+ * may have started cells after the app said code mode was off.
+ */
+export async function stopCodeCellsIfOff(): Promise<void> {
+  if (!codeModeEnabled()) await pool?.disable()
 }

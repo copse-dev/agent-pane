@@ -1537,14 +1537,7 @@ app
     disposeContainerRunSupervisor = getContainerRunService().installSupervisor(taskSupervisor)
     // A turn the host runs keeps its code cells in the host's own pool, which
     // archive, delete and turning code mode off reach over the line.
-    setTurnHostCodeCells({
-      discard: (owner) => {
-        attachedHostLink()?.discardCodeCells(owner)
-      },
-      stopAll: () => {
-        attachedHostLink()?.stopCodeCells()
-      },
-    })
+    setTurnHostCodeCells(attachedHostLink)
     // Code mode keeps one spare container warm while its setting is on. In the
     // background: a missing engine or a first image build must not hold start-up.
     void syncCodeCellPool().catch((error: unknown) => {
