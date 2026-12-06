@@ -25,6 +25,74 @@
  *
  * Kept as a string, dependency-free, so the image needs nothing but Node.
  */
+/**
+ * The gateway's check of a resolved address, part of `MACHINE_GATEWAY_SCRIPT`.
+ * An IPv6 address is expanded to its eight hextets first, so an IPv4 address
+ * embedded in it (IPv4-mapped `::ffff:7f00:1`, IPv4-compatible `::127.0.0.1`,
+ * NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is checked as the IPv4 address it
+ * reaches, however the resolver spelled it. Needs `net` in scope.
+ */
+export const GATEWAY_ADDRESS_CHECK = String.raw`function ipv4Blocked(address) {
+  const parts = address.split('.').map(Number)
+  const [a, b] = parts
+  return (
+    a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 192 && b === 0 && parts[2] === 0) ||
+    (a === 198 && (b === 18 || b === 19)) || a >= 224
+  )
+}
+
+// The eight 16-bit words of an IPv6 address, or null when it is not one.
+function ipv6Hextets(address) {
+  let text = address.toLowerCase()
+  const zone = text.indexOf('%')
+  if (zone !== -1) text = text.slice(0, zone)
+  const dotted = /^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text)
+  if (dotted) {
+    const v4 = dotted.slice(2).map(Number)
+    if (v4.some((part) => part > 255)) return null
+    text = dotted[1] + ((v4[0] << 8) | v4[1]).toString(16) + ':' + ((v4[2] << 8) | v4[3]).toString(16)
+  }
+  const halves = text.split('::')
+  if (halves.length > 2) return null
+  const head = halves[0] === '' ? [] : halves[0].split(':')
+  const tail = halves.length === 2 && halves[1] !== '' ? halves[1].split(':') : []
+  const missing = 8 - head.length - tail.length
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null
+  const words = [...head, ...new Array(halves.length === 2 ? missing : 0).fill('0'), ...tail]
+  if (words.some((word) => !/^[0-9a-f]{1,4}$/.test(word))) return null
+  return words.map((word) => parseInt(word, 16))
+}
+
+// The IPv4 address an IPv6 address carries and reaches, or null.
+function embeddedIpv4(words) {
+  const zero = (from, to) => words.slice(from, to).every((word) => word === 0)
+  const dotted = (high, low) => [high >> 8, high & 255, low >> 8, low & 255].join('.')
+  // IPv4-mapped ::ffff:0:0/96 and IPv4-compatible ::/96 (which holds :: and ::1 too).
+  if (zero(0, 5) && (words[5] === 0xffff || words[5] === 0)) return dotted(words[6], words[7])
+  // NAT64, 64:ff9b::/96.
+  if (words[0] === 0x64 && words[1] === 0xff9b && zero(2, 6)) return dotted(words[6], words[7])
+  // 6to4, 2002:aabb:ccdd::/48.
+  if (words[0] === 0x2002) return dotted(words[1], words[2])
+  return null
+}
+
+function addressBlocked(address) {
+  const family = net.isIP(address)
+  if (family === 4) return ipv4Blocked(address)
+  if (family !== 6) return true
+  const words = ipv6Hextets(address)
+  if (words === null) return true
+  const v4 = embeddedIpv4(words)
+  if (v4 !== null) return ipv4Blocked(v4)
+  const first = words[0]
+  return (
+    // Unique local fc00::/7, link-local fe80::/10, multicast ff00::/8.
+    (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00
+  )
+}`
+
 export const MACHINE_GATEWAY_SCRIPT = String.raw`'use strict'
 const net = require('node:net')
 const dns = require('node:dns')
@@ -90,30 +158,7 @@ function closeDisallowedTunnels() {
   }
 }
 
-function ipv4Blocked(address) {
-  const parts = address.split('.').map(Number)
-  const [a, b] = parts
-  return (
-    a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) || (a === 192 && b === 0 && parts[2] === 0) ||
-    (a === 198 && (b === 18 || b === 19)) || a >= 224
-  )
-}
-
-function addressBlocked(address) {
-  const family = net.isIP(address)
-  if (family === 4) return ipv4Blocked(address)
-  if (family !== 6) return true
-  const lower = address.toLowerCase()
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)
-  if (mapped) return ipv4Blocked(mapped[1])
-  return (
-    lower === '::' || lower === '::1' || lower.startsWith('fc') || lower.startsWith('fd') ||
-    /^fe[89ab]/.test(lower) || lower.startsWith('ff') || lower.startsWith('fd00:ec2')
-  )
-}
-
+${GATEWAY_ADDRESS_CHECK}
 function refuse(socket, status, reason, target) {
   log({ kind: 'refused', target, reason })
   socket.end('HTTP/1.1 ' + status + '\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n' + reason + '\n')

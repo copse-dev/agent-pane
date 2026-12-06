@@ -342,7 +342,7 @@ export function createCopseMachinesSection(
       ...(bills ? [el('p', { class: 'field-hint copse-machine-bills' }, bills)] : []),
       ...(where ? [el('p', { class: 'field-hint copse-machine-console' }, where)] : []),
       ...(machine.error ? [el('p', { class: 'field-hint' }, machine.error)] : []),
-      egress(machine),
+      egress(machine, view.enabled),
       actions,
     )
   }
@@ -350,9 +350,10 @@ export function createCopseMachinesSection(
   /**
    * What the machine may reach, each removable, and what its gateway refused
    * lately, each with Allow: a build that needs a registry shows up here as
-   * a refusal the first time it tries.
+   * a refusal the first time it tries. With the Experimental switch off the
+   * main process refuses both, so the lists are shown without the buttons.
    */
-  const egress = (machine: CopseMachineView): HTMLElement => {
+  const egress = (machine: CopseMachineView, editable: boolean): HTMLElement => {
     const allowed = el('ul', { class: 'copse-machine-allowed' })
     for (const rule of machine.egressRules) {
       const remove = el(
@@ -367,7 +368,7 @@ export function createCopseMachinesSection(
       remove.addEventListener('click', () => {
         void act('Saving…', () => api.copseMachines.disallow(machine.id, rule))
       })
-      allowed.append(el('li', {}, el('code', {}, rule), ' ', remove))
+      allowed.append(el('li', {}, el('code', {}, rule), ...(editable ? [' ', remove] : [])))
     }
     const refused = el('ul', { class: 'copse-machine-refused' })
     const refusedBlock = el(
@@ -377,7 +378,7 @@ export function createCopseMachinesSection(
       refused,
     )
     // Only a running gateway has a log to read.
-    if (machine.state === 'running' && machine.gateway === 'running') {
+    if (editable && machine.state === 'running' && machine.gateway === 'running') {
       void api.copseMachines.refusals(machine.id).then((refusals) => {
         refused.replaceChildren(
           ...refusals.map((refusal) => {
