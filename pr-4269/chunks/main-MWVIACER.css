@@ -151,7 +151,7 @@
   --group-header-font-weight: 600;
 }
 
-/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/core.css */
+/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/core.css */
 .streaming-markdown {
   & .stream-pending {
     white-space: pre-wrap;
@@ -227,7 +227,7 @@
   }
 }
 
-/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css */
+/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css */
 .streaming-markdown {
   line-height: var(--sm-line-height, 1.55);
   word-break: break-word;
@@ -5837,20 +5837,32 @@ label {
   opacity: 1;
 }
 .msg-actions {
-  position: absolute;
-  right: 0;
-  bottom: calc(-1 * var(--spacing-xs));
   display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--spacing-xs);
-  opacity: 0;
-  transition: opacity 0.1s;
+  margin-top: var(--spacing-xs);
 }
-.message-body:hover .msg-actions,
-.msg-actions:focus-within {
-  opacity: 1;
+.msg-actions-menu {
+  display: contents;
 }
-.msg-user:not(:has(~ .msg-user)):has(~ .msg-image-input-unsupported) .msg-actions {
-  opacity: 1;
+.msg-actions .msg-action {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  line-height: 1.25;
+}
+.msg-actions .msg-action:not(.msg-actions-trigger) {
+  display: none;
+}
+.msg-actions.is-open .msg-action:not(.msg-actions-trigger, [hidden]),
+.msg-user:not(:has(~ .msg-user)):has(~ .msg-image-input-unsupported) .msg-actions .msg-action:not(.msg-actions-trigger, [hidden]) {
+  display: inline-block;
+}
+.msg-actions-trigger {
+  order: 1;
+  min-width: 24px;
+  font-size: var(--font-size-sm);
 }
 .msg-action {
   font-size: var(--font-size-xs);
@@ -7575,6 +7587,14 @@ html.mark-external-links .browser-links-scope a[href^=http]:not([data-file-refer
 .tool-card-subagent .subagent-message-assistant.message-text {
   font-size: var(--font-size-sm);
   color: var(--text-secondary);
+}
+.tool-card-subagent .subagent-message-user.message-text {
+  align-self: flex-start;
+  max-width: min(100%, var(--chat-user-max));
+  padding: var(--spacing-xs) var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+  border-radius: var(--radius);
 }
 .tool-card-subagent .subagent-inner-tools {
   display: flex;
@@ -12461,6 +12481,46 @@ details[open] > .settings-disclosure-summary > .settings-disclosure-chevron {
 .agent-profile-add {
   justify-self: start;
 }
+.sandbox-read-folders {
+  display: grid;
+  gap: var(--spacing-sm);
+  margin: 0 0 var(--spacing-md);
+}
+.sandbox-read-project {
+  display: grid;
+  gap: var(--spacing-xs);
+}
+.sandbox-read-project-name {
+  font-weight: 600;
+}
+.sandbox-read-folder-list,
+.sandbox-read-fixed-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--spacing-xs);
+}
+.sandbox-read-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+.sandbox-read-folder-path {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.sandbox-read-fixed {
+  margin-top: var(--spacing-sm);
+}
+.sandbox-read-fixed-list {
+  padding-inline-start: var(--spacing-md);
+  list-style: disc;
+  color: var(--text-secondary);
+  font-size: 0.92em;
+}
 
 /* src/renderer/styles/global/onboarding.css */
 .onboarding-overlay {
@@ -12870,6 +12930,20 @@ details[open] > .settings-disclosure-summary > .settings-disclosure-chevron {
 }
 .approval-details-toggle:hover {
   color: var(--text-primary);
+}
+.approval-trust-offer {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+.approval-trust-offer-text {
+  flex: 1;
+}
+.approval-trust-offer-btn {
+  flex: none;
 }
 .approval-remember {
   display: flex;
@@ -18250,8 +18324,43 @@ dialog.activity-panel-overlay {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--spacing-md);
   padding: var(--spacing-sm) 0;
+}
+.ssh-host-keys {
+  flex: 1 0 100%;
+  display: grid;
+  gap: var(--spacing-sm);
+}
+.ssh-host-keys-summary {
+  width: fit-content;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.ssh-host-keys .field-hint {
+  margin: 0;
+}
+.ssh-host-keys-advanced {
+  margin: var(--spacing-sm) 0 0;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+.ssh-host-key,
+.ssh-host-key-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+.ssh-host-key {
+  font-size: var(--font-size-sm);
+}
+.ssh-host-key-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 480px;
 }
 .ssh-host-summary {
   flex: 1 1 auto;
