@@ -24,6 +24,15 @@ function sshSection(): ReturnType<typeof $> {
   return $('.settings-section[data-section="ssh"]')
 }
 
+/** Open Settings at a section; each case does this, so it also passes run alone. */
+async function openSettingsAt(section: string): Promise<void> {
+  await $('.prompt-input').waitForExist({ timeout: 15_000 })
+  const nav = $(`.settings-nav-btn[data-section="${section}"]`)
+  if (!(await nav.isDisplayed())) await $('[aria-label="Settings"]').click()
+  await nav.waitForClickable({ timeout: 10_000 })
+  await nav.click()
+}
+
 describe('Copse machines settings', function () {
   this.timeout(90_000)
   before(async () => {
@@ -54,9 +63,7 @@ describe('Copse machines settings', function () {
   })
 
   it('shows the Experimental switch on', async () => {
-    await $('.prompt-input').waitForExist({ timeout: 15_000 })
-    await $('[aria-label="Settings"]').click()
-    await $('.settings-nav-btn[data-section="experimental"]').click()
+    await openSettingsAt('experimental')
     const toggle = $(
       '.settings-section[data-section="experimental"] input[name="copseMachinesEnabled"]',
     )
@@ -72,7 +79,7 @@ describe('Copse machines settings', function () {
   })
 
   it('lists Copse machines under Machines, and gives a machine’s SSH host no keys', async () => {
-    await $('.settings-nav-btn[data-section="ssh"]').click()
+    await openSettingsAt('ssh')
     const section = $('[data-testid="copse-machines"]')
     await expect(section).toBeDisplayed()
     await expect(section.$('legend')).toHaveText('Copse machines')
