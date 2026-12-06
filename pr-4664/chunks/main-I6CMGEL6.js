@@ -4111,7 +4111,16 @@ async function showThreadNotices(api2) {
   for (const notice of notices) showToast(threadNoticeText(notice), { durationMs: NOTICE_TOAST_MS });
 }
 function refreshThreadPlacements(api2) {
-  pending ??= Promise.all([
+  if (pending === null) return readPlacements(api2);
+  const readAgain = () => {
+    again = null;
+    return refreshThreadPlacements(api2);
+  };
+  again ??= pending.then(readAgain, readAgain);
+  return again;
+}
+function readPlacements(api2) {
+  pending = Promise.all([
     api2.copseMachines.threadPlacements().catch(() => placements),
     api2.settings.get("copseMachinesEnabled").catch(() => false),
     api2.settings.get("model").catch(() => void 0),
@@ -4301,7 +4310,7 @@ function threadMachineMenuEntries(api2, project, thread, at2) {
     }
   ];
 }
-var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, unreachable, listeners, TURN_RUNS, HANDING;
+var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, again, unreachable, listeners, TURN_RUNS, HANDING;
 var init_thread_machine_placement = __esm({
   "src/renderer/views/thread-machine-placement.ts"() {
     init_copse_machines();
@@ -4316,6 +4325,7 @@ var init_thread_machine_placement = __esm({
     machinesOn = false;
     handingHere = /* @__PURE__ */ new Set();
     pending = null;
+    again = null;
     unreachable = /* @__PURE__ */ new Set();
     listeners = /* @__PURE__ */ new Set();
     TURN_RUNS = "Wait for this thread\u2019s turn to finish.";
@@ -59116,19 +59126,19 @@ function mountContainerRunControl(api2, context, onStateChanged) {
       actions.push(apply2);
     }
     if (!isLive2(run4)) {
-      const again = el(
+      const again2 = el(
         "button",
         { type: "button", class: "ui-btn ui-btn-primary container-run-again" },
         "Start another run"
       );
-      again.addEventListener("click", () => {
+      again2.addEventListener("click", () => {
         lastPrompt = run4.prompt;
         const threadId = context.getActiveThreadId();
         if (threadId) runs.delete(threadId);
         renderBanner();
         renderDialog();
       });
-      actions.push(again);
+      actions.push(again2);
     }
     sections.push(uiActions(...actions, { className: "container-run-actions" }));
     const view = el("div", { class: "container-run-status" }, ...sections);
