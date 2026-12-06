@@ -352,6 +352,8 @@ export class CopseMachines {
    * when Docker does not answer in a few seconds.
    */
   async quitNotice(): Promise<string | null> {
+    // With no machine recorded there is nothing to ask Docker about.
+    if (!this.list().some((record) => record.state === 'running')) return null
     const docker: DockerRunner = (args) =>
       this.deps.docker(args, { timeoutMs: QUIT_NOTICE_TIMEOUT_MS })
     let machines: MachineStatus[]

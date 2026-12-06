@@ -30,7 +30,7 @@ const ENABLED_SETTING = 'copseMachinesEnabled'
  * stopped by a quit, and holds its own idle and lifetime limits.
  */
 export async function noticeCopseMachinesOnQuit(userDataPath: string): Promise<void> {
-  if (!getSetting<boolean>(ENABLED_SETTING, false)) return
+  // Not gated on the setting: turning machines off keeps existing ones running.
   const body = await copseMachinesFor(userDataPath).quitNotice()
   if (body === null || !Notification.isSupported()) return
   new Notification({ title: 'Copse machine still running', body, silent: true }).show()

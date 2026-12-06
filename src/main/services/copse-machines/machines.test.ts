@@ -315,6 +315,12 @@ describe('Copse machines', () => {
     assert.match((await service.quitNotice()) ?? '', /made before machines stopped on their own/)
   })
 
+  it('asks Docker nothing on quit when no machine is running', async () => {
+    const { docker, calls } = fakeDocker()
+    assert.equal(await machines(docker).quitNotice(), null)
+    assert.deepEqual(calls, [])
+  })
+
   it('says nothing on quit when Docker does not answer', async () => {
     const { docker } = fakeDocker((args) => {
       if (args[0] === 'ps') throw new Error('Cannot connect to the Docker daemon')
