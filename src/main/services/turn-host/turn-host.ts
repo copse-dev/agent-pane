@@ -1154,7 +1154,7 @@ export class TurnHost {
       for (const waiter of this.idleWaiters.splice(0)) waiter()
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.idleTimer = null
-    if (this.running.size > 0) return
+    if (this.running.size > 0 || this.starting.size > 0) return
     // A retiring host has nothing more to wait for once its turns are over,
     // and its agents' turns they started themselves.
     if (this.retiring) {
