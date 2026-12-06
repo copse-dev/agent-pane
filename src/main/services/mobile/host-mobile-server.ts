@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { copseDataRoot } from '../storage/copse-paths.ts'
 import type { PublicIdentity } from '../remote-names/names-service.ts'
 import { NamesStore } from '../remote-names/names-store.ts'
+import { HostRemoteChat, type HostRemoteChatDependencies } from './host-remote-chat.ts'
 import { MobileDevices } from './mobile-devices.ts'
 import { MobilePreference } from './mobile-preference.ts'
 import {
@@ -67,6 +68,8 @@ export async function startHostMobileServer(
     addresses?: () => MobileLanAddress[]
     start?: typeof startMobileServer
     now?: () => number
+    /** The host's stores, for the shared chat it publishes (R9 step 1); none publishes nothing. */
+    remoteChat?: HostRemoteChatDependencies
   } = {},
 ): Promise<MobileServer> {
   const dataRoot = options.dataRoot ?? copseDataRoot()
@@ -89,13 +92,23 @@ export async function startHostMobileServer(
     new NamesStore(() => null, join(dataRoot, 'names')),
     options.now ?? Date.now,
   )
-  return (options.start ?? startMobileServer)({
-    address,
-    devices: new MobileDevices(lan),
-    // A new phone needs the desktop to approve it.
-    approvePair: () => Promise.resolve(null),
-    ...(identity ? { publicIdentity: identity } : {}),
-    // The relay is the app's; nothing reaches this listener through copse.me.
-    shellFraming: () => false,
-  })
+  const chat = options.remoteChat ? new HostRemoteChat(options.remoteChat) : null
+  try {
+    const server = await (options.start ?? startMobileServer)({
+      address,
+      devices: new MobileDevices(lan),
+      // A new phone needs the desktop to approve it.
+      approvePair: () => Promise.resolve(null),
+      ...(identity ? { publicIdentity: identity } : {}),
+      // The relay is the app's; nothing reaches this listener through copse.me.
+      shellFraming: () => false,
+      ...(chat ? { remote: chat.remote } : {}),
+      onStop: () => chat?.close(),
+    })
+    chat?.start()
+    return server
+  } catch (error) {
+    chat?.close()
+    throw error
+  }
 }

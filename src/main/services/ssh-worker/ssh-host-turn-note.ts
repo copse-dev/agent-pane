@@ -21,6 +21,16 @@ const noteSchema = z.object({
   models: z.array(z.string().max(512)).max(64),
   /** Tokens its model calls had sent when last written, which a follow goes on from. */
   spent: z.number().nonnegative().optional(),
+  /**
+   * The turn continues one its host was cut off in (R8 step 5): this app
+   * gives it no continuation of its own, whatever the host's copy says.
+   */
+  continues: z.literal(true).optional(),
+  /**
+   * The user pressed Stop while the host was out of reach: sent once it is
+   * back, after a relaunch too, and the turn gets no continuation.
+   */
+  stopped: z.literal(true).optional(),
 })
 
 export type SshHostTurnNote = z.infer<typeof noteSchema>

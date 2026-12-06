@@ -67,6 +67,10 @@ export const RESTART_RESUME_OPERATION_PREFIX = 'restart-resume:'
 export const RESTART_RESUME_DISPLAY =
   'Copse restarted during this turn. Continuing where it stopped.'
 
+/** The same, for a turn its SSH host's worker was cut off in, not this app. */
+export const HOST_RESUME_DISPLAY =
+  'Copse on the remote machine stopped during this turn. Continuing where it stopped.'
+
 type ResumeThreadMeta = Pick<
   Thread,
   | 'id'
@@ -185,7 +189,7 @@ export async function resumeInterruptedTurns(
       if (!wasInterruptedByExit(thread, deps.bootedAt) || deps.isRunning(thread.id)) continue
       // Cut off before the previous run started: not that run's turn.
       if (thread.updatedAt < previous.startedAt) continue
-      const dispatch = await continueThread(deps, projectId, thread)
+      const dispatch = await continueThread(deps, projectId, thread, RESTART_RESUME_DISPLAY)
       if (dispatch !== null) dispatches.push(dispatch.run)
     }
   }
@@ -200,6 +204,7 @@ async function continueThread(
   deps: InterruptedTurnResumeDependencies,
   projectId: string,
   thread: ResumeThreadMeta,
+  display: string,
 ): Promise<{ run: Promise<ResumedTurn> } | null> {
   try {
     if (!transcriptCanResume(await deps.loadMessages(projectId, thread.id))) return null
@@ -213,7 +218,7 @@ async function continueThread(
       threadId,
       operationId: `${RESTART_RESUME_OPERATION_PREFIX}${deps.createId()}`,
       turnTreeId,
-      display: { content: RESTART_RESUME_DISPLAY },
+      display: { content: display },
       payload: {
         userContent: INTERRUPTED_TURN_CONTINUATION,
         invokedSkills: [],
@@ -255,8 +260,10 @@ async function continueThread(
  * Continue a thread an SSH host let go of with its turn unfinished: the
  * worker there was cut off (its machine restarted) and left the thread
  * running in the copy just brought back (`docs/plans/harness-worker-roadmap.md`,
- * R8 step 5). The same continuation a crash of this app gets, once per
- * interruption; it runs on the host again like any turn of that thread.
+ * R8 step 5). The same continuation a crash of this app gets. Whether there
+ * may be one at all, and what it may spend, the caller decided from its own
+ * note of the turn (`observeSshHostLetGo`): this only reads the copy for
+ * whether the turn ended, and `deps.dispatchMachine` hands it to the host.
  * Resolves null when there is nothing to continue.
  */
 export async function continueAfterHostLetGo(
@@ -267,7 +274,7 @@ export async function continueAfterHostLetGo(
   const thread = (await deps.loadThreadMetas(projectId)).find((meta) => meta.id === threadId)
   if (thread === undefined || deps.isRunning(threadId)) return null
   if (!wasInterruptedByExit(thread, deps.bootedAt)) return null
-  const dispatch = await continueThread(deps, projectId, thread)
+  const dispatch = await continueThread(deps, projectId, thread, HOST_RESUME_DISPLAY)
   return dispatch === null ? null : await dispatch.run
 }
 
