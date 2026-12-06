@@ -437,6 +437,14 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     }
   }
 
+  function isPolicyDenial(call: ToolCall): boolean {
+    if (call.status !== 'error' || !call.result) return false
+    return (
+      call.result.includes('This action was rejected due to unacceptable risk.') ||
+      call.result.includes('Status: Denied')
+    )
+  }
+
   function applyToolCardOpenState(
     card: HTMLDetailsElement,
     item: ToolCallDisplayItem,
@@ -459,6 +467,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
       kind: container ? 'container' : 'tool',
       status: subagentRunning ? 'running' : itemStatus,
       autoRevealEligible,
+      compactError: item.type === 'individual' && isPolicyDenial(item.toolCall),
     })
     if (card.open) ensureToolCardBodyRendered(card)
 
@@ -488,6 +497,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
             kind: 'entry',
             status: cardStatus([call]),
             autoRevealEligible: false,
+            compactError: isPolicyDenial(call),
           })
           if (entry.open) ensureToolCardBodyRendered(entry)
         })
