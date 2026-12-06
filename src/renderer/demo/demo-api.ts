@@ -1370,6 +1370,9 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       stop: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
       resume: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
       teardown: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      refusals: () => resolved([]),
+      allow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      disallow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
     },
     machines: {
       state: () =>

@@ -8,8 +8,11 @@ import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { lazyPersistentStore } from '../storage/persistent-store.ts'
 import { getSetting, updateSetting } from '../storage/settings.ts'
 import { forgetSshHostKeys } from '../ssh-worker/ssh-host-keys.ts'
+import { formatEgressRule, parseEgressRule } from '../container-runtime/egress-rules.ts'
+import { providerEndpointUrl, type ProviderDescription } from '../providers/provider-description.ts'
 import {
   createDockerMachine,
+  dockerMachineRefusals,
   ensureMachineImage,
   listDockerMachineNetworks,
   listDockerMachines,
@@ -81,6 +84,24 @@ export interface MachinesDependencies {
 }
 
 const RECORDS_KEY = 'machines'
+/** Enough for a project's registries and a few model providers, not the internet. */
+export const MAX_EGRESS_RULES = 64
+
+/** The `host:port` rule for an HTTPS endpoint, or null for anything else. */
+export function httpsRule(endpoint: string): string | null {
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'https:') return null
+  try {
+    return formatEgressRule(parseEgressRule(`${url.hostname}:${url.port || '443'}`))
+  } catch {
+    return null
+  }
+}
 
 export function freeLoopbackPort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -123,6 +144,23 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
     forgetHostKeys: forgetSshHostKeys,
     now: Date.now,
   }
+}
+
+/**
+ * Whether a lower-case `host:port` rule admits a lower-case `host:port`
+ * target, as the gateway decides: exactly, or for `*.domain` any name under it.
+ */
+export function admits(rule: string, target: string): boolean {
+  const split = (value: string): [string, string] => {
+    const at = value.lastIndexOf(':')
+    return [value.slice(0, at), value.slice(at + 1)]
+  }
+  const [ruleHost, rulePort] = split(rule)
+  const [host, port] = split(target)
+  if (rulePort !== port) return false
+  if (!ruleHost.startsWith('*.')) return host === ruleHost
+  const domain = ruleHost.slice(2)
+  return host.length > domain.length + 1 && host.endsWith(`.${domain}`)
 }
 
 export class CopseMachines {
@@ -242,7 +280,9 @@ export class CopseMachines {
 
   resume(id: string): Promise<void> {
     return this.serial(async () => {
-      this.require(id)
+      const record = this.require(id)
+      // The record is what the user sees, so the gateway starts from it.
+      await setDockerMachineEgress(id, record.egressRules, this.deps.docker)
       await startDockerMachine(id, this.deps.docker)
       this.update(id, { state: 'running' })
     })
@@ -280,13 +320,81 @@ export class CopseMachines {
     })
   }
 
-  /** Replace a machine's allowlist. */
-  setEgress(id: string, rules: readonly string[]): Promise<void> {
+  /**
+   * Replace a machine's allowlist; each rule is `host:port` or `*.suffix:port`.
+   * A stopped machine's gateway gets the file now and reads it when it starts.
+   */
+  private async writeEgress(id: string, rules: readonly string[]): Promise<void> {
+    this.require(id)
+    const normal = [...new Set(rules.map((rule) => formatEgressRule(parseEgressRule(rule))))]
+    if (normal.length > MAX_EGRESS_RULES) {
+      throw new Error(`A machine can allow at most ${String(MAX_EGRESS_RULES)} destinations.`)
+    }
+    await setDockerMachineEgress(id, normal, this.deps.docker)
+    this.update(id, { egressRules: normal })
+  }
+
+  /** Let a machine reach one more destination. */
+  allow(id: string, rule: string): Promise<void> {
     return this.serial(async () => {
-      this.require(id)
-      await setDockerMachineEgress(id, rules, this.deps.docker)
-      this.update(id, { egressRules: [...rules] })
+      const record = this.require(id)
+      await this.writeEgress(id, [...record.egressRules, rule])
     })
+  }
+
+  /** Stop a machine reaching a destination it was allowed. */
+  disallow(id: string, rule: string): Promise<void> {
+    return this.serial(async () => {
+      const record = this.require(id)
+      const drop = formatEgressRule(parseEgressRule(rule))
+      await this.writeEgress(
+        id,
+        record.egressRules.filter((entry) => entry !== drop),
+      )
+    })
+  }
+
+  /**
+   * Admit the model endpoints a turn on this machine was just given keys for
+   * (the host's "Keep running while this computer is closed"), so its calls
+   * are not refused at the gateway. Only HTTPS endpoints: the gateway carries
+   * nothing else. Nothing is written when they are all admitted already.
+   */
+  admitProviders(id: string, endpoints: readonly string[]): Promise<void> {
+    return this.serial(async () => {
+      const record = this.list().find((entry) => entry.id === id)
+      if (record === undefined || record.state !== 'running') return
+      const missing: string[] = []
+      for (const endpoint of endpoints) {
+        const rule = httpsRule(endpoint)
+        // A rule already admitting it, a wildcard included, needs no rule of its own.
+        const covered = (rules: readonly string[]): boolean =>
+          rule !== null && rules.some((existing) => admits(existing, rule))
+        if (rule !== null && !covered(record.egressRules) && !covered(missing)) missing.push(rule)
+      }
+      if (missing.length === 0) return
+      await this.writeEgress(id, [...record.egressRules, ...missing])
+    })
+  }
+
+  /** What the gateway refused lately, newest first, one entry per destination. */
+  async refusals(id: string): Promise<Array<{ target: string; reason: string; at: string }>> {
+    const record = this.require(id)
+    const seen = new Set<string>()
+    const out: Array<{ target: string; reason: string; at: string }> = []
+    for (const logged of (await dockerMachineRefusals(id, this.deps.docker)).reverse()) {
+      // The gateway matches host names whatever their case, and rules are kept lower-case.
+      const refusal = { ...logged, target: logged.target.toLowerCase() }
+      if (
+        seen.has(refusal.target) ||
+        record.egressRules.some((rule) => admits(rule, refusal.target))
+      )
+        continue
+      seen.add(refusal.target)
+      out.push(refusal)
+      if (out.length >= 20) break
+    }
+    return out
   }
 
   /** Machine ids this profile's labels name on Docker that no record does. */
@@ -321,5 +429,35 @@ export class CopseMachines {
     const record = this.list().find((entry) => entry.id === id)
     if (record === undefined) throw new Error('No such Copse machine')
     return record
+  }
+}
+
+let shared: CopseMachines | null = null
+
+/** The profile's one machine service, shared by Settings and the SSH turn path. */
+export function copseMachinesFor(userDataPath: string): CopseMachines {
+  shared ??= new CopseMachines(defaultMachinesDependencies(userDataPath))
+  return shared
+}
+
+/**
+ * What to do with a key lease given to an SSH host's turn: when the host is a
+ * Copse machine, admit the HTTPS endpoints of the lease's providers at its
+ * gateway, before the turn takes the keys (R8 step 2).
+ */
+export function admitLeasedProviders(
+  machines: () => CopseMachines,
+  machineIdOf: (hostId: string) => string | undefined,
+): (
+  hostId: string,
+  lease: { routes: ReadonlyArray<{ description: ProviderDescription }> },
+) => Promise<void> {
+  return async (hostId, lease) => {
+    const machineId = machineIdOf(hostId)
+    if (machineId === undefined) return
+    await machines().admitProviders(
+      machineId,
+      lease.routes.map((route) => providerEndpointUrl(route.description)),
+    )
   }
 }

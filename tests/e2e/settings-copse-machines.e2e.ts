@@ -71,7 +71,9 @@ describe('Copse machines settings', function () {
     assert.equal(await toggle.isSelected(), true)
     const fieldset =
       '.settings-section[data-section="experimental"] fieldset:has(input[name="copseMachinesEnabled"])'
-    await expect($(fieldset)).toHaveText(expect.stringContaining('admits only GitHub for now'))
+    await expect($(fieldset)).toHaveText(
+      expect.stringContaining('destinations you allow for the machine'),
+    )
     await browser.execute((selector) => {
       document.querySelector(selector)?.scrollIntoView({ block: 'center' })
     }, fieldset)
@@ -116,10 +118,12 @@ describe('Copse machines settings', function () {
       expect.stringContaining('Copse machine'),
     )
     await expect(machine.$('.ssh-host-machine-note')).toHaveText(
-      expect.stringContaining('Turns here need this computer for now'),
+      expect.stringContaining('Keys its turns take also let it reach'),
     )
-    await expect(machine.$('.ssh-host-keys')).not.toBeExisting()
-    await expect(machine.$('.ssh-host-own-keys')).not.toBeExisting()
+    // Step 2 gives a machine's host its keys and while-closed switch back, off by default.
+    await expect(machine.$('.ssh-host-keys')).toBeExisting()
+    await expect(machine.$('.ssh-host-own-keys')).toBeExisting()
+    assert.equal(await machine.$('.ssh-host-own-keys').isSelected(), false)
     await expect(machine.$('.ssh-host-delete')).not.toBeExisting()
     await browser.execute(() => {
       document.querySelector('.ssh-host-list')?.scrollIntoView({ block: 'center' })

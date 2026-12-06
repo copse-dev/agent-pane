@@ -5,12 +5,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { MACHINE_LABEL, MACHINE_PROFILE_LABEL, type DockerRunner } from './docker-machines.ts'
+import type { ProviderDescription } from '../providers/provider-description.ts'
+import type { HostKeyLease } from '../turn-host/turn-host-protocol.ts'
+import { sshHostKeyLease } from '../ssh-worker/ssh-host-keys.ts'
+import { observedHostKeyLease } from '../ssh-worker/ssh-turn-hosts.ts'
 import {
+  admitLeasedProviders,
   CopseMachines,
   DEFAULT_EGRESS_RULES,
   machineHostId,
   profileIdFor,
   type MachinesDependencies,
+  admits,
 } from './machines.ts'
 
 /** A Docker that records what it was asked and answers from a script. */
@@ -243,5 +249,257 @@ describe('Copse machines', () => {
     const { docker, calls } = fakeDocker()
     await assert.rejects(machines(docker).teardown('../x'), /Not a machine id/)
     assert.deepEqual(calls, [])
+  })
+})
+
+describe('Copse machine egress', () => {
+  let dir: string
+  let records: Map<string, unknown>
+
+  function service(docker: DockerRunner): CopseMachines {
+    let hosts: SshWorkspaceHost[] = []
+    const deps: MachinesDependencies = {
+      userDataPath: dir,
+      docker,
+      store: { get: (key) => records.get(key), set: (key, value) => records.set(key, value) },
+      freePort: () => Promise.resolve(40124),
+      readHosts: () => hosts,
+      writeHosts: (update) => {
+        hosts = update(hosts)
+        return Promise.resolve()
+      },
+      forgetHostKeys: () => {},
+      now: () => 1_000,
+    }
+    return new CopseMachines(deps)
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'copse-machines-egress-'))
+    records = new Map()
+  })
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('allows and removes a destination, rereading the gateway each time', async () => {
+    const { docker, calls } = fakeDocker()
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await machines.allow(id, 'Registry.NPMJS.org:443')
+    assert.deepEqual(machines.list()[0]?.egressRules, [
+      ...DEFAULT_EGRESS_RULES,
+      'registry.npmjs.org:443',
+    ])
+    await machines.disallow(id, 'registry.npmjs.org:443')
+    assert.deepEqual(machines.list()[0]?.egressRules, [...DEFAULT_EGRESS_RULES])
+    assert.equal(
+      calls.filter((args) => args.join(' ') === `kill --signal HUP copse-m-${id}-gateway`).length,
+      2,
+    )
+  })
+
+  it('keeps the row and a stopped gateway in step, and starts the gateway from the row', async () => {
+    let running = true
+    let gatewayFile: unknown = null
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] === 'stop') running = false
+      if (args[0] === 'start') running = true
+      if (args[0] === 'cp' && args[2]?.endsWith('-gateway:/etc/copse/egress.json')) {
+        gatewayFile = JSON.parse(readFileSync(args[1] ?? '', 'utf8'))
+      }
+      if (args[0] === 'kill' && !running) {
+        throw new Error('cannot kill container: container is not running')
+      }
+      return ''
+    })
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await machines.stop(id)
+    await machines.disallow(id, 'github.com:443')
+    await machines.allow(id, 'registry.npmjs.org:443')
+    const expected = ['api.github.com:443', '*.githubusercontent.com:443', 'registry.npmjs.org:443']
+    assert.deepEqual(machines.list()[0]?.egressRules, expected)
+    assert.deepEqual(gatewayFile, expected)
+
+    gatewayFile = null
+    await machines.resume(id)
+    assert.deepEqual(gatewayFile, expected)
+    const resumed = calls.findLastIndex((args) => args[0] === 'start')
+    const rewritten = calls.findLastIndex((args) => args[0] === 'cp')
+    assert.ok(rewritten < resumed, 'the rules are written before the gateway starts')
+  })
+
+  it('leaves the row as it was when the gateway cannot take the rules', async () => {
+    const { docker } = fakeDocker((args) => {
+      if (args[0] === 'kill') throw new Error('Cannot connect to the Docker daemon')
+      return ''
+    })
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await assert.rejects(machines.allow(id, 'registry.npmjs.org:443'), /Docker daemon/)
+    assert.deepEqual(machines.list()[0]?.egressRules, [...DEFAULT_EGRESS_RULES])
+  })
+
+  it('refuses a rule that is not host:port or a dotted wildcard', async () => {
+    const { docker } = fakeDocker()
+    const machines = service(docker)
+    const { id } = await machines.start()
+    await assert.rejects(machines.allow(id, '*.com:443'), /dotted suffix/)
+    await assert.rejects(machines.allow(id, 'https://example.com'), /host:port/)
+    assert.deepEqual(machines.list()[0]?.egressRules, [...DEFAULT_EGRESS_RULES])
+  })
+
+  it('admits the HTTPS model endpoints a turn was given keys for, once', async () => {
+    const { docker, calls } = fakeDocker()
+    const machines = service(docker)
+    const { id } = await machines.start()
+    const endpoints = [
+      'https://api.anthropic.com/v1',
+      'http://insecure.example/v1',
+      'https://api.openai.com:8443/v1',
+    ]
+    await machines.admitProviders(id, endpoints)
+    await machines.admitProviders(id, endpoints)
+    // One a wildcard rule already admits adds nothing.
+    await machines.admitProviders(id, ['https://objects.githubusercontent.com/v1'])
+    assert.deepEqual(machines.list()[0]?.egressRules, [
+      ...DEFAULT_EGRESS_RULES,
+      'api.anthropic.com:443',
+      'api.openai.com:8443',
+    ])
+    assert.equal(calls.filter((args) => args[0] === 'kill').length, 1)
+  })
+
+  it("opens a machine's gateway to its turn's model providers before the turn takes the keys", async () => {
+    let gatewayFile: unknown = null
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] === 'cp' && args[2]?.endsWith('-gateway:/etc/copse/egress.json')) {
+        gatewayFile = JSON.parse(readFileSync(args[1] ?? '', 'utf8'))
+      }
+      return ''
+    })
+    const machines = service(docker)
+    const { id, hostId } = await machines.start()
+    const observer = admitLeasedProviders(
+      () => machines,
+      (host) => (host === hostId ? id : undefined),
+    )
+    const descriptions: Record<string, ProviderDescription> = {
+      claude: { kind: 'anthropic', model: 'claude', apiKeySlug: 'anthropic', params: {} },
+      gpt: {
+        kind: 'openai',
+        model: 'gpt',
+        apiKeySlug: 'openai',
+        params: {},
+        serviceTier: null,
+        forceChatCompletions: false,
+      },
+    }
+    const lease = (host: string): ReturnType<typeof sshHostKeyLease> =>
+      sshHostKeyLease(
+        host,
+        ['claude', 'gpt'],
+        5_000,
+        (model) => {
+          const description = descriptions[model]
+          return description === undefined
+            ? Promise.reject(new Error(model))
+            : Promise.resolve(description)
+        },
+        () => 'sk-test',
+      )
+    const logs: string[] = []
+    const log = (line: string): void => {
+      logs.push(line)
+    }
+
+    // Another SSH host's lease leaves the machine alone.
+    const before = calls.length
+    assert.ok(await observedHostKeyLease('dev', await lease('dev'), log, observer))
+    assert.equal(calls.length, before)
+
+    const given = await observedHostKeyLease(hostId, await lease(hostId), log, observer)
+    assert.equal(given?.routes.length, 2)
+    const expected = [...DEFAULT_EGRESS_RULES, 'api.anthropic.com:443', 'api.openai.com:443']
+    // Admitted, and the gateway told, by the time the turn has its keys.
+    assert.deepEqual(machines.list()[0]?.egressRules, expected)
+    assert.deepEqual(gatewayFile, expected)
+    assert.ok(calls.some((args) => args.join(' ') === `kill --signal HUP copse-m-${id}-gateway`))
+    assert.deepEqual(logs, [])
+  })
+
+  it('still gives the turn its keys when the gateway cannot be told, and says so', async () => {
+    const logs: string[] = []
+    const lease: HostKeyLease = {
+      expiresAt: 5_000,
+      routes: [
+        {
+          model: 'claude',
+          description: {
+            kind: 'anthropic',
+            model: 'claude',
+            apiKeySlug: 'anthropic',
+            params: {},
+          },
+          apiKey: 'sk-test',
+        },
+      ],
+    }
+    const given = await observedHostKeyLease(
+      'copse-machine-x',
+      lease,
+      (line) => {
+        logs.push(line)
+      },
+      () => Promise.reject(new Error('Docker is down')),
+    )
+    assert.equal(given, lease)
+    assert.match(
+      logs.join('\n'),
+      /could not admit copse-machine-x's model endpoints: Docker is down/,
+    )
+    assert.ok(!logs.join('\n').includes('sk-test'))
+  })
+
+  it('lists recent refusals newest first, once per destination, leaving out ones since allowed', async () => {
+    const log = [
+      {
+        at: '1',
+        kind: 'refused',
+        target: 'a.example:443',
+        reason: "not on this machine's allowlist",
+      },
+      { at: '2', kind: 'admitted', target: 'github.com:443' },
+      { at: '2', kind: 'refused', target: 'Raw.GitHubUserContent.com:443', reason: 'x' },
+      { at: '3', kind: 'refused', target: 'github.com:443', reason: 'x' },
+      { at: '3', kind: 'refused', target: 'GitHub.com:443', reason: 'x' },
+      {
+        at: '4',
+        kind: 'refused',
+        target: 'A.Example:443',
+        reason: "not on this machine's allowlist",
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n')
+    const { docker } = fakeDocker((args) => (args[0] === 'logs' ? log : ''))
+    const machines = service(docker)
+    const { id } = await machines.start()
+    assert.deepEqual(
+      (await machines.refusals(id)).map((refusal) => [refusal.target, refusal.at]),
+      [['a.example:443', '4']],
+    )
+  })
+})
+
+describe('admits', () => {
+  it('matches a rule as the gateway does', () => {
+    assert.equal(admits('github.com:443', 'github.com:443'), true)
+    assert.equal(admits('github.com:443', 'github.com:80'), false)
+    assert.equal(admits('*.example.com:443', 'api.example.com:443'), true)
+    assert.equal(admits('*.example.com:443', 'example.com:443'), false)
+    assert.equal(admits('*.example.com:443', 'evilexample.com:443'), false)
+    assert.equal(admits('*.example.com:443', 'api.example.com:80'), false)
   })
 })

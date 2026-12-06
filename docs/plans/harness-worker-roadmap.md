@@ -637,10 +637,10 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    the machine over. The gateway already refuses everything its allowlist does not name,
    address literals, names that resolve to private or local addresses, plain HTTP, and
    clients other than the worker; it starts with GitHub only. One machine per profile for
-   now. Until step 2 admits model providers, the machine's SSH host row has no "Keep
-   running while this computer is closed" switch and no keys of its own, and the main
-   process refuses both for a host with `copseMachineId`: its turns ask this computer for
-   every model call. The row is marked as a Copse machine and has no Remove; Tear down
+   now. Step 1 alone gave the machine's SSH host row no "Keep running while this computer
+   is closed" switch and no keys of its own (its gateway could not reach a model
+   provider); step 2 gives both back, off by default as for every SSH host. The row is
+   marked as a Copse machine and has no Remove; Tear down
    in "Copse machines" removes the machine and its host together. Tear down removes Docker
    resources only for a machine this profile records or one Docker lists with this
    profile's label, and the native dialog names the machine. A machine left running when the Experimental switch goes off
@@ -661,6 +661,23 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
 
    Refusals are logged on the machine and shown in its row, with a one-click grant. Cloud
    metadata addresses and private networks are refused whatever the grants say.
+
+   _As built:_ the machine's row lists what it may reach, each with Remove, and what its
+   gateway refused lately, newest first and once per destination, with Allow for an
+   allowlist refusal; with the Experimental switch off the lists show without either button. Allowing asks natively, because anything on the machine can then
+   connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
+   at most 64. The machine's SSH host row has the while-closed switch and its own keys
+   again, off by default; turning the switch on asks natively, and on a machine the
+   dialog says the gateway will also admit those keys' providers. When a turn on a
+   machine is given keys, the HTTPS endpoints of their providers are admitted before the
+   turn takes them (`observeSshHostKeyLeases`, `admitLeasedProviders`); they stay
+   allowed, listed with the rest, until the user removes them. If the gateway cannot be
+   told, the turn still gets its keys and the app logs why. The gateway rereads its rules on SIGHUP and closes the
+   tunnels already open to a destination they no longer name, so Remove takes effect at
+   once. A stopped machine's gateway gets the new file without the signal and reads it
+   when it starts, and Start rewrites the file from the machine's record first, so the
+   row and the gateway never disagree. Allow checks the rule and the machine before it
+   asks, and the prompt names both.
 
 3. **Cost limits and teardown.**
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After

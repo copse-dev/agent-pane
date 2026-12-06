@@ -190,6 +190,8 @@ import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc } from './ipc/copse-machines-handlers.ts'
+import { admitLeasedProviders, copseMachinesFor } from './services/copse-machines/machines.ts'
+import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
 import { clearSshWorkspaceFsCache } from './services/workspace-fs/ssh-workspace-fs.ts'
 import { initDiffQueue } from './services/diff-queue.ts'
 import { senderProjectId } from './ipc/sender-project-root.ts'
@@ -205,6 +207,7 @@ import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import {
   awaitSshHostTurnsAtLaunch,
   createSshTurnHosts,
+  observeSshHostKeyLeases,
   sshProjectOf,
   type SshTurnHosts,
 } from './services/ssh-worker/ssh-turn-hosts.ts'
@@ -1350,6 +1353,12 @@ app
     )
     initSshWorkspaceIpc(win)
     initCopseMachinesIpc(win, app.getPath('userData'))
+    observeSshHostKeyLeases(
+      admitLeasedProviders(
+        () => copseMachinesFor(app.getPath('userData')),
+        (hostId) => findConfiguredSshHost(hostId)?.copseMachineId,
+      ),
+    )
     initDiffQueue(win, ipcMain, senderProjectId)
     initFsWatcher(win)
     // Remote watcher install prompts route through the real approval dialog.
