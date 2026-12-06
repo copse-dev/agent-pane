@@ -791,8 +791,8 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    reply once.
 
 Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
-client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
-`tauri-servo-migration.md`), and splitting the repository (step 4), which is the user's call.
+client of the worker rather than all of main under a shim, which is R11, and splitting the
+repository (`client-server-split.md` step 4), which is the user's call.
 
 ### R10. Moving a live thread between workers
 
@@ -801,6 +801,50 @@ _Unlocks:_ hand a thread from the laptop to a cloud worker and back. _Owner:_
 
 A lease transition at a turn boundary, with the thread's files copied before the new holder
 takes the lease.
+
+### R11. A desktop shell as a client of the worker
+
+_Unlocks:_ a desktop window that is not Electron and never owns a turn: quitting or killing it
+is a detach. _Owner:_ `desktop-shell-client.md`.
+
+The Tauri prototype runs all of main under a shim, so it runs turns itself whenever the host
+is off or cannot take one, and its native dialogs are stubs. Here its Node side becomes main
+in a client-only mode: every turn goes to the profile's turn host, a turn the host refuses is
+refused in the window rather than run there, and the background task supervisor moves into
+the host. Windows, menus, notifications, file pickers, deep links and native confirmations
+come from the Rust shell over its stdio line. Confirmations stay native: only the sidecar can
+ask for one and only the OS dialog can answer it, so a page in the webview cannot grant
+itself "Send my keys" or a while-closed switch. SSH hosts and Copse machines are reached as the
+app reaches them. Which engine the shell draws with, the CI budget, the turns the host cannot
+run yet and who gets the shell are the user's to decide (the plan's questions).
+
+Steps:
+
+1. **Client-only main.** The shim's message box fails closed (today it answers the approve
+   button of three dialogs). A `clientOnly` mode of main never runs a turn in the client, has
+   no quit hand-off or continuation, and detaches on quit. The host's hello says whether it
+   has the agent's browser tool. _Exit gate:_ unit tests that the router never places a turn
+   in the client; an Electron e2e in this mode runs a host turn, shows a refusal, quits
+   mid-turn and finds the turn finished once.
+2. **Background tasks in the host.** The task supervisor moves into the host, and clients
+   read and cancel through the line. This also clears `local-turn-worker.md` H6's last
+   blocker. _Exit gate:_ `foreground-shell-yield` passes with the host on, and a background
+   command from a host turn wakes its thread once across an app kill.
+3. **One client per profile, and a host without Electron.** The shell holds the profile lock
+   Electron and the host read, reports the build's version, and starts a plain-Node host
+   bundle. _Exit gate:_ the headless sidecar starts the host and runs a turn; an Electron app
+   on the same profile attaches to that host and is refused as a second client.
+4. **Native pieces in the shell.** The `ShellHost` interface, and a versioned shell line with
+   confirm, pickers, notifications, menu, theme, trash and deep links; the webview gets no
+   Tauri permissions. _Exit gate:_ every native call fails closed without a shell; a scripted
+   shell stand-in shows a while-closed switch saved only on the approve button and never by a
+   WebSocket frame.
+5. **The windowed shell, driven.** WebDriver for the shell's webview, a Linux CI job under
+   Xvfb, and what the shell lacks hidden or explained. _Exit gate:_ a wdio spec in the shell
+   sends a message, answers an approval and sees the reply.
+6. **Exit gate.** `tests/e2e/shell-client-reattach.e2e.ts`: the shell starts a turn held in
+   the host, is killed, is relaunched and reattaches, and the turn finishes once, with one
+   prompt, one reply, no Retry card and no turn run by the shell.
 
 ## Dependencies at a glance
 
@@ -811,7 +855,7 @@ takes the lease.
                                  ├─► R5 container attach
                                  ├─► R6 automations ──► R8
                                  ├─► R7 phone
-                                 └─► R9 other shells
+                                 └─► R9 other shells ──► R11 desktop shell client
 ```
 
 After R2, R3 to R7 do not depend on each other, except that R4's SSH half needs R3, so they
@@ -841,4 +885,5 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 | Phone and web         | Need the app running                        | Need only the machine running             | R7    |
 | Cloud workspaces      | Not built                                   | A worker on a provisioned machine         | R8    |
 | Other shells          | Prototype runs all of main under a shim     | Client of the worker only                 | R9    |
+| Desktop shell         | Prototype runs turns itself under a shim    | A client of the turn host only            | R11   |
 | Provider cloud agents | Provider runs the loop                      | Unchanged                                 | —     |
