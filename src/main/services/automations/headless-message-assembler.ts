@@ -37,7 +37,7 @@ import { appendMessage } from '../thread-store.ts'
 export interface HeadlessAutomationRun {
   host: AgentHost<StreamChunk>
   /** Add and persist the prompt that starts this turn. */
-  appendUserMessage(prompt: string): Promise<void>
+  appendUserMessage(prompt: string, images?: string[]): Promise<void>
   /** Resolve once every `appendMessage` call queued by the run has settled. */
   flush(): Promise<void>
   /** Why the turn failed, from its `turn_outcome`; null when it did not fail. */
@@ -278,8 +278,8 @@ export function createHeadlessAutomationRun(
 
   return {
     host,
-    async appendUserMessage(prompt: string): Promise<void> {
-      const id = addMessage(store, threadId, 'user', prompt)
+    async appendUserMessage(prompt: string, images?: string[]): Promise<void> {
+      const id = addMessage(store, threadId, 'user', prompt, images)
       persist(id)
       await pending
     },

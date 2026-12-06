@@ -8,7 +8,7 @@ released — rather than copying every published entry.
 
 ## Unreleased
 
-## 0.1.0-beta.17
+## 0.1.0-beta.18
 
 - Screen readers now announce the Settings dialog by name when it opens.
 - The annotation tools stay on one row in a narrow Browser or Desktop pane, where

@@ -567,8 +567,8 @@ relayed to the app.
      only once it runs. A thread on a model the host can't run waits for the desktop.
      _As built:_ `host-phone-messages.ts` runs a phone message on an existing thread as a host
      turn. It claims the thread before writing, refuses an archived thread, and takes at most
-     three phone messages per thread, waiting or running; a host with one stays up. A new thread and an
-     image still need the desktop. Host writes to shared stores go through an allowlist
+     three phone messages per thread, waiting or running; a host with one stays up. New threads
+     and images followed in R9 step 2. Host writes to shared stores go through an allowlist
      (`host-store-write-policy.ts`): the while-closed switches, permission settings and the
      host's own switches are refused.
 4. **Exit gate.** An e2e on an isolated profile:
@@ -705,6 +705,15 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    It now names paired browsers too, and says a message can start a new thread with its own
    worktree and branch. Consent already given stands: it covers turns that run and commands
    that are approved, which can make branches and worktrees already.
+   _As built:_ new chats and images come from the companion page, on a phone or in a
+   browser; the `/remote/` tab still sends text to an existing thread. A message with no
+   thread makes one (titled from the message, with the default model) through the thread
+   store, as the app's phone path does, and only when the host can run that model. Its
+   checkout from `prepareThreadCheckout` (`automatic`) is ready before the sender hears it
+   was sent, and a failed checkout is told to the sender, who keeps the draft, and leaves
+   no thread. An existing blank thread gets its checkout once the host holds it; if that
+   fails, the message is kept and the turn shows as failed. At most three new chats run at once. The image goes into
+   the turn's content and the stored message.
 3. **The desktop shell's allowlist comes from the API manifest.** `scripts/build-tauri.mts`
    builds the Tauri sidecar's WebSocket bridge allowlist (a loopback socket with a
    per-launch token, used by the whole desktop renderer) from
@@ -715,6 +724,11 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
    `docs/remote-client-capabilities.json` classifies channels and grants no transport
    anything; a list built from it may only narrow those.
+   _As built:_ `scripts/lib/shell-channels.mts` takes the manifest's invoke and send channels
+   plus its own reviewed `SHELL_PLUMBING`, the few preload channels outside `ApiClient` the
+   renderer still calls. The regular expression now lives only in a test that checks the two
+   still match the main window's preload, less the e2e bridge. Test and protected-prompt
+   channels are closed. Nothing is read from the capabilities file.
 4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
    an existing chat and starts a new one, sends a message, approves the command it asks to
    run, and sees the answer. Copse, launched again, shows both chats with each message once.
