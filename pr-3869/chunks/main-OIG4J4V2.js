@@ -32,6 +32,7 @@ import {
   THREAD_SORT_MODES,
   TODO_STEERING_PROMPT,
   acceptRuntimeThreadMeta,
+  acknowledgeThreadDeletion,
   acpConfigCategoryLabel,
   acpDelegateKind,
   acpDelegatePrompt,
@@ -88,6 +89,7 @@ import {
   buildToolRunDisplayItems,
   bumpUiScale,
   canOpenWorkspaceFileInBrowser,
+  canSteerQueuedMessage,
   canonicalAcpAgentId,
   clamp,
   classifyAutomationFailureMessage,
@@ -114,6 +116,7 @@ import {
   createThread,
   decodeWithSchema,
   definePlugin,
+  deleteQueuedMessage,
   deleteThread,
   describeAutomationFailure,
   describeRetainedWorktree,
@@ -142,6 +145,7 @@ import {
   findToolCall,
   findToolCallOwner,
   firstPartyProviderOf,
+  flushPendingThreadPersistence,
   flushProjectThreads,
   foldBackContinuationUsed,
   formatByteSize,
@@ -203,6 +207,7 @@ import {
   init_chatgpt_plan_section,
   init_clamp,
   init_composite_intellect,
+  init_confirmation_declined,
   init_context_menu,
   init_context_window_advice,
   init_copse_tool_call,
@@ -290,6 +295,7 @@ import {
   isAutomationPendingStart,
   isBestValueChatModel,
   isBlankThread,
+  isConfirmationDeclined,
   isCopseServerName,
   isCopseToolCall,
   isDynamicModel,
@@ -382,6 +388,7 @@ import {
   proposingThreadId,
   queuedMessageIds,
   queuedPayloadText,
+  queuedSteeringIsBusy,
   recordContextTrim,
   recordThreadArchives,
   recordThreadVideos,
@@ -393,7 +400,6 @@ import {
   relocateProject,
   remoteAgentGroupLabel,
   removeProject,
-  removeQueuedMessage,
   repairLegacyAcpTotalInputTokens,
   replaceAcpContentBlocks,
   requestArtefactShow,
@@ -426,6 +432,7 @@ import {
   setArtefactShowHandler,
   setMessageCommandSummary,
   setMessageContent,
+  setMessagePromptContent,
   setMessageReview,
   setMessageReviewReport,
   setMessageRunSummary,
@@ -459,6 +466,7 @@ import {
   sortThreadsNewestFirst,
   splitAppendedReminders,
   startHumanTurnTree,
+  steerQueuedMessage,
   stripShellCdPrefix,
   stripUrlTrailingPunctuation,
   sumSubagentUsage,
@@ -488,8 +496,8 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-KLDPWCCU.js";
-import "./chunk-X6JZSFJR.js";
+} from "./chunk-UA5D53AQ.js";
+import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -507,7 +515,7 @@ import {
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-AYSMJRFY.js";
+} from "./chunk-D5TMMZDL.js";
 import {
   StreamingMarkdownRenderer,
   appLinkDecorator,
@@ -588,7 +596,7 @@ import {
   warningIcon,
   workspaceLinkTargetFromHref,
   zapIcon
-} from "./chunk-JSCSK6EX.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isDefined,
@@ -613,6 +621,9 @@ import {
 } from "./chunk-WW3EXSJD.js";
 
 // src/renderer/controller/mobile-chat.ts
+function isReservedMobileThread(thread, command2) {
+  return thread !== void 0 && thread.title === "New Thread" && thread.status === "idle" && thread.model === command2.model && thread.archivedAt === void 0 && thread.messages.length === 0 && (thread.pendingMessages?.length ?? 0) === 0 && thread.worktree === void 0 && thread.worktreeChoice === void 0 && thread.deferredWorktree === void 0 && thread.automation === void 0 && thread.sideChat === void 0 && thread.followUpOf === void 0;
+}
 async function acceptMobileChat(store2, api2, command2) {
   let ownedThread = null;
   const text = command2.text || "Please look at this image.";
@@ -625,7 +636,16 @@ async function acceptMobileChat(store2, api2, command2) {
     if (Date.now() >= command2.expiresAt) throw new Error("This send expired. Try again.");
     await activateMobileProject(store2, api2, command2.projectId);
     checkCurrent();
-    const threadId = command2.threadId ?? createThread(store2);
+    const threadId = command2.threadId;
+    if (command2.createThread) {
+      const reserved = getThreadById(store2, threadId);
+      if (reserved !== void 0) {
+        if (!isReservedMobileThread(reserved, command2))
+          throw new Error("The reserved phone conversation changed before it was opened.");
+      } else {
+        createThread(store2, void 0, { id: threadId });
+      }
+    }
     const initial = getThreadById(store2, threadId);
     if (!initial || initial.archivedAt !== void 0) throw new Error("Thread unavailable.");
     if (!beginThreadSubmission(store2, threadId))
@@ -637,6 +657,8 @@ async function acceptMobileChat(store2, api2, command2) {
     checkCurrent();
     if (hydrationFailed(threadId) || getThreadById(store2, threadId)?.messagesLoaded === false)
       throw new Error("The desktop could not load the conversation. Try again.");
+    if (command2.createThread && !isReservedMobileThread(getThreadById(store2, threadId), command2))
+      throw new Error("The reserved phone conversation changed before it was opened.");
     if (!initial.worktreeChoice && initial.messages.length === 0) {
       const prepared = await api2.agent.prepareCheckout(
         command2.projectId,
@@ -662,9 +684,17 @@ async function acceptMobileChat(store2, api2, command2) {
       threadId,
       "user",
       text,
-      command2.image ? [command2.image] : void 0
+      command2.image ? [command2.image] : void 0,
+      void 0,
+      { id: command2.messageId }
     );
-    const queued = { messageId, payload, createdAt: Date.now() };
+    const queued = {
+      messageId,
+      payload,
+      createdAt: Date.now(),
+      mobilePromptGrantId: command2.id,
+      ...command2.model !== void 0 ? { model: command2.model } : {}
+    };
     const running = current.status === "running";
     if (running) enqueueUserMessage(store2, threadId, queued);
     else {
@@ -1059,9 +1089,9 @@ var init_tokens = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css
 var init_default = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css"() {
   }
 });
 
@@ -4151,27 +4181,33 @@ async function forkThread(store2, api2, sourceThreadId, options = {}) {
     excludeMessageIds: queuedMessageIds(source)
   });
   if (!forked) return null;
+  const projectId = store2.getState().activeProjectId;
+  let history2 = null;
+  if (projectId) {
+    try {
+      history2 = await api2.threads.fork(projectId, sourceThreadId, forked, options.throughMessageId);
+    } catch (error) {
+      console.error("[fork] failed to create forked thread history:", error);
+      return null;
+    }
+  }
+  const created = history2?.thread ?? forked;
+  if (store2.getState().activeProjectId !== projectId) {
+    return { threadId: created.id, history: history2, droppedAttachments: false };
+  }
   store2.emit("composer_draft_flush");
   store2.setState({
-    threads: [forked, ...store2.getState().threads],
-    activeThreadId: forked.id,
+    threads: [created, ...store2.getState().threads],
+    activeThreadId: created.id,
     openFile: null,
     activeDiff: null,
     stagedDiffs: []
   });
   store2.emit("threads_changed");
-  const projectId = store2.getState().activeProjectId;
-  if (!projectId) return { threadId: forked.id, history: null, droppedAttachments: false };
-  let history2 = null;
-  try {
-    history2 = await api2.threads.fork(projectId, sourceThreadId, forked.id, options.throughMessageId);
-  } catch (error) {
-    console.error("[fork] failed to seed forked thread history:", error);
-  }
   return {
-    threadId: forked.id,
+    threadId: created.id,
     history: history2,
-    droppedAttachments: history2?.source === "rebuilt" && hasAttachments(forked)
+    droppedAttachments: history2?.source === "rebuilt" && hasAttachments(created)
   };
 }
 var init_fork_thread3 = __esm({
@@ -4179,6 +4215,20 @@ var init_fork_thread3 = __esm({
     init_fork_thread2();
     init_thread_helpers();
     init_message_queue();
+  }
+});
+
+// src/renderer/controller/delete-thread.ts
+async function deleteThreadAfterNativeReview(store2, api2, projectId, threadId) {
+  await flushPendingThreadPersistence();
+  await api2.threads.delete(projectId, threadId);
+  acknowledgeThreadDeletion(projectId, threadId);
+  deleteThread(store2, threadId);
+}
+var init_delete_thread = __esm({
+  "src/renderer/controller/delete-thread.ts"() {
+    init_thread_helpers();
+    init_persistence();
   }
 });
 
@@ -4845,6 +4895,15 @@ async function startSideChat(store2, api2, parentThreadId, options = {}) {
     ...options.model !== void 0 ? { model: options.model } : {}
   });
   if (!side) return null;
+  const projectId = store2.getState().activeProjectId;
+  if (projectId) {
+    try {
+      await api2.threads.fork(projectId, parentThreadId, side, anchorMessageId);
+    } catch (error) {
+      console.error("[side-chat] failed to create history from the parent:", error);
+      return null;
+    }
+  }
   const openAs = options.open ?? "panel";
   if (openAs === "thread") {
     store2.emit("composer_draft_flush");
@@ -4860,21 +4919,6 @@ async function startSideChat(store2, api2, parentThreadId, options = {}) {
     store2.setState({ threads: [side, ...store2.getState().threads] });
     store2.emit("threads_changed");
     store2.emit("side_chat_open_requested", side.id);
-  }
-  const projectId = store2.getState().activeProjectId;
-  if (projectId) {
-    const seed = api2.threads.fork(projectId, parentThreadId, side.id, anchorMessageId).then(
-      () => void 0,
-      (error) => {
-        console.error("[side-chat] failed to seed history from the parent:", error);
-      }
-    );
-    pendingSeeds.set(side.id, seed);
-    try {
-      await seed;
-    } finally {
-      pendingSeeds.delete(side.id);
-    }
   }
   return side.id;
 }
@@ -4898,13 +4942,10 @@ function sendSideChatMessage(store2, api2, sideThreadId, text) {
       dispatchAgentRun(store2, api2, sideThreadId, payload, queued);
     }
   };
-  const seed = pendingSeeds.get(sideThreadId);
-  if (seed) void seed.then(dispatch);
-  else dispatch();
+  dispatch();
   return messageId;
 }
 async function promoteSideChat(store2, api2, sideThreadId) {
-  await pendingSeeds.get(sideThreadId);
   const side = getThreadById(store2, sideThreadId);
   if (!side || side.sideChat === void 0 || side.status === "running") return null;
   const parent = getThreadById(store2, side.sideChat.parentThreadId);
@@ -4931,27 +4972,38 @@ async function promoteSideChat(store2, api2, sideThreadId) {
     links: collectThreadLinks({ id: base2.id, messages }),
     ...side.model !== void 0 ? { model: side.model } : {}
   };
+  const projectId = store2.getState().activeProjectId;
+  let created = promoted;
+  if (projectId) {
+    try {
+      let result;
+      if (own) result = await api2.threads.fork(projectId, sideThreadId, promoted);
+      else if (parent) {
+        result = await api2.threads.fork(
+          projectId,
+          parent.id,
+          promoted,
+          side.sideChat.anchorMessageId
+        );
+      }
+      created = result?.thread ?? promoted;
+    } catch (error) {
+      console.error("[side-chat] failed to create the promoted thread history:", error);
+      return null;
+    }
+    if (store2.getState().activeProjectId !== projectId) return created.id;
+  }
   store2.emit("composer_draft_flush");
   store2.setState({
-    threads: [promoted, ...store2.getState().threads],
-    activeThreadId: promoted.id,
+    threads: [created, ...store2.getState().threads],
+    activeThreadId: created.id,
     openFile: null,
     activeDiff: null,
     stagedDiffs: []
   });
   store2.emit("threads_changed");
   archiveThread(store2, sideThreadId);
-  const projectId = store2.getState().activeProjectId;
-  if (projectId) {
-    try {
-      if (own) await api2.threads.fork(projectId, sideThreadId, promoted.id);
-      else if (parent)
-        await api2.threads.fork(projectId, parent.id, promoted.id, side.sideChat.anchorMessageId);
-    } catch (error) {
-      console.error("[side-chat] failed to seed the promoted thread history:", error);
-    }
-  }
-  return promoted.id;
+  return created.id;
 }
 function sideChatPromptOrigin(store2, threadIds) {
   const titles2 = [];
@@ -4968,7 +5020,6 @@ function sideChatPromptOrigin(store2, threadIds) {
     firstSideChatId
   };
 }
-var pendingSeeds;
 var init_side_chat2 = __esm({
   "src/renderer/controller/side-chat.ts"() {
     init_thread_pr_status2();
@@ -4978,7 +5029,6 @@ var init_side_chat2 = __esm({
     init_side_chat();
     init_projects();
     init_message_queue();
-    pendingSeeds = /* @__PURE__ */ new Map();
   }
 });
 
@@ -7171,14 +7221,188 @@ var init_automation_fold = __esm({
   }
 });
 
+// packages/agent/src/build-text-with-attachments.ts
+function isTextBlockAttachment(text) {
+  const trimmed2 = text.trim();
+  if (!trimmed2) return false;
+  if (trimmed2.length >= TEXT_BLOCK_MIN_CHARS) return true;
+  return countNewlines(trimmed2) + 1 >= TEXT_BLOCK_MIN_LINES;
+}
+function textBlockLabel(content) {
+  const firstLine2 = content.split("\n").find((line) => line.trim() !== "")?.trim() ?? "Pasted text";
+  return firstLine2.length > 48 ? `${firstLine2.slice(0, 45)}\u2026` : firstLine2;
+}
+function countNewlines(s) {
+  let n = 0;
+  for (let i2 = 0; i2 < s.length; i2++) if (s[i2] === "\n") n++;
+  return n;
+}
+function trimToLastLine(s) {
+  const idx = s.lastIndexOf("\n");
+  return idx > 0 ? s.slice(0, idx) : s;
+}
+function trimToFirstLine(s) {
+  const idx = s.indexOf("\n");
+  return idx >= 0 && idx < s.length - 1 ? s.slice(idx + 1) : s;
+}
+function truncateAttachmentContent(content, maxChars = ATTACHMENT_MAX_CHARS) {
+  if (content.length <= maxChars) return content;
+  const headBudget = Math.floor(maxChars * HEAD_FRACTION);
+  const tailBudget = maxChars - headBudget;
+  const head = trimToLastLine(content.slice(0, headBudget));
+  const tail = trimToFirstLine(content.slice(content.length - tailBudget));
+  const omittedChars = content.length - head.length - tail.length;
+  const omittedLines = Math.max(
+    0,
+    countNewlines(content) - countNewlines(head) - countNewlines(tail)
+  );
+  const marker = `
+
+\u2026 [Copse trimmed ${omittedChars.toLocaleString()} characters` + (omittedLines > 0 ? ` (~${omittedLines.toLocaleString()} lines)` : "") + ` from the middle of this attachment to keep the request within the model's context window. Only the first and last portions are shown. If you need the omitted content, ask the user to save the full file into the workspace so you can read it with read_file or explore.] \u2026
+
+`;
+  return head + marker + tail;
+}
+function buildThreadRefBlock(refs) {
+  const lines = refs.map((r) => `- "${r.title}" (${r.date}): ${r.spinePath}`);
+  return `${THREAD_STEERING_PREAMBLE}
+
+Referenced threads:
+${lines.join("\n")}`;
+}
+function buildVideoRefBlock(refs) {
+  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
+  return `${VIDEO_STEERING_PREAMBLE}
+
+Attached videos:
+${lines.join("\n")}`;
+}
+function buildArchiveRefBlock(refs) {
+  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
+  return `${ARCHIVE_STEERING_PREAMBLE}
+
+Attached archives:
+${lines.join("\n")}`;
+}
+function fenceFor(content) {
+  let longest = 0;
+  let run4 = 0;
+  for (const ch of content) {
+    if (ch === "`") {
+      run4++;
+      if (run4 > longest) longest = run4;
+    } else {
+      run4 = 0;
+    }
+  }
+  return "`".repeat(Math.max(3, longest + 1));
+}
+function sanitizeLabel(label) {
+  return label.replace(/\p{Cc}+/gu, " ").trim();
+}
+function renderTextBlock(label, content, maxChars = ATTACHMENT_MAX_CHARS) {
+  const body = truncateAttachmentContent(content, maxChars);
+  const fence = fenceFor(body);
+  return `${fence}
+// ${sanitizeLabel(label)}
+${body}
+${fence}`;
+}
+function buildTextWithAttachments(text, files, textBlocks = [], options = {}) {
+  const cap = options.maxCharsPerAttachment ?? ATTACHMENT_MAX_CHARS;
+  const threadRefs = options.threadRefs ?? [];
+  const videoRefs = options.videoRefs ?? [];
+  const archiveRefs = options.archiveRefs ?? [];
+  const blocks = [
+    ...files.map((f2) => renderTextBlock(f2.path, f2.content, cap)),
+    ...textBlocks.map((b2) => renderTextBlock(b2.label, b2.content, cap)),
+    // No truncation path — thread, video and archive refs inline nothing, so
+    // ATTACHMENT_MAX_CHARS never applies here.
+    ...threadRefs.length > 0 ? [buildThreadRefBlock(threadRefs)] : [],
+    ...videoRefs.length > 0 ? [buildVideoRefBlock(videoRefs)] : [],
+    ...archiveRefs.length > 0 ? [buildArchiveRefBlock(archiveRefs)] : []
+  ];
+  return [text, ...blocks].filter(Boolean).join("\n\n");
+}
+var TEXT_BLOCK_MIN_CHARS, TEXT_BLOCK_MIN_LINES, ATTACHMENT_MAX_CHARS, HEAD_FRACTION, THREAD_STEERING_PREAMBLE, VIDEO_STEERING_PREAMBLE, ARCHIVE_STEERING_PREAMBLE;
+var init_build_text_with_attachments = __esm({
+  "packages/agent/src/build-text-with-attachments.ts"() {
+    TEXT_BLOCK_MIN_CHARS = 200;
+    TEXT_BLOCK_MIN_LINES = 10;
+    ATTACHMENT_MAX_CHARS = 16e3;
+    HEAD_FRACTION = 0.7;
+    THREAD_STEERING_PREAMBLE = "The past conversation(s) referenced below are available read-only through your file tools. Each is a directory: `events.jsonl` is the linear history (one JSON line per finalized message, oldest first); message prose is under `messages/*.md`; tool results and images under `blobs/`; nested subagent runs under `subagents/`. Read a file with read_file, grep with search_code, or summarize a whole thread with explore. The paths are absolute; do not try to write to them.";
+    VIDEO_STEERING_PREAMBLE = "The user attached the video(s) below. The video itself is NOT in your context \u2014 only these paths are. Use the `video_frames` tool to read one as still images: it samples the recording and returns only the frames that are visually different from each other, so a whole screen recording usually costs a handful of images. Call it with just the path to survey the whole video, then again with `start`/`end` around a moment you need to see more closely. There is no audio track available. Your client may offer that tool under a namespaced name, so look for one whose name ends in `video_frames` \u2014 for example `mcp__copse__video_frames`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not try to read the video with shell commands.";
+    ARCHIVE_STEERING_PREAMBLE = "The user attached the archive(s) below. The archive itself is NOT in your context \u2014 only these paths are. If you have a `read_archive` tool, use it to unpack one: it extracts the archive into this conversation's own directory and returns a listing of everything inside. After that the contents are ordinary files \u2014 read them with read_file, grep them with search_code, or summarize the tree with explore, using the paths under the extraction root it gives you. Unpack once, then work with the files. Your client may offer that tool under a namespaced name, so look for one whose name ends in `read_archive` \u2014 for example `mcp__copse__read_archive`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not silently ignore the archive, and do not unpack it yourself with shell commands.";
+  }
+});
+
 // packages/thread-store/src/prompt-placeholders.ts
 function stripPastePlaceholders(content) {
   if (!content.includes(PASTE_PLACEHOLDER)) return content.trim();
   return content.split(PASTE_PLACEHOLDER).join("").replace(/[^\S\n]+\n/g, "\n").replace(/[^\S\n]{2,}/g, " ").trim();
 }
+function replayPromptText(content, attachments, promptRepresentation) {
+  return promptRepresentation === "canonical-provider" || attachments?.some((attachment) => attachment.projection !== void 0) ? content : stripPastePlaceholders(content);
+}
+function projectPromptTextForDisplay(content, attachments, promptRepresentation) {
+  if (promptRepresentation !== "canonical-provider" || attachments === void 0) {
+    return { content };
+  }
+  const candidates = attachments.flatMap((attachment, attachmentIndex) => {
+    const token = attachment.projection === "canonical-block" && attachment.content !== void 0 ? renderTextBlock(
+      attachment.kind === "shell" ? `Shell: ${attachment.label}` : attachment.label,
+      attachment.content
+    ) : attachment.projection === "canonical-thread-label" && attachment.kind === "thread" ? `@${attachment.label}` : null;
+    if (token === null) return [];
+    const start = content.indexOf(token);
+    if (start < 0 || content.indexOf(token, start + 1) >= 0) return [];
+    return [{ attachment, attachmentIndex, start, end: start + token.length }];
+  });
+  const matches3 = candidates.filter(
+    (candidate) => !candidates.some(
+      (other) => other !== candidate && candidate.start < other.end && other.start < candidate.end
+    )
+  ).sort((left, right) => left.start - right.start);
+  const operations = [];
+  let previousOperationEnd = 0;
+  for (const match of matches3) {
+    if (match.attachment.placement === "inline") {
+      operations.push(match);
+      previousOperationEnd = match.end;
+      continue;
+    }
+    const start = match.start >= 2 && match.start - 2 >= previousOperationEnd && content.slice(match.start - 2, match.start) === "\n\n" ? match.start - 2 : match.start;
+    const end = start === match.start && content.slice(match.end, match.end + 2) === "\n\n" ? match.end + 2 : match.end;
+    operations.push({ ...match, start, end });
+    previousOperationEnd = end;
+  }
+  let cursor = 0;
+  let projected = "";
+  const inline = [];
+  for (const operation of operations) {
+    projected += content.slice(cursor, operation.start);
+    if (operation.attachment.placement === "inline") {
+      inline.push({ offset: projected.length, attachment: operation.attachment });
+    }
+    cursor = operation.end;
+  }
+  projected += content.slice(cursor);
+  const inlineIndices = new Set(
+    matches3.filter((match) => match.attachment.placement === "inline").map((match) => match.attachmentIndex)
+  );
+  return {
+    content: projected,
+    projectedAttachments: {
+      inline,
+      trailing: attachments.filter((_attachment, index) => !inlineIndices.has(index))
+    }
+  };
+}
 var PASTE_PLACEHOLDER;
 var init_prompt_placeholders = __esm({
   "packages/thread-store/src/prompt-placeholders.ts"() {
+    init_build_text_with_attachments();
     PASTE_PLACEHOLDER = "\uFFFC";
   }
 });
@@ -7353,11 +7577,12 @@ function maybeNameThread(store2, api2, threadId) {
   if (!first2 || userMessages.length < threshold) return;
   const titleBefore = thread.title;
   const input = namingInput(userMessages);
+  const projectId = owningProjectId(store2, threadId);
   inFlight.add(threadId);
   void (async () => {
     let title;
     try {
-      title = await api2.agent.suggestTitle(input);
+      title = projectId ? await api2.agent.suggestTitle(input, projectId, threadId) : null;
     } catch {
       title = null;
     } finally {
@@ -9066,8 +9291,13 @@ function mountProjectsPane(root, store2, api2) {
                 if (store2.getState().activeProjectId !== project.id || getSidebarThreads(store2, project.id).length <= 1) {
                   return;
                 }
-                void api2.agent.clearHistory(project.id, thread.id);
-                deleteThread(store2, thread.id);
+                void deleteThreadAfterNativeReview(store2, api2, project.id, thread.id).catch(
+                  (error) => {
+                    if (!ipcErrorMessage(error, "Deletion failed").toLowerCase().includes("cancelled")) {
+                      showErrorToast("Could not delete conversation", error);
+                    }
+                  }
+                );
               }
             }
           ] : []
@@ -10116,6 +10346,7 @@ var init_projects_pane = __esm({
     init_automation_held_runs();
     init_automation_retained_worktrees();
     init_fork_thread3();
+    init_delete_thread();
     init_follow_up_thread3();
     init_thread_filter();
     init_thread_sort();
@@ -11658,9 +11889,13 @@ function recoverFailedTurn(store2, api2, projectId, threadId, failedMessageId, m
     priorTodos: thread.todos ?? [],
     ...thread.workingBrief !== void 0 ? { workingBrief: thread.workingBrief } : {}
   };
-  addMessage(store2, threadId, "user", INTERRUPTED_TURN_CONTINUATION);
+  const messageId = addMessage(store2, threadId, "user", INTERRUPTED_TURN_CONTINUATION);
   startHumanTurnTree(store2, threadId);
-  dispatchAgentRun(store2, api2, threadId, payload);
+  dispatchAgentRun(store2, api2, threadId, payload, {
+    messageId,
+    payload,
+    createdAt: Date.now()
+  });
   return true;
 }
 var init_turn_recovery2 = __esm({
@@ -11674,7 +11909,7 @@ var init_turn_recovery2 = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js
 function defaultNow() {
   const perf = globalThis.performance;
   return typeof perf?.now === "function" ? perf.now() : Date.now();
@@ -11858,7 +12093,7 @@ function createInputSmoother(options) {
 }
 var DEFAULT_CHARS_PER_SECOND, DEFAULT_LAG_MS, VELOCITY_SMOOTHING_MS, MIN_CHARS_PER_MS, MAX_FRAME_GAP_MS, DRAIN_LAG_MS, MAX_BOUNDARY_EXTENSION, REDUCED_MOTION_QUERY, SYNTAX_CHARS;
 var init_smoothing = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js"() {
     DEFAULT_CHARS_PER_SECOND = 600;
     DEFAULT_LAG_MS = 120;
     VELOCITY_SMOOTHING_MS = 180;
@@ -12190,7 +12425,7 @@ var init_code_block_copy = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
 function parseDiagramSize(value) {
   if (typeof value !== "object" || value === null)
     return null;
@@ -12209,14 +12444,14 @@ function parseDiagramSize(value) {
 }
 var MAX_DIAGRAM_SOURCE_LENGTH, MAX_DIAGRAM_DIMENSION, MAX_FONT_BYTES;
 var init_mermaid_frame_protocol = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
     MAX_DIAGRAM_SOURCE_LENGTH = 5e4;
     MAX_DIAGRAM_DIMENSION = 4096;
     MAX_FONT_BYTES = 4 * 1024 * 1024;
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js
 function copyBytes(data) {
   if (data instanceof ArrayBuffer)
     return data.slice(0);
@@ -12301,7 +12536,7 @@ function createMermaidFrame(source, options) {
 }
 var ISOLATED_DIAGRAM_ATTRIBUTE, MOUNTABLE_SELECTOR;
 var init_mermaid_isolated = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js"() {
     init_mermaid_frame_protocol();
     ISOLATED_DIAGRAM_ATTRIBUTE = "data-isolated-diagram";
     MOUNTABLE_SELECTOR = `.mermaid-diagram.mermaid-diagram--pending:not(.stream-fence-forming):not([${ISOLATED_DIAGRAM_ATTRIBUTE}])`;
@@ -15990,6 +16225,19 @@ ${progress.log.join("\n")}
     createdAt: progress.startedAt
   };
 }
+function settleWatched(messages) {
+  return messages.map((message2) => ({
+    ...message2,
+    toolCalls: message2.toolCalls.map(
+      (call) => call.status === "running" ? { ...call, status: "error", result: "no result: the run ended before this tool finished" } : call
+    )
+  }));
+}
+function asTheAgent(messages) {
+  return messages.map(
+    (message2) => message2.role === "user" ? { ...message2, role: "assistant" } : message2
+  );
+}
 function containerRunToolCall(progress) {
   const id = containerRunToolCallId(progress);
   const status = cardStatus2(progress);
@@ -16003,8 +16251,12 @@ function containerRunToolCall(progress) {
     continuedFrom: progress.continuedFrom,
     report: progress.record?.result?.finalText ?? null
   };
-  const transcript = progress.record?.transcript ?? [];
-  const log = logMessage(progress);
+  const ended = progress.phase === "finished" || progress.phase === "failed";
+  const watched = progress.transcript ?? [];
+  const recorded = progress.record?.userAttributed === true ? progress.record.transcript : asTheAgent(progress.record?.transcript ?? []);
+  const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched;
+  const watching = !ended && transcript.length > 0;
+  const log = watching ? null : logMessage(progress);
   const session = {
     id: progress.runtimeId ?? id,
     kind: "container",
@@ -16012,7 +16264,8 @@ function containerRunToolCall(progress) {
     prompt: progress.prompt,
     summary: containerRunSummary(progress),
     messages: log ? [...transcript, log] : transcript,
-    model: progress.model
+    model: progress.model,
+    userAttributed: true
   };
   if (progress.record?.result) {
     session.usage = {
@@ -16055,7 +16308,7 @@ function noteAdoptionOnCard(store2, threadId, toolCallId, adoption) {
 ${note}` : note
   });
 }
-var CONTAINER_RUN_TOOL, CONTAINER_RUN_ADOPT_EVENT;
+var CONTAINER_RUN_TOOL, CONTAINER_RUN_ADOPT_EVENT, CONTAINER_RUN_STOP_EVENT;
 var init_container_run_card = __esm({
   "src/shared/store/container-run-card.ts"() {
     init_container_run_schema();
@@ -16063,6 +16316,7 @@ var init_container_run_card = __esm({
     init_thread_helpers();
     CONTAINER_RUN_TOOL = "container_run";
     CONTAINER_RUN_ADOPT_EVENT = "container-run-adopt";
+    CONTAINER_RUN_STOP_EVENT = "container-run-stop";
   }
 });
 
@@ -16600,9 +16854,9 @@ var init_browser_links = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js
 var init_host_workspace = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js"() {
     init_inline_links();
     init_workspace_link_href();
   }
@@ -17315,122 +17569,6 @@ var init_video_expand = __esm({
   "src/renderer/attachments/video-expand.ts"() {
     init_helpers();
     init_attachment_preview();
-  }
-});
-
-// packages/agent/src/build-text-with-attachments.ts
-function isTextBlockAttachment(text) {
-  const trimmed2 = text.trim();
-  if (!trimmed2) return false;
-  if (trimmed2.length >= TEXT_BLOCK_MIN_CHARS) return true;
-  return countNewlines(trimmed2) + 1 >= TEXT_BLOCK_MIN_LINES;
-}
-function textBlockLabel(content) {
-  const firstLine2 = content.split("\n").find((line) => line.trim() !== "")?.trim() ?? "Pasted text";
-  return firstLine2.length > 48 ? `${firstLine2.slice(0, 45)}\u2026` : firstLine2;
-}
-function countNewlines(s) {
-  let n = 0;
-  for (let i2 = 0; i2 < s.length; i2++) if (s[i2] === "\n") n++;
-  return n;
-}
-function trimToLastLine(s) {
-  const idx = s.lastIndexOf("\n");
-  return idx > 0 ? s.slice(0, idx) : s;
-}
-function trimToFirstLine(s) {
-  const idx = s.indexOf("\n");
-  return idx >= 0 && idx < s.length - 1 ? s.slice(idx + 1) : s;
-}
-function truncateAttachmentContent(content, maxChars = ATTACHMENT_MAX_CHARS) {
-  if (content.length <= maxChars) return content;
-  const headBudget = Math.floor(maxChars * HEAD_FRACTION);
-  const tailBudget = maxChars - headBudget;
-  const head = trimToLastLine(content.slice(0, headBudget));
-  const tail = trimToFirstLine(content.slice(content.length - tailBudget));
-  const omittedChars = content.length - head.length - tail.length;
-  const omittedLines = Math.max(
-    0,
-    countNewlines(content) - countNewlines(head) - countNewlines(tail)
-  );
-  const marker = `
-
-\u2026 [Copse trimmed ${omittedChars.toLocaleString()} characters` + (omittedLines > 0 ? ` (~${omittedLines.toLocaleString()} lines)` : "") + ` from the middle of this attachment to keep the request within the model's context window. Only the first and last portions are shown. If you need the omitted content, ask the user to save the full file into the workspace so you can read it with read_file or explore.] \u2026
-
-`;
-  return head + marker + tail;
-}
-function buildThreadRefBlock(refs) {
-  const lines = refs.map((r) => `- "${r.title}" (${r.date}): ${r.spinePath}`);
-  return `${THREAD_STEERING_PREAMBLE}
-
-Referenced threads:
-${lines.join("\n")}`;
-}
-function buildVideoRefBlock(refs) {
-  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
-  return `${VIDEO_STEERING_PREAMBLE}
-
-Attached videos:
-${lines.join("\n")}`;
-}
-function buildArchiveRefBlock(refs) {
-  const lines = refs.map((r) => `- "${r.name}" (${r.size}): ${r.path}`);
-  return `${ARCHIVE_STEERING_PREAMBLE}
-
-Attached archives:
-${lines.join("\n")}`;
-}
-function fenceFor(content) {
-  let longest = 0;
-  let run4 = 0;
-  for (const ch of content) {
-    if (ch === "`") {
-      run4++;
-      if (run4 > longest) longest = run4;
-    } else {
-      run4 = 0;
-    }
-  }
-  return "`".repeat(Math.max(3, longest + 1));
-}
-function sanitizeLabel(label) {
-  return label.replace(/\p{Cc}+/gu, " ").trim();
-}
-function renderTextBlock(label, content, maxChars = ATTACHMENT_MAX_CHARS) {
-  const body = truncateAttachmentContent(content, maxChars);
-  const fence = fenceFor(body);
-  return `${fence}
-// ${sanitizeLabel(label)}
-${body}
-${fence}`;
-}
-function buildTextWithAttachments(text, files, textBlocks = [], options = {}) {
-  const cap = options.maxCharsPerAttachment ?? ATTACHMENT_MAX_CHARS;
-  const threadRefs = options.threadRefs ?? [];
-  const videoRefs = options.videoRefs ?? [];
-  const archiveRefs = options.archiveRefs ?? [];
-  const blocks = [
-    ...files.map((f2) => renderTextBlock(f2.path, f2.content, cap)),
-    ...textBlocks.map((b2) => renderTextBlock(b2.label, b2.content, cap)),
-    // No truncation path — thread, video and archive refs inline nothing, so
-    // ATTACHMENT_MAX_CHARS never applies here.
-    ...threadRefs.length > 0 ? [buildThreadRefBlock(threadRefs)] : [],
-    ...videoRefs.length > 0 ? [buildVideoRefBlock(videoRefs)] : [],
-    ...archiveRefs.length > 0 ? [buildArchiveRefBlock(archiveRefs)] : []
-  ];
-  return [text, ...blocks].filter(Boolean).join("\n\n");
-}
-var TEXT_BLOCK_MIN_CHARS, TEXT_BLOCK_MIN_LINES, ATTACHMENT_MAX_CHARS, HEAD_FRACTION, THREAD_STEERING_PREAMBLE, VIDEO_STEERING_PREAMBLE, ARCHIVE_STEERING_PREAMBLE;
-var init_build_text_with_attachments = __esm({
-  "packages/agent/src/build-text-with-attachments.ts"() {
-    TEXT_BLOCK_MIN_CHARS = 200;
-    TEXT_BLOCK_MIN_LINES = 10;
-    ATTACHMENT_MAX_CHARS = 16e3;
-    HEAD_FRACTION = 0.7;
-    THREAD_STEERING_PREAMBLE = "The past conversation(s) referenced below are available read-only through your file tools. Each is a directory: `events.jsonl` is the linear history (one JSON line per finalized message, oldest first); message prose is under `messages/*.md`; tool results and images under `blobs/`; nested subagent runs under `subagents/`. Read a file with read_file, grep with search_code, or summarize a whole thread with explore. The paths are absolute; do not try to write to them.";
-    VIDEO_STEERING_PREAMBLE = "The user attached the video(s) below. The video itself is NOT in your context \u2014 only these paths are. Use the `video_frames` tool to read one as still images: it samples the recording and returns only the frames that are visually different from each other, so a whole screen recording usually costs a handful of images. Call it with just the path to survey the whole video, then again with `start`/`end` around a moment you need to see more closely. There is no audio track available. Your client may offer that tool under a namespaced name, so look for one whose name ends in `video_frames` \u2014 for example `mcp__copse__video_frames`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not try to read the video with shell commands.";
-    ARCHIVE_STEERING_PREAMBLE = "The user attached the archive(s) below. The archive itself is NOT in your context \u2014 only these paths are. If you have a `read_archive` tool, use it to unpack one: it extracts the archive into this conversation's own directory and returns a listing of everything inside. After that the contents are ordinary files \u2014 read them with read_file, grep them with search_code, or summarize the tree with explore, using the paths under the extraction root it gives you. Unpack once, then work with the files. Your client may offer that tool under a namespaced name, so look for one whose name ends in `read_archive` \u2014 for example `mcp__copse__read_archive`. If no such tool is offered to you, say so and ask how to proceed \u2014 do not silently ignore the archive, and do not unpack it yourself with shell commands.";
   }
 });
 
@@ -19834,7 +19972,8 @@ function lastResendableMessage(thread) {
   for (let i2 = thread.messages.length - 1; i2 >= 0; i2--) {
     const message2 = thread.messages[i2];
     if (!message2 || message2.role !== "user" || queued.has(message2.id)) continue;
-    if (!stripPastePlaceholders(message2.content) && (message2.images?.length ?? 0) === 0) return null;
+    if (!replayPromptText(message2.content, message2.attachments, message2.promptRepresentation) && (message2.images?.length ?? 0) === 0)
+      return null;
     return message2;
   }
   return null;
@@ -19853,7 +19992,11 @@ function resendLastMessage(store2, api2, threadId, options = {}) {
   if (!original) return null;
   const originalImages = original.images ?? [];
   const images = options.includeImages === false ? [] : originalImages;
-  const text = stripPastePlaceholders(original.content);
+  const text = replayPromptText(
+    original.content,
+    original.attachments,
+    original.promptRepresentation
+  );
   const payload = {
     content: contentOf(text, images),
     invokedSkills: [],
@@ -21038,9 +21181,9 @@ function setAssistantMarkdown(el2, content, streaming, api2) {
 function setUserMarkdown(el2, content) {
   renderUserPromptMarkdown(el2, content);
 }
-function createSubagentMessageEl(content, streaming, api2) {
+function createSubagentMessageEl(content, streaming, api2, role = "assistant") {
   const textEl = el("div", {
-    class: "subagent-message subagent-message-assistant message-text streaming-markdown"
+    class: `subagent-message subagent-message-${role} message-text streaming-markdown`
   });
   setAssistantMarkdown(textEl, content, streaming, api2);
   return textEl;
@@ -21109,7 +21252,8 @@ function syncSubagentTimeline(timeline, session, status, api2) {
       const key = `msg:${msg.id}`;
       let node = existing.get(key);
       if (!node) {
-        node = createSubagentMessageEl(msg.content, streaming, api2);
+        const role = session.kind === "container" && session.userAttributed !== true ? "assistant" : msg.role;
+        node = createSubagentMessageEl(msg.content, streaming && role === "assistant", api2, role);
         node.dataset["timelineKey"] = key;
         if (!streaming) subagentMessageCommitted.set(node, msg.content);
       } else if (streaming) {
@@ -21217,9 +21361,26 @@ function populateSubagentCard(card, tc, label, api2) {
   subagentCardChromeSig.set(card, chromeSig);
 }
 function containerRunFollowUp(tc, session, status) {
-  if (session.kind !== "container" || status === "running") return null;
+  if (session.kind !== "container") return null;
   const args = tc.args;
   if (!isRecord(args)) return null;
+  if (status === "running") {
+    const live = args["runtimeId"];
+    if (typeof live !== "string") return null;
+    const stop = el(
+      "button",
+      { type: "button", class: "ui-btn ui-btn-secondary subagent-container-stop" },
+      "Stop run"
+    );
+    stop.addEventListener("click", (event) => {
+      event.preventDefault();
+      stop.disabled = true;
+      stop.dispatchEvent(
+        new CustomEvent(CONTAINER_RUN_STOP_EVENT, { bubbles: true, detail: { runtimeId: live } })
+      );
+    });
+    return el("div", { class: "subagent-actions" }, stop);
+  }
   const runtimeId = args["runtimeId"];
   const ref = args["ref"];
   if (typeof runtimeId !== "string" || typeof ref !== "string") return null;
@@ -21946,7 +22107,18 @@ function appendMessageContent(body, msg, api2, workspaceRoot, opts) {
   if (msg.role === "assistant" && msg.content) {
     setAssistantMarkdown(textEl, msg.content, false, api2);
   } else if (msg.role === "user" && msg.attachments?.length) {
-    renderUserTranscript(textEl, msg.content, msg.attachments, api2);
+    const projection = projectPromptTextForDisplay(
+      msg.content,
+      msg.attachments,
+      msg.promptRepresentation
+    );
+    renderUserTranscript(
+      textEl,
+      projection.content,
+      msg.attachments,
+      api2,
+      projection.projectedAttachments
+    );
   } else if (msg.role === "user") {
     setUserMarkdown(textEl, msg.content);
   } else {
@@ -22001,16 +22173,23 @@ function transcriptChip(attachment, api2) {
   }
   return chip2;
 }
-function renderUserTranscript(host, content, attachments, api2) {
-  const inlineCount = countChipPlaceholders(content);
-  const firstNonPositional = attachments.findIndex(
-    (attachment) => attachment.kind !== "paste" && attachment.kind !== "thread"
-  );
-  const positionalPrefixLength = firstNonPositional === -1 ? attachments.length : firstNonPositional;
-  const boundInlineCount = Math.min(inlineCount, positionalPrefixLength);
-  const inline = attachments.slice(0, boundInlineCount);
-  const trailing = attachments.slice(boundInlineCount);
-  const paintRegion = (sink, text, firstChip) => {
+function renderUserTranscript(host, content, attachments, api2, projectedAttachments) {
+  let inline;
+  let trailing;
+  if (projectedAttachments !== void 0) {
+    inline = projectedAttachments.inline.map((slot) => slot.attachment);
+    trailing = projectedAttachments.trailing;
+  } else {
+    const inlineCount = countChipPlaceholders(content);
+    const firstNonPositional = attachments.findIndex(
+      (attachment) => attachment.kind !== "paste" && attachment.kind !== "thread"
+    );
+    const positionalPrefixLength = firstNonPositional === -1 ? attachments.length : firstNonPositional;
+    const boundInlineCount = Math.min(inlineCount, positionalPrefixLength);
+    inline = attachments.slice(0, boundInlineCount);
+    trailing = attachments.slice(boundInlineCount);
+  }
+  const paintLegacyRegion = (sink, text, firstChip) => {
     const parts = text.split(CHIP_CHAR);
     parts.forEach((part, i2) => {
       if (part) sink.append(document.createTextNode(part));
@@ -22021,6 +22200,19 @@ function renderUserTranscript(host, content, attachments, api2) {
       }
     });
   };
+  const paintProjectedRegion = (sink, text, start, ownerEnd, includeOwnerEnd = false) => {
+    const slots = projectedAttachments?.inline.filter(
+      (slot) => slot.offset >= start && (slot.offset < ownerEnd || includeOwnerEnd && slot.offset === ownerEnd)
+    );
+    let cursor = 0;
+    for (const slot of slots ?? []) {
+      const offset = slot.offset - start;
+      if (offset > cursor) sink.append(document.createTextNode(text.slice(cursor, offset)));
+      sink.append(transcriptChip(slot.attachment, api2));
+      cursor = offset;
+    }
+    if (cursor < text.length) sink.append(document.createTextNode(text.slice(cursor)));
+  };
   const fold = splitUserPromptForFold(content);
   if (fold) {
     const headChips = countChipPlaceholders(fold.head);
@@ -22029,11 +22221,31 @@ function renderUserTranscript(host, content, attachments, api2) {
       middle: headChips,
       tail: headChips + countChipPlaceholders(fold.middle)
     };
+    const regionStart = {
+      head: 0,
+      middle: content.indexOf(fold.middle, fold.head.length),
+      tail: content.lastIndexOf(fold.tail)
+    };
+    const regionOwnerEnd = {
+      head: regionStart.middle,
+      middle: regionStart.tail,
+      tail: content.length
+    };
     fillUserPromptFold(host, fold, (sink, text, region) => {
-      paintRegion(sink, text, firstChip[region]);
+      if (projectedAttachments === void 0) paintLegacyRegion(sink, text, firstChip[region]);
+      else
+        paintProjectedRegion(
+          sink,
+          text,
+          regionStart[region],
+          regionOwnerEnd[region],
+          region === "tail"
+        );
     });
+  } else if (projectedAttachments === void 0) {
+    paintLegacyRegion(host, content, 0);
   } else {
-    paintRegion(host, content, 0);
+    paintProjectedRegion(host, content, 0, content.length, true);
   }
   if (trailing.length) {
     const row2 = el("div", { class: "transcript-attachment-row" });
@@ -22367,6 +22579,8 @@ function mountConversation(root, store2, api2, options = {}) {
       }
     ]);
   });
+  const deletingQueuedMessages = /* @__PURE__ */ new Set();
+  const deletingKey = (messageId) => `${store2.getState().activeProjectId ?? ""}/${store2.getState().activeThreadId ?? ""}/${messageId}`;
   let editingMessageId = null;
   let editingDraft = "";
   function startEditing(messageId) {
@@ -22400,16 +22614,33 @@ function mountConversation(root, store2, api2, options = {}) {
     if (sendNow) sendQueuedMessageNow(store2, api2, threadId, messageId);
     else drainMessageQueue(store2, api2, threadId);
   }
-  function deleteQueued(messageId) {
-    const threadId = store2.getState().activeThreadId;
-    if (!threadId) return;
+  async function deleteQueued(messageId) {
+    const { activeThreadId: threadId, activeProjectId: projectId } = store2.getState();
+    const key = deletingKey(messageId);
+    if (!threadId || deletingQueuedMessages.has(key)) return;
     const wasEditing = editingMessageId === messageId;
     if (wasEditing) stopEditing();
-    removeQueuedMessage(store2, threadId, messageId);
-    if (wasEditing) {
-      setQueuePaused(store2, threadId, false);
-      drainMessageQueue(store2, api2, threadId);
+    deletingQueuedMessages.add(key);
+    renderQueuedPanel(threadId);
+    try {
+      await deleteQueuedMessage(store2, api2, threadId, messageId);
+      if (wasEditing && store2.getState().activeProjectId === projectId) {
+        setQueuePaused(store2, threadId, false);
+        drainMessageQueue(store2, api2, threadId);
+      }
+    } catch (error) {
+      showToast(
+        `Could not delete queued message: ${ipcErrorMessage(error, "Please retry. The message remains held.")}`,
+        { variant: "error" }
+      );
+    } finally {
+      deletingQueuedMessages.delete(key);
+      const current = store2.getState().activeThreadId;
+      if (current) renderQueuedPanel(current);
     }
+  }
+  function deletionStatus(messageId) {
+    return deletingQueuedMessages.has(deletingKey(messageId)) ? el("div", { class: "message-queued-ui", role: "status" }, "Deleting\u2026") : null;
   }
   function releaseQueued(messageId) {
     const threadId = store2.getState().activeThreadId;
@@ -22456,6 +22687,18 @@ function mountConversation(root, store2, api2, options = {}) {
     return host;
   }
   function buildHeldActions(messageId) {
+    const deleting = deletionStatus(messageId);
+    if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const projectId = store2.getState().activeProjectId;
+    if (projectId && thread && queued && queuedSteeringIsBusy(store2, projectId, thread, queued)) {
+      return el(
+        "div",
+        { class: "message-queued-ui steering-pending", role: "status" },
+        "Waiting for the next agent step\u2026"
+      );
+    }
     const releaseBtn = el(
       "button",
       { class: "queued-action queued-release", type: "button" },
@@ -22474,7 +22717,7 @@ function mountConversation(root, store2, api2, options = {}) {
       "Delete"
     );
     deleteBtn.addEventListener("click", () => {
-      deleteQueued(messageId);
+      void deleteQueued(messageId);
     });
     return el(
       "div",
@@ -22490,6 +22733,23 @@ function mountConversation(root, store2, api2, options = {}) {
     );
   }
   function buildQueuedActions(messageId) {
+    const deleting = deletionStatus(messageId);
+    if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const steerBtn = el(
+      "button",
+      {
+        class: "queued-action queued-steer",
+        type: "button",
+        title: "Add this note at the next native agent step without interrupting the turn"
+      },
+      "Steer"
+    );
+    steerBtn.addEventListener("click", () => {
+      const threadId = store2.getState().activeThreadId;
+      if (threadId) void steerQueuedMessage(store2, api2, threadId, messageId);
+    });
     const editBtn = el("button", { class: "queued-action queued-edit", type: "button" }, "Edit");
     editBtn.addEventListener("click", () => {
       startEditing(messageId);
@@ -22509,7 +22769,7 @@ function mountConversation(root, store2, api2, options = {}) {
       "Delete"
     );
     deleteBtn.addEventListener("click", () => {
-      deleteQueued(messageId);
+      void deleteQueued(messageId);
     });
     return el(
       "div",
@@ -22520,11 +22780,14 @@ function mountConversation(root, store2, api2, options = {}) {
         buildQueuedModelPicker(messageId),
         editBtn,
         sendNowBtn,
+        ...thread && queued && canSteerQueuedMessage(thread, queued) ? [steerBtn] : [],
         deleteBtn
       )
     );
   }
   function buildQueuedEditor(messageId) {
+    const deleting = deletionStatus(messageId);
+    if (deleting) return deleting;
     const input = el("textarea", {
       class: "message-edit-input",
       rows: "3",
@@ -22570,7 +22833,7 @@ function mountConversation(root, store2, api2, options = {}) {
       "Delete"
     );
     deleteBtn.addEventListener("click", () => {
-      deleteQueued(messageId);
+      void deleteQueued(messageId);
     });
     const wrap2 = el(
       "div",
@@ -23148,7 +23411,7 @@ function mountConversation(root, store2, api2, options = {}) {
     if (result.omittedImages) {
       showToast("Resent without the original image.");
     } else if (result.droppedAttachments) {
-      showToast("Resent without the original attachments.");
+      showToast("Resent the saved prompt without attachment chips.");
     } else if (result.queued) {
       showToast("Resend queued behind the running turn.");
     }
@@ -24139,6 +24402,7 @@ var init_conversation = __esm({
     init_workspace_links();
     init_remote_artifact_images();
     init_parse_text_tool_calls();
+    init_prompt_placeholders2();
     init_acp_cursor_transport_noise();
     init_inline_visualization();
     init_message_model();
@@ -54099,6 +54363,7 @@ async function sendCodeBlockRunResult(store2, api2, result) {
       if (workingBriefChanged) setThreadWorkingBrief(store2, threadId, workingBrief);
       return true;
     }
+    if (machineResult === "cancelled") return false;
     addMessage(
       store2,
       threadId,
@@ -54192,6 +54457,8 @@ function mountNextStepHint(store2, api2, onChanged) {
     onChanged();
   }
   async function maybeFetchHint(threadId) {
+    const projectId = getThreadProjectId(store2, threadId);
+    if (!projectId) return;
     const exchange = lastExchange(store2, threadId);
     if (!exchange) {
       hintsByThread.delete(threadId);
@@ -54209,7 +54476,11 @@ function mountNextStepHint(store2, api2, onChanged) {
     }
     const token = nextFetchToken(threadId);
     try {
-      const text = await api2.agent.suggestNextStep(JSON.stringify(exchange.context));
+      const text = await api2.agent.suggestNextStep(
+        JSON.stringify(exchange.context),
+        projectId,
+        threadId
+      );
       if (token !== fetchTokens.get(threadId)) return;
       hintsByThread.set(threadId, { turnKey: exchange.turnKey, text });
     } catch {
@@ -54445,6 +54716,46 @@ var init_archive_media = __esm({
 });
 
 // src/renderer/attachments/handle-file-drop.ts
+function looksBinary(text, validEncoding = false) {
+  if (text.includes("\0")) return true;
+  if (validEncoding) return false;
+  let undecodable = 0;
+  for (let i2 = text.indexOf("\uFFFD"); i2 !== -1; i2 = text.indexOf("\uFFFD", i2 + 1)) {
+    undecodable += 1;
+  }
+  return undecodable * 10 > text.length;
+}
+function decodePickedText(bytes2) {
+  const encoding = bytes2[0] === 255 && bytes2[1] === 254 ? "utf-16le" : bytes2[0] === 254 && bytes2[1] === 255 ? "utf-16be" : "utf-8";
+  let valid = true;
+  try {
+    new TextDecoder(encoding, { fatal: true }).decode(bytes2, { stream: true });
+  } catch {
+    valid = false;
+  }
+  return { text: new TextDecoder(encoding).decode(bytes2), valid };
+}
+function recoverUtf16ReadAsUtf8(text) {
+  if (!text.startsWith("\uFFFD\uFFFD")) return text;
+  const body = text.slice(2);
+  if (body.length % 2 !== 0) return text;
+  const nulOffset = body.charCodeAt(1) === 0 ? 1 : 0;
+  for (let i2 = 0; i2 < body.length; i2 += 2) {
+    const code2 = body.charCodeAt(i2 + 1 - nulOffset);
+    if (body.charCodeAt(i2 + nulOffset) !== 0 || code2 === 0 || code2 > 127) return text;
+  }
+  return body.replaceAll("\0", "");
+}
+function refuseBinaryAttachment(name, inProject) {
+  const instead = inProject ? "It's already in the project, so mention its path and the agent can open it with its tools." : "Attach it inside a .zip, or copy it into the project and mention its path so the agent can open it with its tools.";
+  showToast(`Can't attach ${name} \u2014 it isn't a text file. ${instead}`, { variant: "error" });
+}
+function refuseOversizedPick(name, bytes2) {
+  showToast(
+    `Can't attach ${name} \u2014 at ${formatByteSize(bytes2)} it's too large to save with the conversation. Copy it into the project and mention its path so the agent can open it with its tools.`,
+    { variant: "error" }
+  );
+}
 function diskPathOf(file) {
   const path = window.copseFiles?.pathForFile(file) ?? "";
   return path === "" ? null : path;
@@ -54481,14 +54792,28 @@ async function attachWorkspacePath(path, handlers3, api2, workspaceRoot, owner) 
       handlers3.attachImage(dataUrl, imageMime);
       return;
     }
-    const content = await api2.fs.readFile(owner.projectId, owner.threadId, path);
-    const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null;
-    handlers3.attachFile({
-      path: relativePath === null || relativePath === "" ? path : relativePath,
-      content
-    });
+    await attachProjectText(path, name, handlers3, api2, workspaceRoot, owner);
   } catch {
   }
+}
+async function attachProjectText(path, name, handlers3, api2, workspaceRoot, owner) {
+  let read;
+  try {
+    read = await api2.fs.readFile(owner.projectId, owner.threadId, path);
+  } catch {
+    return false;
+  }
+  const content = recoverUtf16ReadAsUtf8(read);
+  if (looksBinary(content)) {
+    refuseBinaryAttachment(name, true);
+    return true;
+  }
+  const relativePath = workspaceRoot ? workspaceRelativePath(path, workspaceRoot) : null;
+  handlers3.attachFile({
+    path: relativePath === null || relativePath === "" ? path : relativePath,
+    content
+  });
+  return true;
 }
 async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = null) {
   const imageMime = file.type.startsWith("image/") ? file.type : imageMimeType(file.name);
@@ -54518,13 +54843,26 @@ async function attachDroppedFile(file, handlers3, api2, workspaceRoot, owner = n
     return;
   }
   const absPath = diskPathOf(file);
-  if (absPath && workspaceRoot) {
+  if (absPath && workspaceRoot && workspaceRelativePath(absPath, workspaceRoot) !== null) {
     await attachWorkspacePath(absPath, handlers3, api2, workspaceRoot, owner);
     return;
   }
   try {
-    const content = await file.text();
-    handlers3.attachFile({ path: absPath ?? file.name, content });
+    const head = decodePickedText(
+      new Uint8Array(await file.slice(0, MAX_TEXT_ATTACHMENT_BYTES).arrayBuffer())
+    );
+    if (looksBinary(head.text, head.valid)) {
+      refuseBinaryAttachment(file.name, false);
+      return;
+    }
+    if (file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+      if (absPath && owner) {
+        if (await attachProjectText(absPath, file.name, handlers3, api2, workspaceRoot, owner)) return;
+      }
+      refuseOversizedPick(file.name, file.size);
+      return;
+    }
+    handlers3.attachFile({ path: absPath ?? file.name, content: head.text });
   } catch {
   }
 }
@@ -54573,7 +54911,7 @@ function bindFileDropTarget(el2, getHandlers, api2, getContext) {
     el2.classList.remove("is-drop-target");
   };
 }
-var WORKSPACE_PATH_MIME, UNSUPPORTED_IMAGE_MESSAGE;
+var WORKSPACE_PATH_MIME, UNSUPPORTED_IMAGE_MESSAGE, MAX_TEXT_ATTACHMENT_BYTES;
 var init_handle_file_drop = __esm({
   "src/renderer/attachments/handle-file-drop.ts"() {
     init_video_media();
@@ -54581,9 +54919,11 @@ var init_handle_file_drop = __esm({
     init_unknown_value2();
     init_image_path();
     init_workspace_path();
+    init_file_bytes();
     init_toast();
     WORKSPACE_PATH_MIME = "application/x-copse-panel-path";
     UNSUPPORTED_IMAGE_MESSAGE = "Can't attach this image \u2014 its format isn't supported here. Save it as PNG or JPEG and try again.";
+    MAX_TEXT_ATTACHMENT_BYTES = 4 * 1024 * 1024;
   }
 });
 
@@ -55345,8 +55685,11 @@ function mountFooterBranchStatus(host, store2, api2) {
   function getActiveThread2() {
     return getThreadById(store2, store2.getState().activeThreadId);
   }
+  function canPickBaseBranch(thread) {
+    return isBlankThread(thread) && thread.gitBranch === void 0 && thread.worktree === void 0;
+  }
   function startBranch(thread) {
-    if (!isBlankThread(thread)) return void 0;
+    if (!canPickBaseBranch(thread)) return void 0;
     const picked = baseBranchByThread.get(thread.id);
     if (picked) return picked;
     if (thread.id !== store2.getState().activeThreadId) return void 0;
@@ -55365,7 +55708,7 @@ function mountFooterBranchStatus(host, store2, api2) {
   }
   function isPickerMode() {
     const thread = getActiveThread2();
-    return thread ? isBlankThread(thread) : false;
+    return thread ? canPickBaseBranch(thread) : false;
   }
   function readsCheckout() {
     const thread = getActiveThread2();
@@ -55771,7 +56114,7 @@ function mountFooterBranchStatus(host, store2, api2) {
   function pruneBaseBranches() {
     if (baseBranchByThread.size === 0) return;
     const blank = new Set(
-      store2.getState().threads.filter((thread) => isBlankThread(thread)).map((thread) => thread.id)
+      store2.getState().threads.filter((thread) => canPickBaseBranch(thread)).map((thread) => thread.id)
     );
     for (const threadId of baseBranchByThread.keys()) {
       if (!blank.has(threadId)) baseBranchByThread.delete(threadId);
@@ -55797,7 +56140,7 @@ function mountFooterBranchStatus(host, store2, api2) {
       const nextStatus = await api2.git.branchStatus(owner.projectId, owner.threadId, threadBranch);
       if (token !== refreshToken) return;
       status = nextStatus;
-      if (nextStatus.currentBranch === null) {
+      if (nextStatus.currentBranch === null || getActiveThread2()?.worktree) {
         const attachment = await readDetachedAttachment(owner);
         if (token !== refreshToken) return;
         nextDetached = attachment ? { ...attachment, threadId: owner.threadId } : null;
@@ -55982,7 +56325,7 @@ function mountFooterBranchStatus(host, store2, api2) {
     refresh: refreshNow,
     resolveBaseBranch: async (projectId, threadId) => {
       const thread = getThreadById(store2, threadId);
-      if (!thread || !isBlankThread(thread)) return void 0;
+      if (!thread || !canPickBaseBranch(thread)) return void 0;
       const picked = baseBranchByThread.get(threadId);
       if (picked) return picked;
       const loaded = threadId === store2.getState().activeThreadId && status !== null ? status : null;
@@ -58518,7 +58861,8 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     return {
       available: true,
       live,
-      defaultToContainer: !live && latest !== null && latest.isLastTurn && latest.runtimeId !== null,
+      // A live run is the thread's work in hand, so a follow-up goes to it.
+      defaultToContainer: live || latest !== null && latest.isLastTurn && latest.runtimeId !== null,
       runtimeId: latest?.runtimeId ?? activeRun()?.runtimeId ?? null
     };
   }
@@ -58526,12 +58870,7 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     const threadId = context.getActiveThreadId();
     const projectId = context.getActiveProjectId();
     if (!threadId || !projectId) return Promise.resolve(false);
-    if (isLive2(activeRun())) {
-      showToast("The container is still busy with the previous run; wait for it or stop it.", {
-        variant: "error"
-      });
-      return Promise.resolve(false);
-    }
+    if (isLive2(activeRun())) return followUpLive(threadId, prompt);
     const latest = latestOnActiveThread();
     if (!latest || latest.runtimeId === null) {
       showToast("This thread has no container run to continue.", { variant: "error" });
@@ -58548,6 +58887,26 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     dialog.open();
     renderDialog();
     return Promise.resolve(false);
+  }
+  async function followUpLive(threadId, prompt) {
+    try {
+      const taken = await api2.container.followUpRun(threadId, prompt);
+      if (taken) {
+        showToast("Sent to the running container; it runs once the current turn ends.", {
+          variant: "info",
+          durationMs: 6e3
+        });
+      } else {
+        showToast(
+          "The container run is not taking follow-ups right now; send it again once the run has finished to continue it.",
+          { variant: "error" }
+        );
+      }
+      return taken;
+    } catch (error) {
+      showErrorToast("Could not send the follow-up to the container run", error);
+      return false;
+    }
   }
   const usageFolded = /* @__PURE__ */ new Set();
   function settle(progress) {
@@ -58593,6 +58952,22 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     void adopt2(runtimeId, toolCallId);
   };
   document.addEventListener(CONTAINER_RUN_ADOPT_EVENT, onCardAdopt);
+  const onCardStop = (event) => {
+    if (!(event instanceof CustomEvent)) return;
+    const detail = event.detail;
+    if (!isRecord(detail)) return;
+    const runtimeId = detail["runtimeId"];
+    const run4 = [...runs.values()].find(
+      (candidate) => isLive2(candidate) && candidate.runtimeId === runtimeId
+    );
+    if (!run4) return;
+    void api2.container.stopRun(run4.threadId).then((progress) => {
+      if (progress) update(progress);
+    }).catch((error) => {
+      showErrorToast("Could not stop the container run", error);
+    });
+  };
+  document.addEventListener(CONTAINER_RUN_STOP_EVENT, onCardStop);
   function update(progress) {
     const previous = runs.get(progress.threadId);
     runs.set(progress.threadId, progress);
@@ -58657,6 +59032,7 @@ function mountContainerRunControl(api2, context, onStateChanged) {
     destroy: () => {
       unsubscribe();
       document.removeEventListener(CONTAINER_RUN_ADOPT_EVENT, onCardAdopt);
+      document.removeEventListener(CONTAINER_RUN_STOP_EVENT, onCardStop);
       stopElapsedClock();
       modelPicker?.destroy();
       modelPicker = null;
@@ -59859,14 +60235,12 @@ ${description}
     const target = containerRun.followUpTarget();
     targetSelect.hidden = !target.available;
     if (!target.available) return;
-    targetContainer.disabled = target.live;
-    targetContainer.textContent = target.live ? "To container (busy)" : "To container";
+    targetContainer.textContent = target.live ? "To the running container" : "To container";
     const key = `${getActiveThreadId() ?? ""}\0${target.runtimeId ?? ""}\0${target.live ? "live" : "settled"}`;
     if (key !== targetDefaultKey) {
       targetDefaultKey = key;
       targetSelect.value = target.defaultToContainer ? "container" : "thread";
     }
-    if (target.live && targetSelect.value === "container") targetSelect.value = "thread";
   }
   function updateState() {
     const running = isRunning();
@@ -60571,9 +60945,16 @@ ${description}
     const attachments = [
       ...inlineChips.flatMap((chip2) => {
         if (chip2.kind === "paste") {
-          return [{ kind: "paste", label: chip2.block.label, content: chip2.block.content }];
+          return [
+            {
+              kind: "paste",
+              label: chip2.block.label,
+              content: chip2.block.content,
+              placement: "inline"
+            }
+          ];
         }
-        return [{ kind: "thread", label: chip2.thread.label }];
+        return [{ kind: "thread", label: chip2.thread.label, placement: "inline" }];
       }),
       ...attachedFiles2.map((file) => ({
         kind: "file",
@@ -61415,9 +61796,9 @@ function isPopoutSeedEnvelope(seed) {
 }
 function registerPopoutSeedHandlers(mode, next) {
   handlers2.set(mode, next);
-  if (pendingSeeds2.has(mode)) {
-    const seed = pendingSeeds2.get(mode);
-    pendingSeeds2.delete(mode);
+  if (pendingSeeds.has(mode)) {
+    const seed = pendingSeeds.get(mode);
+    pendingSeeds.delete(mode);
     void next.apply(seed);
   }
   return () => {
@@ -61446,17 +61827,17 @@ async function applyPopoutSeed(mode, seed, store2) {
   }
   const handler = handlers2.get(mode);
   if (!handler) {
-    pendingSeeds2.set(mode, paneSeed);
+    pendingSeeds.set(mode, paneSeed);
     return;
   }
   await handler.apply(paneSeed);
 }
-var handlers2, pendingSeeds2;
+var handlers2, pendingSeeds;
 var init_pane_popout_seed = __esm({
   "src/renderer/popout/pane-popout-seed.ts"() {
     init_thread_helpers();
     handlers2 = /* @__PURE__ */ new Map();
-    pendingSeeds2 = /* @__PURE__ */ new Map();
+    pendingSeeds = /* @__PURE__ */ new Map();
   }
 });
 
@@ -73683,7 +74064,7 @@ ${output}` : "Terminal output: (none)"
     tab.naming = true;
     const renamedByUser = () => tab.renamed;
     try {
-      const title = await api2.agent.suggestTerminalTitle(text);
+      const title = await api2.agent.suggestTerminalTitle(text, tab.scopeProjectId, tab.scopeId);
       if (title && !renamedByUser()) {
         setTabLabel(tab, title);
         tab.autoNamed = true;
@@ -73808,6 +74189,10 @@ ${output}` : "Terminal output: (none)"
       }
     } catch (err) {
       if (!isTabOpen(tab)) return;
+      if (isConfirmationDeclined(err)) {
+        void removeTab(tab.id, { replace: false });
+        return;
+      }
       tab.pendingInput.length = 0;
       console.error("[terminals] could not start a shell:", err);
       tab.term.writeln(
@@ -74098,7 +74483,7 @@ ${output}` : "Terminal output: (none)"
     if (visible && terminalModeActive(store2)) void ensureSession(tab);
     return id;
   }
-  async function removeTab(tabId) {
+  async function removeTab(tabId, options) {
     const tab = tabs.get(tabId);
     if (!tab) return;
     tabs.delete(tabId);
@@ -74115,7 +74500,8 @@ ${output}` : "Terminal output: (none)"
       setActiveTab(lastRemaining.id);
     } else {
       activeTabId = null;
-      if (terminalModeActive(store2)) void ensureScopeTab({ automatic: true });
+      if (options?.replace !== false && terminalModeActive(store2))
+        void ensureScopeTab({ automatic: true });
     }
   }
   function onScopeSwitch() {
@@ -74279,6 +74665,11 @@ ${output}` : "Terminal output: (none)"
     store2.on("thread_checkout_changed", (threadId) => {
       void onThreadCheckoutChanged(threadId);
     }),
+    store2.on("request_full_access_terminal", () => {
+      void addTab({ activate: true, label: "Full-access terminal" }).then(() => {
+        store2.setState({ filesPaneOpen: true, rightPanelMode: "terminal" });
+      });
+    }),
     store2.on("request_terminal_command", (command2, options) => {
       void runCommandInNewShell(command2, options);
     }),
@@ -74330,6 +74721,7 @@ var xtermModules;
 var init_terminals_pane = __esm({
   "src/renderer/views/terminals-pane.ts"() {
     init_one_line_text();
+    init_confirmation_declined();
     init_xterm();
     init_helpers();
     init_icons();
@@ -79883,7 +80275,9 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
       result.append(emptyNote(accessStatus));
       return result;
     }
-    const decisions = accessGrants.decisions.filter((decision) => decision.verdict !== "observed");
+    const decisions = accessGrants.decisions.filter(
+      (decision) => decision.verdict !== "observed" && !isBrokerEffectKind(decision.kind)
+    );
     const recent = decisions.slice(-4).reverse();
     if (!recent.length) {
       result.append(emptyNote("No recorded decisions for this thread."));
@@ -80351,10 +80745,11 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
     for (const off of offs) off();
   };
 }
-var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN;
+var SECTION_TITLES, titlesKeys, CONTEXT_PANEL_HIDDEN, BROKER_EFFECT_KINDS, isBrokerEffectKind;
 var init_thread_context_panel = __esm({
   "src/renderer/views/thread-context-panel.ts"() {
     init_file_bytes();
+    init_member_of2();
     init_helpers();
     init_icons();
     init_store();
@@ -80383,6 +80778,8 @@ var init_thread_context_panel = __esm({
     };
     titlesKeys = /* @__PURE__ */ new WeakMap();
     CONTEXT_PANEL_HIDDEN = { thread: void 0, related: [] };
+    BROKER_EFFECT_KINDS = ["execution-grant", "credential-use", "network-access"];
+    isBrokerEffectKind = memberOf(BROKER_EFFECT_KINDS);
   }
 });
 
@@ -90784,8 +91181,20 @@ async function acceptThreadPrompt(store2, api2, command2) {
       messageId,
       payload: { content: command2.text },
       createdAt: Date.now(),
-      origin
+      origin,
+      ...command2.unattended === true ? { threadPromptGrantId: command2.id } : {}
     });
+    if (command2.unattended === true) {
+      await flushPendingThreadPersistence();
+      const activation = await api2.threadPrompts.activateGrant(command2.id, messageId);
+      if (activation === "rejected") {
+        await deleteQueuedMessage(store2, api2, threadId, messageId);
+        return {
+          ok: false,
+          error: "The isolated subthread prompt could not be activated safely."
+        };
+      }
+    }
     const queued = current.status === "running" || current.queuePaused === true;
     drainMessageQueue(store2, api2, threadId);
     const accepted = getThreadById(store2, threadId);
@@ -90824,6 +91233,7 @@ var init_thread_prompts = __esm({
     init_pending_submissions();
     init_message_queue();
     init_background_threads();
+    init_persistence();
   }
 });
 
@@ -91175,6 +91585,55 @@ function createTranscriptReducer(store2, hooks = {}) {
   const apply2 = (threadId, chunk) => {
     const st = get2(threadId);
     switch (chunk.type) {
+      case "steering_ready":
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const { nativeSteeringRunId: _old, ...rest } = current;
+          return chunk.runId === null ? rest : { ...rest, nativeSteeringRunId: chunk.runId };
+        });
+        store2.emit("threads_changed");
+        break;
+      case "steering_applied": {
+        if (st.msgId) store2.emit("message_done", st.msgId);
+        st.msgId = null;
+        st.toolSinceText = false;
+        st.currentText = "";
+        const thread = getThreadById(store2, threadId);
+        if (!thread?.messages.some((message2) => message2.id === chunk.messageId)) {
+          addMessage(store2, threadId, "user", chunk.text, void 0, void 0, {
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
+          });
+        } else {
+          setMessagePromptContent(
+            store2,
+            threadId,
+            chunk.messageId,
+            chunk.text,
+            void 0,
+            void 0,
+            chunk.promptRepresentation
+          );
+          store2.emit("message_done", chunk.messageId);
+        }
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const note = current.messages.find((message2) => message2.id === chunk.messageId);
+          const messages = current.messages.filter((message2) => message2.id !== chunk.messageId);
+          const pendingIds = new Set(current.pendingMessages?.map((item) => item.messageId));
+          let boundary = 0;
+          messages.forEach((message2, index) => {
+            if (!pendingIds.has(message2.id)) boundary = index + 1;
+          });
+          if (note) messages.splice(boundary, 0, note);
+          return {
+            ...current,
+            messages,
+            pendingMessages: (current.pendingMessages ?? []).filter(
+              (item) => item.messageId !== chunk.messageId
+            )
+          };
+        });
+        break;
+      }
       case "machine_turn_start": {
         patchThreadAnywhere(store2, threadId, (thread) => {
           if (thread.interruptedTurnAt === void 0) return thread;
@@ -91194,11 +91653,45 @@ function createTranscriptReducer(store2, hooks = {}) {
           chunk.attachments,
           {
             origin: chunk.origin,
+            ...chunk.promptRepresentation !== void 0 ? { promptRepresentation: chunk.promptRepresentation } : {},
             ...chunk.startingCommit !== void 0 ? { startingCommit: chunk.startingCommit } : {},
             ...chunk.dirty !== void 0 ? { dirty: chunk.dirty } : {},
             ...id !== void 0 ? { id } : {}
           }
         );
+        break;
+      }
+      case "protected_human_turn_start": {
+        hooks.turnStarted?.(threadId);
+        setThreadStatus(store2, threadId, "running");
+        const thread = getThreadById(store2, threadId);
+        const existing = thread?.messages.find(
+          (message2) => message2.id === chunk.messageId && message2.role === "user"
+        );
+        const content = typeof chunk.content === "string" ? chunk.content : chunk.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+        const images = typeof chunk.content === "string" ? void 0 : chunk.content.filter((block) => block.type === "image").map((block) => block.dataUrl);
+        if (existing) {
+          const optimisticImages = existing.images ?? [];
+          const reviewedImages = images ?? [];
+          const exactTextOnlyDisplay = chunk.preserveOptimisticDisplay === true && existing.content === content && (existing.attachments?.length ?? 0) === 0 && optimisticImages.length === reviewedImages.length && optimisticImages.every((image, index) => image === reviewedImages[index]);
+          if (chunk.preserveOptimisticDisplay !== true || exactTextOnlyDisplay) {
+            setMessagePromptContent(
+              store2,
+              threadId,
+              existing.id,
+              content,
+              images,
+              chunk.attachments,
+              chunk.promptRepresentation
+            );
+          }
+          store2.emit("message_done", existing.id);
+        } else {
+          addMessage(store2, threadId, "user", content, images, chunk.attachments, {
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
+          });
+        }
         break;
       }
       case "text": {
@@ -91847,9 +92340,11 @@ function startAgentController(store2, api2) {
         thread.messages.map((message2) => message2.id),
         () => {
           patchThreadAnywhere(store2, thread.id, (current2) => {
+            const { nativeSteeringRunId: _staleRunId, ...runtimeBase } = current2;
             return {
-              ...current2,
+              ...source === "runtime" ? runtimeBase : current2,
               ...transcriptMeta(thread),
+              ...source === "runtime" && thread.nativeSteeringRunId !== void 0 ? { nativeSteeringRunId: thread.nativeSteeringRunId } : {},
               // A cold read can arrive while a queued dispatch awaits its grant,
               // or after that dispatch has been denied and restored as held.
               // Preserve that local status/interruption decision against an
@@ -91961,7 +92456,8 @@ function maybeSummarizeCommands(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestCommandSummary(commands);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestCommandSummary(commands, projectId, threadId) : null;
     } catch {
       summary = null;
     }
@@ -91983,7 +92479,8 @@ function maybeSummarizeToolTurn(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestToolTurnSummary(actions);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestToolTurnSummary(actions, projectId, threadId) : null;
     } catch {
       summary = null;
     }
@@ -92006,7 +92503,8 @@ function maybeSummarizeToolRun(store2, api2, threadId, msgId, st) {
   void (async () => {
     let summary;
     try {
-      summary = await api2.agent.suggestToolTurnSummary(actions);
+      const projectId = getThreadProjectId(store2, threadId);
+      summary = projectId ? await api2.agent.suggestToolTurnSummary(actions, projectId, threadId) : null;
     } catch {
       summary = null;
     }
@@ -93564,7 +94062,7 @@ var init_artifact_image_policy = __esm({
 
 // src/renderer/markdown/sanitizer-backend.ts
 function installSanitizerBackend() {
-  ready ??= isBrowserSanitizerSupported() ? Promise.resolve() : import("./sanitize-dompurify-NJDADAQX.js").then(({ dompurifyBackend }) => {
+  ready ??= isBrowserSanitizerSupported() ? Promise.resolve() : import("./sanitize-dompurify-CKBMAPSG.js").then(({ dompurifyBackend }) => {
     setDefaultConfig({ sanitizerBackend: dompurifyBackend });
   });
   return ready;
@@ -93579,7 +94077,7 @@ var init_sanitizer_backend = __esm({
 
 // src/renderer/markdown/highlighter-backend.ts
 function installHighlighterBackend() {
-  ready2 ??= import("./highlight-hljs-DTYTWOTE.js").then(
+  ready2 ??= import("./highlight-hljs-OW2OHJRG.js").then(
     ({ loadHighlightjs }) => loadHighlightjs().then((codeHighlighter) => {
       setDefaultConfig({ codeHighlighter });
     })
@@ -93748,7 +94246,7 @@ async function boot() {
   });
   api.menu.onShowTerminal(() => {
     ensureLayout();
-    openRightPanelWithWorkspace(store, api, "terminal");
+    store.emit("request_full_access_terminal");
   });
   api.menu.onShowChanges(() => {
     ensureLayout();
@@ -94040,18 +94538,13 @@ async function confirmDeleteThread() {
   })) {
     return;
   }
-  void api.agent.clearHistory(activeProjectId, activeThreadId);
-  const index = threads.findIndex((t) => t.id === activeThreadId);
-  const remaining = threads.filter((t) => t.id !== activeThreadId);
-  const newActive = remaining[Math.min(index, remaining.length - 1)]?.id ?? null;
-  store.setState({
-    threads: remaining,
-    activeThreadId: newActive,
-    openFile: null,
-    activeDiff: null,
-    stagedDiffs: []
-  });
-  store.emit("threads_changed");
+  try {
+    await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId);
+  } catch (error) {
+    if (!ipcErrorMessage(error, "Deletion failed").toLowerCase().includes("cancelled")) {
+      showErrorToast("Could not delete conversation", error);
+    }
+  }
 }
 function switchToPrevThread() {
   const prev = prevThreadId(store);
@@ -94125,6 +94618,8 @@ var init_main = __esm({
     init_best_value_default();
     init_provider_invalidation();
     init_persistence();
+    init_delete_thread();
+    init_ipc_error_message();
     init_perf();
     init_perf_autopilot();
     init_thread_hydration();

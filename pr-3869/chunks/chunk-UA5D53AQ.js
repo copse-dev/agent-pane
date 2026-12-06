@@ -1,7 +1,7 @@
 import {
   dompurifyBackend,
   init_sanitize_dompurify
-} from "./chunk-X6JZSFJR.js";
+} from "./chunk-D6VXI7H3.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-JSCSK6EX.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -21550,6 +21550,12 @@ var init_machine_dispatch = __esm({
   }
 });
 
+// src/shared/types/protected-prompt.ts
+var init_protected_prompt = __esm({
+  "src/shared/types/protected-prompt.ts"() {
+  }
+});
+
 // src/shared/types/external-sessions.ts
 var init_external_sessions = __esm({
   "src/shared/types/external-sessions.ts"() {
@@ -21578,6 +21584,7 @@ var init_types = __esm({
     init_automations();
     init_apple_development();
     init_machine_dispatch();
+    init_protected_prompt();
     init_external_sessions();
   }
 });
@@ -21668,6 +21675,7 @@ function createStore(initial) {
     composer_draft_flush: /* @__PURE__ */ new Set(),
     agent_task_selected: /* @__PURE__ */ new Set(),
     shell_tab_activated: /* @__PURE__ */ new Set(),
+    request_full_access_terminal: /* @__PURE__ */ new Set(),
     request_terminal_command: /* @__PURE__ */ new Set(),
     code_block_run_requested: /* @__PURE__ */ new Set(),
     code_block_run_finished: /* @__PURE__ */ new Set(),
@@ -23391,7 +23399,9 @@ function normalizeBlankThreads(store) {
 }
 function createThread(store, draftPrompt, options) {
   const activate2 = options?.activate ?? true;
-  const id = randomUUID();
+  const id = options?.id ?? randomUUID();
+  if (store.getState().threads.some((thread) => thread.id === id))
+    throw new Error("Thread identity is already in use");
   const defaultModel = store.getState().settings?.model;
   const threads = [
     {
@@ -23607,6 +23617,7 @@ function addMessage(store, threadId, role, content = "", images, attachments, op
     ...opts?.origin !== void 0 ? { origin: opts.origin } : {},
     ...opts?.startingCommit !== void 0 ? { startingCommit: opts.startingCommit } : {},
     ...opts?.dirty !== void 0 ? { dirty: opts.dirty } : {},
+    ...opts?.promptRepresentation !== void 0 ? { promptRepresentation: opts.promptRepresentation } : {},
     toolCalls: [],
     createdAt: Date.now()
   };
@@ -23745,6 +23756,27 @@ function setMessageContent(store, messageId, content) {
     m2.content = content;
   });
   store.emit("message_token", messageId, content);
+}
+function setMessagePromptContent(store, threadId, messageId, content, images, attachments, promptRepresentation) {
+  const existing = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId
+  );
+  if (!existing) return;
+  const message = { ...existing, content };
+  if (images === void 0) delete message.images;
+  else message.images = images;
+  if (attachments === void 0) delete message.attachments;
+  else message.attachments = attachments.map((attachment) => ({ ...attachment }));
+  if (promptRepresentation === void 0) delete message.promptRepresentation;
+  else message.promptRepresentation = promptRepresentation;
+  patchThreadAnywhere(store, threadId, (thread) => ({
+    ...thread,
+    messages: thread.messages.map(
+      (candidate) => candidate.id === messageId ? message : candidate
+    )
+  }));
+  store.emit("message_token", messageId, content);
+  store.emit("threads_changed");
 }
 function addMessageCanvasArtefact(store, messageId, artefact) {
   updateMessage(store, messageId, (message) => {
@@ -24432,11 +24464,18 @@ function afterThreadWrites(projectId, threadId, start) {
   const pending = writeChains.get(threadWriteKey(projectId, threadId));
   return pending ? pending.catch(() => void 0).then(start) : start();
 }
+function persistThreadMessageNow(api, projectId, threadId, message) {
+  return serializedWrite(
+    threadWriteKey(projectId, threadId),
+    () => api.threads.appendMessage(projectId, threadId, message)
+  );
+}
 function metaOf(thread) {
   const {
     messages: _messages,
     messagesLoaded: _messagesLoaded,
     hasSavedPlan: _hasSavedPlan,
+    nativeSteeringRunId: _nativeSteeringRunId,
     ...meta3
   } = thread;
   return meta3;
@@ -24537,7 +24576,8 @@ function queueThreadWrite(api, projectId, threadId, target) {
           }
           const creation = creations2.get(threadId) ?? { meta: previous ?? target.meta };
           creations2.set(threadId, creation);
-          await api.threads.create(projectId, { ...target.thread, ...target.meta });
+          const { nativeSteeringRunId: _nativeSteeringRunId, ...durableThread } = target.thread;
+          await api.threads.create(projectId, { ...durableThread, ...target.meta });
           threadCreated?.(projectId, threadId);
           submittedPatch = retryMetaPatch(creation.meta, target.meta, uncertain);
         } else {
@@ -24581,6 +24621,13 @@ function queueThreadWrite(api, projectId, threadId, target) {
         pendingThreadWrites.delete(projectId);
       }
     }
+  });
+}
+function persistThreadMetadataNow(api, projectId, thread) {
+  return queueThreadWrite(api, projectId, thread.id, {
+    kind: "save",
+    thread,
+    meta: metaOf(thread)
   });
 }
 function reconcileThreads(api, projectId, threads) {
@@ -24834,6 +24881,18 @@ async function loadPersistedThread(api, projectId, threadId) {
 }
 function awaitPendingThreadPersistence() {
   return activeAutosave?.whenIdle() ?? Promise.resolve();
+}
+function flushPendingThreadPersistence() {
+  return activeAutosave?.flush() ?? Promise.resolve();
+}
+function acknowledgeThreadDeletion(projectId, threadId) {
+  persistedMeta.get(projectId)?.delete(threadId);
+  const creations = unconfirmedCreates.get(projectId);
+  creations?.delete(threadId);
+  if (creations?.size === 0) unconfirmedCreates.delete(projectId);
+  const uncertainties = uncertainThreadWrites.get(projectId);
+  uncertainties?.delete(threadId);
+  if (uncertainties?.size === 0) uncertainThreadWrites.delete(projectId);
 }
 function afterPendingThreadPersistence(task) {
   queueMicrotask(() => {
@@ -27594,6 +27653,25 @@ var init_send_now_aborts = __esm({
 });
 
 // src/renderer/controller/message-queue.ts
+function steeringPersistenceKey(projectId, threadId, messageId) {
+  return `${projectId}\0${threadId}\0${messageId}`;
+}
+function beginSteeringPersistence(store, projectId, threadId, messageId) {
+  let inFlight2 = steeringPersistenceInFlight.get(store);
+  if (!inFlight2) {
+    inFlight2 = /* @__PURE__ */ new Set();
+    steeringPersistenceInFlight.set(store, inFlight2);
+  }
+  const key = steeringPersistenceKey(projectId, threadId, messageId);
+  inFlight2.add(key);
+  return () => {
+    inFlight2.delete(key);
+    if (inFlight2.size === 0) steeringPersistenceInFlight.delete(store);
+  };
+}
+function queuedSteeringIsBusy(store, projectId, thread, item) {
+  return steeringPersistenceInFlight.get(store)?.has(steeringPersistenceKey(projectId, thread.id, item.messageId)) === true || queuedSteeringIsPending(thread, item);
+}
 function isHeldMessage(item) {
   return item.autoDispatch === false;
 }
@@ -27688,7 +27766,23 @@ function finishPendingDispatch(store, threadId) {
 function hasPendingDispatch(store, threadId) {
   return (pendingDispatches.get(store)?.get(threadId) ?? 0) > 0;
 }
+function protectedHumanTurnDisplay(store, threadId, messageId) {
+  const message = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId && candidate.role === "user"
+  );
+  if (!message) return void 0;
+  return {
+    messageId,
+    snapshot: {
+      content: message.content,
+      ...message.attachments !== void 0 ? { attachments: message.attachments.map((attachment) => ({ ...attachment })) } : {}
+    }
+  };
+}
 function dispatchAgentRun(store, api, threadId, payload, queued) {
+  dispatchAgentRunWithCharge(store, api, threadId, payload, queued);
+}
+function dispatchAgentRunWithCharge(store, api, threadId, payload, queued, charge) {
   const { activeProjectId, backgroundThreads } = store.getState();
   const projectId = backgroundThreads.find((entry) => entry.thread.id === threadId)?.projectId ?? activeProjectId;
   if (!projectId) throw new Error("Cannot run thread without an owning project");
@@ -27705,20 +27799,42 @@ function dispatchAgentRun(store, api, threadId, payload, queued) {
   const runPayload = JSON.stringify(refreshAgentRunPayload(store, threadId, payload, queued?.model));
   const run = afterThreadWrites(projectId, threadId, async () => {
     const parentThreadId = queued ? subthreadParentOf(queued) : void 0;
+    const display = queued ? protectedHumanTurnDisplay(store, threadId, queued.messageId) : void 0;
     if (!queued || parentThreadId === void 0) {
-      await api.agent.run(projectId, threadId, runPayload);
+      const result = await api.agent.run(
+        projectId,
+        threadId,
+        runPayload,
+        void 0,
+        display,
+        queued?.mobilePromptGrantId
+      );
+      if (result === "cancelled") {
+        if (queued) holdCancelledProtectedPrompt(store, threadId, queued, charge);
+        else setThreadStatus(store, threadId, "idle");
+      }
       return;
     }
     const authorized = await api.threadPrompts?.canDispatch(projectId, parentThreadId, threadId).catch(() => false);
     if (authorized) {
       try {
-        await api.agent.run(projectId, threadId, runPayload, { parentThreadId });
+        const result = await api.agent.run(
+          projectId,
+          threadId,
+          runPayload,
+          {
+            parentThreadId,
+            ...queued.threadPromptGrantId !== void 0 ? { promptGrantId: queued.threadPromptGrantId } : {}
+          },
+          display
+        );
+        if (result === "cancelled") holdCancelledProtectedPrompt(store, threadId, queued, charge);
         return;
       } catch (err) {
         if (!isSubthreadPromptHeldError(err)) throw err;
       }
     }
-    holdQueuedPrompt(store, threadId, queued);
+    holdQueuedPrompt(store, threadId, queued, charge);
   });
   const refused = (err) => {
     const reason = sshThreadRefusal(err);
@@ -27736,11 +27852,11 @@ function dispatchAgentRun(store, api, threadId, payload, queued) {
   }
   void run.catch((err) => {
     if (refused(err)) {
-      holdQueuedPrompt(store, threadId, queued);
+      holdQueuedPrompt(store, threadId, queued, charge);
       return;
     }
     if (!isAgentTurnBusyError(err)) throw err;
-    requeueBusyMessage(store, api, threadId, queued);
+    requeueBusyMessage(store, api, threadId, queued, charge);
   }).finally(() => {
     finishPendingDispatch(store, threadId);
     if (getThreadById(store, threadId)?.status === "idle") {
@@ -27752,11 +27868,27 @@ function subthreadParentOf(item) {
   const operationId = item.origin?.kind === "machine" ? item.origin.operationId : "";
   return operationId.startsWith(SUBTHREAD_OPERATION_PREFIX) ? operationId.slice(SUBTHREAD_OPERATION_PREFIX.length) : void 0;
 }
-function holdQueuedPrompt(store, threadId, item) {
+function refundedQueuedBudget(thread, charge) {
+  if (!charge || charge.chargedCount <= 0) return {};
+  if (charge.kind === "cross-thread") {
+    if (thread.crossThreadPromptCounts?.[charge.scope] !== charge.chargedCount) return {};
+    return {
+      crossThreadPromptCounts: {
+        ...thread.crossThreadPromptCounts,
+        [charge.scope]: charge.chargedCount - 1
+      }
+    };
+  }
+  if (thread.currentEpoch !== charge.epoch) return {};
+  if (charge.kind === "legacy-cross-thread")
+    return thread.crossThreadPromptsUsed === charge.chargedCount ? { crossThreadPromptsUsed: charge.chargedCount - 1 } : {};
+  return thread.continuationUsed === charge.chargedCount ? { continuationUsed: charge.chargedCount - 1 } : {};
+}
+function holdQueuedPrompt(store, threadId, item, charge) {
   patchThreadAnywhere(store, threadId, (thread) => ({
     ...thread,
     status: "idle",
-    continuationUsed: Math.max(0, (thread.continuationUsed ?? 0) - 1),
+    ...refundedQueuedBudget(thread, charge),
     pendingMessages: [{ ...item, autoDispatch: false }, ...thread.pendingMessages ?? []],
     updatedAt: Date.now()
   }));
@@ -27764,32 +27896,45 @@ function holdQueuedPrompt(store, threadId, item) {
   store.emit("message_queued", threadId, item.messageId);
   store.emit("threads_changed");
 }
-function requeueBusyMessage(store, api, threadId, item) {
+function requeueBusyMessage(store, api, threadId, item, charge) {
   patchThreadAnywhere(store, threadId, (t2) => {
     const pending = t2.pendingMessages ?? [];
     if (pending.some((entry) => entry.messageId === item.messageId)) return t2;
     const requeued = { ...t2, pendingMessages: [item, ...pending], updatedAt: Date.now() };
-    if (isCrossThreadPrompt(item)) {
-      if (item.origin?.kind === "machine" && item.origin.crossThreadScope !== void 0) {
-        const scope = item.origin.crossThreadScope;
-        return {
-          ...requeued,
-          crossThreadPromptCounts: {
-            ...t2.crossThreadPromptCounts,
-            [scope]: Math.max(0, (t2.crossThreadPromptCounts?.[scope] ?? 0) - 1)
-          }
-        };
-      }
-      return {
-        ...requeued,
-        crossThreadPromptsUsed: Math.max(0, (t2.crossThreadPromptsUsed ?? 0) - 1)
-      };
-    }
-    return isMachineContinuation(item) && (t2.continuationUsed ?? 0) > 0 ? { ...requeued, continuationUsed: (t2.continuationUsed ?? 0) - 1 } : requeued;
+    return { ...requeued, ...refundedQueuedBudget(t2, charge) };
   });
   store.emit("message_queued", threadId, item.messageId);
   store.emit("threads_changed");
   if (getThreadById(store, threadId)?.status === "idle") drainMessageQueue(store, api, threadId);
+}
+function holdCancelledProtectedPrompt(store, threadId, item, charge) {
+  patchThreadAnywhere(store, threadId, (thread) => {
+    const pending = thread.pendingMessages ?? [];
+    const {
+      mobilePromptGrantId: _mobilePromptGrantId,
+      threadPromptGrantId: _threadPromptGrantId,
+      ...heldItem
+    } = item;
+    const held = pending.some((entry) => entry.messageId === item.messageId) ? pending.map((entry) => {
+      if (entry.messageId !== item.messageId) return entry;
+      const {
+        mobilePromptGrantId: _mobileGrant,
+        threadPromptGrantId: _threadGrant,
+        ...rest
+      } = entry;
+      return { ...rest, autoDispatch: false };
+    }) : [{ ...heldItem, autoDispatch: false }, ...pending];
+    return {
+      ...thread,
+      ...refundedQueuedBudget(thread, charge),
+      status: "idle",
+      pendingMessages: held,
+      updatedAt: Date.now()
+    };
+  });
+  syncAgentActivity(store, threadId, false);
+  store.emit("message_queued", threadId, item.messageId);
+  store.emit("threads_changed");
 }
 function enqueueUserMessage(store, threadId, item) {
   const queued = item.model !== void 0 || isMachineContinuation(item) ? item : {
@@ -27883,7 +28028,20 @@ function drainMessageQueue(store, api, threadId) {
   if (heldByCrossThreadBudget.length > 0)
     addMessage(store, threadId, "error", crossThreadBudgetHeldNote());
   store.emit("threads_changed");
-  if (next) dispatchAgentRun(store, api, threadId, next.payload, next);
+  if (next) {
+    let charge;
+    if (isCrossThreadPrompt(next)) {
+      const scope = next.origin?.kind === "machine" ? next.origin.crossThreadScope : void 0;
+      charge = scope === void 0 ? {
+        kind: "legacy-cross-thread",
+        chargedCount: crossThreadUsed,
+        epoch: thread.currentEpoch
+      } : { kind: "cross-thread", chargedCount: crossThreadCounts[scope] ?? 0, scope };
+    } else if (isMachineContinuation(next)) {
+      charge = { kind: "continuation", chargedCount: used, epoch: thread.currentEpoch };
+    }
+    dispatchAgentRunWithCharge(store, api, threadId, next.payload, next, charge);
+  }
 }
 function movePendingUserMessagesToEnd(messages, pending) {
   const messagesById = new Map(messages.map((message) => [message.id, message]));
@@ -27954,35 +28112,134 @@ function withPayloadText(content, text) {
     (block, index) => index === firstText && block.type === "text" ? { ...block, text } : block
   );
 }
-function updateQueuedMessageText(store, threadId, messageId, text) {
-  const thread = store.getState().threads.find((t2) => t2.id === threadId);
-  const item = thread?.pendingMessages?.find((p2) => p2.messageId === messageId);
-  if (!item) return;
-  const threads = store.getState().threads.map(
-    (t2) => t2.id !== threadId ? t2 : {
-      ...t2,
-      pendingMessages: (t2.pendingMessages ?? []).map(
-        (p2) => p2.messageId !== messageId ? p2 : {
-          ...p2,
-          payload: { ...p2.payload, content: withPayloadText(p2.payload.content, text) },
-          // Editing a hook-originated message keeps `kind: 'hook'` but
-          // flips `editedByUser` so the spine stays honest (decision 10).
-          ...p2.origin?.kind === "hook" ? { editedByUser: true } : {}
-        }
-      ),
-      updatedAt: Date.now()
-    }
+function replaceQueuedMessageText(store, projectId, threadId, messageId, text) {
+  patchQueuedMessageOwner(
+    store,
+    projectId,
+    threadId,
+    (current) => replaceQueuedMessageTextInThread(current, messageId, text)
   );
-  store.setState({ threads });
-  setMessageContent(store, messageId, text);
-  if (item.origin?.kind === "hook") {
-    const withEdit = store.getState().threads.map((t2) => ({
-      ...t2,
-      messages: t2.messages.map((m2) => m2.id !== messageId ? m2 : { ...m2, editedByUser: true })
-    }));
-    store.setState({ threads: withEdit });
+  store.emit("threads_changed");
+}
+function replaceQueuedMessageTextInThread(thread, messageId, text) {
+  const item = thread.pendingMessages?.find((pending) => pending.messageId === messageId);
+  if (!item) return thread;
+  const editedByUser = item.origin?.kind === "hook";
+  return {
+    ...thread,
+    pendingMessages: (thread.pendingMessages ?? []).map((pending) => {
+      if (pending.messageId !== messageId) return pending;
+      const {
+        mobilePromptGrantId: _mobilePromptGrantId,
+        threadPromptGrantId: _threadPromptGrantId,
+        ...editable
+      } = pending;
+      return {
+        ...editable,
+        payload: {
+          ...pending.payload,
+          content: withPayloadText(pending.payload.content, text)
+        },
+        // Editing a hook-originated message keeps `kind: 'hook'` but
+        // flips `editedByUser` so the spine stays honest (decision 10).
+        ...editedByUser ? { editedByUser: true } : {}
+      };
+    }),
+    messages: thread.messages.map(
+      (message) => message.id !== messageId ? message : { ...message, content: text, ...editedByUser ? { editedByUser: true } : {} }
+    ),
+    updatedAt: Date.now()
+  };
+}
+function updateQueuedMessageText(store, threadId, messageId, text) {
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return;
+  replaceQueuedMessageText(store, owner.projectId, threadId, messageId, text);
+}
+function patchQueuedMessageOwner(store, projectId, threadId, patch) {
+  const state = store.getState();
+  if (state.activeProjectId === projectId && state.threads.some((thread) => thread.id === threadId)) {
+    store.setState({
+      threads: state.threads.map((thread) => thread.id === threadId ? patch(thread) : thread)
+    });
+  } else {
+    store.setState({
+      backgroundThreads: state.backgroundThreads.map(
+        (entry) => entry.projectId === projectId && entry.thread.id === threadId ? { ...entry, thread: patch(entry.thread) } : entry
+      )
+    });
   }
   store.emit("threads_changed");
+}
+function getProjectThread(store, projectId, threadId) {
+  const state = store.getState();
+  if (state.activeProjectId === projectId) {
+    const active2 = state.threads.find((thread) => thread.id === threadId);
+    if (active2) return active2;
+  }
+  return state.backgroundThreads.find(
+    (entry) => entry.projectId === projectId && entry.thread.id === threadId
+  )?.thread;
+}
+function getQueuedMessageOwner(store, threadId, messageId) {
+  const state = store.getState();
+  const active2 = state.threads.find((thread) => thread.id === threadId);
+  const activeItem = active2?.pendingMessages?.find((item) => item.messageId === messageId);
+  if (state.activeProjectId && active2 && activeItem) {
+    return { projectId: state.activeProjectId, thread: active2, item: activeItem };
+  }
+  for (const entry of state.backgroundThreads) {
+    if (entry.thread.id !== threadId) continue;
+    const item = entry.thread.pendingMessages?.find(
+      (candidate) => candidate.messageId === messageId
+    );
+    if (item) return { projectId: entry.projectId, thread: entry.thread, item };
+  }
+  return void 0;
+}
+function withProjectMessage(thread, role, content) {
+  const message = {
+    id: globalThis.crypto.randomUUID(),
+    role,
+    content,
+    toolCalls: [],
+    createdAt: Date.now()
+  };
+  return {
+    ...thread,
+    messages: [...thread.messages, message],
+    updatedAt: Date.now()
+  };
+}
+async function deleteQueuedMessage(store, api, threadId, messageId) {
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return;
+  const { projectId } = owner;
+  patchQueuedMessageOwner(store, projectId, threadId, (current) => ({
+    ...current,
+    pendingMessages: (current.pendingMessages ?? []).map(
+      (item) => item.messageId === messageId ? { ...item, autoDispatch: false } : item
+    )
+  }));
+  await flushPendingThreadPersistence();
+  await afterThreadWrites(
+    projectId,
+    threadId,
+    () => api.threads.deleteQueuedMessage(projectId, threadId, messageId)
+  );
+  if (store.getState().activeProjectId === projectId) {
+    removeQueuedMessage(store, threadId, messageId);
+  } else {
+    patchQueuedMessageOwner(store, projectId, threadId, (current) => {
+      const { pendingMessages: _removed, ...rest } = current;
+      const remaining = current.pendingMessages?.filter((item) => item.messageId !== messageId) ?? [];
+      return {
+        ...rest,
+        messages: current.messages.filter((message) => message.id !== messageId),
+        ...remaining.length ? { pendingMessages: remaining } : {}
+      };
+    });
+  }
 }
 function removeQueuedMessage(store, threadId, messageId) {
   const thread = store.getState().threads.find((t2) => t2.id === threadId);
@@ -28031,6 +28288,218 @@ function prioritizeQueuedMessage(store, api, threadId, messageId) {
     drainMessageQueue(store, api, threadId);
   }
 }
+function queuedSteeringIsPending(thread, item) {
+  return thread.status === "running" && thread.nativeSteeringRunId !== void 0 && item.steeringRequested === thread.nativeSteeringRunId;
+}
+function canSteerQueuedMessage(thread, item) {
+  return thread.status === "running" && !!thread.nativeSteeringRunId && !queuedSteeringIsPending(thread, item) && item.origin === void 0 && typeof item.payload.content === "string" && item.payload.content.trim().length > 0 && item.payload.content.length <= 16e3 && (item.payload.invokedSkills?.length ?? 0) === 0 && item.payload.invokedAgent === void 0;
+}
+async function steerQueuedMessage(store, api, threadId, messageId) {
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || !canSteerQueuedMessage(owner.thread, owner.item)) return;
+  const { item, projectId, thread } = owner;
+  const originalMessage = thread.messages.find((message) => message.id === messageId);
+  const runId = thread.nativeSteeringRunId;
+  if (!runId) return;
+  let sourceSnapshot = thread;
+  let sourceAvailable = true;
+  const hasCapturedPending = (candidate) => {
+    const pending = candidate.pendingMessages?.find((entry) => entry.messageId === messageId);
+    const snapshotPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId
+    );
+    const payload = pending && JSON.stringify(pending.payload);
+    return candidate.createdAt === thread.createdAt && pending?.createdAt === item.createdAt && (payload === JSON.stringify(item.payload) || payload === (snapshotPending && JSON.stringify(snapshotPending.payload)));
+  };
+  const hasCapturedNote = (candidate) => {
+    const message = candidate.messages.find((entry) => entry.id === messageId);
+    const snapshotMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId);
+    const messageContent = message?.content;
+    return hasCapturedPending(candidate) && messageContent !== void 0 && (messageContent === originalMessage?.content || messageContent === snapshotMessage?.content);
+  };
+  const withCapturedNote = (candidate) => {
+    const capturedMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId);
+    const capturedPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId
+    );
+    if (!capturedMessage || !capturedPending) return candidate;
+    const pendingMessages = candidate.pendingMessages?.map(
+      (entry) => entry.messageId === messageId ? capturedPending : entry
+    );
+    return {
+      ...candidate,
+      messages: candidate.messages.map(
+        (entry) => entry.id === messageId ? capturedMessage : entry
+      ),
+      ...pendingMessages ? { pendingMessages } : {}
+    };
+  };
+  const patchSource = (patch) => {
+    if (!sourceAvailable) return;
+    const live = getProjectThread(store, projectId, threadId);
+    if (live) {
+      if (!hasCapturedNote(live)) {
+        sourceAvailable = false;
+        return;
+      }
+      sourceSnapshot = patch(withCapturedNote(live));
+      patchQueuedMessageOwner(store, projectId, threadId, () => sourceSnapshot);
+      return;
+    }
+    sourceSnapshot = patch(sourceSnapshot);
+  };
+  const refreshSourceAfterHostWait = async () => {
+    const live = getProjectThread(store, projectId, threadId);
+    if (live) {
+      if (!hasCapturedNote(live)) return false;
+      sourceSnapshot = live;
+      return true;
+    }
+    try {
+      const persisted = await loadPersistedThread(api, projectId, threadId);
+      if (!persisted || !hasCapturedPending(persisted)) return false;
+      const messages = await api.threads.loadMessages(projectId, threadId);
+      const hydrated = {
+        ...persisted,
+        messages,
+        messagesLoaded: true
+      };
+      if (!hasCapturedNote(hydrated)) return false;
+      sourceSnapshot = hydrated;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const finishPersistence = beginSteeringPersistence(store, projectId, threadId, messageId);
+  const persistMetadata = async () => {
+    if (!sourceAvailable) throw new Error("The steering note source thread is no longer available");
+    await persistThreadMetadataNow(api, projectId, sourceSnapshot);
+  };
+  try {
+    patchSource((current) => ({
+      ...current,
+      pendingMessages: (current.pendingMessages ?? []).map(
+        (entry) => entry.messageId === messageId ? { ...entry, autoDispatch: false, steeringRequested: runId } : entry
+      )
+    }));
+    store.emit("threads_changed");
+    try {
+      await persistMetadata();
+      const result = await afterThreadWrites(
+        projectId,
+        threadId,
+        () => api.agent.steer(projectId, threadId, messageId, runId)
+      );
+      sourceAvailable = await refreshSourceAfterHostWait();
+      if (!sourceAvailable) return;
+      if (result.state === "applied") {
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).filter(
+            (entry) => entry.messageId !== messageId
+          )
+        }));
+        store.emit("threads_changed");
+        return;
+      }
+      if (result.draft !== void 0) {
+        const draft = result.draft;
+        patchSource((current) => replaceQueuedMessageTextInThread(current, messageId, draft));
+      }
+      try {
+        if (result.draft !== void 0) {
+          const message = sourceSnapshot.messages.find((candidate) => candidate.id === messageId);
+          if (!message) throw new Error("The interrupted steering note is no longer available");
+          await persistThreadMessageNow(api, projectId, threadId, message);
+        }
+      } catch (error62) {
+        if (result.draft !== void 0 && originalMessage) {
+          const { steeringRequested: _requested, ...originalHeld } = item;
+          patchSource((current) => ({
+            ...current,
+            messages: current.messages.map(
+              (message) => message.id === messageId ? originalMessage : message
+            ),
+            pendingMessages: (current.pendingMessages ?? []).map(
+              (entry) => entry.messageId === messageId ? { ...originalHeld, autoDispatch: false, steeringRequested: runId } : entry
+            ),
+            updatedAt: Date.now()
+          }));
+          store.emit("threads_changed");
+          try {
+            await persistThreadMessageNow(api, projectId, threadId, originalMessage);
+          } catch {
+          }
+        }
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+            if (entry.messageId !== messageId) return entry;
+            const { steeringRequested: _requested, ...held } = entry;
+            return held;
+          })
+        }));
+        store.emit("threads_changed");
+        try {
+          await persistMetadata();
+        } catch {
+        }
+        patchSource(
+          (current) => withProjectMessage(
+            current,
+            "error",
+            ipcErrorMessage(error62, "Steering failed. Your note remains held.")
+          )
+        );
+        return;
+      }
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry;
+          const { steeringRequested: _requested, ...held } = entry;
+          return held;
+        })
+      }));
+      store.emit("threads_changed");
+      await persistMetadata();
+      patchSource(
+        (current) => withProjectMessage(
+          current,
+          "error",
+          result.draft === void 0 ? "Your steering note was not delivered. It remains held for you to release or edit." : "The turn ended during review. Your edits were saved as a held note; Release will open a new protected review."
+        )
+      );
+    } catch (error62) {
+      sourceAvailable = await refreshSourceAfterHostWait();
+      if (!sourceAvailable) return;
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry;
+          const { steeringRequested: _requested, ...held } = entry;
+          return held;
+        })
+      }));
+      store.emit("threads_changed");
+      try {
+        await persistMetadata();
+      } catch {
+      }
+      patchSource(
+        (current) => withProjectMessage(
+          current,
+          "error",
+          ipcErrorMessage(error62, "Steering failed. Your note remains held.")
+        )
+      );
+    }
+  } finally {
+    finishPersistence();
+    store.emit("threads_changed");
+  }
+}
 function enqueueHookMessage(store, api, threadId, input2) {
   const thread = store.getState().threads.find((t2) => t2.id === threadId);
   if (!thread) return;
@@ -28053,9 +28522,11 @@ function enqueueHookMessage(store, api, threadId, input2) {
   else drainMessageQueue(store, api, threadId);
 }
 function releaseHeldMessage(store, api, threadId, messageId) {
-  const thread = store.getState().threads.find((t2) => t2.id === threadId);
+  const state = store.getState();
+  const thread = state.threads.find((t2) => t2.id === threadId);
   const item = thread?.pendingMessages?.find((p2) => p2.messageId === messageId);
-  if (!thread || !item) return;
+  if (!state.activeProjectId || !thread || !item || queuedSteeringIsBusy(store, state.activeProjectId, thread, item))
+    return;
   const epoch = newEpoch();
   const threads = store.getState().threads.map((t2) => {
     if (t2.id !== threadId) return t2;
@@ -28083,7 +28554,7 @@ function releaseHeldMessage(store, api, threadId, messageId) {
   store.emit("threads_changed");
   prioritizeQueuedMessage(store, api, threadId, messageId);
 }
-var pendingDispatches, SUBTHREAD_OPERATION_PREFIX;
+var steeringPersistenceInFlight, pendingDispatches, SUBTHREAD_OPERATION_PREFIX;
 var init_message_queue = __esm({
   "src/renderer/controller/message-queue.ts"() {
     init_lm_studio_defaults();
@@ -28099,6 +28570,8 @@ var init_message_queue = __esm({
     init_thread_prompt();
     init_send_now_aborts();
     init_persistence();
+    init_ipc_error_message();
+    steeringPersistenceInFlight = /* @__PURE__ */ new WeakMap();
     pendingDispatches = /* @__PURE__ */ new WeakMap();
     SUBTHREAD_OPERATION_PREFIX = "subthread:";
   }
@@ -28132,6 +28605,19 @@ var init_project_view_state = __esm({
       rightPanelSplitMode: null,
       panelTab: "file"
     };
+  }
+});
+
+// src/renderer/confirmation-declined.ts
+function isConfirmationDeclined(err) {
+  return /\bwas not confirmed\.?$/.test(
+    unwrapIpcErrorText(errorMessage(err)).replace(/^\w*Error:\s*/, "")
+  );
+}
+var init_confirmation_declined = __esm({
+  "src/renderer/confirmation-declined.ts"() {
+    init_errors4();
+    init_ipc_error_message();
   }
 });
 
@@ -29191,21 +29677,10 @@ async function createNewProject(store, api) {
 }
 async function offerProjectTrust(api, root) {
   try {
-    if (await api.workspace.isTrusted()) return;
-    const unsandboxedHooks = await api.workspace.unsandboxedProjectHooks(root).catch(() => []);
-    const { confirmProjectTrust } = await import("./workspace-trust-consent-IF5AN4PG.js");
-    const confirmed = await confirmProjectTrust({
-      projectName: basename(root),
-      unsandboxedHooks,
-      lead: "Copse keeps new projects untrusted and asks before running their commands. Only trust a folder whose contents you wrote or have reviewed.",
-      cancelLabel: "Not now",
-      // Nobody asked for this dialog, so Enter must not grant trust.
-      focusCancel: true
-    });
-    if (!confirmed || await api.workspace.get() !== root) return;
+    if (await api.workspace.get() !== root || await api.workspace.isTrusted()) return;
     await api.workspace.setTrusted(true, root);
   } catch (err) {
-    showErrorToast("Could not trust project", err);
+    if (!isConfirmationDeclined(err)) showErrorToast("Could not trust project", err);
   }
 }
 function lastProjectDirectory(store) {
@@ -29226,7 +29701,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-V2WZFFYP.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-NPLWWIKC.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -29307,6 +29782,7 @@ var init_projects = __esm({
     init_message_queue();
     init_project_view_state();
     init_toast();
+    init_confirmation_declined();
     init_sidebar_thread();
     init_background_threads();
     init_workspace_connection_error();
@@ -29528,8 +30004,8 @@ function classifyAutomationFailureMessage(message) {
   if (/worktree|checkout|isolated/i.test(message)) return "worktree-failed";
   return "unknown";
 }
-function isApprovalStalled(since, now) {
-  return since !== null && now - since >= AUTOMATION_APPROVAL_STALL_MS;
+function isApprovalStalled(since2, now) {
+  return since2 !== null && now - since2 >= AUTOMATION_APPROVAL_STALL_MS;
 }
 var DESCRIPTIONS, AUTOMATION_APPROVAL_STALL_MS;
 var init_automation_failure = __esm({
@@ -31984,10 +32460,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 18.9,
+          value: 19,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "QwQ-32B-Preview": [
@@ -32054,10 +32530,10 @@ var init_model_intellect_generated = __esm({
       ],
       "agnes-2-5-pro-theta": [
         {
-          value: 24,
+          value: 24.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "agnes-3-0-flash": [
@@ -32480,10 +32956,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         },
         {
-          value: 49.2,
+          value: 49.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-1-high": [
@@ -32544,18 +33020,18 @@ var init_model_intellect_generated = __esm({
       ],
       "claude-fable-5-2": [
         {
-          value: 64.6,
+          value: 64.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-2-high": [
         {
-          value: 61.8,
+          value: 61.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-2-low": [
@@ -32568,10 +33044,10 @@ var init_model_intellect_generated = __esm({
       ],
       "claude-fable-5-2-medium": [
         {
-          value: 56.4,
+          value: 56.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-fable-5-2-xhigh": [
@@ -32612,10 +33088,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 29.9,
+          value: 30,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-haiku-5-5-low": [
@@ -32848,10 +33324,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 48.2,
+          value: 48.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-opus-5-5-xhigh": [
@@ -32862,10 +33338,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 57.4,
+          value: 57.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-opus-5-high": [
@@ -32988,10 +33464,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 54.5,
+          value: 54.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-sonnet-5-5-high": [
@@ -33030,10 +33506,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 30.8,
+          value: 30.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-sonnet-5-5-xhigh": [
@@ -33552,18 +34028,18 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 32.6,
+          value: 32.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "deepseek-v4-1-flash-1017-high": [
         {
-          value: 28.6,
+          value: 28.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "deepseek-v4-1-flash-1017-non-reasoning": [
@@ -33882,6 +34358,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'ernie-5-0-thinking-preview', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "ernie-5-5-flash": [
+        {
+          value: 31.3,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'ernie-5-5-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "exaone-4-0-1-2b": [
@@ -34534,10 +35018,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 30.8,
+          value: 30.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-3-8-flash-low": [
@@ -34632,26 +35116,26 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 50.4,
+          value: 50.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-argon-medium": [
         {
-          value: 47.6,
+          value: 47.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-carbon": [
         {
-          value: 60,
+          value: 60.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-carbon-low": [
@@ -34664,26 +35148,26 @@ var init_model_intellect_generated = __esm({
       ],
       "gemini-4-carbon-medium": [
         {
-          value: 58.3,
+          value: 58.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-hydrogen": [
         {
-          value: 53.9,
+          value: 54.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-hydrogen-high": [
         {
-          value: 50.8,
+          value: 51,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-hydrogen-low": [
@@ -34696,26 +35180,26 @@ var init_model_intellect_generated = __esm({
       ],
       "gemini-4-hydrogen-medium": [
         {
-          value: 41.2,
+          value: 41.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-neon": [
         {
-          value: 61.4,
+          value: 61.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-neon-high": [
         {
-          value: 59.6,
+          value: 59.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-neon-low": [
@@ -34872,6 +35356,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'gemma-4-26b-a4b', fetched 2026-09-11",
           asOf: "2026-09-11"
+        },
+        {
+          value: 4,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemma-4-26b-a4b', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemma-4-26b-a4b-non-reasoning": [
@@ -35202,10 +35692,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 31.7,
+          value: 31.6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "glm-5-3-flash": [
@@ -35222,10 +35712,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 27.8,
+          value: 27.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "glm-5-3-low": [
@@ -36032,10 +36522,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 32.3,
+          value: 32.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-5-6-terra-high": [
@@ -36320,10 +36810,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 54.6,
+          value: 54.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-sol-high": [
@@ -36376,10 +36866,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 52.5,
+          value: 52.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra": [
@@ -36390,10 +36880,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 51.3,
+          value: 51.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra-high": [
@@ -36404,10 +36894,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 42.4,
+          value: 42.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra-low": [
@@ -36432,10 +36922,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 38.2,
+          value: 38.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-1-terra-non-reasoning": [
@@ -36468,18 +36958,18 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-astra": [
         {
-          value: 62.1,
+          value: 62.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-astra-high": [
         {
-          value: 60.1,
+          value: 60.3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-astra-low": [
@@ -36500,10 +36990,10 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-astra-xhigh": [
         {
-          value: 61.6,
+          value: 61.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-sol": [
@@ -36516,10 +37006,10 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-sol-high": [
         {
-          value: 54.9,
+          value: 54.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-sol-low": [
@@ -36532,18 +37022,18 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-sol-medium": [
         {
-          value: 52.7,
+          value: 52.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-2-sol-xhigh": [
         {
-          value: 55.7,
+          value: 55.6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra": [
@@ -36568,10 +37058,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 54.8,
+          value: 54.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra-low": [
@@ -36582,10 +37072,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 43.3,
+          value: 43.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra-medium": [
@@ -36596,10 +37086,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 51.6,
+          value: 51.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-astra-non-reasoning": [
@@ -36618,10 +37108,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 55.3,
+          value: 55.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-luna": [
@@ -36646,10 +37136,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 21.4,
+          value: 21.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-luna-low": [
@@ -36716,10 +37206,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 44.2,
+          value: 44.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gpt-6-sol-high": [
@@ -37318,10 +37808,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 35.5,
+          value: 35.4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "grok-4-7-high": [
@@ -37606,10 +38096,10 @@ var init_model_intellect_generated = __esm({
       ],
       "inkling-2-small": [
         {
-          value: 30.6,
+          value: 30.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "inkling-high": [
@@ -37762,10 +38252,10 @@ var init_model_intellect_generated = __esm({
       ],
       "joyai-vl": [
         {
-          value: 28,
+          value: 27.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "jt-35b-flash": [
@@ -38188,10 +38678,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 46.5,
+          value: 46.6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "kimi-k3-low": [
@@ -38478,10 +38968,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 29.6,
+          value: 29.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "ling-3-1-flash-1019": [
@@ -38990,6 +39480,14 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         }
       ],
+      "midm-k-3-0-pro": [
+        {
+          value: 10.6,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'midm-k-3-0-pro', fetched 2026-12-01",
+          asOf: "2026-12-01"
+        }
+      ],
       "mimo-v2-0206": [
         {
           value: 34,
@@ -39054,10 +39552,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 26.7,
+          value: 26.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "mimo-v2-6-pro": [
@@ -39442,10 +39940,10 @@ var init_model_intellect_generated = __esm({
       ],
       "mistral-large-4-preview": [
         {
-          value: 25.3,
+          value: 25.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "mistral-medium": [
@@ -39734,18 +40232,18 @@ var init_model_intellect_generated = __esm({
       ],
       "muse-ember": [
         {
-          value: 36,
+          value: 36.1,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-ember-xhigh": [
         {
-          value: 34.1,
+          value: 34.2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-glimmer": [
@@ -39854,10 +40352,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 43.6,
+          value: 43.7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-wonder-full": [
@@ -39868,10 +40366,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 50.1,
+          value: 49.9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "muse-wonder-high": [
@@ -40648,6 +41146,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'pixtral-large-2411', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "quasar-1-2-358b": [
+        {
+          value: 23.1,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'quasar-1-2-358b', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "quasar-438b": [
@@ -41550,10 +42056,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 28.6,
+          value: 28.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "qwen3-8-max": [
@@ -41908,10 +42414,10 @@ var init_model_intellect_generated = __esm({
       ],
       "qwen4-max": [
         {
-          value: 42.9,
+          value: 42.8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "qwq-32b": [
@@ -42342,10 +42848,18 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
+          value: 40.4,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-12-01",
+          asOf: "2026-12-01"
+        }
+      ],
+      "step-5-preview": [
+        {
           value: 28.5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'step-5-preview', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "tencent-hy4": [
@@ -47034,6 +47548,13 @@ function createSshWorkspaceSection(api, opts = {}) {
     });
     return box;
   }
+  function machineNote() {
+    return el(
+      "p",
+      { class: "field-hint ssh-host-machine-note" },
+      "Copse machine. Turns here need this computer for now, because the machine can only reach GitHub. Tear it down under Copse machines below."
+    );
+  }
   let renderGeneration = 0;
   async function renderHosts(signal) {
     if (signal?.aborted) return;
@@ -47068,7 +47589,13 @@ function createSshWorkspaceSection(api, opts = {}) {
       const summary = el(
         "div",
         { class: "ssh-host-summary" },
-        el("div", {}, el("strong", {}, host.label), `: ${target}`),
+        el(
+          "div",
+          {},
+          el("strong", {}, host.label),
+          `: ${target}`,
+          ...host.copseMachineId ? [el("span", { class: "ssh-host-machine-badge" }, " \xB7 Copse machine")] : []
+        ),
         el(
           "div",
           {
@@ -47096,14 +47623,26 @@ function createSshWorkspaceSection(api, opts = {}) {
         });
         actions.append(forget);
       }
-      actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
+      if (!host.copseMachineId)
+        actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
       const keys = keyState.get(host.id);
-      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false));
+      row.append(
+        summary,
+        actions,
+        host.copseMachineId ? machineNote() : hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false)
+      );
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
       row.querySelector(".ssh-host-delete")?.addEventListener("click", () => {
-        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(() => persistHosts(removeHost(list, host.id)));
+        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(
+          async () => persistHosts(
+            removeHost(
+              parseSshWorkspaceHosts(await api.settings.get("sshWorkspaceHosts")),
+              host.id
+            )
+          )
+        );
       });
       hostList.append(row);
     }
@@ -47217,6 +47756,182 @@ var init_ssh_workspace_section = __esm({
     init_ssh_host_fields();
     init_ssh_host_helpers();
     HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
+  }
+});
+
+// src/renderer/views/setup/copse-machines-section.ts
+function machineStateText(machine, docker) {
+  if (machine.state === "starting" || machine.state === "failed") return STATE_TEXT[machine.state];
+  if (!docker) return "Docker is not running";
+  if (machine.worker === null || machine.gateway === null)
+    return "Its containers are gone. Tear it down to remove the rest";
+  if (machine.state === "running" && (machine.worker !== "running" || machine.gateway !== "running"))
+    return `Running, containers ${machine.worker} and ${machine.gateway}`;
+  return STATE_TEXT[machine.state];
+}
+function since(createdAt, now) {
+  const minutes = Math.max(0, Math.round((now - createdAt) / 6e4));
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  return `${String(hours)} h ${String(minutes % 60)} min`;
+}
+function createCopseMachinesSection(api, opts = {}) {
+  const status = el("div", { class: "copse-machine-status", role: "status" });
+  const list = el("div", { class: "copse-machine-list" });
+  const orphans = el("div", { class: "copse-machine-orphans" });
+  const start = el(
+    "button",
+    { type: "button", class: "ui-btn ui-btn-primary copse-machine-start" },
+    "Start a machine"
+  );
+  const root = el(
+    "fieldset",
+    { class: "copse-machines-section", "data-testid": "copse-machines", hidden: true },
+    el("legend", {}, "Copse machines"),
+    el(
+      "p",
+      { class: "settings-fieldset-desc" },
+      "A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now."
+    ),
+    list,
+    orphans,
+    el("div", { class: "provider-actions" }, start),
+    status
+  );
+  let busy = false;
+  const act = async (label, work) => {
+    if (busy) return;
+    busy = true;
+    setInlineStatus(status, "pending", label);
+    try {
+      const result = await work();
+      if (result.ok) status.replaceChildren();
+      else if (result.error !== "declined")
+        setInlineStatus(status, "error", result.error ?? "Failed");
+      else status.replaceChildren();
+    } finally {
+      busy = false;
+      opts.onChanged?.();
+      await refresh();
+    }
+  };
+  const row = (machine, view, now) => {
+    const state = machineStateText(machine, view.docker);
+    const actions = el("div", { class: "provider-actions" });
+    if (!view.enabled) {
+    } else if (machine.state === "running") {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-stop" },
+          "Stop"
+        )
+      );
+    } else if (machine.state === "stopped") {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-resume" },
+          "Start"
+        )
+      );
+    }
+    actions.append(
+      el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-danger copse-machine-teardown" },
+        "Tear down"
+      )
+    );
+    actions.querySelector(".copse-machine-stop")?.addEventListener("click", () => {
+      void act("Stopping\u2026", () => api.copseMachines.stop(machine.id));
+    });
+    actions.querySelector(".copse-machine-resume")?.addEventListener("click", () => {
+      void act("Starting\u2026", () => api.copseMachines.resume(machine.id));
+    });
+    actions.querySelector(".copse-machine-teardown")?.addEventListener("click", () => {
+      void act("Tearing down\u2026", () => api.copseMachines.teardown(machine.id));
+    });
+    return el(
+      "div",
+      { class: "copse-machine-row", "data-machine-id": machine.id },
+      el("strong", {}, `Copse machine ${machine.id} (Docker)`),
+      el(
+        "p",
+        { class: "field-hint" },
+        `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on 127.0.0.1:${String(machine.sshPort)}`
+      ),
+      ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
+      el("p", { class: "field-hint" }, `Allowed out: ${machine.egressRules.join(", ")}`),
+      actions
+    );
+  };
+  const render = (view) => {
+    root.hidden = !view.enabled && view.machines.length === 0;
+    if (root.hidden) return;
+    const now = Date.now();
+    list.replaceChildren(...view.machines.map((machine) => row(machine, view, now)));
+    start.hidden = !view.enabled;
+    start.disabled = busy || !view.enabled || !view.docker || view.machines.length > 0;
+    if (!view.enabled) {
+      if (!busy)
+        setInlineStatus(
+          status,
+          "warn",
+          "Copse machines are off in Settings \u2192 Experimental. This machine still runs until you tear it down."
+        );
+    } else if (!view.docker && !busy)
+      setInlineStatus(status, "error", "Docker is not running on this computer.");
+    orphans.replaceChildren();
+    if (view.orphans.length > 0) {
+      const button = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary copse-machine-orphans-teardown" },
+        "Tear them down"
+      );
+      button.addEventListener("click", () => {
+        void act("Tearing down\u2026", async () => {
+          for (const id of view.orphans) {
+            const result = await api.copseMachines.teardown(id);
+            if (!result.ok) return result;
+          }
+          return { ok: true };
+        });
+      });
+      orphans.append(
+        el(
+          "p",
+          { class: "field-hint" },
+          `Copse found ${String(view.orphans.length)} machine${view.orphans.length === 1 ? "" : "s"} on Docker it no longer tracks.`
+        ),
+        button
+      );
+    }
+  };
+  async function refresh(signal) {
+    const view = await api.copseMachines.view();
+    if (signal?.aborted) return;
+    render(view);
+  }
+  start.addEventListener("click", () => {
+    void act(
+      "Starting a machine. The first one builds its image, which takes a few minutes\u2026",
+      () => api.copseMachines.start()
+    );
+  });
+  return { root, refresh };
+}
+var STATE_TEXT;
+var init_copse_machines_section = __esm({
+  "src/renderer/views/setup/copse-machines-section.ts"() {
+    init_helpers();
+    init_inline_status();
+    STATE_TEXT = {
+      starting: "Starting",
+      running: "Running",
+      stopped: "Stopped",
+      failed: "Failed to start"
+    };
   }
 });
 
@@ -50859,7 +51574,7 @@ var init_about_section = __esm({
 });
 
 // src/renderer/views/setup/mobile-companion-section.ts
-function createMobileCompanionSection(api) {
+function createMobileCompanionSection(api, keepConnectedRow = null) {
   const status = el("span", { class: "mobile-companion-status" });
   const enabledInput = el("input", { type: "checkbox", name: "mobileCompanionEnabled" });
   const addressSelect = el("select", { name: "mobileCompanionAddress" });
@@ -51321,6 +52036,7 @@ function createMobileCompanionSection(api) {
   function applyState(state) {
     lastState = state;
     enabledInput.checked = state.enabled;
+    if (keepConnectedRow) keepConnectedRow.hidden = !state.enabled;
     renderAddresses(state);
     renderConnection(state);
     renderPublicName(state);
@@ -51405,9 +52121,10 @@ function createMobileCompanionSection(api) {
     el(
       "p",
       { class: "field-hint" },
-      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. Copse must stay open and this computer must stay awake."
+      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. This computer must stay awake, and Copse must stay open unless you keep the phone connected after it closes."
     ),
     el("label", { class: "checkbox-label" }, enabledInput, " Enable Mobile Companion"),
+    ...keepConnectedRow ? [keepConnectedRow] : [],
     el("label", {}, "Network ", addressSelect),
     addressHint,
     connectionInfo,
@@ -52815,8 +53532,13 @@ function createAcpAgentsSection(api, opts = {}) {
     formHost
   );
   async function persist(next) {
+    try {
+      await api.settings.set("registeredAcpAgents", next);
+    } catch (err) {
+      if (isConfirmationDeclined(err)) return;
+      throw err;
+    }
     agents = next;
-    await api.settings.set("registeredAcpAgents", agents);
     render();
   }
   async function scan() {
@@ -53261,6 +53983,7 @@ var AGENT_DATA_POLICY_URLS, ID_RE;
 var init_acp_agents_section = __esm({
   "src/renderer/views/setup/acp-agents-section.ts"() {
     init_acp_retention();
+    init_confirmation_declined();
     init_acp();
     init_acp_known_agents();
     init_helpers();
@@ -57125,6 +57848,110 @@ var init_security_section = __esm({
     init_production_targets2();
     init_lm_studio_defaults();
     init_environment_setup();
+  }
+});
+
+// src/shared/sandbox-read-access.ts
+function keepForProjectReadLabel(folderCount) {
+  return `Keep ${folderCount === 1 ? "this folder" : "these folders"} readable in every chat in this project`;
+}
+var SANDBOX_READ_TOOLCHAINS_SETTING, SANDBOX_READ_CACHES_SETTING, SANDBOX_READ_APPROVED_FOLDERS_SETTING, SANDBOX_READ_WORKSPACE_ONLY_SETTING, SANDBOX_READ_TOOLCHAINS_DEFAULT, SANDBOX_READ_CACHES_DEFAULT, SANDBOX_READ_APPROVED_FOLDERS_DEFAULT, SANDBOX_READ_WORKSPACE_ONLY_DEFAULT, SANDBOX_READ_FIXED_DENIALS, KEEP_FOR_PROJECT_READ_FOOTER;
+var init_sandbox_read_access = __esm({
+  "src/shared/sandbox-read-access.ts"() {
+    SANDBOX_READ_TOOLCHAINS_SETTING = "sandboxReadToolchains";
+    SANDBOX_READ_CACHES_SETTING = "sandboxReadCaches";
+    SANDBOX_READ_APPROVED_FOLDERS_SETTING = "sandboxReadApprovedFolders";
+    SANDBOX_READ_WORKSPACE_ONLY_SETTING = "sandboxReadWorkspaceOnly";
+    SANDBOX_READ_TOOLCHAINS_DEFAULT = true;
+    SANDBOX_READ_CACHES_DEFAULT = true;
+    SANDBOX_READ_APPROVED_FOLDERS_DEFAULT = true;
+    SANDBOX_READ_WORKSPACE_ONLY_DEFAULT = false;
+    SANDBOX_READ_FIXED_DENIALS = [
+      "~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.docker and other credential folders in your home folder",
+      "Keychains (~/Library/Keychains)",
+      "Copse\u2019s own folder (~/.copse): no folder inside it can be approved",
+      "Inside an approved folder: .env files, private keys (.pem, .key, .p8, id_*), .npmrc, .netrc and similar names, in any letter case. Their names still show in a listing"
+    ];
+    KEEP_FOR_PROJECT_READ_FOOTER = "Approve grants reads of the listed folders for the rest of this thread. Other paths ask again. Tick the box to keep them readable in every chat in this project instead, whichever approve button you press, including after a restart; remove one in Settings \u2192 Permissions \u2192 Sandbox read access. In a folder kept for the project, contained commands cannot open .env files, keys or other recognised credential names. Writes, installs, and network access are not approved.";
+  }
+});
+
+// src/renderer/views/settings/sandbox-read-section.ts
+function folderName(path) {
+  const parts = path.split("/").filter(Boolean);
+  return parts.at(-1) ?? path;
+}
+function createSandboxReadSection(form, api) {
+  const host = qsRequired(form, "#sandbox-read-folders-host");
+  const lockdown = inputControl(form, SANDBOX_READ_WORKSPACE_ONLY_SETTING);
+  const groups = [...form.querySelectorAll("input[data-sandbox-read-group]")];
+  const syncLockdown = () => {
+    for (const input2 of groups) input2.disabled = lockdown.checked;
+  };
+  lockdown.addEventListener("change", syncLockdown);
+  const render = (folders) => {
+    clear(host);
+    const projects = Object.entries(folders).filter(([, paths]) => paths.length > 0);
+    if (projects.length === 0) {
+      host.append(el("p", { class: "field-hint" }, "No folders approved yet."));
+      return;
+    }
+    for (const [projectRoot, paths] of projects.sort(([a4], [b2]) => a4.localeCompare(b2))) {
+      const list = el("ul", { class: "sandbox-read-folder-list" });
+      for (const path of paths) {
+        const remove = el(
+          "button",
+          {
+            type: "button",
+            class: "ui-btn ui-btn-secondary ui-btn-compact",
+            "aria-label": `Remove ${path} from ${folderName(projectRoot)}`
+          },
+          "Remove"
+        );
+        remove.addEventListener("click", () => {
+          remove.disabled = true;
+          void api.settings.revokeSandboxReadFolder(projectRoot, path).then(async () => {
+            const snapshot = await api.settings.getSnapshot();
+            render(snapshot.sandboxReadProjectFolders ?? {});
+          }).catch(() => {
+            remove.disabled = false;
+          });
+        });
+        list.append(
+          el(
+            "li",
+            { class: "sandbox-read-folder-row", "data-folder": path },
+            el("code", { class: "sandbox-read-folder-path" }, path),
+            remove
+          )
+        );
+      }
+      host.append(
+        el(
+          "div",
+          { class: "sandbox-read-project", "data-project": projectRoot },
+          el(
+            "span",
+            { class: "sandbox-read-project-name", title: projectRoot },
+            folderName(projectRoot)
+          ),
+          list
+        )
+      );
+    }
+  };
+  return {
+    refresh(snapshot) {
+      render(snapshot.sandboxReadProjectFolders ?? {});
+      syncLockdown();
+    }
+  };
+}
+var init_sandbox_read_section = __esm({
+  "src/renderer/views/settings/sandbox-read-section.ts"() {
+    init_sandbox_read_access();
+    init_helpers();
+    init_fields();
   }
 });
 
@@ -68115,6 +68942,14 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     el("option", { value: "unlimited" }, "Unlimited")
   );
   const permissionsFieldset = el("fieldset", { class: "automation-permissions" });
+  const modelAllowanceInput = el("input", {
+    type: "number",
+    class: "automation-input automation-model-allowance-input",
+    min: "0.01",
+    max: "10000",
+    step: "0.01",
+    placeholder: "No limit"
+  });
   const permissionFilterInput = el("input", {
     type: "search",
     class: "automation-input automation-permission-filter",
@@ -68202,6 +69037,17 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
         "span",
         { class: "automation-hint" },
         "Higher limits let fresh runs start while older changes wait for review."
+      )
+    ),
+    el(
+      "label",
+      { class: "automation-label automation-model-allowance-label" },
+      "Model allowance per run (USD estimate)",
+      modelAllowanceInput,
+      el(
+        "span",
+        { class: "automation-hint" },
+        "Optional. Native Anthropic API models only. Requests, retries and helpers share this limit. Completed requests use reported usage; failed or interrupted requests keep their maximum-cost reservation. Tool spending is excluded."
       )
     ),
     permissionsFieldset,
@@ -68527,6 +69373,7 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
     setScheduleControls(schedule?.cron ?? "0 9 * * 1-5");
     promptInput.value = schedule?.prompt ?? draft?.prompt ?? "";
     enabledInput.checked = schedule?.enabled ?? draft?.enabled ?? true;
+    modelAllowanceInput.value = schedule?.maxRunCostUsd === void 0 ? "" : String(schedule.maxRunCostUsd);
     const savedLimit = String(schedule?.maxLiveWorktrees ?? draft?.maxLiveWorktrees ?? 1);
     if (!Array.from(worktreeLimitSelect.options).some((option) => option.value === savedLimit)) {
       worktreeLimitSelect.append(
@@ -68840,7 +69687,8 @@ function createAutomationPluginSettings(store, api, pluginEnabled, revealSchedul
       model: modelSelect.value,
       enabled: enabledInput.checked,
       maxLiveWorktrees: liveWorktreeLimit(worktreeLimitSelect.value),
-      permissions: selectedPermissions()
+      permissions: selectedPermissions(),
+      maxRunCostUsd: modelAllowanceInput.value.trim() ? Number(modelAllowanceInput.value) : null
     };
     void api.automations.upsert(projectId, input2).then(
       async () => {
@@ -70854,6 +71702,15 @@ var init_agent_markup = __esm({
                 here when you open Copse again. On by default. Turn off to stop them when Copse
                 closes.
               </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="schedulesRunWhileClosed" />
+                Keep running schedules after Copse closes
+              </label>
+              <p class="field-hint">
+                Your enabled automations keep firing on time in the background, and their runs are
+                here when you open Copse again. Anything a run would ask you waits for your review.
+                Off by default. Not available on Windows yet.
+              </p>
             </fieldset>
 
             <div id="settings-agent-profiles-host" class="settings-mount"></div>
@@ -70979,6 +71836,7 @@ var init_agent_markup = __esm({
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
       { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
+      { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
       { name: "skillExternalLinkWarnings", kind: "checkbox", default: true, save: true },
@@ -71002,6 +71860,7 @@ var init_permissions_markup = __esm({
   "src/renderer/views/settings/permissions-markup.ts"() {
     init_terminal_history();
     init_auto_approval();
+    init_sandbox_read_access();
     permissionsMarkup = `
           <section class="settings-section" data-section="permissions">
             <h3>Permissions</h3>
@@ -71140,6 +71999,79 @@ var init_permissions_markup = __esm({
               </label>
             </fieldset>
 
+            <fieldset id="sandbox-read-access-fieldset">
+              <legend>Sandbox read access</legend>
+              <p class="settings-fieldset-desc">
+                Folders outside the project that sandboxed commands can read without asking.
+                They can never write to them, and they still have no network.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_TOOLCHAINS_SETTING}" data-sandbox-read-group />
+                Toolchains and SDKs
+              </label>
+              <p class="field-hint">
+                Xcode and its Command Line Tools, Homebrew, and the Node, Rust, Python and Ruby
+                versions installed by nvm, fnm, Volta, asdf, mise, rustup, pyenv, uv and rbenv.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_CACHES_SETTING}" data-sandbox-read-group />
+                Package caches and build logs
+              </label>
+              <p class="field-hint">
+                Downloaded packages and logs from npm, pnpm, Yarn, pip, uv, Cargo, Go, Gradle, Maven
+                and CocoaPods.
+              </p>
+              <label class="checkbox-label">
+                <input
+                  type="checkbox"
+                  name="${SANDBOX_READ_APPROVED_FOLDERS_SETTING}"
+                  data-sandbox-read-group
+                />
+                Folders you approved for a project
+              </label>
+              <p class="field-hint">
+                When the agent asks to read a folder such as a sibling checkout, you can tick the box
+                to keep it readable in every chat in that project. Off: approvals last for one chat.
+              </p>
+              <div id="sandbox-read-folders-host" class="sandbox-read-folders"></div>
+              <label class="checkbox-label">
+                <input type="checkbox" name="${SANDBOX_READ_WORKSPACE_ONLY_SETTING}" />
+                Workspace only
+              </label>
+              <p class="field-hint">
+                Turns off every group above, so a command that reads outside the project asks
+                first, except where a chat already approved that read for itself. System folders
+                such as <code>/usr</code> stay readable, as before.
+              </p>
+              <div class="sandbox-read-fixed">
+                <span class="field-hint">Always unreadable to sandboxed commands, whatever these settings say:</span>
+                <ul class="sandbox-read-fixed-list">
+                  ${SANDBOX_READ_FIXED_DENIALS.map((denial) => `<li>${denial}</li>`).join("")}
+                </ul>
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend>Guarded YOLO</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="guardedYoloContainFirst" />
+                Keep commands in the project sandbox until you approve leaving
+              </label>
+              <p class="field-hint">
+                Off by default. Guarded YOLO runs any command its safety check passes, including
+                ones that go outside the project folder or onto the network, without asking. Turn
+                this on to run those inside the project sandbox first: a command the check wrongly
+                passed cannot reach the rest of your computer or the network unless you say so.
+                The cost is more prompts. When the sandbox blocks a command, Copse asks you before
+                running it outside, even for commands the low-risk setting above would allow, so
+                work that genuinely needs the network or other folders asks each time. Without the
+                project sandbox (on Windows, or if it fails to start), those commands ask before
+                they run instead. Commands on your trusted list still run outside without asking,
+                and coding agents you add from outside Copse run their own commands, so this does
+                not change them.
+              </p>
+            </fieldset>
+
             <fieldset>
               <legend>File edits</legend>
               <label class="checkbox-label">
@@ -71201,9 +72133,9 @@ var init_permissions_markup = __esm({
                 Share command history across the project
               </label>
               <p class="field-hint">
-                When on (the default), Bash and Zsh terminals in this project use the same history
+                When on (the default), full-access Bash and Zsh terminals in this project use the same history
                 file, so a command from one thread can be recalled in another. Fish keeps its normal
-                shell-managed history. Turn off to keep each terminal's history separate.
+                shell-managed history. Turn off to keep each terminal's history separate. Confined project terminals do not save command history.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="webAllowUserApproval" />
@@ -71292,6 +72224,31 @@ var init_permissions_markup = __esm({
       { name: "acpAutoApproveNativeBridgeTools", kind: "checkbox", default: true, save: true },
       { name: "worktreeAutoApproveEdits", kind: "checkbox", default: true, save: true },
       { name: "backgroundDefaultBranchFetch", kind: "checkbox", default: true, save: true },
+      {
+        name: SANDBOX_READ_TOOLCHAINS_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_TOOLCHAINS_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_CACHES_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_CACHES_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_APPROVED_FOLDERS_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_APPROVED_FOLDERS_DEFAULT,
+        save: true
+      },
+      {
+        name: SANDBOX_READ_WORKSPACE_ONLY_SETTING,
+        kind: "checkbox",
+        default: SANDBOX_READ_WORKSPACE_ONLY_DEFAULT,
+        save: true
+      },
+      { name: "guardedYoloContainFirst", kind: "checkbox", default: false, save: true },
       { name: "safetyClassifierEnabled", kind: "checkbox", default: true, save: false },
       { name: "autoRunSandboxCommands", kind: "checkbox", default: true, save: false },
       { name: "webAllowUserApproval", kind: "checkbox", default: true, save: false },
@@ -71793,6 +72750,7 @@ var init_ssh_markup = __esm({
             </p>
             <div id="settings-machines-host" class="settings-mount"></div>
             <div id="settings-ssh-workspace-host" class="settings-mount"></div>
+            <div id="settings-copse-machines-host" class="settings-mount"></div>
 
             <fieldset>
               <legend>Agents on the remote machine</legend>
@@ -71865,6 +72823,18 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -71906,6 +72876,50 @@ var init_experimental_markup = __esm({
                 edits and SSH questions come to this window as usual. ChatGPT plan models, external
                 coding agents and automations still run in the app. Takes effect when Copse next
                 starts.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Brokered GitHub credentials</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="githubCredentialBrokerEnabled" />
+                Keep your GitHub token out of agent commands
+              </label>
+              <p class="field-hint">
+                Agent shell commands and background tasks on this computer no longer receive
+                <code>GH_TOKEN</code> or <code>GITHUB_TOKEN</code>. Inside the sandbox, their
+                <code>gh</code> calls can only read and go through Copse instead, which adds your
+                GitHub login for <code>api.github.com</code> only. Not covered: <code>git</code>
+                over HTTPS, SSH workspaces, and Linux commands inside the sandbox.
+                A command you approve outside the sandbox does not go through Copse: its
+                <code>gh</code> uses your gh login from disk.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Review before sending</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="protectedConfirmationsEnabled" />
+                Review desktop messages in a separate window before sending
+              </label>
+              <p class="field-hint">
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Copse machines</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="copseMachinesEnabled" />
+                Let Copse start machines for threads to run on
+              </label>
+              <p class="field-hint">
+                Adds "Copse machines" to Settings \u2192 Machines. A Copse machine is a container that
+                Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
+                run there like on any SSH host. It reaches the internet only through Copse's
+                gateway, which admits only GitHub for now, so turns there still ask this
+                computer for every model call.
               </p>
             </fieldset>
 
@@ -72003,13 +73017,18 @@ var init_experimental_markup = __esm({
           </section>
 `;
     experimentalFields = [
+      // Moved into the Mobile Companion section, which shows it only while that is on.
+      { name: "mobileConnectedWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "remoteSystemOneModelsEnabled", kind: "checkbox", default: false, save: true },
       { name: "vncEnabled", kind: "checkbox", default: false, save: true },
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
       { name: "deferredWorktreesEnabled", kind: "checkbox", default: false, save: true },
       { name: "containerRunsEnabled", kind: "checkbox", default: false, save: true },
+      { name: "copseMachinesEnabled", kind: "checkbox", default: false, save: true },
       { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
+      { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
+      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
       { name: "orchestrationStrategyEnabled", kind: "checkbox", default: false, save: true },
       { name: DEVELOPER_MODE_SETTING, kind: "checkbox", default: false, save: true }
     ];
@@ -72364,6 +73383,14 @@ function mountSettingsDialog(store, api) {
     }
   });
   qsRequired(overlay, "#settings-ssh-workspace-host").append(sshWorkspaceSection.root);
+  const copseMachinesSection = createCopseMachinesSection(api, {
+    // Starting or tearing down a machine adds or removes its SSH host above.
+    onChanged: () => {
+      void sshWorkspaceSection.refresh();
+      store.emit("settings_changed");
+    }
+  });
+  qsRequired(overlay, "#settings-copse-machines-host").append(copseMachinesSection.root);
   const providersSection = createProvidersSection(overlay, api, {
     // Agent installs and sign-ins are interactive programs: close Settings so
     // the new shell is visible, as the Usage page's plan sign-in does.
@@ -72379,7 +73406,10 @@ function mountSettingsDialog(store, api) {
   qsRequired(overlay, "#settings-usage-host").append(usageSection.root);
   const aboutSection = createAboutSection(api);
   qsRequired(overlay, "#settings-about-host").append(aboutSection.root);
-  const mobileCompanionSection = createMobileCompanionSection(api);
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector('[data-testid="mobile-keep-connected"]')
+  );
   qsRequired(overlay, "#settings-mobile-companion-host").append(mobileCompanionSection.root);
   const form = qsRequired(overlay, "form");
   const status = qsRequired(overlay, "#settings-save-status");
@@ -72399,6 +73429,7 @@ function mountSettingsDialog(store, api) {
     () => modelsSection.readSecurity(),
     () => providersSection.getUrl()
   );
+  const sandboxRead = createSandboxReadSection(form, api);
   const nav = createSettingsNavigation(overlay, (ids) => {
     if (snapshot) void lifecycle.show(ids, snapshot);
   });
@@ -72482,11 +73513,18 @@ function mountSettingsDialog(store, api) {
         }
       },
       permissions: {
-        refresh: (_values, signal) => toolPermissionsPanel.refresh(signal)
+        refresh: (values, signal) => {
+          sandboxRead.refresh(values);
+          return toolPermissionsPanel.refresh(signal);
+        }
       },
       ssh: {
         refresh: async (_values, signal) => {
-          await Promise.all([sshWorkspaceSection.refresh(signal), machinesSection.refresh(signal)]);
+          await Promise.all([
+            sshWorkspaceSection.refresh(signal),
+            machinesSection.refresh(signal),
+            copseMachinesSection.refresh(signal)
+          ]);
           if (signal.aborted) return;
           machineRefreshTimer = setInterval(() => {
             if (!overlay.isConnected || !overlay.open || signal.aborted) {
@@ -72671,6 +73709,16 @@ function mountSettingsDialog(store, api) {
       store.emit("settings_changed");
       window.dispatchEvent(new Event("copse:skills-changed"));
       await security.save(data, savedDirty);
+      if (savedDirty.has("schedulesRunWhileClosed")) {
+        const on2 = data.get("schedulesRunWhileClosed") === "on";
+        if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
+          inputControl(form, "schedulesRunWhileClosed").checked = false;
+      }
+      if (savedDirty.has("mobileConnectedWhileClosed")) {
+        const on2 = data.get("mobileConnectedWhileClosed") === "on";
+        if (await api.settings.setMobileConnectedWhileClosed(on2) === "declined")
+          inputControl(form, "mobileConnectedWhileClosed").checked = false;
+      }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
         status.textContent = "Preferences saved. Review the search API key before saving again.";
@@ -72686,13 +73734,27 @@ function mountSettingsDialog(store, api) {
         return;
       }
       if (changes.appIconVariant) await api.appIcon.apply();
+      if (savedDirty.has("protectedConfirmationsEnabled")) {
+        try {
+          await api.settings.set(
+            "protectedConfirmationsEnabled",
+            data.get("protectedConfirmationsEnabled") === "on"
+          );
+        } catch (error62) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return;
+          const detail = isConfirmationDeclined(error62) ? "Review before sending was not changed." : ipcErrorMessage(error62, "Could not save Review before sending.");
+          status.textContent = Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail;
+          status.hidden = false;
+          return;
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false);
         closeSettingsDialog();
       }
     })().catch((error62) => {
       if (mine !== openGeneration || !isSettingsDialogOpen()) return;
-      status.textContent = ipcErrorMessage(error62, "Could not save settings. Please try again.");
+      status.textContent = isConfirmationDeclined(error62) ? "Cancelled. The change you were asked to confirm was not saved." : ipcErrorMessage(error62, "Could not save settings. Please try again.");
       status.hidden = false;
     }).finally(() => {
       submitting2 = false;
@@ -72720,6 +73782,7 @@ function mountSettingsDialog(store, api) {
 }
 var init_settings_dialog = __esm({
   "src/renderer/views/settings-dialog.ts"() {
+    init_confirmation_declined();
     init_dialog_shell();
     init_helpers();
     init_icons();
@@ -72729,6 +73792,7 @@ var init_settings_dialog = __esm({
     init_agent_profiles_section();
     init_web_search_section();
     init_ssh_workspace_section();
+    init_copse_machines_section();
     init_tool_permissions_panel();
     init_usage_section();
     init_about_section();
@@ -72737,6 +73801,7 @@ var init_settings_dialog = __esm({
     init_providers_section();
     init_appearance_section();
     init_security_section();
+    init_sandbox_read_section();
     init_sources_section();
     init_storage_section();
     init_mcp_section();
@@ -75547,12 +76612,14 @@ export {
   init_zod,
   mountProductAnnouncements,
   init_product_announcement_dialog,
-  memberOf,
-  init_member_of,
-  init_member_of2,
   errorMessage,
   init_errors3 as init_errors,
   init_errors4 as init_errors2,
+  isConfirmationDeclined,
+  init_confirmation_declined,
+  memberOf,
+  init_member_of,
+  init_member_of2,
   clamp,
   init_clamp,
   LMSTUDIO_MODEL_PREFIX,
@@ -75679,6 +76746,9 @@ export {
   init_active_workspace,
   mountEnvironmentSetupOffer,
   init_environment_setup,
+  KEEP_FOR_PROJECT_READ_FOOTER,
+  keepForProjectReadLabel,
+  init_sandbox_read_access,
   fileExtension,
   formatByteSize,
   init_file_bytes,
@@ -75770,6 +76840,7 @@ export {
   appendAcpContentBlock,
   replaceAcpContentBlocks,
   setMessageContent,
+  setMessagePromptContent,
   addMessageCanvasArtefact,
   addMessageVisualEvidence,
   setMessageCommandSummary,
@@ -75824,6 +76895,8 @@ export {
   loadThreads,
   loadPersistedThread,
   awaitPendingThreadPersistence,
+  flushPendingThreadPersistence,
+  acknowledgeThreadDeletion,
   afterPendingThreadPersistence,
   attachAutosave,
   init_persistence,
@@ -75872,6 +76945,7 @@ export {
   init_thread_hydration,
   takeSendNowAbort,
   init_send_now_aborts,
+  queuedSteeringIsBusy,
   isHeldMessage,
   startHumanTurnTree,
   foldBackContinuationUsed,
@@ -75884,8 +76958,10 @@ export {
   queuedMessageIds,
   queuedPayloadText,
   updateQueuedMessageText,
-  removeQueuedMessage,
+  deleteQueuedMessage,
   sendQueuedMessageNow,
+  canSteerQueuedMessage,
+  steerQueuedMessage,
   enqueueHookMessage,
   releaseHeldMessage,
   init_message_queue,
