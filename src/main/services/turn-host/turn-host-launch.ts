@@ -84,23 +84,24 @@ export function turnsRunInHost(read: (key: string, fallback: boolean) => unknown
  */
 export const SSH_TURNS_RUN_ON_HOST_SETTING = 'sshTurnsRunOnHost'
 
-/** Whether an SSH project's turns go to a worker on its host. */
-export function sshTurnsRunOnHost(read: (key: string, fallback: boolean) => unknown): boolean {
-  return read(SSH_TURNS_RUN_ON_HOST_SETTING, false) === true
-}
-
 /**
- * Give SSH workers their own switch once, at launch. Before, one switch,
- * saved on, also sent SSH projects' turns to their hosts: a profile that
- * saved it on keeps that, any other starts with it off. Once saved, the
- * local switch no longer touches it.
+ * Give SSH workers their own switch once, at launch, and say whether it is
+ * on, without waiting for the write. Before, one switch, saved on, also sent
+ * SSH projects' turns to their hosts: a profile that saved it on keeps that,
+ * any other starts with it off. A profile without the setting gets it saved
+ * either way: left unsaved, a later save of the local switch would read as
+ * that old meaning at the next launch.
  */
-export async function settleSshTurnsSetting(
+export function settleSshTurnsSetting(
   read: (key: string, fallback: null) => unknown,
   write: (key: string, value: boolean) => Promise<void>,
-): Promise<void> {
-  if (typeof read(SSH_TURNS_RUN_ON_HOST_SETTING, null) === 'boolean') return
-  await write(SSH_TURNS_RUN_ON_HOST_SETTING, read(TURNS_RUN_IN_HOST_SETTING, null) === true)
+  onError: (error: unknown) => void,
+): boolean {
+  const saved = read(SSH_TURNS_RUN_ON_HOST_SETTING, null)
+  if (typeof saved === 'boolean') return saved
+  const on = read(TURNS_RUN_IN_HOST_SETTING, null) === true
+  write(SSH_TURNS_RUN_ON_HOST_SETTING, on).catch(onError)
+  return on
 }
 
 type Spawn = (

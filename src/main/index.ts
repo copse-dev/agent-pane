@@ -18,7 +18,6 @@ import {
   startTurnHost,
   turnHostPath,
   settleSshTurnsSetting,
-  sshTurnsRunOnHost,
   turnsRunInHost,
   type TurnHostLaunchDependencies,
 } from './services/turn-host/turn-host-launch.ts'
@@ -1164,8 +1163,9 @@ app
     // start the host at quit without opening a connection at launch.
     scheduleHostLaunch = launch
     const hostedTurns = turnsRunInHost(getSetting)
-    // SSH workers' own switch, from what the one switch meant before.
-    await settleSshTurnsSetting(getSetting, setSetting).catch((error: unknown) => {
+    // SSH workers' own switch, from what the one switch meant before. Not
+    // awaited: the window asks for settings before the handlers below exist.
+    const sshTurns = settleSshTurnsSetting(getSetting, setSetting, (error: unknown) => {
       console.warn('[ssh-worker] could not record whether SSH hosts run turns:', error)
     })
     if (hostedTurns) {
@@ -1200,7 +1200,7 @@ app
       // An SSH project's turns run on its host's worker, which keeps the
       // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3), when
       // its own switch is on.
-      if (sshTurnsRunOnHost(getSetting)) {
+      if (sshTurns) {
         const onSshHosts = createSshTurnHosts(
           hostedLaunch,
           (message) => {

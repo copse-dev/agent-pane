@@ -14,7 +14,6 @@ import {
   hostApprovalAnswer,
   hostApprovalAnswerHere,
   settleSshTurnsSetting,
-  sshTurnsRunOnHost,
   turnsRunInHost,
 } from './turn-host-launch.ts'
 import type { HostApprovalAnswer } from './turn-host-protocol.ts'
@@ -37,32 +36,45 @@ describe('turnsRunInHost', () => {
     assert.equal(turnsRunInHost(profile({ turnsRunInHost: true })), true)
   })
 
-  it("sends an SSH project's turns to its host only with its own switch on", () => {
-    assert.equal(sshTurnsRunOnHost(profile({})), false)
-    assert.equal(sshTurnsRunOnHost(profile({ turnsRunInHost: true })), false)
-    assert.equal(sshTurnsRunOnHost(profile({ sshTurnsRunOnHost: true })), true)
-  })
-
   it('gives SSH hosts their own switch once, keeping what a saved-on switch meant', async () => {
-    const settle = async (saved: Record<string, unknown>): Promise<Record<string, unknown>> => {
-      await settleSshTurnsSetting(
+    const settle = (saved: Record<string, unknown>): { on: boolean; written: boolean } => {
+      let written = false
+      const on = settleSshTurnsSetting(
         (key) => (key in saved ? saved[key] : null),
         (key, value) => {
           saved[key] = value
+          written = true
           return Promise.resolve()
         },
+        (error) => {
+          throw error
+        },
       )
-      return saved
+      return { on, written }
     }
     // Saved on before: SSH projects' turns kept on their hosts.
-    assert.equal((await settle({ turnsRunInHost: true }))['sshTurnsRunOnHost'], true)
-    // Never touched, or saved off: off.
-    assert.equal((await settle({}))['sshTurnsRunOnHost'], false)
-    assert.equal((await settle({ turnsRunInHost: false }))['sshTurnsRunOnHost'], false)
-    // Once saved, turning the local switch off and on again leaves it alone.
-    const profileOff = await settle({})
-    profileOff['turnsRunInHost'] = true
-    assert.equal((await settle(profileOff))['sshTurnsRunOnHost'], false)
+    assert.deepEqual(settle({ turnsRunInHost: true }), { on: true, written: true })
+    // Never touched, or saved off: off, and saved so a later save means only this computer.
+    assert.deepEqual(settle({}), { on: false, written: true })
+    assert.deepEqual(settle({ turnsRunInHost: false }), { on: false, written: true })
+    // Its own setting decides, and is not written again.
+    assert.deepEqual(settle({ turnsRunInHost: true, sshTurnsRunOnHost: false }), {
+      on: false,
+      written: false,
+    })
+    assert.deepEqual(settle({ sshTurnsRunOnHost: true }), { on: true, written: false })
+    // A write that fails is reported, and the answer stands.
+    const failed: unknown[] = []
+    assert.equal(
+      settleSshTurnsSetting(
+        () => null,
+        () => Promise.reject(new Error('disk full')),
+        (error) => failed.push(error),
+      ),
+      false,
+    )
+    await Promise.resolve()
+    assert.equal(failed.length, 1)
   })
 })
 
