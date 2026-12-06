@@ -452,9 +452,10 @@ describe('Copse machine egress', () => {
 
   it("opens a machine's gateway to its turn's model providers before the turn takes the keys", async () => {
     let gatewayFile: unknown = null
-    const { docker, calls } = fakeDocker((args) => {
-      if (args[0] === 'cp' && args[2]?.endsWith('-gateway:/etc/copse/egress.json')) {
-        gatewayFile = JSON.parse(readFileSync(args[1] ?? '', 'utf8'))
+    const { docker, calls } = fakeDocker((args, stdin) => {
+      const egress = tarEntry(stdin, 'egress.json')
+      if (args[0] === 'cp' && args[2]?.endsWith('-gateway:/etc/copse') && egress !== null) {
+        gatewayFile = JSON.parse(egress)
       }
       return ''
     })
