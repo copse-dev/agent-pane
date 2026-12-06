@@ -666,7 +666,7 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
 
    _As built:_ the machine's row lists what it may reach, each with Remove, and what its
    gateway refused lately, newest first and once per destination, with Allow for an
-   allowlist refusal. Allowing asks natively, because anything on the machine can then
+   allowlist refusal; with the Experimental switch off the lists show without either button. Allowing asks natively, because anything on the machine can then
    connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
    at most 64. The machine's SSH host row has the while-closed switch and its own keys
    again, off by default; turning the switch on asks natively, and on a machine the
@@ -779,10 +779,17 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
    is closed and name the server (`copse-m-<id>`) to delete in Scaleway's console.
 
-   The record keeps the project and a digest of the key the machine was made with; every later
-   call on it uses that project and refuses another key (a key that cannot see the server could
-   answer 403 or 404, which must not read as gone), and saving another project or key is refused
-   while a Scaleway machine exists. No start survives a restart: the sweep marks a `starting`
+   The record keeps the project and a digest of the key the machine was made with. Every later
+   call on it uses that project; saving another project is refused while a Scaleway machine
+   exists, but a new key for the same project can be saved (asked natively), so a leaked key
+   can be rotated. A key other than the machine's own is trusted only once a GET of the
+   machine's server succeeds under it, and then becomes the machine's key; until then a 401,
+   403 or 404 is "cannot tell", never gone. When Tear down fails, the row offers "Forget this
+   machine", which asks natively, naming the server, zone and project to delete in Scaleway's
+   console, and removes only the record, SSH host and local files. With the Experimental switch
+   off, a recorded Scaleway machine is still swept (records only, no tag searches) and the quit
+   notice still shows; a failed start not yet cleaned up says on its row that it may still
+   bill. No start survives a restart: the sweep marks a `starting`
    record that no start in this process is making `failed`, and deletes the parts of any failed
    start not yet cleaned up, by record and tags. The quit notice names such a start too.
 
@@ -886,12 +893,27 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
    `docs/remote-client-capabilities.json` classifies channels and grants no transport
    anything; a list built from it may only narrow those.
+   _As built:_ `scripts/lib/shell-channels.mts` takes the manifest's invoke and send channels
+   plus its own reviewed `SHELL_PLUMBING`, the few preload channels outside `ApiClient` the
+   renderer still calls. The regular expression now lives only in a test that checks the two
+   still match the main window's preload, less the e2e bridge. Test and protected-prompt
+   channels are closed. Nothing is read from the capabilities file.
 4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
    an existing chat and starts a new one, sends a message, approves the command it asks to
    run, and sees the answer. Copse, launched again, shows both chats with each message once.
-   With Copse still quit, a message sent against a stale plan revision is refused as the
-   app refuses it, and a read-only device and a revoked device are refused, as
+   With Copse still quit, a message carrying a review of a plan the thread no longer has is
+   refused as the app refuses it (a revision that moved on is checked by
+   `tests/e2e/mobile-controls.e2e.ts` with the app open, through the same check), and a read-only device and a revoked device are refused, as
    `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
+   _As built:_ the third case of `tests/e2e/turn-host-mobile.e2e.ts`. It drives the shared
+   chat's own HTTP surface with the paired browser's credentials: `/remote/index.html` and
+   the script it pins, the scoped `/api/remote/state` and `threads:load-messages` read, then
+   a new chat and its approval through `/api/action`, with the companion page's new-chat
+   payload (`/remote/` itself sends only to an existing thread). No browser runs the page's
+   scripts. Still closed, it sends against a plan revision the thread no longer has and gets
+   the app's refusal, and a read-only device (403 on actions and transcript reads) and a
+   revoked token (401) are refused. Relaunched, each chat shows each user message and each
+   reply once.
 
 Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
 client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
