@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { MACHINE_GATEWAY_SCRIPT } from './machine-gateway-script.ts'
@@ -265,6 +265,50 @@ describe('machine gateway', () => {
     }
   })
 })
+
+/** A non-loopback IPv4 address of this computer, to stand in for the worker's network. */
+const sharedAddress = Object.values(networkInterfaces())
+  .flatMap((entries) => entries ?? [])
+  .find((entry) => !entry.internal && entry.family === 'IPv4')?.address
+
+describe(
+  'machine gateway SSH from the worker network',
+  { skip: sharedAddress === undefined },
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'copse-gateway-shared-'))
+    let echo: { server: Server; port: number }
+    let gateway: Gateway
+
+    before(async () => {
+      echo = await startEcho()
+      // The worker is on the gateway's own network here, as the worker's network is in a machine.
+      gateway = await startGateway(dir, sharedAddress ?? '', echo.port, [])
+    })
+
+    after(() => {
+      gateway.child.kill()
+      echo.server.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('refuses SSH arriving on the network it shares with the worker', async () => {
+      const reply = await new Promise<string>((resolve) => {
+        const socket = connect(gateway.sshPort, sharedAddress ?? '')
+        let answer = ''
+        socket.on('data', (chunk: Buffer) => {
+          answer += chunk.toString('utf8')
+        })
+        socket.on('close', () => {
+          resolve(answer)
+        })
+        socket.on('error', () => {})
+        socket.write('SSH-2.0-test\r\n')
+      })
+      assert.equal(reply, '')
+      await gateway.logged((event) => event['kind'] === 'refused-ssh-client')
+    })
+  },
+)
 
 describe('machine gateway without its worker', () => {
   it('stops, exiting 0 so the container stays stopped, once the worker has been gone three checks', async () => {

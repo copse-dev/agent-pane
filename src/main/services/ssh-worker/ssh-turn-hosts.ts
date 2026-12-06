@@ -65,7 +65,7 @@ import { defaultSshWorkerDependencies, startSshWorker, type SshWorkerStart } fro
  */
 
 /** Told of every key lease given to a host's turn, before the turn takes it. */
-type LeaseObserver = (hostId: string, lease: HostKeyLease) => Promise<void>
+export type LeaseObserver = (hostId: string, lease: HostKeyLease) => Promise<void>
 let leaseObserver: LeaseObserver | null = null
 
 /** Watch the key leases hosts' turns are given (Copse machines admit their endpoints). */
@@ -106,6 +106,27 @@ export function observeSshHostLetGo(observer: LetGoObserver | null): void {
 export function tellLetGo(projectId: string, threadId: string, grant: HostContinuationGrant): void {
   if (letGoObserver === null) unobservedLetGos.push([projectId, threadId, grant])
   else letGoObserver(projectId, threadId, grant)
+}
+
+/**
+ * A lease, once the observer has seen it: a Copse machine's gateway must admit
+ * the endpoints the keys are for before the turn takes them. An observer that
+ * fails is logged and the turn still gets its keys (its calls are then
+ * refused at the gateway, and show there as refusals).
+ */
+export async function observedHostKeyLease(
+  hostId: string,
+  lease: HostKeyLease | undefined,
+  log: (line: string) => void,
+  observer: LeaseObserver | null = leaseObserver,
+): Promise<HostKeyLease | undefined> {
+  if (lease === undefined || observer === null) return lease
+  await observer(hostId, lease).catch((error: unknown) => {
+    log(
+      `[ssh-worker] could not admit ${hostId}'s model endpoints: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  })
+  return lease
 }
 
 export interface SshTurnHostDependencies {
@@ -1077,23 +1098,11 @@ export function createSshTurnHosts(
       ) {
         return undefined
       }
-      const lease = await sshHostKeyLease(
+      return observedHostKeyLease(
         hostId,
-        models,
-        expiresAt,
-        undefined,
-        undefined,
-        connection.host,
+        await sshHostKeyLease(hostId, models, expiresAt, undefined, undefined, connection.host),
+        launch.log,
       )
-      if (lease !== undefined && leaseObserver !== null) {
-        // A Copse machine's gateway must admit the endpoints the keys are for.
-        await leaseObserver(hostId, lease).catch((error: unknown) => {
-          launch.log(
-            `[ssh-worker] could not admit ${hostId}'s model endpoints: ${error instanceof Error ? error.message : String(error)}`,
-          )
-        })
-      }
-      return lease
     },
     notes: {
       write: noteHostTurn,

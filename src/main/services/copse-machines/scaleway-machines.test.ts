@@ -12,7 +12,8 @@ import {
 
 const keys = {
   adminPublicKey: 'ssh-ed25519 AAAAadmin copse-admin',
-  vmHostPrivateKey: 'vm-host-private-key\nline two\n',
+  // Plain text: the real armour would trip the secret scan, and cloud-init only quotes it.
+  vmHostPrivateKey: 'vm-host-private-key\nabc\n',
   vmHostPublicKey: 'ssh-ed25519 AAAAvm copse-vm',
 }
 const credentials = {

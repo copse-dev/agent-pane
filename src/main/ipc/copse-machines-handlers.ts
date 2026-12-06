@@ -148,7 +148,9 @@ export function createCopseMachinesHandlers<Sender>(
     const scaleway = service.scalewaySettings()
     // A Scaleway machine past its end time, or halted, still bills: the sweep deletes or powers
     // it off. Not awaited: deleting a VM can take minutes, and the next look shows what it did.
-    void service.sweepExpired()
+    void service.sweepExpired().catch((error: unknown) => {
+      console.warn('[copse-machines] sweep failed:', errorText(error))
+    })
     if (!docker) {
       // Without Docker only a Scaleway machine's state can be read.
       const machines = service.list().some((record) => record.provider === 'docker')
@@ -158,7 +160,11 @@ export function createCopseMachinesHandlers<Sender>(
     }
     // A Docker machine past its lifetime has stopped itself. It is not removed here:
     // its work stays on it until the user tears it down, which asks first.
-    const [machines, orphans] = await Promise.all([service.status(), service.orphans()])
+    // Orphans are a convenience: Scaleway offline or a revoked key must not hide the list.
+    const [machines, orphans] = await Promise.all([
+      service.status(),
+      service.orphans().catch(() => []),
+    ])
     return { enabled: true, docker, machines, orphans, scaleway }
   }
 
