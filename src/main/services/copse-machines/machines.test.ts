@@ -167,7 +167,8 @@ describe('Copse machines', () => {
       hosts.map((entry) => entry.id),
       ['mine'],
     )
-    assert.deepEqual(forgotten, [machineHostId(record.id), machineHostId(record.id)])
+    // The second teardown owns nothing any more, so it forgets no keys again.
+    assert.deepEqual(forgotten, [machineHostId(record.id)])
     assert.equal(existsSync(host?.identityFile ?? ''), false)
     assert.ok(
       calls.some(
@@ -176,6 +177,23 @@ describe('Copse machines', () => {
           `rm --force --volumes copse-m-${record.id}-gateway copse-m-${record.id}-worker`,
       ),
     )
+  })
+
+  it('leaves a hand-made host under a colliding id, and its keys, when tearing down an id it does not own', async () => {
+    const { docker, calls } = fakeDocker()
+    const service = machines(docker)
+    const id = 'dddddddddddd'
+    hosts.push(
+      { id: machineHostId(id), label: 'Typed by hand', host: 'example.net' },
+      { id: 'other', label: 'Says it is a machine', host: 'example.com', copseMachineId: id },
+    )
+    await service.teardown(id)
+    assert.deepEqual(
+      hosts.map((entry) => entry.id),
+      ['mine', machineHostId(id), 'other'],
+    )
+    assert.deepEqual(forgotten, [])
+    assert.ok(!calls.some((args) => args[0] === 'rm'), 'no container was removed')
   })
 
   it('treats resources already gone as torn down', async () => {
