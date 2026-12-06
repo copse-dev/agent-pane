@@ -47809,6 +47809,11 @@ function costText(machine, now) {
   const sofar = hourly * Math.max(0, now - machine.createdAt) / 36e5;
   return `About \u20AC${hourly.toFixed(3)} an hour for the server, \u20AC${sofar.toFixed(2)} so far, plus its IP and volume. Billed until Copse deletes it, halted or not`;
 }
+function mayStillBillText(machine) {
+  if (machine.provider !== "scaleway" || machine.state !== "failed") return null;
+  if (machine.scaleway?.cleaned === true) return null;
+  return "Its server may still bill: Copse could not delete it yet, and tries again while open.";
+}
 function consoleText(machine) {
   if (machine.provider !== "scaleway") return null;
   const zone = machine.scaleway?.zone;
@@ -47943,6 +47948,7 @@ function createCopseMachinesSection(api, opts = {}) {
     scaleway.root
   );
   let busy = false;
+  const unreachable = /* @__PURE__ */ new Set();
   const act = async (label, work) => {
     if (busy) return;
     busy = true;
@@ -47994,9 +48000,27 @@ function createCopseMachinesSection(api, opts = {}) {
     actions.querySelector(".copse-machine-resume")?.addEventListener("click", () => {
       void act("Starting\u2026", () => api.copseMachines.resume(machine.id));
     });
+    if (machine.provider === "scaleway" && unreachable.has(machine.id)) {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-forget" },
+          "Forget this machine"
+        )
+      );
+    }
     actions.querySelector(".copse-machine-teardown")?.addEventListener("click", () => {
-      void act("Tearing down\u2026", () => api.copseMachines.teardown(machine.id));
+      void act("Tearing down\u2026", async () => {
+        const result = await api.copseMachines.teardown(machine.id);
+        if (!result.ok && result.error !== "declined" && machine.provider === "scaleway")
+          unreachable.add(machine.id);
+        return result;
+      });
     });
+    actions.querySelector(".copse-machine-forget")?.addEventListener("click", () => {
+      void act("Forgetting\u2026", () => api.copseMachines.forget(machine.id));
+    });
+    const bills = mayStillBillText(machine);
     return el(
       "div",
       { class: "copse-machine-row", "data-machine-id": machine.id },
@@ -48007,13 +48031,14 @@ function createCopseMachinesSection(api, opts = {}) {
         `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on ${machine.scaleway?.address ?? "127.0.0.1"}:${String(machine.sshPort)}`
       ),
       el("p", { class: "field-hint copse-machine-limits" }, limitsText(machine, now)),
+      ...bills ? [el("p", { class: "field-hint copse-machine-bills" }, bills)] : [],
       ...where ? [el("p", { class: "field-hint copse-machine-console" }, where)] : [],
       ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
-      egress(machine),
+      egress(machine, view.enabled),
       actions
     );
   };
-  const egress = (machine) => {
+  const egress = (machine, editable) => {
     const allowed = el("ul", { class: "copse-machine-allowed" });
     for (const rule of machine.egressRules) {
       const remove = el(
@@ -48028,7 +48053,7 @@ function createCopseMachinesSection(api, opts = {}) {
       remove.addEventListener("click", () => {
         void act("Saving\u2026", () => api.copseMachines.disallow(machine.id, rule));
       });
-      allowed.append(el("li", {}, el("code", {}, rule), " ", remove));
+      allowed.append(el("li", {}, el("code", {}, rule), ...editable ? [" ", remove] : []));
     }
     const refused = el("ul", { class: "copse-machine-refused" });
     const refusedBlock = el(
@@ -48037,7 +48062,7 @@ function createCopseMachinesSection(api, opts = {}) {
       el("p", { class: "field-hint" }, "Refused lately:"),
       refused
     );
-    if (machine.state === "running" && machine.gateway === "running") {
+    if (editable && machine.state === "running" && machine.gateway === "running") {
       void api.copseMachines.refusals(machine.id).then((refusals) => {
         refused.replaceChildren(
           ...refusals.map((refusal) => {
