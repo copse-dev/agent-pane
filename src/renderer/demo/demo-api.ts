@@ -1381,6 +1381,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       bringThreadBack: () => resolved({ ok: true as const }),
       letThreadGo: () => resolved({ ok: true as const }),
       takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {},
     },
     machines: {
       state: () =>
