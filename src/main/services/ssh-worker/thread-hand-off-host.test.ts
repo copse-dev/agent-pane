@@ -135,6 +135,7 @@ function handOff(
     reach: () => Promise.resolve({ connection: localHost(), node: host }),
     busyHere: () => busy,
     containerRun: () => false,
+    turnCannotRun: () => Promise.resolve(null),
     settings: () => Promise.resolve({}),
     log: () => undefined,
     workspaceOf: () => Promise.resolve(workspace),
@@ -199,7 +200,7 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
 
     assert.deepEqual(await bringThreadBack(handOff(host, here), 'p1', 't1'), {
       ok: true,
-      notice: 'From the machine: 1 commit on work, changing a.txt, b.txt.',
+      notice: 'From the machine: 1 commit on work, changing "a.txt", "b.txt".',
     })
     assert.equal(git(here, 'log', '-1', '--format=%s'), 'from the machine')
     assert.equal(git(here, 'status', '--porcelain'), '?? b.txt')

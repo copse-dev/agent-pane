@@ -143,6 +143,7 @@
       "copse-machines:set-scaleway",
       "copse-machines:start",
       "copse-machines:stop",
+      "copse-machines:take-thread-notices",
       "copse-machines:teardown",
       "copse-machines:thread-placements",
       "copse-machines:view",

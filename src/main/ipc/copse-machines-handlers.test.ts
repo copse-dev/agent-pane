@@ -6,10 +6,15 @@ import type {
   ScalewayStartPin,
 } from '../services/copse-machines/machines.ts'
 import type { ThreadHandOffRunner } from '../services/ssh-worker/thread-hand-off.ts'
-import type { ThreadPlacement } from '../services/ssh-worker/thread-placements.ts'
+import {
+  BRING_BACK_BEFORE_END_MS,
+  type ThreadHandOffNotice,
+  type ThreadPlacement,
+} from '../services/ssh-worker/thread-placements.ts'
 import {
   createCopseMachinesHandlers,
   localProject,
+  SWEEP_EVERY_MS,
   type CopseMachineConfirmation,
   type CopseMachinesHandlers,
   type CopseMachinesService,
@@ -518,6 +523,10 @@ describe('moving threads to a machine and back (R10)', () => {
     const calls: string[] = []
     const asked: CopseMachineConfirmation[] = []
     const placements: ThreadPlacement[] = [PLACED]
+    const notices: ThreadHandOffNotice[] = [
+      { projectId: 'here', threadId: 't1', text: 'Brought back.', at: 1 },
+      { projectId: 'here', threadId: 't9', text: 'Let go.', at: 2 },
+    ]
     const runner: ThreadHandOffRunner = {
       move: (project, threadId, hostId) => {
         calls.push(`move:${project.id}:${threadId}:${hostId}`)
@@ -555,6 +564,12 @@ describe('moving threads to a machine and back (R10)', () => {
           calls.push(`unpark:${placed.threadId}`)
           return Promise.resolve(null)
         },
+        handing: (_projectId, threadId) => threadId === 't1',
+        takeNotices: () => {
+          const taken = notices.splice(0, notices.length)
+          return Promise.resolve(taken)
+        },
+        threadTitle: (_projectId, threadId) => Promise.resolve(threadId === 't1' ? 'Fix it' : null),
         log: () => undefined,
       },
     })
@@ -570,8 +585,18 @@ describe('moving threads to a machine and back (R10)', () => {
         hostId: 'copse-machine-abcd1234',
         placedAt: 5,
         comingBack: true,
+        handing: true,
       },
     ])
+  })
+
+  it('gives the window each notice kept for a thread once, with its title, with the switch off too', async () => {
+    const { handlers } = threadSetup({ enabled: false })
+    assert.deepEqual(await handlers.takeThreadNotices(), [
+      { projectId: 'here', threadId: 't1', title: 'Fix it', text: 'Brought back.' },
+      { projectId: 'here', threadId: 't9', title: null, text: 'Let go.' },
+    ])
+    assert.deepEqual(await handlers.takeThreadNotices(), [])
   })
 
   it('moves only a local project’s thread, and only with the switch on', async () => {
@@ -638,6 +663,10 @@ describe('moving threads to a machine and back (R10)', () => {
     // Nothing placed: nothing to ask.
     assert.deepEqual(await handlers.letThreadGo('win', 'here', 't1'), { ok: true })
     assert.equal(asked.length, 1)
+  })
+
+  it('sweeps often enough that one sweep falls in the margin before a machine’s end time', () => {
+    assert.ok(SWEEP_EVERY_MS < BRING_BACK_BEFORE_END_MS)
   })
 
   it('takes only a project on this computer as one whose threads may move', () => {

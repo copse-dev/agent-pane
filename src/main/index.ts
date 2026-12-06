@@ -80,7 +80,7 @@ import {
 armPerfTrace()
 installIpcPerfTracing()
 
-import { app, BrowserWindow, ipcMain, nativeImage, safeStorage } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeImage, Notification, safeStorage } from 'electron'
 import { ThreadDeepLinks } from './services/thread-deep-links.ts'
 import { findThreadOwners } from './services/thread-store.ts'
 import { z } from 'zod'
@@ -224,7 +224,10 @@ import {
 } from './services/ssh-worker/ssh-turn-hosts.ts'
 import {
   forgetThreadPlacement,
+  onThreadHandOffNotice,
+  recordThreadHandOffNotice,
   setPlacedThreadsRelease,
+  threadPlacementOf,
   threadPlacements,
   sshTurnPlaceOf,
 } from './services/ssh-worker/thread-placements.ts'
@@ -1390,6 +1393,12 @@ app
           hasBackgroundCompletionWake({ projectId, threadId }) ||
           hasPendingDiffAcceptance({ projectId, threadId }),
         containerRun: (threadId) => getContainerRunService().isActive(threadId),
+        // The host runs its own commands, which the app does not confine.
+        turnCannotRun: async (hostId, projectId, threadId) =>
+          hosts.turnCannotRun(hostId, {
+            ...(await turnNeeds(projectId, threadId, undefined)),
+            sandbox: false,
+          }),
         settings: () => hosts.workerSettings(),
         log: (line) => {
           console.log(line)
@@ -1409,10 +1418,16 @@ app
       unpark: unparkPlacement,
     })
     // A machine going away brings its threads back first, while it can.
-    setPlacedThreadsRelease(async (hostId) => {
+    setPlacedThreadsRelease(async (hostId, options) => {
       const deps = threadHandOff()
-      if (deps !== null) await bringThreadsBackFrom(deps, hostId, { letGo: true })
+      return deps === null ? [] : bringThreadsBackFrom(deps, hostId, options)
     }, unparkPlacement)
+    // What happened to a thread while nobody watched shows natively too; the
+    // window shows it once it looks.
+    onThreadHandOffNotice((notice) => {
+      if (!Notification.isSupported()) return
+      new Notification({ title: 'Copse machine', body: notice.text, silent: true }).show()
+    })
     // A move out that stopped after parking a worktree's changes takes them back.
     void restoreOrphanedParks(storageGet('projects'), threadPlacements(), (line) => {
       console.warn(line)
@@ -1422,11 +1437,19 @@ app
     // A move back a crash cut short runs again from the start.
     const resumedHandOff = threadHandOff()
     if (resumedHandOff !== null)
-      void bringThreadsBackFrom(resumedHandOff, null, { letGo: false, onlyComingBack: true }).catch(
-        (error: unknown) => {
+      void bringThreadsBackFrom(resumedHandOff, null, { letGo: false, onlyComingBack: true })
+        .then(async (outcomes) => {
+          for (const { projectId, threadId, result } of outcomes)
+            if (result.ok && result.notice !== undefined)
+              await recordThreadHandOffNotice({
+                projectId,
+                threadId,
+                text: `Copse finished bringing this thread back from its machine. ${result.notice}`,
+              })
+        })
+        .catch((error: unknown) => {
           console.warn('[hand-off] could not finish bringing threads back:', error)
-        },
-      )
+        })
     observeSshHostKeyLeases(
       admitLeasedProviders(
         () => copseMachinesFor(app.getPath('userData')),
@@ -1515,6 +1538,12 @@ app
         forgetAgentHistory: (projectId, threadId) => {
           agentDispatcher.forgetHistory(projectId, threadId)
           // A deleted thread no longer takes its project's place on a machine.
+          // What it parked here stays under its ref, which the log names.
+          const parked = threadPlacementOf(projectId, threadId)?.checkout
+          if (typeof parked?.parked === 'string')
+            console.warn(
+              `[hand-off] deleted thread ${threadId} was on a machine; its uncommitted changes from before the move stay under refs/copse/parked/${threadId} in ${parked.workspace}`,
+            )
           void forgetThreadPlacement(projectId, threadId).catch((error: unknown) => {
             console.warn('[hand-off] could not forget a deleted thread on its machine:', error)
           })
