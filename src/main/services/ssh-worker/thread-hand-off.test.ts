@@ -34,6 +34,8 @@ interface World {
   steps: string[]
   /** Set busy as the copy lands, as a wake due meanwhile would. */
   busyAfterSeed?: boolean
+  /** Threads a let-go left on a machine, as `thread@host`. */
+  leftOn?: string[]
 }
 
 const PROJECT = { id: 'p1', name: 'Project' }
@@ -67,13 +69,16 @@ function deps(world: World): ThreadHandOffDependencies<string, string> {
       world.steps.push(`${phase} ${threadId}`)
       return Promise.resolve()
     },
-    forget: (projectId, threadId): Promise<void> => {
+    forget: (projectId, threadId, leftOn): Promise<void> => {
       world.placements = world.placements.filter(
         (entry) => entry.projectId !== projectId || entry.threadId !== threadId,
       )
+      if (leftOn !== undefined) world.leftOn = [...(world.leftOn ?? []), `${threadId}@${leftOn}`]
       world.steps.push(`forget ${threadId}`)
       return Promise.resolve()
     },
+    leftOn: (_projectId, threadId, hostId) =>
+      world.leftOn?.includes(`${threadId}@${hostId}`) ?? false,
     prepareRoot: (_host, projectId, threadId) =>
       Promise.resolve(`/home/copse/checkouts/${projectId}/${threadId}`),
     seed: (_host, project, threadId): Promise<void> => {
@@ -441,6 +446,28 @@ describe('letting go of a machine', () => {
     assert.deepEqual(await letThreadGo(deps(w), 'p1', 't1'), { ok: true })
     assert.deepEqual(w.placements, [])
     assert.deepEqual(await letThreadGo(deps(w), 'p1', 't1'), { ok: true })
+  })
+
+  it('moves the thread again to another machine, never over what the let-go left there', async () => {
+    const w = world({
+      placements: [
+        {
+          projectId: 'p1',
+          threadId: 't1',
+          hostId: 'machine-a',
+          root: '/r',
+          placedAt: 1,
+          phase: 'placed',
+        },
+      ],
+    })
+    assert.deepEqual(await letThreadGo(deps(w), 'p1', 't1'), { ok: true })
+    w.steps = []
+    const again = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
+    assert.ok(!again.ok)
+    assert.match(again.error, /stays there.*another Copse machine/)
+    assert.deepEqual(w.steps, [])
+    assert.deepEqual(await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-b'), { ok: true })
   })
 })
 

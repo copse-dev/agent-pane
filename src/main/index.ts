@@ -1862,6 +1862,8 @@ app
               reviewed,
               // The host runs its own commands, which the app does not confine.
               { ...(await turnNeeds(projectId, threadId, payload.model)), sandbox: false },
+              // A moved thread's turn the machine cannot run is refused with why.
+              { placed: onSshHost.placed },
             )) === 'host'
           : false
       // A thread moved to a machine lives there: running it here would fork it.

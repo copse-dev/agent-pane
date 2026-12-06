@@ -60,7 +60,10 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
   /** Record the placement; marks the thread's provider history as the machine's. */
   record: (placement: ThreadPlacement) => Promise<void>
   setPhase: (projectId: string, threadId: string, phase: ThreadPlacementPhase) => Promise<void>
-  forget: (projectId: string, threadId: string) => Promise<void>
+  /** Forget the placement; `leftOn` is the machine a let-go leaves the thread's copy on. */
+  forget: (projectId: string, threadId: string, leftOn?: string) => Promise<void>
+  /** Whether a let-go left the thread's copy on that machine, with what it did there since. */
+  leftOn: (projectId: string, threadId: string, hostId: string) => boolean
   /** Make the thread's checkout folder there; resolves its real path. */
   prepareRoot: (
     host: ReachedHost<Connection, Node>,
@@ -110,6 +113,8 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
 export type HandOffResult = { ok: true; notice?: string } | { ok: false; error: string }
 
 const BUSY = 'Wait for this thread’s turn, and anything due to wake it, to finish, then try again.'
+const LEFT_ON_MACHINE =
+  'Copse let go of this thread on that machine, and what the machine did since then stays there. Moving the thread there again would replace it, so move it to another Copse machine.'
 const FORKED =
   'This thread went on both here and on the machine, so the two copies differ. Let go of the machine to keep the copy on this computer.'
 
@@ -200,6 +205,8 @@ async function moveNow<Connection, Node>(
   if (current !== undefined)
     return { ok: false, error: 'Bring this thread back to this computer before moving it again.' }
   if (!deps.isMachine(hostId)) return { ok: false, error: 'Threads move only to a Copse machine.' }
+  // Moving there again would replace what the let-go said stays there.
+  if (deps.leftOn(project.id, threadId, hostId)) return { ok: false, error: LEFT_ON_MACHINE }
   // The worker there sees one checkout per project: one placed thread each.
   if (placements.some((entry) => entry.projectId === project.id && entry.hostId === hostId))
     return {
@@ -219,9 +226,10 @@ async function moveNow<Connection, Node>(
   try {
     let root: string
     try {
-      // A copy an earlier let-go left there is stale: the thread is not
-      // placed, so this computer's copy is the writer. One a turn there
-      // still holds stays, and the seed says so.
+      // A copy left there earlier (a move that did not finish) is stale: the
+      // thread is not placed, so this computer's copy is the writer. One a
+      // turn there still holds stays, and the seed says so. A let-go's copy
+      // is never replaced: such a move was refused above.
       await deps.retire(host, project.id, threadId).catch(() => undefined)
       root = await deps.prepareRoot(host, project.id, threadId)
       await deps.seed(host, { id: project.id, name: project.name, path: root }, threadId)
@@ -318,7 +326,7 @@ export function letThreadGo(
       .find((entry) => entry.projectId === projectId && entry.threadId === threadId)
     if (placed === undefined) return { ok: true }
     if (deps.busyHere(projectId, threadId)) return { ok: false, error: BUSY }
-    await deps.forget(projectId, threadId)
+    await deps.forget(projectId, threadId, placed.hostId)
     deps.log(`[hand-off] let go of ${threadId} on ${placed.hostId}`)
     return { ok: true }
   })

@@ -5,6 +5,7 @@ import type { BroughtBack } from './thread-hand-off.ts'
 import {
   bringPlacedThreadsBackBeforeEnd,
   onThreadHandOffNotice,
+  recordThreadHandOffNotice,
   releasePlacedThreads,
   setPlacedThreadsRelease,
   sshTurnPlaceOf,
@@ -167,5 +168,41 @@ describe('threads of a machine that goes away or nears its end', () => {
       /could not bring this thread back.*Bring it back before then/,
     )
     setPlacedThreadsRelease(null)
+  })
+
+  it('tells a thread that cannot come back before the end time once, however often it is tried', async () => {
+    storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+    storageSet(THREAD_PLACEMENTS_KEY, [placed('t3')])
+    const { calls } = release({
+      t3: { ok: false, error: 'Wait for this thread’s turn to finish, then try again.' },
+    })
+    const heard: string[] = []
+    onThreadHandOffNotice((notice) => heard.push(notice.threadId))
+    for (let sweep = 0; sweep < 3; sweep += 1)
+      await bringPlacedThreadsBackBeforeEnd('copse-machine-abcd1234', 20_000_000, () => undefined)
+    // The window took the one notice; the next sweeps still tell nothing more.
+    assert.equal((await takeThreadHandOffNotices()).length, 1)
+    await bringPlacedThreadsBackBeforeEnd('copse-machine-abcd1234', 20_000_000, () => undefined)
+    assert.equal(calls.length, 4)
+    assert.deepEqual(heard, ['t3'])
+    assert.deepEqual(await takeThreadHandOffNotices(), [])
+    // A new end time is told again.
+    await bringPlacedThreadsBackBeforeEnd('copse-machine-abcd1234', 30_000_000, () => undefined)
+    onThreadHandOffNotice(null)
+    assert.deepEqual(heard, ['t3', 't3'])
+    setPlacedThreadsRelease(null)
+  })
+
+  it('keeps and tells a notice once while the window has not taken the same words', async () => {
+    storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+    const heard: string[] = []
+    onThreadHandOffNotice((notice) => heard.push(notice.text))
+    const notice = { projectId: 'p1', threadId: 't1', text: 'Same words.' }
+    await recordThreadHandOffNotice(notice)
+    await recordThreadHandOffNotice(notice)
+    await recordThreadHandOffNotice({ ...notice, text: 'Other words.' })
+    onThreadHandOffNotice(null)
+    assert.deepEqual(heard, ['Same words.', 'Other words.'])
+    assert.equal((await takeThreadHandOffNotices()).length, 2)
   })
 })

@@ -31,6 +31,7 @@ import {
 import { whyThreadCannotMove, type ThreadHandOffDependencies } from './thread-hand-off.ts'
 import {
   forgetThreadPlacement,
+  threadLeftOn,
   markHistoryFromMachine,
   recordThreadPlacement,
   setThreadPlacementPhase,
@@ -106,6 +107,7 @@ export function sshThreadHandOffDependencies(input: {
     },
     setPhase: setThreadPlacementPhase,
     forget: forgetThreadPlacement,
+    leftOn: threadLeftOn,
     prepareRoot: async ({ connection, node }, projectId, threadId): Promise<string> => {
       const made = await connection.execArgv(
         makeDirArgv(node, placedCheckoutDir(node, projectId, threadId)),

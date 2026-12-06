@@ -254,6 +254,16 @@ function noteOf(thread: RunningThread): SshHostTurnNote {
 export interface SshTurnRunOptions {
   continuation?: Partial<HostContinuationGrant>
   freezeAfterSeed?: () => Promise<Pick<ReviewedTurn, 'history' | 'plan'>>
+  /**
+   * The thread was moved to this host (R10): it runs nowhere else, so a turn
+   * the worker cannot run there is refused, with why, not run in the app.
+   */
+  placed?: boolean
+}
+
+/** What a thread on a Copse machine is told when its turn cannot run there. */
+export function placedTurnCannotRunText(why: string): string {
+  return `This thread cannot run on its Copse machine now, because ${why}. Pick another model or turn that plugin off, or bring the thread back to this computer.`
 }
 
 /**
@@ -820,6 +830,7 @@ export class SshTurnHosts {
     // Before the thread goes there: a turn the worker cannot run stays here.
     const cannot = turnCannotRunOn(host.capabilities, needs)
     if (cannot !== null) {
+      if (options.placed === true) throw new Error(placedTurnCannotRunText(cannot))
       this.deps.log(`[ssh-worker] ${threadId} runs in the app: ${cannot}`)
       return 'app'
     }
@@ -827,6 +838,7 @@ export class SshTurnHosts {
     const agent =
       needs.model !== undefined && this.deps.hostAgent ? this.deps.hostAgent(needs.model) : null
     if (agent !== null && 'cannot' in agent) {
+      if (options.placed === true) throw new Error(placedTurnCannotRunText(agent.cannot))
       this.deps.log(`[ssh-worker] ${threadId} runs in the app: ${agent.cannot}`)
       return 'app'
     }

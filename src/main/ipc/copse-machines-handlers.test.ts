@@ -17,6 +17,7 @@ import {
   SWEEP_EVERY_MS,
   type CopseMachineConfirmation,
   type CopseMachinesHandlers,
+  type CopseMachineThreadDependencies,
   type CopseMachinesService,
 } from './copse-machines-handlers.ts'
 
@@ -64,6 +65,8 @@ interface Setup {
   records?: MachineRecord[]
   sweepFails?: boolean
   orphansFail?: boolean
+  /** Threads placed on machines, for handlers given the hand-off. */
+  placed?: ThreadPlacement[]
   /** Runs while the native dialog is open, as another window's IPC could. */
   whileAsked?: (scaleway: {
     settings: ScalewayMachineSettings | null
@@ -150,6 +153,21 @@ function setup(options: Setup = {}): {
         : Promise.resolve([])
     },
   }
+  const placed = options.placed
+  const threads: CopseMachineThreadDependencies | undefined =
+    placed === undefined
+      ? undefined
+      : {
+          handOff: () => null,
+          busyHere: () => false,
+          projects: () => [],
+          placements: () => placed,
+          forget: () => Promise.resolve(),
+          handing: () => false,
+          takeNotices: () => Promise.resolve([]),
+          threadTitle: () => Promise.resolve(null),
+          log: () => undefined,
+        }
   const handlers = createCopseMachinesHandlers<string>({
     enabled: () => enabled,
     service: () => service,
@@ -159,6 +177,7 @@ function setup(options: Setup = {}): {
       options.whileAsked?.(scaleway)
       return Promise.resolve(options.confirm ?? true)
     },
+    ...(threads === undefined ? {} : { threads }),
   })
   return {
     handlers,
@@ -492,7 +511,7 @@ describe('Copse machines IPC handlers', () => {
     )
   })
 
-  it('sweeps fully with the switch on, only recorded Scaleway machines with it off, and swallows a failure', async () => {
+  it('sweeps fully with the switch on, with it off only recorded Scaleway machines or placed threads, and swallows a failure', async () => {
     const off = setup({ enabled: false })
     await off.handlers.sweep()
     assert.deepEqual(off.calls, [])
@@ -500,6 +519,22 @@ describe('Copse machines IPC handlers', () => {
     const offWithVm = setup({ enabled: false, records: [SCALEWAY_RECORD] })
     await offWithVm.handlers.sweep()
     assert.deepEqual(offWithVm.calls, ['sweep:records'])
+    // A thread on a Docker machine still comes back before its end time.
+    const offWithThread = setup({
+      enabled: false,
+      placed: [
+        {
+          projectId: 'here',
+          threadId: 't1',
+          hostId: RECORD.hostId,
+          root: '/home/copse/checkouts/here/t1',
+          placedAt: 5,
+          phase: 'placed',
+        },
+      ],
+    })
+    await offWithThread.handlers.sweep()
+    assert.deepEqual(offWithThread.calls, ['sweep:records'])
 
     const on = setup({ sweepFails: true })
     await on.handlers.sweep()

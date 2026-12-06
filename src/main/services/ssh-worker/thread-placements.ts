@@ -107,11 +107,68 @@ export function setThreadPlacementPhase(
 }
 
 /** The thread lives on this computer again. */
-export function forgetThreadPlacement(projectId: string, threadId: string): Promise<void> {
-  return storageUpdate(THREAD_PLACEMENTS_KEY, (current) =>
+/**
+ * Forget where the thread lives. `leftOn` is the machine a let-go leaves the
+ * thread's copy on, still holding what it did since its last copy back: kept
+ * so no later move there replaces that copy unasked.
+ */
+export async function forgetThreadPlacement(
+  projectId: string,
+  threadId: string,
+  leftOn?: string,
+): Promise<void> {
+  if (leftOn !== undefined)
+    await storageUpdate(THREAD_LEFT_ON_KEY, (current) =>
+      [
+        ...parseLeftOn(current).filter(
+          (entry) => !sameLeftOn(entry, { projectId, threadId, hostId: leftOn }),
+        ),
+        { projectId, threadId, hostId: leftOn },
+      ].slice(-MAX_LEFT_ON),
+    )
+  await storageUpdate(THREAD_PLACEMENTS_KEY, (current) =>
     parsePlacements(current).filter(
       (entry) => entry.projectId !== projectId || entry.threadId !== threadId,
     ),
+  )
+}
+
+/** Threads a let-go left on a machine, with what the machine did since their last copy back. */
+export const THREAD_LEFT_ON_KEY = 'threadsLeftOnMachines'
+const MAX_LEFT_ON = 200
+
+interface ThreadLeftOn {
+  projectId: string
+  threadId: string
+  hostId: string
+}
+
+const leftOnSchema = z.object({ projectId: id, threadId: id, hostId: z.string().min(1).max(256) })
+
+function parseLeftOn(value: unknown): ThreadLeftOn[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const parsed = leftOnSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+function sameLeftOn(a: ThreadLeftOn, b: ThreadLeftOn): boolean {
+  return a.projectId === b.projectId && a.threadId === b.threadId && a.hostId === b.hostId
+}
+
+/** Whether a let-go left this thread's copy on that machine. */
+export function threadLeftOn(projectId: string, threadId: string, hostId: string): boolean {
+  return parseLeftOn(storageGet(THREAD_LEFT_ON_KEY)).some((entry) =>
+    sameLeftOn(entry, { projectId, threadId, hostId }),
+  )
+}
+
+/** The machine is going away, and what was left on it with it. */
+async function forgetLeftOn(hostId: string): Promise<void> {
+  if (!parseLeftOn(storageGet(THREAD_LEFT_ON_KEY)).some((entry) => entry.hostId === hostId)) return
+  await storageUpdate(THREAD_LEFT_ON_KEY, (current) =>
+    parseLeftOn(current).filter((entry) => entry.hostId !== hostId),
   )
 }
 
@@ -165,10 +222,17 @@ export async function recordThreadHandOffNotice(
   now: () => number = Date.now,
 ): Promise<void> {
   const kept = { ...notice, at: now() }
-  await storageUpdate(THREAD_HAND_OFF_NOTICES_KEY, (current) =>
-    [...parseNotices(current), kept].slice(-MAX_NOTICES),
-  )
-  noticeListener?.(kept)
+  // The same words the window has not taken yet are not kept, or told, twice.
+  const told = { again: false }
+  await storageUpdate(THREAD_HAND_OFF_NOTICES_KEY, (current) => {
+    const notices = parseNotices(current)
+    const last = notices.findLast(
+      (entry) => entry.projectId === notice.projectId && entry.threadId === notice.threadId,
+    )
+    told.again = last?.text === notice.text
+    return told.again ? notices : [...notices, kept].slice(-MAX_NOTICES)
+  })
+  if (!told.again) noticeListener?.(kept)
 }
 
 /** The notices kept since the window last took them; taking them clears them. */
@@ -233,6 +297,7 @@ export async function releasePlacedThreads(
     console.warn(line)
   },
 ): Promise<void> {
+  await forgetLeftOn(hostId)
   if (!threadPlacements().some((entry) => entry.hostId === hostId)) return
   let outcomes: BroughtBack[] = []
   try {
@@ -272,6 +337,13 @@ export async function releasePlacedThreads(
 export const BRING_BACK_BEFORE_END_MS = 30 * 60_000
 
 /**
+ * The threads already told they could not come back before a machine's end
+ * time, by machine, thread and end time: each sweep in the margin tries again,
+ * but tells a failure once.
+ */
+const warnedBeforeEnd = new Set<string>()
+
+/**
  * A machine nears its end time, when its watchdog stops it: bring its threads
  * back while it still runs, and tell each what became of it. A thread that
  * cannot come back stays placed, and is told to come back before then.
@@ -291,6 +363,10 @@ export async function bringPlacedThreadsBackBeforeEnd(
   const outcomes = (await bringBackFrom?.(hostId, { letGo: false })) ?? []
   for (const outcome of outcomes) {
     const { result } = outcome
+    const warned = JSON.stringify([hostId, outcome.projectId, outcome.threadId, endsAt])
+    if (result.ok) warnedBeforeEnd.delete(warned)
+    else if (warnedBeforeEnd.has(warned)) continue
+    else warnedBeforeEnd.add(warned)
     await tellOf(
       outcome,
       result.ok
