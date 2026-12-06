@@ -222,8 +222,20 @@ export class TurnHostLink {
     (result: Extract<HostToApp, { t: 'process-result' }> | null) => void
   >()
 
+  /** Called once a host of another version, retiring, has left the line. */
+  private olderHostGone: (() => void) | null = null
+
   constructor(deps: TurnHostLinkDependencies) {
     this.deps = deps
+  }
+
+  /**
+   * Hear when a host of another version this link was on has gone: it
+   * retired after an update, staying while its commands ran, and a host of
+   * this app's version can now serve the profile.
+   */
+  whenOlderHostGone(callback: () => void): void {
+    this.olderHostGone = callback
   }
 
   /** Whether a host of this app's version is on the line and takes turns. */
@@ -885,6 +897,7 @@ export class TurnHostLink {
     for (const [id, turn] of this.pending) {
       void this.resolveLost(id, turn, host?.pid ?? null)
     }
+    if (host?.matches === false) this.olderHostGone?.()
   }
 
   /**

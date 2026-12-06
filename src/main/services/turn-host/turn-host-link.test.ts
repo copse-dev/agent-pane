@@ -777,6 +777,23 @@ describe('TurnHostLink', () => {
     assert.equal((await line.process('alive', 'proc-1', owner))?.ok, true)
   })
 
+  it('says when a host of another version has left the line, and only then', async () => {
+    const older = new FakeHost()
+    const { link: line } = link(older, { version: '2.0.0' })
+    let gone = 0
+    line.whenOlderHostGone(() => (gone += 1))
+    assert.equal(await line.ensureConnected(), false)
+    older.drop()
+    assert.equal(gone, 1, 'the retired host left: time to reach a host of this version')
+
+    const same = new FakeHost()
+    const { link: other } = link(same)
+    other.whenOlderHostGone(() => (gone += 1))
+    assert.ok(await other.ensureConnected())
+    same.drop()
+    assert.equal(gone, 1, 'a host of this version dropping is not that')
+  })
+
   it('asks a host that speaks another line nothing', async () => {
     const host = new FakeHost()
     host.protocol = TURN_HOST_PROTOCOL - 1

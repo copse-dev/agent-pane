@@ -1230,6 +1230,11 @@ app
       })
       // Never awaited: turns run in main until the host answers.
       const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
+      // After an update the old host may stay a while for its commands, past
+      // the wait above: once it has gone, reach or start one of this version.
+      link.whenOlderHostGone(() => {
+        void connectOrStartTurnHost(link, hostedLaunch)
+      })
       // What the host ran while the app was closed is saved before a schedule is read.
       getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
       // Only a host already running can hold the phones' port: not one this launch starts.
