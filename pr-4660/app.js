@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-XHI77GIU.js";
+} from "./chunks/chunk-GHKSRBZN.js";
 import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -6696,6 +6696,7 @@ function createDemoApi(scenario2, options = {}) {
       stop: () => resolved({ ok: false, error: "Not available in the demo" }),
       resume: () => resolved({ ok: false, error: "Not available in the demo" }),
       teardown: () => resolved({ ok: false, error: "Not available in the demo" }),
+      forget: () => resolved({ ok: false, error: "Not available in the demo" }),
       refusals: () => resolved([]),
       allow: () => resolved({ ok: false, error: "Not available in the demo" }),
       disallow: () => resolved({ ok: false, error: "Not available in the demo" })
@@ -7701,7 +7702,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-6BW5XV4N.js").then(async (main) => {
+    void import("./chunks/main-2GNU4TKX.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
