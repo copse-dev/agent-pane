@@ -29,6 +29,7 @@ import {
   type WriteTextFileResponse,
 } from '@agentclientprotocol/sdk/unstable'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { isDeepStrictEqual } from 'node:util'
 import { nodeWritableStream } from './node-byte-streams.ts'
 import {
   acpChildStdoutStream,
@@ -337,6 +338,28 @@ export function modelSelectorFrom(response: {
   return { configId: option.configId, currentValue: option.currentValue, choices }
 }
 
+type AcpSessionModelObservation = { models: AcpModelSelector; observedAt: number }
+const observedModelCatalogs = new WeakMap<ManagedAcpSession, AcpSessionModelObservation>()
+
+function observeAcpSessionModelCatalog(session: ManagedAcpSession): void {
+  const models = modelSelectorFrom(session.response)
+  if (!models?.choices.length) return
+  const previous = observedModelCatalogs.get(session)
+  // Current choice, unrelated config, and repeated echoes are not new catalogue
+  // evidence. Compare labels and descriptions too: aliases can gain a version.
+  if (previous && isDeepStrictEqual(previous.models.choices, models.choices)) return
+  observedModelCatalogs.set(session, { models, observedAt: Date.now() })
+}
+
+/** Capture actual catalogue evidence, never the time a later turn reused it. */
+export function getAcpSessionModelCatalog(
+  session: ManagedAcpSession,
+): AcpSessionModelObservation | undefined {
+  const models = modelSelectorFrom(session.response)
+  const observation = observedModelCatalogs.get(session)
+  return models?.choices.length && observation ? { ...observation, models } : undefined
+}
+
 /**
  * Find the agent's session-mode selector in a `session/new` response, if any
  * (issue #607). ACP surfaces agent permission behavior as **session modes**: a
@@ -448,7 +471,10 @@ async function applyConfigOption(
       configId,
       value,
     })
-    if (Array.isArray(applied.configOptions)) session.response.configOptions = applied.configOptions
+    if (Array.isArray(applied.configOptions)) {
+      session.response.configOptions = applied.configOptions
+      observeAcpSessionModelCatalog(session)
+    }
     return value
   } catch {
     // Fall back to the agent's current value; one rejected option must not fail
@@ -1026,6 +1052,7 @@ export function refreshAcpSessionState(
       return
     case 'config_option_update':
       open.session.response.configOptions = update.configOptions
+      observeAcpSessionModelCatalog(open.session)
       return
     case 'session_info_update':
       if (update.title !== undefined) {
@@ -1579,6 +1606,7 @@ export async function openAcpSession(
     // other selector it advertises) is applied the same way, before the first
     // prompt. Unlike the mode this is not baked into the session fingerprint —
     // a later change re-applies live at the start of the next turn.
+    observeAcpSessionModelCatalog(session)
     const appliedConfigOptions = await perfSpan('ttft:acp-session-config', () =>
       applyConfigOptions(
         connection,
@@ -1761,6 +1789,7 @@ export async function runAcpSessionPrompt(
           // the source of truth. An acknowledgement alone is not a switch.
           if (Array.isArray(applied.configOptions))
             session.response.configOptions = applied.configOptions
+          observeAcpSessionModelCatalog(session)
         } catch (error) {
           if (signal?.aborted) return { stopReason: 'cancelled' }
           if (open.isClosed()) throw error
@@ -1792,7 +1821,13 @@ export async function runAcpSessionPrompt(
         } else {
           open.lastStaleModelNotice = undefined
         }
-      } else if (!model || !selector) {
+      } else if (!signal?.aborted && model && options.onStaleModel) {
+        const notice =
+          `_This agent did not report its model, so Copse could not confirm **${model}**. ` +
+          'Continuing with the agent’s own model selection._\n\n'
+        if (notice !== open.lastStaleModelNotice) options.onStaleModel(notice)
+        open.lastStaleModelNotice = notice
+      } else if (!model) {
         open.lastStaleModelNotice = undefined
       }
     }

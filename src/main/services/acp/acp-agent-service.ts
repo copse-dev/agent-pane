@@ -45,7 +45,7 @@ import { CHARS_PER_TOKEN } from '@copse/agent/token-estimate.ts'
 import {
   ACP_CANCEL_GRACE_MS,
   cancelAgentInitiatedTurn,
-  modelSelectorFrom,
+  getAcpSessionModelCatalog,
   runAcpSessionPrompt,
   willSandboxAcpAgent,
   type AcpAgentProbe,
@@ -1148,13 +1148,16 @@ async function runAcpAgentTurn(
         !options.signal.aborted &&
         options.executionMode !== 'agent' &&
         normalizeStopReason(outcome.stopReason.toLowerCase()) === 'end_turn' &&
-        isAcpCatalogAgent(agent) &&
-        (agent.modelsProbedAt ?? -1) < entry.openedAt
+        isAcpCatalogAgent(agent)
       ) {
-        const models = modelSelectorFrom(entry.open.session.response)
-        void rememberAcpCatalog(agent, { models, modes: null }, entry.openedAt).catch(
-          () => undefined,
-        )
+        const catalog = getAcpSessionModelCatalog(entry.open.session)
+        if (catalog && (agent.modelsProbedAt ?? -1) < catalog.observedAt) {
+          void rememberAcpCatalog(
+            agent,
+            { models: catalog.models, modes: null },
+            catalog.observedAt,
+          ).catch(() => undefined)
+        }
       }
       // Stop may cancel a model/config switch before any prompt is sent. Keep
       // the last confirmed prefix on cancellation or a transport failure so a
