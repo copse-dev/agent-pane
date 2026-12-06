@@ -55,6 +55,13 @@ export const DEFAULT_EGRESS_RULES: readonly string[] = [
   '*.githubusercontent.com:443',
 ]
 
+/** A machine stops itself after this long idle (R8 step 3). Best-effort: see the watchdog. */
+export const DEFAULT_IDLE_MINUTES = 240
+/** And stops this long after it started, whatever it is doing. This is the cap. */
+export const DEFAULT_LIFETIME_MS = 24 * 60 * 60_000
+/** How long the quit notice waits on Docker before saying nothing. */
+const QUIT_NOTICE_TIMEOUT_MS = 5_000
+
 const machineRecordSchema = z.object({
   id: z.string().regex(/^[a-z0-9]{8,32}$/),
   provider: z.literal('docker'),
@@ -64,8 +71,19 @@ const machineRecordSchema = z.object({
   state: z.enum(['starting', 'running', 'stopped', 'failed']),
   error: z.string().optional(),
   egressRules: z.array(z.string()),
+  /** Stops itself after this long with no SSH connection and no turn writing. */
+  idleMinutes: z.number().int().min(1).default(DEFAULT_IDLE_MINUTES),
+  /**
+   * Stops at this time (epoch ms) whatever runs, and cannot be started again.
+   * 0 for a machine made before machines had limits: it has no watchdog.
+   */
+  endsAt: z.number().default(0),
 })
 export type MachineRecord = z.infer<typeof machineRecordSchema>
+export type MachineStatus = MachineRecord & { worker: string | null; gateway: string | null }
+
+/** Container states, as Docker reports them, of a worker that is not running and will not restart. */
+const STOPPED_CONTAINER = new Set(['exited', 'dead', 'created'])
 
 export interface MachinesDependencies {
   userDataPath: string
@@ -220,6 +238,8 @@ export class CopseMachines {
         hostId,
         state: 'starting',
         egressRules: [...DEFAULT_EGRESS_RULES],
+        idleMinutes: DEFAULT_IDLE_MINUTES,
+        endsAt: this.deps.now() + DEFAULT_LIFETIME_MS,
       }
       this.save([...this.list(), record])
 
@@ -241,6 +261,7 @@ export class CopseMachines {
             profileId: this.profileId,
             sshPort,
             image,
+            limits: { idleMinutes: record.idleMinutes, endsAt: record.endsAt },
             files: {
               authorizedKey: login.publicKey,
               hostPrivateKey: hostKey.privateKey,
@@ -281,6 +302,11 @@ export class CopseMachines {
   resume(id: string): Promise<void> {
     return this.serial(async () => {
       const record = this.require(id)
+      if (record.endsAt > 0 && this.deps.now() >= record.endsAt) {
+        throw new Error(
+          'This machine has reached its end time. Its files stay on it until you tear it down; start a new machine to keep working.',
+        )
+      }
       // The record is what the user sees, so the gateway starts from it.
       await setDockerMachineEgress(id, record.egressRules, this.deps.docker)
       await startDockerMachine(id, this.deps.docker)
@@ -318,6 +344,38 @@ export class CopseMachines {
       await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
       this.save(this.list().filter((record) => record.id !== id))
     })
+  }
+
+  /**
+   * What quitting says when a machine is running, as Docker reports it: it
+   * keeps running, until its idle or lifetime limit. Null when none is, or
+   * when Docker does not answer in a few seconds.
+   */
+  async quitNotice(): Promise<string | null> {
+    const docker: DockerRunner = (args) =>
+      this.deps.docker(args, { timeoutMs: QUIT_NOTICE_TIMEOUT_MS })
+    let machines: MachineStatus[]
+    try {
+      machines = await this.statusWith(docker)
+    } catch {
+      return null
+    }
+    const first = machines.find(
+      (machine) => machine.state === 'running' && machine.worker === 'running',
+    )
+    if (first === undefined) return null
+    const opening = 'Your Copse machine keeps running after Copse closes.'
+    const closing = 'You can stop it in Settings → Machines.'
+    if (first.endsAt === 0) {
+      return `${opening} It was made before machines stopped on their own, so it runs until you stop it. ${closing}`
+    }
+    const hours = Math.max(1, Math.round(first.idleMinutes / 60))
+    const ends = new Date(first.endsAt).toLocaleString(undefined, {
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+    return `${opening} It stops itself after ${String(hours)} h with nothing to do, and by ${ends} at the latest. ${closing}`
   }
 
   /**
@@ -408,21 +466,32 @@ export class CopseMachines {
     return [...ids].filter((id) => !known.has(id)).sort()
   }
 
-  /** Each recorded machine with what Docker says of it now. */
-  async status(): Promise<
-    Array<MachineRecord & { worker: string | null; gateway: string | null }>
-  > {
+  /**
+   * Each recorded machine with what Docker says of it now. A machine recorded
+   * as running whose worker has exited or is gone stopped itself (idle, at its
+   * end time, or when Docker or this computer restarted, after which it stays
+   * stopped), and is shown as stopped. The record is left alone: a Start or
+   * Stop in flight may have changed the containers since Docker answered.
+   */
+  status(): Promise<MachineStatus[]> {
+    return this.statusWith(this.deps.docker)
+  }
+
+  private async statusWith(docker: DockerRunner): Promise<MachineStatus[]> {
     const live = new Map(
-      (await listDockerMachines(this.profileId, this.deps.docker)).map((machine) => [
-        machine.id,
-        machine,
-      ]),
+      (await listDockerMachines(this.profileId, docker)).map((machine) => [machine.id, machine]),
     )
-    return this.list().map((record) => ({
-      ...record,
-      worker: live.get(record.id)?.worker ?? null,
-      gateway: live.get(record.id)?.gateway ?? null,
-    }))
+    return this.list().map((record) => {
+      const worker = live.get(record.id)?.worker ?? null
+      const stoppedItself =
+        record.state === 'running' && (worker === null || STOPPED_CONTAINER.has(worker))
+      return {
+        ...record,
+        state: stoppedItself ? 'stopped' : record.state,
+        worker,
+        gateway: live.get(record.id)?.gateway ?? null,
+      }
+    })
   }
 
   private require(id: string): MachineRecord {

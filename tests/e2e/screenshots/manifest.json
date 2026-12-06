@@ -1841,6 +1841,10 @@
       "sha256": "647ada9d05793e622fb901ab05ac77687fba04ff2f4871692d23f6a263e37bc2",
       "bytes": 316735
     },
+    "copse-machine-limits.png": {
+      "sha256": "fe6abba710c5184369f802092637269fb49a67010b18182229b9d519fb862aaa",
+      "bytes": 133616
+    },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
       "bytes": 273149
@@ -4822,8 +4826,8 @@
       "bytes": 38521
     },
     "settings-copse-machine-egress.png": {
-      "sha256": "0749478f99ceb6fd447505ef4f84256ac6b09ad7761b7a8b5f4e065eafb42892",
-      "bytes": 50835
+      "sha256": "8faddd005eefcf1a50d6904670d7f28db1749ef5f8c91a494531df8d650301ad",
+      "bytes": 58290
     },
     "settings-copse-machines-docker-up.png": {
       "sha256": "f1a29a8dda481b47db96e71e322acf9db9313b6072c7d581ec2b75bad58b7864",

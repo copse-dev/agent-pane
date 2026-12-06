@@ -189,7 +189,7 @@ import { canStoreSshCredentials } from './services/ssh-workspace/ssh-credential-
 import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
-import { initCopseMachinesIpc } from './ipc/copse-machines-handlers.ts'
+import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
 import { admitLeasedProviders, copseMachinesFor } from './services/copse-machines/machines.ts'
 import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
 import { clearSshWorkspaceFsCache } from './services/workspace-fs/ssh-workspace-fs.ts'
@@ -3016,10 +3016,16 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitCleanupStarted) return
   quitCleanupStarted = true
+  // Asks Docker whether a machine still runs, so it waits (a few seconds at most) with the cleanup.
+  const machineNotice = quitAttended
+    ? noticeCopseMachinesOnQuit(app.getPath('userData')).catch((err: unknown) => {
+        console.warn('[copse-machines] quit notice failed:', err)
+      })
+    : Promise.resolve()
   void runWithDeadline(
     async () => {
       await runEnded
-      await cleanupBeforeQuit()
+      await Promise.all([machineNotice, cleanupBeforeQuit()])
     },
     QUIT_CLEANUP_DEADLINE_MS,
     {
