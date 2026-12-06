@@ -190,9 +190,8 @@ import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
-import { copseMachinesFor } from './services/copse-machines/machines.ts'
+import { admitLeasedProviders, copseMachinesFor } from './services/copse-machines/machines.ts'
 import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
-import { providerEndpointUrl } from './services/providers/provider-description.ts'
 import { clearSshWorkspaceFsCache } from './services/workspace-fs/ssh-workspace-fs.ts'
 import { initDiffQueue } from './services/diff-queue.ts'
 import { senderProjectId } from './ipc/sender-project-root.ts'
@@ -1354,14 +1353,12 @@ app
     )
     initSshWorkspaceIpc(win)
     initCopseMachinesIpc(win, app.getPath('userData'))
-    observeSshHostKeyLeases(async (hostId, lease) => {
-      const machineId = findConfiguredSshHost(hostId)?.copseMachineId
-      if (machineId === undefined) return
-      await copseMachinesFor(app.getPath('userData')).admitProviders(
-        machineId,
-        lease.routes.map((route) => providerEndpointUrl(route.description)),
-      )
-    })
+    observeSshHostKeyLeases(
+      admitLeasedProviders(
+        () => copseMachinesFor(app.getPath('userData')),
+        (hostId) => findConfiguredSshHost(hostId)?.copseMachineId,
+      ),
+    )
     initDiffQueue(win, ipcMain, senderProjectId)
     initFsWatcher(win)
     // Remote watcher install prompts route through the real approval dialog.

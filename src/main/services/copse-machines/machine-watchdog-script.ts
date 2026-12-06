@@ -33,8 +33,11 @@ const SSHD_BIN = process.env.COPSE_SSHD_BIN || '/usr/sbin/sshd'
 const SSHD_CONFIG = '/etc/copse/sshd_config'
 /** The R3 worker's home on the machine: its store, worktrees and turn host. */
 const ACTIVITY_ROOT = '/home/copse/.copse'
-/** Touched every few seconds by a live R3 turn host (turn-host/host-lock.ts). */
-const HEARTBEATS = ['turn-host/host.pid']
+/**
+ * Touched every few seconds by a live R3 turn host (turn-host/host-lock.ts), in
+ * the R3 worker's shared profile (ssh-worker-remote.ts: WORKER_HOME, profileDir).
+ */
+const HEARTBEATS = ['worker/profile/user-data/turn-host/host.pid']
 /** The gateway's name on the machine's network (MACHINE_GATEWAY_ALIAS). */
 const GATEWAY_NAME = 'gateway'
 const SSH_PORT = 22
