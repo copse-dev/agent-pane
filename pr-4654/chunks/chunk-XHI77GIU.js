@@ -47552,7 +47552,7 @@ function createSshWorkspaceSection(api, opts = {}) {
     return el(
       "p",
       { class: "field-hint ssh-host-machine-note" },
-      "Copse machine. Turns here need this computer for now, because the machine can only reach GitHub. Tear it down under Copse machines below."
+      "Copse machine. Keys its turns take also let it reach those keys' model providers. Tear it down under Copse machines below."
     );
   }
   let renderGeneration = 0;
@@ -47629,7 +47629,8 @@ function createSshWorkspaceSection(api, opts = {}) {
       row.append(
         summary,
         actions,
-        host.copseMachineId ? machineNote() : hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false)
+        ...host.copseMachineId ? [machineNote()] : [],
+        hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false)
       );
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
@@ -47933,7 +47934,7 @@ function createCopseMachinesSection(api, opts = {}) {
     el(
       "p",
       { class: "settings-fieldset-desc" },
-      "A machine Copse starts on Docker or Scaleway and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now."
+      "A machine Copse starts on Docker or Scaleway and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub, the destinations you allow below, and the model providers of keys its turns take."
     ),
     list,
     orphans,
@@ -73149,8 +73150,8 @@ var init_experimental_markup = __esm({
                 Adds "Copse machines" to Settings \u2192 Machines. A Copse machine is a container that
                 Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
                 run there like on any SSH host. It reaches the internet only through Copse's
-                gateway, which admits only GitHub for now, so turns there still ask this
-                computer for every model call.
+                gateway, which admits GitHub, destinations you allow for the machine, and the
+                model providers of keys you let its turns take.
               </p>
             </fieldset>
 
