@@ -738,8 +738,10 @@ describe('the shared chat in a browser after Copse closes', function () {
       },
     )
 
-    // Still closed, the host keeps the app's checks: a message against a plan the
-    // sender reviewed that is no longer the thread's is refused in the app's words,
+    // Still closed, the host keeps the app's checks: a message carrying a review of a
+    // plan the thread no longer has is refused in the app's words (the same
+    // admitReviewedMobilePlan the app runs; mobile-controls.e2e.ts covers a revision
+    // that moved on with the app open),
     // a read-only device cannot act or read a transcript, and a revoked one gets nothing.
     const stale = requestWith(
       token,

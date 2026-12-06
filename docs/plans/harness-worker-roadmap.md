@@ -732,8 +732,9 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
 4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
    an existing chat and starts a new one, sends a message, approves the command it asks to
    run, and sees the answer. Copse, launched again, shows both chats with each message once.
-   With Copse still quit, a message sent against a stale plan revision is refused as the
-   app refuses it, and a read-only device and a revoked device are refused, as
+   With Copse still quit, a message carrying a review of a plan the thread no longer has is
+   refused as the app refuses it (a revision that moved on is checked by
+   `tests/e2e/mobile-controls.e2e.ts` with the app open, through the same check), and a read-only device and a revoked device are refused, as
    `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
    _As built:_ the third case of `tests/e2e/turn-host-mobile.e2e.ts`. It drives the shared
    chat's own HTTP surface with the paired browser's credentials: `/remote/index.html` and
