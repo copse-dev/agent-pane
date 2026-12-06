@@ -8,6 +8,10 @@ export interface CopseMachineView {
   state: 'starting' | 'running' | 'stopped' | 'failed'
   error?: string | undefined
   egressRules: string[]
+  /** The machine stops itself after this long with nothing connected or written. */
+  idleMinutes: number
+  /** It stops at this time (epoch ms), and is torn down when Copse next looks. */
+  endsAt: number
   /** Each container's state as the engine reports it, or null when it is gone or unknown. */
   worker: string | null
   gateway: string | null

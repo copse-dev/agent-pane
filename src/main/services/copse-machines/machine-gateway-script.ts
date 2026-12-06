@@ -183,6 +183,21 @@ const ssh = net.createServer((socket) => {
   upstream.on('error', close)
 })
 
+// A gateway outlives its worker for nothing: once the worker's name has not
+// resolved for three checks in a row (it stopped, idle or at its lifetime),
+// the gateway stops too.
+const WORKER_CHECK_MS = Number(process.env.COPSE_WORKER_CHECK_MS || 60_000)
+let workerMissing = 0
+setInterval(() => {
+  dns.lookup(WORKER_NAME, (error) => {
+    workerMissing = error ? workerMissing + 1 : 0
+    if (workerMissing >= 3) {
+      log({ kind: 'stopping', reason: 'worker gone' })
+      process.exit(0)
+    }
+  })
+}, WORKER_CHECK_MS).unref()
+
 process.on('SIGHUP', () => loadRules())
 process.on('SIGTERM', () => process.exit(0))
 loadRules(() => {

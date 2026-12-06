@@ -23,6 +23,19 @@ function since(createdAt: number, now: number): string {
   return `${String(hours)} h ${String(minutes % 60)} min`
 }
 
+/** When a machine stops on its own, and what it costs: nothing, on this computer's Docker. */
+export function limitsText(
+  machine: Pick<CopseMachineView, 'idleMinutes' | 'endsAt'>,
+  now: number,
+): string {
+  const idleHours = machine.idleMinutes / 60
+  const idle = Number.isInteger(idleHours)
+    ? `${String(idleHours)} h`
+    : `${String(machine.idleMinutes)} min`
+  const left = machine.endsAt > 0 ? `, and ends in ${since(now, machine.endsAt)}` : ''
+  return `Stops after ${idle} idle${left} · No charge on this computer's Docker`
+}
+
 export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>): {
   root: HTMLFieldSetElement
   refresh: (signal?: AbortSignal) => Promise<void>
@@ -119,6 +132,7 @@ export function createCopseMachinesSection(api: Pick<ApiClient, 'copseMachines'>
         { class: 'field-hint' },
         `${state} · up ${since(machine.createdAt, now)} · SSH on 127.0.0.1:${String(machine.sshPort)}`,
       ),
+      el('p', { class: 'field-hint copse-machine-limits' }, limitsText(machine, now)),
       ...(machine.error ? [el('p', { class: 'field-hint' }, machine.error)] : []),
       egress(machine),
       actions,
