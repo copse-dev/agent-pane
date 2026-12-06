@@ -41,7 +41,9 @@ describe('moving a thread to a Copse machine from its menu', () => {
   })
 
   it('offers bringing a placed thread back, with machines off too', async () => {
-    const placed = [{ projectId: 'p1', threadId: 't1', hostId: 'machine-a', placedAt: 1 }]
+    const placed = [
+      { projectId: 'p1', threadId: 't1', hostId: 'machine-a', placedAt: 1, comingBack: false },
+    ]
     let heard = 0
     const stop = onThreadPlacementsChange(() => {
       heard += 1

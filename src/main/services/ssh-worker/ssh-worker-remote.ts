@@ -455,17 +455,25 @@ export function placedCheckoutDir(node: RemoteNode, projectId: string, threadId:
   return `${profileDir(node)}/checkouts/${projectId}/${threadId}`
 }
 
-/** Make a directory there, owner-only, and print its real path. */
+/**
+ * Make a thread's checkout directory there, owner-only, and print its real
+ * path. A directory an earlier placement left files in is moved aside first,
+ * never reused or removed, so nothing written there is lost or carried into
+ * the next placement.
+ */
 const MAKE_DIR_JS = `
 const fs = require('fs')
 const [dir] = process.argv.slice(1)
-fs.promises.mkdir(dir, { recursive: true, mode: 0o700 }).then(() => fs.promises.realpath(dir)).then(
-  (real) => console.log(real),
-  (error) => {
-    console.error(String(error && error.message))
-    process.exit(4)
-  },
-)
+const main = async () => {
+  const names = await fs.promises.readdir(dir).catch(() => [])
+  if (names.length > 0) await fs.promises.rename(dir, dir + '.left-' + Date.now())
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
+  console.log(await fs.promises.realpath(dir))
+}
+main().catch((error) => {
+  console.error(String(error && error.message))
+  process.exit(4)
+})
 `
 
 export function makeDirArgv(node: RemoteNode, dir: string): string[] {
@@ -486,22 +494,150 @@ export function removeDirArgv(node: RemoteNode, dir: string): string[] {
   return [node.execPath, '-e', REMOVE_DIR_JS, dir]
 }
 
+/** Print how many entries a directory there holds (0 for none or no directory). */
+const COUNT_ENTRIES_JS = `
+const fs = require('fs')
+const [dir] = process.argv.slice(1)
+fs.promises.readdir(dir).then((names) => console.log(names.length), () => console.log(0))
+`
+
+export function countEntriesArgv(node: RemoteNode, dir: string): string[] {
+  return [node.execPath, '-e', COUNT_ENTRIES_JS, dir]
+}
+
+/**
+ * The writer lease the app takes on a thread there while bringing it back
+ * (R10): a higher epoch than any turn there holds, so a turn that outlived
+ * the move loses its lease at its next renewal and stops writing, and no new
+ * turn there can take the thread while it lasts. Its owner names the thread,
+ * so a move back run again after a crash takes over its own fence.
+ */
+export function handOffFenceOwner(threadId: string): string {
+  return `copse-hand-off:${threadId}`
+}
+
+/** How long the fence holds the thread there without a renewal. */
+export const HAND_OFF_FENCE_TTL_MS = 10 * 60_000
+
+/** Whether the newest lease is live and not the given owner's own. */
+const FOREIGN_LEASE_JS = `
+const leaseRecord = async (dir) => {
+  let names
+  try {
+    names = await fs.promises.readdir(dir)
+  } catch {
+    return { epoch: 0, record: null }
+  }
+  const epochs = names.map((name) => /^writer\\.lease\\.(\\d+)$/.exec(name)).filter(Boolean).map((m) => Number(m[1]))
+  if (epochs.length === 0) return { epoch: 0, record: null }
+  const epoch = Math.max(...epochs)
+  try {
+    return { epoch, record: JSON.parse(await fs.promises.readFile(path.join(dir, 'writer.lease.' + epoch), 'utf8')) }
+  } catch {
+    return { epoch, record: null }
+  }
+}
+const heldByOther = async (dir, owner) => {
+  const { record } = await leaseRecord(dir)
+  if (record !== null && record.owner === owner) return false
+  return leaseHeld(dir)
+}
+`
+
+/**
+ * Take the fence lease on a thread there, or renew this app's own; exits
+ * {@link THREAD_HELD_EXIT}, changing nothing, while a turn holds the thread.
+ * Prints the fence's epoch (0 for a thread the host does not have).
+ */
+const FENCE_THREAD_JS = `
+const fs = require('fs'), path = require('path')
+const [dir, threadId, owner, ttl] = process.argv.slice(1)
+${LEASE_HELD_JS}
+${FOREIGN_LEASE_JS}
+const main = async () => {
+  if (!fs.existsSync(dir)) return 0
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (await heldByOther(dir, owner)) {
+      console.error('a turn runs the thread there')
+      process.exit(5)
+    }
+    const { epoch } = await leaseRecord(dir)
+    const now = Date.now()
+    // Another host's name: the worker there never takes it for one of its own pids.
+    const record = { v: 1, threadId, owner, host: 'copse-hand-off', pid: 0, epoch: epoch + 1, acquiredAt: now, heartbeatAt: now, ttlMs: Number(ttl) }
+    const tmp = path.join(dir, 'writer.lease.' + process.pid + '.' + now + '.tmp')
+    await fs.promises.writeFile(tmp, JSON.stringify(record) + '\\n', { mode: 0o600 })
+    try {
+      await fs.promises.link(tmp, path.join(dir, 'writer.lease.' + record.epoch))
+    } catch (error) {
+      if (error.code === 'EEXIST') continue
+      throw error
+    } finally {
+      await fs.promises.rm(tmp, { force: true })
+    }
+    return record.epoch
+  }
+  throw new Error('could not settle the thread\\'s lease there')
+}
+main().then(
+  (epoch) => console.log(epoch),
+  (error) => {
+    console.error(String(error && error.message))
+    process.exit(4)
+  },
+)
+`
+
+export function fenceThreadArgv(node: RemoteNode, dir: string, threadId: string): string[] {
+  return [
+    node.execPath,
+    '-e',
+    FENCE_THREAD_JS,
+    dir,
+    threadId,
+    handOffFenceOwner(threadId),
+    String(HAND_OFF_FENCE_TTL_MS),
+  ]
+}
+
+/** What `retireThreadArgv` exits with when the thread there moved on since it was copied back. */
+export const THREAD_MOVED_ON_EXIT = 6
+
 /**
  * Take a thread's history off this host once it has gone back to the app,
- * so a later turn there can never start from a stale copy. Exits
- * {@link THREAD_HELD_EXIT}, changing nothing, while a turn runs it there.
+ * so a later turn there can never start from a stale copy, and give up the
+ * app's fence. Exits {@link THREAD_HELD_EXIT}, changing nothing, while a
+ * turn other than the app's fence holds it there, and
+ * {@link THREAD_MOVED_ON_EXIT} when its events are no longer the ones the
+ * app copied back (`expectSize` -1: none).
  */
 const RETIRE_THREAD_JS = `
-const fs = require('fs'), path = require('path')
-const [dir] = process.argv.slice(1)
+const fs = require('fs'), path = require('path'), crypto = require('crypto')
+const [dir, owner, expectSize, expectHash] = process.argv.slice(1)
 const tops = ${JSON.stringify(HISTORY_TOPS)}
 ${LEASE_HELD_JS}
+${FOREIGN_LEASE_JS}
 const main = async () => {
-  if (await leaseHeld(dir)) {
+  if (await heldByOther(dir, owner)) {
     console.error('a turn runs the thread there')
     process.exit(5)
   }
+  if (expectSize !== undefined) {
+    const data = await fs.promises.readFile(path.join(dir, 'events.jsonl')).catch(() => null)
+    const size = data === null ? -1 : data.length
+    const hash = data === null ? '' : crypto.createHash('sha256').update(data).digest('hex')
+    if (size !== Number(expectSize) || hash !== expectHash) {
+      console.error('the thread there moved on since it was copied back')
+      process.exit(6)
+    }
+  }
   for (const top of tops) await fs.promises.rm(path.join(dir, top), { recursive: true, force: true })
+  const { epoch, record } = await leaseRecord(dir)
+  if (record !== null && record.owner === owner && record.releasedAt === undefined) {
+    const file = path.join(dir, 'writer.lease.' + epoch)
+    await fs.promises.writeFile(file + '.tmp', JSON.stringify({ ...record, releasedAt: Date.now() }) + '\\n', { mode: 0o600 })
+    await fs.promises.rename(file + '.tmp', file)
+  }
 }
 main().catch((error) => {
   console.error(String(error && error.message))
@@ -509,6 +645,18 @@ main().catch((error) => {
 })
 `
 
-export function retireThreadArgv(node: RemoteNode, dir: string): string[] {
-  return [node.execPath, '-e', RETIRE_THREAD_JS, dir]
+export function retireThreadArgv(
+  node: RemoteNode,
+  dir: string,
+  threadId: string,
+  expect?: { size: number; hash: string },
+): string[] {
+  return [
+    node.execPath,
+    '-e',
+    RETIRE_THREAD_JS,
+    dir,
+    handOffFenceOwner(threadId),
+    ...(expect === undefined ? [] : [String(expect.size), expect.hash]),
+  ]
 }

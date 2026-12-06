@@ -190,7 +190,9 @@ _State._ R3 is built in five steps:
    - **What the app answers for the host (done).** The app answers a host's model call
      only for a turn it sent that host, on that turn's model or one of the role models
      its settings name, within 40M estimated tokens a turn (what each call sends and the
-     most it may get back) and four hours. Questions,
+     most it may get back) and four hours. The one continuation of a turn a host was cut
+     off in (R8 step 5) is answered within what that turn had left of both, not a fresh
+     allowance, and only when the app's own note of the turn allows it. Questions,
      diff reviews and instruction notices are answered only for that turn's thread and
      project; a question cannot offer workspace trust, and shell output the host sends is
      dropped. A worker that says it cannot run the turn (`turnCannotRunOn`) is given
@@ -567,8 +569,8 @@ relayed to the app.
      only once it runs. A thread on a model the host can't run waits for the desktop.
      _As built:_ `host-phone-messages.ts` runs a phone message on an existing thread as a host
      turn. It claims the thread before writing, refuses an archived thread, and takes at most
-     three phone messages per thread, waiting or running; a host with one stays up. A new thread and an
-     image still need the desktop. Host writes to shared stores go through an allowlist
+     three phone messages per thread, waiting or running; a host with one stays up. New threads
+     and images followed in R9 step 2. Host writes to shared stores go through an allowlist
      (`host-store-write-policy.ts`): the while-closed switches, permission settings and the
      host's own switches are refused.
 4. **Exit gate.** An e2e on an isolated profile:
@@ -613,7 +615,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    enough to prove the whole lifecycle without cloud credentials.
    - **Two containers per machine.** A `worker` container runs `sshd` and Node for the R3
      worker, on an internal Docker network with no route out. A `gateway` container sits
-     on that network and the default one. It forwards one port in, to the worker's SSH,
+     on that network and an outside network of its own (not Docker's default one, so other
+     containers on this computer cannot reach it). It forwards one port in, to the worker's SSH,
      published on this computer's loopback only (Docker's plain `-p` would bind every
      interface and put the machine's SSH on the LAN), and is the worker's only way out.
    - **A key per machine.** Copse makes the SSH key pair, keeps the private key in the
@@ -621,8 +624,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      pinned when the machine is made, so the first connect never asks.
    - **Registered as an SSH host.** The machine appears in the SSH host list marked as a
      Copse machine. Its turns run there through R3.
-   - **Owned and reconciled.** Every resource carries `copse.machine=<id>` and the profile
-     id. Start, stop and teardown can be repeated safely. Tearing down asks first,
+   - **Owned and reconciled.** Every resource carries `dev.copse.machine=<id>` and
+     `dev.copse.machine-profile=<profile id>`. Start, stop and teardown can be repeated safely. Tearing down asks first,
      natively, because a turn running there goes with it. Settings lists labelled
      resources that no record names, and offers to tear them down.
 
@@ -636,9 +639,20 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    the machine over. The gateway already refuses everything its allowlist does not name,
    address literals, names that resolve to private or local addresses, plain HTTP, and
    clients other than the worker; it starts with GitHub only. One machine per profile for
-   now. `docker-machines.integration.test.ts` (`COPSE_MACHINE_E2E=1`, run by the
-   `copse-machines.yml` workflow) starts a real machine, logs in with the pinned key, is
-   refused `example.com`, finds the worker has no route of its own, and tears it down.
+   now. Step 1 alone gave the machine's SSH host row no "Keep running while this computer
+   is closed" switch and no keys of its own (its gateway could not reach a model
+   provider); step 2 gives both back, off by default as for every SSH host. The row is
+   marked as a Copse machine and has no Remove; Tear down
+   in "Copse machines" removes the machine and its host together. Tear down removes Docker
+   resources only for a machine this profile records or one Docker lists with this
+   profile's label, and the native dialog names the machine. A machine left running when the Experimental switch goes off
+   is still listed, so it can be torn down. A new image build removes earlier machine
+   images that no container uses. `docker-machines.integration.test.ts`
+   (`COPSE_MACHINE_E2E=1`, run by the `copse-machines.yml` workflow) starts a real
+   machine, logs in with the pinned key, reaches `github.com` through the gateway (which
+   logs the admitted CONNECT), is refused `example.com`, finds that a direct connect to a
+   public address literal fails with the proxy unset, and tears it down.
+   `settings-copse-machines.e2e.ts` covers the Settings UI with Docker either up or down.
 
 2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
    run's rules (`egress-rules.ts`). The worker reaches the outside only through
@@ -654,9 +668,18 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    gateway refused lately, newest first and once per destination, with Allow for an
    allowlist refusal. Allowing asks natively, because anything on the machine can then
    connect there. Rules are the container runs' grammar (`parseEgressRule`, so no `*.com`),
-   at most 64. When a turn on a machine is given keys (its while-closed switch), the HTTPS
-   endpoints of those keys' providers are admitted before the turn takes them
-   (`observeSshHostKeyLeases`). The gateway rereads its rules on SIGHUP.
+   at most 64. The machine's SSH host row has the while-closed switch and its own keys
+   again, off by default; turning the switch on asks natively, and on a machine the
+   dialog says the gateway will also admit those keys' providers. When a turn on a
+   machine is given keys, the HTTPS endpoints of their providers are admitted before the
+   turn takes them (`observeSshHostKeyLeases`, `admitLeasedProviders`); they stay
+   allowed, listed with the rest, until the user removes them. If the gateway cannot be
+   told, the turn still gets its keys and the app logs why. The gateway rereads its rules on SIGHUP and closes the
+   tunnels already open to a destination they no longer name, so Remove takes effect at
+   once. A stopped machine's gateway gets the new file without the signal and reads it
+   when it starts, and Start rewrites the file from the machine's record first, so the
+   row and the gateway never disagree. Allow checks the rule and the machine before it
+   asks, and the prompt names both.
 
 3. **Cost limits and teardown.**
    - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
@@ -672,18 +695,40 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    - **At most one running machine** by default.
    - **Quitting** with a machine running says so, and the machine keeps running.
 
-   _As built:_ the worker's first process is a watchdog (`machine-watchdog-script.ts`) that
-   runs `sshd` and holds both limits on the machine. It counts the machine idle while no
-   SSH connection is open and nothing under the worker's home is written; after 4 hours of
-   that, or at the machine's end time (24 hours after it started), it stops `sshd` and
-   exits 0. The containers restart only `on-failure`, so a machine that stopped itself
-   stays stopped, while `sshd` dying on its own is restarted. The gateway exits too once
-   its worker has been gone for three minutes. The app tears down a machine past its end
-   time the next time Settings looks, and will not start it again. Each row shows the
-   limits, the time left, and the cost, which on this computer's Docker is nothing. A
-   confirmed quit with a machine running shows a notification that it keeps running and
-   when it stops. Changing the idle limit from Settings waits for the cloud provider, where
-   it matters for cost.
+   _As built:_ the worker runs under Docker's `--init`, which reaps orphaned processes
+   and passes `docker stop`'s signal on, and its main process is a watchdog
+   (`machine-watchdog-script.ts`) that runs `sshd` and holds both limits on the machine.
+   - **The end time is the cap.** 24 hours after the machine started, it stops whatever
+     runs. The time is in the container's config, out of the worker's reach.
+   - **The idle limit is best-effort.** The machine counts as busy while an SSH
+     connection from the gateway is open, or while something under the worker's home
+     (`~/.copse`, the R3 worker's store, worktrees and turn host heartbeat) was written
+     lately. Writes dated in the future are ignored, and `node_modules` and `.git` are not
+     walked. The turn host's heartbeat (`worker/profile/user-data/turn-host/host.pid`) is
+     read first. The gateway forwards SSH only from the outside network, so the worker
+     cannot hold a connection open to itself through it. After 4 hours of neither it
+     stops. Agent commands run as the same user as the
+     R3 worker, so something they leave running can keep the machine from going idle; the
+     end time still stops it.
+   - **Stopping is exiting 0.** The containers restart only `on-failure`, so a machine
+     that stopped itself stays stopped, also after Docker or the computer restarts, and
+     its row says so. `sshd` dying on its own is restarted. The gateway exits too once its
+     worker has been gone for three minutes.
+   - **The app reads the containers.** A machine recorded as running whose worker has
+     exited or is gone shows as stopped, with Start. The quit notice asks Docker (for a
+     few seconds at most) and appears only for a machine whose worker runs; it gives the
+     idle limit and the end time.
+   - **Nothing is torn down unasked.** Unlike the plan above, the app does not remove a
+     machine past its end time: on this computer's Docker a stopped machine costs
+     nothing, and the remote worktree and any while-closed turn not yet mirrored exist
+     only on it. Its row says it has ended and keeps its files until the user tears it
+     down, which asks natively. It cannot be started again. For a cloud machine (step 4),
+     which bills while it exists, this needs revisiting, such as a short start to copy
+     work off before teardown.
+   - Each row shows the limits, the time left, and the cost, which on this computer's
+     Docker is nothing. A machine made before limits (no end time recorded) says it runs
+     until stopped. Changing the idle limit from Settings waits for the cloud provider,
+     where it matters for cost.
 
 4. **A machine in the cloud.** The same two containers on a cloud VM, started by
    cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
@@ -702,18 +747,48 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    _As built:_ `scaleway-api.ts` makes the few Instance, Block and Marketplace calls over
    Scaleway's HTTP API, so the app needs no `scw`. `scaleway-machines.ts` makes a routed IP,
    a security group that drops everything inbound but ports 22 and 2222, and an Ubuntu VM
-   whose cloud-init installs Docker, pins the VM host key Copse made, admits only the admin
-   key Copse made for root, and runs a halt watcher. The app then makes the same two
+   whose cloud-init installs Docker, pins the VM host key Copse made, and runs a halt watcher.
+   `sshd` reads keys only from `/etc/copse/admin_authorized_keys`, so root admits only the
+   admin key Copse made, not the project's SSH keys Scaleway puts in `~/.ssh`; the cloud-init,
+   which holds the host key, is deleted once the VM is up. The app then makes the same two
    containers over that admin login: `remote-docker.ts` runs each Docker call through `ssh`,
    and files and the image context now go to Docker as a tar on stdin (`machine-tar.ts`), so
    one path serves both. The gateway's SSH forward is published on the VM's port 2222 for
-   turns. The secret key is kept like an API key (refused without a keyring); the project,
-   zone and size sit with the machine records. Starting asks natively, naming the size, zone
-   and Scaleway's hourly price. Deleting powers the VM off, deletes it, then its volume, IP
-   and security group. Every machine's resources carry its id, profile and end time as tags,
-   and the app deletes any past their end time when Settings looks and every 15 minutes.
+   turns.
+
+   The secret key is kept like an API key (refused without a keyring), under the
+   `copse-machines-` prefix, which the generic key IPC (read, write, lease) and custom model
+   providers refuse. The project, zone and size sit with the machine records. Saving a new
+   project or key asks natively, and the save is refused if the settings changed while asked.
+   Starting asks natively, naming the project, size, zone, Scaleway's hourly price (the IP and
+   volume bill on top), that Copse deletes it only while open, and that the row names the
+   server for Scaleway's console; the start is pinned to that project, zone, size and key
+   (`scaleway-consent.ts`) and refuses if any changed. Powering a stopped machine back on asks
+   too.
+
+   Every part (server, root volume, IP, security group) carries the machine's id, profile and
+   end time as tags, and the record saves each part as it is made. A failed start deletes the
+   VM, and deleting looks up the machine's tags as well as the record, so a server whose
+   create answer was lost is still found. Deleting powers the VM off, deletes it, then its
+   volumes, IP and security group. The sweep runs at launch, every 15 minutes and when
+   Settings looks (not awaited there): it tears down Scaleway machines past their end time
+   (step 3 leaves an ended Docker machine for the user to tear down, since its work stays on it
+   and it costs nothing; a Scaleway one bills until deleted, so this differs on purpose), powers off
+   a VM that halted itself (a guest halt is billed standby, "stopped in place"), deletes
+   tagged servers past their end time, and deletes tagged volumes and IPs no record names
+   whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
+   is closed and name the server (`copse-m-<id>`) to delete in Scaleway's console.
+
+   The record keeps the project and a digest of the key the machine was made with; every later
+   call on it uses that project and refuses another key (a key that cannot see the server could
+   answer 403 or 404, which must not read as gone), and saving another project or key is refused
+   while a Scaleway machine exists. No start survives a restart: the sweep marks a `starting`
+   record that no start in this process is making `failed`, and deletes the parts of any failed
+   start not yet cleaned up, by record and tags. The quit notice names such a start too.
+
    Tested against a fake Scaleway, and the Docker-over-SSH path against a real `sshd`; no run
-   against Scaleway itself yet, which needs an account key in CI.
+   against Scaleway itself yet, which needs an account key in CI. Not verified there: that
+   `poweroff` takes a server out of "stopped in place", and the Block API's tag filter.
 
 5. **Exit gate.** An e2e on a Docker machine:
    1. Starts a turn whose scripted model call and tool call each wait on a hold.
@@ -737,6 +812,18 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    - That continuation ran in the app, over SSH, so the next kill ended it. Main's machine
      turns can now be sent to a host (`ReviewedTurn.machine`): the host runs them as machine
      turns, under its own copy's turn tree and budget, with main's transcript line.
+   - Which turn gets a continuation is decided on the laptop, not by the machine's copy:
+     only a followed turn (a turn the app sent and saw through to its end gets none, as
+     the app was there all along), one the user did not stop (that is settled as
+     stopped), whose copy came back, that is not itself a continuation (the laptop's note,
+     `ssh-host-turn.json`, says `continues`), and within its four hours and token budget.
+     The continuation goes on from that turn's start and spend, is charged to main's
+     ledger for the thread as well as the host's, reads its history once the host's copy
+     is here, and is left for the user when the host does not take it. A let-go before
+     the launch's resume pass is kept for it, and that pass sends an SSH thread's
+     continuation to its host too, but leaves any thread a follow brought back in this
+     run, continued or not. A Stop pressed while the machine is out of reach is kept in
+     the note (`stopped`), so a relaunch sends it and gives no continuation.
    - The worker on a restarted machine could not start for a minute: its last lock named a
      pid that a new process took at once. The lock now names the holder's start time too,
      and a lock whose holder exited (a zombie included) is taken over at once.
@@ -752,6 +839,63 @@ _Owner:_ `client-server-split.md` steps 2 to 4 and `tauri-servo-migration.md`.
 
 Once every turn lives in a worker, the app's main process is a client plus window chrome. A
 Tauri or browser shell implements the same client and nothing else.
+
+The first other shell is a browser tab. It is already a client: the paired browser's shared
+chat (`/remote/`, `docs/remote-client-capabilities.md`) runs the desktop renderer's chat
+over HTTPS. What it is not yet is a client of the worker. Its state is published by the
+desktop's own renderer, so it stops when Copse quits, while the companion page beside it
+keeps working from the turn host since R7. R9 moves the shared chat onto the worker:
+
+1. **The host publishes the shared chat.** With the app quit and the phone kept connected
+   (R7's switch), the turn host answers `/api/remote/state` and `/api/remote/read` itself,
+   from its own stores, in the `RemoteState` shape the renderer publishes: the project and
+   thread list, and the transcripts of the chats a page is watching. It stays a read-only
+   snapshot, as now: the tab never runs a dispatcher or writes the runtime's transcript.
+   Sending, queueing, stopping, answering and approving from the shared chat use R7's host
+   phone path, so a turn started from the tab is a host turn like any other. That path
+   keeps every check the app's makes, including the reviewed-plan check: a message sent
+   against a plan revision that is no longer the thread's is refused with the app's words
+   (`admitReviewedMobilePlan`), when it arrives and again when it starts to run. Only the
+   profile's own local host serves the tab; an SSH (R3) or Copse machine (R8) worker never
+   serves a browser, so keys still reach another machine only as R3 decided.
+   `docs/remote-client-capabilities.md` stops calling the shared chat unavailable after a
+   quit, and says when the host serves it.
+2. **New chats and images from the tab.** R7 left these to the desktop. The host starts a
+   new thread in an existing project for the tab's first message, and takes the one
+   validated image the companion already accepts. R7's native dialog for the switch spoke of
+   paired phones reading threads, sending messages that run turns and approving commands.
+   It now names paired browsers too, and says a message can start a new thread with its own
+   worktree and branch. Consent already given stands: it covers turns that run and commands
+   that are approved, which can make branches and worktrees already.
+   _As built:_ new chats and images come from the companion page, on a phone or in a
+   browser; the `/remote/` tab still sends text to an existing thread. A message with no
+   thread makes one (titled from the message, with the default model) through the thread
+   store, as the app's phone path does, and only when the host can run that model. Its
+   checkout from `prepareThreadCheckout` (`automatic`) is ready before the sender hears it
+   was sent, and a failed checkout is told to the sender, who keeps the draft, and leaves
+   no thread. An existing blank thread gets its checkout once the host holds it; if that
+   fails, the message is kept and the turn shows as failed. At most three new chats run at once. The image goes into
+   the turn's content and the stored message.
+3. **The desktop shell's allowlist comes from the API manifest.** `scripts/build-tauri.mts`
+   builds the Tauri sidecar's WebSocket bridge allowlist (a loopback socket with a
+   per-launch token, used by the whole desktop renderer) from
+   `schemas/api-protocol.manifest.json` plus a short list of reviewed preload channels kept
+   beside it, not from a regular expression over the preload sources
+   (`client-server-split.md` step 3). The paired browser's transport is separate and does
+   not change: `/api/remote/*` and `/api/action` keep their reviewed server-side lists
+   (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
+   `docs/remote-client-capabilities.json` classifies channels and grants no transport
+   anything; a list built from it may only narrow those.
+4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
+   an existing chat and starts a new one, sends a message, approves the command it asks to
+   run, and sees the answer. Copse, launched again, shows both chats with each message once.
+   With Copse still quit, a message sent against a stale plan revision is refused as the
+   app refuses it, and a read-only device and a revoked device are refused, as
+   `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
+
+Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
+client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
+`tauri-servo-migration.md`), and splitting the repository (step 4), which is the user's call.
 
 ### R10. Moving a live thread between workers
 
@@ -769,36 +913,141 @@ one thread, not its whole project, lives on the other machine for a while, and t
 transcript and its checkout both travel with it. Moving between two machines is a move back
 followed by a move out.
 
+Rules every step keeps:
+
+- **Which threads can move.** Only a thread of a local project that has its own worktree
+  (`meta.worktree`). A thread on the project's shared folder is refused, because other
+  threads and the user keep editing that folder while it is away. Also refused: a thread
+  bound to an external ACP session (`acp-session.json`, `acp-agent-config/`), to a cloud
+  agent (`remoteAgentLink`, `cursorAgentIds`) or to an imported session
+  (`importedSession`), since those sessions do not travel with the history; a thread with a
+  container run; a side chat; and an automation's thread.
+- **A placed thread never runs here.** While a thread is placed on a machine, nothing on this
+  computer starts a turn for it or appends to its history, as `cross-device-harness-offload.md`
+  decision 2 asks of a process that does not hold the thread. The placement is checked at
+  the one place every turn starts and at the history append, and each of these entry points
+  sends to the machine or refuses rather than running here: the restart resume of an
+  interrupted turn; background-completion, ACP and change-acceptance wakes; phone and
+  delegated prompts; automations; code-block runs; R3's launch wait for a turn left on the
+  host; and the queue's next prompt. A prompt typed here while the thread is placed is a
+  prompt for the machine, sent as an SSH turn, never run locally. "No turn running or
+  queued" at a boundary includes pending wakes and queued prompts.
+- **What the laptop keeps owning.** The machine's copy of meta never replaces R3's
+  laptop-owned fields (`LAPTOP_META_FIELDS` in `ssh-worker-seed.ts`), nor `status`, `todos`,
+  `workingBrief`, `gitBranch` and `videos` (the #4325 lesson: the laptop sets them from its
+  own turn state and checkout). Laptop paths in meta (`worktree.path`, `videos[].path`) mean
+  nothing on the machine: turns there are rooted at the checkout folder the placement
+  names, and those fields come back unchanged. Counts the machine reports may only raise
+  the laptop's, as R3's mirror already does.
+- **What the laptop takes back.** `events.jsonl`, `messages/`, `blobs/`, `subagents/` and
+  `plans/` come back through `catchUpFromHost`: only appends past the last sync, a fork
+  refused, under R3's size cap. `agent-history.json` comes back as model context, parsed
+  with its schema, with the same trust as the transcript that a turn on the machine wrote;
+  it is never a source of approvals. Remembered grants, auto-run sandbox commands and the
+  thread's execution mode come from this computer's settings and laptop-owned meta only,
+  so a returned thread's next local turn runs with the permissions it had before it left.
+  Nothing else in the machine's store is read.
+- **Consent.** The first move of a thread to a given machine asks natively, naming the
+  machine and saying that the thread's transcript and code, including uncommitted changes,
+  will be copied there. The answer is remembered for that machine until it is torn down.
+  Starting the machine is not that consent, and the renderer alone cannot give it.
+
 1. **Placement and the lease transition.** A thread gets a placement: this computer, or a
-   machine and the folder its checkout is in there. Moving is allowed only at a turn
-   boundary: no turn running or queued, here or on the host, and no question or approval
-   waiting. The move takes the thread's writer lease here, copies the thread's files into
-   the machine's store (R3's seed, for one thread), and only then records the placement
-   and lets the lease go; the machine's copy is the writer from then on, and the laptop
-   keeps R3's mirror. A move that fails part way leaves the thread where it was: the
-   placement is written last, and a partial copy on the machine is removed. Moving back
-   waits for a boundary on the machine, takes the machine's copy if it is ahead
-   (`catchUpFromHost`), and clears the placement. The machine refuses writes for a thread
-   it no longer holds, so a late write from a turn that outlived the move cannot fork it.
+   machine and the folder its checkout is in there, with a phase (`moving out`, `placed`,
+   `coming back`). Moving is allowed only at a turn boundary: no turn running or queued,
+   no pending wake, here or on the host, and no question or approval waiting. The move
+   takes the thread's writer lease here, copies the thread's files into the machine's store
+   (R3's seed, for one thread), and only then records the placement and lets the lease go;
+   the machine's worker takes the writer lease there and is the writer from then on, and
+   the laptop keeps R3's mirror. A move that fails part way leaves the thread where it was:
+   the placement is written last, and a partial copy on the machine is removed.
+
+   Moving back records `coming back`, waits for a boundary on the machine, then takes the
+   thread's writer lease on the machine with a higher epoch. That fence is how the machine
+   refuses a late write: a turn that outlived the move still holds the old epoch, and its
+   next append or turn advance is refused by the lease check, not merely by the copy being
+   gone. The laptop then takes the machine's copy if it is ahead (`catchUpFromHost`, under
+   the rules above), brings the checkout back (step 2), clears the placement, and only then
+   removes the machine's copy. A crash at any point before the placement is cleared leaves
+   the thread `coming back`; on restart the move back runs again from the start, and every
+   part of it is idempotent. Nothing here runs the thread until the placement is cleared.
+
    _As built:_ `ssh-worker/thread-placements.ts` keeps placements in the profile's
-   `threadPlacements` store, and `sshTurnPlaceOf` answers where a thread's turns run: its SSH
-   project's host, or the machine it was placed on, as a project rooted at the thread's
-   folder there (`profile/checkouts/<project>/<thread>`). `ssh-worker/thread-hand-off.ts` moves
-   a thread only to a Copse machine and only one thread of a project per machine, since the
-   worker there sees one folder per project. A turn that starts during the copy wins and
-   the copy is removed. Taking a thread back removes the machine's copy of its history,
-   refused while a turn holds it there, so no later turn can start from a stale copy. A placed
-   thread whose machine cannot be reached does not run here: the turn is refused, and a
-   continuation is cancelled. IPC: `copse-machines:move-thread`, `:bring-thread-back` and
-   `:thread-placements`. Bringing back works with the machines switch off.
+   `threadPlacements` store, each with a phase (`placed` or `coming-back`), and
+   `sshTurnPlaceOf` answers where a thread's turns run: its SSH project's host, or the
+   machine it was placed on, as a project rooted at the thread's folder there
+   (`profile/checkouts/<project>/<thread>`). `ssh-worker/thread-hand-off.ts` moves a thread
+   only to a Copse machine and only one thread of a project per machine, since the worker
+   there sees one folder per project.
+   - **Which threads move.** `whyThreadCannotMove` refuses a missing thread, one without its
+     own worktree, a side chat, an automation's thread, one with an ACP session
+     (`acp-session.json`, `acp-agent-config/`), `remoteAgentLink`, `cursorAgentIds` or
+     `importedSession`, one with a container run, and one with queued prompts.
+   - **Turn boundary.** "Busy" is a running or followed turn, a turn on an SSH host, a
+     container run, a background command armed to wake the thread, or accepted changes
+     waiting to wake it. The move holds the thread's writer lease here while it copies, and
+     something that became due during the copy wins.
+   - **Out.** A move out is not recorded as a phase: the placement is written last, so a
+     crash before it leaves the thread here. A partial copy is removed. A folder an earlier
+     placement left files in is moved aside (`<folder>.left-<time>`), never reused.
+   - **Never here.** `AgentDispatcher` refuses, through `placedElsewhere`, every turn
+     (`dispatch`, `dispatchScheduled`, `dispatchProtectedWorktree`), cancels every machine
+     wake or continuation (`dispatchMachine`), and refuses `withExclusiveHistory` edits for
+     a thread with a placement in either phase, whichever path asked and whether or not
+     `turnsRunInHost` is on. A prompt typed here goes to the machine as an SSH turn; the
+     restart resume sends a placed thread's continuation to its machine; R3's launch wait
+     and `hostMayReleaseAgent` use `sshTurnPlaceOf`, and the launch wait reaches a machine
+     no project connects to. A thread `coming-back` runs nowhere. Differs from the plan:
+     the store's own history append is not guarded, because R3's copy back writes through it.
+   - **What comes back.** R3's copy back keeps `LAPTOP_META_FIELDS`, and for a thread of a
+     local project also `interruptedTurnAt`, `updatedAt`, `todos`, `workingBrief`,
+     `gitBranch` and `videos`. `status` is this computer's: the machine may only end a turn
+     this computer started (`running` to `idle` or `error`), never start one. The spine
+     lands last, after `messages/`, `blobs/` and meta, so a copy back cut short is taken
+     again. A placed or returned thread is marked (`history-from-machine.json` beside it):
+     its provider history is not main's own, so the restart resume always asks a person
+     before continuing it, until a person has rechecked it once it is back.
+   - **Back.** Records `coming-back`, then fences the machine's copy with a higher
+     writer-lease epoch owned by `copse-hand-off:<thread>` (refused while a turn holds it,
+     which leaves the thread `placed`), copies back, settles a turn left `running`, then
+     removes the machine's copy only if its events are still those taken, gives up the
+     fence, and only then forgets the placement. Differs from the plan: the machine's copy
+     is removed before the placement is cleared, so the removal can check it is the copy
+     taken; a crash between the two re-runs as a no-op copy back. A crash anywhere before
+     the placement is cleared leaves `coming-back`, which the next launch runs again from
+     the start. Bringing back says when the machine's checkout folder still holds files.
+   - **A machine going away.** Tear down, and with it the sweep of a machine past its end
+     time, brings the machine's threads back first and lets go of any that cannot come back;
+     so does the sweep's delete of an unrecorded Scaleway server past its end time. "Let go"
+     (`copse-machines:let-thread-go`, asked natively) forgets a placement without reaching
+     the machine, keeping this computer's copy up to its last copy back. Deleting a thread
+     forgets its placement. The watchdog's idle and lifetime stops do not bring threads
+     back yet: the thread stays placed and offers bringing back or letting go.
+   - **IPC.** In `createCopseMachinesHandlers`: `copse-machines:move-thread` (behind the
+     machines switch), `:bring-thread-back`, `:let-thread-go` and `:thread-placements` (all
+     three work with the switch off, so a thread is never stranded). Differs from the plan:
+     the per-machine consent to move a thread is not asked yet (step 3 adds it with the
+     menu); nothing in the window offers a move before then.
+
 2. **The checkout travels.** The machine has no clone, and its egress may not reach the
-   repository. Moving out carries the thread's checkout in as a git bundle, the container
-   run's carry-in: the branch, its commits, and a snapshot of uncommitted changes, unpacked
-   into a checkout of the thread's own on the machine. Moving back carries out the
-   machine's commits as a bundle under `refs/copse/runs/<id>` and adopts them onto the
-   thread's branch (`adoptCarryOut`), then restores what was uncommitted there. A carry-out
-   that cannot be adopted (the branch moved here meanwhile) keeps the ref and says so,
-   rather than merging.
+   repository. Moving out carries the thread's worktree in as a git bundle, the container
+   run's carry-in: the branch, its commits, and a snapshot commit of uncommitted changes,
+   unpacked into a checkout of the thread's own on the machine. Here, the move parks the
+   worktree's uncommitted changes under `refs/copse/parked/<thread id>` and leaves the
+   worktree clean at the branch head, so the change lives in one place while the thread is
+   away and cannot arrive twice.
+
+   Moving back carries out the machine's commits as a bundle under `refs/copse/runs/<id>`
+   and adopts them onto the thread's branch (`adoptCarryOut`, which needs the clean
+   worktree the move left), then restores the machine's uncommitted state. That state
+   travels as a snapshot commit in the same bundle, never as loose files, and is applied
+   through git only after these checks: every path stays inside the checkout, nothing
+   under `.git/`, no symlink or submodule added or changed, and the snapshot's diff under a
+   size cap (the mirror's 256 MB). A snapshot that fails a check, or does not apply
+   cleanly, is left under its ref and the parked ref is kept; the thread says so. Once the
+   restore succeeds the parked ref is dropped. A carry-out that cannot be adopted (the
+   branch moved here meanwhile) keeps the ref and says so, rather than merging.
+
    _As built:_ `ssh-worker/thread-checkout-carry.ts`. The folder here is the thread's own
    checkout, or the project's folder when it has none, which then must be clean since its
    other threads share it. Moving out bundles the branch with a snapshot commit of what was
@@ -813,12 +1062,25 @@ followed by a move out.
    fast-forwards to the machine's commits and the folder takes the machine's working tree.
    The placement keeps what went out (`checkout`), and taking the thread back removes its
    checkout there too.
+
 3. **Turns follow the thread.** A placed thread's turns go to its machine as SSH turns
    rooted at its checkout there, with R3's inference relay, the machine's key switch, and
    approvals as for any SSH host. Behind Experimental, the thread's menu offers "Move to
-   machine…" (listing running machines) and "Bring back to this computer". The thread row
-   and the composer say where the turn will run. Tearing down a machine that holds a
-   thread asks to bring it back first.
+   machine…" (listing running machines with more than an hour left before their end time)
+   and "Bring back to this computer". The thread row and the composer say where the turn
+   will run.
+
+   A machine that is going away brings its threads back first: Tear down asks to bring them
+   back; the lifetime sweep (when Settings looks, and every 15 minutes) and the watchdog's
+   idle and lifetime stops bring placed threads back before they stop or tear down, while
+   the machine can still be reached. When it cannot be reached (stopped and `resume`
+   refused past its end time, a Scaleway VM deleted, a container removed outside Copse),
+   the thread offers "Let go of the machine": it forgets the placement, keeps the laptop's
+   mirror as the thread's history, takes the parked ref back into the worktree, and says
+   what stayed behind: the machine's turns since the last copy back, and its commits and
+   uncommitted changes since the move out. A thread whose machine is merely stopped stays
+   placed and offers resuming the machine as well as letting go.
+
    _As built:_ `renderer/views/thread-machine-placement.ts` keeps the placements and the
    machines switch for the sidebar and the composer, read again on focus, on a settings
    change and after each move. The thread menu offers "Move to machine…" (running machines,
@@ -826,14 +1088,23 @@ followed by a move out.
    computer with machines on, and "Bring back to this computer" for a placed thread, with
    machines off too; placements are listed whatever the switch. A placed thread's row has a
    "Machine" badge and the composer says "Runs on a Copse machine". Tearing a machine down
-   in Settings brings its threads back first; one that cannot come back is named in the
-   native ask, and after the teardown it comes back as this computer last saw it, with what
-   was set aside here put back when the folder is unchanged (`releaseThreadsOnHost`).
+   in Settings brings its threads back first, and so does the teardown itself
+   (`releasePlacedThreads`); one that still cannot come back is let go of as this computer
+   last saw it, with what was set aside here put back when the folder is unchanged
+   (`releaseThreadsOnHost`).
+
 4. **Exit gate.** On a Docker machine (`COPSE_MACHINE_E2E`): a local thread with a commit
    and an uncommitted change moves to the machine; a turn there makes a commit; the thread
    comes back. Here, the transcript has every message once, the branch has the machine's
-   commit, and the uncommitted change is still there. A move while a turn runs is refused,
-   and moving back twice does nothing the second time.
+   commit, and the uncommitted change is there once. A move while a turn runs is refused,
+   and moving back twice does nothing the second time. Also:
+   - the app killed during a turn on a placed thread restarts without running that turn
+     here, and the turn's result reaches the thread from the machine;
+   - tearing down a machine that holds a thread brings the thread back first, and a
+     container removed outside Copse leaves the thread offering "Let go", which restores
+     the parked change;
+   - the app killed part way through moving back finishes the move back on restart, with
+     the transcript and branch as in the main case.
 
    _As built:_ `tests/e2e/thread-hand-off-exit-gate.e2e.ts`, the second step of the
    copse-machines workflow's exit-gate job (the machine helpers it shares with R8's gate are

@@ -28,6 +28,12 @@ export function setDiffAcceptanceHandler(next: DiffAcceptanceHandler | null): vo
   handler = next
 }
 
+/** Whether accepted changes are waiting to wake the thread. */
+export function hasPendingDiffAcceptance(owner: ThreadExecutionOwner): boolean {
+  const prefix = JSON.stringify([owner.projectId, owner.threadId]).slice(0, -1)
+  return [...waiting.keys()].some((key) => key.startsWith(`${prefix},`))
+}
+
 /**
  * At most one wake per originating turn tree for each approval action, sent
  * once the thread is free. Later approvals for that tree join it until it starts.

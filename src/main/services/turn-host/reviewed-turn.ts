@@ -38,6 +38,9 @@ export interface ReviewedMachineTurn {
 
 const id = z.string().min(1).max(256)
 
+/** The longest transcript line a machine turn carries across the line. */
+export const MACHINE_DISPLAY_MAX = 2_000
+
 const attachmentSchema = z
   .object({
     kind: z.enum(['paste', 'file', 'thread', 'shell', 'video', 'archive']),
@@ -69,7 +72,7 @@ export const reviewedTurnSchema = z
     preserveOptimisticDisplay: z.literal(true).optional(),
     attachments: z.array(attachmentSchema).max(64).optional(),
     machine: z
-      .object({ operationId: id, turnTreeId: id, display: z.string().max(2_000) })
+      .object({ operationId: id, turnTreeId: id, display: z.string().max(MACHINE_DISPLAY_MAX) })
       .optional(),
   })
   .transform(

@@ -228,6 +228,47 @@ describe('createSshWorkspaceSection', () => {
     assert.deepEqual(sets.at(-1), { key: 'sshWorkspaceHosts', value: [] })
   })
 
+  it('removes a host from the list as saved now, not as last shown', async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const machineHost = {
+      id: 'copse-machine-abcdef123456',
+      label: 'Copse machine (Docker)',
+      host: '127.0.0.1',
+      copseMachineId: 'abcdef123456',
+    }
+    const { api, sets } = mockApi({ hosts: [host] })
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    // A Copse machine adds its host after this list was drawn.
+    await api.settings.set('sshWorkspaceHosts', [host, machineHost])
+
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-delete')?.click()
+    await drained(() => sets.length > 1)
+    assert.deepEqual(sets.at(-1), { key: 'sshWorkspaceHosts', value: [machineHost] })
+  })
+
+  it('gives a Copse machine’s host its keys and switch, off by default, but no Remove', async () => {
+    const machineHost = {
+      id: 'copse-machine-abcdef123456',
+      label: 'Copse machine (Docker)',
+      host: '127.0.0.1',
+      copseMachineId: 'abcdef123456',
+    }
+    const { api } = mockApi({ hosts: [machineHost] })
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const row = section.root.querySelector('.ssh-host-row')
+    assert.ok(row)
+    assert.ok(row.querySelector('.ssh-host-keys'))
+    const ownKeys = row.querySelector<HTMLInputElement>('input.ssh-host-own-keys')
+    assert.ok(ownKeys)
+    assert.equal(ownKeys.checked, false)
+    assert.equal(row.querySelector('.ssh-host-delete'), null)
+    assert.match(row.querySelector('.ssh-host-machine-note')?.textContent ?? '', /model providers/)
+  })
+
   it("saves and removes a key made for one host, and forgets the host's keys with it", async () => {
     const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
     const { api: base } = mockApi({ hosts: [host] })

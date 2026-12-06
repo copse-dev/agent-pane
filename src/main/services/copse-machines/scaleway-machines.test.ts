@@ -12,7 +12,8 @@ import {
 
 const keys = {
   adminPublicKey: 'ssh-ed25519 AAAAadmin copse-admin',
-  vmHostPrivateKey: 'vm-host-private-key\nline two\n',
+  // Plain text: the real armour would trip the secret scan, and cloud-init only quotes it.
+  vmHostPrivateKey: 'vm-host-private-key\nabc\n',
   vmHostPublicKey: 'ssh-ed25519 AAAAvm copse-vm',
 }
 const credentials = {
@@ -33,13 +34,16 @@ describe('Scaleway machines', () => {
     assert.equal(readScalewayMachineTags(['copse-machine=abcdef123456']), null)
   })
 
-  it('writes cloud-init that pins the VM host key, admits only the admin key, and halts at the end', () => {
+  it('writes cloud-init that pins the VM host key, admits only the admin key (not the project keys), and halts at the end', () => {
     const text = scalewayCloudInit('abcdef123456', 1_700_000_000_000, keys)
     assert.match(text, /^#cloud-config\n/)
     assert.match(text, /ssh_genkeytypes: \[\]/)
     assert.ok(text.includes(`ed25519_private: ${JSON.stringify(keys.vmHostPrivateKey)}`))
     assert.ok(text.includes(JSON.stringify(`${keys.adminPublicKey}\n`)))
     assert.match(text, /PasswordAuthentication no/)
+    // Not ~/.ssh/authorized_keys, where Scaleway puts every SSH key the project holds.
+    assert.ok(text.includes('AuthorizedKeysFile /etc/copse/admin_authorized_keys\\n'))
+    assert.doesNotMatch(text, /\.ssh\/authorized_keys/)
     assert.match(text, /-ge 1700000000 \]/)
     assert.match(text, /copse-m-abcdef123456-worker/)
     assert.doesNotMatch(text, new RegExp(credentials.secretKey))
@@ -82,6 +86,7 @@ describe('Scaleway machines', () => {
     assert.equal(fake.servers.size, 0)
     assert.equal(fake.ips.size, 0)
     assert.equal(fake.groups.size, 0)
+    assert.equal(fake.volumes.size, 0)
   })
 
   it('powers a running server off before deleting it, then its volume, IP and group, and can be repeated', async () => {
