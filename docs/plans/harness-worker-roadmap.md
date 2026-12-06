@@ -598,6 +598,78 @@ and a deny-by-default egress policy.
 _Exit gate:_ C7's: disconnect the desktop during model and tool execution, restart both sides
 in adversarial order, and observe one converged task with no duplicate effects.
 
+Steps (planned 5 December 2026):
+
+A machine Copse starts is an SSH host Copse owns (`copse-cloud-workspaces.md` decision 1).
+Everything above the transport is R3 unchanged: the worker installs over SSH, the thread
+lives in the host's store with a mirror on the laptop, and the host's switch "Keep running
+while this computer is closed" works as for any SSH host: off until the user turns it on,
+because turning it on sends their API keys to the machine (decided 29 November 2026). What
+is new is the machine itself:
+starting it, fencing its network, limiting what it costs, and tearing it down.
+
+1. **A machine on Docker.** Behind Experimental, Settings gets "Copse machines", with
+   "Start a machine". The first provider is Docker on this computer: free, quick, and
+   enough to prove the whole lifecycle without cloud credentials.
+   - **Two containers per machine.** A `worker` container runs `sshd` and Node for the R3
+     worker, on an internal Docker network with no route out. A `gateway` container sits
+     on that network and the default one. It forwards one port in, to the worker's SSH,
+     published on this computer's loopback only (Docker's plain `-p` would bind every
+     interface and put the machine's SSH on the LAN), and is the worker's only way out.
+   - **A key per machine.** Copse makes the SSH key pair, keeps the private key in the
+     profile (owner-only), and gives the worker only the public key. The host key is
+     pinned when the machine is made, so the first connect never asks.
+   - **Registered as an SSH host.** The machine appears in the SSH host list marked as a
+     Copse machine. Its turns run there through R3.
+   - **Owned and reconciled.** Every resource carries `copse.machine=<id>` and the profile
+     id. Start, stop and teardown can be repeated safely. Tearing down asks first,
+     natively, because a turn running there goes with it. At launch, Copse lists labelled
+     resources that no record names, and offers to tear them down.
+2. **Deny-by-default egress.** The gateway is an allowlist proxy built from the container
+   run's rules (`egress-rules.ts`). The worker reaches the outside only through
+   `HTTPS_PROXY`, and the proxy reaches only:
+   - the model providers the machine's turns use;
+   - `github.com` for the thread's repository;
+   - registries and hosts the user grants for that machine.
+
+   Refusals are logged on the machine and shown in its row, with a one-click grant. Cloud
+   metadata addresses and private networks are refused whatever the grants say.
+
+3. **Cost limits and teardown.**
+   - **An idle limit**, enforced on the machine, so it holds with the laptop closed. After
+     4 hours with no turn (the user can change this), the machine stops itself.
+   - **A hard limit.** Each machine also has a total lifetime (default 24 hours). At its
+     end the machine stops itself, on the machine, whether or not Copse is running, and
+     Copse tears it down the next time it runs. A stopped cloud machine still bills for
+     its disk and address until it is deleted, and Copse can only delete it while Copse
+     runs, because no account key is put on the machine (see step 4). Starting a cloud
+     machine says so, and so does its row.
+   - **A status row** per machine: provider, size, uptime, the time left on each limit, an
+     estimated cost, and Stop and Tear down.
+   - **At most one running machine** by default.
+   - **Quitting** with a machine running says so, and the machine keeps running.
+4. **A machine in the cloud.** The same two containers on a cloud VM, started by
+   cloud-init. The app gets an app-safe copy of the `cloud-hosts.mts` launch, list and
+   terminate calls; that script stays CLI-only. Provider credentials are kept like API
+   keys, encrypted in the profile, and never reach the machine. The first provider is
+   Scaleway (chosen 5 December 2026), whose launch code `cloud-hosts.mts` already has; AWS
+   follows.
+   - **Backstop without the account key.** `cloud-hosts.mts` deletes a Scaleway server from
+     the server itself by writing the account's secret key onto it (`scalewayTtlSnippet`).
+     Copse machines do not copy that. At its limits the machine halts itself, and the app
+     deletes every machine it made past its end time, at launch and every 15 minutes while
+     it runs, by the profile's tags. A halted Scaleway server still bills until it is
+     deleted, so the machine's row and the quit notice say so, and the row names the
+     machine to delete in Scaleway's console if this computer stays away.
+5. **Exit gate.** An e2e on a Docker machine:
+   1. Starts a turn whose scripted model call and tool call each wait on a hold.
+   2. Kills the app during the model call, then restarts the worker container.
+   3. Relaunches the app, releases the model hold, and kills the app again during the
+      tool call.
+   4. Relaunches once more and releases the tool hold.
+   5. Finds one finished turn, one model call per step, one run of the tool, and no
+      doubled entry in the thread.
+
 ### R9. Other shells as clients
 
 _Unlocks:_ a lighter desktop shell or a browser tab, with nothing to port in the runtime.
@@ -605,6 +677,54 @@ _Owner:_ `client-server-split.md` steps 2 to 4 and `tauri-servo-migration.md`.
 
 Once every turn lives in a worker, the app's main process is a client plus window chrome. A
 Tauri or browser shell implements the same client and nothing else.
+
+The first other shell is a browser tab. It is already a client: the paired browser's shared
+chat (`/remote/`, `docs/remote-client-capabilities.md`) runs the desktop renderer's chat
+over HTTPS. What it is not yet is a client of the worker. Its state is published by the
+desktop's own renderer, so it stops when Copse quits, while the companion page beside it
+keeps working from the turn host since R7. R9 moves the shared chat onto the worker:
+
+1. **The host publishes the shared chat.** With the app quit and the phone kept connected
+   (R7's switch), the turn host answers `/api/remote/state` and `/api/remote/read` itself,
+   from its own stores, in the `RemoteState` shape the renderer publishes: the project and
+   thread list, and the transcripts of the chats a page is watching. It stays a read-only
+   snapshot, as now: the tab never runs a dispatcher or writes the runtime's transcript.
+   Sending, queueing, stopping, answering and approving from the shared chat use R7's host
+   phone path, so a turn started from the tab is a host turn like any other. That path
+   keeps every check the app's makes, including the reviewed-plan check: a message sent
+   against a plan revision that is no longer the thread's is refused with the app's words
+   (`admitReviewedMobilePlan`), when it arrives and again when it starts to run. Only the
+   profile's own local host serves the tab; an SSH (R3) or Copse machine (R8) worker never
+   serves a browser, so keys still reach another machine only as R3 decided.
+   `docs/remote-client-capabilities.md` stops calling the shared chat unavailable after a
+   quit, and says when the host serves it.
+2. **New chats and images from the tab.** R7 left these to the desktop. The host starts a
+   new thread in an existing project for the tab's first message, and takes the one
+   validated image the companion already accepts. R7's native dialog for the switch spoke of
+   paired phones reading threads, sending messages that run turns and approving commands.
+   It now names paired browsers too, and says a message can start a new thread with its own
+   worktree and branch. Consent already given stands: it covers turns that run and commands
+   that are approved, which can make branches and worktrees already.
+3. **The desktop shell's allowlist comes from the API manifest.** `scripts/build-tauri.mts`
+   builds the Tauri sidecar's WebSocket bridge allowlist (a loopback socket with a
+   per-launch token, used by the whole desktop renderer) from
+   `schemas/api-protocol.manifest.json` plus a short list of reviewed preload channels kept
+   beside it, not from a regular expression over the preload sources
+   (`client-server-split.md` step 3). The paired browser's transport is separate and does
+   not change: `/api/remote/*` and `/api/action` keep their reviewed server-side lists
+   (`REMOTE_READ_CHANNELS`, `REMOTE_SETTING_KEYS`, `MOBILE_WRITE_DISPATCH`).
+   `docs/remote-client-capabilities.json` classifies channels and grants no transport
+   anything; a list built from it may only narrow those.
+4. **Exit gate.** With Copse quit, an ordinary browser paired to it opens `/remote/`, opens
+   an existing chat and starts a new one, sends a message, approves the command it asks to
+   run, and sees the answer. Copse, launched again, shows both chats with each message once.
+   With Copse still quit, a message sent against a stale plan revision is refused as the
+   app refuses it, and a read-only device and a revoked device are refused, as
+   `tests/e2e/paired-browser-chat.e2e.ts` checks with the app open.
+
+Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
+client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
+`tauri-servo-migration.md`), and splitting the repository (step 4), which is the user's call.
 
 ### R10. Moving a live thread between workers
 
