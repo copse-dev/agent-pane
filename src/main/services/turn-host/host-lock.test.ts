@@ -184,11 +184,13 @@ describe('taking over a stale host lock', async () => {
         const pid = Number.parseInt(String(heard[0]), 10)
         const parentPid = parent.pid ?? 0
         const read = (path: string): Promise<string> => readFile(path, 'utf8').catch(() => '')
-        // `exec` is done once the shell's command line is sleep's.
+        // `exec` is done once the shell's command line is sleep's. Mid-exec the
+        // command line can read empty, so only a missing stat means it exited.
         let command = ''
         do {
           command = await read(`/proc/${String(parentPid)}/cmdline`)
-          assert.notEqual(command, '', 'the shell exited')
+          if (command === '')
+            assert.notEqual(await read(`/proc/${String(parentPid)}/stat`), '', 'the shell exited')
         } while (!command.startsWith('sleep\0'))
         process.kill(pid, 'SIGKILL')
         // The child is gone once its state reads Z; looked at again until then.
