@@ -6704,7 +6704,9 @@ function createDemoApi(scenario2, options = {}) {
       moveThread: () => resolved({ ok: false, error: "Not available in the demo" }),
       bringThreadBack: () => resolved({ ok: true }),
       letThreadGo: () => resolved({ ok: true }),
-      takeThreadNotices: () => resolved([])
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {
+      }
     },
     machines: {
       state: () => resolved({
