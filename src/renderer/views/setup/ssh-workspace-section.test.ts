@@ -248,7 +248,7 @@ describe('createSshWorkspaceSection', () => {
     assert.deepEqual(sets.at(-1), { key: 'sshWorkspaceHosts', value: [machineHost] })
   })
 
-  it('gives a Copse machine’s host no keys, no switch and no Remove', async () => {
+  it('gives a Copse machine’s host its keys and switch, off by default, but no Remove', async () => {
     const machineHost = {
       id: 'copse-machine-abcdef123456',
       label: 'Copse machine (Docker)',
@@ -261,13 +261,12 @@ describe('createSshWorkspaceSection', () => {
     await section.refresh()
     const row = section.root.querySelector('.ssh-host-row')
     assert.ok(row)
-    assert.equal(row.querySelector('.ssh-host-keys'), null)
-    assert.equal(row.querySelector('.ssh-host-own-keys'), null)
+    assert.ok(row.querySelector('.ssh-host-keys'))
+    const ownKeys = row.querySelector<HTMLInputElement>('input.ssh-host-own-keys')
+    assert.ok(ownKeys)
+    assert.equal(ownKeys.checked, false)
     assert.equal(row.querySelector('.ssh-host-delete'), null)
-    assert.match(
-      row.querySelector('.ssh-host-machine-note')?.textContent ?? '',
-      /need this computer/,
-    )
+    assert.match(row.querySelector('.ssh-host-machine-note')?.textContent ?? '', /model providers/)
   })
 
   it("saves and removes a key made for one host, and forgets the host's keys with it", async () => {

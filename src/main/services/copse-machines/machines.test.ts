@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { MACHINE_LABEL, MACHINE_PROFILE_LABEL, type DockerRunner } from './docker-machines.ts'
+import type { ProviderDescription } from '../providers/provider-description.ts'
+import type { HostKeyLease } from '../turn-host/turn-host-protocol.ts'
+import { sshHostKeyLease } from '../ssh-worker/ssh-host-keys.ts'
+import { observedHostKeyLease } from '../ssh-worker/ssh-turn-hosts.ts'
 import {
+  admitLeasedProviders,
   CopseMachines,
   DEFAULT_EGRESS_RULES,
   machineHostId,
@@ -343,6 +348,97 @@ describe('Copse machine egress', () => {
       'api.openai.com:8443',
     ])
     assert.equal(calls.filter((args) => args[0] === 'kill').length, 1)
+  })
+
+  it("opens a machine's gateway to its turn's model providers before the turn takes the keys", async () => {
+    let gatewayFile: unknown = null
+    const { docker, calls } = fakeDocker((args) => {
+      if (args[0] === 'cp' && args[2]?.endsWith('-gateway:/etc/copse/egress.json')) {
+        gatewayFile = JSON.parse(readFileSync(args[1] ?? '', 'utf8'))
+      }
+      return ''
+    })
+    const machines = service(docker)
+    const { id, hostId } = await machines.start()
+    const observer = admitLeasedProviders(
+      () => machines,
+      (host) => (host === hostId ? id : undefined),
+    )
+    const descriptions: Record<string, ProviderDescription> = {
+      claude: { kind: 'anthropic', model: 'claude', apiKeySlug: 'anthropic', params: {} },
+      gpt: {
+        kind: 'openai',
+        model: 'gpt',
+        apiKeySlug: 'openai',
+        params: {},
+        serviceTier: null,
+        forceChatCompletions: false,
+      },
+    }
+    const lease = (host: string): ReturnType<typeof sshHostKeyLease> =>
+      sshHostKeyLease(
+        host,
+        ['claude', 'gpt'],
+        5_000,
+        (model) => {
+          const description = descriptions[model]
+          return description === undefined
+            ? Promise.reject(new Error(model))
+            : Promise.resolve(description)
+        },
+        () => 'sk-test',
+      )
+    const logs: string[] = []
+    const log = (line: string): void => {
+      logs.push(line)
+    }
+
+    // Another SSH host's lease leaves the machine alone.
+    const before = calls.length
+    assert.ok(await observedHostKeyLease('dev', await lease('dev'), log, observer))
+    assert.equal(calls.length, before)
+
+    const given = await observedHostKeyLease(hostId, await lease(hostId), log, observer)
+    assert.equal(given?.routes.length, 2)
+    const expected = [...DEFAULT_EGRESS_RULES, 'api.anthropic.com:443', 'api.openai.com:443']
+    // Admitted, and the gateway told, by the time the turn has its keys.
+    assert.deepEqual(machines.list()[0]?.egressRules, expected)
+    assert.deepEqual(gatewayFile, expected)
+    assert.ok(calls.some((args) => args.join(' ') === `kill --signal HUP copse-m-${id}-gateway`))
+    assert.deepEqual(logs, [])
+  })
+
+  it('still gives the turn its keys when the gateway cannot be told, and says so', async () => {
+    const logs: string[] = []
+    const lease: HostKeyLease = {
+      expiresAt: 5_000,
+      routes: [
+        {
+          model: 'claude',
+          description: {
+            kind: 'anthropic',
+            model: 'claude',
+            apiKeySlug: 'anthropic',
+            params: {},
+          },
+          apiKey: 'sk-test',
+        },
+      ],
+    }
+    const given = await observedHostKeyLease(
+      'copse-machine-x',
+      lease,
+      (line) => {
+        logs.push(line)
+      },
+      () => Promise.reject(new Error('Docker is down')),
+    )
+    assert.equal(given, lease)
+    assert.match(
+      logs.join('\n'),
+      /could not admit copse-machine-x's model endpoints: Docker is down/,
+    )
+    assert.ok(!logs.join('\n').includes('sk-test'))
   })
 
   it('lists recent refusals newest first, once per destination, leaving out ones since allowed', async () => {

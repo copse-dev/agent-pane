@@ -63,7 +63,7 @@ export function createCopseMachinesSection(
     el(
       'p',
       { class: 'settings-fieldset-desc' },
-      'A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits only GitHub for now.',
+      'A machine Copse starts on Docker and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub, the destinations you allow below, and the model providers of keys its turns take.',
     ),
     list,
     orphans,
