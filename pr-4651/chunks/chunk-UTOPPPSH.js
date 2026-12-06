@@ -47863,11 +47863,11 @@ function createCopseMachinesSection(api, opts = {}) {
         `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on 127.0.0.1:${String(machine.sshPort)}`
       ),
       ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
-      egress(machine),
+      egress(machine, view.enabled),
       actions
     );
   };
-  const egress = (machine) => {
+  const egress = (machine, editable) => {
     const allowed = el("ul", { class: "copse-machine-allowed" });
     for (const rule of machine.egressRules) {
       const remove = el(
@@ -47882,7 +47882,7 @@ function createCopseMachinesSection(api, opts = {}) {
       remove.addEventListener("click", () => {
         void act("Saving\u2026", () => api.copseMachines.disallow(machine.id, rule));
       });
-      allowed.append(el("li", {}, el("code", {}, rule), " ", remove));
+      allowed.append(el("li", {}, el("code", {}, rule), ...editable ? [" ", remove] : []));
     }
     const refused = el("ul", { class: "copse-machine-refused" });
     const refusedBlock = el(
@@ -47891,7 +47891,7 @@ function createCopseMachinesSection(api, opts = {}) {
       el("p", { class: "field-hint" }, "Refused lately:"),
       refused
     );
-    if (machine.state === "running" && machine.gateway === "running") {
+    if (editable && machine.state === "running" && machine.gateway === "running") {
       void api.copseMachines.refusals(machine.id).then((refusals) => {
         refused.replaceChildren(
           ...refusals.map((refusal) => {
