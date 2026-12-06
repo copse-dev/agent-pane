@@ -9,8 +9,9 @@ import {
   patchThreadAnywhere,
 } from '@shared/store/thread-helpers.ts'
 import { beginThreadSubmission, endThreadSubmission } from '@shared/store/pending-submissions.ts'
-import { drainMessageQueue, enqueueUserMessage } from './message-queue.ts'
+import { deleteQueuedMessage, drainMessageQueue, enqueueUserMessage } from './message-queue.ts'
 import { backgroundProjectOf } from './background-threads.ts'
+import { flushPendingThreadPersistence } from './persistence.ts'
 
 export async function acceptThreadPrompt(
   store: AppStore,
@@ -68,6 +69,14 @@ export async function acceptThreadPrompt(
       (!current.worktreeChoice && current.messages.length === 0) ||
       (command.requireWorktree && (!current.worktree || current.worktree.retiredAt !== undefined))
     ) {
+      // No base branch, so main starts the worktree from the fetched default
+      // branch. A subthread deliberately does not inherit its parent's
+      // branch: it is an independent thread with its own branch and PR, and a
+      // parent's unpublished worktree branch would leave the child's PR stacked
+      // on work that may never merge. Work that must build on the parent's
+      // branch belongs in an isolated worker (`isolated-worker-checkout.ts`),
+      // which cuts from the parent's branch and reports back within the
+      // parent's own turn.
       const prepared = await api.agent.prepareCheckout(
         command.projectId,
         threadId,
@@ -120,7 +129,19 @@ export async function acceptThreadPrompt(
       payload: { content: command.text },
       createdAt: Date.now(),
       origin,
+      ...(command.unattended === true ? { threadPromptGrantId: command.id } : {}),
     })
+    if (command.unattended === true) {
+      await flushPendingThreadPersistence()
+      const activation = await api.threadPrompts.activateGrant(command.id, messageId)
+      if (activation === 'rejected') {
+        await deleteQueuedMessage(store, api, threadId, messageId)
+        return {
+          ok: false,
+          error: 'The isolated subthread prompt could not be activated safely.',
+        }
+      }
+    }
     const queued = current.status === 'running' || current.queuePaused === true
     drainMessageQueue(store, api, threadId)
     const accepted = getThreadById(store, threadId)

@@ -580,7 +580,11 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
   )
 
   const api: ApiClient = {
-    remote: { publish: async () => {} },
+    remote: {
+      publish: async () => {},
+      watched: () => Promise.resolve([]),
+      onWatchedChanged: () => () => {},
+    },
     clientActions: {
       claim: () => Promise.resolve(false),
       publish: async () => {},
@@ -589,6 +593,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
     },
     threadPrompts: {
       // Demo scenarios never dispatch native delegated work.
+      activateGrant: () => resolved('rejected' as const),
       canDispatch: () => resolved(false),
       canSubmit: () => resolved(true),
       onPrompt: () => () => {},
@@ -651,6 +656,9 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       registerName: () => resolvedVoid(),
       removeName: () => resolvedVoid(),
       recheckNameDns: () => resolvedVoid(),
+      setRelayEnabled: () => resolvedVoid(),
+      createShellPairing: () => resolvedVoid(),
+      clearShellPairing: () => resolvedVoid(),
       onChat: () => () => {},
       reply: async () => {},
     },
@@ -675,6 +683,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       },
       isTrusted: () => resolved(true),
       setTrusted: emptyArray,
+      trustFromApproval: () => resolved<true>(true),
+      trustOfferDetails: () => resolved(null),
       unsandboxedProjectHooks: emptyArray,
       // The demo bundle is browser-targeted (no `node:path`), and demo paths are
       // display-only POSIX strings, so join by hand rather than importing path.
@@ -743,6 +753,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           continuedFrom: request.continueFrom ?? null,
         }),
       stopRun: () => resolved(null),
+      attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () =>
         resolved({
           applied: [
@@ -851,7 +863,6 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       runningThreadIds: () =>
         resolved(threads.filter((t) => t.status === 'running').map((t) => t.id)),
       retryReview: resolvedVoid,
-      clearHistory: resolvedVoid,
       refreshModelContext: resolvedVoid,
       suggestTitle: () => resolved(null),
       suggestTerminalTitle: () => resolved(null),
@@ -966,6 +977,11 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      hostUsesOwnKeys: () => resolved(false),
+      setHostUsesOwnKeys: () => resolved('missing' as const),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -1134,6 +1150,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           incomplete: false,
         }),
       cancelRequestSearch: () => resolvedVoid(),
+      // Demo transcripts carry their images inline; there is no thread store.
+      storedToolImage: () => Promise.resolve(null),
       loadMessages: (_projectId: string, threadId: string) =>
         scenario.holdThreadHydration === true
           ? new Promise<never>(() => undefined)
@@ -1171,6 +1189,16 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         const thread = threads.find((candidate) => candidate.id === threadId)
         if (thread && !thread.messages.some((candidate) => candidate.id === message.id)) {
           thread.messages.push(message)
+        }
+        return resolvedVoid()
+      },
+      deleteQueuedMessage: (_projectId: string, threadId: string, messageId: string) => {
+        const thread = threads.find((candidate) => candidate.id === threadId)
+        if (thread) {
+          thread.messages = thread.messages.filter((message) => message.id !== messageId)
+          const pending = thread.pendingMessages?.filter((item) => item.messageId !== messageId)
+          if (pending?.length) thread.pendingMessages = pending
+          else delete thread.pendingMessages
         }
         return resolvedVoid()
       },
@@ -1239,6 +1267,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           })),
         ),
       listOrphans: emptyArray,
+      listExternalSessions: () => resolved({ sessions: [], sourcesFound: [] }),
+      importExternalSessions: () => resolved({ imported: [], alreadyImported: [], failed: [] }),
     },
     openRouter: { models: emptyArray },
     models: {
@@ -1427,6 +1457,27 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         return resolvedVoid()
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on: boolean) => {
+        settings.set('schedulesRunWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      setMobileConnectedWhileClosed: (on: boolean) => {
+        settings.set('mobileConnectedWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      revokeSandboxReadFolder: (projectRoot: string, folder: string) => {
+        const key = 'sandboxReadProjectFolders'
+        const current = settings.get(key)
+        if (current && typeof current === 'object' && !Array.isArray(current)) {
+          const entries = Object.entries(current).flatMap(([root, folders]) => {
+            if (!Array.isArray(folders)) return []
+            const kept = root === projectRoot ? folders.filter((path) => path !== folder) : folders
+            return kept.length > 0 ? [[root, kept] as const] : []
+          })
+          settings.set(key, Object.fromEntries(entries))
+        }
+        return resolvedVoid()
+      },
       // The demo stands in for a configured install: the provider behind the
       // scenario's model reads as available, so the footer names the model that
       // answered instead of labelling it "(no key)".
@@ -1756,6 +1807,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         currentBranch = branch
         return resolvedVoid()
       },
+      setPathStaged: () => resolved({ ok: false, message: 'The demo has no git checkout.' }),
+      setLinesStaged: () => resolved({ ok: false, message: 'The demo has no git checkout.' }),
       listBranches: () =>
         resolved([
           { name: currentBranch, lastCommitDate: DEMO_TIME },
@@ -1796,6 +1849,10 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       rerunFailedRuns: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       approvePr: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
+      replyToReviewThread: () =>
+        resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
+      setReviewThreadResolved: () =>
+        resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       markPrReady: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       enableAutoMerge: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),

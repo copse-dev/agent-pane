@@ -11,7 +11,13 @@ import assert from 'node:assert/strict'
 import { setSetting } from '../storage/settings.ts'
 import { storageSet } from '../storage/storage.ts'
 import { setWorkspaceRootForTest } from '../workspace.ts'
+import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { withWorkspaceIntegrity } from '../../project-sandbox/workspace-integrity.ts'
+import { deriveRuntimeCapabilities } from '@shared/threads/execution-runtime.ts'
+import type { ExecutionRuntime } from '../execution-runtime/runtime.ts'
 import {
+  adoptBackgroundProcess,
   classifyDetectedServerUrl,
   detectServerUrl,
   startBackgroundProcess,
@@ -273,6 +279,57 @@ describe('background process manager', () => {
       listBackgroundProcesses(OWNER).find((entry) => entry.id === info.id)?.timedOut,
       false,
     )
+  })
+
+  it('reports an adopted contained task complete only after its revert, with the note', async () => {
+    const repo = join(realpathSync(fixtureRoot), 'integrity-repo')
+    mkdirSync(repo)
+    execFileSync('git', ['init', '-q', repo])
+    const profile = { kind: 'local', containment: 'contained' } as const
+    const shellRuntime: ExecutionRuntime = {
+      kind: 'local',
+      capabilities: () => deriveRuntimeCapabilities(profile),
+      stop: () => Promise.resolve(),
+      exec: (request) => {
+        if (request.command.kind !== 'shell') throw new Error('shell only')
+        const child = spawn('/bin/sh', ['-c', request.command.commandLine], {
+          cwd: request.cwd,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        return Promise.resolve({
+          child,
+          profile,
+          capabilities: deriveRuntimeCapabilities(profile),
+        })
+      },
+    }
+    const runtime = withWorkspaceIntegrity(shellRuntime, {
+      isContained: () => true,
+      owner: () => OWNER,
+    })
+    const { child } = await runtime.exec({
+      command: { kind: 'shell', commandLine: 'git config core.fsmonitor ./watch.sh' },
+      cwd: repo,
+      local: { sandbox: true, plan: () => ({ config: {} }) },
+    })
+    const completed = new Promise<{ logs: string; config: string }>((resolve) => {
+      adoptBackgroundProcess({
+        command: 'git config core.fsmonitor ./watch.sh',
+        cwd: repo,
+        proc: child,
+        owner: OWNER,
+        unsandboxed: false,
+        startedAt: Date.now(),
+        output: '',
+        timeoutMs: 30_000,
+        onCompletion: ({ logs }) => {
+          resolve({ logs, config: readFileSync(join(repo, '.git/config'), 'utf8') })
+        },
+      })
+    })
+    const { logs, config } = await completed
+    assert.match(logs, /core\.fsmonitor.*reverted/)
+    assert.equal(config.includes('fsmonitor'), false)
   })
 
   it('keeps an owner-scoped completion record without observing the exit', async () => {

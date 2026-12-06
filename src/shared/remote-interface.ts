@@ -14,6 +14,8 @@ export const REMOTE_READ_CHANNELS = [
   'settings:model-pricing',
   'threads:load-project',
   'threads:load-messages',
+  // The tool images `threads:load-messages` sends as references, one at a time.
+  'threads:stored-tool-image',
   'agent:running-thread-ids',
   'agent:suggest-next-step',
   'agent:suggest-follow-ups',
@@ -114,6 +116,16 @@ export type RemoteState = z.infer<typeof remoteStateSchema>
 export interface RemoteScope {
   projectId: string
   threadId?: string
+}
+
+/**
+ * A thread a paired client has polled recently. The desktop publishes the
+ * transcripts of these threads only; every other thread goes out as metadata,
+ * which is all a client is ever sent for it (#4445).
+ */
+export interface RemoteWatchedThread {
+  projectId: string
+  threadId: string
 }
 
 const REMOTE_SCOPE_ID = /^[\w-]{1,128}$/

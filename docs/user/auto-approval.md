@@ -28,7 +28,7 @@ and Guarded YOLO are separate controls described below.
 | Off                            | Nothing extra. Every external command still asks.                                                                                                           |
 | Reads (default)                | Local reads (`ls`, `grep`, `git status` / `log` / `diff`) and network _reads_ against a remote already in `.git/config` (`git fetch origin`, `gh pr view`). |
 | Reads + local commits          | Also `git add`, `git commit`, `git checkout -b`, `git stash`. These run repository git hooks.                                                               |
-| Reads + local commits + pushes | Also `git push` (no force) and `gh pr create` against this project’s repo.                                                                                  |
+| Reads + local commits + pushes | Also `git push` (no force, no tags) and `gh pr create` against this project’s repo.                                                                         |
 
 A URL never qualifies. The remote must be a _name_ this checkout already has.
 
@@ -41,7 +41,9 @@ tier authorizes them; skipping a prompt does not imply confinement.
 
 The dropdown cannot skip a prompt when:
 
-- the workspace is not trusted;
+- the workspace is not trusted. Copse offers to trust a project once when you add it, and a shell
+  prompt that only appears because the project is untrusted says so and offers **Trust project…**.
+  You can also trust it from Settings → Sources;
 - auto-run (the checkbox above the dropdown) is off;
 - there is no project sandbox — Windows, or a sandbox that failed to start.
   Every recognised shape asks without containment, reads included: these
@@ -123,7 +125,11 @@ writes and operation-specific consent still have their own rules. Three lists in
 Settings → Permissions tune it: **Trusted SSH hosts** and **Trusted package
 registries** stop it asking about `ssh` to those hosts and installs from those
 registries; **Production targets** makes it ask about any `kubectl`, cloud,
-`ssh` or database command that names one of them, reads included.
+`ssh` or database command that names one of them, reads included. **Keep
+commands in the project sandbox until you approve leaving** (Settings →
+Permissions → Guarded YOLO, off by default) runs those external commands inside
+the project sandbox first and asks before any of them leaves it, at the cost of
+more prompts; without a project sandbox they ask before running instead.
 
 **Deferred approvals** queue work needing approval instead of opening a modal.
 Queued work has not been authorized or executed. An automation can have exact

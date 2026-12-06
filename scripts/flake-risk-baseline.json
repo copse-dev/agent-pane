@@ -35,7 +35,7 @@
       "tests/e2e/pr-panel-actions.e2e.ts": 1,
       "tests/e2e/pr-panel-agent-link.e2e.ts": 1,
       "tests/e2e/pr-panel-new-thread.e2e.ts": 1,
-      "tests/e2e/pr-panel.e2e.ts": 3,
+      "tests/e2e/pr-panel.e2e.ts": 2,
       "tests/e2e/process-manager.e2e.ts": 1,
       "tests/e2e/queued-held.e2e.ts": 1,
       "tests/e2e/queued-message-delete.e2e.ts": 1,
@@ -60,7 +60,6 @@
       "tests/e2e/settings-worktree-actions.e2e.ts": 1,
       "tests/e2e/settings-worktree-edits.e2e.ts": 1,
       "tests/e2e/staged-diff-ui.e2e.ts": 1,
-      "tests/e2e/terminal-shared-history.e2e.ts": 1,
       "tests/e2e/thread-explainer-scenes.e2e.ts": 1,
       "tests/e2e/thread-proposal-card.e2e.ts": 1,
       "tests/e2e/thread-reference-picker.e2e.ts": 1,
@@ -97,7 +96,6 @@
       "src/main/services/agent-shutdown.test.ts": 1,
       "src/main/services/android-desktop/android-desktop.test.ts": 1,
       "src/main/services/app-run/app-run-service.test.ts": 4,
-      "src/main/services/apple-development/apple-development-service.test.ts": 1,
       "src/main/services/automations/automation-scheduler.integration.test.ts": 7,
       "src/main/services/automations/automation-service.test.ts": 10,
       "src/main/services/ci-investigator-runner.test.ts": 2,
@@ -315,7 +313,6 @@
       "tests/e2e/settings-storage-maintenance.e2e.ts": 1,
       "tests/e2e/settings-styling.e2e.ts": 1,
       "tests/e2e/settings-terminal-history-toggle.e2e.ts": 1,
-      "tests/e2e/settings-tool-permissions.e2e.ts": 1,
       "tests/e2e/settings-transaction.e2e.ts": 1,
       "tests/e2e/settings-trusted-ssh-hosts.e2e.ts": 1,
       "tests/e2e/settings-usage-auth-errors.e2e.ts": 1,
@@ -358,7 +355,6 @@
     "e2e-fixed-port": {
       "tests/e2e/helpers/e2e-env.ts": 1,
       "tests/e2e/mobile-controls.e2e.ts": 1,
-      "tests/e2e/mobile-trusted-name.e2e.ts": 1,
       "tests/e2e/openrouter-model-picker.e2e.ts": 1,
       "tests/e2e/pane-recording.e2e.ts": 1,
       "tests/e2e/settings-classifiers-local.e2e.ts": 1,
@@ -368,6 +364,21 @@
       "tests/e2e/settings-saved-provider-key.e2e.ts": 1,
       "tests/e2e/settings-usage-value-map-zdr.e2e.ts": 1,
       "tests/e2e/vnc-viewer.e2e.ts": 1
+    },
+    "unit-platform-early-return": {
+      "src/main/project-sandbox/config.test.ts": 1,
+      "src/main/services/thread-git-roots.test.ts": 1
+    },
+    "unit-platform-suite-skip": {},
+    "unit-platform-branch-assert": {
+      "scripts/host-differences.test.ts": 1,
+      "src/main/project-sandbox/config.test.ts": 8,
+      "src/main/services/acp/acp-registry-discovery.test.ts": 1,
+      "src/main/services/apple-development/apple-development-tool-scope.test.ts": 1,
+      "src/main/services/mcp/mcp-user-config.test.ts": 1,
+      "src/main/services/ssh-workspace/askpass.test.ts": 1,
+      "src/main/services/thread-git-roots.test.ts": 1,
+      "src/main/services/worktree-manager.test.ts": 2
     }
   }
 }

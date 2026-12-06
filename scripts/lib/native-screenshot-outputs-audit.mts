@@ -41,11 +41,11 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['footer-branch-picker-compact-220.png', 'footer-branch-picker-compact-320.png'],
   },
   'tests/e2e/git-changes-thread-retention.e2e.ts': {
-    sourceSha256: '242dbcc494236a37f2452dfd721e6314d41a91bf1680e5a8d990ad3e0806b6e6',
+    sourceSha256: '07a051b7cbe250d79e34650ac7d89306775918fc92d5820180ac2cb035c6f01c',
     filenames: ['git-changes-thread-retention.png'],
   },
   'tests/e2e/light-contrast-controls.e2e.ts': {
-    sourceSha256: '091f450cc1519b580790f9f7292d7a705bea55e0fa9c65a0d0e99ad75a25d0ae',
+    sourceSha256: '08cafe06a857e461d698ce2d3a5ae07f4d0b8fa25a8345a7ad397121fd686993',
     filenames: [
       'light-contrast-changes-badge-dark.png',
       'light-contrast-changes-badge-light.png',
@@ -72,7 +72,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/new-thread-default-branch.e2e.ts': {
-    sourceSha256: '92888b33dcea51894f3b9ccf9442ac2d7c5f8eed42131b08fc3c7ebda33f6bdb',
+    sourceSha256: '262e65948bffa964ef2736fde280405d5e730c0607620b06cff8e2c7d8011126',
     filenames: [
       'new-thread-default-branch-explicit-sent.png',
       'new-thread-default-branch-shared-picker.png',
@@ -83,20 +83,30 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/paired-browser-chat.e2e.ts': {
-    sourceSha256: 'b9e38f816bbea857c192bcd603bf2cf55bd5ce331d73102450535fd2973f0558',
-    filenames: ['paired-browser-approval-dark.png', 'paired-browser-approval-light.png'],
+    sourceSha256: '9624f7de979588b96c1095de19170948f723c6d435dc5a23a9755550eb5e9d85',
+    filenames: [
+      'paired-browser-approval-dark.png',
+      'paired-browser-approval-light.png',
+      'paired-browser-approval-retry-short-dark.png',
+      'paired-browser-approval-retry-short-light.png',
+      'paired-browser-companion-live.png',
+      'paired-browser-companion-saved-view.png',
+      'paired-browser-plan-comments.png',
+      'paired-browser-plan-review.png',
+    ],
   },
   'tests/e2e/pane-loading.e2e.ts': {
-    sourceSha256: 'a4a2f58f9e9e8414b419dea33171f14aa0ae084874dcfb12beeeefd0a3f123f9',
+    sourceSha256: '2189e7a8f25e6e8216028032d10db5e0da277b10ae9421b951b65296ea79ac5d',
     filenames: [
       'pane-loading-changes.png',
       'pane-loading-memories.png',
       'pane-loading-pull-requests.png',
+      'pane-loading-review-picker.png',
       'pane-loading-roadmap.png',
     ],
   },
   'tests/e2e/pane-popout.e2e.ts': {
-    sourceSha256: 'ba67a5755045e4cb287caf6b99ec736641758ceeb0ebf0ea55870200d4caff23',
+    sourceSha256: '13623cc1a63b30f090ba91eb25cb2b04a4d3dbaf2af9b285fe1d4493741def1e',
     filenames: [
       'pane-popout-browser.png',
       'pane-popout-changes.png',
@@ -106,19 +116,23 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/pr-provenance.e2e.ts': {
-    sourceSha256: 'bd40ca6d2e5af5f3b5caa8ab826973ef3b36342debedd0db2d0f9ad69b9585b3',
+    sourceSha256: 'ef6ecd28d715d5bc5be6fe2a3ff3d98189178422983e6878f16a49510a140a9a',
     filenames: ['pr-native-provenance-offline-restart.png', 'pr-native-provenance.png'],
   },
   'tests/e2e/queued-held.e2e.ts': {
-    sourceSha256: '8baf3b531458e0f0cc6306eea841f5f75f5f7c266c83b1d18486608011b19945',
-    filenames: ['queued-held-contrast-dark.png', 'queued-held-contrast-light.png'],
+    sourceSha256: '1c465319b5be3acb86c84bc31b45eb7201871cdffa87ae28f3f0712ee9f0e3ac',
+    filenames: [
+      'queued-held-contrast-dark.png',
+      'queued-held-contrast-light.png',
+      'queued-reviewed-canonical-row.png',
+    ],
   },
   'tests/e2e/queued-message-delete.e2e.ts': {
-    sourceSha256: '17a68f9014690da1c32f6e8369f3cd4553d83444f7096d9f2f70c1b8042316e3',
+    sourceSha256: 'f30a414089427ffb02b9592a4a6d14eebaf08ba01cd971b3f34228ddf595d144',
     filenames: ['queued-actions-row-hover-dark.png', 'queued-actions-row-hover-light.png'],
   },
   'tests/e2e/scroll-to-bottom.e2e.ts': {
-    sourceSha256: 'b5c562017e76b4c57c88c39489b7f9c2a410863dbfa8aa0fc930a7d894bde849',
+    sourceSha256: '4e43aafa2dad5d4cd36d2d6ac797622a0c1e3d7cd9d09b806b92372a9d03f179',
     filenames: ['scroll-to-bottom-dark.png', 'scroll-to-bottom-light.png'],
   },
   'tests/e2e/settings-acp-agents-list.e2e.ts': {
@@ -166,8 +180,13 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/settings-provider-hosts.e2e.ts': {
-    sourceSha256: '5d93e4c4bc1f3d05bc4013c85a11157d90a22449000ad5a649af645743726b04',
-    filenames: ['settings-provider-hosts-page-2.png', 'settings-provider-hosts.png'],
+    sourceSha256: '71e7eb052280f9c1f2596e8a96c0729efaa0e5b5611334061f33c012785584e2',
+    filenames: [
+      'settings-provider-hosts-page-2.png',
+      'settings-provider-hosts.png',
+      'settings-provider-hosts-long-list.png',
+      'settings-provider-hosts-long-list-page-2.png',
+    ],
   },
   'tests/e2e/settings-sources-cursor-hooks.e2e.ts': {
     sourceSha256: 'dacbd35c017f031fd4aee1207bf92ee413b35033d164e5f8b04fd1166b7c20e5',
@@ -195,7 +214,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['terminal-copse-strong-dark.png', 'terminal-copse-strong-light.png'],
   },
   'tests/e2e/thread-explainer-drawing.e2e.ts': {
-    sourceSha256: 'd59d6be0466396a4050109f4c07d15d878218f9ac78221778038e7e5480292f4',
+    sourceSha256: '7d150b044981049f6060b9a2ef38b0abd5bd9e4c8119fd116f99a75f05f05f44',
     filenames: [
       'explainer-drawing-1-player.png',
       'explainer-drawing-1.png',
@@ -217,7 +236,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/thread-explainer.e2e.ts': {
-    sourceSha256: 'be1245a3f59821e2e7e4d0607bbb020870cd2a789aca065aa8a4e8ccc8fa9996',
+    sourceSha256: 'f682b677eb11d19326b3046ea7a3edfb1dff28442fe8274ea8e17dddd2994dc8',
     filenames: ['thread-explainer-player.png'],
   },
 }

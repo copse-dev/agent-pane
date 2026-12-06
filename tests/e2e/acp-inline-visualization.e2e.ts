@@ -2,10 +2,11 @@ import type { WebviewTag } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
-import { resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
+import { resetUserData, seedE2eViewport, writeSeedConfig } from './helpers/seed-config.ts'
 import {
-  E2E_SCREENSHOT_DIR,
-  prepareChatMessageScreenshot,
+  prepareE2eScreenshot,
+  saveElementScreenshot,
+  waitForSettledLayout,
   saveAppViewportScreenshot,
   savePreparedElementScreenshot,
 } from './helpers/screenshot.ts'
@@ -172,6 +173,7 @@ describe('ACP inline visualization reference', () => {
       threadId: THREAD_ID,
       preview: `data:image/png;base64,${preview.toString('base64')}`,
     })
+    seedE2eViewport({ width: 1280, height: 1100 })
     await browser.reloadSession()
     await $('[data-message-id="inline-vis-assistant"] .message-text').waitForExist({
       timeout: 30_000,
@@ -226,7 +228,11 @@ describe('ACP inline visualization reference', () => {
       await webview?.executeJavaScript(`document.querySelector('[data-choice="C"]')?.click()`)
     })
 
-    await prepareChatMessageScreenshot()
+    // Keep the native guest in the real transcript viewport; un-clipping the
+    // conversation lets element capture scroll its origin away from the guest.
+    await prepareE2eScreenshot({ width: 1280, height: 1000 })
+    await card.scrollIntoView({ block: 'center' })
+    await waitForSettledLayout('.message-canvas-previews')
     const annotate = $('.message-canvas-previews .canvas-preview-annotate')
     await expect(annotate).toHaveText('Annotate')
     await annotate.click()
@@ -244,8 +250,40 @@ describe('ACP inline visualization reference', () => {
       { timeout: 5_000, timeoutMsg: 'expected an inline annotation mark' },
     )
     await expect($('.message-canvas-previews .annotation-send')).toBeEnabled()
-    const previews = $('.message-canvas-previews')
-    await previews.saveScreenshot(join(E2E_SCREENSHOT_DIR, 'inline-canvas-annotation.png'))
+    const assertInlineCanvasFits = async (): Promise<void> => {
+      const fits = await browser.execute(() => {
+        const card = document.querySelector('.message-canvas-previews')
+        const viewport = document.querySelector('.messages-list')?.getBoundingClientRect()
+        if (!card || !viewport) return false
+        const rect = card.getBoundingClientRect()
+        return (
+          rect.top >= viewport.top &&
+          rect.bottom <= viewport.bottom &&
+          rect.left >= viewport.left &&
+          rect.right <= viewport.right &&
+          [rect.top + 8, rect.bottom - 8].every((y) =>
+            [rect.left + 8, rect.right - 8].every((x) =>
+              card.contains(document.elementFromPoint(x, y)),
+            ),
+          )
+        )
+      })
+      expect(fits).toBe(true)
+      await expect($('.message-canvas-previews .canvas-preview-title')).toHaveText(
+        'Tool rollup approaches',
+      )
+      await expect($('.message-canvas-previews .annotation-send')).toBeEnabled()
+    }
+    await saveElementScreenshot('.message-canvas-previews', 'inline-canvas-annotation.png', {
+      captureFromViewport: true,
+      frameSize: { width: 1280, height: 1000 },
+      beforeCapture: async () => {
+        await card.scrollIntoView({ block: 'center' })
+        await waitForSettledLayout('.message-canvas-previews')
+        await assertInlineCanvasFits()
+      },
+    })
+    await assertInlineCanvasFits()
     await $('.message-canvas-previews [aria-label="Clear"]').click()
     await $('.message-canvas-previews [aria-label="Done"]').click()
     await expect($('.message-canvas-previews .canvas-preview-annotate')).toHaveAttribute(
@@ -376,6 +414,21 @@ describe('ACP inline visualization reference', () => {
       return { hidden: root?.hidden ?? false, marks: surface?.childElementCount ?? -1 }
     })
     expect(sentState).toEqual({ hidden: false, marks: 1 })
+    // The success notice expires after 2.5 seconds. Capture the settled page,
+    // rather than racing that timer between after-send and scrolled images.
+    // Observe the real toast lifecycle; errors remain covered by the guard.
+    await browser.waitUntil(
+      async () =>
+        browser.execute(
+          () =>
+            ![...document.querySelectorAll('.toast-info')].some(
+              (toast) =>
+                toast.textContent ===
+                'Added annotated screenshot of Tool rollup approaches to the thread.',
+            ),
+        ),
+      { timeout: 5_000, timeoutMsg: 'expected the annotation success notice to expire' },
+    )
     await saveAppViewportScreenshot('browser-canvas-annotation-after-send.png')
     await expect($('.attachment-chips .image-chip img')).toHaveAttribute(
       'src',

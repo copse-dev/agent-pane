@@ -1,4 +1,4 @@
-import type { BrowserWindow, IpcMain } from 'electron'
+import type { BrowserWindow, IpcMain, WebContents } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { AcpTurnEnded } from './acp/turn-end.ts'
 import {
@@ -196,6 +196,14 @@ export interface ApprovalRequest {
    * it secret-free at the call site anyway.
    */
   reasons?: string[]
+  /**
+   * Set only when workspace trust is the one closed gate: the command would have
+   * run without this prompt in a trusted project. The renderer says so on the
+   * prompt and offers to trust; trusting goes through
+   * {@link pendingWorkspaceTrustOffer}, which reads this root from the main-held
+   * request, never from the renderer. Trusting does not answer the prompt.
+   */
+  workspaceTrustOffer?: { root: string }
   /** Audit-only permission facts captured when the shell prompt opens. */
   shellContext?: {
     sandboxAvailable: boolean
@@ -236,7 +244,58 @@ export interface ApprovalResponse {
   resolution?: 'user' | 'timeout' | 'window-closed' | 'unavailable'
 }
 
+export type ConfirmDesktopApproval = (
+  sender: WebContents,
+  request: ApprovalRequest,
+  proposed: ApprovalResponse,
+  signal: AbortSignal,
+) => Promise<boolean>
+
 const DENIED: ApprovalResponse = { approved: false, remember: false }
+const DESKTOP_DENIED: ApprovalResponse = { approved: false, remember: false, resolution: 'user' }
+
+export function proposedDesktopApproval(
+  request: ApprovalRequest,
+  approved: boolean,
+  remember: boolean | undefined,
+  grantScope: 'once' | 'turn-tree' | undefined,
+): ApprovalResponse {
+  if (!approved) return DESKTOP_DENIED
+  if (remember && request.allowRemember !== true && !request.approveOnceLabel) {
+    throw new IpcValidationError('This approval cannot be remembered')
+  }
+  if (grantScope === 'turn-tree' && request.allowTurnTreeLease !== true) {
+    throw new IpcValidationError('This approval cannot grant a turn-tree lease')
+  }
+  return {
+    approved: true,
+    remember: remember === true,
+    resolution: 'user',
+    ...(grantScope ? { grantScope } : {}),
+  }
+}
+
+export async function confirmDesktopProposal(
+  request: ApprovalRequest,
+  proposed: ApprovalResponse,
+  signal: AbortSignal,
+  confirm: (
+    request: ApprovalRequest,
+    proposed: ApprovalResponse,
+    signal: AbortSignal,
+  ) => Promise<boolean>,
+): Promise<ApprovalResponse> {
+  if (!proposed.approved || signal.aborted) return DESKTOP_DENIED
+  try {
+    if (await confirm(request, proposed, signal)) {
+      signal.throwIfAborted()
+      return proposed
+    }
+  } catch {
+    // A failed trusted confirmation is a denial, never renderer consent.
+  }
+  return DESKTOP_DENIED
+}
 
 /**
  * Fingerprint for coalescing identical in-flight approval prompts. Parallel tool
@@ -268,6 +327,7 @@ export function approvalDedupeKey(req: ApprovalRequest): string {
     turnTreeLeaseLabel: req.turnTreeLeaseLabel ?? '',
     turnTreeLeaseDefault: req.turnTreeLeaseDefault ?? false,
     turnTreeLeaseSubject: req.turnTreeLeaseSubject ?? '',
+    workspaceTrustOffer: req.workspaceTrustOffer?.root ?? '',
   })
 }
 
@@ -289,6 +349,31 @@ interface ScopedApprovalHandler {
 }
 
 const scopedHandler = new AsyncLocalStorage<ScopedApprovalHandler>()
+
+/** The turn a prompt asked on behalf of, when it runs in another process. */
+interface ApprovalOwner {
+  readonly projectId: string
+  readonly threadId: string
+}
+const approvalOwner = new AsyncLocalStorage<ApprovalOwner>()
+
+/**
+ * Ask on behalf of a turn that runs in another process (the turn host,
+ * `docs/plans/local-turn-worker.md`): the prompt is filed under that thread and
+ * project exactly as an in-process turn's would be, though no run of this
+ * process owns it.
+ */
+export function runWithApprovalOwner<T>(owner: ApprovalOwner, fn: () => T): T {
+  return approvalOwner.run(owner, fn)
+}
+
+function promptThreadId(): string | null {
+  return approvalOwner.getStore()?.threadId ?? getActiveRunThread()
+}
+
+function promptProjectId(): string | undefined {
+  return approvalOwner.getStore()?.projectId ?? getThreadExecutionContext()?.projectId
+}
 let nextScopedHandlerId = 0
 
 /** Scope non-interactive approvals to one headless run without replacing the desktop handler. */
@@ -410,7 +495,7 @@ export function parkedApprovalCount(): number {
 
 /** A stored verdict handed to an identical retry: the user's answer, replayed. */
 function recordReplayedDecision(req: ApprovalRequest, response: ApprovalResponse): void {
-  const projectId = response.device ? getThreadExecutionContext()?.projectId : undefined
+  const projectId = response.device ? promptProjectId() : undefined
   recordDecision({
     kind: req.type,
     ...(projectId ? { projectId } : {}),
@@ -450,7 +535,7 @@ function recordApprovalDecision(
         : undefined
   // Phone decisions belong to the run even when another project is selected.
   // Preserve other hosts' existing audit routing, including headless isolation.
-  const projectId = response.device ? getThreadExecutionContext()?.projectId : undefined
+  const projectId = response.device ? promptProjectId() : undefined
   recordDecision({
     kind: req.type,
     ...(projectId ? { projectId } : {}),
@@ -493,6 +578,11 @@ function recordApprovalDecision(
         : {}
       : { source: resolution }),
   })
+}
+
+/** Whether a prompt asked now has a window to go to. */
+export function canRequestApproval(): boolean {
+  return (scopedHandler.getStore()?.handler ?? handler) !== null
 }
 
 export function setApprovalHandler(next: ApprovalHandler | null): void {
@@ -776,8 +866,8 @@ function requestApprovalUnobserved(
   // The turn's own project. Outside a turn there is none: the request is
   // audited only if a turn's thread later records it, and it can never defer
   // (deferral needs a run thread, and every run thread runs inside a turn).
-  const projectId = getThreadExecutionContext()?.projectId ?? null
-  const threadId = getActiveRunThread()
+  const projectId = promptProjectId() ?? null
+  const threadId = promptThreadId()
   approvalAuditIdentities.set(req, {
     ...(projectId ? { projectId } : {}),
     ...(threadId ? { threadId } : {}),
@@ -802,7 +892,7 @@ function requestApprovalUnobserved(
   // is the one choke point every gate already funnels through, so intercepting
   // here covers shell, MCP, web, browser, PII, ACP and the rest without any of
   // them growing a second code path — and without a gate being able to forget.
-  const deferringThread = getActiveRunThread()
+  const deferringThread = promptThreadId()
   if (deferringThread !== null && isDeferralModeActive(deferringThread)) {
     // The same project the audit identity above resolved: the turn's, else
     // the no-project bucket. Never the window's active project.
@@ -812,7 +902,18 @@ function requestApprovalUnobserved(
       ),
     )
   }
-  return answered(requestApprovalInteractive(req, signal))
+  return answered(
+    requestApprovalInteractive(req, signal).then((response) =>
+      // Nobody answered, and the thread has gone unattended while the prompt
+      // was open (a container run nobody attends any more, R5): defer it, as
+      // it would have been had the run been unattended when it asked.
+      response.resolution === 'unavailable' &&
+      deferringThread !== null &&
+      isDeferralModeActive(deferringThread)
+        ? deferInsteadOfPrompting(req, deferringThread, projectId, () => Promise.resolve(response))
+        : response,
+    ),
+  )
 }
 
 function requestApprovalInteractive(
@@ -831,7 +932,7 @@ function requestApprovalInteractive(
     return Promise.resolve(unavailable)
   }
 
-  const threadId = getActiveRunThread() ?? undefined
+  const threadId = promptThreadId() ?? undefined
   return withRunDeadlinePaused(threadId, () =>
     requestApprovalUnpaused(
       req,
@@ -865,7 +966,7 @@ function requestApprovalUnpaused(
   const key = JSON.stringify([
     dedupePrefix,
     threadId,
-    getThreadExecutionContext()?.projectId ?? null,
+    promptProjectId() ?? null,
     getAgentExecutionRoot(),
     getActiveRunTurnTreeId(),
     getApprovalOperationKey() ?? null,
@@ -1117,33 +1218,73 @@ export function releaseParkedApprovalsForThread(threadId: string): void {
   }
 }
 
+/** Open desktop prompts that offer to trust their run's project, by prompt id. */
+const workspaceTrustOffers = new Map<string, string>()
+
+/**
+ * The project root a still-open prompt offered to trust, or null. The renderer
+ * names only the prompt; the root comes from the request main built, so a
+ * renderer cannot trust a folder no prompt offered.
+ */
+export function pendingWorkspaceTrustOffer(id: string): string | null {
+  return workspaceTrustOffers.get(id) ?? null
+}
+
 export function initApproval(
   win: BrowserWindow,
   ipcMain: IpcMain,
   alertUser: UserAlertSender,
+  confirmDesktopApproval: ConfirmDesktopApproval,
 ): (target: object) => void {
-  const pending = new Map<string, (response: ApprovalResponse) => void>()
+  const pending = new Map<
+    string,
+    {
+      request: ApprovalRequest
+      resolve: (response: ApprovalResponse) => void
+      abort: AbortController
+    }
+  >()
+  const confirming = new Set<string>()
   const replay = new Map<string, { target: object; send: () => void }>()
   const settle = (id: string, response: ApprovalResponse): void => {
-    const resolve = pending.get(id)
-    if (!resolve) return
+    const entry = pending.get(id)
+    if (!entry) return
     pending.delete(id)
     replay.delete(id)
-    resolve(response)
+    entry.abort.abort()
+    entry.resolve(response)
   }
 
-  ipcMain.handle('approval:respond', (event, ...rawArgs) => {
+  ipcMain.handle('approval:respond', async (event, ...rawArgs) => {
     try {
-      // assertMainFrameSender rejects any frame other than the window's main
-      // frame, so a compromised/embedded frame can't answer an approval.
+      // This only identifies an app-owned frame. It does not attest a user
+      // gesture: model or project content could compromise that same frame.
       assertMainFrameSender(event, win)
       const [id, approved, remember, grantScope] = parseIpcArgs(approvalRespondSchema, rawArgs)
-      settle(id, {
-        approved,
-        remember: remember === true,
-        resolution: 'user',
-        ...(grantScope ? { grantScope } : {}),
-      })
+      const entry = pending.get(id)
+      if (!entry) return
+      const proposed = proposedDesktopApproval(entry.request, approved, remember, grantScope)
+      if (!approved) {
+        settle(id, proposed)
+        return
+      }
+      if (confirming.has(id)) return
+      confirming.add(id)
+      let response: ApprovalResponse
+      try {
+        response = await confirmDesktopProposal(
+          entry.request,
+          proposed,
+          entry.abort.signal,
+          (request, answer, signal) =>
+            confirmDesktopApproval(event.sender, request, answer, signal),
+        )
+      } finally {
+        confirming.delete(id)
+      }
+      if (pending.get(id) === entry) {
+        settle(id, response)
+      }
     } catch (err) {
       if (err instanceof IpcValidationError) return
       throw err
@@ -1166,7 +1307,7 @@ export function initApproval(
         // approval must not pop a modal over whichever project is focused, it
         // shows a sidebar attention indicator instead (issue: cross-project
         // prompt leakage). Null when no run owns it (e.g. headless paths).
-        const threadId = getActiveRunThread() ?? undefined
+        const threadId = promptThreadId() ?? undefined
         // Default is the window `initApproval` captured (the main window). A
         // pop-out that triggered this prompt scopes a different target so the
         // dialog appears where the user is looking, not behind it
@@ -1180,6 +1321,7 @@ export function initApproval(
           if (!dest.isDestroyed()) dest.send('agent:approval-request', { id, threadId, ...req })
         }
         replay.set(id, { target: dest, send })
+        if (req.workspaceTrustOffer) workspaceTrustOffers.set(id, req.workspaceTrustOffer.root)
         send()
         // Deliver the user's configured native alert channels. A repeating
         // Dock/taskbar animation stops on focus and also when this approval
@@ -1197,7 +1339,7 @@ export function initApproval(
         signal?.addEventListener('abort', onAbort, { once: true })
         // The asking turn's project; outside a turn the prompt stays on the
         // desktop, never filed under whichever project the window shows.
-        const projectId = getThreadExecutionContext()?.projectId
+        const projectId = promptProjectId()
         const removeDecision =
           projectId && threadId
             ? humanDecisions.register(
@@ -1229,12 +1371,17 @@ export function initApproval(
                 },
               )
             : (): void => {}
-        pending.set(id, (response) => {
-          removeDecision()
-          if (!dest.isDestroyed()) dest.send('agent:approval-cancelled', { id })
-          signal?.removeEventListener('abort', onAbort)
-          stopAlert()
-          resolve(response)
+        pending.set(id, {
+          request: req,
+          abort: new AbortController(),
+          resolve: (response) => {
+            workspaceTrustOffers.delete(id)
+            removeDecision()
+            if (!dest.isDestroyed()) dest.send('agent:approval-cancelled', { id })
+            signal?.removeEventListener('abort', onAbort)
+            stopAlert()
+            resolve(response)
+          },
         })
       }),
   )

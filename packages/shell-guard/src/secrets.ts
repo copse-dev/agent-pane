@@ -14,7 +14,7 @@ import { commandName } from './shell-argv.ts'
  * workspace. Templates (`.env.example`, `.env.sample`, …) and public keys hold none.
  */
 const SECRET_FILE =
-  /^(?:\.env(?:\.(?!(?:example|sample|template|dist|defaults?|schema)$)[\w.-]+)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(?:\.json)?|secrets?\.(?:json|ya?ml|toml|env)|id_(?:rsa|dsa|ecdsa|ed25519)|[\w.-]+\.(?:pem|key|p12|pfx|jks|keystore|ppk))$/i
+  /^(?:\.env(?:\.(?!(?:example|sample|template|dist|defaults?|schema)$)[\w.-]+)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(?:\.json)?|secrets?\.(?:json|ya?ml|toml|env)|id_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-]*\.pub$)[\w.-]*|[\w.-]+\.(?:pem|key|p12|pfx|jks|keystore|ppk))$/i
 
 /** Values a flag or `@file` form wraps a path in: `--env-file=.env`, `-d @.env`. */
 function pathCandidates(token: string): string[] {
@@ -26,7 +26,7 @@ function pathCandidates(token: string): string[] {
 }
 
 /** The secret file a token names, if any: `.env`, `./config/prod.env.local`, `@id_rsa`. */
-function secretFileName(token: string): string | null {
+export function secretFileName(token: string): string | null {
   for (const candidate of pathCandidates(token)) {
     if (!candidate || candidate.includes('://')) continue
     const name = basename(candidate.replace(/[\\/]+$/, ''))
