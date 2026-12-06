@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { after, beforeEach, describe, it } from 'node:test'
 import type { SshConnectionState, SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { IpcValidationError } from '../../ipc/ipc-guards.ts'
+import { setPersistentStoreFactory } from '../storage/persistent-store.ts'
+import { setSecretCipher } from '../storage/secret-cipher.ts'
+import { setSetting } from '../storage/settings.ts'
+import {
+  destinationOf,
+  forgetSshHostKeys,
+  setSshHostKey,
+  setSshHostUsesOwnKeys,
+  sshHostKeyProviders,
+  sshHostUsesOwnKeys,
+} from '../ssh-worker/ssh-host-keys.ts'
+import { findConfiguredSshHost } from './hosts.ts'
 import {
   createSshWorkspaceHandlers,
   sendKeysDialog,
@@ -288,3 +300,163 @@ function turnOnWhileHostMoves(): Promise<'saved' | 'declined' | 'missing'> {
   })
   return handlers.setHostUsesOwnKeys(['dev', true])
 }
+
+// Every store in memory, so the key-store cases below reach no real profile.
+const stores = new Map<string, Map<string, unknown>>()
+setPersistentStoreFactory((options) => {
+  const name = options.name ?? 'default'
+  const values = stores.get(name) ?? new Map<string, unknown>()
+  stores.set(name, values)
+  return {
+    get: (key): unknown => values.get(key),
+    set: (key, value): void => {
+      values.set(key, value)
+    },
+    delete: (key): void => {
+      values.delete(key)
+    },
+    listKeys: (): string[] => [...values.keys()],
+    deleteKeys: (keys): void => {
+      for (const key of keys) values.delete(key)
+    },
+  }
+})
+// A stand-in for the OS keyring, at the boundary the app installs it.
+setSecretCipher({
+  isEncryptionAvailable: (): boolean => true,
+  encryptString: (text): Buffer => Buffer.from([...Buffer.from(text)].map((byte) => byte ^ 0x55)),
+  decryptString: (bytes): string =>
+    Buffer.from([...bytes].map((byte) => byte ^ 0x55)).toString('utf8'),
+})
+after(() => {
+  setPersistentStoreFactory(null)
+  setSecretCipher(null)
+})
+
+const PLAIN: SshWorkspaceHost = { id: 'plain', label: 'Plain', host: 'dev.example.com', user: 'me' }
+
+/**
+ * Handlers over the real saved hosts and key store, as `ssh-workspace-ipc.ts`
+ * wires them, with a "Send your API keys" dialog that answers `answer` and
+ * records each address it names.
+ */
+function storeHandlers(answer: boolean | ((message: string) => Promise<boolean>)): {
+  handlers: SshWorkspaceHandlers<string>
+  asked: string[]
+} {
+  const asked: string[] = []
+  const handlers = createSshWorkspaceHandlers<string>({
+    connections: {
+      listStates: () => [],
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      reconnect: () => Promise.resolve(),
+    },
+    listHosts: () => [],
+    findHost: findConfiguredSshHost,
+    configAliasHosts: () => [],
+    credentialHostIds: () => [],
+    forgetCredentials: () => {},
+    keys: {
+      providers: sshHostKeyProviders,
+      set: setSshHostKey,
+      usesOwn: sshHostUsesOwnKeys,
+      setUsesOwn: setSshHostUsesOwnKeys,
+      destination: destinationOf,
+      forget: forgetSshHostKeys,
+    },
+    askSendKeys: (message) => {
+      asked.push(message.replace(/^Send your API keys to (.*)\?$/, '$1'))
+      return typeof answer === 'boolean' ? Promise.resolve(answer) : answer(message)
+    },
+    confirm: () => Promise.resolve(true),
+    listDirectory: () => Promise.resolve([]),
+    registerRoot: () => Promise.resolve(''),
+    warn: () => {},
+  })
+  return { handlers, asked }
+}
+
+describe('SSH host keys through the handlers, over the real key store', () => {
+  beforeEach(async () => {
+    await setSetting('sshWorkspaceHosts', [PLAIN, MACHINE])
+    forgetSshHostKeys(PLAIN.id)
+    forgetSshHostKeys(MACHINE.id)
+  })
+
+  it('names a host as the person typed it', () => {
+    const named = (host: Pick<SshWorkspaceHost, 'host' | 'user' | 'port'>): string =>
+      sendKeysDialog({ id: 'x', label: 'x', ...host }).message
+    assert.equal(named({ host: 'box' }), 'Send your API keys to box?')
+    assert.equal(named({ host: 'box', user: 'me' }), 'Send your API keys to me@box?')
+    assert.equal(
+      named({ host: 'box', user: 'me', port: 2200 }),
+      'Send your API keys to me@box:2200?',
+    )
+  })
+
+  it('keeps a key for an SSH host and for a Copse machine', () => {
+    const { handlers } = storeHandlers(true)
+    assert.equal(handlers.setHostKey([PLAIN.id, 'anthropic', 'sk-plain']), true)
+    assert.deepEqual(handlers.listHostKeyProviders([PLAIN.id]), ['anthropic'])
+
+    assert.equal(handlers.setHostKey([MACHINE.id, 'anthropic', 'sk-machine']), true)
+    assert.deepEqual(sshHostKeyProviders(MACHINE.id), ['anthropic'])
+  })
+
+  it('removes a key from a Copse machine', () => {
+    const { handlers } = storeHandlers(true)
+    assert.equal(handlers.setHostKey([MACHINE.id, 'anthropic', 'sk-machine']), true)
+    assert.equal(handlers.setHostKey([MACHINE.id, 'anthropic', '']), true)
+    assert.deepEqual(sshHostKeyProviders(MACHINE.id), [])
+  })
+
+  it('sends this computer’s keys to a host only once the person agrees to its address', async () => {
+    const declined = storeHandlers(false)
+    assert.equal(await declined.handlers.setHostUsesOwnKeys([PLAIN.id, true]), 'declined')
+    assert.deepEqual(declined.asked, ['me@dev.example.com'])
+    assert.equal(sshHostUsesOwnKeys(PLAIN.id), false)
+
+    const agreed = storeHandlers(true)
+    assert.equal(await agreed.handlers.setHostUsesOwnKeys([PLAIN.id, true]), 'saved')
+    assert.equal(sshHostUsesOwnKeys(PLAIN.id), true)
+
+    // Already opted in to this address: turning it on again does not ask again.
+    const again = storeHandlers(false)
+    assert.equal(await again.handlers.setHostUsesOwnKeys([PLAIN.id, true]), 'saved')
+    assert.deepEqual(again.asked, [])
+  })
+
+  it('turns this computer’s keys off without asking', async () => {
+    assert.equal(setSshHostUsesOwnKeys(PLAIN.id, true), true)
+    const { handlers, asked } = storeHandlers(true)
+    assert.equal(await handlers.setHostUsesOwnKeys([PLAIN.id, false]), 'saved')
+    assert.deepEqual(asked, [])
+    assert.equal(sshHostUsesOwnKeys(PLAIN.id), false)
+  })
+
+  it('asks before this computer’s keys go to a Copse machine, and turns them off without asking', async () => {
+    const { handlers, asked } = storeHandlers(true)
+    assert.equal(await handlers.setHostUsesOwnKeys([MACHINE.id, true]), 'saved')
+    assert.deepEqual(asked, ['copse@127.0.0.1:40123'])
+    assert.equal(sshHostUsesOwnKeys(MACHINE.id), true)
+    assert.equal(await handlers.setHostUsesOwnKeys([MACHINE.id, false]), 'saved')
+    assert.deepEqual(asked, ['copse@127.0.0.1:40123'])
+    assert.equal(sshHostUsesOwnKeys(MACHINE.id), false)
+  })
+
+  it('reports a host that is not configured as missing', async () => {
+    const { handlers, asked } = storeHandlers(true)
+    assert.equal(await handlers.setHostUsesOwnKeys(['gone', true]), 'missing')
+    assert.deepEqual(asked, [])
+  })
+
+  it('does not opt in a host that moved while the person was asked', async () => {
+    const { handlers } = storeHandlers(async (message) => {
+      await setSetting('sshWorkspaceHosts', [{ ...PLAIN, host: 'elsewhere.example.com' }, MACHINE])
+      return message === 'Send your API keys to me@dev.example.com?'
+    })
+    assert.equal(await handlers.setHostUsesOwnKeys([PLAIN.id, true]), 'missing')
+    assert.equal(sshHostUsesOwnKeys(PLAIN.id), false)
+  })
+})
