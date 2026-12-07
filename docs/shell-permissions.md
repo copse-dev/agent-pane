@@ -276,6 +276,11 @@ existing confirmation: its current writable sandbox can leave temporary mount po
 checkout while a terminal stays open. The existing prompts also apply to remote and other
 full-access terminals.
 
+On Electron, eligible shell requests open **Review permission** in chat or Activity. Choose the
+grant only in the isolated decision view: deny, allow once, or the explicitly offered task or
+saved scope. If the protected view cannot name every existing option, the existing prompt stays in
+place. Other approvals, file pickers and the separate desktop shell keep their existing flows.
+
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client
 may approve once or deny an exact pending standard shell-command, web-origin request or bounded worktree-preparation session/request/revision; it cannot create remembered

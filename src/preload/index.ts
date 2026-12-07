@@ -543,6 +543,7 @@ const api: ApiClient = {
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean
@@ -569,6 +570,7 @@ const api: ApiClient = {
           approveLabel?: string
           collapseDetails?: boolean
           approveOnceLabel?: string
+          protectedGrantReview?: boolean
           showWhileSettingsOpen?: boolean
           standalone?: boolean
           allowTurnTreeLease?: boolean
