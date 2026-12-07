@@ -11,6 +11,8 @@ export const TEST_SCENARIO_MARKERS = [
   'No host-authorized coordination demo run',
   'Run the scripted coordination demo as the license collector.',
   'Scripted coordination demo — completed',
+  // native-human-confirmation.ts: COPSE_E2E=1 approving every native confirmation.
+  'native confirmation approved by the test scenario runner',
 ] as const
 
 /** The markers `bundle` still carries. */

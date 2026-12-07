@@ -12,7 +12,11 @@
  * - nothing the WebSocket client sends settles the dialog, and the setting
  *   cannot be written around it;
  * - the stand-in pressing Cancel declines it, and the approve button saves it;
- * - the stand-in closing its stdio with the dialog open declines it.
+ * - the stand-in closing its stdio with the dialog open declines it;
+ * - with `COPSE_E2E=1` set, a `confirmNativeAction` confirmation (saving a
+ *   model provider) still asks the stand-in shell. That variable approves
+ *   every native confirmation in an e2e build, and a shell build that is not
+ *   one must have compiled that branch out.
  *
  * No display, no Rust and no Electron: build with `pnpm build:servo`, then run
  * `pnpm smoke:shell-confirm`. Uses an isolated profile.
@@ -41,6 +45,9 @@ const sidecar = spawn(process.execPath, ['dist/sidecar/index.js'], {
     COPSE_SIDECAR_ENDPOINT_FILE: endpointFile,
     COPSE_DIR: join(scratch, 'copse-home'),
     COPSE_PANEL_USER_DATA: userData,
+    // Approves every native confirmation, but only in a build with test
+    // scenarios compiled in. This build must have them compiled out.
+    COPSE_E2E: '1',
   },
   stdio: ['pipe', 'pipe', 'pipe'],
 })
@@ -297,6 +304,13 @@ const aroundResult = await around.invoke('settings:set', SETTING, true).then(
 )
 check(aroundResult !== 'written', 'settings:set wrote the setting around its dialog')
 console.log(`refused writing the setting directly: ${aroundResult}`)
+// A well-formed call on a live channel that answers another kind of prompt
+// (the quit confirmation) settles nothing here either.
+await around.invoke('close-confirm:respond', String(asked.id), true).catch(() => undefined)
+await around
+  .invoke('close-confirm:respond', `confirm-${String(asked.id)}`, true)
+  .catch(() => undefined)
+console.log('a close-confirm:respond on a live channel settled nothing')
 around.socket.close()
 
 check(sidecar.exitCode === null, 'a forged frame took the sidecar down')
@@ -323,6 +337,36 @@ check((await renderer.invoke(SET_CHANNEL, false)) === 'saved', 'turning it off w
 check(confirms.length === asksBefore, 'turning it off asked the shell')
 check((await setting()) === false, 'turning it off left the setting on')
 console.log('turned off without a dialog')
+
+// ---------------------------------------------------------------------------
+// 2b. With COPSE_E2E=1, confirmNativeAction still asks the shell
+
+const PROVIDER = { slug: 'shell-confirm-smoke', label: 'Shell confirm smoke' }
+const denied = renderer.invoke('settings:save-extra-provider', PROVIDER).then(
+  () => 'saved',
+  (error: unknown) => String(error),
+)
+const providerAsk = await nextConfirm()
+check(
+  JSON.stringify(providerAsk.buttons) === JSON.stringify(['Deny', 'Save provider']),
+  `the provider confirmation's buttons were ${JSON.stringify(providerAsk.buttons)}`,
+)
+check(providerAsk.cancelId === 0, 'the provider confirmation cancels with Deny')
+shellSays({ op: 'confirm-answer', id: providerAsk.id, response: providerAsk.cancelId })
+check(/not confirmed/.test(await denied), 'Deny did not refuse the provider')
+console.log('COPSE_E2E=1: confirmNativeAction asked the stand-in shell, and Deny refused it')
+
+const approved = renderer.invoke('settings:save-extra-provider', PROVIDER)
+const approveAsk = await nextConfirm()
+shellSays({ op: 'confirm-answer', id: approveAsk.id, response: 1 })
+// The handler throws unless the confirmation was approved, so a save that
+// resolves is one the stand-in's button allowed.
+const saved = await approved.then(
+  () => 'saved',
+  (error: unknown) => String(error),
+)
+check(saved === 'saved', `Save provider did not save it: ${saved}`)
+console.log('COPSE_E2E=1: Save provider, pressed in the stand-in shell, saved it')
 
 // ---------------------------------------------------------------------------
 // 3. The shell closing its stdio with the dialog open declines it

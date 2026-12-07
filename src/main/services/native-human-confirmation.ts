@@ -18,7 +18,12 @@ export async function confirmNativeAction(
   const pages = nativeConfirmationPages(options.detail)
   // Existing WDIO renderer-dialog specs supply decisions at this boundary. This
   // branch is compiled out of release builds and never exposed over IPC.
-  if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') return true
+  if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
+    // Also the marker the release and shell builds look for to prove this
+    // branch was compiled out (`scripts/lib/test-scenario-markers.mts`).
+    console.info('[e2e] native confirmation approved by the test scenario runner')
+    return true
+  }
   let queue = confirmationQueues.get(sender)
   if (!queue) {
     queue = { tail: Promise.resolve(), pending: 0 }
