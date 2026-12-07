@@ -372,6 +372,7 @@ export function mountApprovalDialog(
   let batch: PendingApproval[] = []
   let active = false
   let openingProtected: string | null = null
+  let focusEpoch = 0
   // True between scheduling the opening delay and its callback firing, so a burst
   // of arrivals shares one timer (the delay counts from the *first* request, not
   // the last) and other surfacing paths don't double-open.
@@ -799,13 +800,24 @@ export function mountApprovalDialog(
   function openProtected(req: PendingApproval): void {
     if (openingProtected !== null) return
     openingProtected = req.id
-    void api.approval.respond(req.id, true, false, 'once').catch((error: unknown) => {
-      if (openingProtected === req.id) {
+    const openedAtFocus = focusEpoch
+    void api.approval.respond(req.id, true, false, 'once').then(
+      (result) => {
+        if (result !== 'deferred' || openingProtected !== req.id) return
         openingProtected = null
         syncAttention()
-      }
-      console.error('Could not open protected shell approval', error)
-    })
+        // A focus event can arrive while the main process is still replying.
+        // Retry only on a new event, not on every refusal to open.
+        if (focusEpoch !== openedAtFocus) scheduleShow()
+      },
+      (error: unknown) => {
+        if (openingProtected === req.id) {
+          openingProtected = null
+          syncAttention()
+        }
+        console.error('Could not open protected shell approval', error)
+      },
+    )
   }
 
   /** Pop the dialog with whatever is showable now (no-op if nothing/blocked). */
@@ -1112,7 +1124,10 @@ export function mountApprovalDialog(
     } else show()
   })
 
-  window.addEventListener('focus', show)
+  window.addEventListener('focus', () => {
+    focusEpoch += 1
+    show()
+  })
 
   settingsDialog?.addEventListener('settings-open', () => {
     withdrawUnshowable()

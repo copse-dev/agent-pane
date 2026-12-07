@@ -348,10 +348,10 @@ it('does not stack views and permits a fresh one-time choice after closing', asy
     /too large/,
   )
   owner.visible = false
-  assert.equal(await showProtectedChoices(sender, request), null)
+  assert.equal(await showProtectedChoices(sender, request), 'deferred')
   owner.visible = true
   const first = await open(owner)
-  assert.equal(await showProtectedChoices(sender, request), null)
+  assert.equal(await showProtectedChoices(sender, request), 'deferred')
   invoke(first.contents, 'decide', [false])
   await first.result
   let clock = 0
@@ -370,6 +370,17 @@ it('does not open a protected chooser over an unfocused owner', async () => {
   owner.focused = false
   const { showProtectedChoices } = await runtime
   const result = await showProtectedChoices(asElectronSender(owner.webContents), request)
-  assert.equal(result, null)
+  assert.equal(result, 'deferred')
+  assert.equal(owner.views.size, 0)
+})
+
+it('defers a window that loses focus while the view is loading, before it steals focus', async () => {
+  const owner = new Owner()
+  const first = await open(owner)
+  owner.focused = false
+  first.contents.emit('did-finish-load')
+  assert.equal(await first.result, 'deferred')
+  assert.equal(first.contents.focused, false)
+  assert.deepEqual(first.contents.pages, [])
   assert.equal(owner.views.size, 0)
 })

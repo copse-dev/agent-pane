@@ -308,11 +308,12 @@ export async function confirmDesktopShellChoice(
   request: ApprovalRequest,
   signal: AbortSignal,
   choose: () => Promise<unknown>,
-): Promise<ApprovalResponse> {
+): Promise<ApprovalResponse | 'deferred'> {
   if (signal.aborted || !usesProtectedShellChoices(request)) return DESKTOP_DENIED
   try {
     const selected = await choose()
     signal.throwIfAborted()
+    if (selected === 'deferred') return 'deferred'
     if (!protectedShellChoices(request).some((choice) => choice.id === selected))
       return DESKTOP_DENIED
     return proposedDesktopApproval(
@@ -1348,7 +1349,7 @@ export function initApproval(
       }
       if (confirming.has(id)) return
       confirming.add(id)
-      let response: ApprovalResponse
+      let response: ApprovalResponse | 'deferred'
       try {
         const signal = entry.abort.signal
         // A positive renderer response opens the protected view; its scope
@@ -1367,6 +1368,7 @@ export function initApproval(
       } finally {
         confirming.delete(id)
       }
+      if (response === 'deferred') return response
       if (pending.get(id) === entry) {
         settle(id, response)
       }
@@ -1374,6 +1376,7 @@ export function initApproval(
       if (err instanceof IpcValidationError) return
       throw err
     }
+    return undefined
   })
 
   // If the window goes away, deny everything still pending so callers unblock.

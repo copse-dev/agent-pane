@@ -597,7 +597,7 @@ export interface ApiClient {
       approved: boolean,
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
-    ) => Promise<void>
+    ) => Promise<undefined | 'deferred'>
   }
   /** Copse Reviewer: the app shell of `@copse/review` (docs/plans/copse-reviewer.md). */
   review: {

@@ -941,7 +941,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       },
       onConflict: subscribe,
     },
-    approval: { respond: resolvedVoid },
+    approval: { respond: (): Promise<undefined> => Promise.resolve(undefined) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },

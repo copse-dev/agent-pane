@@ -150,10 +150,10 @@ function showProtectedDecision(
     throw new Error('The requested action is too large to confirm safely')
   const pages = nativeConfirmationPages(request.detail)
   const owner = BrowserWindow.fromWebContents(sender)
-  if (!owner || owner.isDestroyed() || !owner.isVisible() || !owner.isFocused())
-    return Promise.resolve(null)
+  if (!owner || owner.isDestroyed()) return Promise.resolve(null)
+  if (!owner.isVisible() || !owner.isFocused()) return Promise.resolve('deferred')
   const releaseOverlay = claimProtectedOverlay(owner)
-  if (!releaseOverlay) return Promise.resolve(null)
+  if (!releaseOverlay) return Promise.resolve('deferred')
   registerHandlers()
   const view = new WebContentsView({
     webPreferences: {
@@ -228,6 +228,10 @@ function showProtectedDecision(
     signal?.addEventListener('abort', abort, { once: true })
     view.webContents.once('did-finish-load', () => {
       if (pending.get(view.webContents.id) !== confirmation) return
+      if (!owner.isFocused()) {
+        finish(confirmation, 'deferred')
+        return
+      }
       view.webContents.focus()
       sendPage(confirmation)
     })

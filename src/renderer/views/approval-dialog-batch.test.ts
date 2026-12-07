@@ -50,10 +50,12 @@ function makeApi(): {
   emit: (req: EmitReq) => void
   cancel: (id: string) => void
   responses: Responded[]
+  deferNext: () => void
 } {
   let handler: (req: Record<string, unknown>) => void = () => {}
   let cancelHandler: (req: { id: string }) => void = () => {}
   const responses: Responded[] = []
+  let defer = false
   const overrides = {
     'agent.onApprovalRequest': (h: (req: Record<string, unknown>) => void): (() => void) => {
       handler = h
@@ -68,14 +70,16 @@ function makeApi(): {
       approved: boolean,
       remember: boolean,
       grantScope?: 'once' | 'turn-tree',
-    ): Promise<void> => {
+    ): Promise<undefined | 'deferred'> => {
       responses.push({
         id,
         approved,
         remember,
         ...(grantScope === 'turn-tree' ? { grantScope } : {}),
       })
-      return Promise.resolve()
+      const result = defer ? 'deferred' : undefined
+      defer = false
+      return Promise.resolve(result)
     },
   }
   return {
@@ -115,6 +119,9 @@ function makeApi(): {
       cancelHandler({ id })
     },
     responses,
+    deferNext: (): void => {
+      defer = true
+    },
   }
 }
 
@@ -166,6 +173,7 @@ describe('approval dialog coalescing', () => {
   let emit: (req: EmitReq) => void
   let cancel: (id: string) => void
   let responses: Responded[]
+  let deferNext: () => void
   // Scheduled timers, tagged by their delay so a test can fire the coalesce
   // (opening) window and the settle (Approve re-enable) window independently.
   let timers: { fn: () => void; ms: number }[]
@@ -189,6 +197,7 @@ describe('approval dialog coalescing', () => {
     emit = made.emit
     cancel = made.cancel
     responses = made.responses
+    deferNext = made.deferNext
     const store = createStore({ activeThreadId: 'focused' })
     mountSettingsDialog(store, made.api)
     mountApprovalDialog(made.api, store, {
@@ -984,6 +993,22 @@ describe('approval dialog coalescing', () => {
       ['foreground'],
     )
     assert.equal(spy.showCalls, 0)
+  })
+
+  it('retries a deferred chooser on the next focus without displaying a preview', async (t) => {
+    t.mock.method(document, 'hasFocus', () => true)
+    deferNext()
+    emit({ id: 'deferred-shell', protectedGrantReview: true, threadId: 'focused' })
+    fireWindow()
+    await Promise.resolve()
+    assert.equal(responses.length, 1, 'do not retry immediately after deferral')
+    window.dispatchEvent(new window.Event('focus'))
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['deferred-shell', 'deferred-shell'],
+    )
+    assert.equal(spy.showCalls, 0)
+    cancel('deferred-shell')
   })
 
   it('does not mix protected shell requests into an ordinary batch', (t) => {

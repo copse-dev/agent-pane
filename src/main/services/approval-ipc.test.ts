@@ -146,6 +146,16 @@ describe('protected desktop shell scope', () => {
     assert.deepEqual(protectedShellChoices(missingTask), [])
   })
 
+  it('keeps a deferred presentation distinct from a human decline', async () => {
+    const signal = new AbortController().signal
+    assert.equal(await confirmDesktopShellChoice(shell, signal, async () => 'deferred'), 'deferred')
+    assert.deepEqual(await confirmDesktopShellChoice(shell, signal, async () => null), {
+      approved: false,
+      remember: false,
+      resolution: 'user',
+    })
+  })
+
   it('does not offer or grant unsupported, cancelled, or off-scope choices', async () => {
     const narrow = { ...shell, allowTurnTreeLease: false, allowRemember: false }
     const signal = new AbortController().signal
@@ -154,32 +164,29 @@ describe('protected desktop shell scope', () => {
       ['once'],
     )
     for (const choice of [true, 'remember', 'turn-tree', 'unknown', null]) {
-      assert.equal(
-        (await confirmDesktopShellChoice(narrow, signal, async () => choice)).approved,
-        false,
-      )
+      assert.deepEqual(await confirmDesktopShellChoice(narrow, signal, async () => choice), {
+        approved: false,
+        remember: false,
+        resolution: 'user',
+      })
     }
-    assert.equal(
-      (
-        await confirmDesktopShellChoice({ ...shell, type: 'mcp' }, signal, async () =>
-          assert.fail('not eligible'),
-        )
-      ).approved,
-      false,
+    assert.deepEqual(
+      await confirmDesktopShellChoice({ ...shell, type: 'mcp' }, signal, async () =>
+        assert.fail('not eligible'),
+      ),
+      { approved: false, remember: false, resolution: 'user' },
     )
     assert.deepEqual(
       protectedShellChoices({ ...shell, workspaceTrustOffer: { root: '/test/project' } }),
       [],
     )
     const abort = new AbortController()
-    assert.equal(
-      (
-        await confirmDesktopShellChoice(shell, abort.signal, async () => {
-          abort.abort()
-          return 'remember'
-        })
-      ).approved,
-      false,
+    assert.deepEqual(
+      await confirmDesktopShellChoice(shell, abort.signal, async () => {
+        abort.abort()
+        return 'remember'
+      }),
+      { approved: false, remember: false, resolution: 'user' },
     )
   })
 })
