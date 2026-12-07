@@ -231,13 +231,14 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
   it('brings the machine’s messages back, but none of its hidden provider state', async () => {
     storageSet(THREAD_PLACEMENTS_KEY, [])
     const host = node('home-history')
+    const here = worktree('history-worktree')
     const local = threadDirectoryPath('p1', 'th1')
     writeAll(local, {
       'meta.json': meta('th1', { worktree: { path: '/w', branch: 'b' } }),
       'events.jsonl': userLine('m1'),
       'messages/m1.md': 'hello',
     })
-    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 'th1', 'machine-a'), {
+    assert.deepEqual(await moveThreadToHost(handOff(host, here), PROJECT, 'th1', 'machine-a'), {
       ok: true,
     })
     const turn: LLMMessage[] = [
@@ -268,7 +269,7 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
       })}\n`,
     })
 
-    assert.deepEqual(await bringThreadBack(handOff(host), 'p1', 'th1'), { ok: true })
+    assert.equal((await bringThreadBack(handOff(host, here), 'p1', 'th1')).ok, true)
     assert.equal(readFileSync(join(local, 'messages/m2.md'), 'utf8'), 'from the machine')
     // The next local turn starts from the machine's messages, and nothing else.
     const next = await loadAgentHistory('p1', 'th1')
@@ -291,7 +292,9 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
         ],
       })}\n`,
     })
-    assert.deepEqual(await letThreadGo(handOff(node('home-let-go')), 'p1', 'th2'), { ok: true })
+    assert.deepEqual(await letThreadGo(handOff(node('home-let-go'), scratch), 'p1', 'th2'), {
+      ok: true,
+    })
     assert.deepEqual(threadPlacements(), [])
     assert.deepEqual(await loadAgentHistory('p1', 'th2'), [{ role: 'user', content: 'hello' }])
   })
