@@ -1369,7 +1369,7 @@ export function initApproval(
   ipcMain.handle('approval:open-protected', async (event, ...rawArgs) => {
     try {
       assertMainFrameSender(event, win)
-      const [id] = parseIpcArgs(approvalOpenProtectedSchema, rawArgs)
+      const id = parseIpcArgs(approvalOpenProtectedSchema, rawArgs)
       return await openProtected(id, event.sender, true)
     } catch (err) {
       if (err instanceof IpcValidationError) return undefined
