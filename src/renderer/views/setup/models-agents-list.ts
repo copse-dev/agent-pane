@@ -4,6 +4,7 @@ import type { AcpAgentConfig, AcpAuthState } from '@shared/types/acp.ts'
 import { parseAcpAgentConfigs } from '@shared/acp.ts'
 import {
   KNOWN_ACP_AGENTS,
+  acpReauthCommand,
   type DetectedAcpAgent,
   type KnownAcpAgent,
 } from '@shared/acp-known-agents.ts'
@@ -482,19 +483,24 @@ export function createModelsAgentsList(
       )
     })
     actions.push(verify)
-    if (model.signInCommand) {
+    const known = KNOWN_ACP_AGENTS.find((k) => k.id === model.id)
+    const checkFailed = verificationErrors.has(model.id)
+    // A signed-in CLI does not prove the adapter can open a session. Offer
+    // reauthentication as an option after an explicit check, not a diagnosis.
+    const reauth = checkFailed && model.chip === 'signed-in' ? acpReauthCommand(known) : null
+    const signIn = model.signInCommand ?? reauth
+    if (signIn) {
       actions.push(
         commandButton(
-          opts.runInTerminal ? 'Sign in' : 'Copy sign-in command',
+          opts.runInTerminal ? (reauth ? 'Sign in again' : 'Sign in') : 'Copy sign-in command',
           'Opened in a terminal…',
-          model.signInCommand,
-          'ui-btn ui-btn-primary',
+          signIn,
+          reauth ? 'ui-btn' : 'ui-btn ui-btn-primary',
           model.id,
         ),
       )
     }
     actions.push(options)
-    const known = KNOWN_ACP_AGENTS.find((k) => k.id === model.id)
     const chips =
       model.chip === 'ready'
         ? [chip('Ready', 'ok')]
@@ -516,7 +522,7 @@ export function createModelsAgentsList(
       },
     )
     r.dataset['agent'] = model.id
-    if (verificationErrors.has(model.id)) {
+    if (checkFailed) {
       r.append(
         el(
           'p',
