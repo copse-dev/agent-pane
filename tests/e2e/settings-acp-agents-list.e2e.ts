@@ -20,6 +20,7 @@ describe('Coding agents list in Settings', () => {
   // What the adapter's bundled Codex CLI (`codex-acp cli login status`) reports;
   // empty means it does not recognise the command.
   let adapterStatus = ''
+  let probeStatus = ''
 
   before(async function () {
     this.timeout(90_000)
@@ -32,6 +33,8 @@ describe('Coding agents list in Settings', () => {
     const agentModule = pathToFileURL(join(process.cwd(), 'tests/fixtures/mock-acp-agent.mjs'))
     adapterStatus = join(fixtureBin, 'adapter-status.txt')
     writeFileSync(adapterStatus, 'Not logged in\n')
+    probeStatus = join(fixtureBin, 'probe-status.txt')
+    writeFileSync(probeStatus, 'ready')
     // Like the real npm adapter, `codex-acp cli …` runs its bundled Codex CLI;
     // anything else starts the (mock) ACP server.
     const adapterModule = join(fixtureBin, 'codex-acp.mjs')
@@ -42,7 +45,8 @@ describe('Coding agents list in Settings', () => {
         `  const status = readFileSync(${JSON.stringify(adapterStatus)}, 'utf8')\n` +
         "  if (!status || process.argv.slice(3).join(' ') !== 'login status') process.exit(2)\n" +
         '  process.stderr.write(status)\n' +
-        `} else await import(${JSON.stringify(agentModule.href)})\n`,
+        `} else if (readFileSync(${JSON.stringify(probeStatus)}, 'utf8') === 'failed') process.exit(1)\n` +
+        `else await import(${JSON.stringify(agentModule.href)})\n`,
     )
     const windows = process.platform === 'win32'
     const executable = join(fixtureBin, windows ? 'codex-acp.cmd' : 'codex-acp')
@@ -236,6 +240,28 @@ describe('Coding agents list in Settings', () => {
     await expect(codex.$('.acp-row-chip')).toHaveText('Ready', { wait: 15_000 })
     await expect(codex.$('button=Recheck connection')).toBeDisplayed()
   })
+  it('offers reauthentication after an explicit check fails despite CLI sign-in', async function () {
+    this.timeout(60_000)
+    writeFileSync(probeStatus, 'failed')
+    try {
+      const codex = $('[data-testid="models-agents-list"] .acp-row[data-agent="codex-acp"]')
+      await codex.$('button=Recheck connection').click()
+      await expect(codex.$('[role="status"]')).toHaveText('Connection could not be verified.', {
+        containing: true,
+        wait: 20_000,
+      })
+      await expect(codex.$('.acp-row-chip')).toHaveText('Signed in')
+      await expect(codex.$('button=Check connection')).toBeDisplayed()
+      await expect(codex.$('button=Sign in again')).toHaveAttribute('title', 'codex-acp cli login')
+      await saveSettingsSection(
+        '[data-testid="models-agents-fieldset"]',
+        'settings-acp-agents-list-codex-check-failed.png',
+      )
+    } finally {
+      writeFileSync(probeStatus, 'ready')
+    }
+  })
+
   it('offers the bundled sign-in command when the adapter alone reports signed out', async function () {
     this.timeout(60_000)
     writeFileSync(adapterStatus, 'Not logged in\n')
