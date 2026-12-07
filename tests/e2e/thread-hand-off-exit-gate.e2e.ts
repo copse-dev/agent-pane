@@ -384,6 +384,9 @@ const SLOW_TURN: Turn = {
 
 describe('moving a thread to a Copse machine and back', function () {
   this.timeout(60 * 60_000)
+  // Each case goes on from where the one before left the thread and its
+  // machines: after a failure the rest would only fail for that reason.
+  this.bail(true)
   let machineId = ''
   let secondMachineId = ''
   let hostId = ''
@@ -451,6 +454,9 @@ describe('moving a thread to a Copse machine and back', function () {
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
       turnsRunInHost: true,
+      // A thread moves only with SSH turns on hosts too: a switch of its own,
+      // saved off at the first launch above.
+      sshTurnsRunOnHost: true,
       // Every shell command asks, sandbox or not, so the approvals are deterministic.
       autoRunSandboxCommands: false,
     })

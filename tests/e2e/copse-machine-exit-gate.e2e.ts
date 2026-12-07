@@ -149,6 +149,9 @@ describe('a turn on a Copse machine through kills and a worker restart', functio
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
       turnsRunInHost: true,
+      // The project's turns run on the machine: SSH turns on hosts, a switch
+      // of its own, saved off at the first launch above.
+      sshTurnsRunOnHost: true,
     })
     await browser.reloadSession()
     await $('.chat-row.selected').waitForExist({ timeout: 60_000 })
