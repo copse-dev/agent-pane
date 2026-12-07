@@ -375,8 +375,15 @@ export async function releasePlacedThreads(
     await oneHandAtATime(left.projectId, left.threadId, async () => {
       if (threadPlacementOf(left.projectId, left.threadId)?.hostId !== hostId) return
       log(`[hand-off] let go of ${left.threadId} on ${hostId}, which is going away`)
+      // Its parked changes go back first; a second try finds none left to put back.
       const kept = await unparkLeft?.(left).catch((error: unknown) => String(error))
-      await forgetThreadPlacement(left.projectId, left.threadId)
+      try {
+        await forgetThreadPlacement(left.projectId, left.threadId)
+      } catch (error) {
+        // It stays placed, to be let go of again; the other threads still are.
+        log(`[hand-off] could not let go of ${left.threadId} on ${hostId}: ${String(error)}`)
+        return
+      }
       await tellOf(
         { ...left, result: { ok: false, error: '' }, letGo: true },
         withNotice(letGoNotice(hostId, undefined), kept ?? undefined),

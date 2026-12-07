@@ -4673,6 +4673,34 @@ export function saveAgentHistory(
   })
 }
 
+/**
+ * Rewrite a thread's provider history in one operation of the project's write
+ * queue, so nothing else writes it between the read and the write. Nothing for
+ * a thread with none, or when `rewrite` returns what it was given; a history
+ * that does not parse (which every reader treats as none) is removed.
+ */
+export function rewriteAgentHistory(
+  projectId: string,
+  threadId: string,
+  rewrite: (messages: readonly LLMMessage[]) => LLMMessage[],
+): Promise<void> {
+  return runSerialized(queueKey(projectId), async () => {
+    recoverPendingHistoryEdit(projectId, threadId)
+    const path = agentHistoryPath(projectId, threadId)
+    assertStorePath(path)
+    const bytes = await readBytesOrNull(path)
+    if (bytes === null) return
+    const messages = await parseAgentHistoryBytes(bytes)
+    if (messages === null) {
+      await fsPromises.rm(path, { force: true })
+      return
+    }
+    const rewritten = rewrite(messages)
+    if (isDeepStrictEqual(rewritten, messages)) return
+    await atomicWriteFileAsync(path, agentHistoryFileChunks(stripToolResultImages(rewritten)))
+  })
+}
+
 /** Ordered human-steering evidence. These receipts never schedule work. */
 export function appendUserSteeringReceipt(
   projectId: string,
