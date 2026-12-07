@@ -1,4 +1,5 @@
-import { app, Menu, dialog, shell, type BrowserWindow } from 'electron'
+import { app, Menu, shell, type BrowserWindow } from 'electron'
+import { showProtectedPathPicker } from '../services/protected-path-picker.ts'
 import { openTerminalFromNativeMenu } from '../ipc/terminal.ts'
 import { getMainWindowNavigation } from './create-main-window.ts'
 import { registerAllowedWorkspaceRoot, setWorkspaceRoot } from '../services/workspace.ts'
@@ -28,13 +29,13 @@ export function buildAppMenu(windows: AppMenuWindowProvider, developerMode = fal
   async function openFolder(): Promise<void> {
     const win = windows.getFocusedWindow()
     if (!win) return
-    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
-    if (result.canceled || !result.filePaths[0]) return
+    const selected = await showProtectedPathPicker(win, { title: 'Open folder', kind: 'directory' })
+    if (!selected) return
     // Canonicalize (realpath) the selected folder before storing it as the
     // workspace root, mirroring the workspace:open/set IPC handlers. A
     // non-canonical (symlinked) root makes toRelativePath emit broken paths and
     // would leave the index and renderer 'workspace:opened' path inconsistent.
-    const root = await registerAllowedWorkspaceRoot(result.filePaths[0])
+    const root = await registerAllowedWorkspaceRoot(selected)
     setWorkspaceRoot(root)
     // Same indexing flow as workspace:open/set — this path previously built
     // only the file index, silently skipping the semantic index and watcher.

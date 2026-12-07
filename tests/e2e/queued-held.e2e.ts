@@ -16,6 +16,13 @@ import { AA_BODY_TEXT, fillContrast } from './helpers/fill-contrast.ts'
 import { switchTheme } from './helpers/theme.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { acceptProtectedPrompt, setComposerValue, submitComposer } from './helpers/composer.ts'
+import {
+  clickProtectedPrompt,
+  currentProtectedOverlayFixture,
+  protectedPromptValue,
+  setProtectedPromptValue,
+  waitForProtectedOverlay,
+} from './helpers/protected-overlay.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 
 const ROW_SELECTOR = '.conversation-queued .msg-held .message-queued-actions'
@@ -378,49 +385,23 @@ describe('held hook message in the queue', function () {
       // Cancel the first protected review so Main holds this real renderer-
       // appended message. Releasing it below exercises the supported path with
       // the append receipt needed to preserve its identity.
-      const mainHandle = await browser.getWindowHandle()
+      const fixtureDir = currentProtectedOverlayFixture()
       const handlesBefore = await browser.getWindowHandles()
       await $('.conversation-queued .queued-send-now').click()
-      await browser.waitUntil(
-        async () =>
-          (await browser.getWindowHandles()).some((handle) => !handlesBefore.includes(handle)),
-        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not open for Send now' },
-      )
-      const cancelledHandle = (await browser.getWindowHandles()).find(
-        (handle) => !handlesBefore.includes(handle),
-      )
-      if (!cancelledHandle) throw new Error('Protected prompt window handle is missing')
-      await browser.switchToWindow(cancelledHandle)
-      await $('#protected-prompt-cancel').click()
-      await browser.waitUntil(
-        async () => !(await browser.getWindowHandles()).includes(cancelledHandle),
-        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not close after cancelling' },
-      )
-      await browser.switchToWindow(mainHandle)
+      await waitForProtectedOverlay(fixtureDir, 'prompt', true)
+      expect(await browser.getWindowHandles()).toEqual(handlesBefore)
+      await clickProtectedPrompt(fixtureDir, 'cancel')
+      await waitForProtectedOverlay(fixtureDir, 'prompt', false)
       await $('.conversation-queued .msg-held .queued-release').waitForDisplayed({
         timeout: 15_000,
       })
 
-      const releaseHandles = await browser.getWindowHandles()
       await $('.conversation-queued .msg-held .queued-release').click()
-      await browser.waitUntil(
-        async () =>
-          (await browser.getWindowHandles()).some((handle) => !releaseHandles.includes(handle)),
-        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not open after Release' },
-      )
-      const protectedHandle = (await browser.getWindowHandles()).find(
-        (handle) => !releaseHandles.includes(handle),
-      )
-      if (!protectedHandle) throw new Error('Protected prompt window handle is missing')
-      await browser.switchToWindow(protectedHandle)
-      await expect($('#protected-prompt-text')).toHaveValue(original)
-      await $('#protected-prompt-text').setValue(reviewed)
-      await $('#protected-prompt-send').click()
-      await browser.waitUntil(
-        async () => !(await browser.getWindowHandles()).includes(protectedHandle),
-        { timeout: 15_000, timeoutMsg: 'Protected prompt window did not close after sending' },
-      )
-      await browser.switchToWindow(mainHandle)
+      await waitForProtectedOverlay(fixtureDir, 'prompt', true)
+      assert.equal(await protectedPromptValue(fixtureDir), original)
+      await setProtectedPromptValue(fixtureDir, reviewed)
+      await clickProtectedPrompt(fixtureDir, 'send')
+      await waitForProtectedOverlay(fixtureDir, 'prompt', false)
       const userMessages = await $$('.messages-list .msg-user .message-text').getElements()
       const releasedMessage = userMessages.at(-1)
       if (!releasedMessage) throw new Error('Released user message is missing')

@@ -3,12 +3,12 @@ import {
   BrowserWindow,
   Menu,
   clipboard,
-  dialog,
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron'
 import { basename, extname } from 'node:path'
 import { getMainWindow } from './create-main-window.ts'
+import { showProtectedPathPicker } from '../services/protected-path-picker.ts'
 import { isExternalHttpUrl } from './web-contents-lockdown.ts'
 import {
   browserSelectionShare,
@@ -262,16 +262,12 @@ export function suggestedImageFilename(srcURL: string): string {
 
 async function saveImageAs(contents: WebContents, srcURL: string): Promise<void> {
   const owner = BrowserWindow.fromWebContents(contents) ?? getMainWindow()
-  const options: Electron.SaveDialogOptions = {
+  const savePath = await showProtectedPathPicker(owner, {
     title: 'Save Image',
+    kind: 'save',
     defaultPath: suggestedImageFilename(srcURL),
-  }
-  const result = owner
-    ? await dialog.showSaveDialog(owner, options)
-    : await dialog.showSaveDialog(options)
-  if (result.canceled || !result.filePath) return
-
-  const savePath = result.filePath
+  })
+  if (!savePath) return
   const sess = contents.session
   const onWillDownload = (_event: Electron.Event, item: Electron.DownloadItem): void => {
     // Only claim the download we just started for this image URL.

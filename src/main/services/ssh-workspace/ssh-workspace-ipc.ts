@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { dialog, ipcMain } from 'electron'
+import { ipcMain } from 'electron'
 import type { SshConnectionState } from '@shared/types/ssh-workspace.ts'
 import { assertMainFrameSender } from '../../ipc/ipc-guards.ts'
 import { readSshConfigAliases } from './ssh-config.ts'
@@ -18,7 +18,6 @@ import {
   sshHostUsesOwnKeys,
 } from '../ssh-worker/ssh-host-keys.ts'
 import { createSshWorkspaceHandlers } from './ssh-workspace-handlers.ts'
-import { sendKeysDialog } from '../../native-dialog-options.ts'
 
 /** Each channel checks its request came from the app window; `ssh-workspace-handlers.ts` does the rest. */
 export function initSshWorkspaceIpc(win: BrowserWindow): void {
@@ -46,8 +45,11 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
       forget: forgetSshHostKeys,
     },
     askSendKeys: async (message, detail) => {
-      const { response } = await dialog.showMessageBox(win, sendKeysDialog(message, detail))
-      return response === 0
+      return confirmNativeAction(win.webContents, {
+        title: message,
+        detail,
+        approveLabel: 'Send my keys',
+      })
     },
     confirm: confirmNativeAction,
     listDirectory: listRemoteDirectory,

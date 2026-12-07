@@ -1,4 +1,10 @@
-import { BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type Session } from 'electron'
+import {
+  BrowserWindow,
+  WebContentsView,
+  type IpcMain,
+  type IpcMainInvokeEvent,
+  type Session,
+} from 'electron'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 import type {
@@ -13,10 +19,9 @@ import type {
 } from '@shared/types'
 import { getThreadMeta } from '../services/thread-store.ts'
 import { getProjectRoot } from '../services/workspace.ts'
-import { THEME_BACKGROUND } from '@shared/theme.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
 import { renderTextBlock } from '@copse/agent/build-text-with-attachments.ts'
-import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
+import { claimProtectedOverlay } from '../services/protected-overlay-lease.ts'
 
 const PROTECTED_PROMPT_PARTITION = 'protected-prompt'
 const PROTECTED_PROMPT_INTERRUPTION_TIMEOUT_MS = 1_000
@@ -37,7 +42,7 @@ export const protectedPromptWasInterrupted: (
   result: ProtectedPromptReviewResult,
 ) => result is ProtectedPromptInterruption = (result) => result?.kind === 'interrupted'
 
-/** A turn-ending abort gets one bounded chance to retrieve the isolated window's draft. */
+/** A turn-ending abort gets one bounded chance to retrieve the isolated view's draft. */
 export class ProtectedPromptInterruptionDeadline {
   private requested = false
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -72,7 +77,9 @@ export class ProtectedPromptInterruptionDeadline {
 interface PendingReview {
   childId: number
   parentId: number
-  window: BrowserWindow
+  owner: BrowserWindow
+  view: WebContentsView
+  cleanup: () => void
   seed: ProtectedPromptSeed
   interruption: ProtectedPromptInterruptionDeadline
   resolve: (submission: ProtectedPromptReviewResult) => void
@@ -221,7 +228,7 @@ export function reviewedTranscriptAttachments(
   })
 }
 
-/** The submission for a prompt accepted without the review window: its exact text. */
+/** The submission for a prompt accepted without review: its exact text. */
 export function unreviewedPromptSubmission(content: UserContent): ProtectedPromptSubmission {
   return { text: promptText(content) }
 }
@@ -244,7 +251,7 @@ export function protectedPromptImageDataUrls(content: UserContent): string[] {
     : content.filter((block) => block.type === 'image').map((block) => block.dataUrl)
 }
 
-/** Replace only text; the protected window cannot add, remove, or substitute image bytes. */
+/** Replace only text; the protected view cannot add, remove, or substitute image bytes. */
 export function withProtectedPromptText(content: UserContent, text: string): UserContent {
   if (typeof content === 'string') return text
   const images = content.filter((block) => block.type === 'image')
@@ -281,7 +288,7 @@ export function protectedPromptMessageMatches(
   )
 }
 
-/** Stored inference inputs that must remain exact while the protected window is open. */
+/** Stored inference inputs that must remain exact while the protected view is open. */
 export function protectedPromptStoredContext(
   history: LLMMessage[],
   plan: StoredThreadPlan | null,
@@ -302,7 +309,7 @@ function lockSessionNetwork(session: Session): void {
   })
 }
 
-/** Serialize protected windows per parent without coupling unrelated app windows. */
+/** Serialize protected reviews per parent without coupling unrelated app windows. */
 export class ProtectedPromptReviewQueue {
   private readonly tails = new Map<number, Promise<void>>()
 
@@ -408,8 +415,7 @@ export class ProtectedPromptReviewService {
     if (input.signal?.aborted) return null
     const existing = this.pendingByParent.get(parent.webContents.id)
     if (existing) {
-      existing.window.show()
-      existing.window.focus()
+      existing.view.webContents.focus()
       throw new Error('A protected prompt is already awaiting review')
     }
 
@@ -429,17 +435,10 @@ export class ProtectedPromptReviewService {
     }
 
     if (input.signal?.aborted) return null
-    const window = new BrowserWindow({
-      parent,
-      modal: true,
-      show: false,
-      width: 720,
-      height: 640,
-      minWidth: 560,
-      minHeight: 500,
-      title: 'Protected prompt',
-      autoHideMenuBar: true,
-      backgroundColor: THEME_BACKGROUND.dark,
+    if (parent.isDestroyed() || !parent.isVisible()) return null
+    const releaseOverlay = claimProtectedOverlay(parent)
+    if (!releaseOverlay) return null
+    const view = new WebContentsView({
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
@@ -453,35 +452,59 @@ export class ProtectedPromptReviewService {
         preload: join(__dirname, '../preload/protected-prompt.js'),
       },
     })
-    lockSessionNetwork(window.webContents.session)
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    window.webContents.on('will-navigate', (event) => {
+    lockSessionNetwork(view.webContents.session)
+    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    view.webContents.on('will-navigate', (event) => {
       event.preventDefault()
     })
+    const resize = (): void => {
+      if (parent.isDestroyed()) return
+      const [width = 0, height = 0] = parent.getContentSize()
+      view.setBounds({ x: 0, y: 0, width, height })
+    }
+    resize()
+    parent.contentView.addChildView(view)
 
-    const childId = window.webContents.id
+    const childId = view.webContents.id
     const parentId = parent.webContents.id
     const result = new Promise<ProtectedPromptReviewResult>((resolve) => {
+      const closed = (): void => {
+        const pending = this.pending.get(childId)
+        if (pending) this.finishPending(pending, null)
+      }
+      const destroyed = (): void => {
+        const pending = this.pending.get(childId)
+        if (pending) this.finishPending(pending, null, false)
+      }
+      const cleanup = (): void => {
+        releaseOverlay()
+        parent.off('resize', resize)
+        parent.off('closed', closed)
+        view.webContents.off('destroyed', destroyed)
+        if (!parent.isDestroyed()) {
+          parent.contentView.removeChildView(view)
+          parent.webContents.focus()
+        }
+      }
       const pending = {
         childId,
         parentId,
-        window,
+        owner: parent,
+        view,
+        cleanup,
         seed,
         interruption: new ProtectedPromptInterruptionDeadline(),
         resolve,
       }
       this.pending.set(childId, pending)
       this.pendingByParent.set(parentId, pending)
-      window.once('closed', () => {
-        if (this.pending.get(childId) === pending) {
-          this.finishPending(pending, null, false)
-        }
-      })
-      window.once('ready-to-show', () => {
-        if (!window.isDestroyed()) window.show()
-      })
-      window.webContents.once('did-finish-load', () => {
-        if (!window.isDestroyed()) window.webContents.send('protected-prompt:seed', seed)
+      parent.on('resize', resize)
+      parent.once('closed', closed)
+      view.webContents.once('destroyed', destroyed)
+      view.webContents.once('did-finish-load', () => {
+        if (this.pending.get(childId) !== pending) return
+        view.webContents.send('protected-prompt:seed', seed)
+        view.webContents.focus()
       })
     })
     const interrupt = (): void => {
@@ -489,8 +512,8 @@ export class ProtectedPromptReviewService {
       if (!pending) return
       pending.interruption.request(
         () => {
-          if (window.isDestroyed()) throw new Error('Protected prompt window is closed')
-          window.webContents.send('protected-prompt:interrupt')
+          if (view.webContents.isDestroyed()) throw new Error('Protected prompt view is closed')
+          view.webContents.send('protected-prompt:interrupt')
         },
         () => {
           this.finishPending(pending, null)
@@ -500,7 +523,7 @@ export class ProtectedPromptReviewService {
     input.signal?.addEventListener('abort', interrupt, { once: true })
     try {
       if (input.signal?.aborted) interrupt()
-      else await window.loadFile(join(__dirname, '../renderer/protected-prompt.html'))
+      else await view.webContents.loadFile(join(__dirname, '../renderer/protected-prompt.html'))
       return await result
     } catch (error) {
       const pending = this.pending.get(childId)
@@ -512,11 +535,15 @@ export class ProtectedPromptReviewService {
     }
   }
 
-  /** Only the review window's own main frame may answer it. */
+  /** Only the review view's own main frame may answer it. */
   private assertReviewSender(event: IpcMainInvokeEvent): PendingReview {
     const pending = this.pending.get(event.sender.id)
-    if (!pending || !isWindowMainFrameSender(event, pending.window)) {
-      throw new Error('Protected prompt response came from an untrusted window')
+    if (
+      !pending ||
+      event.sender !== pending.view.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    ) {
+      throw new Error('Protected prompt response came from an untrusted view')
     }
     return pending
   }
@@ -531,7 +558,8 @@ export class ProtectedPromptReviewService {
     if (this.pending.get(childId) !== pending) return
     this.pending.delete(childId)
     this.pendingByParent.delete(parentId)
+    pending.cleanup()
     pending.resolve(submission)
-    if (destroy && !pending.window.isDestroyed()) pending.window.destroy()
+    if (destroy && !pending.view.webContents.isDestroyed()) pending.view.webContents.close()
   }
 }

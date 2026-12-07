@@ -1,11 +1,11 @@
-import { BrowserWindow, dialog, type WebContents } from 'electron'
+import { type WebContents } from 'electron'
 import { nativeConfirmationPages } from './native-confirmation-pages.ts'
-import { confirmationPageDialog } from '../native-dialog-options.ts'
+import { showProtectedConfirmation } from './protected-confirmation-overlay.ts'
 
 const MAX_PENDING_CONFIRMATIONS = 32
 const confirmationQueues = new WeakMap<WebContents, { tail: Promise<void>; pending: number }>()
 
-/** A renderer request is not proof of a human decision. The OS owns this final step. */
+/** A renderer request is not proof of a human decision. An isolated view owns this final step. */
 export async function confirmNativeAction(
   sender: WebContents,
   options: { title: string; detail: string; approveLabel?: string },
@@ -15,10 +15,7 @@ export async function confirmNativeAction(
   if (options.title.length > 512) {
     throw new Error('The requested action is too large to confirm safely')
   }
-  const pages = nativeConfirmationPages(options.detail)
-  // Existing WDIO renderer-dialog specs supply decisions at this boundary. This
-  // branch is compiled out of release builds and never exposed over IPC.
-  if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') return true
+  nativeConfirmationPages(options.detail)
   let queue = confirmationQueues.get(sender)
   if (!queue) {
     queue = { tail: Promise.resolve(), pending: 0 }
@@ -34,23 +31,7 @@ export async function confirmNativeAction(
   try {
     await previous
     if (signal?.aborted) return false
-    const owner = BrowserWindow.fromWebContents(sender)
-    if (!owner || owner.isDestroyed() || !owner.isVisible()) return false
-    for (const [index, page] of pages.entries()) {
-      if (signal?.aborted || owner.isDestroyed()) return false
-      const answer = await dialog.showMessageBox(owner, {
-        ...confirmationPageDialog({
-          title: options.title,
-          page,
-          index,
-          pages: pages.length,
-          ...(options.approveLabel !== undefined ? { approveLabel: options.approveLabel } : {}),
-        }),
-        ...(signal ? { signal } : {}),
-      })
-      if (answer.response !== 1) return false
-    }
-    return !signal?.aborted && !owner.isDestroyed()
+    return await showProtectedConfirmation(sender, options, signal)
   } finally {
     queue.pending -= 1
     release()

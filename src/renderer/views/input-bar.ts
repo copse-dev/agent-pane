@@ -110,6 +110,7 @@ import {
 } from '@shared/git/thread-branch.ts'
 import { syncThreadGitBranchIfChanged } from '@shared/git/sync-thread-branch.ts'
 import { showErrorToast, showToast } from './toast.ts'
+import { pickAttachmentInApp } from '../attachments/pick-attachment.ts'
 import { isUnrenderableImageMime } from '@shared/fs/image-path.ts'
 import { type VideoAttachmentRef } from '@shared/video/video-media.ts'
 import { type ArchiveAttachmentRef } from '@shared/archive/archive-media.ts'
@@ -2993,6 +2994,19 @@ export function mountInputBar(
   const unsubscribeRecordings = subscribeActiveRecordings(renderRecordingChips)
 
   attachBtn.addEventListener('click', () => {
+    if (window.copseFiles?.pickAttachment) {
+      void pickAttachmentInApp().then((file) => {
+        if (!file) return
+        return attachFiles(
+          [file],
+          attachmentHandlers,
+          api,
+          store.getState().workspaceRoot,
+          getActiveThreadOwner(store),
+        )
+      })
+      return
+    }
     fileInput.click()
   })
   const onFileInputChange = (): void => {

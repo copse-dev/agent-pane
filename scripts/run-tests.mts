@@ -175,6 +175,7 @@ async function bundleTests(testFiles: string[], outputDir: string): Promise<void
                 'session',
                 'shell',
                 'webContents',
+                'WebContentsView',
               ].map((name) => `export const ${name} = electron.${name};`),
             ].join('\n'),
           }))

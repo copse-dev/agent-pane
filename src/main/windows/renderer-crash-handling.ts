@@ -3,8 +3,9 @@
  * pop-out window logs, records and tells the user when its renderer dies.
  */
 
-import { dialog, type BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
 import { closeCrashedWindow } from '../services/close-confirm.ts'
+import { showProtectedConfirmation } from '../services/protected-confirmation-overlay.ts'
 import { appendRendererCrash, rendererCrashLogPath } from './renderer-crash-log.ts'
 import {
   RENDERER_CRASH_LOOP_WINDOW_MS,
@@ -27,21 +28,17 @@ export function attachAppRendererCrashHandling(
     onCrashLoop: (retry) => {
       if (win.isDestroyed()) return
       const minutes = String(RENDERER_CRASH_LOOP_WINDOW_MS / 60_000)
-      void dialog
-        .showMessageBox(win, {
-          type: 'error',
-          message: 'Copse’s window keeps crashing',
-          detail:
-            `This window’s interface crashed several times in ${minutes} minutes, so Copse ` +
-            'stopped reloading it. Your saved conversations are not affected.\n\n' +
-            `Each crash is recorded in ${rendererCrashLogPath()}, and /checkup lists recent ones.`,
-          buttons: ['Reload Window', 'Close Window'],
-          defaultId: 0,
-          cancelId: 1,
-        })
-        .then(({ response }) => {
+      void showProtectedConfirmation(win.webContents, {
+        title: 'Copse’s window keeps crashing',
+        detail:
+          `This window’s interface crashed several times in ${minutes} minutes, so Copse ` +
+          'stopped reloading it. Your saved conversations are not affected.\n\n' +
+          `Each crash is recorded in ${rendererCrashLogPath()}, and /checkup lists recent ones.`,
+        approveLabel: 'Reload Window',
+      })
+        .then((approved) => {
           if (win.isDestroyed()) return
-          applyCrashLoopChoice(response, {
+          applyCrashLoopChoice(approved ? 0 : 1, {
             retry,
             destroy: () => {
               closeCrashedWindow(win)
