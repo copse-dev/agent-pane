@@ -55330,19 +55330,22 @@ function createModelsAgentsList(api, opts = {}) {
       );
     });
     actions.push(verify);
-    if (model.signInCommand) {
+    const known = KNOWN_ACP_AGENTS.find((k2) => k2.id === model.id);
+    const checkFailed = verificationErrors.has(model.id);
+    const reauth = checkFailed && model.chip === "signed-in" ? acpReauthCommand(known) : null;
+    const signIn = model.signInCommand ?? reauth;
+    if (signIn) {
       actions.push(
         commandButton(
-          opts.runInTerminal ? "Sign in" : "Copy sign-in command",
+          opts.runInTerminal ? reauth ? "Sign in again" : "Sign in" : "Copy sign-in command",
           "Opened in a terminal\u2026",
-          model.signInCommand,
-          "ui-btn ui-btn-primary",
+          signIn,
+          reauth ? "ui-btn" : "ui-btn ui-btn-primary",
           model.id
         )
       );
     }
     actions.push(options);
-    const known = KNOWN_ACP_AGENTS.find((k2) => k2.id === model.id);
     const chips = model.chip === "ready" ? [chip("Ready", "ok")] : model.chip === "signed-in" ? [chip("Signed in", "")] : model.chip === "needs-sign-in" ? [chip("Needs sign-in", "warn")] : [chip("Not verified", "warn")];
     const r2 = row(
       rowId,
@@ -55357,7 +55360,7 @@ function createModelsAgentsList(api, opts = {}) {
       }
     );
     r2.dataset["agent"] = model.id;
-    if (verificationErrors.has(model.id)) {
+    if (checkFailed) {
       r2.append(
         el(
           "p",
