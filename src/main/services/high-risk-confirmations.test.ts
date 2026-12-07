@@ -29,6 +29,28 @@ describe('high-risk confirmation text', () => {
     assert.match(confirmation.summary, /no sandbox is active/)
   })
 
+  it('shows the folder and masked environment of a project MCP server', () => {
+    const rows = workspaceTrustConfirmation('/repo', [
+      {
+        name: 'files',
+        transport: 'stdio',
+        command: 'node',
+        args: ['srv.js'],
+        cwd: '/repo/tools',
+        env: { NODE_OPTIONS: '--require ./x.js', API_TOKEN: 'aaaaaaaa7890' },
+      },
+    ]).rows
+    assert.deepEqual(rows.slice(1), [
+      { label: 'MCP server “files”', value: 'node srv.js' },
+      { label: 'Folder for “files”', value: '/repo/tools' },
+      {
+        label: 'Environment for “files”',
+        value: 'API_TOKEN=••••7890\nNODE_OPTIONS=--require ./x.js',
+        multiline: true,
+      },
+    ])
+  })
+
   it('shows workspace MCP servers as commands and addresses, not JSON', () => {
     const confirmation = workspaceTrustConfirmation('/repo', [
       { name: 'db', transport: 'stdio', command: 'node', args: ['server.js'] },

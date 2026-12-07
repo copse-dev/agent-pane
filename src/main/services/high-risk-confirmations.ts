@@ -25,6 +25,32 @@ function mcpServerLine(server: McpServerConfig): string {
   return commandLine(server.command ?? '', server.args ?? [])
 }
 
+/** An MCP server's environment, one masked `NAME=value` per line. */
+function mcpEnvRow(label: string, server: McpServerConfig): HighRiskConfirmRow[] {
+  const env = Object.entries(server.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  if (env.length === 0) return []
+  return [
+    {
+      label,
+      value: lineList(env.map(([key, value]) => `${key}=${maskSecret(key, value)}`)),
+      multiline: true,
+    },
+  ]
+}
+
+/**
+ * A repository-supplied MCP server as it will start: its command or address,
+ * and the folder and environment it starts with, since both change what the
+ * command does.
+ */
+function mcpServerRows(server: McpServerConfig): HighRiskConfirmRow[] {
+  const rows: HighRiskConfirmRow[] = [
+    { label: `MCP server “${server.name}”`, value: mcpServerLine(server) },
+  ]
+  if (server.cwd) rows.push({ label: `Folder for “${server.name}”`, value: server.cwd })
+  return [...rows, ...mcpEnvRow(`Environment for “${server.name}”`, server)]
+}
+
 /**
  * Trusting a folder lets its MCP servers and hooks run with the user's access.
  * Hooks that opt out of the sandbox are listed, and without an active sandbox
@@ -47,10 +73,7 @@ export function workspaceTrustConfirmation(
         label: `Hook outside the sandbox (${hook.event})`,
         value: hook.command,
       })),
-      ...configs.map((server) => ({
-        label: `MCP server “${server.name}”`,
-        value: mcpServerLine(server),
-      })),
+      ...configs.flatMap(mcpServerRows),
     ],
     approveLabel: 'Trust project',
   }
@@ -65,13 +88,7 @@ export function projectMcpReloadConfirmation(
     title: 'Start this project’s changed MCP servers?',
     summary:
       'The project’s MCP configuration changed since you approved it. These commands will run with your full account access.',
-    rows: [
-      { label: 'Folder', value: root },
-      ...configs.map((server) => ({
-        label: `MCP server “${server.name}”`,
-        value: mcpServerLine(server),
-      })),
-    ],
+    rows: [{ label: 'Folder', value: root }, ...configs.flatMap(mcpServerRows)],
     approveLabel: 'Start servers',
   }
 }
@@ -87,14 +104,7 @@ export function enableMcpServerConfirmation(server: McpServerConfig): HighRiskCo
     { label: 'Command', value: mcpServerLine(server) },
   ]
   if (server.cwd) rows.push({ label: 'Folder', value: server.cwd })
-  const env = Object.entries(server.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
-  if (env.length > 0) {
-    rows.push({
-      label: 'Environment',
-      value: lineList(env.map(([key, value]) => `${key}=${maskSecret(key, value)}`)),
-      multiline: true,
-    })
-  }
+  rows.push(...mcpEnvRow('Environment', server))
   return {
     title: 'Start this MCP server?',
     summary:

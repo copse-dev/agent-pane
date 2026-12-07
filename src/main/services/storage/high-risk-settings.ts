@@ -191,8 +191,13 @@ function advertisedOptions(
   return options
 }
 
-/** Categories whose selection only picks a model or its tuning. */
-const TUNING_CATEGORIES = new Set(['model', 'model_config', 'thought_level'])
+/**
+ * Categories whose selection only tunes the model. `model` itself is not one:
+ * Copse's picker never writes a model-category option (models are the picker's
+ * own list), so only a direct write can change one, and that is asked about in
+ * case an agent labelled something else a model.
+ */
+const TUNING_CATEGORIES = new Set(['model_config', 'thought_level'])
 
 /**
  * ACP session config options are applied with `session/set_config_option`

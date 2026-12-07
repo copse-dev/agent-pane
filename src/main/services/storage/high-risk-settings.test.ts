@@ -448,3 +448,20 @@ describe('confirmSettingsWrite', () => {
     assert.equal(nativeAsked, false)
   })
 })
+
+describe('a model-category ACP option', () => {
+  it('is asked about, since only a direct write can change one', () => {
+    const options = [
+      { configId: 'm', name: 'Model', category: 'model', currentValue: 'a', choices: [] },
+    ]
+    const before = { ...claude, availableConfigOptions: options, configOptions: { m: 'a' } }
+    const current = stored({ registeredAcpAgents: [before] })
+    assert.deepEqual(
+      highRiskSettingRows(
+        { registeredAcpAgents: [{ ...before, configOptions: { m: 'b' } }] },
+        current,
+      ),
+      [{ label: 'Model for “Claude”', value: 'b', previous: 'a' }],
+    )
+  })
+})
