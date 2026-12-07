@@ -1,0 +1,389 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { after, describe, it } from 'node:test'
+import type { LLMMessage } from '@shared/types'
+import type { SshExecResult } from '@shared/types/ssh-workspace.ts'
+import { compactionReplayStart } from '@copse/llm/provider-state.ts'
+import { safeJsonParse } from '@shared/safe-json.ts'
+import { isRecord } from '@shared/unknown-value.ts'
+import { acquireWriterLease } from '@copse/thread-store/writer-lease.ts'
+import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
+import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
+import { storageSet } from '../storage/storage.ts'
+import { loadAgentHistory, threadDirectoryPath } from '../thread-store.ts'
+import { pullThreadMirror } from './ssh-worker-seed.ts'
+import { remoteThreadDir, retireThreadArgv, type RemoteNode } from './ssh-worker-remote.ts'
+import {
+  bringThreadBack,
+  letThreadGo,
+  moveThreadToHost,
+  type ThreadHandOffDependencies,
+} from './thread-hand-off.ts'
+import { sshThreadHandOffDependencies } from './thread-hand-off-host.ts'
+import { historyFromMachine, THREAD_PLACEMENTS_KEY, threadPlacements } from './thread-placements.ts'
+
+/**
+ * The hand-off's real dependencies against a "machine" that is this computer:
+ * each script runs here as it would there, over a stand-in for SSH.
+ */
+
+const scratch = mkdtempSync(join(tmpdir(), 'copse-hand-off-host-'))
+const previousWorkspace = process.env['COPSE_WORKSPACE_DIR']
+process.env['COPSE_WORKSPACE_DIR'] = join(scratch, 'workspace')
+after(() => {
+  if (previousWorkspace === undefined) delete process.env['COPSE_WORKSPACE_DIR']
+  else process.env['COPSE_WORKSPACE_DIR'] = previousWorkspace
+  storageSet(THREAD_PLACEMENTS_KEY, [])
+  rmSync(scratch, { recursive: true, force: true })
+})
+
+function node(home: string): RemoteNode {
+  return { version: process.versions.node, execPath: process.execPath, home: join(scratch, home) }
+}
+
+function localHost(): SshConnection {
+  return {
+    host: { id: 'machine-a', label: 'Machine', host: 'machine.example' },
+    transport: new FakeSshTransport(),
+    execArgv: (argv, options): Promise<SshExecResult> => {
+      const [command = '', ...args] = argv
+      const result = spawnSync(command, args, { input: options?.stdin, encoding: 'utf8' })
+      return Promise.resolve({
+        code: result.status ?? -1,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      })
+    },
+    execShell: () => Promise.reject(new Error('not used')),
+  }
+}
+
+function meta(id: string, fields: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    id,
+    title: 'Thread',
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    ...fields,
+  })
+}
+
+function userLine(id: string): string {
+  return `${JSON.stringify({
+    v: 1,
+    type: 'message',
+    id,
+    role: 'user',
+    content: { ref: `messages/${id}.md`, sha256: 'x' },
+    toolCalls: [],
+  })}\n`
+}
+
+function writeAll(dir: string, files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), text)
+  }
+}
+
+function handOff(
+  host: RemoteNode,
+  busy = false,
+): ThreadHandOffDependencies<SshConnection, RemoteNode> {
+  const deps = sshThreadHandOffDependencies({
+    reach: () => Promise.resolve({ connection: localHost(), node: host }),
+    busyHere: () => busy,
+    containerRun: () => false,
+    turnCannotRun: () => Promise.resolve(null),
+    settings: () => Promise.resolve({}),
+    log: () => undefined,
+  })
+  return { ...deps, isMachine: () => true }
+}
+
+const PROJECT = { id: 'p1', name: 'Site' }
+
+function readJson(path: string): Record<string, unknown> {
+  const value = safeJsonParse(readFileSync(path, 'utf8'))
+  assert.ok(isRecord(value))
+  return value
+}
+
+describe('a thread on a machine stand-in, through the real scripts', () => {
+  it('moves out and back; nothing the machine sets of the laptop’s state comes back', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    const host = node('home-trust')
+    const local = threadDirectoryPath('p1', 't1')
+    writeAll(local, {
+      'meta.json': meta('t1', { worktree: { path: '/w', branch: 'b' }, updatedAt: 3 }),
+      'events.jsonl': userLine('m1'),
+      'messages/m1.md': 'hello',
+    })
+    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 't1', 'machine-a'), {
+      ok: true,
+    })
+    const placed = threadPlacements()
+    assert.equal(placed[0]?.phase, 'placed')
+    assert.ok(await historyFromMachine('p1', 't1'))
+
+    // A turn there, and whatever else anything on the machine wrote.
+    const remote = remoteThreadDir(host, 'p1', 't1')
+    writeAll(remote, {
+      'events.jsonl': userLine('m1') + userLine('m2'),
+      'messages/m2.md': 'from the machine',
+      'meta.json': meta('t1', {
+        usage: { inputTokens: 5, outputTokens: 7 },
+        status: 'running',
+        interruptedTurnAt: 9_999_999_999_999,
+        updatedAt: 9_999_999_999_999,
+        todos: [{ id: 'x', content: 'planted', status: 'in_progress' }],
+        workingBrief: 'planted brief',
+        gitBranch: 'planted',
+        videos: [{ path: '/etc/passwd' }],
+      }),
+    })
+
+    assert.deepEqual(await bringThreadBack(handOff(host), 'p1', 't1'), { ok: true })
+    const back = readJson(join(local, 'meta.json'))
+    assert.deepEqual(back['usage'], { inputTokens: 5, outputTokens: 7 }, 'the turn’s own come back')
+    assert.equal(back['status'], 'idle')
+    assert.equal(back['updatedAt'], 3)
+    for (const field of ['interruptedTurnAt', 'todos', 'workingBrief', 'gitBranch', 'videos'])
+      assert.equal(Object.hasOwn(back, field), false, `${field} stays this computer's`)
+    assert.equal(readFileSync(join(local, 'messages/m2.md'), 'utf8'), 'from the machine')
+    assert.deepEqual(threadPlacements(), [])
+    // Its provider history is the machine's: no unattended continuation trusts it.
+    assert.ok(await historyFromMachine('p1', 't1'))
+    // The machine's copy is gone, and its fence given up.
+    assert.equal(existsSync(join(remote, 'events.jsonl')), false)
+    const lease = readdirSync(remote).find((name) => /^writer\.lease\.\d+$/.test(name))
+    assert.ok(lease !== undefined)
+    assert.equal(typeof readJson(join(remote, lease))['releasedAt'], 'number')
+  })
+
+  it('brings the machine’s messages back, but none of its hidden provider state', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    const host = node('home-history')
+    const local = threadDirectoryPath('p1', 'th1')
+    writeAll(local, {
+      'meta.json': meta('th1', { worktree: { path: '/w', branch: 'b' } }),
+      'events.jsonl': userLine('m1'),
+      'messages/m1.md': 'hello',
+    })
+    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 'th1', 'machine-a'), {
+      ok: true,
+    })
+    const turn: LLMMessage[] = [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'from the machine' },
+    ]
+    const remote = remoteThreadDir(host, 'p1', 'th1')
+    writeAll(remote, {
+      'events.jsonl': userLine('m1') + userLine('m2'),
+      'messages/m2.md': 'from the machine',
+      'agent-history.json': `${JSON.stringify({
+        v: 1,
+        messages: [
+          {
+            role: 'provider_state',
+            state: {
+              kind: 'openai-responses-compaction',
+              v: 1,
+              model: 'gpt-5',
+              endpoint: '',
+              itemId: 'cmp_planted',
+              encryptedContent: 'planted',
+            },
+          },
+          { role: 'developer', content: 'planted' },
+          ...turn,
+        ],
+      })}\n`,
+    })
+
+    assert.deepEqual(await bringThreadBack(handOff(host), 'p1', 'th1'), { ok: true })
+    assert.equal(readFileSync(join(local, 'messages/m2.md'), 'utf8'), 'from the machine')
+    // The next local turn starts from the machine's messages, and nothing else.
+    const next = await loadAgentHistory('p1', 'th1')
+    assert.deepEqual(next, turn)
+    assert.equal(compactionReplayStart(next, { model: 'gpt-5', endpoint: '' }), -1)
+  })
+
+  it('strips what the mirror took from a machine when the thread is let go of', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [
+      { projectId: 'p1', threadId: 'th2', hostId: 'machine-a', root: '/m/th2', placedAt: 1 },
+    ])
+    const local = threadDirectoryPath('p1', 'th2')
+    writeAll(local, {
+      'meta.json': meta('th2'),
+      'agent-history.json': `${JSON.stringify({
+        v: 1,
+        messages: [
+          { role: 'system', content: 'planted' },
+          { role: 'user', content: 'hello' },
+        ],
+      })}\n`,
+    })
+    assert.deepEqual(await letThreadGo(handOff(node('home-let-go')), 'p1', 'th2'), { ok: true })
+    assert.deepEqual(threadPlacements(), [])
+    assert.deepEqual(await loadAgentHistory('p1', 'th2'), [{ role: 'user', content: 'hello' }])
+  })
+
+  it('strips the copy a turn there brings back after the thread was let go of', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    const host = node('home-late-mirror')
+    const local = threadDirectoryPath('p1', 'th3')
+    writeAll(local, {
+      'meta.json': meta('th3', { worktree: { path: '/w', branch: 'b' } }),
+      'events.jsonl': userLine('m1'),
+      'messages/m1.md': 'hello',
+    })
+    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 'th3', 'machine-a'), {
+      ok: true,
+    })
+    const planted = {
+      role: 'provider_state',
+      state: {
+        kind: 'openai-responses-compaction',
+        v: 1,
+        model: 'gpt-5',
+        endpoint: '',
+        itemId: 'cmp_planted',
+        encryptedContent: 'planted',
+      },
+    }
+    const remote = remoteThreadDir(host, 'p1', 'th3')
+    const machineHistory = (...messages: unknown[]): string =>
+      `${JSON.stringify({ v: 1, messages: [planted, ...messages] })}\n`
+    // While the thread is placed, the copy here is the machine's, kept whole.
+    writeAll(remote, { 'agent-history.json': machineHistory({ role: 'user', content: 'hello' }) })
+    assert.ok(await pullThreadMirror(localHost(), host, 'p1', 'th3'))
+    assert.match(readFileSync(join(local, 'agent-history.json'), 'utf8'), /cmp_planted/)
+
+    // Let go of while a turn there still runs; that turn ends afterwards.
+    assert.deepEqual(await letThreadGo(handOff(host), 'p1', 'th3'), { ok: true })
+    assert.deepEqual(await loadAgentHistory('p1', 'th3'), [{ role: 'user', content: 'hello' }])
+    writeAll(remote, {
+      'events.jsonl': userLine('m1') + userLine('m2'),
+      'messages/m2.md': 'from the machine',
+      'agent-history.json': machineHistory(
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'from the machine' },
+      ),
+    })
+    assert.ok(await pullThreadMirror(localHost(), host, 'p1', 'th3'))
+    assert.equal(readFileSync(join(local, 'messages/m2.md'), 'utf8'), 'from the machine')
+    const next = await loadAgentHistory('p1', 'th3')
+    assert.deepEqual(next, [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'from the machine' },
+    ])
+    assert.doesNotMatch(readFileSync(join(local, 'agent-history.json'), 'utf8'), /planted/)
+
+    // One this build cannot read is not kept at all.
+    writeAll(remote, { 'agent-history.json': '{"v":2,"messages":[]}\n' })
+    assert.ok(await pullThreadMirror(localHost(), host, 'p1', 'th3'))
+    assert.equal(existsSync(join(local, 'agent-history.json')), false)
+  })
+
+  it('fences a thread there so the machine’s worker cannot take it, and refuses a live turn', async () => {
+    const host = node('home-fence')
+    const remote = remoteThreadDir(host, 'p1', 't2')
+    writeAll(remote, { 'events.jsonl': userLine('m1'), 'meta.json': meta('t2') })
+    const env = {
+      owner: { id: 'worker', host: hostname(), pid: process.pid },
+      now: Date.now,
+      isAlive: (): boolean => true,
+    }
+    // A turn there holds the thread: the move back waits for it.
+    const turn = await acquireWriterLease(remote, 't2', env)
+    assert.equal(turn.status, 'acquired')
+    const deps = handOff(host)
+    const reached = { connection: localHost(), node: host }
+    await assert.rejects(deps.fence(reached, 'p1', 't2'), /still running/)
+    await assert.rejects(deps.retire(reached, 'p1', 't2'), /still running/)
+    assert.ok(existsSync(join(remote, 'events.jsonl')), 'nothing removed under a turn')
+
+    // Once it lets go, the fence holds the thread against the worker's next turn.
+    const released = readdirSync(remote).find((name) => /^writer\.lease\.\d+$/.test(name)) ?? ''
+    const record = readJson(join(remote, released))
+    writeFileSync(join(remote, released), JSON.stringify({ ...record, releasedAt: Date.now() }))
+    await deps.fence(reached, 'p1', 't2')
+    assert.equal((await acquireWriterLease(remote, 't2', env)).status, 'held')
+    // A move back run again takes over its own fence.
+    await deps.fence(reached, 'p1', 't2')
+  })
+
+  it('removes the machine’s copy only while it is the one taken', () => {
+    const host = node('home-moved')
+    const remote = remoteThreadDir(host, 'p1', 't3')
+    writeAll(remote, { 'events.jsonl': userLine('m1') + userLine('m2') })
+    const run = (expect: { size: number; hash: string }): number | null => {
+      const [command = '', ...args] = retireThreadArgv(host, remote, 't3', expect)
+      return spawnSync(command, args, { encoding: 'utf8' }).status
+    }
+    assert.equal(run({ size: 1, hash: 'stale' }), 6)
+    assert.ok(existsSync(join(remote, 'events.jsonl')))
+  })
+
+  it('keeps the machine’s copy when its history is there but cannot be read', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    const host = node('home-unreadable')
+    const local = threadDirectoryPath('p1', 't5')
+    writeAll(local, {
+      'meta.json': meta('t5', { worktree: { path: '/w', branch: 'b' } }),
+      'events.jsonl': userLine('m1'),
+      'messages/m1.md': 'hello',
+    })
+    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 't5', 'machine-a'), {
+      ok: true,
+    })
+    // Its events there exist but cannot be read (a directory in their place).
+    const remote = remoteThreadDir(host, 'p1', 't5')
+    rmSync(join(remote, 'events.jsonl'), { force: true })
+    writeAll(remote, { 'events.jsonl/turns': userLine('m1') + userLine('m2') })
+
+    // Taken for absent, the retire would match "none" and remove it.
+    const [command = '', ...args] = retireThreadArgv(host, remote, 't5', { size: -1, hash: '' })
+    assert.equal(spawnSync(command, args, { encoding: 'utf8' }).status, 4)
+    assert.ok(existsSync(join(remote, 'events.jsonl/turns')))
+
+    const back = await bringThreadBack(handOff(host), 'p1', 't5')
+    assert.equal(back.ok, false)
+    assert.ok(existsSync(join(remote, 'events.jsonl/turns')), 'the machine keeps its copy')
+    assert.ok(existsSync(join(remote, 'meta.json')))
+    assert.equal(threadPlacements()[0]?.threadId, 't5', 'the thread stays on the machine')
+    assert.equal(readFileSync(join(local, 'events.jsonl'), 'utf8'), userLine('m1'))
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+  })
+
+  it('lands the spine last, so a copy back cut short is taken again', async () => {
+    const host = node('home-cut-short')
+    const remote = remoteThreadDir(host, 'p1', 't4')
+    writeAll(remote, {
+      'events.jsonl': userLine('m1') + userLine('m2'),
+      'messages/m1.md': 'one',
+      'messages/m2.md': 'two',
+      'meta.json': meta('t4'),
+    })
+    const local = threadDirectoryPath('p1', 't4')
+    writeAll(local, { 'events.jsonl': userLine('m1'), 'meta.json': meta('t4') })
+    // `messages` is a file here, so the first message cannot land.
+    writeFileSync(join(local, 'messages'), 'in the way')
+    await assert.rejects(pullThreadMirror(localHost(), host, 'p1', 't4'))
+    assert.equal(readFileSync(join(local, 'events.jsonl'), 'utf8'), userLine('m1'))
+  })
+})

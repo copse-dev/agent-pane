@@ -31,6 +31,12 @@ import {
   SCALEWAY_MACHINE_ZONES,
   type CopseScalewaySettings,
 } from '@shared/copse-machines.ts'
+import {
+  BRING_BACK_BEFORE_END_MS,
+  bringPlacedThreadsBackBeforeEnd,
+  forgetThreadsLeftOn,
+  releasePlacedThreads,
+} from '../ssh-worker/thread-placements.ts'
 import { ScalewayApi, type ScalewayFetch } from './scaleway-api.ts'
 import {
   createScalewayServer,
@@ -150,6 +156,18 @@ export interface MachinesDependencies {
   remoteShell?: (target: RemoteDockerTarget, command: string) => Promise<string>
   /** Pauses between looks at a VM that is starting or going; tests return at once. */
   waits?: DeleteWaits
+  /**
+   * Before a machine goes: bring back the threads placed on its SSH host
+   * while it can still be reached, and let go of the rest (R10).
+   */
+  releaseThreads?: (hostId: string) => Promise<void>
+  /** Once a machine is gone: forget the threads a let-go left on it (R10). */
+  forgetLeftOn?: (hostId: string) => Promise<void>
+  /**
+   * Bring a running machine's threads back as it nears its end time, while
+   * its watchdog has not yet stopped it (R10).
+   */
+  bringThreadsBackBeforeEnd?: (hostId: string, endsAt: number) => Promise<void>
 }
 
 /** The Scaleway project, zone and size machines start with; the secret key is kept apart. */
@@ -237,6 +255,9 @@ export function defaultMachinesDependencies(userDataPath: string): MachinesDepen
       await updateSetting<SshWorkspaceHost[]>(SSH_HOSTS_SETTING, [], update)
     },
     forgetHostKeys: forgetSshHostKeys,
+    releaseThreads: (hostId) => releasePlacedThreads(hostId),
+    forgetLeftOn: forgetThreadsLeftOn,
+    bringThreadsBackBeforeEnd: (hostId, endsAt) => bringPlacedThreadsBackBeforeEnd(hostId, endsAt),
     now: Date.now,
     scalewaySecret: {
       get: () => getApiKey(SCALEWAY_SECRET_PROVIDER),
@@ -465,6 +486,7 @@ export class CopseMachines {
     if (owned || removed.host) this.deps.forgetHostKeys(hostId)
     await rm(machineDir(this.deps.userDataPath, id), { recursive: true, force: true })
     this.save(this.list().filter((record) => record.id !== id))
+    await this.deps.forgetLeftOn?.(hostId)
   }
 
   private adminTarget(record: MachineRecord): RemoteDockerTarget {
@@ -788,6 +810,8 @@ export class CopseMachines {
   teardown(id: string): Promise<void> {
     return this.serial(async () => {
       if (!/^[a-z0-9]{8,32}$/.test(id)) throw new Error('Not a machine id')
+      // Its threads come home first; none is left placed on a machine that is gone.
+      await this.deps.releaseThreads?.(machineHostId(id))
       const record = this.list().find((entry) => entry.id === id)
       let owned = record !== undefined
       if (record?.provider === 'scaleway') {
@@ -875,7 +899,9 @@ export class CopseMachines {
    * that is past the end time its tags carry, recorded or not. It powers off a VM
    * that halted itself, since a guest halt leaves it billing. It deletes
    * tagged volumes and IPs no record names whose server is gone. One failure
-   * does not stop the rest. Returns the ids torn down.
+   * does not stop the rest. Returns the ids torn down. Before any of that, a
+   * running machine within `BRING_BACK_BEFORE_END_MS` of its end time has its
+   * threads brought back, while its watchdog has not yet stopped it.
    *
    * `recordsOnly` (the Experimental switch off) does only what the records
    * name, and no tag searches, so a profile that turned machines off asks
@@ -907,6 +933,15 @@ export class CopseMachines {
           error: 'Copse closed before this machine finished starting.',
         })
       }
+    }
+    // A thread on a machine its watchdog stops soon comes back while it still runs. The
+    // margin is longer than the time between sweeps, so one sweep falls within it.
+    for (const record of this.list()) {
+      if (record.state !== 'running' || record.endsAt <= 0) continue
+      if (now >= record.endsAt || now < record.endsAt - BRING_BACK_BEFORE_END_MS) continue
+      await attempt(`bring threads back from ${record.id}`, async () => {
+        await this.deps.bringThreadsBackBeforeEnd?.(machineHostId(record.id), record.endsAt)
+      })
     }
     for (const record of this.list()) {
       if (record.provider !== 'scaleway') continue
@@ -960,6 +995,10 @@ export class CopseMachines {
       for (const server of await api.servers(tags)) {
         const read = mine(server.tags)
         if (read === null || now < read.endsAt || done.includes(read.id)) continue
+        // A thread still placed on it comes back first, or is let go of.
+        await attempt(`release threads on ${read.id}`, async () => {
+          await this.deps.releaseThreads?.(machineHostId(read.id))
+        })
         await attempt(`delete server ${server.id}`, () =>
           this.serial(() =>
             deleteScalewayServer(
@@ -970,6 +1009,9 @@ export class CopseMachines {
           ),
         )
         done.push(read.id)
+        await attempt(`forget threads left on ${read.id}`, async () => {
+          await this.deps.forgetLeftOn?.(machineHostId(read.id))
+        })
       }
     })
     // Inside `serial`, so a start that has made its IP but not yet its server is never swept.

@@ -180,10 +180,12 @@ export default ts.config(
     files: [
       'tests/e2e/**/*.ts',
       'tests/e2e/**/*.mts',
+      'tests/e2e-shell/**/*.ts',
       'wdio.conf.ts',
       'wdio.ci.conf.ts',
       'wdio.eval.conf.ts',
       'wdio.quarantine.conf.ts',
+      'wdio.shell.conf.ts',
     ],
     languageOptions: { parserOptions: { project: ['./tsconfig.e2e.json'] } },
   },

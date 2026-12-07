@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
@@ -7,6 +7,7 @@ import { isRecord } from '@shared/unknown-value.ts'
 import { z } from 'zod'
 import type { AcpAgentConfig } from '@shared/types/acp.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
+import { findConfiguredSshHost } from '../ssh-workspace/hosts.ts'
 import {
   isRendererWritableSettingKey,
   isSecretSettingKey,
@@ -22,6 +23,8 @@ import {
   walk,
   type ArchiveEntry,
 } from './ssh-worker-package.ts'
+import { machineHistoryStripped, visibleMachineHistoryFile } from './machine-history.ts'
+import { historyFromMachine, threadPlacementOf } from './thread-placements.ts'
 import {
   packThreadArgv,
   remoteThreadDir,
@@ -188,6 +191,15 @@ async function readSyncMark(dir: string, threadId: string): Promise<SyncMark | n
     : null
 }
 
+/** The host's events as this computer last synced them, or null with no sync yet. */
+export async function syncedHostEvents(
+  projectId: string,
+  threadId: string,
+): Promise<{ hash: string; size: number | undefined } | null> {
+  const mark = await readSyncMark(threadDirectoryPath(projectId, threadId), threadId)
+  return mark === null ? null : { hash: mark.hash, size: mark.size }
+}
+
 async function writeMark(dir: string, threadId: string, mark: SyncMark): Promise<void> {
   const file = join(dir, SYNC_MARK_FILE)
   await writeFile(
@@ -337,7 +349,7 @@ function withLineEnd(events: Buffer): Buffer {
 export const SSH_THREAD_BUSY =
   'This thread is still running on its SSH host. Stop it or wait for it to finish.'
 
-const SSH_THREAD_FORKED =
+export const SSH_THREAD_FORKED =
   'This thread went on both here and on its SSH host. Fork it to keep working from this copy.'
 
 const threadStateSchema = z.object({
@@ -423,6 +435,12 @@ async function readLocalMeta(dir: string): Promise<Record<string, unknown> | nul
 export interface SeededThread {
   /** The thread's title then: one that changed here since is the user's rename. */
   title?: string
+  /**
+   * The thread belongs to a project on this computer (R10): its turn state,
+   * checklist, brief, branch and videos stay this computer's
+   * ({@link LAPTOP_STATE_FIELDS}). A thread with a placement always counts.
+   */
+  laptopOwnsState?: boolean
 }
 
 /**
@@ -439,8 +457,11 @@ export async function seedSshWorker(
     project: SeededProject
     threadId: string
     agents?: readonly AcpAgentConfig[]
+    /** See {@link SeededThread.laptopOwnsState}. */
+    laptopOwnsState?: boolean
   },
 ): Promise<SeededThread> {
+  const owns: SeededThread = input.laptopOwnsState === true ? { laptopOwnsState: true } : {}
   const stores = workerStores(input.settings, input.project, input.agents)
   const storeFiles = packageFromArchive(
     packArchive(
@@ -470,7 +491,7 @@ export async function seedSshWorker(
     await markRefusedOrLog(projectId, threadId)
     throw new SshThreadRefused(SSH_THREAD_BUSY)
   }
-  await catchUpFromHost(connection, node, projectId, threadId, there)
+  await catchUpFromHost(connection, node, projectId, threadId, there, owns)
   const seeded = await readLocalMeta(local)
 
   const entries: ArchiveEntry[] = []
@@ -478,7 +499,7 @@ export async function seedSshWorker(
     await walk(local, local, entries, isThreadHistoryPath)
   } catch (error) {
     // A thread with no history here yet starts empty there.
-    if (isRecord(error) && error['code'] === 'ENOENT') return {}
+    if (isRecord(error) && error['code'] === 'ENOENT') return owns
     throw error
   }
   const history = packageFromArchive(packArchive(entries))
@@ -495,7 +516,7 @@ export async function seedSshWorker(
   // The events as they went, not as they may be by now.
   const pushed = entries.find((entry) => entry.path === 'events.jsonl')
   if (pushed !== undefined) await writeSyncMark(local, threadId, pushed.data)
-  return typeof seeded?.['title'] === 'string' ? { title: seeded['title'] } : {}
+  return typeof seeded?.['title'] === 'string' ? { ...owns, title: seeded['title'] } : owns
 }
 
 /**
@@ -565,18 +586,45 @@ export async function pullThreadMirror(
       prompts = grew && mine !== null ? unrunPrompts(mine, keep, shared, queuedIds(here)) : null
       if (prompts === null) throw new SshThreadRefused(SSH_THREAD_FORKED)
     }
-    for (const entry of entries) {
+    const placed = threadPlacementOf(projectId, threadId) !== null
+    const laptopOwns = seeded.laptopOwnsState === true || placed
+    // A copy from a machine the thread is no longer on (a turn there that
+    // ended after a let-go) loses its hidden entries, as the let-go's own
+    // copy did. While the thread is placed its copy here is the machine's,
+    // which the next turn there is given back, so it is left whole.
+    const strip =
+      !placed &&
+      (findConfiguredSshHost(connection.host.id)?.copseMachineId !== undefined ||
+        (await historyFromMachine(projectId, threadId)))
+    // The spine goes last, meta just before it: the append is the commit
+    // point, so a copy cut short leaves events that still show the host
+    // ahead, and the next copy back takes the rest.
+    const rank = (path: string): number =>
+      path === 'events.jsonl' ? 2 : path === 'meta.json' ? 1 : 0
+    for (const entry of [...entries].sort((a, b) => rank(a.path) - rank(b.path))) {
+      const file = join(dir, ...entry.path.split('/'))
+      let history: Buffer | null = null
+      if (strip && entry.path === 'agent-history.json') {
+        history = visibleMachineHistoryFile(entry.data)
+        if (history === null) {
+          // Not a history this build reads: none is kept rather than this one.
+          await rm(file, { force: true })
+          machineHistoryStripped(projectId, threadId)
+          continue
+        }
+      }
       const data =
-        entry.path === 'meta.json'
-          ? mergedMeta(entry.data, here, seeded, threadId)
+        history ??
+        (entry.path === 'meta.json'
+          ? mergedMeta(entry.data, here, seeded, threadId, laptopOwns)
           : entry.path === 'events.jsonl' && prompts !== null
             ? Buffer.concat([withLineEnd(entry.data), prompts])
-            : entry.data
-      const file = join(dir, ...entry.path.split('/'))
+            : entry.data)
       await mkdir(dirname(file), { recursive: true })
       const part = `${file}.mirror-${String(process.pid)}`
       await writeFile(part, data)
       await rename(part, file)
+      if (history !== null) machineHistoryStripped(projectId, threadId)
     }
     // The host's events are what both copies now share; prompts kept here
     // are this copy's to send.
@@ -623,6 +671,23 @@ const LAPTOP_META_FIELDS = new Set([
   'modelSelections',
 ])
 
+/**
+ * Fields of a local project's thread (R10) that this computer keeps besides
+ * {@link LAPTOP_META_FIELDS}: whether and when its turn was cut off, which
+ * decide whether a launch continues it unattended; the checklist and brief a
+ * continuation carries (the #4325 lesson); the branch its checkout here is
+ * on; and the videos whose paths are this computer's. Anything on the machine
+ * can write its copy, so none of these come from it.
+ */
+const LAPTOP_STATE_FIELDS = [
+  'interruptedTurnAt',
+  'updatedAt',
+  'todos',
+  'workingBrief',
+  'gitBranch',
+  'videos',
+]
+
 /** Counts of what the thread used, which the host's copy may only raise. */
 const LAPTOP_COUNT_FIELDS = ['continuationUsed', 'crossThreadPromptsUsed']
 /** The same, counted per scope. */
@@ -652,6 +717,7 @@ function mergedMeta(
   here: Record<string, unknown> | null,
   seeded: SeededThread,
   threadId: string,
+  laptopOwns = false,
 ): Buffer {
   const host = safeJsonParse(hostData.toString('utf8'))
   if (!isRecord(host)) throw new Error("the host's copy of the thread has a damaged meta.json")
@@ -669,6 +735,23 @@ function mergedMeta(
         merged[field] = raisedCounts(here[field], merged[field])
     if (here['title'] !== seeded.title && typeof here['title'] === 'string')
       merged['title'] = here['title']
+  }
+  if (laptopOwns) {
+    for (const field of LAPTOP_STATE_FIELDS) {
+      if (here !== null && Object.hasOwn(here, field)) merged[field] = here[field]
+      // A meta needs its time; with none here the host's stands.
+      else if (field !== 'updatedAt') Reflect.deleteProperty(merged, field)
+    }
+    // Only this computer says a turn runs: it says so when it gives the
+    // machine one. The machine may only say that turn ended, never start one.
+    const mine = here?.['status']
+    const theirs = host['status']
+    merged['status'] =
+      mine === 'running' && (theirs === 'idle' || theirs === 'error')
+        ? theirs
+        : mine === 'idle' || mine === 'running' || mine === 'error'
+          ? mine
+          : 'idle'
   }
   // The thread is the one this copy is for, whatever the host's file says.
   merged['id'] = threadId

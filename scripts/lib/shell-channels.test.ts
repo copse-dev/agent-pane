@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { readShellChannels, shellChannelsFrom, type ShellPlumbing } from './shell-channels.mts'
+import {
+  PRELOAD_PATH,
+  readShellChannels,
+  shellChannelsFrom,
+  testBridgeChannelsFrom,
+  type ShellPlumbing,
+} from './shell-channels.mts'
 
 /** Preloads the ws-bridge bundle does not carry: other windows' own preloads. */
 const OTHER_WINDOWS = new Set([
@@ -34,6 +40,19 @@ function preloadLiterals(): { invoke: string[]; send: string[] } {
 describe('shell channel allowlist', () => {
   it('is exactly what the main window preload calls, less the test bridge', () => {
     assert.deepEqual(readShellChannels(), preloadLiterals())
+  })
+
+  it('names every channel of the e2e bridge, and nothing else, for an e2e shell build', () => {
+    const channels = testBridgeChannelsFrom(readFileSync(PRELOAD_PATH, 'utf8'))
+    assert.ok(channels.includes('test:setMockScenario'))
+    assert.ok(channels.includes('test:mockScenarioStatus'))
+    assert.ok(channels.every((channel) => channel.startsWith('test:')))
+    assert.deepEqual(
+      testBridgeChannelsFrom(
+        "ipcRenderer.invoke('settings:get')\nipcRenderer.invoke( 'test:markQuit')\nipcRenderer.send('test:x')",
+      ),
+      ['test:markQuit'],
+    )
   })
 
   it('reads nothing from the capabilities file, which grants no transport anything', () => {
