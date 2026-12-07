@@ -515,7 +515,16 @@ export class BrowserWindow extends EventEmitter {
         // A shell that speaks this protocol holds the OS close until it hears
         // whether main let the window go; an older one has already closed it,
         // and the close chain runs for its side effects alone.
-        const closed = this.tryClose()
+        // A listener that throws must not take the sidecar down, and the shell
+        // still hears an answer, so its close is not held forever: the window
+        // closes if it was already destroyed, and otherwise stays open.
+        let closed: boolean
+        try {
+          closed = this.tryClose()
+        } catch (error) {
+          console.error(`[shell] closing window ${String(this.id)} failed:`, error)
+          closed = this.destroyed
+        }
         shellHost.answerClose(this.id, closed)
         break
       }
