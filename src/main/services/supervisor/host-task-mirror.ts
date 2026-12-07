@@ -62,6 +62,25 @@ export class HostTaskMirror {
     return task ? structuredClone(task) : null
   }
 
+  /**
+   * Cancel a thread's running background commands in the host, as deleting
+   * or archiving the thread stops its own: resolves once the host answered
+   * each, with the handles of the commands it was asked to stop.
+   */
+  async cancelThread(
+    owner: { projectId: string; threadId: string },
+    handler: string,
+  ): Promise<string[]> {
+    const running = this.list(owner.projectId).filter(
+      (task) =>
+        task.threadId === owner.threadId && task.handler === handler && task.state === 'running',
+    )
+    await Promise.all(running.map((task) => this.op('cancel', task.projectId, task.taskId)))
+    return running.flatMap((task) =>
+      task.processHandleId === undefined ? [] : [task.processHandleId],
+    )
+  }
+
   /** Cancel or retry one of the host's tasks; null when it is not one. */
   async op(
     op: 'cancel' | 'retry',

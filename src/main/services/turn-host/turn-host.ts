@@ -239,6 +239,8 @@ export class TurnHost {
   private readonly stopTaskEvents: () => void
   /** Each thread's staged-edit decisions still being applied, in order. */
   private readonly diffDecisions = new Map<string, Promise<void>>()
+  /** Threads whose scheduled run this host fired, while it runs. */
+  private readonly scheduledRuns = new Set<string>()
   /**
    * Dispatches still being checked, before their turn is running here. A Stop
    * pressed just after Send reaches the host then: it aborts the dispatch's
@@ -249,11 +251,15 @@ export class TurnHost {
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
-    const refused = deps.backgroundCommandsRefused
-    this.tasks = new HostTasks(
-      deps.tasks ?? getTaskSupervisor(),
-      refused === undefined ? undefined : (): string => refused,
-    )
+    this.tasks = new HostTasks(deps.tasks ?? getTaskSupervisor(), (input) => {
+      if (deps.backgroundCommandsRefused !== undefined) return deps.backgroundCommandsRefused
+      // A scheduled run fired while Copse is closed leaves nothing running in
+      // the background, rather than hold its thread all night with nobody
+      // there (an app that attaches lets later ones).
+      if (this.joined === 0 && this.scheduledRuns.has(key(input.projectId, input.threadId)))
+        return 'A scheduled run cannot start a background command while Copse is closed.'
+      return null
+    })
     // Every attached app's Background tasks control follows the host's tasks.
     this.stopTaskEvents = this.tasks.subscribe((task) => {
       this.broadcastTo({ t: 'task', task })
@@ -591,6 +597,7 @@ export class TurnHost {
     if (this.runsThread(projectId, threadId)) throw new AgentTurnBusyError(threadId)
     const stopped = new AbortController()
     this.running.set(turnKey, { projectId, threadId, stopped })
+    this.scheduledRuns.add(turnKey)
     this.deps.inferenceRelay?.placed(threadId, null)
     this.armIdle()
     this.deps.log(`thread ${threadId}: scheduled run starting`)
@@ -606,6 +613,7 @@ export class TurnHost {
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
       this.release(turnKey, stopped)
+      this.scheduledRuns.delete(turnKey)
       this.armIdle()
       this.deps.log(`thread ${threadId}: scheduled run ended`)
     }
@@ -1325,8 +1333,9 @@ export class TurnHost {
     if (this.commandsAbandonedAt === null) {
       this.commandsAbandonedAt = now
       this.deps.log('retiring: stopping the background commands still running')
-      stopAllBackgroundProcesses()
+      // Failed first, so the commands' exits wake no thread.
       void this.tasks.failRunning('The turn host stopped it on retiring after an update.')
+      stopAllBackgroundProcesses()
     }
     return this.tasks.running && now - this.commandsAbandonedAt < RETIRING_FAIL_WAIT_MS
   }

@@ -6,7 +6,12 @@ import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { fixtureHostPids } from './helpers/foreground-fixture-processes.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
-import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
+import {
+  e2eWorkspaceDir,
+  resetUserData,
+  seedEmptyProject,
+  seedStableWorkspace,
+} from './helpers/seed-config.ts'
 import { turnHostPids } from './helpers/turn-host-processes.ts'
 import { waitForAgentIdle } from './helpers.ts'
 
@@ -14,8 +19,9 @@ import { waitForAgentIdle } from './helpers.ts'
  * A host turn's background command is the turn host's
  * (`docs/plans/desktop-shell-client.md`, step 2): its handle, its task record
  * and its completion wake are all in the host. The app reads the task over
- * the host's line. So the command can end while the app is gone, and its
- * thread is woken once, by the host, with the next app showing the result.
+ * the host's line. So the command can end while the app is gone: the host
+ * records the task completed and starts the wake with no app attached, and
+ * the next app shows that one wake and its reply.
  */
 const PROJECT_ID = 'e2e-turn-host-background-wake'
 const PROMPT = 'Run the long check in the background and tell me when it is done.'
@@ -39,6 +45,20 @@ const timer = setInterval(() => {
 
 let root = ''
 
+/** The task's state as the host's own task store has it on disk. */
+function hostTaskState(taskId: string): string | null {
+  const path = join(e2eWorkspaceDir(), PROJECT_ID, 'host-tasks', taskId, 'meta.json')
+  if (!existsSync(path)) return null
+  try {
+    const meta: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (typeof meta !== 'object' || meta === null || !('state' in meta)) return null
+    return typeof meta.state === 'string' ? meta.state : null
+  } catch {
+    // Read mid-write; the next poll reads it whole.
+    return null
+  }
+}
+
 function hostLog(): string {
   const path = join(copseUserDataDir(), 'logs', 'turn-host.log')
   return existsSync(path) ? readFileSync(path, 'utf8') : ''
@@ -59,7 +79,7 @@ async function selectedThreadId(): Promise<string> {
 }
 
 /** The project's background tasks as the Background tasks control reads them. */
-async function listedTasks(): Promise<{ state: string; handler: string }[]> {
+async function listedTasks(): Promise<{ taskId: string; state: string; handler: string }[]> {
   return browser.execute(
     async (projectId) => (await window.api.supervisor.list(projectId)).tasks,
     PROJECT_ID,
@@ -94,7 +114,7 @@ describe("a host turn's background command across an app kill", function () {
     resetUserData()
   })
 
-  it('wakes its thread once when the command ends while the app is gone', async () => {
+  it('settles the task in the host and wakes its thread once when the command ends while the app is gone', async () => {
     const threadId = await selectedThreadId()
     const scenario = await installMockScenario({
       title: 'Background check across an app kill',
@@ -130,13 +150,18 @@ describe("a host turn's background command across an app kill", function () {
     expect(hostLog()).toContain(`thread ${threadId}: turn starting`)
 
     // The window lists the host's task, read over the host's line.
+    let taskId = ''
     await browser.waitUntil(
-      async () =>
-        (await listedTasks()).some(
-          (task) => task.handler === 'shell_process' && task.state === 'running',
-        ),
+      async () => {
+        const task = (await listedTasks()).find(
+          (row) => row.handler === 'shell_process' && row.state === 'running',
+        )
+        taskId = task?.taskId ?? ''
+        return taskId !== ''
+      },
       { timeout: 15_000, timeoutMsg: "the host's background task is not listed" },
     )
+    expect(hostTaskState(taskId)).toBe('running')
 
     // A crash, not a quit: the command and its host carry on without the app.
     const mainPid = await browser.execute(
@@ -154,8 +179,18 @@ describe("a host turn's background command across an app kill", function () {
       interval: 100,
       timeoutMsg: 'the background command did not finish',
     })
+    // With no app there, the host records the outcome and starts the wake itself.
+    await browser.waitUntil(() => hostTaskState(taskId) === 'completed', {
+      timeout: 30_000,
+      interval: 100,
+      timeoutMsg: "the host did not record the command's task as completed",
+    })
+    await browser.waitUntil(
+      () => hostLog().includes(`thread ${threadId}: background command finished, waking its turn`),
+      { timeout: 30_000, interval: 100, timeoutMsg: 'the host did not start the wake' },
+    )
 
-    // The relaunched app shows the thread woken once, by the host.
+    // The relaunched app shows the wake the host ran, and only that one.
     await browser.reloadSession()
     const row = $(`.chat-row[data-thread-id="${threadId}"]`)
     await row.waitForExist({ timeout: 60_000 })

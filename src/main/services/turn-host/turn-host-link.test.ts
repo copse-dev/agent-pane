@@ -1155,6 +1155,10 @@ describe("TurnHostLink and the host's background tasks", () => {
       projectId: 'p1',
       taskId: 'task-1',
     })
+    // A line that drops leaves nothing the window could cancel.
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(snapshots, [['task-1'], []])
   })
 
   it('answers null for a task op with no host, or when the line drops first', async () => {

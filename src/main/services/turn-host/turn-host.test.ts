@@ -1345,7 +1345,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
-  it("records a scheduled run's background command with no app attached", async () => {
+  it("refuses a scheduled run's background command while no app is attached", async () => {
     await saveProjectThread('p1', idleThread('sched-bg'))
     const { host: turnHost } = host({ dispatcher: inWorktree })
     const run = turnHost.runScheduledTurn(
@@ -1357,11 +1357,35 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       { emit: () => undefined },
       () => Promise.resolve(true),
     )
-    // The host keeps the record, so nothing waits for Copse to open.
-    const task = await turnHost.tasks.background.adoptRunning(commandInput('sched-bg'), 'bg-1')
-    assert.equal(turnHost.tasks.background.get('p1', task.taskId)?.state, 'running')
-    await turnHost.tasks.background.completeExternal('p1', task.taskId)
-    assert.equal(turnHost.tasks.background.get('p1', task.taskId)?.state, 'completed')
+    await assert.rejects(
+      turnHost.tasks.background.adoptRunning(commandInput('sched-bg'), 'bg-1'),
+      /while Copse is closed/,
+    )
+    assert.deepEqual(turnHost.tasks.background.list('p1'), [])
+    // Another thread's command, not a scheduled run's, is still recorded.
+    const other = await turnHost.tasks.background.adoptRunning(commandInput('t1'), 'bg-2')
+    assert.equal(other.state, 'running')
+    await run
+    turnHost.dispose()
+  })
+
+  it("records a scheduled run's background command while an app is attached", async () => {
+    await saveProjectThread('p1', idleThread('sched-open'))
+    const { host: turnHost } = host({ dispatcher: inWorktree })
+    const open = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, open.client)
+    turnHost.handle({ t: 'attach' }, open.client)
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-open',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
+      },
+      { emit: () => undefined },
+      () => Promise.resolve(true),
+    )
+    const task = await turnHost.tasks.background.adoptRunning(commandInput('sched-open'), 'bg-1')
+    assert.equal(task.state, 'running')
     await run
     turnHost.dispose()
   })
@@ -1404,7 +1428,10 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     // It ends with no app attached: settled here, with nothing left for an app.
     assert.equal((await background.completeExternal('p1', task.taskId))?.state, 'completed')
 
-    // An app that attaches gets every task before it counts itself connected.
+    // Another is still running when an app attaches.
+    const still = await background.adoptRunning(commandInput('t1'), 'bg-still')
+
+    // The app gets the unfinished ones before it counts itself connected.
     const first = app()
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, first.client)
     turnHost.handle({ t: 'attach' }, first.client)
@@ -1415,11 +1442,12 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.ok(tasksAt < first.sent.findIndex((m) => m.t === 'attached'))
     assert.deepEqual(
       snapshot.tasks.map((t) => [t.taskId, t.state]),
-      [[task.taskId, 'completed']],
+      [[still.taskId, 'running']],
     )
     assert.equal(first.sent.filter((m) => m.t === 'task-call').length, 0, 'nothing asked of it')
 
-    // A second command, which the app's Background tasks control cancels.
+    // A command started now reaches it as a change; the Background tasks
+    // control then cancels it.
     const second = await background.adoptRunning(commandInput('t1'), 'bg-2')
     // Every attached app hears of each change.
     await until(
@@ -1449,6 +1477,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.ok(unknown?.t === 'task-op-answer')
     assert.equal(unknown.task, null)
 
+    await background.completeExternal('p1', still.taskId)
     turnHost.left()
     context.mock.timers.tick(1_000)
     assert.equal(idle, 1, 'nothing left running: it goes idle')

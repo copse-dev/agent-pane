@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { hostTaskMirror } from '../supervisor/host-task-mirror.ts'
 import { stopIsolatedDesktop } from '../isolated-desktop/desktop-service.ts'
 import { isProjectSandboxEnabled } from '../../project-sandbox/index.ts'
 import { resolveSshExecutionTargetForCwd } from '../ssh-workspace/execution-target.ts'
@@ -358,5 +359,7 @@ async function stopThreadBackgroundProcesses(owner: ThreadExecutionOwner): Promi
     for (const id of processIds) taskIdsByProcess.delete(processKey(owner, id))
   }
   const remaining = await stopBackgroundProcessesForThread(owner)
-  return [...new Set([...processIds, ...remaining])]
+  // A host turn's commands are the turn host's (desktop-shell-client.md, step 2).
+  const hosted = (await hostTaskMirror()?.cancelThread(owner, BACKGROUND_PROCESS_HANDLER)) ?? []
+  return [...new Set([...processIds, ...remaining, ...hosted])]
 }

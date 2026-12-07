@@ -1,4 +1,4 @@
-import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
+import { isTerminalTaskState, type SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import type { BackgroundProcessSupervisor } from '../exec/supervised-background-process.ts'
 import type { EnqueueSupervisedTaskInput, TaskSupervisor } from '../supervisor/task-supervisor.ts'
 
@@ -27,6 +27,8 @@ export class HostTasks {
   private readonly refuseAdopt: (input: EnqueueSupervisedTaskInput) => string | null
   /** What the host's turns install as their background-process supervisor. */
   readonly background: BackgroundProcessSupervisor
+  /** Tasks the host failed itself, whose commands it then stopped. */
+  private readonly abandoned = new Set<string>()
 
   constructor(
     supervisor: HostTaskSupervisor,
@@ -40,11 +42,21 @@ export class HostTasks {
       await this.supervisor.start()
       return this.supervisor.adoptRunning(input, handle)
     }
+    // A command whose task the host failed itself ends with no outcome to
+    // record and no thread to wake.
+    const complete: BackgroundProcessSupervisor['completeExternal'] = (projectId, taskId, ref) =>
+      this.abandoned.has(key(projectId, taskId))
+        ? Promise.resolve(null)
+        : this.supervisor.completeExternal(projectId, taskId, ref)
+    const fail: BackgroundProcessSupervisor['failExternal'] = (projectId, taskId, reason) =>
+      this.abandoned.has(key(projectId, taskId))
+        ? Promise.resolve(null)
+        : this.supervisor.failExternal(projectId, taskId, reason)
     this.background = {
       registerExternalCanceller: supervisor.registerExternalCanceller.bind(supervisor),
       adoptRunning: adopt,
-      completeExternal: supervisor.completeExternal.bind(supervisor),
-      failExternal: supervisor.failExternal.bind(supervisor),
+      completeExternal: complete,
+      failExternal: fail,
       cancel: supervisor.cancel.bind(supervisor),
       get: supervisor.get.bind(supervisor),
       list: supervisor.list.bind(supervisor),
@@ -56,10 +68,13 @@ export class HostTasks {
     return this.supervisor.start()
   }
 
-  /** Every task the host holds, for a client that attaches. */
+  /**
+   * The tasks the host holds that have not finished, for a client that
+   * attaches; a finished one reached any app attached at the time as `task`.
+   */
   async snapshot(): Promise<SupervisedTaskMeta[]> {
     await this.supervisor.start()
-    return this.supervisor.list()
+    return this.supervisor.list().filter((task) => !isTerminalTaskState(task.state))
   }
 
   /** Hear each change to a task, to send to the attached clients. */
@@ -89,11 +104,19 @@ export class HostTasks {
     )
   }
 
-  /** Fail every running task, as the host gives up on their commands. */
+  /**
+   * Fail every running task, as the host gives up on their commands. Marked
+   * before anything awaits, so a command stopped after this wakes nobody.
+   */
   async failRunning(reason: string): Promise<void> {
     const running = this.supervisor.list().filter((task) => task.state === 'running')
+    for (const task of running) this.abandoned.add(key(task.projectId, task.taskId))
     await Promise.allSettled(
       running.map((task) => this.supervisor.failExternal(task.projectId, task.taskId, reason)),
     )
   }
+}
+
+function key(projectId: string, taskId: string): string {
+  return `${projectId}\0${taskId}`
 }

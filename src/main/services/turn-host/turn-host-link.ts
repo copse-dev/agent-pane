@@ -1051,6 +1051,8 @@ export class TurnHostLink {
     for (const waiter of [...this.scenarioWaiters.values()]) waiter(null)
     for (const waiter of [...this.processWaiters.values()]) waiter(null)
     for (const waiter of [...this.taskOpWaiters.values()]) waiter(null)
+    // Nothing here can cancel the host's tasks now: the next attach sends them again.
+    this.deps.onHostTasks?.([])
     for (const waiter of [...this.processListWaiters.values()]) waiter([])
     // The host still waits on them, and asks again once a line is back.
     for (const controller of this.prompts.values()) controller.abort()

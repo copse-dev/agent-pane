@@ -278,27 +278,36 @@ _As built:_
   (`useTurnHostTaskStore`) keeps its records in `host-tasks/` beside each project's `tasks/`,
   so neither the app's supervisor nor the host's loads, settles or compacts the other's. A host
   turn's background command, its native workers and their completion wakes are recorded and
-  settled there (`host-tasks.ts`). Nothing about a task waits for an app any more: a command
-  that ends while no app is attached settles and wakes its thread at once.
-- **Clients read and cancel through the line.** On attach the host sends every task it holds
-  (`tasks`, before `attached`), then each change (`task`). The app keeps a copy
-  (`host-task-mirror.ts`) that the Background tasks control lists beside the app's own tasks.
-  Cancel and Resume on a host task go back as `task-op`. A quit that keeps no turns
-  (`stop-all`) cancels the host's running tasks too, as the app's own quit cancels its own.
+  settled there (`host-tasks.ts`). A command that ends while no app is attached settles at
+  once, and the host starts its thread's wake; the wake's own approval, if it needs one,
+  waits for the next app. A retiring host that fails its tasks past its limit wakes nobody
+  for the commands it then stops.
+- **Clients read and cancel through the line.** On attach the host sends the tasks it holds
+  that have not finished (`tasks`, before `attached`), then each change (`task`). The app keeps
+  a copy (`host-task-mirror.ts`) that the Background tasks control lists beside the app's own
+  tasks, and drops it when the line drops. Cancel and Resume on a host task go back as
+  `task-op`. A quit that keeps no turns (`stop-all`) cancels the host's running tasks too, as
+  the app's own quit cancels its own, and deleting or archiving a thread cancels its host
+  commands and waits for the host's answers.
 - **Startup reconciliation.** The app's store no longer gets host tasks, so its startup
   reconciliation has none to leave alone. A new host fails the running tasks a host before it
   left, since their commands went with it. The app still answers the task calls of a host of
   an earlier version (`host-task-records.ts`), as one retiring after an update hands its
-  commands over, and still asks a live host about the tasks it recorded for one.
+  commands over, and still asks a live host about the tasks it recorded for one. The other
+  way does not hold: after a downgrade, an older app cannot see or cancel the tasks a newer
+  host records, since it does not know the `tasks` and `task` messages and drops them. Those
+  commands still settle and wake in the host.
 - **Native workers.** A host turn's read-only and isolated workers are recorded by the host's
   supervisor too, so their rows show in the window and cancelling one reaches the host
   (`local-turn-worker.md` H6, "Native worker tasks").
 - **SSH hosts and schedules.** An SSH host's worker still refuses to leave a command in the
-  background. A scheduled run the host fires while Copse is closed may now leave one running,
-  since nothing waits for an app to record it.
+  background. A scheduled run the host fires while no app is attached is still refused one
+  when it adopts it, as before; with an app attached it may leave one running.
 - **e2e.** `foreground-shell-yield` runs its cases in the app and again with the host on, and
-  `turn-host-background-wake` kills the app while a host turn's background command runs,
-  finishes the command with no app, relaunches, and sees one wake.
+  `turn-host-background-wake` kills the app while a host turn's background command runs and
+  finishes the command with no app. It checks that the host's store records the task
+  completed and that the host starts the wake before the relaunch, then that the relaunched
+  app shows one wake and one reply, with the command started once.
 
 ### 3. One client per profile, and a host without Electron
 

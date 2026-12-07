@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import { TaskSupervisor } from '../supervisor/task-supervisor.ts'
+import { HostTaskMirror, setHostTaskMirror } from '../supervisor/host-task-mirror.ts'
+import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import { FileSupervisedTaskStore } from '../supervisor/task-store.ts'
 import { listBackgroundProcesses, stopAllBackgroundProcesses } from './background-process.ts'
 import {
@@ -69,6 +71,57 @@ describe('supervised background processes', () => {
     if (previousWorkspace === undefined) Reflect.deleteProperty(process.env, 'COPSE_WORKSPACE_DIR')
     else process.env['COPSE_WORKSPACE_DIR'] = previousWorkspace
     rmSync(root, { recursive: true, force: true })
+  })
+
+  it("stops a deleted thread's commands in the turn host too, and waits for the host", async () => {
+    // A host turn's command: the host records it, and the app holds a copy.
+    const hosted = (taskId: string, threadId: string): SupervisedTaskMeta => ({
+      taskId,
+      projectId: OWNER.projectId,
+      threadId,
+      handler: 'shell_process',
+      provenance: 'agent',
+      state: 'running',
+      createdAt: 1,
+      updatedAt: 1,
+      trigger: { kind: 'immediate' },
+      permissionSnapshot: {
+        capturedAt: 1,
+        autoRunSandboxCommands: true,
+        projectSandboxEnabled: false,
+      },
+      reapproveOnWake: true,
+      concurrencyClass: 'shell_process',
+      attempt: 1,
+      maxAttempts: 1,
+      processHandleId: `bg-${taskId}`,
+    })
+    const mirror = new HostTaskMirror(() => undefined)
+    const asked: string[] = []
+    const answered = Promise.withResolvers<undefined>()
+    mirror.bind(async (op, _projectId, taskId) => {
+      asked.push(`${op} ${taskId}`)
+      await answered.promise
+      return { ...hosted(taskId, OWNER.threadId), state: 'cancelled' }
+    })
+    mirror.replace([hosted('mine', OWNER.threadId), hosted('other', 'thread-b')])
+    setHostTaskMirror(mirror)
+    try {
+      let stopped: string[] | null = null
+      const stopping = stopSupervisedBackgroundProcessesForThread(OWNER).then((ids) => {
+        stopped = ids
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.deepEqual(asked, ['cancel mine'], "only this thread's running command")
+      assert.equal(stopped, null, 'the stop waits for the host to answer')
+      answered.resolve(undefined)
+      await stopping
+      assert.deepEqual(stopped, ['bg-mine'])
+      assert.equal(mirror.get(OWNER.projectId, 'mine')?.state, 'cancelled')
+      assert.equal(mirror.get(OWNER.projectId, 'other')?.state, 'running')
+    } finally {
+      setHostTaskMirror(null)
+    }
   })
 
   it('does not treat an unbounded dev server status callback as an agent wake', async () => {
