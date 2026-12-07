@@ -94,6 +94,40 @@ describe('HostTaskSupervisor', () => {
     assert.equal(host.get('p1', 'not-ours'), null)
   })
 
+  it('holds a command as its own until the app has its outcome', async () => {
+    const answer = Promise.withResolvers<HostTaskCallResult>()
+    const waiting = new HostTaskSupervisor(async (call) =>
+      call.op === 'adopt'
+        ? { task: await app.adoptRunning(call.input, call.processHandle) }
+        : answer.promise,
+    )
+    const owner = { projectId: 'p1', threadId: 't1' }
+    const adopted = await waiting.adoptRunning(input, 'bg-4')
+    assert.equal(waiting.holds('bg-4', owner), true)
+    assert.equal(waiting.holds('bg-4', { ...owner, threadId: 'other' }), false)
+    const completing = waiting.completeExternal('p1', adopted.taskId)
+    assert.equal(waiting.unsettled, true, 'the outcome waits for an app')
+    assert.equal(waiting.holds('bg-4', owner), true)
+    answer.resolve({ task: await app.completeExternal('p1', adopted.taskId) })
+    await completing
+    assert.equal(waiting.unsettled, false)
+    assert.equal(waiting.holds('bg-4', owner), false)
+  })
+
+  it('lets go of a task the app will not settle, so nothing waits on it', async () => {
+    const refusing = new HostTaskSupervisor(async (call) =>
+      call.op === 'adopt'
+        ? { task: await app.adoptRunning(call.input, call.processHandle) }
+        : { error: 'The task is not one a turn host runs.' },
+    )
+    const adopted = await refusing.adoptRunning(input, 'bg-5')
+    assert.equal(refusing.running, true)
+    // The app failed the task already (its host's late answer said no).
+    await assert.rejects(refusing.completeExternal('p1', adopted.taskId), /not one a turn host/)
+    assert.equal(refusing.running, false, 'a retiring host does not stay for it')
+    assert.equal(refusing.holds('bg-5', { projectId: 'p1', threadId: 't1' }), false)
+  })
+
   it('fails a call the app refused', async () => {
     const refusing = new HostTaskSupervisor(() => Promise.resolve({ error: 'no app' }))
     await assert.rejects(refusing.adoptRunning(input, 'bg-3'), /no app/)
