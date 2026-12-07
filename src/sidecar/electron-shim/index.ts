@@ -623,7 +623,14 @@ onShellClosed(() => {
 onShellMessage((message) => {
   if (shellCalls.receive(message)) return
   if (message.op === 'window-event') {
-    windowsById.get(message.winId)?.handleShellEvent(message.event)
+    const window = windowsById.get(message.winId)
+    if (window) {
+      window.handleShellEvent(message.event)
+    } else if (message.event === 'close-requested') {
+      // No window of that id here (already closed, or never main's): nothing
+      // in main can veto it, and the shell holds the OS close until answered.
+      shellHost.answerClose(message.winId, true)
+    }
     return
   }
   shellHost.handle(message, {

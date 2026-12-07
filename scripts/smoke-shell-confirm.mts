@@ -368,6 +368,29 @@ const saved = await approved.then(
 check(saved === 'saved', `Save provider did not save it: ${saved}`)
 console.log('COPSE_E2E=1: Save provider, pressed in the stand-in shell, saved it')
 
+// A close the shell holds for a window main does not have is let go, not left held.
+const UNKNOWN_WINDOW = 999
+shellSays({ op: 'window-event', winId: UNKNOWN_WINDOW, event: 'close-requested' })
+const closeUntil = Date.now() + 10_000
+while (
+  !fromSidecar.some(
+    (message) => message['op'] === 'close-answer' && message['winId'] === UNKNOWN_WINDOW,
+  )
+) {
+  if (Date.now() > closeUntil) fail('a close for an unknown window was never answered')
+  await sleep(50)
+}
+check(
+  fromSidecar.some(
+    (message) =>
+      message['op'] === 'close-answer' &&
+      message['winId'] === UNKNOWN_WINDOW &&
+      message['close'] === true,
+  ),
+  'a close for an unknown window was answered with close: false',
+)
+console.log('a close for a window main does not have: answered close: true')
+
 // ---------------------------------------------------------------------------
 // 3. The shell closing its stdio with the dialog open declines it
 
