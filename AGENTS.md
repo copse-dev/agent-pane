@@ -52,6 +52,10 @@ rules. The linked docs hold the detail: read the relevant one before working in 
 
 ## Validation workflow
 
+Before opening a Copse PR, follow [Create a Copse pull request](.agents/skills/create-copse-pr/SKILL.md).
+The Studio Gemma advisory runs after PR creation. Do not wait for it before opening a PR.
+The preflight does not replace required CI, Luna review, or screenshot inspection.
+
 Record observable acceptance criteria before editing; hand off exact results and remaining gaps
 ([convention](docs/agent-development.md#task-brief-and-completion-evidence)). A related
 implementation alone does not close an owning issue. Use the lowest useful tier, starting with
