@@ -469,38 +469,6 @@ function holdProfile(
   return release
 }
 
-/** How long a quit after losing the profile may take before the process exits anyway. */
-export const LOST_PROFILE_EXIT_MS = 15_000
-
-/**
- * Leave a profile another client has taken: quit through main's handler for
- * SIGTERM, the path for a quit nobody is there to answer, so no "still
- * running" prompt can keep this client open on a profile it no longer holds.
- * With no handler yet (main still starting) it exits at once, and if the quit
- * has not finished within `graceMs` it exits then.
- */
-export function leaveLostProfile(
-  host: {
-    emit: (signal: 'SIGTERM', name: 'SIGTERM') => boolean
-    exit: (code: number) => void
-  } = {
-    emit: (signal, name): boolean => process.emit(signal, name),
-    exit: (code): void => {
-      process.exit(code)
-    },
-  },
-  graceMs = LOST_PROFILE_EXIT_MS,
-): void {
-  if (!host.emit('SIGTERM', 'SIGTERM')) {
-    host.exit(1)
-    return
-  }
-  setTimeout(() => {
-    console.error('[single-instance] the quit did not finish: exiting')
-    host.exit(1)
-  }, graceMs).unref()
-}
-
 /**
  * Hand this launch's arguments to the client that holds the profile, as a
  * second Electron launch does. Resolves whether that client answered.

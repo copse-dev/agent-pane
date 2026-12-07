@@ -40,11 +40,8 @@ import { createShellHost } from '../shell-host.ts'
 import { showMessageBox, type MessageBoxAnswer } from './message-box.ts'
 import { shellMenu as buildShellMenu, type MenuItemOptions } from './shell-menu.ts'
 import { builtSidecarVersion, sidecarAppVersion } from './app-version.ts'
-import {
-  leaveLostProfile,
-  notifyRunningInstance,
-  takeSingleInstanceLock,
-} from '../single-instance.ts'
+import { notifyRunningInstance, takeSingleInstanceLock } from '../single-instance.ts'
+import { quitUnattended } from '../unattended-quit.ts'
 import { isPidAlive } from '../../main/services/exec/subprocess-kill.ts'
 
 class ShimEvent {
@@ -146,7 +143,7 @@ class AppShim extends EventEmitter {
         // not share its stores, so this one goes.
         onLost: () => {
           console.error('Another Copse has taken this profile over; this one is quitting.')
-          leaveLostProfile()
+          quitUnattended()
         },
       },
       ({ argv, cwd }) => {
@@ -652,6 +649,11 @@ const shellHost = createShellHost(shellCalls)
 startShellLink()
 onShellClosed(() => {
   shellCalls.closed()
+  // The shell has gone (quit, crashed or killed): no window is left, and
+  // nothing else would quit this process, which would hold the profile and
+  // refuse the next launch. A turn in the host goes on there.
+  console.error('[sidecar] the shell has gone; quitting')
+  quitUnattended()
 })
 onShellMessage((message) => {
   if (shellCalls.receive(message)) return
