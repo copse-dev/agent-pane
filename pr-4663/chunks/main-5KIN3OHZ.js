@@ -4200,8 +4200,8 @@ function machineChoices(view, taken, now, move) {
   if (view.threadsMove === false)
     return [
       unavailable(
-        "Threads move only with background turns on",
-        "Settings \u2192 Experimental \u2192 \u201CRun each turn in a background process\u201D, then relaunch Copse"
+        "Threads move only with turns in the background and on hosts",
+        "Turn on \u201CRun each turn in a background process\u201D (Settings \u2192 Agent) and \u201CRun an SSH project\u2019s turns on its host\u201D (Settings \u2192 Experimental), then relaunch Copse"
       )
     ];
   const open = machinesToMoveTo(view.machines, now);
@@ -4275,7 +4275,7 @@ function placedEntries(api2, placement, running) {
         });
       }
     });
-  if (machine === null || machine.state !== "running" || unreachable.has(hostId))
+  if (machine === null || machine !== void 0 && machine.state !== "running" || unreachable.has(hostId))
     entries.push({
       label: "Let go of the machine\u2026",
       ...busy,
