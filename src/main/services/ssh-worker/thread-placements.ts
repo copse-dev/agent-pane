@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { storageGet, storageUpdate } from '../storage/storage.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
+import { dropHiddenMachineHistory } from './machine-history.ts'
 import type { SeededProject } from './ssh-worker-seed.ts'
 import { oneHandAtATime, type BroughtBack } from './thread-hand-off.ts'
 
@@ -110,12 +111,19 @@ export function setThreadPlacementPhase(
  * Forget where the thread lives. `leftOn` is the machine a let-go leaves the
  * thread's copy on, still holding what it did since its last copy back: kept
  * so no later move there replaces that copy unasked.
+ *
+ * Every way a thread leaves a machine (brought back, let go of, or its
+ * machine going away) ends here, so this is where the provider history the
+ * machine wrote loses what the transcript does not show, before anything on
+ * this computer can run the thread again (`machine-history.ts`).
  */
 export async function forgetThreadPlacement(
   projectId: string,
   threadId: string,
   leftOn?: string,
 ): Promise<void> {
+  if (threadPlacementOf(projectId, threadId) !== null)
+    await dropHiddenMachineHistory(projectId, threadId)
   if (leftOn !== undefined)
     await storageUpdate(THREAD_LEFT_ON_KEY, (current) =>
       [

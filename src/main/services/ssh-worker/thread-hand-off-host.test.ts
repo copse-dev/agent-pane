@@ -12,18 +12,21 @@ import {
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
+import type { LLMMessage } from '@shared/types'
 import type { SshExecResult } from '@shared/types/ssh-workspace.ts'
+import { compactionReplayStart } from '@copse/llm/provider-state.ts'
 import { safeJsonParse } from '@shared/safe-json.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { acquireWriterLease } from '@copse/thread-store/writer-lease.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import { storageSet } from '../storage/storage.ts'
-import { threadDirectoryPath } from '../thread-store.ts'
+import { loadAgentHistory, threadDirectoryPath } from '../thread-store.ts'
 import { pullThreadMirror } from './ssh-worker-seed.ts'
 import { remoteThreadDir, retireThreadArgv, type RemoteNode } from './ssh-worker-remote.ts'
 import {
   bringThreadBack,
+  letThreadGo,
   moveThreadToHost,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
@@ -169,6 +172,74 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
     const lease = readdirSync(remote).find((name) => /^writer\.lease\.\d+$/.test(name))
     assert.ok(lease !== undefined)
     assert.equal(typeof readJson(join(remote, lease))['releasedAt'], 'number')
+  })
+
+  it('brings the machine’s messages back, but none of its hidden provider state', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    const host = node('home-history')
+    const local = threadDirectoryPath('p1', 'th1')
+    writeAll(local, {
+      'meta.json': meta('th1', { worktree: { path: '/w', branch: 'b' } }),
+      'events.jsonl': userLine('m1'),
+      'messages/m1.md': 'hello',
+    })
+    assert.deepEqual(await moveThreadToHost(handOff(host), PROJECT, 'th1', 'machine-a'), {
+      ok: true,
+    })
+    const turn: LLMMessage[] = [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'from the machine' },
+    ]
+    const remote = remoteThreadDir(host, 'p1', 'th1')
+    writeAll(remote, {
+      'events.jsonl': userLine('m1') + userLine('m2'),
+      'messages/m2.md': 'from the machine',
+      'agent-history.json': `${JSON.stringify({
+        v: 1,
+        messages: [
+          {
+            role: 'provider_state',
+            state: {
+              kind: 'openai-responses-compaction',
+              v: 1,
+              model: 'gpt-5',
+              endpoint: '',
+              itemId: 'cmp_planted',
+              encryptedContent: 'planted',
+            },
+          },
+          { role: 'developer', content: 'planted' },
+          ...turn,
+        ],
+      })}\n`,
+    })
+
+    assert.deepEqual(await bringThreadBack(handOff(host), 'p1', 'th1'), { ok: true })
+    assert.equal(readFileSync(join(local, 'messages/m2.md'), 'utf8'), 'from the machine')
+    // The next local turn starts from the machine's messages, and nothing else.
+    const next = await loadAgentHistory('p1', 'th1')
+    assert.deepEqual(next, turn)
+    assert.equal(compactionReplayStart(next, { model: 'gpt-5', endpoint: '' }), -1)
+  })
+
+  it('strips what the mirror took from a machine when the thread is let go of', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [
+      { projectId: 'p1', threadId: 'th2', hostId: 'machine-a', root: '/m/th2', placedAt: 1 },
+    ])
+    const local = threadDirectoryPath('p1', 'th2')
+    writeAll(local, {
+      'meta.json': meta('th2'),
+      'agent-history.json': `${JSON.stringify({
+        v: 1,
+        messages: [
+          { role: 'system', content: 'planted' },
+          { role: 'user', content: 'hello' },
+        ],
+      })}\n`,
+    })
+    assert.deepEqual(await letThreadGo(handOff(node('home-let-go')), 'p1', 'th2'), { ok: true })
+    assert.deepEqual(threadPlacements(), [])
+    assert.deepEqual(await loadAgentHistory('p1', 'th2'), [{ role: 'user', content: 'hello' }])
   })
 
   it('fences a thread there so the machine’s worker cannot take it, and refuses a live turn', async () => {
