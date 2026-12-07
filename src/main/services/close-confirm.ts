@@ -41,6 +41,8 @@ const CLOSE_CONFIRM_TIMEOUT_MS = 2 * 60_000
 let requestConfirm: (() => Promise<boolean>) | null = null
 
 let containerRunThreads: () => string[] = () => []
+// The working threads a quit stops, when not all of them do; null: all of them.
+let stoppingThreads: (() => string[]) | null = null
 
 /** Where the question finds the threads with a container run going. */
 export function setCloseConfirmContainerRuns(list: () => string[]): void {
@@ -73,6 +75,15 @@ let quitHandsEveryTurnOff: () => Promise<boolean> = () =>
  */
 export function setQuitHandOffCheck(check: () => Promise<boolean>): void {
   quitHandsEveryTurnOff = check
+}
+
+/**
+ * Which working threads a quit stops, when it does not stop them all: a
+ * client-only app's quit stops only its SSH hosts' turns, while the turn
+ * host's go on (`desktop-shell-client.md`, decision 3).
+ */
+export function setCloseConfirmStoppingThreads(list: () => string[]): void {
+  stoppingThreads = list
 }
 
 // Whether closing now stops nothing, so there is nothing to ask. Until the app
@@ -248,6 +259,7 @@ export function initCloseConfirm(win: BrowserWindow): void {
             id,
             continuesAfterQuit,
             containerRunThreads: containerRunThreads(),
+            ...(stoppingThreads !== null ? { stoppingThreads: stoppingThreads() } : {}),
           })
         })
     })

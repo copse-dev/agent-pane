@@ -1171,6 +1171,59 @@ describe('TurnHostLink in a client-only app', () => {
     assert.equal(dispatched(host), 1)
   })
 
+  it('starts a host that went away for the next turn rather than refusing it', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const { link: line } = clientLink(host)
+    let starts = 0
+    line.restartHostWith(() => {
+      starts += 1
+      host.reachable = true
+      return line.ensureConnected()
+    })
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
+    assert.equal(starts, 0, 'a host that answers is not started again')
+    host.reachable = false
+    host.drop()
+    assert.equal(line.ready, false)
+    assert.equal(await line.run('p1', 't2', 'Again', reviewed('Again'), PLAIN), 'host')
+    assert.equal(starts, 1)
+    assert.equal(dispatched(host), 2)
+  })
+
+  it('starts a gone host once for turns sent together', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    host.reachable = false
+    let ids = 0
+    const { link: line } = clientLink(host, { createId: () => `op-${String((ids += 1))}` })
+    let starts = 0
+    line.restartHostWith(() => {
+      starts += 1
+      host.reachable = true
+      return line.ensureConnected()
+    })
+    const placed = await Promise.all([
+      line.run('p1', 't1', 'One', reviewed('One'), PLAIN),
+      line.run('p1', 't2', 'Two', reviewed('Two'), PLAIN),
+    ])
+    assert.deepEqual(placed, ['host', 'host'])
+    assert.equal(starts, 1)
+  })
+
+  it('refuses a turn when the host it starts again does not answer', async () => {
+    const host = new FakeHost()
+    host.reachable = false
+    const { link: line } = clientLink(host)
+    let starts = 0
+    line.restartHostWith(() => {
+      starts += 1
+      return Promise.resolve(false)
+    })
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), CANNOT)
+    assert.equal(starts, 1)
+  })
+
   it('refuses a turn the host refused', async () => {
     const host = new FakeHost()
     host.respond = (message, reply): void => {

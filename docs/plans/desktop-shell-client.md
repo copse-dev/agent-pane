@@ -233,7 +233,11 @@ loads; an e2e build turns it on with `COPSE_CLIENT_ONLY=1`.
   another turn holds the thread says so with the `thread-busy` code on `refused` (older hosts
   send none), and the window queues the prompt as it does for a busy thread.
 - **Host start.** A turn sent while the launch is still starting the host waits for that start
-  (`startingHost`) before it can be refused.
+  (`startingHost`) before it can be refused. A host that stopped later is started again by the
+  next turn (`restartHostWith`), which waits for it the same way.
+- **The sent bubble.** A turn refused after main claimed its bubble's one-use receipt gives the
+  receipt back (`optimisticReceipt`), so sending the queued bubble again reuses it rather than
+  adding a second copy.
 - **Continuation.** Interrupted turns are continued only on an SSH project's host. One that would
   continue in this process is left to the user.
 - **The agent's browser.** The browser check applies only in client-only mode: with the switch
@@ -241,7 +245,9 @@ loads; an e2e build turns it on with `COPSE_CLIENT_ONLY=1`.
   default, so a client-only window refuses every turn until it is turned off. The e2e's refusal
   is that one; the unit tests cover the ChatGPT-plan refusal.
 - **Quitting.** Client-only main skips the close question only while no SSH host's turn and no
-  container run would stop with the quit. Host turns always detach.
+  container run is going. Host turns always detach. The question names only the SSH turns the
+  quit stops, says the other threads go on, and says container runs are kept when the "When
+  Copse closes" setting keeps them, as it does.
 - **Too big for this step, so refused up front with their own words.** These keep their claims
   in this process today:
   - Phone prompts, refused before their grant is spent.
@@ -250,7 +256,8 @@ loads; an e2e build turns it on with `COPSE_CLIENT_ONLY=1`.
     queued.
   - Scheduled runs. Main's schedule and branch-CI schedulers do not start, and none fire while
     a client-only window is open, because the host fires schedules only while no app is open
-    (`host-schedules.ts`). Schedules running in the host beside an open client is later work.
+    (`host-schedules.ts`). Run now is refused too, before its run is recorded. Schedules
+    running in the host beside an open client is later work.
 
 ### 2. Background tasks in the host
 

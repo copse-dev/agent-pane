@@ -157,6 +157,7 @@ import {
   setCloseConfirmContainerRuns,
   setQuitHandOffCheck,
   setQuitStopsNothingCheck,
+  setCloseConfirmStoppingThreads,
   initCloseConfirm,
 } from './services/close-confirm.ts'
 import {
@@ -165,6 +166,7 @@ import {
   clientOnlyRunRefusal,
 } from './client-only.ts'
 import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import type { ThreadPromptResult } from '@shared/thread-prompt.ts'
 import { setForeignProcessRoots } from './services/process-manager-owned.ts'
 import { checkToolAvailability } from './services/tool-availability.ts'
@@ -318,6 +320,7 @@ import {
 } from './services/protected-confirmations.ts'
 import {
   consumeProtectedPromptMessageAppend,
+  optimisticReceipt,
   hasProtectedPromptMessageAppend,
 } from './services/protected-prompt-receipts.ts'
 import { threadPromptDispatchGrants } from './services/thread-prompt-dispatch-grants.ts'
@@ -1261,12 +1264,19 @@ app
       const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
       // A client-only app's first turn waits for this rather than being refused.
       link.startingHost(hostStarted)
+      const startHostAgain = (): Promise<boolean> => {
+        const started = connectOrStartTurnHost(link, hostedLaunch)
+        void started.then((connected) => {
+          if (connected) hostTasks.recheck()
+        })
+        return started
+      }
+      // A client-only app's next turn starts a host that stopped.
+      link.restartHostWith(startHostAgain)
       // After an update the old host may stay a while for its commands, past
       // the wait above: once it has gone, reach or start one of this version.
       link.whenOlderHostGone(() => {
-        void connectOrStartTurnHost(link, hostedLaunch).then((connected) => {
-          if (connected) hostTasks.recheck()
-        })
+        link.startingHost(startHostAgain())
       })
       // Tasks whose startup question the host's line dropped: asked again.
       void hostStarted.then((connected) => {
@@ -1442,10 +1452,13 @@ app
           (sshTurnHosts?.runningThreadIds().length ?? 0) === 0 &&
           getContainerRunService().activeThreadIds().length === 0,
       )
+      // The question names the SSH turns that stop, not the host's that go on.
+      setCloseConfirmStoppingThreads(() => sshTurnHosts?.runningThreadIds() ?? [])
     }
     setQuitHandOffCheck(async () => {
-      // A client-only app's quit stops its SSH turns, which is what it asks about.
-      if (clientOnlyMode()) return false
+      // A client-only app's question names the SSH turns its quit stops; this
+      // says whether its container runs are kept, as `cleanupBeforeQuit` does.
+      if (clientOnlyMode()) return continuesTurnsAfterQuit(getSetting) && !quitInstallsUpdate()
       const { workerCannotRun } = await import('./services/turn-worker/turn-worker.ts')
       return everyTurnHandsOff(
         agentDispatcher.activeTurns(),
@@ -2265,14 +2278,10 @@ app
                   )
                 : undefined
             // The bubble's one-use append receipt, claimed once: a host that
-            // refuses the turn leaves the claim for the in-process run below.
-            let optimisticClaim: boolean | undefined
-            const claimOptimistic = (): boolean => {
-              optimisticClaim ??=
-                optimistic !== undefined &&
-                consumeProtectedPromptMessageAppend(senderId, projectId, threadId, optimistic.id)
-              return optimisticClaim
-            }
+            // refuses the turn leaves the claim for the in-process run below,
+            // and a turn refused outright gives it back for the next send.
+            const receipt = optimisticReceipt(senderId, projectId, threadId, optimistic?.id)
+            const claimOptimistic = receipt.claim
             const ranInHost = await runReviewedTurnInHost(projectId, threadId, rawPrompt, payload, {
               content: reviewedContent,
               history: protectedInputs.history,
@@ -2282,6 +2291,10 @@ app
                 : {}),
               ...(preserveOptimisticDisplay ? { preserveOptimisticDisplay: true as const } : {}),
               ...(attachments !== undefined ? { attachments } : {}),
+            }).catch((error: unknown) => {
+              if (error instanceof TurnRefusedInWindow || error instanceof AgentTurnBusyError)
+                receipt.release()
+              throw error
             })
             if (!ranInHost) {
               await agentDispatcher.dispatch({

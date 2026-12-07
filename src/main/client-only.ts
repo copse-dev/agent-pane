@@ -36,6 +36,14 @@ export function clientOnlyMode(): boolean {
 export const CLIENT_ONLY_THREAD_PROMPT_REFUSAL =
   "This window can't start or message another chat yet. Open the chat in the Copse app to continue."
 
+const SCHEDULES_ONLY_IN_APP = 'schedules run only in the Copse app for now'
+
+/**
+ * What a client-only window answers Run now on a schedule: the run's thread
+ * would be made and then never run, as no schedule runs in this process.
+ */
+export const CLIENT_ONLY_RUN_NOW_REFUSAL = `This window can't run a schedule: ${SCHEDULES_ONLY_IN_APP}. Open the project in the Copse app to run it.`
+
 /**
  * Why a client-only window refuses a prompt that keeps its claims in this
  * process, in plain words for the window, or null for an ordinary prompt the
@@ -50,7 +58,6 @@ export function clientOnlyRunRefusal(kind: {
     return 'it was sent from your phone, and phone messages run only in the Copse app for now'
   if (kind.delegated)
     return 'it is a subthread another chat started, and subthreads run only in the Copse app for now'
-  if (kind.scheduled)
-    return 'it is a scheduled run, and schedules run only in the Copse app for now'
+  if (kind.scheduled) return `it is a scheduled run, and ${SCHEDULES_ONLY_IN_APP}`
   return null
 }

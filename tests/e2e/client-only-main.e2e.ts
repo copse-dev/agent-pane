@@ -84,7 +84,10 @@ describe('main as a client of the turn host only', function () {
   this.timeout(240_000)
   let fixtureDir = ''
 
-  before(async () => {
+  before(async function () {
+    // The turn host's pids are read from its log and signalled with POSIX
+    // signals; recorded in tests/e2e/exclusions.json.
+    if (process.platform === 'win32') this.skip()
     fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-client-only-'))
     // The native-alerts fixture quits the app as the menu's Quit does.
     writeE2eEnv({ COPSE_CLIENT_ONLY: '1', COPSE_E2E_NATIVE_ALERTS: fixtureDir })
@@ -140,15 +143,15 @@ describe('main as a client of the turn host only', function () {
   })
 
   it('runs a turn in the host, detaches on quit with no question, and finishes it once', async () => {
-    const refusedThreadId = await selectedThreadId()
     await browser.execute(async () => {
       await window.api.settings.set('browserToolsEnabled', false)
     })
-    // A fresh thread, so the refused prompt above does not share it.
+    // An empty thread, whatever ran before: the project's own while it is
+    // still empty, a new one once an earlier prompt went to that.
     await $('.project-new-thread-btn').click()
     await expect($('.chat-row.selected .chat-title')).toHaveText('New Thread')
+    await expect($$('.messages-list .msg-user')).toBeElementsArrayOfSize(0)
     const threadId = await selectedThreadId()
-    assert.notEqual(threadId, refusedThreadId)
     const scenario = await installMockScenario({
       title: 'Open work held across a quit',
       turns: [{ user: HOST_PROMPT, responses: [{ waitFor: 'after-quit', text: HOST_REPLY }] }],

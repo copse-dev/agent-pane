@@ -267,6 +267,8 @@ export class TurnHostLink {
   private olderHostGone: (() => void) | null = null
   /** The launch's start of the host, while it may still be booting. */
   private starting: Promise<unknown> | null = null
+  /** Starts the profile's host again once it has gone (a client-only app). */
+  private hostStarter: (() => Promise<unknown>) | null = null
 
   constructor(deps: TurnHostLinkDependencies) {
     this.deps = deps
@@ -292,6 +294,40 @@ export class TurnHostLink {
     void starting.then(() => {
       if (this.starting === starting) this.starting = null
     })
+  }
+
+  /**
+   * How to start the profile's host again. A client-only app has no turns of
+   * its own to fall back on, so a host that stopped is started again by the
+   * next turn rather than every later turn being refused.
+   */
+  restartHostWith(start: () => Promise<unknown>): void {
+    this.hostStarter = start
+  }
+
+  /**
+   * A client-only app's host before a turn: the launch's start awaited, or
+   * a host that has gone started again. Nothing to do while one answers, or
+   * while a host of another version still holds the line until it retires.
+   */
+  private async hostForTurn(): Promise<void> {
+    if (this.ready) return
+    // Asked again after the wait: another turn may have started it meanwhile.
+    if (
+      this.hostStarter !== null &&
+      !this.isStarting() &&
+      !(await this.ensureConnected()) &&
+      this.connection === null &&
+      !this.isStarting()
+    ) {
+      this.deps.log?.('[turn-host] the host is gone; starting it again')
+      this.startingHost(this.hostStarter())
+    }
+    if (this.starting !== null) await this.starting
+  }
+
+  private isStarting(): boolean {
+    return this.starting !== null
   }
 
   /** Whether a host of this app's version is on the line and takes turns. */
@@ -370,7 +406,7 @@ export class TurnHostLink {
         'it has a model allowance',
         'it has a model allowance, and the background process that runs chats does not keep allowances yet',
       )
-    if (this.deps.clientOnly === true && !this.ready && this.starting !== null) await this.starting
+    if (this.deps.clientOnly === true) await this.hostForTurn()
     if (!(await this.ensureConnected()))
       return this.inApp(
         threadId,
