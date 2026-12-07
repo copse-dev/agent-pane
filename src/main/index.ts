@@ -17,8 +17,11 @@ import {
   createTurnHostLink,
   startTurnHost,
   turnHostPath,
+  settleSshTurnsSetting,
+  turnsRunInHost,
   type TurnHostLaunchDependencies,
 } from './services/turn-host/turn-host-launch.ts'
+import { hostLockPath } from './services/turn-host/host-lock.ts'
 import {
   SCHEDULES_RUN_WHILE_CLOSED_SETTING,
   schedulesCanRunWhileClosed,
@@ -354,7 +357,7 @@ import { installStdioGuard, isLogSinkAlive } from './services/diagnostics/stdio-
 import { runWithDeadline } from './services/diagnostics/shutdown-deadline.ts'
 import { reportStartupBudget } from './services/diagnostics/startup-budget.ts'
 import { destroyAllTerminalSessions } from './services/exec/terminal-service.ts'
-import { getSetting } from './services/storage/settings.ts'
+import { getSetting, setSetting } from './services/storage/settings.ts'
 import { DEVELOPER_MODE_SETTING } from '@shared/developer-mode.ts'
 import {
   hasBackgroundProcessRecord,
@@ -372,6 +375,7 @@ import {
   setForeignBackgroundProcessStopper,
 } from './services/exec/supervised-background-process.ts'
 import type { HostTaskCall, HostTaskCallResult } from './services/turn-host/host-task-supervisor.ts'
+import { HostTaskRecords, type HostTaskOwner } from './services/turn-host/host-task-records.ts'
 import {
   backgroundCompletionPrompt,
   setBackgroundCompletionWakeHandler,
@@ -578,38 +582,13 @@ let quitHandsOff = false
 /** The user chose this quit: not a signal, a fault, or a close nobody answered. */
 let quitAttended = false
 
-/** Tasks whose background command a turn host runs (H7), by project and task id. */
-const hostTaskIds = new Set<string>()
-const hostTaskKey = (task: { projectId: string; taskId: string }): string =>
-  `${task.projectId}\0${task.taskId}`
-const isHostTask = (task: { projectId: string; taskId: string }): boolean =>
-  hostTaskIds.has(hostTaskKey(task))
-
-/** A host turn's call on the app's task supervisor, for a command the host runs. */
-async function runHostTaskCall(call: HostTaskCall): Promise<HostTaskCallResult> {
-  try {
-    await taskSupervisor.start()
-    if (call.op === 'adopt') {
-      const task = await taskSupervisor.adoptRunning(call.input, call.processHandle)
-      hostTaskIds.add(hostTaskKey(task))
-      return { task }
-    }
-    // Only tasks a host adopted: a host does not settle the app's own.
-    if (!isHostTask(call)) return { error: 'The task is not one a turn host runs.' }
-    switch (call.op) {
-      case 'complete':
-        return {
-          task: await taskSupervisor.completeExternal(call.projectId, call.taskId, call.resultRef),
-        }
-      case 'fail':
-        return { task: await taskSupervisor.failExternal(call.projectId, call.taskId, call.reason) }
-      case 'cancel':
-        return { task: await taskSupervisor.cancel(call.projectId, call.taskId) }
-    }
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) }
-  }
-}
+/** Background commands a turn host runs, whose task records this app keeps (H6). */
+const hostTasks = new HostTaskRecords(taskSupervisor, async (op, task) => {
+  const hostLink = attachedHostLink()
+  if (!hostLink || task.processHandleId === undefined) return null
+  return (await hostLink.process(op, task.processHandleId, task))?.ok ?? null
+})
+const isHostTask = (task: { projectId: string; taskId: string }): boolean => hostTasks.has(task)
 
 /** Quit without asking: a signal or a fault has nobody to answer the prompt. */
 function quitUnattended(): void {
@@ -1182,13 +1161,20 @@ app
       onInstructionActivation: recordForeignNestedActivation,
       // A host turn's subthread start or peer prompt: this window submits it.
       sendThreadPrompt,
-      // A host turn's background commands keep their task records here (H7).
-      callTaskSupervisor: runHostTaskCall,
+      // A host turn's background commands keep their task records here (H6).
+      callTaskSupervisor: (call: HostTaskCall, owner: HostTaskOwner): Promise<HostTaskCallResult> =>
+        hostTasks.call(call, owner),
     }
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.
     scheduleHostLaunch = launch
-    if (getSetting<unknown>('turnsRunInHost', false) === true) {
+    const hostedTurns = turnsRunInHost(getSetting)
+    // SSH workers' own switch, from what the one switch meant before. Not
+    // awaited: the window asks for settings before the handlers below exist.
+    const sshTurns = settleSshTurnsSetting(getSetting, setSetting, (error: unknown) => {
+      console.warn('[ssh-worker] could not record whether SSH hosts run turns:', error)
+    })
+    if (hostedTurns) {
       const hostedLaunch = {
         ...launch,
         onUnfollowedChunk: ({
@@ -1218,21 +1204,25 @@ app
           : await sshTurnHosts.releaseAgent(onHost.hostId, threadId)
       })
       // An SSH project's turns run on its host's worker, which keeps the
-      // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
-      sshTurnHosts = createSshTurnHosts(
-        hostedLaunch,
-        (message) => {
-          foreignTurnDependencies.deliver?.(message)
-        },
-        (projectId, threadId) => foreignTurnDependencies.repaint({ projectId, threadId }),
-      )
-      // Turns a host kept running after this app last stopped wait for it,
-      // rather than being continued here (R3 step 5).
-      sshTurnsAtLaunch = awaitSshHostTurnsAtLaunch(sshTurnHosts, storageGet('projects')).catch(
-        (error: unknown) => {
-          console.warn('[ssh-worker] could not look for turns left on SSH hosts:', error)
-        },
-      )
+      // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3), when
+      // its own switch is on.
+      if (sshTurns) {
+        const onSshHosts = createSshTurnHosts(
+          hostedLaunch,
+          (message) => {
+            foreignTurnDependencies.deliver?.(message)
+          },
+          (projectId, threadId) => foreignTurnDependencies.repaint({ projectId, threadId }),
+        )
+        sshTurnHosts = onSshHosts
+        // Turns a host kept running after this app last stopped wait for it,
+        // rather than being continued here (R3 step 5).
+        sshTurnsAtLaunch = awaitSshHostTurnsAtLaunch(onSshHosts, storageGet('projects')).catch(
+          (error: unknown) => {
+            console.warn('[ssh-worker] could not look for turns left on SSH hosts:', error)
+          },
+        )
+      }
       // The host re-reads the profile before its next turn once the app wrote
       // it; one notice for every write made in the same tick.
       let profileNoticePending = false
@@ -1246,6 +1236,17 @@ app
       })
       // Never awaited: turns run in main until the host answers.
       const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
+      // After an update the old host may stay a while for its commands, past
+      // the wait above: once it has gone, reach or start one of this version.
+      link.whenOlderHostGone(() => {
+        void connectOrStartTurnHost(link, hostedLaunch).then((connected) => {
+          if (connected) hostTasks.recheck()
+        })
+      })
+      // Tasks whose startup question the host's line dropped: asked again.
+      void hostStarted.then((connected) => {
+        if (connected) hostTasks.recheck()
+      })
       // What the host ran while the app was closed is saved before a schedule is read.
       getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
       // Only a host already running can hold the phones' port: not one this launch starts.
@@ -1267,18 +1268,21 @@ app
       }
     }
     if (
-      getSetting<unknown>('turnsRunInHost', false) !== true &&
+      !hostedTurns &&
       ((schedulesCanRunWhileClosed() &&
         getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true) ||
         (mobileCanStayConnectedWhileClosed() &&
           getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true) ||
-        existsSync(keptStoreWritesPath(app.getPath('userData'))))
+        existsSync(keptStoreWritesPath(app.getPath('userData'))) ||
+        existsSync(hostLockPath(app.getPath('userData'))))
     ) {
       // A host left running to fire schedules while the app was closed
-      // (docs/plans/harness-worker-roadmap.md, R6 step 2): attach, so it hands
-      // over what its runs wrote and leaves the schedules to this app. Turns
+      // (docs/plans/harness-worker-roadmap.md, R6 step 2), or one still
+      // running turns or background commands from before the switch was
+      // turned off: attach, so it hands over what its runs wrote, leaves the
+      // schedules to this app, and keeps its commands' tasks (H6). Turns
       // still run here; nothing is started when no host answers. A profile
-      // that never turned the switch on, and has nothing kept, never connects.
+      // with none of these never connects.
       const link = createTurnHostLink(launch)
       // Set before it connects: a run it reports at once is followed on it.
       scheduleHostLink = link
@@ -1530,21 +1534,10 @@ app
     disposeBackgroundProcessSupervisor = installBackgroundProcessSupervisor(taskSupervisor, {
       // A host turn's command carries on through a quit that keeps its turns.
       survivesShutdown: (task) => isHostTask(task) && quitHandsOff && !quitInstallsUpdate(),
-      // After a relaunch, a command a host still runs keeps its task running.
-      isAlive: async (task) => {
-        const hostLink = attachedHostLink()
-        if (!hostLink || task.processHandleId === undefined) return false
-        const answer = await hostLink.process('alive', task.processHandleId, task)
-        if (answer?.ok !== true) return false
-        hostTaskIds.add(hostTaskKey(task))
-        return true
-      },
+      // After a relaunch, a command a host still holds keeps its task running.
+      isAlive: (task) => hostTasks.isAlive(task),
     })
-    setForeignBackgroundProcessStopper(async (task) => {
-      const hostLink = attachedHostLink()
-      if (!hostLink || !isHostTask(task) || task.processHandleId === undefined) return false
-      return (await hostLink.process('stop', task.processHandleId, task))?.ok === true
-    })
+    setForeignBackgroundProcessStopper((task) => hostTasks.stop(task))
     setForeignBackgroundProcessLogsReader(async (processId, owner) => {
       const hostLink = attachedHostLink()
       if (!hostLink?.ready) return null
@@ -1784,6 +1777,8 @@ app
       // the turn as running. `ended` comes after that write: paint it again.
       if (ranInHost) {
         agentDispatcher.forgetHistory(projectId, threadId)
+        // The host has let the thread go: it is no longer running anywhere.
+        await foreignTurns.ended(threadId)
         await foreignTurnDependencies.repaint({ projectId, threadId }).catch((error: unknown) => {
           console.warn('[turn-host] could not repaint a finished host turn:', error)
         })
@@ -2977,7 +2972,7 @@ let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
  * closed (R7 step 1), or once none answered.
  */
 const mobileHostAnswered = Promise.withResolvers<undefined>()
-/** SSH projects' turn hosts, when `turnsRunInHost` is on. */
+/** SSH projects' turn hosts, when `sshTurnsRunOnHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
 let sshTurnsAtLaunch: Promise<void> = Promise.resolve()

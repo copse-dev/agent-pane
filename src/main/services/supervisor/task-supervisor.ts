@@ -639,15 +639,19 @@ export class TaskSupervisor {
     tasks: readonly SupervisedTaskMeta[],
   ): Promise<ReadonlyMap<string, boolean>> {
     const live = new Map<string, boolean>()
-    for (const task of tasks) {
-      const isAlive = this.externalLifetimes.get(task.handler)?.isAlive
-      if (task.state !== 'running' || !task.processHandleId || !isAlive) continue
-      try {
-        if (await isAlive(task)) live.set(task.processHandleId, true)
-      } catch (error) {
-        this.onError(error)
-      }
-    }
+    // Asked together: each may wait on another process to answer.
+    await Promise.all(
+      tasks.map(async (task) => {
+        const isAlive = this.externalLifetimes.get(task.handler)?.isAlive
+        const handle = task.processHandleId
+        if (task.state !== 'running' || !handle || !isAlive) return
+        try {
+          if (await isAlive(task)) live.set(handle, true)
+        } catch (error) {
+          this.onError(error)
+        }
+      }),
+    )
     return live
   }
 

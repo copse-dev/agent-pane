@@ -3,7 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { describe, it } from 'node:test'
 import type { Thread } from '@shared/types/thread.ts'
 import type { HostDispatchRecord } from './host-dispatch-record.ts'
-import type { AppToHost, HostToApp, TurnHostConnection } from './turn-host-protocol.ts'
+import {
+  TURN_HOST_PROTOCOL,
+  type AppToHost,
+  type HostToApp,
+  type TurnHostConnection,
+} from './turn-host-protocol.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
 import { createAutomationBudget } from '../automations/automation-budget.ts'
 import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
@@ -34,6 +39,7 @@ class FakeHost {
   connections = 0
   reachable = true
   pid = 4242
+  protocol = TURN_HOST_PROTOCOL
   capabilities: WorkerCapabilities | undefined = {
     roles: ['turns'],
     models: { chatgptPlan: false, externalAgents: false, remoteAgents: false },
@@ -61,7 +67,7 @@ class FakeHost {
             onMessage({
               t: 'hello',
               version: VERSION,
-              protocol: 2,
+              protocol: this.protocol,
               pid: this.pid,
               capabilities: this.capabilities,
             })
@@ -759,6 +765,46 @@ describe('TurnHostLink', () => {
     )
   })
 
+  it('asks a host of another version, still on the line, about its own commands', async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'process') reply({ t: 'process-result', id: message.id, ok: true })
+    }
+    // An update: the host still running is the old version, retiring.
+    const { link: line } = link(host, { version: '2.0.0' })
+    assert.equal(await line.ensureConnected(), false)
+    const owner = { projectId: 'p1', threadId: 't1' }
+    assert.equal((await line.process('alive', 'proc-1', owner))?.ok, true)
+  })
+
+  it('says when a host of another version has left the line, and only then', async () => {
+    const older = new FakeHost()
+    const { link: line } = link(older, { version: '2.0.0' })
+    let gone = 0
+    line.whenOlderHostGone(() => (gone += 1))
+    assert.equal(await line.ensureConnected(), false)
+    older.drop()
+    assert.equal(gone, 1, 'the retired host left: time to reach a host of this version')
+
+    const same = new FakeHost()
+    const { link: other } = link(same)
+    other.whenOlderHostGone(() => (gone += 1))
+    assert.ok(await other.ensureConnected())
+    same.drop()
+    assert.equal(gone, 1, 'a host of this version dropping is not that')
+  })
+
+  it('asks a host that speaks another line nothing', async () => {
+    const host = new FakeHost()
+    host.protocol = TURN_HOST_PROTOCOL - 1
+    host.respond = (message, reply): void => {
+      if (message.t === 'process') reply({ t: 'process-result', id: message.id, ok: true })
+    }
+    const { link: line } = link(host, { version: '2.0.0' })
+    assert.equal(await line.ensureConnected(), false)
+    assert.equal(await line.process('alive', 'proc-1', { projectId: 'p1', threadId: 't1' }), null)
+  })
+
   it("leaves a host turn's question with the host when no window can answer it", async () => {
     const host = new FakeHost()
     let asked = 0
@@ -902,6 +948,49 @@ describe('TurnHostLink', () => {
       result: { ok: true, queued: true },
     })
     assert.deepEqual(submitted, ['Check the build.'])
+  })
+
+  it('puts a prompt to the window only once the writes the host made before it are saved', async () => {
+    const host = new FakeHost()
+    const order: string[] = []
+    let finishWrite: () => void = () => undefined
+    const { link: line } = link(host, {
+      applyStoreWrite: () =>
+        new Promise<void>((resolve) => {
+          order.push('write started')
+          finishWrite = (): void => {
+            order.push('write saved')
+            resolve()
+          }
+        }),
+      sendThreadPrompt: (command) => {
+        order.push(`asked ${command.text}`)
+        return Promise.resolve({ ok: true, queued: false })
+      },
+    })
+    assert.ok(await line.ensureConnected())
+    const prompt = (id: string, text: string) =>
+      ({
+        t: 'thread-prompt',
+        id,
+        projectId: 'p1',
+        threadId: 't1',
+        command: { sourceThreadId: 't1', projectId: 'p1', thread: childThread, text },
+      }) as const
+    // A subthread's owner record, then the prompt that the window checks against it.
+    host.say({ t: 'store-write', store: 'settings', changes: [{ key: 'k', value: 1 }] })
+    host.say(prompt('q1', 'first'))
+    // One the host takes down before it was asked is never asked.
+    host.say(prompt('q2', 'withdrawn'))
+    // A window that attached meanwhile has the host replay both: still one each.
+    host.say(prompt('q1', 'first'))
+    host.say(prompt('q2', 'withdrawn'))
+    host.say({ t: 'approval-cancel', id: 'q2' })
+    await settle()
+    assert.deepEqual(order, ['write started'])
+    finishWrite()
+    await settle()
+    assert.deepEqual(order, ['write started', 'write saved', 'asked first'])
   })
 
   it("mirrors a host turn's live command output to the terminal pane", async () => {
