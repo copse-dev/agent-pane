@@ -87,6 +87,15 @@ export class ShellCalls {
     return this.state.kind === 'ready'
   }
 
+  /**
+   * Whether a request made now may still be answered: the shell has said
+   * hello, or is attached and still due to (a request waits for the hello or
+   * its deadline).
+   */
+  get mayAnswer(): boolean {
+    return this.state.kind === 'ready' || this.state.kind === 'waiting'
+  }
+
   /** Feed one decoded message from the shell. Returns whether it was an answer or hello. */
   receive(message: ShellInMessage): boolean {
     if (message.op === 'hello') {
@@ -155,6 +164,14 @@ export class ShellCalls {
   }
 
   private hello(protocol: number): void {
+    // A shell that missed the deadline but then says hello in this version is
+    // taken at its word: requests made before then have already cancelled.
+    const late = this.state.kind === 'unsupported' && this.state.protocol === null
+    if (late && protocol === SHELL_PROTOCOL_VERSION) {
+      this.log('[shell-link] the shell said hello after the deadline: native dialogs from now on')
+      this.become({ kind: 'ready' })
+      return
+    }
     if (this.state.kind !== 'waiting') return
     if (protocol !== SHELL_PROTOCOL_VERSION) {
       this.log(

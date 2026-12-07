@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it, mock } from 'node:test'
 import { showMessageBox, type MessageBoxWindow } from './message-box.ts'
-import { ShellCalls } from '../shell-calls.ts'
+import { SHELL_HELLO_DEADLINE_MS, ShellCalls } from '../shell-calls.ts'
 import { createShellHost } from '../shell-host.ts'
 import { SHELL_PROTOCOL_VERSION, type ShellOutMessage } from '../shell-link.ts'
 
@@ -51,8 +51,8 @@ describe('the shim message box with no shell to answer it', () => {
   })
 })
 
-/** A shell on the line that said hello, and the confirms it was sent. */
-function shellOnTheLine(): {
+/** A shell on the line that said hello (or, with `hello: false`, has yet to), and the confirms it was sent. */
+function shellOnTheLine({ hello = true } = {}): {
   calls: ShellCalls
   sent: ShellOutMessage[]
   shell: Parameters<typeof showMessageBox>[1]
@@ -65,7 +65,7 @@ function shellOnTheLine(): {
       sent.push(message)
     },
   })
-  calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+  if (hello) calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
   const window = {
     id: 3,
     visible: true,
@@ -95,6 +95,31 @@ async function lastConfirmId(sent: readonly ShellOutMessage[]): Promise<number> 
   assert.ok(confirm?.op === 'confirm')
   return confirm.id
 }
+
+describe('the shim message box while the shell has yet to say hello', () => {
+  it('asks once the shell says hello, rather than declining a dialog raised at startup', async () => {
+    const { calls, sent, shell, window } = shellOnTheLine({ hello: false })
+    const answer = showMessageBox([window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(sent.length, 0, 'nothing is sent before hello')
+    calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+    calls.receive({ op: 'confirm-answer', id: await lastConfirmId(sent), response: 0 })
+    assert.deepEqual(await answer, { response: 0, checkboxChecked: false })
+  })
+
+  it('answers Cancel when the hello deadline passes without one', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const { sent, shell, window } = shellOnTheLine({ hello: false })
+      const answer = showMessageBox([window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)
+      mock.timers.tick(SHELL_HELLO_DEADLINE_MS)
+      assert.deepEqual(await answer, { response: 1, checkboxChecked: false })
+      assert.equal(sent.length, 0)
+    } finally {
+      mock.timers.reset()
+    }
+  })
+})
 
 describe('the shim message box with a shell on the line', () => {
   it("asks the shell's OS dialog, with the dialog's own buttons, and returns what was pressed", async () => {

@@ -63,12 +63,44 @@ describe('requests to the shell', () => {
       assert.equal(await calls.request(CONFIRM), null, 'and every request after')
       assert.deepEqual(sent, [])
       assert.match(logged.join('\n'), /never said hello/)
-      // A hello that comes too late changes nothing.
-      calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+      // A hello of another version that comes too late changes nothing.
+      calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION + 1 })
       assert.equal(calls.ready, false)
     } finally {
       mock.timers.reset()
     }
+  })
+
+  it('takes a late hello in this version from then on, leaving what it cancelled cancelled', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const { calls, sent, logged } = line()
+      const early = calls.request(CONFIRM)
+      assert.equal(calls.mayAnswer, true, 'a request may still be answered before the deadline')
+      mock.timers.tick(5_000)
+      assert.equal(await early, null)
+      assert.equal(calls.mayAnswer, false)
+      calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+      assert.equal(calls.ready, true)
+      assert.match(logged.join('\n'), /after the deadline/)
+      const late = calls.request(CONFIRM)
+      assert.deepEqual(sent, [{ ...CONFIRM, id: 1 }])
+      calls.receive({ op: 'confirm-answer', id: 1, response: 0 })
+      assert.deepEqual(await late, { op: 'confirm-answer', id: 1, response: 0 })
+    } finally {
+      mock.timers.reset()
+    }
+  })
+
+  it('takes no late hello once the shell has named another version, or gone', () => {
+    const other = line()
+    other.calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION + 1 })
+    other.calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+    assert.equal(other.calls.ready, false)
+    const gone = line()
+    gone.calls.closed()
+    gone.calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+    assert.equal(gone.calls.ready, false)
   })
 
   it('settles as a cancel when the shell speaks another protocol', async () => {

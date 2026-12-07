@@ -6,7 +6,8 @@ import type { ShellHost } from '../shell-host.ts'
  * "Native confirmations stay native"). The shell's OS dialog answers it, and
  * only that: nothing the renderer sends reaches this code.
  *
- * It fails closed. With no shell to show the dialog, a window that is gone or
+ * It fails closed. With no shell to show the dialog (or none that said hello
+ * by the deadline), a window that is gone or
  * not visible, a shell that cannot show it or exits before the user answers,
  * or a call aborted through its `signal`, the answer is the dialog's own
  * `cancelId`, the button Electron reports when the user dismisses it. A dialog
@@ -51,7 +52,9 @@ export async function showMessageBox(
   const buttons = options.buttons ?? []
   if (cancelId === undefined || cancelId >= Math.max(buttons.length, 1)) throw new Error(DECLINED)
   const cancel = { response: cancelId, checkboxChecked: false }
-  if (shell === null || !shell.host.available || options.signal?.aborted === true) return cancel
+  // A shell still due to say hello is waited for (up to the hello deadline), so a
+  // dialog raised as the app starts is asked rather than declined.
+  if (shell === null || !shell.host.mayAnswer || options.signal?.aborted === true) return cancel
   const window = args.length > 1 ? shell.windowOf(args[0]) : null
   // Only a dialog over a window the user can see: never one shown for a hidden window.
   if (window === null || window.isDestroyed() || !window.isVisible()) return cancel

@@ -33,6 +33,8 @@ export interface SaveDialogOptions {
 export interface ShellHost {
   /** Whether a shell that speaks this protocol is on the line. */
   readonly available: boolean
+  /** Whether a dialog asked for now may still be answered: the shell said hello, or may yet. */
+  readonly mayAnswer: boolean
   /** The button pressed in a native message box, or `cancelId` whenever none could be. */
   confirm(winId: number, options: ConfirmOptions): Promise<number>
   /** The chosen paths, or null for a cancel. */
@@ -65,6 +67,9 @@ export function createShellHost(calls: ShellCalls): ShellHost & {
   return {
     get available(): boolean {
       return calls.ready
+    },
+    get mayAnswer(): boolean {
+      return calls.mayAnswer
     },
     async confirm(winId, options): Promise<number> {
       const answer = await calls.request({ op: 'confirm', winId, ...options })
