@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { answerMessageBoxWithoutShell } from './message-box.ts'
+import { showMessageBox, type MessageBoxWindow } from './message-box.ts'
+import { ShellCalls } from '../shell-calls.ts'
+import { createShellHost } from '../shell-host.ts'
+import { SHELL_PROTOCOL_VERSION, type ShellOutMessage } from '../shell-link.ts'
+
+/** No shell on the line at all. */
+const answerMessageBoxWithoutShell = (
+  args: readonly unknown[],
+): ReturnType<typeof showMessageBox> => showMessageBox(args, null)
 import {
   confirmationPageDialog,
   mobileConnectedWhileClosedDialog,
@@ -40,5 +48,122 @@ describe('the shim message box with no shell to answer it', () => {
     )
     await assert.rejects(answerMessageBoxWithoutShell([{}, 'not options']))
     await assert.rejects(answerMessageBoxWithoutShell([]))
+  })
+})
+
+/** A shell on the line that said hello, and the confirms it was sent. */
+function shellOnTheLine(): {
+  calls: ShellCalls
+  sent: ShellOutMessage[]
+  shell: Parameters<typeof showMessageBox>[1]
+  window: MessageBoxWindow & { visible: boolean; destroyed: boolean }
+} {
+  const sent: ShellOutMessage[] = []
+  const calls = new ShellCalls({
+    attached: true,
+    send: (message): void => {
+      sent.push(message)
+    },
+  })
+  calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+  const window = {
+    id: 3,
+    visible: true,
+    destroyed: false,
+    isVisible(): boolean {
+      return this.visible
+    },
+    isDestroyed(): boolean {
+      return this.destroyed
+    },
+  }
+  return {
+    calls,
+    sent,
+    window,
+    shell: {
+      host: createShellHost(calls),
+      windowOf: (value) => (value === window ? window : null),
+    },
+  }
+}
+
+/** The id of the last confirm sent, once it has been. */
+async function lastConfirmId(sent: readonly ShellOutMessage[]): Promise<number> {
+  await new Promise((resolve) => setImmediate(resolve))
+  const confirm = sent.findLast((message) => message.op === 'confirm')
+  assert.ok(confirm?.op === 'confirm')
+  return confirm.id
+}
+
+describe('the shim message box with a shell on the line', () => {
+  it("asks the shell's OS dialog, with the dialog's own buttons, and returns what was pressed", async () => {
+    const { calls, sent, shell, window } = shellOnTheLine()
+    const answer = showMessageBox([window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)
+    const id = await lastConfirmId(sent)
+    assert.deepEqual(sent.at(-1), {
+      op: 'confirm',
+      id,
+      winId: 3,
+      type: 'warning',
+      message: SCHEDULES_RUN_WHILE_CLOSED_DIALOG.message,
+      detail: SCHEDULES_RUN_WHILE_CLOSED_DIALOG.detail,
+      buttons: ['Keep running', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+    })
+    calls.receive({ op: 'confirm-answer', id, response: 0 })
+    assert.deepEqual(await answer, { response: 0, checkboxChecked: false })
+  })
+
+  it('answers Cancel when the shell exits with the dialog open', async () => {
+    const { calls, sent, shell, window } = shellOnTheLine()
+    const answer = showMessageBox([window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)
+    await lastConfirmId(sent)
+    calls.closed()
+    assert.equal((await answer).response, 1)
+  })
+
+  it('answers Cancel, and asks nothing, for a hidden window or one given as no window', async () => {
+    const { sent, shell, window } = shellOnTheLine()
+    window.visible = false
+    assert.equal(
+      (await showMessageBox([window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)).response,
+      1,
+    )
+    assert.equal((await showMessageBox([SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)).response, 1)
+    assert.equal((await showMessageBox([{}, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)).response, 1)
+    assert.deepEqual(
+      sent.filter((message) => message.op === 'confirm'),
+      [],
+    )
+  })
+
+  it('answers Cancel when the window goes, or the call is aborted, before the answer', async () => {
+    const gone = shellOnTheLine()
+    const answer = showMessageBox([gone.window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], gone.shell)
+    const id = await lastConfirmId(gone.sent)
+    gone.window.destroyed = true
+    gone.calls.receive({ op: 'confirm-answer', id, response: 0 })
+    assert.equal((await answer).response, 1)
+
+    const aborted = shellOnTheLine()
+    const controller = new AbortController()
+    const pending = showMessageBox(
+      [aborted.window, { ...SCHEDULES_RUN_WHILE_CLOSED_DIALOG, signal: controller.signal }],
+      aborted.shell,
+    )
+    const abortedId = await lastConfirmId(aborted.sent)
+    controller.abort()
+    assert.equal((await pending).response, 1)
+    // A late answer settles nothing.
+    aborted.calls.receive({ op: 'confirm-answer', id: abortedId, response: 0 })
+  })
+
+  it('answers Cancel for a button the dialog does not have', async () => {
+    const { calls, sent, shell, window } = shellOnTheLine()
+    const answer = showMessageBox([window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)
+    calls.receive({ op: 'confirm-answer', id: await lastConfirmId(sent), response: 7 })
+    assert.equal((await answer).response, 1)
   })
 })
