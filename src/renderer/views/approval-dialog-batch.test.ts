@@ -31,6 +31,7 @@ interface EmitReq {
   rememberSubject?: string
   collapseDetails?: boolean
   approveOnceLabel?: string
+  protectedGrantReview?: boolean
   approveLabel?: string
   allowTurnTreeLease?: boolean
   turnTreeLeaseLabel?: string
@@ -96,6 +97,7 @@ function makeApi(): {
         rememberSubject: req.rememberSubject,
         collapseDetails: req.collapseDetails,
         approveOnceLabel: req.approveOnceLabel,
+        protectedGrantReview: req.protectedGrantReview,
         approveLabel: req.approveLabel,
         allowTurnTreeLease: req.allowTurnTreeLease,
         turnTreeLeaseLabel:
@@ -933,5 +935,27 @@ describe('approval dialog coalescing', () => {
     emit({ id: 'b' })
     // The delay counts from the first request, so the burst shares one timer.
     assert.equal(timers.length, 1)
+  })
+
+  it('offers review without selecting a desktop shell grant in the app renderer', () => {
+    emit({
+      id: 'protected-shell',
+      protectedGrantReview: true,
+      approveOnceLabel: 'Approve only this command',
+      allowRemember: true,
+      rememberLabel: 'Remember choice',
+      rememberDefault: true,
+      allowTurnTreeLease: true,
+      turnTreeLeaseDefault: true,
+    })
+    fireWindow()
+    fireSettle()
+    const review = Array.from(dialog.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Review permission',
+    )
+    assert.ok(review)
+    assert.equal(dialog.querySelectorAll('label:not([hidden]) input[type="checkbox"]').length, 0)
+    review.click()
+    assert.deepEqual(responses, [{ id: 'protected-shell', approved: true, remember: false }])
   })
 })

@@ -199,6 +199,9 @@ class AppShim extends EventEmitter {
 export const app = new AppShim()
 
 // ---------------------------------------------------------------------------
+// An Electron-only child view is not a Servo-sidecar capability.
+export const WebContentsView = undefined
+
 // webContents / BrowserWindow
 
 let nextWebContentsId = 1
