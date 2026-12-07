@@ -274,7 +274,9 @@ full access if containment fails. The separate **View → Open Full-Access Termi
 uses the existing confirmation and the normal login shell on approval. Linux retains its
 existing confirmation: its current writable sandbox can leave temporary mount points in the
 checkout while a terminal stays open. The existing prompts also apply to remote and other
-full-access terminals.
+full-access terminals. An explicit local-home console (for example, from Usage sign-in) asks
+once through the OS confirmation even if the project sandbox is unavailable. When unavailable,
+the dialog explains why. The decision applies only to that launch and is never remembered.
 
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client

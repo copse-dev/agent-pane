@@ -274,7 +274,7 @@ export interface TerminalPermissionOptions {
   sandboxPlatform?: boolean
   /** Recorded ASRT init failure, when there is one. Defaults to this session's. */
   sandboxFailure?: string
-  /** Use the same trusted decision the desktop caller needs for full local account access. */
+  /** The desktop caller must supply a main-owned native confirmation. Its answer is the entire decision. */
   confirmUnconfinedLocal?: (warning: string) => Promise<boolean>
 }
 

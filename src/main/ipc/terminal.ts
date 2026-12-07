@@ -28,6 +28,8 @@ import {
   type TerminalSessionMeta,
 } from '../services/exec/terminal-service.ts'
 
+import { authorizeTerminalOpening } from './terminal-consent.ts'
+
 const terminalCreateSchema = z.tuple([
   z.number().int().min(1).max(500),
   z.number().int().min(1).max(200),
@@ -138,53 +140,41 @@ export function initTerminal(win: BrowserWindow): () => void {
             : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
           approveLabel: 'Open terminal',
         })
-      const confirmedLocal: { root: string | null } = { root: null }
-      const permitted = await ensureTerminalPermitted(
-        explicitLocalRoot === null
-          ? { projectRoot }
-          : {
-              projectRoot,
-              remoteTarget: false,
-              confirmUnconfinedLocal: async (warning): Promise<boolean> => {
-                if (!(await confirmFullAccountAccess(explicitLocalRoot, warning))) return false
-                confirmedLocal.root = explicitLocalRoot
-                return true
-              },
-            },
+      const { execution, confined } = await authorizeTerminalOpening(
+        { projectRoot, explicitLocalRoot },
+        {
+          checkGate: ensureTerminalPermitted,
+          confirmFullAccountAccess,
+          resolveExecution: () => resolveTerminalRoot(meta),
+          isConfined: (execution): boolean => {
+            // Renderer controls are not a trusted witness to a human gesture. A
+            // regular local pane gets a confined project shell; full account access
+            // still needs the existing native confirmation.
+            const fromNativeMenu =
+              meta.executionTarget !== 'local' &&
+              !!projectRoot &&
+              !resolveSshHostForWorkspaceRoot(projectRoot) &&
+              nativeTerminalIntent.consume(event.sender, {
+                projectId: meta.projectId,
+                threadId: meta.threadId,
+                root: execution.root,
+              })
+            // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
+            // PTY currently leaves write-deny mount points visible to Git on the
+            // host. Preserve Linux's existing confirmed terminal until its sandbox
+            // can keep those mounts out of the working tree.
+            return (
+              process.platform === 'darwin' &&
+              !fromNativeMenu &&
+              meta.executionTarget !== 'local' &&
+              !!projectRoot &&
+              !resolveSshHostForWorkspaceRoot(projectRoot) &&
+              !spawnRunsOnSshTarget(execution.root) &&
+              isProjectSandboxEnabled()
+            )
+          },
+        },
       )
-      if (!permitted) throw new Error('Terminal access was not approved')
-      const execution = await resolveTerminalRoot(meta)
-      // Renderer controls are not a trusted witness to a human gesture. A
-      // regular local pane gets a confined project shell; full account access
-      // still needs the existing native confirmation.
-      const fromNativeMenu =
-        meta.executionTarget !== 'local' &&
-        !!projectRoot &&
-        !resolveSshHostForWorkspaceRoot(projectRoot) &&
-        nativeTerminalIntent.consume(event.sender, {
-          projectId: meta.projectId,
-          threadId: meta.threadId,
-          root: execution.root,
-        })
-      // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
-      // PTY currently leaves write-deny mount points visible to Git on the
-      // host. Preserve Linux's existing confirmed terminal until its sandbox
-      // can keep those mounts out of the working tree.
-      const confined =
-        process.platform === 'darwin' &&
-        !fromNativeMenu &&
-        meta.executionTarget !== 'local' &&
-        !!projectRoot &&
-        !resolveSshHostForWorkspaceRoot(projectRoot) &&
-        !spawnRunsOnSshTarget(execution.root) &&
-        isProjectSandboxEnabled()
-      // Explicit local terminals always use this machine and its home directory.
-      // Count a protected decision for this exact path once, not once per gate.
-      if (!confined && execution.root !== confirmedLocal.root) {
-        if (!(await confirmFullAccountAccess(execution.root))) {
-          throw new Error('Terminal access was not confirmed')
-        }
-      }
       const create = async (): Promise<{
         sessionId: string
         checkoutMode: Awaited<ReturnType<typeof resolveTerminalRoot>>['checkoutMode']
