@@ -224,6 +224,15 @@ refusal, a lost answer, a dead host and a host of another version. An e2e under 
 ChatGPT-plan model, quits mid-turn with no dialog, relaunches, and finds the turn finished
 once.
 
+_As built:_ `src/main/client-only.ts` holds the mode. The sidecar turns it on before main
+loads; an e2e build turns it on with `COPSE_CLIENT_ONLY=1`. The refusal is
+`TurnRefusedInWindow`, shown as the window shows an SSH host's refusal (the thread goes idle
+and the reason shows as a toast). The browser check applies only in client-only mode: with the
+switch on, the app keeps sending such turns to the host as before. The browser tool is on by
+default, so a client-only window refuses every turn until it is turned off; the e2e's refusal
+is that one rather than a ChatGPT-plan model's, which the unit tests cover. Client-only main
+also asks no close question, since its quit stops nothing.
+
 ### 2. Background tasks in the host
 
 The task supervisor moves into the host: a host turn's background command gets its durable

@@ -179,7 +179,10 @@ export async function settleInterrupted(projectId: string, threadId: string): Pr
 /** The link to the profile's host, wired to its stores. */
 export function createTurnHostLink(
   deps: TurnHostLaunchDependencies,
-  /** A host elsewhere (an SSH host's worker) replaces how it is reached. */
+  /**
+   * A host elsewhere (an SSH host's worker) replaces how it is reached; a
+   * client-only app's link never places a turn in the app.
+   */
   elsewhere: Partial<
     Pick<
       TurnHostLinkDependencies,
@@ -191,6 +194,7 @@ export function createTurnHostLink(
       | 'sendThreadPrompt'
       | 'callTaskSupervisor'
       | 'askSsh'
+      | 'clientOnly'
     >
   > & {
     /**

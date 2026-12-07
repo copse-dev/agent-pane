@@ -31,6 +31,7 @@ import {
   startShellLink,
   type CreateWindowMessage,
 } from '../shell-link.ts'
+import { answerMessageBoxWithoutShell, type MessageBoxAnswer } from './message-box.ts'
 
 class ShimEvent {
   defaultPrevented = false
@@ -538,8 +539,9 @@ export const dialog = {
     Promise.resolve({ canceled: true, filePaths: [] }),
   showSaveDialog: (): Promise<{ canceled: boolean; filePath?: string }> =>
     Promise.resolve({ canceled: true }),
-  showMessageBox: (): Promise<{ response: number; checkboxChecked: boolean }> =>
-    Promise.resolve({ response: 0, checkboxChecked: false }),
+  // No OS dialog answers yet: the dialog's cancel button, never its approve one.
+  showMessageBox: (...args: unknown[]): Promise<MessageBoxAnswer> =>
+    answerMessageBoxWithoutShell(args),
   showErrorBox: (title: string, content: string): void => {
     console.error(`[electron-shim] dialog.showErrorBox: ${title}: ${content}`)
   },

@@ -1,0 +1,29 @@
+/**
+ * Client-only main (`docs/plans/desktop-shell-client.md`, step 1).
+ *
+ * In this mode the process is only a client of the profile's resident turn
+ * host: every turn goes to the host, a turn the host will not take is refused
+ * in the window rather than run here, nothing continues an interrupted turn or
+ * hands one off at quit, and quitting always detaches.
+ *
+ * The desktop shell's sidecar turns it on before main loads. An e2e build can
+ * turn it on under Electron with `COPSE_CLIENT_ONLY=1`, so the mode is tested
+ * with the existing suite; a release build compiles that out.
+ */
+
+let enabled = false
+
+/** Run main as a client of the turn host from now on. */
+export function enableClientOnly(): void {
+  enabled = true
+}
+
+/** Whether main runs as a client of the turn host only. */
+export function clientOnlyMode(): boolean {
+  if (enabled) return true
+  return (
+    __COPSE_TEST_SCENARIOS__ &&
+    process.env['COPSE_E2E'] === '1' &&
+    process.env['COPSE_CLIENT_ONLY'] === '1'
+  )
+}

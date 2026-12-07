@@ -29,10 +29,12 @@ import {
 import {
   NO_CAPABILITIES,
   turnCannotRunOn,
+  turnRefusalInWindow,
   type TurnNeeds,
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
 import { isAcpModel } from '@shared/acp.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 
 /**
  * The app's end of the line to the resident turn host
@@ -49,6 +51,9 @@ import { isAcpModel } from '@shared/acp.ts'
  * assuming, always by asking the host again or reading the thread's dispatch
  * record. A turn the app cannot place either way counts as `host`, and the
  * follower settles the thread interrupted, so it is never run twice.
+ *
+ * A client-only app (`client-only.ts`) has no `app`: a turn it would place
+ * there is refused instead, with `TurnRefusedInWindow` saying why.
  */
 
 export type TurnPlacement = 'host' | 'app'
@@ -56,6 +61,11 @@ export type TurnPlacement = 'host' | 'app'
 export interface TurnHostLinkDependencies {
   /** This app's version; the host must match it to be sent turns. */
   version: string
+  /**
+   * The app never runs a turn itself (`desktop-shell-client.md`, decision 2):
+   * a turn the host will not take, or cannot be asked about, is refused.
+   */
+  clientOnly?: boolean
   /** How long a new line waits for the host's hello (tests shorten it). */
   helloTimeoutMs?: number
   /** Open a line to the profile's host; null when nothing answers. */
@@ -308,26 +318,39 @@ export class TurnHostLink {
     needs: TurnNeeds,
     keys?: HostKeyLease,
   ): Promise<TurnPlacement> {
-    if (await hasAutomationBudget(projectId, threadId)) {
-      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: it has a model allowance`)
-      return 'app'
-    }
-    if (!(await this.ensureConnected())) return 'app'
-    const cannot = turnCannotRunOn(this.host?.capabilities ?? NO_CAPABILITIES, needs)
-    if (cannot !== null) {
-      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: ${cannot}`)
-      return 'app'
-    }
+    if (await hasAutomationBudget(projectId, threadId))
+      return this.inApp(
+        threadId,
+        'it has a model allowance',
+        'it runs under a model allowance, which only the Copse app keeps',
+      )
+    if (!(await this.ensureConnected()))
+      return this.inApp(
+        threadId,
+        'no host of this version answered',
+        this.host?.matches === false
+          ? 'the background process that runs chats is from another version of Copse'
+          : 'the background process that runs chats is not answering',
+      )
+    const capabilities = this.host?.capabilities ?? NO_CAPABILITIES
+    const cannot = turnCannotRunOn(capabilities, needs)
+    if (cannot !== null)
+      return this.inApp(threadId, cannot, turnRefusalInWindow(capabilities, needs))
+    // A client-only app also refuses what the host would quietly run without.
+    const lacks = this.deps.clientOnly === true ? turnRefusalInWindow(capabilities, needs) : null
+    if (lacks !== null) return this.inApp(threadId, lacks, lacks)
     // One process holds a thread's external agent (`acp-session-owner.ts`).
     if (
       typeof needs.model === 'string' &&
       isAcpModel(needs.model) &&
       this.deps.releaseLocalAgent !== undefined &&
       !(await this.deps.releaseLocalAgent(threadId))
-    ) {
-      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: its agent still works here`)
-      return 'app'
-    }
+    )
+      return this.inApp(
+        threadId,
+        'its agent still works here',
+        'its coding agent is still busy in this window',
+      )
     const id = (this.deps.createId ?? randomUUID)()
     const ended = Promise.withResolvers<undefined>()
     const placed = Promise.withResolvers<TurnPlacement>()
@@ -356,7 +379,24 @@ export class TurnHostLink {
     const placement = await placed.promise
     if (placement === 'host') await ended.promise
     this.pending.delete(id)
-    return placement
+    // Refused, or provably never run: a client-only app runs it nowhere.
+    return placement === 'app' && this.deps.clientOnly === true
+      ? this.inApp(threadId, 'the host did not run it', null)
+      : placement
+  }
+
+  /**
+   * Place a turn in the app, which runs it in main. A client-only app never
+   * does: it refuses the turn with `inWindow`, the reason in plain words (or
+   * none), and the window shows it.
+   */
+  private inApp(threadId: string, why: string, inWindow: string | null): 'app' {
+    if (this.deps.clientOnly === true) {
+      this.deps.log?.(`[turn-host] thread ${threadId} is refused in the window: ${why}`)
+      throw new TurnRefusedInWindow(inWindow)
+    }
+    this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: ${why}`)
+    return 'app'
   }
 
   /** Threads with a turn this app sent the host that has not ended. */

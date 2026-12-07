@@ -11,6 +11,7 @@ import { createCloseGate } from './close-gate.ts'
 import { isWindowDetached } from '../windows/window-detach.ts'
 import { getSetting } from './storage/settings.ts'
 import { continuesTurnsAfterQuit } from './turn-worker/turn-worker-launch.ts'
+import { clientOnlyMode } from '../client-only.ts'
 
 /**
  * Guards closing the app while an agent is still working.
@@ -76,10 +77,12 @@ export function setQuitHandOffCheck(check: () => Promise<boolean>): void {
 }
 
 // Before the renderer is wired up there is nobody to object, so the gate asks a
-// question that answers itself.
-const gate = createCloseGate({
-  requestConfirmation: () => requestConfirm?.() ?? Promise.resolve(true),
-})
+// question that answers itself. A client-only app's turns all run in the turn
+// host and its quit always detaches them (`desktop-shell-client.md`, decision
+// 3), so closing it stops nothing and asks nothing.
+const ask = (): Promise<boolean> =>
+  clientOnlyMode() ? Promise.resolve(true) : (requestConfirm?.() ?? Promise.resolve(true))
+const gate = createCloseGate({ requestConfirmation: ask })
 
 /**
  * Ask the renderer whether the app may close. Resolves `true` when there is
@@ -88,7 +91,7 @@ const gate = createCloseGate({
  */
 export function requestCloseConfirmation(): Promise<boolean> {
   if (gate.isApproved()) return Promise.resolve(true)
-  return requestConfirm?.() ?? Promise.resolve(true)
+  return ask()
 }
 
 /**

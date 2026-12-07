@@ -158,6 +158,7 @@ import {
   setQuitHandOffCheck,
   initCloseConfirm,
 } from './services/close-confirm.ts'
+import { clientOnlyMode } from './client-only.ts'
 import { setForeignProcessRoots } from './services/process-manager-owned.ts'
 import { checkToolAvailability } from './services/tool-availability.ts'
 import {
@@ -581,6 +582,15 @@ let unattendedQuit = false
 let quitHandsOff = false
 /** The user chose this quit: not a signal, a fault, or a close nobody answered. */
 let quitAttended = false
+
+/**
+ * Whether this quit leaves the turn host's turns, and their commands, running.
+ * A client-only app always detaches (`desktop-shell-client.md`, decision 3);
+ * otherwise only a quit that hands off and installs no update does.
+ */
+function quitDetachesHostTurns(): boolean {
+  return clientOnlyMode() || (quitHandsOff && !quitInstallsUpdate())
+}
 
 /** Background commands a turn host runs, whose task records this app keeps (H6). */
 const hostTasks = new HostTaskRecords(taskSupervisor, async (op, task) => {
@@ -1168,7 +1178,8 @@ app
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.
     scheduleHostLaunch = launch
-    const hostedTurns = turnsRunInHost(getSetting)
+    // A client-only app sends every turn to the host, whatever the switch says.
+    const hostedTurns = clientOnlyMode() || turnsRunInHost(getSetting)
     // SSH workers' own switch, from what the one switch meant before. Not
     // awaited: the window asks for settings before the handlers below exist.
     const sshTurns = settleSshTurnsSetting(getSetting, setSetting, (error: unknown) => {
@@ -1190,7 +1201,7 @@ app
         },
       }
       scheduleHostLaunch = hostedLaunch
-      const link = createTurnHostLink(hostedLaunch)
+      const link = createTurnHostLink(hostedLaunch, clientOnlyMode() ? { clientOnly: true } : {})
       turnHostLink = link
       // A turn of a thread that runs here has the host let the thread's agent go first.
       setAcpSessionElsewhere(async (threadId) => {
@@ -1403,6 +1414,8 @@ app
     recordStartupPhase('register-handlers')
     perfMark('main:register-handlers')
     const agentDispatcher = new AgentDispatcher(agentHost, registry, undefined, transcriptWriter)
+    // A client of the turn host only: no path runs a turn in this process.
+    if (clientOnlyMode()) agentDispatcher.refuseEveryTurn()
     listActiveTurns = (): HandOffTarget[] => agentDispatcher.activeTurns()
     // The close dialog may only say turns keep going when a worker takes every
     // one: a quit that hands off, with no update to install, and no turn the
@@ -1533,7 +1546,7 @@ app
     disposeCiWatchConsumer = installCiWatchConsumer(taskSupervisor, agentDispatcher)
     disposeBackgroundProcessSupervisor = installBackgroundProcessSupervisor(taskSupervisor, {
       // A host turn's command carries on through a quit that keeps its turns.
-      survivesShutdown: (task) => isHostTask(task) && quitHandsOff && !quitInstallsUpdate(),
+      survivesShutdown: (task) => isHostTask(task) && quitDetachesHostTurns(),
       // After a relaunch, a command a host still holds keeps its task running.
       isAlive: (task) => hostTasks.isAlive(task),
     })
@@ -1761,9 +1774,11 @@ app
               { ...(await turnNeeds(projectId, threadId, payload.model)), sandbox: false },
             )) === 'host'
           : false
+      // A client-only app asks the host even before it answered at launch:
+      // the link waits for it, and refuses the turn if none comes.
       const ranInHost =
         ranOnSshHost ||
-        (turnHostLink?.ready === true
+        (turnHostLink !== undefined && (turnHostLink.ready || clientOnlyMode())
           ? (await turnHostLink.run(
               projectId,
               threadId,
@@ -2748,6 +2763,8 @@ app
         // those a turn worker is still continuing.
         void Promise.all([foreignTurns.discover(), sshTurnsAtLaunch])
           .then(() => {
+            // The host continues its own turns; a client continues none.
+            if (clientOnlyMode()) return
             const resume = defaultInterruptedTurnResumeDependencies(
               agentDispatcher,
               async (request) => {
@@ -2988,7 +3005,7 @@ function handOffInterruptedTurns(targets: readonly HandOffTarget[]): void {
   // runs the new version: a worker of this version must not run them while the
   // updater replaces the binary under it. The `hand-off` record still lets
   // that launch continue them.
-  if (targets.length === 0 || !quitHandsOff || quitInstallsUpdate()) return
+  if (targets.length === 0 || !quitHandsOff || quitInstallsUpdate() || clientOnlyMode()) return
   handOffTurns(targets, {
     execPath: process.execPath,
     workerPath: turnWorkerPath(),
@@ -3007,12 +3024,13 @@ async function cleanupBeforeQuit(): Promise<void> {
   const handOff = listActiveTurns?.() ?? []
   // Turns in the resident host carry on through a quit that hands off, as a
   // detach. Any other quit (the setting off, a signal or fault, an unanswered
-  // close, an update install) stops them as it stops in-process turns.
-  // A stopped host turn ends as a quit-interrupted one (Retry on the next
-  // launch); the quit waits for its commands to drain, as for in-process turns.
+  // close, an update install) stops them as it stops in-process turns. A
+  // client-only app's quit always detaches. A stopped host turn ends as a
+  // quit-interrupted one (Retry on the next launch); the quit waits for its
+  // commands to drain, as for in-process turns.
   const hostLink = turnHostLink
   const hostTurnsStopped = Promise.all([
-    hostLink && (!quitHandsOff || quitInstallsUpdate())
+    hostLink && !quitDetachesHostTurns()
       ? hostLink.stopAllForQuit(HOST_TURN_QUIT_DRAIN_MS)
       : undefined,
     // An SSH host's turns cannot go on without this app to make their model

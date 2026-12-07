@@ -13,9 +13,15 @@ const loopOnly: WorkerCapabilities = {
   models: { chatgptPlan: false, externalAgents: false, remoteAgents: false },
   pluginRuntimes: false,
   sandbox: true,
+  browserTools: false,
 }
 
-const plain: TurnNeeds = { model: 'claude-sonnet-4-6', pluginRuntimes: false, sandbox: true }
+const plain: TurnNeeds = {
+  model: 'claude-sonnet-4-6',
+  pluginRuntimes: false,
+  sandbox: true,
+  browserTools: false,
+}
 
 describe('turnCannotRunOn', () => {
   it('lets a worker run a turn on Copse’s own loop', () => {
@@ -67,5 +73,14 @@ describe('workerCapabilitiesSchema', () => {
       loopOnly,
     )
     assert.equal(workerCapabilitiesSchema.safeParse({ ...loopOnly, roles: [7] }).success, false)
+  })
+
+  it("reads a worker that does not say whether it has the agent's browser as having none", () => {
+    const { browserTools: _browserTools, ...older } = { ...loopOnly, browserTools: true }
+    assert.equal(workerCapabilitiesSchema.parse(older).browserTools, false)
+    assert.equal(
+      workerCapabilitiesSchema.parse({ ...older, browserTools: true }).browserTools,
+      true,
+    )
   })
 })
