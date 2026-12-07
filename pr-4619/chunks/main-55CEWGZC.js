@@ -89,6 +89,7 @@ import {
   buildToolRunDisplayItems,
   bumpUiScale,
   canOpenWorkspaceFileInBrowser,
+  canSteerQueuedMessage,
   canonicalAcpAgentId,
   clamp,
   classifyAutomationFailureMessage,
@@ -387,6 +388,7 @@ import {
   proposingThreadId,
   queuedMessageIds,
   queuedPayloadText,
+  queuedSteeringIsBusy,
   recordContextTrim,
   recordThreadArchives,
   recordThreadVideos,
@@ -464,6 +466,7 @@ import {
   sortThreadsNewestFirst,
   splitAppendedReminders,
   startHumanTurnTree,
+  steerQueuedMessage,
   stripShellCdPrefix,
   stripUrlTrailingPunctuation,
   sumSubagentUsage,
@@ -493,7 +496,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-3PSAZ5XS.js";
+} from "./chunk-SMAJZSUM.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -512,7 +515,7 @@ import {
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-Z5QBOQQH.js";
+} from "./chunk-D5TMMZDL.js";
 import {
   StreamingMarkdownRenderer,
   appLinkDecorator,
@@ -593,7 +596,7 @@ import {
   warningIcon,
   workspaceLinkTargetFromHref,
   zapIcon
-} from "./chunk-YOU6KAJU.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isDefined,
@@ -5298,7 +5301,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     return batch.length === 1 ? batch[0] ?? null : null;
   }
   function approveOnceGrant() {
-    return soloRequest()?.approveOnceLabel ?? "";
+    return batch.some((req) => req.protectedGrantReview) ? "" : soloRequest()?.approveOnceLabel ?? "";
   }
   function detailsToggle() {
     const toggle = el(
@@ -5385,7 +5388,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
         return el("div", { class: "approval-item" }, ...rowChildren);
       })
     );
-    approveButton.textContent = count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
+    const protectedReview = batch.some((req) => req.protectedGrantReview);
+    approveButton.textContent = protectedReview ? count > 1 ? `Review permissions (${String(count)})` : "Review permission" : count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
     rejectButton.textContent = count > 1 ? `Reject all (${String(count)})` : "Reject";
     const onceLabel = approveOnceGrant();
     const showOnce = onceLabel !== "" && (!collapseDetails || detailsExpanded);
@@ -5396,13 +5400,13 @@ function mountApprovalDialog(api2, store2, options = {}) {
     approveButton.classList.toggle("ui-btn-primary", !showOnce);
     approveButton.classList.toggle("ui-btn-secondary", showOnce);
     renderTrustOffer();
-    const grant = onceLabel !== "" ? null : rememberGrant();
+    const grant = protectedReview || onceLabel !== "" ? null : rememberGrant();
     rememberLabel.hidden = grant === null;
     if (grant === null) rememberInput.checked = false;
     else rememberLabelText.textContent = grant;
     const leaseLabel = batch[0]?.turnTreeLeaseLabel;
     const leaseSubject = batch[0]?.turnTreeLeaseSubject;
-    const offersTurnTreeLease = batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
+    const offersTurnTreeLease = !protectedReview && batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
       (request) => request.allowTurnTreeLease === true && request.turnTreeLeaseLabel === leaseLabel && request.turnTreeLeaseSubject === leaseSubject
     );
     turnTreeLeaseLabel.hidden = !offersTurnTreeLease;
@@ -5589,6 +5593,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
       approveLabel,
       collapseDetails,
       approveOnceLabel,
+      protectedGrantReview,
       showWhileSettingsOpen,
       standalone,
       allowTurnTreeLease,
@@ -5615,6 +5620,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
         approveLabel,
         collapseDetails,
         approveOnceLabel,
+        protectedGrantReview,
         showWhileSettingsOpen,
         standalone,
         allowTurnTreeLease,
@@ -5695,7 +5701,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
       bodyAdvice: req.bodyAdvice,
       bodyFooter: req.bodyFooter,
       type: req.type,
-      receivedAt: req.receivedAt
+      receivedAt: req.receivedAt,
+      ...req.protectedGrantReview ? { protectedGrantReview: true } : {}
     })),
     answerOnce: (id, approved) => {
       if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false;
@@ -5854,8 +5861,9 @@ function createActivityView(api2, store2, sources3, deps, host) {
       button2.disabled = true;
       button2.dataset["answered"] = "true";
     }
+    const protectedReview = row2.approval?.protectedGrantReview === true;
     const sent = sources3.approvals.answerOnce(row2.requestId, approved);
-    status.textContent = !sent ? "That request was already answered." : approved ? `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
+    status.textContent = !sent ? "That request was already answered." : approved ? protectedReview ? `Permission review requested for ${row2.threadTitle}.` : `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
     scheduleRender();
   }
   function hasAnswer(requestId) {
@@ -6073,6 +6081,7 @@ function createActivityView(api2, store2, sources3, deps, host) {
     const decide = [];
     if (row2.state === "needs-approval" && row2.approval) {
       const title = row2.approval.title;
+      const approveLabel = row2.approval.protectedGrantReview === true ? "Review permission" : "Approve";
       decide.push(
         button(
           "ui-btn-secondary activity-reject",
@@ -6087,11 +6096,11 @@ function createActivityView(api2, store2, sources3, deps, host) {
       const approve = button(
         "ui-btn-primary activity-approve",
         "approve",
-        "Approve",
+        approveLabel,
         () => {
           answerApproval(row2, true);
         },
-        `Approve: ${title} (${row2.threadTitle})`
+        `${approveLabel}: ${title} (${row2.threadTitle})`
       );
       approve.disabled = settling;
       decide.push(approve);
@@ -14595,7 +14604,7 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       entry.autoOpenedAt = null;
       cancelReveal(key);
     },
-    update(threadId, key, { kind, status, autoRevealEligible }) {
+    update(threadId, key, { kind, status, autoRevealEligible, compactError }) {
       const entry = entryFor(threadId, key);
       entry.failed = status === "error";
       if (status === "interrupted") entry.autoOpenedAt = null;
@@ -14604,6 +14613,10 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       if (entry.mode !== "auto") return entry.mode === "user-open";
       if (kind === "container") return false;
       if (entry.failed) {
+        if (compactError) {
+          entry.autoOpenedAt = null;
+          return false;
+        }
         markAutoOpen(entry);
         return true;
       }
@@ -14851,10 +14864,18 @@ function createToolCardRefresher(host) {
       for (const child of item.children) labelUserInterruptions(child);
     }
   }
+  function isPolicyDenial(call) {
+    if (call.status !== "error" || !call.result) return false;
+    return call.result.includes("This action was rejected due to unacceptable risk.") || call.result.includes("Status: Denied");
+  }
   function applyToolCardOpenState(card, item, threadId, messageId, autoRevealEligible) {
     if (card.classList.contains("thread-proposal")) return;
     const key = `${threadId}:${messageId}:${toolCardKey(item)}`;
-    const itemStatus2 = item.type === "individual" ? cardStatus([item.toolCall]) : cardStatus(item.toolCalls);
+    const calls = item.type === "individual" ? [item.toolCall] : item.toolCalls;
+    const itemStatus2 = cardStatus(calls);
+    const failures = calls.filter(
+      (call) => call.status === "error" && userInterruption(call) === void 0
+    );
     card.dataset["status"] = itemStatus2;
     bindDisclosure(card, threadId, key);
     const container = item.type === "rollup" || item.type === "step";
@@ -14862,7 +14883,8 @@ function createToolCardRefresher(host) {
     card.open = disclosures.update(threadId, key, {
       kind: container ? "container" : "tool",
       status: subagentRunning ? "running" : itemStatus2,
-      autoRevealEligible
+      autoRevealEligible,
+      compactError: failures.length > 0 && failures.every(isPolicyDenial)
     });
     if (card.open) ensureToolCardBodyRendered2(card);
     if (container) {
@@ -14878,17 +14900,18 @@ function createToolCardRefresher(host) {
       return;
     }
     if (item.type === "group") {
-      const calls = new Map(item.toolCalls.map((call) => [call.id, call]));
+      const calls2 = new Map(item.toolCalls.map((call) => [call.id, call]));
       card.querySelectorAll(".tool-group-item[data-tool-id]").forEach((entry) => {
         const id = entry.dataset["toolId"];
-        const call = id ? calls.get(id) : void 0;
+        const call = id ? calls2.get(id) : void 0;
         if (!id || !call) return;
         const itemKey = `${threadId}:${messageId}:t:${id}`;
         bindDisclosure(entry, threadId, itemKey);
         entry.open = disclosures.update(threadId, itemKey, {
           kind: "entry",
           status: cardStatus([call]),
-          autoRevealEligible: false
+          autoRevealEligible: false,
+          compactError: isPolicyDenial(call)
         });
         if (entry.open) ensureToolCardBodyRendered2(entry);
       });
@@ -22686,6 +22709,16 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildHeldActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const projectId = store2.getState().activeProjectId;
+    if (projectId && thread && queued && queuedSteeringIsBusy(store2, projectId, thread, queued)) {
+      return el(
+        "div",
+        { class: "message-queued-ui steering-pending", role: "status" },
+        "Waiting for the next agent step\u2026"
+      );
+    }
     const releaseBtn = el(
       "button",
       { class: "queued-action queued-release", type: "button" },
@@ -22722,6 +22755,21 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildQueuedActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const steerBtn = el(
+      "button",
+      {
+        class: "queued-action queued-steer",
+        type: "button",
+        title: "Add this note at the next native agent step without interrupting the turn"
+      },
+      "Steer"
+    );
+    steerBtn.addEventListener("click", () => {
+      const threadId = store2.getState().activeThreadId;
+      if (threadId) void steerQueuedMessage(store2, api2, threadId, messageId);
+    });
     const editBtn = el("button", { class: "queued-action queued-edit", type: "button" }, "Edit");
     editBtn.addEventListener("click", () => {
       startEditing(messageId);
@@ -22752,6 +22800,7 @@ function mountConversation(root, store2, api2, options = {}) {
         buildQueuedModelPicker(messageId),
         editBtn,
         sendNowBtn,
+        ...thread && queued && canSteerQueuedMessage(thread, queued) ? [steerBtn] : [],
         deleteBtn
       )
     );
@@ -89852,9 +89901,12 @@ function summariseWorkingThreads(titles2) {
   if (listed.length < 2) return listed.join("");
   return `${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1] ?? ""}`;
 }
-function containerRunTitles(store2, threadIds) {
+function threadTitles(store2, threadIds) {
   const threads = store2.getState().threads;
   return threadIds.map((id) => threadLabel(threads.find((thread) => thread.id === id)?.title ?? ""));
+}
+function threadsKeptGoing(store2, stopping) {
+  return store2.getState().threads.filter((thread) => thread.status === "running" && !stopping.includes(thread.id)).length;
 }
 function containerRunSentence(titles2, continuesAfterQuit) {
   const one = titles2.length === 1;
@@ -89862,22 +89914,25 @@ function containerRunSentence(titles2, continuesAfterQuit) {
   return continuesAfterQuit ? `${going} ${one ? "It keeps" : "They keep"} going outside Copse, and you can stop ${one ? "it" : "them"} from Copse when you open it again.` : `${going} Closing stops ${one ? "it" : "them"}.`;
 }
 async function confirmClose(store2, options = {}) {
-  const titles2 = workingThreadTitles(store2);
-  const runs = containerRunTitles(store2, options.containerRunThreads ?? []);
+  const stopping = options.stoppingThreads;
+  const titles2 = stopping === void 0 ? workingThreadTitles(store2) : threadTitles(store2, stopping);
+  const runs = threadTitles(store2, options.containerRunThreads ?? []);
   const continues = options.continuesAfterQuit === true;
   if (titles2.length === 0 && runs.length === 0) return true;
+  const kept = stopping === void 0 ? 0 : threadsKeptGoing(store2, stopping);
+  const others = kept === 0 ? "" : ` ${kept === 1 ? "Another thread keeps" : "Other threads keep"} going in the background.`;
   if (titles2.length === 0) {
     const one2 = runs.length === 1;
     return await showConfirmDialog({
       message: one2 ? "Close Copse while a container run is going?" : `Close Copse while ${String(runs.length)} container runs are going?`,
-      detail: containerRunSentence(runs, continues),
+      detail: `${containerRunSentence(runs, continues)}${others}`,
       ...continues ? { confirmLabel: "Close", cancelLabel: "Keep Copse open" } : { confirmLabel: "Close anyway", cancelLabel: "Keep Copse open", danger: true }
     });
   }
   const one = titles2.length === 1;
   const working = `${summariseWorkingThreads(titles2)} ${one ? "is" : "are"} mid-turn.`;
   const containers = runs.length > 0 ? ` ${containerRunSentence(runs, continues)}` : "";
-  if (continues) {
+  if (continues && stopping === void 0) {
     return await showConfirmDialog({
       message: one ? "Close Copse while the agent is still working?" : `Close Copse while ${String(titles2.length)} threads are still working?`,
       detail: `${working} ${one ? "It keeps" : "They keep"} going in the background after Copse closes, and ${one ? "is" : "are"} here when you open it again.${containers}`,
@@ -89887,7 +89942,7 @@ async function confirmClose(store2, options = {}) {
   }
   return await showConfirmDialog({
     message: one ? "Close Copse while the agent is still working?" : `Close Copse while ${String(titles2.length)} threads are still working?`,
-    detail: `${working} Closing stops the run \u2014 anything the agent has not already written to your files is lost.${containers}`,
+    detail: `${working} Closing stops the run \u2014 anything the agent has not already written to your files is lost.${containers}${others}`,
     confirmLabel: "Close anyway",
     cancelLabel: one ? "Keep working" : "Keep them working",
     danger: true
@@ -89897,7 +89952,8 @@ function mountCloseConfirm(api2, store2) {
   return api2.closeConfirm.onRequest((req) => {
     void confirmClose(store2, {
       ...req.continuesAfterQuit !== void 0 ? { continuesAfterQuit: req.continuesAfterQuit } : {},
-      ...req.containerRunThreads ? { containerRunThreads: req.containerRunThreads } : {}
+      ...req.containerRunThreads ? { containerRunThreads: req.containerRunThreads } : {},
+      ...req.stoppingThreads ? { stoppingThreads: req.stoppingThreads } : {}
     }).then((confirmed) => api2.closeConfirm.respond(req.id, confirmed));
   });
 }
@@ -91556,6 +91612,55 @@ function createTranscriptReducer(store2, hooks = {}) {
   const apply2 = (threadId, chunk) => {
     const st = get2(threadId);
     switch (chunk.type) {
+      case "steering_ready":
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const { nativeSteeringRunId: _old, ...rest } = current;
+          return chunk.runId === null ? rest : { ...rest, nativeSteeringRunId: chunk.runId };
+        });
+        store2.emit("threads_changed");
+        break;
+      case "steering_applied": {
+        if (st.msgId) store2.emit("message_done", st.msgId);
+        st.msgId = null;
+        st.toolSinceText = false;
+        st.currentText = "";
+        const thread = getThreadById(store2, threadId);
+        if (!thread?.messages.some((message2) => message2.id === chunk.messageId)) {
+          addMessage(store2, threadId, "user", chunk.text, void 0, void 0, {
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
+          });
+        } else {
+          setMessagePromptContent(
+            store2,
+            threadId,
+            chunk.messageId,
+            chunk.text,
+            void 0,
+            void 0,
+            chunk.promptRepresentation
+          );
+          store2.emit("message_done", chunk.messageId);
+        }
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const note = current.messages.find((message2) => message2.id === chunk.messageId);
+          const messages = current.messages.filter((message2) => message2.id !== chunk.messageId);
+          const pendingIds = new Set(current.pendingMessages?.map((item) => item.messageId));
+          let boundary = 0;
+          messages.forEach((message2, index) => {
+            if (!pendingIds.has(message2.id)) boundary = index + 1;
+          });
+          if (note) messages.splice(boundary, 0, note);
+          return {
+            ...current,
+            messages,
+            pendingMessages: (current.pendingMessages ?? []).filter(
+              (item) => item.messageId !== chunk.messageId
+            )
+          };
+        });
+        break;
+      }
       case "machine_turn_start": {
         patchThreadAnywhere(store2, threadId, (thread) => {
           if (thread.interruptedTurnAt === void 0) return thread;
@@ -92262,9 +92367,11 @@ function startAgentController(store2, api2) {
         thread.messages.map((message2) => message2.id),
         () => {
           patchThreadAnywhere(store2, thread.id, (current2) => {
+            const { nativeSteeringRunId: _staleRunId, ...runtimeBase } = current2;
             return {
-              ...current2,
+              ...source === "runtime" ? runtimeBase : current2,
               ...transcriptMeta(thread),
+              ...source === "runtime" && thread.nativeSteeringRunId !== void 0 ? { nativeSteeringRunId: thread.nativeSteeringRunId } : {},
               // A cold read can arrive while a queued dispatch awaits its grant,
               // or after that dispatch has been denied and restored as held.
               // Preserve that local status/interruption decision against an
