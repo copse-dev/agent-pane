@@ -14,6 +14,7 @@ import { createAutomationBudget } from '../automations/automation-budget.ts'
 import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
 import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 
 /** What main's protected review decided, for a prompt with no history or plan. */
 const reviewed = (content: string): ReviewedTurn => ({ content, history: [], plan: null })
@@ -1120,13 +1121,18 @@ describe('TurnHostLink in a client-only app', () => {
   async function refused(placement: Promise<unknown>, reason: RegExp): Promise<void> {
     await assert.rejects(placement, (error: unknown) => {
       assert.ok(error instanceof TurnRefusedInWindow)
-      assert.match(error.message, /^This chat can't run from this window yet/)
-      assert.match(error.message, /Open it in the Copse app to continue\.$/)
       assert.match(error.message, reason)
       assert.doesNotMatch(error.message, /harness|capabilit/i)
       return true
     })
   }
+
+  /** Refused for what the window lacks: open it in the app. */
+  const CANNOT =
+    /^This chat can't run from this window yet.*Open it in the Copse app to continue\.$/
+
+  /** Refused because it never started: send it again. */
+  const SEND_AGAIN = /^This message didn't run: .*\. Send it again\.$/
 
   const acceptsAndEnds = (host: FakeHost): void => {
     host.respond = (message, reply): void => {
@@ -1143,6 +1149,28 @@ describe('TurnHostLink in a client-only app', () => {
     assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
   })
 
+  it('waits for the launch to start the host rather than refusing a turn sent before', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const booted = Promise.withResolvers<undefined>()
+    let up = false
+    let askedWhileBooting = 0
+    const { link: line } = clientLink(host, {
+      connect: (onMessage, onClose) => {
+        if (!up) askedWhileBooting += 1
+        return host.connect(onMessage, onClose)
+      },
+    })
+    line.startingHost(booted.promise)
+    const placed = line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN)
+    await settle()
+    up = true
+    booted.resolve(undefined)
+    assert.equal(await placed, 'host')
+    assert.equal(askedWhileBooting, 0, 'the turn waited for the host to start')
+    assert.equal(dispatched(host), 1)
+  })
+
   it('refuses a turn the host refused', async () => {
     const host = new FakeHost()
     host.respond = (message, reply): void => {
@@ -1150,12 +1178,31 @@ describe('TurnHostLink in a client-only app', () => {
         reply({ t: 'refused', id: message.id, threadId: message.threadId, reason: 'no' })
     }
     const { link: line } = clientLink(host)
-    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), /yet\. Open/)
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), CANNOT)
     assert.equal(dispatched(host), 1)
     assert.deepEqual(line.runningThreadIds(), [])
   })
 
-  it('refuses a turn whose answer was lost and the host then says it refused', async () => {
+  it('says a thread another turn holds is busy, so the window queues the prompt', async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'dispatch')
+        reply({
+          t: 'refused',
+          id: message.id,
+          threadId: message.threadId,
+          reason: 'another process holds the thread',
+          code: 'thread-busy',
+        })
+    }
+    const { link: line } = clientLink(host)
+    await assert.rejects(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), (error) => {
+      assert.ok(error instanceof AgentTurnBusyError)
+      return true
+    })
+  })
+
+  it('asks to send again a turn whose answer was lost and the host then says it refused', async () => {
     const host = new FakeHost()
     host.respond = (message, reply): void => {
       if (message.t === 'dispatch') {
@@ -1167,14 +1214,14 @@ describe('TurnHostLink in a client-only app', () => {
       if (message.t === 'status') reply({ t: 'status', id: message.id, state: 'refused' })
     }
     const { link: line } = clientLink(host)
-    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), /yet\. Open/)
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), SEND_AGAIN)
     assert.equal(dispatched(host), 1, 'asked again, not sent again')
     assert.equal(host.connections, 2)
   })
 
   it('follows a turn whose answer was lost while the host still runs it', async () => {
     const host = new FakeHost()
-    let endTurn = (): void => undefined
+    const asked = Promise.withResolvers<() => void>()
     host.respond = (message, reply): void => {
       if (message.t === 'dispatch') {
         queueMicrotask(() => {
@@ -1183,20 +1230,25 @@ describe('TurnHostLink in a client-only app', () => {
       }
       if (message.t === 'status') {
         reply({ t: 'status', id: message.id, state: 'running' })
-        endTurn = (): void => {
+        asked.resolve(() => {
           reply({ t: 'ended', id: message.id, threadId: 't1' })
-        }
+        })
       }
     }
-    const { link: line, taken } = clientLink(host)
+    const followed = Promise.withResolvers<string>()
+    const { link: line } = clientLink(host, {
+      onThreadTaken: (_projectId, threadId) => {
+        followed.resolve(threadId)
+      },
+    })
     const placed = line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN)
-    await settle()
-    assert.deepEqual(taken, ['t1'])
+    const endTurn = await asked.promise
+    assert.equal(await followed.promise, 't1')
     endTurn()
     assert.equal(await placed, 'host')
   })
 
-  it('refuses a turn a dead host never claimed', async () => {
+  it('asks to send again a turn a dead host never claimed', async () => {
     const host = new FakeHost()
     host.respond = (message): void => {
       if (message.t !== 'dispatch') return
@@ -1206,7 +1258,10 @@ describe('TurnHostLink in a client-only app', () => {
       })
     }
     const { link: line } = clientLink(host, { isAlive: () => false })
-    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), /yet\. Open/)
+    await refused(
+      line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN),
+      /background process that runs chats stopped before it started\. Send it again\.$/,
+    )
   })
 
   it('refuses a turn when no host answers', async () => {
@@ -1230,14 +1285,15 @@ describe('TurnHostLink in a client-only app', () => {
     assert.equal(dispatched(host), 0)
   })
 
-  it('refuses a turn on a model the host cannot run, naming the model', async () => {
+  it('refuses a turn on a model the host cannot run, naming the model as the picker does', async () => {
     const host = new FakeHost()
     acceptsAndEnds(host)
     const { link: line } = clientLink(host)
     const chatgpt: TurnNeeds = { ...PLAIN, model: 'chatgpt-plan:gpt-5.5' }
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), chatgpt), CANNOT)
     await refused(
       line.run('p1', 't1', 'Hello', reviewed('Hello'), chatgpt),
-      /its model, chatgpt-plan:gpt-5\.5, signs in with ChatGPT/,
+      /its model, [^,]*ChatGPT plan, signs in with ChatGPT/,
     )
     await refused(
       line.run('p1', 't1', 'Hello', reviewed('Hello'), { ...PLAIN, pluginRuntimes: true }),
@@ -1274,7 +1330,7 @@ describe('TurnHostLink in a client-only app', () => {
     const { link: line } = clientLink(host)
     await refused(
       line.run('turn-host-link-tests', threadId, 'Hello', reviewed('Hello'), PLAIN),
-      /model allowance/,
+      /it has a model allowance/,
     )
     assert.equal(dispatched(host), 0)
   })

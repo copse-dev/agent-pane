@@ -53,6 +53,11 @@ function alive(pid: number): boolean {
   }
 }
 
+function hostLog(): string {
+  const path = join(copseUserDataDir(), 'logs', 'turn-host.log')
+  return existsSync(path) ? readFileSync(path, 'utf8') : ''
+}
+
 function hostPids(): number[] {
   return turnHostPids(copseUserDataDir()).filter(alive)
 }
@@ -79,17 +84,18 @@ describe('main as a client of the turn host only', function () {
   this.timeout(240_000)
   let fixtureDir = ''
 
-  before(async function () {
-    if (process.platform === 'win32') this.skip()
+  before(async () => {
     fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-client-only-'))
     // The native-alerts fixture quits the app as the menu's Quit does.
     writeE2eEnv({ COPSE_CLIENT_ONLY: '1', COPSE_E2E_NATIVE_ALERTS: fixtureDir })
     // A new fixture: the launcher stops any host a previous app left running.
     resetUserData()
+    // "Run each turn in a background process" stays off: a client-only app
+    // sends its turns to the host whatever the switch says.
     seedEmptyProject(seedStableWorkspace(), PROJECT_ID, {
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
-      turnsRunInHost: true,
+      turnsRunInHost: false,
     })
     await browser.reloadSession()
     await $('.prompt-input').waitForExist({ timeout: 60_000 })
@@ -121,10 +127,13 @@ describe('main as a client of the turn host only', function () {
     expect(text).toContain("the agent's browser is on (Settings, Permissions)")
     expect(text).toContain('Open it in the Copse app to continue.')
     await saveElementScreenshot('.toast-host', 'client-only-turn-refused.png')
-    // Nothing ran: no host turn and no reply, and the thread is idle again.
+    // Nothing ran: no reply, and the thread is idle again. The window waited
+    // for the host it started at launch, then sent it nothing.
     await $('.stop-btn').waitForDisplayed({ reverse: true, timeout: 15_000 })
     await expect($$('.messages-list .msg-assistant')).toBeElementsArrayOfSize(0)
     expect(threadStatus(threadId)).not.toBe('running')
+    assert.ok(hostPids().length > 0, 'the host is up')
+    expect(hostLog()).not.toContain(`thread ${threadId}:`)
     // The e2e error ledger keeps even an expected toast until a new session.
     await browser.reloadSession()
     await $('.prompt-input').waitForExist({ timeout: 60_000 })
@@ -149,6 +158,7 @@ describe('main as a client of the turn host only', function () {
     await scenario.waitForHold('after-quit')
     const hosts = hostPids()
     assert.ok(hosts.length > 0, 'the turn runs in a host')
+    expect(hostLog()).toContain(`thread ${threadId}: turn starting`)
     await browser.waitUntil(() => threadStatus(threadId) === 'running', {
       timeout: 10_000,
       timeoutMsg: 'the running status was not written before the quit',

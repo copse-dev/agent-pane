@@ -11,7 +11,6 @@ import { createCloseGate } from './close-gate.ts'
 import { isWindowDetached } from '../windows/window-detach.ts'
 import { getSetting } from './storage/settings.ts'
 import { continuesTurnsAfterQuit } from './turn-worker/turn-worker-launch.ts'
-import { clientOnlyMode } from '../client-only.ts'
 
 /**
  * Guards closing the app while an agent is still working.
@@ -76,12 +75,24 @@ export function setQuitHandOffCheck(check: () => Promise<boolean>): void {
   quitHandsEveryTurnOff = check
 }
 
+// Whether closing now stops nothing, so there is nothing to ask. Until the app
+// wires it, closing may stop something.
+let quitStopsNothing: () => boolean = () => false
+
+/**
+ * How the question learns that closing stops nothing: a client-only app's
+ * turns run in the turn host, and its quit detaches them
+ * (`desktop-shell-client.md`, decision 3), unless an SSH host's turn or a
+ * container run would stop with it.
+ */
+export function setQuitStopsNothingCheck(check: () => boolean): void {
+  quitStopsNothing = check
+}
+
 // Before the renderer is wired up there is nobody to object, so the gate asks a
-// question that answers itself. A client-only app's turns all run in the turn
-// host and its quit always detaches them (`desktop-shell-client.md`, decision
-// 3), so closing it stops nothing and asks nothing.
+// question that answers itself.
 const ask = (): Promise<boolean> =>
-  clientOnlyMode() ? Promise.resolve(true) : (requestConfirm?.() ?? Promise.resolve(true))
+  quitStopsNothing() ? Promise.resolve(true) : (requestConfirm?.() ?? Promise.resolve(true))
 const gate = createCloseGate({ requestConfirmation: ask })
 
 /**

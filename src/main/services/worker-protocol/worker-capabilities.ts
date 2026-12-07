@@ -4,6 +4,7 @@ import { isChatGptPlanModel } from '@copse/llm/chatgpt-plan.ts'
 import { isAcpModel } from '@shared/acp.ts'
 import { isRemoteAgentModel } from '@shared/remote-agent.ts'
 import { parsePluginModelSelection } from '@shared/plugin-model.ts'
+import { displayModelLabel } from '@shared/model-display.ts'
 
 /**
  * What a harness worker says it can run, in its `hello`
@@ -134,14 +135,16 @@ export function turnRefusalInWindow(
     return 'the background process that runs chats does not take them'
   const model = needs.model
   if (model !== undefined) {
+    // The model as the picker names it, not its selection id.
+    const name = displayModelLabel(model)
     if (isChatGptPlanModel(model) && !capabilities.models.chatgptPlan)
-      return `its model, ${model}, signs in with ChatGPT, which only the Copse app does for now`
+      return `its model, ${name}, signs in with ChatGPT, which only the Copse app does for now`
     if (isAcpModel(model) && !capabilities.models.externalAgents)
-      return `its model, ${model}, is an external coding agent, which the background process does not run`
+      return `its model, ${name}, is an external coding agent, which the background process does not run`
     if (isRemoteAgentModel(model) && !capabilities.models.remoteAgents)
-      return `its model, ${model}, is a remote agent, which the background process does not reach`
+      return `its model, ${name}, is a remote agent, which the background process does not reach`
     if (parsePluginModelSelection(model) !== null && !capabilities.pluginRuntimes)
-      return `its model, ${model}, comes from a plugin, which the background process does not run`
+      return `its model, ${name}, comes from a plugin, which the background process does not run`
   }
   if (needs.pluginRuntimes && !capabilities.pluginRuntimes)
     return 'a plugin with its own tools is on, and the background process cannot run them'

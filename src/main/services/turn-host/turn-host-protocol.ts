@@ -281,7 +281,18 @@ export type HostToApp =
       capabilities?: WorkerCapabilities | undefined
     }
   | { t: 'accepted'; id: string; threadId: string }
-  | { t: 'refused'; id: string; threadId: string; reason: string }
+  | {
+      t: 'refused'
+      id: string
+      threadId: string
+      reason: string
+      /**
+       * Why, for the app to act on: `thread-busy` while another turn holds the
+       * thread. Older hosts send none, and a reader treats a code it does not
+       * know as none.
+       */
+      code?: string | undefined
+    }
   | { t: 'ended'; id: string; threadId: string; error?: string | undefined }
   | { t: 'status'; id: string; state: DispatchState }
   | { t: 'chunk'; threadId: string; chunk: StreamChunk; stamp?: TranscriptStamp | undefined }
@@ -566,7 +577,13 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     capabilities: workerCapabilitiesSchema.optional(),
   }),
   z.object({ t: z.literal('accepted'), id, threadId: id }),
-  z.object({ t: z.literal('refused'), id, threadId: id, reason: z.string().max(2_000) }),
+  z.object({
+    t: z.literal('refused'),
+    id,
+    threadId: id,
+    reason: z.string().max(2_000),
+    code: z.string().max(64).optional(),
+  }),
   z.object({ t: z.literal('ended'), id, threadId: id, error: z.string().max(4_000).optional() }),
   z.object({
     t: z.literal('status'),

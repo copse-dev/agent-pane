@@ -90,6 +90,9 @@ import { machineRequest, reviewedRequest } from './reviewed-request.ts'
 /** How long the host stays up with no turn running and no app attached. */
 export const TURN_HOST_IDLE_MS = 10 * 60_000
 
+/** Why the host refuses a dispatch for a thread one of its turns still runs. */
+const THREAD_BUSY_HERE = 'the thread already has a turn running here'
+
 /** How often a retiring host looks again at agents still at work. */
 const RETIRING_RECHECK_MS = 5_000
 
@@ -1084,7 +1087,7 @@ export class TurnHost {
       return `the app is version ${version ?? 'unknown'}, the host ${this.deps.version}`
     }
     if (this.running.has(key(message.projectId, message.threadId))) {
-      return 'the thread already has a turn running here'
+      return THREAD_BUSY_HERE
     }
     const thread = await getProjectThread(message.projectId, message.threadId)
     const setting = getSetting<unknown>('model', undefined)
@@ -1123,10 +1126,12 @@ export class TurnHost {
     stopped: AbortController,
   ): Promise<boolean> {
     const { id, projectId, threadId } = message
-    const refuse = (reason: string): void => {
+    const refuse = (reason: string, busy = false): void => {
       this.operations.set(id, 'refused')
       this.deps.log(`thread ${threadId}: refused (${reason})`)
-      client.send({ t: 'refused', id, threadId, reason })
+      // A thread another turn holds is busy, not refused for good: a client
+      // that runs no turn itself sends it again once the thread is free.
+      client.send({ t: 'refused', id, threadId, reason, ...(busy ? { code: 'thread-busy' } : {}) })
     }
     let payload: ReturnType<typeof parseAgentRunPayload>
     try {
@@ -1148,7 +1153,7 @@ export class TurnHost {
     await this.settling.get(key(projectId, threadId))
     const reason = await this.refusal(message, client, payload.model)
     if (reason !== null) {
-      refuse(reason)
+      refuse(reason, reason === THREAD_BUSY_HERE)
       return false
     }
 
@@ -1207,6 +1212,7 @@ export class TurnHost {
           error instanceof AgentTurnBusyError
             ? 'another process holds the thread'
             : `the host could not take the thread: ${String(error)}`,
+          error instanceof AgentTurnBusyError,
         )
         return false
       } else {

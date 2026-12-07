@@ -12,12 +12,18 @@ export const TURN_REFUSED_IN_WINDOW_ERROR_NAME = 'TurnRefusedInWindow'
 export class TurnRefusedInWindow extends Error {
   override readonly name = TURN_REFUSED_IN_WINDOW_ERROR_NAME
 
-  /** `reason` names the model or the missing piece in plain words, or is null. */
-  constructor(reason: string | null) {
+  /**
+   * `reason` names the model or the missing piece in plain words, or is null.
+   * With `sendAgain`, nothing is missing: the message never started, and
+   * sending it again may work.
+   */
+  constructor(reason: string | null, options: { sendAgain?: boolean } = {}) {
     super(
-      reason === null
-        ? "This chat can't run from this window yet. Open it in the Copse app to continue."
-        : `This chat can't run from this window yet: ${reason}. Open it in the Copse app to continue.`,
+      options.sendAgain === true
+        ? `This message didn't run${reason === null ? '' : `: ${reason}`}. Send it again.`
+        : reason === null
+          ? "This chat can't run from this window yet. Open it in the Copse app to continue."
+          : `This chat can't run from this window yet: ${reason}. Open it in the Copse app to continue.`,
     )
   }
 }

@@ -35,6 +35,7 @@ import {
 } from '../worker-protocol/worker-capabilities.ts'
 import { isAcpModel } from '@shared/acp.ts'
 import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 
 /**
  * The app's end of the line to the resident turn host
@@ -161,11 +162,41 @@ const HELLO_TIMEOUT_MS = 10_000
 /** A host answers a release at once unless the agent is busy; past this it counts as busy. */
 const RELEASE_TIMEOUT_MS = 10_000
 
+/** Why a turn the host was sent came back to the app. */
+interface BackInApp {
+  /** For the log. */
+  why: string
+  /** For the window, when the app runs no turn itself (`inApp`). */
+  inWindow: string | null
+  /** Sending it again may work: the host never took it. */
+  sendAgain?: boolean
+  /** Another turn holds the thread: the window queues it until that ends. */
+  busy?: boolean
+}
+
+/** The host refused the turn, and said no more than its log reason. */
+const HOST_REFUSED: BackInApp = { why: 'the host refused it', inWindow: null }
+
+/** The line dropped and the host, asked again, says it never took the turn. */
+const LOST: BackInApp = {
+  why: 'the host refused it after the line dropped',
+  inWindow: 'the connection to the background process that runs chats dropped before it started',
+  sendAgain: true,
+}
+
+/** The line dropped and the host that saw the turn is gone, with no record of it. */
+const HOST_DIED: BackInApp = {
+  why: 'the host died before it claimed the turn',
+  inWindow: 'the background process that runs chats stopped before it started',
+  sendAgain: true,
+}
+
 interface Pending {
   projectId: string
   threadId: string
   answered: boolean
-  settle: (placement: TurnPlacement) => void
+  /** `back` says why a turn placed in the app came back. */
+  settle: (placement: TurnPlacement, back?: BackInApp) => void
   /** The host said the turn ended, or it was placed in the app. */
   ended: () => void
   /** Settles when \`ended\` is called. */
@@ -234,6 +265,8 @@ export class TurnHostLink {
 
   /** Called once a host of another version, retiring, has left the line. */
   private olderHostGone: (() => void) | null = null
+  /** The launch's start of the host, while it may still be booting. */
+  private starting: Promise<unknown> | null = null
 
   constructor(deps: TurnHostLinkDependencies) {
     this.deps = deps
@@ -246,6 +279,19 @@ export class TurnHostLink {
    */
   whenOlderHostGone(callback: () => void): void {
     this.olderHostGone = callback
+  }
+
+  /**
+   * The app is starting the profile's host (`connectOrStartTurnHost`). A
+   * client-only app's turn waits for that before it asks, rather than taking
+   * a host still booting for one that does not answer.
+   */
+  startingHost(started: Promise<unknown>): void {
+    const starting = started.catch(() => undefined)
+    this.starting = starting
+    void starting.then(() => {
+      if (this.starting === starting) this.starting = null
+    })
   }
 
   /** Whether a host of this app's version is on the line and takes turns. */
@@ -322,8 +368,9 @@ export class TurnHostLink {
       return this.inApp(
         threadId,
         'it has a model allowance',
-        'it runs under a model allowance, which only the Copse app keeps',
+        'it has a model allowance, and the background process that runs chats does not keep allowances yet',
       )
+    if (this.deps.clientOnly === true && !this.ready && this.starting !== null) await this.starting
     if (!(await this.ensureConnected()))
       return this.inApp(
         threadId,
@@ -353,13 +400,13 @@ export class TurnHostLink {
       )
     const id = (this.deps.createId ?? randomUUID)()
     const ended = Promise.withResolvers<undefined>()
-    const placed = Promise.withResolvers<TurnPlacement>()
+    const placed = Promise.withResolvers<{ placement: TurnPlacement; back: BackInApp }>()
     this.pending.set(id, {
       projectId,
       threadId,
       answered: false,
-      settle: (placement) => {
-        placed.resolve(placement)
+      settle: (placement, back = HOST_REFUSED) => {
+        placed.resolve({ placement, back })
         if (placement === 'app') ended.resolve(undefined)
       },
       ended: () => {
@@ -376,12 +423,12 @@ export class TurnHostLink {
       reviewed,
       ...(keys === undefined ? {} : { keys }),
     })
-    const placement = await placed.promise
+    const { placement, back } = await placed.promise
     if (placement === 'host') await ended.promise
     this.pending.delete(id)
     // Refused, or provably never run: a client-only app runs it nowhere.
     return placement === 'app' && this.deps.clientOnly === true
-      ? this.inApp(threadId, 'the host did not run it', null)
+      ? this.inApp(threadId, back.why, back.inWindow, back)
       : placement
   }
 
@@ -390,10 +437,17 @@ export class TurnHostLink {
    * does: it refuses the turn with `inWindow`, the reason in plain words (or
    * none), and the window shows it.
    */
-  private inApp(threadId: string, why: string, inWindow: string | null): 'app' {
+  private inApp(
+    threadId: string,
+    why: string,
+    inWindow: string | null,
+    options: { sendAgain?: boolean; busy?: boolean } = {},
+  ): 'app' {
     if (this.deps.clientOnly === true) {
       this.deps.log?.(`[turn-host] thread ${threadId} is refused in the window: ${why}`)
-      throw new TurnRefusedInWindow(inWindow)
+      // Busy, not refused: the window holds the prompt until the thread is free.
+      if (options.busy === true) throw new AgentTurnBusyError(threadId)
+      throw new TurnRefusedInWindow(inWindow, { sendAgain: options.sendAgain === true })
     }
     this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: ${why}`)
     return 'app'
@@ -609,7 +663,11 @@ export class TurnHostLink {
         if (!turn) return
         this.deps.log?.(`[turn-host] ${message.threadId} runs in the app: ${message.reason}`)
         turn.answered = true
-        turn.settle('app')
+        turn.settle('app', {
+          why: message.reason,
+          inWindow: null,
+          busy: message.code === 'thread-busy',
+        })
         return
       }
       case 'ended':
@@ -950,7 +1008,7 @@ export class TurnHostLink {
       if (await this.ensureConnected()) {
         const state = await this.askStatus(id)
         if (state === 'refused') {
-          if (!turn.answered) turn.settle('app')
+          if (!turn.answered) turn.settle('app', LOST)
           return
         }
         if (state === 'running') {
@@ -979,7 +1037,7 @@ export class TurnHostLink {
       }
       if (!turn.answered && hostPid !== null && !this.deps.isAlive(hostPid)) {
         // No record and the host that saw the dispatch is gone: it never claimed it.
-        turn.settle('app')
+        turn.settle('app', HOST_DIED)
         return
       }
       this.deps.log?.(

@@ -27,3 +27,30 @@ export function clientOnlyMode(): boolean {
     process.env['COPSE_CLIENT_ONLY'] === '1'
   )
 }
+
+/**
+ * What a client-only window answers a host turn that asks it to send another
+ * thread a prompt (a subthread start or a peer prompt): the child would run in
+ * this process, which runs no turn.
+ */
+export const CLIENT_ONLY_THREAD_PROMPT_REFUSAL =
+  "This window can't start or message another chat yet. Open the chat in the Copse app to continue."
+
+/**
+ * Why a client-only window refuses a prompt that keeps its claims in this
+ * process, in plain words for the window, or null for an ordinary prompt the
+ * turn host can take. Each is refused before its grant or receipt is spent.
+ */
+export function clientOnlyRunRefusal(kind: {
+  phone: boolean
+  delegated: boolean
+  scheduled: boolean
+}): string | null {
+  if (kind.phone)
+    return 'it was sent from your phone, and phone messages run only in the Copse app for now'
+  if (kind.delegated)
+    return 'it is a subthread another chat started, and subthreads run only in the Copse app for now'
+  if (kind.scheduled)
+    return 'it is a scheduled run, and schedules run only in the Copse app for now'
+  return null
+}

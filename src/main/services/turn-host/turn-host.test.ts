@@ -804,6 +804,8 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     )
     await until(() => peer.sent.filter((m) => m.t === 'refused').length === 2, 'both refusals')
     const reasons = peer.sent.flatMap((m) => (m.t === 'refused' ? [m.reason] : []))
+    // Refused for good, not busy.
+    assert.ok(peer.sent.every((m) => m.t !== 'refused' || m.code === undefined))
     assert.match(reasons.join('\n'), /ChatGPT/)
     assert.match(reasons.join('\n'), /external coding agent/)
     for (const threadId of ['d', 'e']) {
@@ -838,6 +840,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     await until(() => peer.sent.some((m) => m.t === 'refused' || m.t === 'ended'), 'an answer')
     const kinds = peer.sent.filter((m) => 'id' in m && m.id === 'd6').map((m) => m.t)
     assert.deepEqual(kinds, ['refused'])
+    // Busy, said so a client that runs no turn itself queues the prompt.
+    const refusal = peer.sent.find((m) => m.t === 'refused' && m.id === 'd6')
+    assert.equal(refusal?.t === 'refused' ? refusal.code : undefined, 'thread-busy')
     assert.equal(
       await readHostDispatchRecord(threadDirectoryPath('p1', 'f')),
       null,
