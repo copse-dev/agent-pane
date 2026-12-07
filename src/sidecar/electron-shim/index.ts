@@ -201,6 +201,33 @@ class AppShim extends EventEmitter {
   setAboutPanelOptions(): void {}
   setAppUserModelId(): void {}
   setLoginItemSettings(): void {}
+  /** No dock or taskbar badge in the shell yet. Electron returns whether it was set. */
+  setBadgeCount(): boolean {
+    return false
+  }
+  /** Links reach the shell through its deep-link plugin, which registers the scheme. */
+  setAsDefaultProtocolClient(): boolean {
+    return false
+  }
+  /** The process manager's view of "the app": this one process, the sidecar. */
+  getAppMetrics(): Array<{
+    pid: number
+    type: 'Browser'
+    creationTime: number
+    cpu: { percentCPUUsage: number; idleWakeupsPerSecond: number }
+    memory: { workingSetSize: number; peakWorkingSetSize: number }
+  }> {
+    const kib = Math.round(process.memoryUsage().rss / 1024)
+    return [
+      {
+        pid: process.pid,
+        type: 'Browser',
+        creationTime: Math.round(performance.timeOrigin),
+        cpu: { percentCPUUsage: 0, idleWakeupsPerSecond: 0 },
+        memory: { workingSetSize: kib, peakWorkingSetSize: kib },
+      },
+    ]
+  }
 }
 
 export const app = new AppShim()
@@ -734,6 +761,10 @@ export const shell = {
   },
   // Never reports a trash that did not happen: a caller then deletes nothing.
   trashItem: (path: string): Promise<void> => shellHost.trash(path),
+  // The alert sound has no line to the shell yet, so it is silent. Without it
+  // the alert that comes with every approval threw before the approval was
+  // registered, and an answer in the window then found nothing to settle.
+  beep: (): void => undefined,
 }
 
 function menuItemOptions(value: unknown): MenuItemOptions | null {
