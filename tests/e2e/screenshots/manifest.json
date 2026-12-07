@@ -413,6 +413,22 @@
       "sha256": "6d4a259bb0d705175c6525d227dad4060b56d620d69696c78882b681e51ac965",
       "bytes": 245391
     },
+    "advisor-denial-compact.png": {
+      "sha256": "8b0aa6360717c91e8f2c7ef1699f954d125652b8a142e72d50065ba326af6060",
+      "bytes": 23176
+    },
+    "advisor-denial-group-compact.png": {
+      "sha256": "f9176c22d4f55324ccddd80f9f371f01f76958c4030044452fc8e7356a0c117e",
+      "bytes": 26569
+    },
+    "advisor-denial-group-expanded.png": {
+      "sha256": "5df33876e3fd526bc618654f2432958a80a9db9e76b5b1d0b00df37b10d2a827",
+      "bytes": 123623
+    },
+    "advisor-denial-group-mixed-error.png": {
+      "sha256": "86a6c23d887e67b015f658df4b2da5dd24906ff63c6f8958bb6cd24f78eb4c1f",
+      "bytes": 118896
+    },
     "advisor-denial-readable.png": {
       "sha256": "9e0ee59ede3abaeecc1ca120a2a0a3fbb80f882e121329d6e143d3af380b9b0f",
       "bytes": 212473
