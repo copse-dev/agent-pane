@@ -281,8 +281,23 @@ export function automationGrantConfirmation(
   const added = after.filter((permission) => !had.has(automationPermissionKey(permission)))
   if (added.length === 0) return null
   const kept = after.filter((permission) => had.has(automationPermissionKey(permission)))
-  const rows: HighRiskConfirmRow[] = [{ label: 'Automation', value: name }]
+  // The grants come first: they are why this window asks, and a long prompt
+  // below them must not be able to scroll them out of view.
+  const rows: HighRiskConfirmRow[] = [
+    { label: 'Automation', value: name },
+    {
+      label: 'New permissions',
+      value: lineList(added.map(automationPermissionText)),
+      multiline: true,
+    },
+  ]
   if (details) {
+    if (kept.length > 0)
+      rows.push({
+        label: 'Permissions it keeps',
+        value: lineList(kept.map(automationPermissionText)),
+        multiline: true,
+      })
     rows.push(
       { label: 'Project', value: details.project },
       { label: 'Schedule', value: details.cron },
@@ -294,18 +309,7 @@ export function automationGrantConfirmation(
       { label: 'Worktrees at once', value: String(details.maxLiveWorktrees) },
       { label: 'Prompt', value: details.prompt, multiline: true },
     )
-    if (kept.length > 0)
-      rows.push({
-        label: 'Permissions it keeps',
-        value: lineList(kept.map(automationPermissionText)),
-        multiline: true,
-      })
   }
-  rows.push({
-    label: 'New permissions',
-    value: lineList(added.map(automationPermissionText)),
-    multiline: true,
-  })
   return {
     title: 'Let this automation act without asking?',
     summary: 'It runs unattended, and will use these tools without a prompt.',

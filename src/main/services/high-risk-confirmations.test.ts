@@ -83,13 +83,13 @@ describe('high-risk confirmation text', () => {
       rows?.map((row) => row.label),
       [
         'Automation',
+        'New permissions',
+        'Permissions it keeps',
         'Project',
         'Schedule',
         'Model',
         'Worktrees at once',
         'Prompt',
-        'Permissions it keeps',
-        'New permissions',
       ],
     )
   })
