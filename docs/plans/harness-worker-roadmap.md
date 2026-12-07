@@ -754,6 +754,60 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
      it runs, by the profile's tags. A halted Scaleway server still bills until it is
      deleted, so the machine's row and the quit notice say so, and the row names the
      machine to delete in Scaleway's console if this computer stays away.
+
+   _As built:_ `scaleway-api.ts` makes the few Instance, Block and Marketplace calls over
+   Scaleway's HTTP API, so the app needs no `scw`. `scaleway-machines.ts` makes a routed IP,
+   a security group that drops everything inbound but ports 22 and 2222, and an Ubuntu VM
+   whose cloud-init installs Docker, pins the VM host key Copse made, and runs a halt watcher.
+   `sshd` reads keys only from `/etc/copse/admin_authorized_keys`, so root admits only the
+   admin key Copse made, not the project's SSH keys Scaleway puts in `~/.ssh`; the cloud-init,
+   which holds the host key, is deleted once the VM is up. The app then makes the same two
+   containers over that admin login: `remote-docker.ts` runs each Docker call through `ssh`,
+   and files and the image context now go to Docker as a tar on stdin (`machine-tar.ts`), so
+   one path serves both. The gateway's SSH forward is published on the VM's port 2222 for
+   turns.
+
+   The secret key is kept like an API key (refused without a keyring), under the
+   `copse-machines-` prefix, which the generic key IPC (read, write, lease) and custom model
+   providers refuse. The project, zone and size sit with the machine records. Saving a new
+   project or key asks natively, and the save is refused if the settings changed while asked.
+   Starting asks natively, naming the project, size, zone, Scaleway's hourly price (the IP and
+   volume bill on top), that Copse deletes it only while open, and that the row names the
+   server for Scaleway's console; the start is pinned to that project, zone, size and key
+   (`scaleway-consent.ts`) and refuses if any changed. Powering a stopped machine back on asks
+   too.
+
+   Every part (server, root volume, IP, security group) carries the machine's id, profile and
+   end time as tags, and the record saves each part as it is made. A failed start deletes the
+   VM, and deleting looks up the machine's tags as well as the record, so a server whose
+   create answer was lost is still found. Deleting powers the VM off, deletes it, then its
+   volumes, IP and security group. The sweep runs at launch, every 15 minutes and when
+   Settings looks (not awaited there): it tears down Scaleway machines past their end time
+   (step 3 leaves an ended Docker machine for the user to tear down, since its work stays on it
+   and it costs nothing; a Scaleway one bills until deleted, so this differs on purpose), powers off
+   a VM that halted itself (a guest halt is billed standby, "stopped in place"), deletes
+   tagged servers past their end time, and deletes tagged volumes and IPs no record names
+   whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
+   is closed and name the server (`copse-m-<id>`) to delete in Scaleway's console.
+
+   The record keeps the project and a digest of the key the machine was made with. Every later
+   call on it uses that project; saving another project is refused while a Scaleway machine
+   exists, but a new key for the same project can be saved (asked natively), so a leaked key
+   can be rotated. A key other than the machine's own is trusted only once a GET of the
+   machine's server succeeds under it, and then becomes the machine's key; until then a 401,
+   403 or 404 is "cannot tell", never gone. When Tear down fails, the row offers "Forget this
+   machine", which asks natively, naming the server, zone and project to delete in Scaleway's
+   console, and removes only the record, SSH host and local files. With the Experimental switch
+   off, a recorded Scaleway machine is still swept (records only, no tag searches) and the quit
+   notice still shows; a failed start not yet cleaned up says on its row that it may still
+   bill. No start survives a restart: the sweep marks a `starting`
+   record that no start in this process is making `failed`, and deletes the parts of any failed
+   start not yet cleaned up, by record and tags. The quit notice names such a start too.
+
+   Tested against a fake Scaleway, and the Docker-over-SSH path against a real `sshd`; no run
+   against Scaleway itself yet, which needs an account key in CI. Not verified there: that
+   `poweroff` takes a server out of "stopped in place", and the Block API's tag filter.
+
 5. **Exit gate.** An e2e on a Docker machine:
    1. Starts a turn whose scripted model call and tool call each wait on a hold.
    2. Kills the app during the model call, then restarts the worker container.
