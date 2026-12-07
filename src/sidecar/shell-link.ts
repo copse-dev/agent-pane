@@ -26,12 +26,9 @@ import { safeJsonParse } from '@shared/safe-json.ts'
 
 const PREFIX = '@tauri-shell '
 
-/**
- * The version this sidecar speaks. A shell release that adds or changes a
- * message bumps it, along with `SHELL_RELEASE` in `scripts/tauri-shell.mts`.
- * Version 1 is the three window messages, which had no `hello`.
- */
-export const SHELL_PROTOCOL_VERSION = 2
+import { SHELL_PROTOCOL_VERSION } from './shell-protocol-version.mts'
+
+export { SHELL_PROTOCOL_VERSION }
 
 // ---------------------------------------------------------------------------
 // Sidecar → shell
