@@ -190,11 +190,14 @@ export async function createScalewayServer(
     ])
     const ip = await api.createIp(tags)
     note({ ipId: ip.id, address: ip.address })
-    const securityGroupId = await api.createSecurityGroup(scalewayServerName(options.id), tags, [
-      SCALEWAY_ADMIN_PORT,
-      SCALEWAY_MACHINE_SSH_PORT,
-    ])
-    note({ securityGroupId })
+    const securityGroupId = await api.createSecurityGroup(
+      scalewayServerName(options.id),
+      tags,
+      [SCALEWAY_ADMIN_PORT, SCALEWAY_MACHINE_SSH_PORT],
+      (id) => {
+        note({ securityGroupId: id })
+      },
+    )
     const server = await api.createServer({
       name: scalewayServerName(options.id),
       commercialType: options.commercialType,
@@ -320,6 +323,8 @@ export async function deleteScalewayServer(
     for (const volume of await api.volumes(tags))
       if (volume.references.length === 0) volumeIds.add(volume.id)
     for (const ip of await api.ips(tags)) if (!ip.server) ipIds.add(ip.id)
+    // A group whose create answer was lost is found by its tags; its servers are gone by now.
+    for (const groupId of await api.securityGroups(tags)) groupIds.add(groupId)
   }
   for (const volumeId of volumeIds) await api.deleteVolume(volumeId)
   for (const ipId of ipIds) await api.deleteIp(ipId)
