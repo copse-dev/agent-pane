@@ -65,6 +65,29 @@ describe('HostTaskRecords', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it("keeps an earlier host's task running after an update while that host runs it, and takes its failure", async () => {
+    // Before the update: a host that kept its tasks in the app recorded one.
+    const before = launch(() => Promise.resolve(null))
+    const task = await adopt(before.records, 'bg-older')
+    await before.tasks.shutdown()
+
+    // The updated app finds the older host still on the line, running it.
+    const updated = launch((op, asked) =>
+      Promise.resolve(op === 'alive' && asked.processHandleId === 'bg-older'),
+    )
+    await updated.tasks.start()
+    assert.equal(updated.tasks.get('p1', task.taskId)?.state, 'running')
+    assert.equal(updated.records.has(task), true, "the task is the older host's again")
+
+    // Retiring past its limit, the older host fails it through the app.
+    const failed = await updated.records.call(
+      { op: 'fail', projectId: 'p1', taskId: task.taskId, reason: 'stopped on retiring' },
+      owner,
+    )
+    assert.equal('task' in failed && failed.task?.state, 'failed')
+    assert.equal(updated.tasks.get('p1', task.taskId)?.state, 'failed')
+  })
+
   it('keeps a task a live host holds through a relaunch, and takes the outcome it kept', async () => {
     const first = launch(() => Promise.resolve(null))
     const held = await adopt(first.records, 'bg-held')

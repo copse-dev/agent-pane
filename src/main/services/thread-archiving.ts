@@ -1,8 +1,10 @@
 import type { ThreadArchiveResult, ThreadLiveResources } from '@shared/threads/archive-thread.ts'
 import type { Thread } from '@shared/types/thread.ts'
 import { disposeAcpSession } from './acp/acp-session-pool.ts'
-import { hasBackgroundProcessesForThread } from './exec/background-process.ts'
-import { stopSupervisedBackgroundProcessesForThread } from './exec/supervised-background-process.ts'
+import {
+  hasThreadBackgroundProcesses,
+  stopSupervisedBackgroundProcessesForThread,
+} from './exec/supervised-background-process.ts'
 import {
   destroyEmptyTerminalSessionsForThread,
   destroyTerminalSessionsForThread,
@@ -41,8 +43,9 @@ const defaultDependencies: ThreadArchivingDependencies = {
   projectRoot: getProjectRoot,
   hasTerminals: hasTerminalSessions,
   destroyEmptyTerminals: destroyEmptyTerminalSessionsForThread,
+  // A host turn's commands too, which the turn host runs (desktop-shell-client.md, step 2).
   hasBackgroundProcesses: (projectId, threadId) =>
-    hasBackgroundProcessesForThread({ projectId, threadId }),
+    hasThreadBackgroundProcesses({ projectId, threadId }),
   destroyTerminals: destroyTerminalSessionsForThread,
   stopBackgroundProcesses: stopSupervisedBackgroundProcessesForThread,
   disposeAcp: (threadId) => disposeAcpSession(threadId, { preserveForResume: true }),

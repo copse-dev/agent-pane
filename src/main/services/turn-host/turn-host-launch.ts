@@ -126,6 +126,10 @@ export interface TurnHostLaunchDependencies {
   onThreadTaken: (projectId: string, threadId: string) => void
   /** Paint a host turn's live command output into the window's terminal pane. */
   onShellOutput?: (chunk: string, taskId: string | null) => void
+  /** The host's background tasks, for the Background tasks control (`host-task-mirror.ts`). */
+  onHostTasks?: TurnHostLinkDependencies['onHostTasks']
+  onHostTask?: TurnHostLinkDependencies['onHostTask']
+  onHostTasksLost?: TurnHostLinkDependencies['onHostTasksLost']
   onInstructionActivation?: (projectKey: string, threadId: string, names: string[]) => void
   sendThreadPrompt?: TurnHostLinkDependencies['sendThreadPrompt']
   callTaskSupervisor?: TurnHostLinkDependencies['callTaskSupervisor']
@@ -179,7 +183,10 @@ export async function settleInterrupted(projectId: string, threadId: string): Pr
 /** The link to the profile's host, wired to its stores. */
 export function createTurnHostLink(
   deps: TurnHostLaunchDependencies,
-  /** A host elsewhere (an SSH host's worker) replaces how it is reached. */
+  /**
+   * A host elsewhere (an SSH host's worker) replaces how it is reached; a
+   * client-only app's link never places a turn in the app.
+   */
   elsewhere: Partial<
     Pick<
       TurnHostLinkDependencies,
@@ -190,7 +197,11 @@ export function createTurnHostLink(
       | 'applyStoreWrite'
       | 'sendThreadPrompt'
       | 'callTaskSupervisor'
+      | 'onHostTasks'
+      | 'onHostTask'
+      | 'onHostTasksLost'
       | 'askSsh'
+      | 'clientOnly'
     >
   > & {
     /**
@@ -204,7 +215,8 @@ export function createTurnHostLink(
   const { admits, ...replaced } = elsewhere
   const linkDeps: TurnHostLinkDependencies = {
     version: deps.appVersion,
-    connect: (onMessage, onClose) => connectTurnHost(socketPath, onMessage, onClose),
+    connect: (onMessage, onClose, onFailed) =>
+      connectTurnHost(socketPath, onMessage, onClose, onFailed),
     readRecord: (projectId, threadId) =>
       readHostDispatchRecord(threadDirectoryPath(projectId, threadId)),
     isAlive: isPidAlive,
@@ -239,6 +251,9 @@ export function createTurnHostLink(
     infer: appInference,
     redact: (text) => redactSecrets(text, knownSecrets()),
     ...(deps.onShellOutput ? { onShellOutput: deps.onShellOutput } : {}),
+    ...(deps.onHostTasks ? { onHostTasks: deps.onHostTasks } : {}),
+    ...(deps.onHostTask ? { onHostTask: deps.onHostTask } : {}),
+    ...(deps.onHostTasksLost ? { onHostTasksLost: deps.onHostTasksLost } : {}),
     ...(deps.onInstructionActivation
       ? { onInstructionActivation: deps.onInstructionActivation }
       : {}),

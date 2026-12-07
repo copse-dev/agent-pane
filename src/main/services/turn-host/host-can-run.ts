@@ -9,7 +9,7 @@ import type { WorkerCapabilities } from '../worker-protocol/worker-capabilities.
  * host (`docs/plans/harness-worker-roadmap.md`, R4). It runs no remote agent
  * and no ChatGPT sign-in it could not save, and a plugin runtime only once it
  * has a controller to start one with. Its sandbox is the one its runtime set
- * up at boot.
+ * up at boot. It has no agent's browser: that needs Electron.
  */
 export function turnHostCapabilities(options: { externalAgents: boolean }): WorkerCapabilities {
   return {
@@ -17,5 +17,8 @@ export function turnHostCapabilities(options: { externalAgents: boolean }): Work
     models: { chatgptPlan: false, externalAgents: options.externalAgents, remoteAgents: false },
     pluginRuntimes: getPluginToolRuntimeController() !== null,
     sandbox: isProjectSandboxEnabled(),
+    // The agent's browser drives Electron's web contents, which a host run as
+    // plain Node does not have.
+    browserTools: false,
   }
 }
