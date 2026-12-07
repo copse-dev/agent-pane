@@ -569,7 +569,11 @@ released, and until it is, the sidecar treats the pinned shell as one that never
 
 _Exit gate:_ a wdio spec in the shell opens a seeded project, sends a message, answers a
 command approval through the native dialog's test path, and sees the reply. The renderer is
-the same bundle the Electron e2e suite drives.
+the same bundle the Electron e2e suite drives. _Deferred:_ the native dialog's test path.
+The command approval is the window's own dialog, and the native confirmation that would
+follow it comes from protected prompt review, which the shell cannot offer yet (its second
+window opens the main page), so the spec turns it off. The gate's spec answers the window's
+approval instead; the native path waits on protected prompt review in the shell.
 
 **As built (step 5, in progress).**
 

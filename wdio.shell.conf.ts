@@ -5,15 +5,20 @@
  *
  * Run with `pnpm test:e2e:shell` after `COPSE_SHELL_E2E=1 pnpm build:servo`.
  * It needs, on Linux:
- * - a system-webview shell: `COPSE_TAURI_SHELL_WEBVIEW_BIN`, or the pinned
- *   release's `tauri-shell-webview-linux-x86_64.tar.gz`;
+ * - a system-webview shell (tauri-shell's
+ *   `cargo build --no-default-features --features system-webview`) named by
+ *   `COPSE_TAURI_SHELL_WEBVIEW_BIN`. That is required until a pinned
+ *   release carries `tauri-shell-webview-linux-x86_64.tar.gz`; once one does,
+ *   the suite downloads it when the variable is unset;
  * - `tauri-driver` (`cargo install tauri-driver`) on PATH, or
  *   `COPSE_TAURI_DRIVER`;
  * - `WebKitWebDriver` (`webkit2gtk-driver`) on PATH, or
  *   `COPSE_WEBKIT_WEBDRIVER`.
  *
  * Every launch gets a throwaway profile, and a throwaway HOME, so nothing reads
- * or writes the developer's own Copse profile or agent configuration.
+ * or writes the developer's own Copse profile or agent configuration. The
+ * shell is resolved under that HOME too, so a download lands in the
+ * throwaway profile, not in ~/.copse/cache.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { browser } from '@wdio/globals'
@@ -66,13 +71,14 @@ function onPath(name: string): string {
 
 /** Every process whose environment names `profile`: the shell's sidecar and its turn host. */
 function processesOfProfile(dir: string): number[] {
-  const marker = `COPSE_DIR=${dir}\0`
+  // Whole entries only: `\0` on both sides, so `MY_COPSE_DIR=` never matches.
+  const marker = `\0COPSE_DIR=${dir}\0`
   const pids: number[] = []
   for (const entry of readdirSync('/proc')) {
     const pid = Number(entry)
     if (!Number.isInteger(pid) || pid === process.pid) continue
     try {
-      if (`${readFileSync(`/proc/${entry}/environ`, 'latin1')}\0`.includes(marker)) pids.push(pid)
+      if (`\0${readFileSync(`/proc/${entry}/environ`, 'latin1')}\0`.includes(marker)) pids.push(pid)
     } catch {
       // Gone, or not ours to read.
     }
@@ -199,8 +205,6 @@ export const config: WebdriverIO.Config = {
         )
       }
     }
-    const application = await ensureTauriShell('system-webview')
-
     profile = makeE2eScratchDir('.wdio-shell-profile-')
     cleanupProfile = installE2eProfileCleanup(profile)
     const home = join(profile, 'home')
@@ -241,6 +245,8 @@ export const config: WebdriverIO.Config = {
     // The worker's own environment, so helpers seed the same profile; and
     // tauri-driver's, since the shell it launches inherits it.
     for (const [key, value] of Object.entries(env)) process.env[key] = value
+    // After HOME is the throwaway one: a download is cached under HOME.
+    const application = await ensureTauriShell('system-webview')
 
     const tauriDriver = nonEmpty(process.env['COPSE_TAURI_DRIVER']) ?? 'tauri-driver'
     // tauri-driver wants a path, not a name to look up.
