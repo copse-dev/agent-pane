@@ -1,15 +1,9 @@
-import { isDeepStrictEqual } from 'node:util'
 import { IMAGE_DETAILS } from '@copse/llm/wire-types.ts'
 import { memberOf } from '@shared/member-of.ts'
 import type { LLMMessage, ToolCallContent, ToolResult, UserContent } from '@shared/types'
 import { safeJsonParse } from '@shared/safe-json.ts'
 import { isRecord } from '@shared/unknown-value.ts'
-import {
-  agentHistoryExists,
-  clearAgentHistory,
-  loadAgentHistory,
-  saveAgentHistory,
-} from '../thread-store.ts'
+import { agentHistoryExists, clearAgentHistory, rewriteAgentHistory } from '../thread-store.ts'
 
 /**
  * A thread's provider history as it comes back from a Copse machine (R10),
@@ -137,11 +131,7 @@ export function visibleMachineHistoryFile(data: Buffer): Buffer | null {
  */
 export async function dropHiddenMachineHistory(projectId: string, threadId: string): Promise<void> {
   try {
-    if (!(await agentHistoryExists(projectId, threadId))) return
-    const history = await loadAgentHistory(projectId, threadId)
-    const visible = visibleMachineHistory(history)
-    if (isDeepStrictEqual(visible, history)) return
-    await saveAgentHistory(projectId, threadId, visible)
+    await rewriteAgentHistory(projectId, threadId, visibleMachineHistory)
   } catch (error) {
     await clearAgentHistory(projectId, threadId)
     if (await agentHistoryExists(projectId, threadId))

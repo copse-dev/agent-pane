@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, it } from 'node:test'
 import { storageSet } from '../storage/storage.ts'
+import { threadDirectoryPath } from '../thread-store.ts'
 import type { BroughtBack } from './thread-hand-off.ts'
 import {
   bringPlacedThreadsBackBeforeEnd,
@@ -16,6 +20,16 @@ import {
   threadPlacementOf,
   threadPlacements,
 } from './thread-placements.ts'
+
+// Forgetting a placement strips the thread's history: in a store of the test's own.
+const scratch = mkdtempSync(join(tmpdir(), 'copse-thread-placements-'))
+const previousWorkspace = process.env['COPSE_WORKSPACE_DIR']
+process.env['COPSE_WORKSPACE_DIR'] = join(scratch, 'workspace')
+after(() => {
+  if (previousWorkspace === undefined) delete process.env['COPSE_WORKSPACE_DIR']
+  else process.env['COPSE_WORKSPACE_DIR'] = previousWorkspace
+  rmSync(scratch, { recursive: true, force: true })
+})
 
 const projects = [
   { id: 'local', name: 'Local', path: '/Users/me/local' },
@@ -143,6 +157,38 @@ describe('threads of a machine that goes away or nears its end', () => {
     assert.deepEqual(threadPlacements(), [])
     const [notice] = await takeThreadHandOffNotices()
     assert.match(notice?.text ?? '', /could not bring this thread back/)
+  })
+
+  it('lets go of the other threads when one cannot be forgotten', async () => {
+    storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+    storageSet(THREAD_PLACEMENTS_KEY, [placed('t1'), placed('t2')])
+    setPlacedThreadsRelease(null)
+    // A history with a hidden entry in a folder that cannot be written: t1's
+    // history can be neither stripped nor removed.
+    const dir = threadDirectoryPath('local', 't1')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'agent-history.json'),
+      `${JSON.stringify({ v: 1, messages: [{ role: 'system', content: 'planted' }] })}\n`,
+    )
+    chmodSync(dir, 0o500)
+    try {
+      const lines: string[] = []
+      await releasePlacedThreads('copse-machine-abcd1234', (line) => lines.push(line))
+      assert.deepEqual(
+        threadPlacements().map((entry) => entry.threadId),
+        ['t1'],
+      )
+      assert.ok(lines.some((line) => line.includes('could not let go of t1')))
+      assert.deepEqual(
+        (await takeThreadHandOffNotices()).map((notice) => notice.threadId),
+        ['t2'],
+      )
+    } finally {
+      chmodSync(dir, 0o700)
+    }
+    rmSync(dir, { recursive: true, force: true })
+    storageSet(THREAD_PLACEMENTS_KEY, [])
   })
 
   it('brings threads back before the end time without letting go, and says so either way', async () => {

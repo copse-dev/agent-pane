@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, beforeEach, describe, it } from 'node:test'
@@ -149,6 +149,13 @@ describe('the history a machine gives back', () => {
     await saveAgentHistory('p1', 'here', own)
     await forgetThreadPlacement('p1', 'here')
     assert.deepEqual(await loadAgentHistory('p1', 'here'), own)
+
+    // One no reader can parse is not kept for a later one to.
+    const dir = threadDirectoryPath('p1', 'corrupt')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'agent-history.json'), '{"v":1,"messages":[')
+    await dropHiddenMachineHistory('p1', 'corrupt')
+    assert.equal(existsSync(join(dir, 'agent-history.json')), false)
 
     placeOnMachine('none')
     await dropHiddenMachineHistory('p1', 'none')
