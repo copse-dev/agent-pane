@@ -1,7 +1,45 @@
+/**
+ * The key-store prefix Copse machines keep their cloud secrets under. The
+ * generic key IPC and custom model providers refuse it, so neither a page nor a
+ * provider slug can read, replace or delete those secrets.
+ */
+export const COPSE_MACHINES_KEY_PREFIX = 'copse-machines-'
+
+/** Scaleway's zones a Copse machine can start in. */
+export const SCALEWAY_MACHINE_ZONES = [
+  'fr-par-1',
+  'fr-par-2',
+  'fr-par-3',
+  'nl-ams-1',
+  'nl-ams-2',
+  'nl-ams-3',
+  'pl-waw-1',
+  'pl-waw-2',
+  'pl-waw-3',
+  'it-mil-1',
+] as const
+
 /** What Settings shows of Copse machines (`docs/plans/harness-worker-roadmap.md`, R8). */
 export interface CopseMachineView {
   id: string
-  provider: 'docker'
+  provider: 'docker' | 'scaleway'
+  /** A Scaleway machine's VM: where it is, its size, and its price when it started. */
+  scaleway?:
+    | {
+        zone?: string | undefined
+        address?: string | undefined
+        commercialType?: string | undefined
+        /** Euros an hour. */
+        hourlyPrice?: number | null | undefined
+        serverId?: string | undefined
+        ipId?: string | undefined
+        securityGroupId?: string | undefined
+        /** The Scaleway project it was made in. */
+        projectId?: string | undefined
+        /** A failed start whose parts Copse has deleted; until then its server may bill. */
+        cleaned?: boolean | undefined
+      }
+    | undefined
   createdAt: number
   sshPort: number
   hostId: string
@@ -30,16 +68,31 @@ export interface CopseMachinesView {
   machines: CopseMachineView[]
   /** Machines this profile made that Copse no longer has a record of. */
   orphans: string[]
+  /** The Scaleway project, zone and size saved, and whether a secret key is kept; null when none. */
+  scaleway: (CopseScalewaySettings & { hasSecretKey: boolean }) | null
+}
+
+export interface CopseScalewaySettings {
+  projectId: string
+  zone: string
+  commercialType: string
 }
 
 export type CopseMachineResult = { ok: true } | { ok: false; error: string }
 
 export interface CopseMachinesClient {
   view(): Promise<CopseMachinesView>
-  start(): Promise<CopseMachineResult>
+  start(provider?: 'docker' | 'scaleway'): Promise<CopseMachineResult>
+  /** Save the Scaleway project, zone and size; the secret key too when one is given. */
+  setScaleway(settings: CopseScalewaySettings, secretKey?: string): Promise<CopseMachineResult>
   stop(id: string): Promise<CopseMachineResult>
   resume(id: string): Promise<CopseMachineResult>
   teardown(id: string): Promise<CopseMachineResult>
+  /**
+   * Remove a Scaleway machine Copse cannot reach or see from this computer
+   * only, once the user is told what to delete in Scaleway's console.
+   */
+  forget(id: string): Promise<CopseMachineResult>
   /** What the machine's gateway refused lately, newest first, one per destination. */
   refusals(id: string): Promise<CopseMachineRefusal[]>
   allow(id: string, rule: string): Promise<CopseMachineResult>

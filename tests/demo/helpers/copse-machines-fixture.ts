@@ -43,6 +43,7 @@ api.copseMachines.view = async (): Promise<CopseMachinesView> => ({
   docker: true,
   machines: [structuredClone(machine)],
   orphans: [],
+  scaleway: null,
 })
 api.copseMachines.refusals = async (): Promise<CopseMachineRefusal[]> => structuredClone(refusals)
 api.copseMachines.allow = async (_id, rule): Promise<CopseMachineResult> => {

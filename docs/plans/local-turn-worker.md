@@ -274,10 +274,21 @@ in it, and folding container runs into it are separate steps, not part of this o
    the socket. The per-turn hand-off (W2) stays for turns that were running in main.
    Signals, faults and update installs stop the host's turns as they stop handed-off ones,
    and with `continueTurnsAfterQuit` off, quit stops them too.
-8. **Experimental first.** The setting `turnsRunInHost` (Experimental, off) routes turns to
-   the host. A crash mid-turn is now shown not to interrupt the turn, in an e2e that kills
-   the app's main process (`tests/e2e/turn-host.e2e.ts`, H5). It becomes the default once
-   the e2e suite passes with it on (H6).
+8. **Off by default until the relays land.** The setting `turnsRunInHost` routes turns to
+   the host. It started in Experimental; a crash mid-turn was shown not to interrupt the
+   turn in an e2e that kills the app's main process (`tests/e2e/turn-host.e2e.ts`, H5), and
+   since H6 its switch is in Settings → Agent ("When Copse closes", "Run each turn in a
+   background process"). It stays off by default until a host turn can use what only the
+   app has today (H6, below). Settings saves only the switches a user changed, so when the
+   default flips, a profile that never touched it gets the new default and one that saved
+   it keeps its choice. An SSH project's turns go to a worker on its host
+   (`harness-worker-roadmap.md` R3) only with a switch of their own, `sshTurnsRunOnHost`
+   (Experimental), off unless turned on: flipping the local default will not install a
+   worker on every SSH host, where background commands do not run yet, and turning the
+   local switch off and on again never turns it on. Before H6 the one switch, saved on,
+   meant both, so at launch a profile without the new
+   setting gets it once, on only if it had saved the old switch on. With it off, those
+   turns run in this computer's host, reaching the SSH host as an in-app turn does.
 
 ### Slices
 
@@ -343,7 +354,7 @@ in it, and folding container runs into it are separate steps, not part of this o
   mid-turn, relaunches and sees the turn finish once with no Retry card, and answers a host
   turn's approval in the window. It found the follower missing a turn the host took before
   writing its running status; the link now hands the follower the taken thread directly.
-- **H6, on by default.** Run with the setting on, a sample of e2e specs found these that pass
+- **H6, built, off by default until the relays land.** Run with the setting on, a sample of e2e specs found these that pass
   with it off and fail with it on. Fixed:
   - A host turn's tool card showed `done` while its command still ran (`tool-activity-icon`):
     a host left by an earlier spec served the next with its stale profile. The e2e launcher
@@ -360,14 +371,86 @@ in it, and folding container runs into it are separate steps, not part of this o
   - A crash no longer needs the app's restart continuation (`reopen-turn-recovery`), which
     now pins the setting off to keep covering it.
 
-  Still open, so the default stays off:
-  - **Background tasks** (`foreground-shell-yield`). The task supervisor, which gives a
-    background command its durable, cancellable handle and its completion wake, runs in the
-    app; a host turn has none, so `run_shell` with `yield_after_ms` (and `run_background`)
-    refuse to start. The command runs in the host while its task record and the Background
-    tasks control are the app's, so this needs the host to adopt, settle and cancel its
-    processes through the app's supervisor over the line, and the app's startup
-    reconciliation to leave tasks a live host owns alone.
+  - A prompt sent right after a Stop (`close-confirm`): the follower kept counting the
+    stopped host turn as running until its next two-second check, so the window queued the
+    prompt behind it. The app now has the follower check the thread as soon as the host says
+    the turn ended. Looking into it also found a Stop pressed just after Send lost: it
+    reached the host while the turn was still being checked, before its run existed. The
+    host now keeps a Stop for a turn that is starting and aborts the run as soon as it
+    begins.
+  - **Background tasks** (`foreground-shell-yield`). A background command a host turn
+    starts (`run_shell` with `yield_after_ms`, `run_background`) runs in the host, while
+    its task record, the Background tasks control and cancelling are the app's. The host's
+    supervisor (`host-task-supervisor.ts`) asks the app to adopt, complete, fail and cancel
+    each task over the prompt line (`task-call`), replayed on attach as approvals are; the
+    app answers through `host-task-records.ts`, which records only a background command
+    for the thread whose turn asks, on its own terms (agent provenance, approved again on
+    wake, one attempt), and answers a replayed adopt with the task it made before, and
+    sends later changes back
+    (`task-changed`), so a cancel from the control stops the command in the host. The
+    app's startup reconciliation asks the host about each running task (`process`
+    `alive`) before it fails one as lost, and a task the host says it holds is the host's
+    again. The questions go out together, and a host on the line that gives no answer
+    within 5 seconds keeps the task running for now, so a stuck host cannot hold up the
+    supervisor's start; its late answer, if it does not hold the command, fails the task
+    then. An app with the switch off attaches to a host whose lock file
+    (`turn-host/host.pid`) is there, so a host still running commands from before the
+    switch was turned off hands them over too.
+
+  With no app attached, the host keeps the command running and its task calls wait for
+  the next app, as approvals do (decision 4): nothing about the record is decided without
+  the app that owns the store. While a call waits the host stays up, and it answers
+  `alive` for a command that has exited but whose outcome the app does not have yet, so a
+  relaunched app keeps that task running until the replayed call settles it and the
+  turn's completion wake runs in the host. The exceptions: a scheduled run fired while
+  Copse is closed fails its background command at once (R6), and a host told to stop
+  (signal, quit that keeps no turns) cancels its commands with a time limit and exits,
+  after which the next app fails the tasks as lost. A host of another version retiring
+  after an update is still asked about its own commands, since it speaks the same line,
+  and sends its waiting calls to the updated app once it attaches; it stays while a
+  command runs, a call waits or the app holds one of its tasks as running, for at most 30
+  minutes. Then it stops the commands still running, tells the app their tasks failed
+  (waiting up to a minute for that), and exits. Once it has left the line, the updated
+  app reaches or starts a host of its own version, rather than running turns in the app
+  for the rest of the session.
+
+  - Staged edits (`staged-diff-ui`, `git-changes-image`, `git-changes-popout-proposed`,
+    `activity-interrupted-run`, `agent-eval-maintenance`): a host turn staged its edits
+    with the inline resolver, which held the turn until each was decided. The host now
+    leaves them for review as the app does (`runWithStagedDiffReviewer`), applies a
+    thread's decisions one at a time, and runs the acceptance wake in the host once they
+    are done.
+
+  So H6 is built, and the switch stays off by default until three relays land. Each lets
+  a host turn reach something only the app's process has:
+
+  - **Browser tools.** The agent's browser opens an Electron window
+    (`browserPlatform.createWindow`), which the host cannot. Specs: `browser-form-entry`,
+    `browser-permissions`, `browser-preview-tool`, `browser-session-restore`.
+  - **Canvas sink and mirror.** Canvas and explainer artefacts reach the window through a
+    sink and mirror that only the app sets (`canvas-dispatch.ts`). Specs:
+    `canvas-artefact-refresh`, `canvas-background-parity`, `canvas-blocked-scripts`,
+    `mermaid-diagram`, `thread-explainer`, `thread-explainer-drawing`,
+    `thread-explainer-scenes`.
+  - **Native steering.** The host dispatcher runs with `nativeSteering: false`, so a
+    message sent to a running turn queues instead of steering it. Spec:
+    `native-parent-steering`.
+
+  These specs also fail with the switch on and are not classified yet:
+  `acp-edit-audit-git-state`, `acp-kindless-command-approval`, `apply-patch-card`,
+  `custom-agent-skills`, `footer-branch-status`, `guarded-yolo`, `mobile-controls`,
+  `native-isolated-workers`, `native-readonly-workers`, `plugin-client-approvals`,
+  `project-port-grant-revoke`, `send-now-preserves-shell`, `terminal-read-coverage`,
+  `thread-terminal-rename-archive`, `tool-argument-error`, and possibly
+  `light-contrast-controls`. The follow-up that flips the default lands the relays and
+  these fixes, with the whole suite passing with the switch on.
+
+  Specs that cover the app's own path pin the switch off, so they keep covering it after
+  the flip: `reopen-turn-recovery` (the restart continuation after a crash),
+  `continue-after-quit-visuals` (the per-turn hand-off at quit), `turn-host-schedules`
+  (a host the quit starts) and the second and third cases of `turn-host-mobile`. The
+  host's own specs (`turn-host`, `turn-host-acp`, the first case of `turn-host-mobile`, and the SSH specs `ssh-turn-laptop-closed` and `ssh-turn-host-acp`)
+  turn it on.
 
   The e2e seed helpers stop the profile's host before they write a new profile, since the
   host outlives each spec's app and would serve the next one with what it read before.

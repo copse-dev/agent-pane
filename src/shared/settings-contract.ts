@@ -173,6 +173,7 @@ export interface SettingsValues {
   containerRunsEnabled: boolean
   copseMachinesEnabled: boolean
   turnsRunInHost: boolean
+  sshTurnsRunOnHost: boolean
   codeModeEnabled: boolean
   planModeEnabled: boolean
   githubCredentialBrokerEnabled: boolean

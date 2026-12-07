@@ -642,7 +642,7 @@ export function seedEmptyProject(
     containerRunsEnabled?: boolean
     /** Hand running turns to background workers at quit (on by default in the app). */
     continueTurnsAfterQuit?: boolean
-    /** Run every turn in the resident turn host (Settings → Experimental). */
+    /** Run every turn in the resident turn host (Settings → Agent; off by default). */
     turnsRunInHost?: boolean
     /** Opt into the experimental "Start planning" composer control (off by default). */
     planModeEnabled?: boolean
