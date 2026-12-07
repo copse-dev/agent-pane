@@ -5221,6 +5221,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
   let batch = [];
   let active2 = false;
   let openingProtected = null;
+  let focusEpoch = 0;
   let coalesceScheduled = false;
   let cancelCoalesce = null;
   let cancelSettle = null;
@@ -5480,13 +5481,22 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function openProtected(req) {
     if (openingProtected !== null) return;
     openingProtected = req.id;
-    void api2.approval.respond(req.id, true, false, "once").catch((error) => {
-      if (openingProtected === req.id) {
+    const openedAtFocus = focusEpoch;
+    void api2.approval.respond(req.id, true, false, "once").then(
+      (result) => {
+        if (result !== "deferred" || openingProtected !== req.id) return;
         openingProtected = null;
         syncAttention();
+        if (focusEpoch !== openedAtFocus) scheduleShow2();
+      },
+      (error) => {
+        if (openingProtected === req.id) {
+          openingProtected = null;
+          syncAttention();
+        }
+        console.error("Could not open protected shell approval", error);
       }
-      console.error("Could not open protected shell approval", error);
-    });
+    );
   }
   function show2() {
     if (active2 || openingProtected !== null) return;
@@ -5696,7 +5706,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
       syncAttention();
     } else show2();
   });
-  window.addEventListener("focus", show2);
+  window.addEventListener("focus", () => {
+    focusEpoch += 1;
+    show2();
+  });
   settingsDialog?.addEventListener("settings-open", () => {
     withdrawUnshowable();
     syncAttention();
