@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  rememberedApprovalConfirmation,
   pluginInstallConfirmation,
   automationGrantConfirmation,
   commandLine,
@@ -11,6 +12,27 @@ import {
 } from './high-risk-confirmations.ts'
 
 describe('high-risk confirmation text', () => {
+  it('shows a remembered request with its warning, details and scope note', () => {
+    const confirmation = rememberedApprovalConfirmation({
+      title: 'Run tool?',
+      body: '{\n  "path": "a"\n}',
+      bodyAdvice: 'Arguments go to the server.',
+      bodyMarkdown: '**Changes** files',
+      bodyFooter: 'Remembering covers every thread.',
+      rememberSubject: 'tool x',
+    })
+    assert.deepEqual(
+      confirmation.rows.map((row) => [row.label, row.value]),
+      [
+        ['Allow from now on', 'tool x'],
+        ['Warning', 'Arguments go to the server.'],
+        ['This request', '{\n  "path": "a"\n}'],
+        ['Details', '**Changes** files'],
+        ['Note', 'Remembering covers every thread.'],
+      ],
+    )
+  })
+
   it('names the exact plugin revision and every skill it installs', () => {
     const confirmation = pluginInstallConfirmation({
       operation: 'install',

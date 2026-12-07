@@ -211,9 +211,22 @@ export function alwaysAllowToolsConfirmation(toolIds: readonly string[]): HighRi
   }
 }
 
+/** Text that may span lines, each line escaped, as a multiline row. */
+function textRow(label: string, text: string): HighRiskConfirmRow {
+  return { label, value: lineList(text.split(/\r?\n/)), multiline: true }
+}
+
+/**
+ * Everything the in-app question showed, in the same order (warning, request,
+ * details, scope note), so a lasting grant is never made on less than the
+ * one-off answer would have shown.
+ */
 export function rememberedApprovalConfirmation(request: {
   title: string
   body?: string | undefined
+  bodyAdvice?: string | undefined
+  bodyMarkdown?: string | undefined
+  bodyFooter?: string | undefined
   rememberSubject?: string | undefined
   rememberLabel?: string | undefined
 }): HighRiskConfirmation {
@@ -223,7 +236,10 @@ export function rememberedApprovalConfirmation(request: {
       value: request.rememberSubject ?? request.rememberLabel ?? request.title,
     },
   ]
-  if (request.body) rows.push({ label: 'This request', value: request.body })
+  if (request.bodyAdvice) rows.push(textRow('Warning', request.bodyAdvice))
+  if (request.body) rows.push(textRow('This request', request.body))
+  if (request.bodyMarkdown) rows.push(textRow('Details', request.bodyMarkdown))
+  if (request.bodyFooter) rows.push(textRow('Note', request.bodyFooter))
   return {
     title: 'Stop asking for this?',
     summary: 'Copse will allow matching requests without asking, until you remove it in Settings.',
