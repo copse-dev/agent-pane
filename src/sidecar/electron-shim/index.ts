@@ -414,6 +414,8 @@ export class BrowserWindow extends EventEmitter {
       if (process.env['COPSE_PERF_AUTOPILOT'] === '1') query.set('copseAutopilot', '1')
       if (process.env['COPSE_PERF_SWEEP'] === '1') query.set('copseSweep', '1')
     }
+    // Likewise the e2e bridge's switch, in an e2e build only (ws-bridge/e2e-env.ts).
+    if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') query.set('copseE2e', '1')
     const url = `${page}?${query.toString()}`
     this.webContents.setURLForShim(url)
     const message: CreateWindowMessage = {

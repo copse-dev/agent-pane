@@ -12,6 +12,7 @@
 // perf-env must precede the preload: it populates the inert `process.env`
 // that perf-bridge reads in a module-scope const.
 import './perf-env.ts'
+import './e2e-env.ts'
 import './servo-polyfills.ts'
 import { startBridge } from './electron.ts'
 import '../../preload/index.ts'
