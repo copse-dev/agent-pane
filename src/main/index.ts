@@ -1,6 +1,7 @@
 import { initClientActions } from './services/clients/client-action-ipc.ts'
 import './disable-brotli-decoding.ts' // MUST be first — see the module
 import { stopAllForegroundShellProcesses } from './services/exec/foreground-shell-process.ts'
+import { isPidAlive } from './services/exec/subprocess-kill.ts'
 import {
   continuesTurnsAfterQuit,
   everyTurnHandsOff,
@@ -385,8 +386,10 @@ import {
   setForeignBackgroundProcessLogsReader,
   setForeignBackgroundProcessStopper,
 } from './services/exec/supervised-background-process.ts'
-import type { HostTaskCall, HostTaskCallResult } from './services/turn-host/host-task-supervisor.ts'
+import type { HostTaskCall, HostTaskCallResult } from './services/turn-host/host-task-records.ts'
 import { HostTaskRecords, type HostTaskOwner } from './services/turn-host/host-task-records.ts'
+import { HostTaskMirror, setHostTaskMirror } from './services/supervisor/host-task-mirror.ts'
+import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import {
   backgroundCompletionPrompt,
   setBackgroundCompletionWakeHandler,
@@ -602,7 +605,24 @@ function quitDetachesHostTurns(): boolean {
   return clientOnlyMode() || (quitHandsOff && !quitInstallsUpdate())
 }
 
-/** Background commands a turn host runs, whose task records this app keeps (H6). */
+/**
+ * The turn host's own background tasks, which the Background tasks control
+ * shows beside this app's and cancels over the host's line (step 2).
+ */
+const hostTaskCopy = new HostTaskMirror((projectId) => {
+  getMainWindow()?.webContents.send('supervisor:changed', projectId)
+})
+hostTaskCopy.bind(
+  async (op, projectId, taskId) =>
+    (await attachedHostLink()?.taskOp(op, projectId, taskId)) ?? null,
+  {
+    reconnect: async () => (await attachedHostLink()?.reachTasks()) ?? 'no-tasks',
+    isAlive: isPidAlive,
+  },
+)
+setHostTaskMirror(hostTaskCopy)
+
+/** Background commands a turn host of an earlier version runs, whose task records this app keeps (H6). */
 const hostTasks = new HostTaskRecords(taskSupervisor, async (op, task) => {
   const hostLink = attachedHostLink()
   if (!hostLink || task.processHandleId === undefined) return null
@@ -1186,9 +1206,20 @@ app
         ? (): Promise<ThreadPromptResult> =>
             Promise.resolve({ ok: false, error: CLIENT_ONLY_THREAD_PROMPT_REFUSAL })
         : sendThreadPrompt,
-      // A host turn's background commands keep their task records here (H6).
+      // A host of an earlier version's background commands keep their task
+      // records here (H6); a host of this version keeps its own, which the
+      // Background tasks control shows from this copy.
       callTaskSupervisor: (call: HostTaskCall, owner: HostTaskOwner): Promise<HostTaskCallResult> =>
         hostTasks.call(call, owner),
+      onHostTasks: (tasks: SupervisedTaskMeta[]): void => {
+        hostTaskCopy.replace(tasks)
+      },
+      onHostTask: (task: SupervisedTaskMeta): void => {
+        hostTaskCopy.update(task)
+      },
+      onHostTasksLost: (hostPid: number | null): void => {
+        hostTaskCopy.lost(hostPid)
+      },
     }
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.
