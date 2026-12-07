@@ -37,6 +37,7 @@ import {
   TurnHost,
 } from './turn-host.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
+import { CLIENT_ONLY_THREAD_PROMPT_REFUSAL } from '../../client-only.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
 
@@ -181,6 +182,37 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(silentApp.joined(), false)
     assert.equal(prober.joined(), false)
     assert.deepEqual(attached, [current.client])
+  })
+
+  it('refuses a prompt to another thread with no app, or with only apps that send none', async () => {
+    const { host: turnHost, broadcast } = host()
+    assert.equal(turnHost.threadPromptRefusal(), 'Open the desktop window to send a prompt.')
+    // A client-only app says so at attach: a host turn makes no child it would leave unrun.
+    const clientOnly = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4 }, clientOnly.client)
+    turnHost.handle({ t: 'attach', threadPrompts: false }, clientOnly.client)
+    assert.equal(turnHost.threadPromptRefusal(), CLIENT_ONLY_THREAD_PROMPT_REFUSAL)
+    const command = {
+      projectId: 'p1',
+      sourceThreadId: 'source',
+      thread: idleThread('destination'),
+      text: 'Check the tests',
+    }
+    assert.deepEqual(await turnHost.threadPrompt(command), {
+      ok: false,
+      error: CLIENT_ONLY_THREAD_PROMPT_REFUSAL,
+    })
+    assert.ok(!broadcast.some((message) => message.t === 'thread-prompt'))
+    // An app that leaves the field out, as an older one does, sends them.
+    const full = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4 }, full.client)
+    turnHost.handle({ t: 'attach' }, full.client)
+    assert.equal(turnHost.threadPromptRefusal(), null)
+    turnHost.left(full.client)
+    assert.equal(turnHost.threadPromptRefusal(), CLIENT_ONLY_THREAD_PROMPT_REFUSAL)
+    turnHost.left(clientOnly.client)
+    assert.equal(turnHost.threadPromptRefusal(), 'Open the desktop window to send a prompt.')
+    turnHost.dispose()
   })
 
   it("gives a turn's leased keys to the relay, and takes them back when it ends", async () => {

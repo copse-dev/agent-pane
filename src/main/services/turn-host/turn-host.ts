@@ -68,6 +68,7 @@ import {
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
 import { machineRequest, reviewedRequest } from './reviewed-request.ts'
+import { CLIENT_ONLY_THREAD_PROMPT_REFUSAL } from '../../client-only.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -204,6 +205,8 @@ export class TurnHost {
   private readonly transcripts: TurnTranscriptWriter
   private readonly clients = new WeakMap<TurnHostClient, ClientState>()
   private readonly attachedClients = new Set<TurnHostClient>()
+  /** Attached apps that said at attach that they send no prompt to another thread. */
+  private readonly withoutThreadPrompts = new Set<TurnHostClient>()
   /** Threads with a turn running here, by key, with their project. */
   private readonly running = new Map<
     string,
@@ -382,8 +385,11 @@ export class TurnHost {
         // Only an app that said which version it is, and is not only asking
         // that, sees this host's turns.
         const state = this.clients.get(client)
-        if (state !== undefined && !state.probe) this.attach(client)
-        else this.deps.log('an app asked to attach without saying hello first: ignored')
+        if (state !== undefined && !state.probe) {
+          if (message.threadPrompts === false) this.withoutThreadPrompts.add(client)
+          else this.withoutThreadPrompts.delete(client)
+          this.attach(client)
+        } else this.deps.log('an app asked to attach without saying hello first: ignored')
         return
       }
       case 'stop':
@@ -521,15 +527,29 @@ export class TurnHost {
     command: HostThreadPromptCommand,
     signal?: AbortSignal,
   ): Promise<ThreadPromptResult> {
-    if (this.joined === 0) {
-      return Promise.resolve({ ok: false, error: 'Open the desktop window to send a prompt.' })
-    }
+    const refusal = this.threadPromptRefusal()
+    if (refusal !== null) return Promise.resolve({ ok: false, error: refusal })
     return this.approvals.sendThreadPrompt(
       command.projectId,
       command.sourceThreadId,
       command,
       signal,
     )
+  }
+
+  /**
+   * Why a host turn cannot prompt another thread now, or null when it can: no
+   * app is attached, or every attached app said it sends no such prompt (a
+   * client-only app). A subthread start asks before it makes the child.
+   */
+  threadPromptRefusal(): string | null {
+    if (this.joined === 0) return 'Open the desktop window to send a prompt.'
+    if (
+      this.attachedClients.size > 0 &&
+      [...this.attachedClients].every((client) => this.withoutThreadPrompts.has(client))
+    )
+      return CLIENT_ONLY_THREAD_PROMPT_REFUSAL
+    return null
   }
 
   /** Why this host cannot run a model (what its hello says), or null when it can. */
@@ -964,6 +984,7 @@ export class TurnHost {
     if (client !== undefined) {
       this.deps.inferenceRelay?.left(client)
       this.attachedClients.delete(client)
+      this.withoutThreadPrompts.delete(client)
       // With no app left, none holds an agent: a pending ask need not wait out its timeout.
       if (this.attachedClients.size === 0)
         for (const settle of [...this.releaseWaiters.values()]) settle(true)

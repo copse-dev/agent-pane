@@ -359,7 +359,7 @@ export class TurnHostLink {
     const hello = new Promise<void>((resolve) => this.helloWaiters.push(resolve))
     const attached = new Promise<void>((resolve) => this.attachedWaiters.push(resolve))
     connection.send({ t: 'hello', version: this.deps.version, protocol: TURN_HOST_PROTOCOL })
-    connection.send({ t: 'attach' })
+    connection.send(this.attachMessage())
     // A peer that took the line but never says hello must not hold every later
     // caller: drop the line and run turns in the app.
     let timer: NodeJS.Timeout | undefined
@@ -647,7 +647,7 @@ export class TurnHostLink {
       send: (message): void => {
         // `attach` asks for the snapshots again; the host sends them for every
         // thread it runs, and the follower keeps only its own.
-        if (message.t === 'attach') this.send({ t: 'attach' })
+        if (message.t === 'attach') this.send(this.attachMessage())
         else this.send({ t: 'stop', threadId })
       },
       close: (): void => {
@@ -655,6 +655,15 @@ export class TurnHostLink {
         if (set.size === 0) this.subscribers.delete(threadId)
       },
     }
+  }
+
+  /**
+   * A client-only app's window starts no turn, so it tells the host it sends
+   * no prompt to another thread: a host turn then makes no subthread it would
+   * leave unrun.
+   */
+  private attachMessage(): AppToHost {
+    return this.deps.clientOnly === true ? { t: 'attach', threadPrompts: false } : { t: 'attach' }
   }
 
   close(): void {
