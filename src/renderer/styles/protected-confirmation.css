@@ -61,6 +61,10 @@ pre {
   font: var(--font-size-sm)/var(--line-height-base) var(--font-mono);
 }
 
+#confirmation-choice-detail {
+  margin-bottom: var(--spacing-lg);
+}
+
 /* Shared UI buttons set display explicitly, so the UA [hidden] style loses. */
 #confirmation-approve[hidden] {
   display: none;
