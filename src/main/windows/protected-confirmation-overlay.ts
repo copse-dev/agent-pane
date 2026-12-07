@@ -1,4 +1,11 @@
-import { BrowserWindow, ipcMain, WebContentsView, type Session, type WebContents } from 'electron'
+import {
+  BrowserWindow,
+  ipcMain,
+  WebContentsView,
+  type IpcMainInvokeEvent,
+  type Session,
+  type WebContents,
+} from 'electron'
 import { join } from 'node:path'
 import { nativeConfirmationPages } from '../services/native-confirmation-pages.ts'
 import { ConfirmationPresentation } from '../services/protected-confirmation-gate.ts'
@@ -73,27 +80,32 @@ function finish(confirmation: PendingConfirmation, selected: string | null): voi
   }
 }
 
+// Only the main frame of the specific isolated view hosting a pending request
+// may acknowledge or answer it. The owning app window cannot answer directly.
+function pendingForOverlaySender(event: IpcMainInvokeEvent): PendingConfirmation | undefined {
+  const confirmation = pending.get(event.sender.id)
+  if (
+    !confirmation ||
+    event.sender !== confirmation.view.webContents ||
+    event.senderFrame !== event.sender.mainFrame
+  )
+    return undefined
+  return confirmation
+}
+
 function registerHandlers(): void {
   if (handlersRegistered) return
   handlersRegistered = true
   ipcMain.handle('protected-confirmation:presented', (event, page: unknown) => {
-    const confirmation = pending.get(event.sender.id)
-    if (
-      !confirmation ||
-      event.sender !== confirmation.view.webContents ||
-      event.senderFrame !== event.sender.mainFrame ||
-      !confirmation.owner.isVisible() ||
-      !event.sender.isFocused()
-    )
-      return false
+    const confirmation = pendingForOverlaySender(event)
+    if (!confirmation || !confirmation.owner.isVisible() || !event.sender.isFocused()) return false
     const acknowledged = confirmation.presentation.acknowledge(page)
     if (acknowledged) clearTimeout(confirmation.presentationTimer)
     return acknowledged
   })
   ipcMain.handle('protected-confirmation:decide', (event, approved: unknown, page: unknown) => {
-    const confirmation = pending.get(event.sender.id)
-    if (!confirmation || event.sender !== confirmation.view.webContents) return
-    if (event.senderFrame !== event.sender.mainFrame) return
+    const confirmation = pendingForOverlaySender(event)
+    if (!confirmation) return
     if (approved === false) {
       finish(confirmation, null)
       return
