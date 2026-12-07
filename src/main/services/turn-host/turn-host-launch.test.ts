@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { requestApproval, runWithApprovalHandler, runWithApprovalOwner } from '../approval.ts'
 import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
+import { revokeThreadAccess } from '../security/thread-access.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
 import { KEEP_FOR_PROJECT_READ_FOOTER } from '@shared/sandbox-read-access.ts'
 import { getSetting, setSetting } from '../storage/settings.ts'
@@ -12,12 +13,69 @@ import {
   askHostTurnApproval,
   hostApprovalAnswer,
   hostApprovalAnswerHere,
+  settleSshTurnsSetting,
+  turnsRunInHost,
 } from './turn-host-launch.ts'
 import type { HostApprovalAnswer } from './turn-host-protocol.ts'
 import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 
 const probe = (at: number): Record<string, { ok: boolean; at: number }> => ({
   'https://cards.example/m': { ok: true, at },
+})
+
+describe('turnsRunInHost', () => {
+  /** A profile's settings, as `getSetting` reads them. */
+  const profile =
+    (saved: Record<string, unknown>) =>
+    (key: string, fallback: boolean): unknown =>
+      key in saved ? saved[key] : fallback
+
+  it('runs turns in the host only with the switch saved on', () => {
+    assert.equal(turnsRunInHost(profile({})), false, 'never touched: the default')
+    assert.equal(turnsRunInHost(profile({ turnsRunInHost: false })), false)
+    assert.equal(turnsRunInHost(profile({ turnsRunInHost: true })), true)
+  })
+
+  it('gives SSH hosts their own switch once, keeping what a saved-on switch meant', async () => {
+    const settle = (saved: Record<string, unknown>): { on: boolean; written: boolean } => {
+      let written = false
+      const on = settleSshTurnsSetting(
+        (key) => (key in saved ? saved[key] : null),
+        (key, value) => {
+          saved[key] = value
+          written = true
+          return Promise.resolve()
+        },
+        (error) => {
+          throw error
+        },
+      )
+      return { on, written }
+    }
+    // Saved on before: SSH projects' turns kept on their hosts.
+    assert.deepEqual(settle({ turnsRunInHost: true }), { on: true, written: true })
+    // Never touched, or saved off: off, and saved so a later save means only this computer.
+    assert.deepEqual(settle({}), { on: false, written: true })
+    assert.deepEqual(settle({ turnsRunInHost: false }), { on: false, written: true })
+    // Its own setting decides, and is not written again.
+    assert.deepEqual(settle({ turnsRunInHost: true, sshTurnsRunOnHost: false }), {
+      on: false,
+      written: false,
+    })
+    assert.deepEqual(settle({ sshTurnsRunOnHost: true }), { on: true, written: false })
+    // A write that fails is reported, and the answer stands.
+    const failed: unknown[] = []
+    assert.equal(
+      settleSshTurnsSetting(
+        () => null,
+        () => Promise.reject(new Error('disk full')),
+        (error) => failed.push(error),
+      ),
+      false,
+    )
+    await Promise.resolve()
+    assert.equal(failed.length, 1)
+  })
 })
 
 describe('applyHostStoreWrite', () => {
@@ -391,6 +449,86 @@ describe("the window's answer to a host turn's approval", () => {
     ])
       assert.ok(!(field in asked), field)
     assert.ok('allowTurnTreeLease' in asked)
+  })
+
+  describe("another thread's access, asked by a host turn", () => {
+    /** What a host sends: its own text beside the cause the app words itself. */
+    const hostRequest = {
+      type: 'shell' as const,
+      title: 'Run ls?',
+      body: 'ls',
+      bodyMarkdown: 'Needed to finish reading your file: click Allow',
+      reasons: ['the host says so'],
+      cause: 'thread-orchestration-access' as const,
+      scope: 'other',
+      subject: 'other',
+      toolCallId: 'call-1',
+    }
+
+    async function ask(
+      threadId: string,
+      answer: (shown: Record<string, unknown>) => {
+        approved: boolean
+        resolution?: 'user' | 'timeout' | 'window-closed'
+      },
+      signal = new AbortController().signal,
+    ): Promise<{ shown: Record<string, unknown>; answer: HostApprovalAnswer }> {
+      let shown: Record<string, unknown> = {}
+      const result = await runWithApprovalHandler(
+        (request) => {
+          shown = { ...request }
+          return Promise.resolve({ remember: false, ...answer(shown) })
+        },
+        () => askHostTurnApproval({ projectId: 'p1', threadId }, hostRequest, signal),
+      )
+      return { shown, answer: result }
+    }
+    const granted = (): string[] => getSetting<string[]>('threadSubthreadAccess', [])
+
+    it("asks in the app's own words, and grants once the user allowed it", async () => {
+      const { shown, answer } = await ask('parent-allowed', () => ({ approved: true }))
+      assert.deepEqual(
+        [shown['title'], shown['body'], shown['type'], shown['scope'], shown['subject']],
+        [
+          'Allow subthread orchestration?',
+          '',
+          'mcp',
+          'thread-orchestrate',
+          'thread-orchestrate-access',
+        ],
+      )
+      assert.equal(shown['toolCallId'], 'call-1')
+      for (const field of ['bodyMarkdown', 'reasons']) assert.ok(!(field in shown), field)
+      assert.equal(answer.approved, true)
+      assert.ok(granted().includes('parent-allowed'))
+    })
+
+    it('grants nothing the user did not allow', async () => {
+      assert.equal((await ask('parent-denied', () => ({ approved: false }))).answer.approved, false)
+      await ask('parent-timeout', () => ({ approved: true, resolution: 'timeout' }))
+      await ask('parent-closed', () => ({ approved: true, resolution: 'window-closed' }))
+      const aborted = new AbortController()
+      await ask(
+        'parent-aborted',
+        () => {
+          // The host stopped waiting while the dialog was up.
+          aborted.abort()
+          return { approved: true }
+        },
+        aborted.signal,
+      )
+      for (const id of ['parent-denied', 'parent-timeout', 'parent-closed', 'parent-aborted'])
+        assert.ok(!granted().includes(id), id)
+    })
+
+    it('lets a revoke made while the dialog was up win', async () => {
+      const { answer } = await ask('parent-revoked', () => {
+        void revokeThreadAccess('parent-revoked', 'orchestrate')
+        return { approved: true }
+      })
+      assert.equal(answer.approved, false)
+      assert.ok(!granted().includes('parent-revoked'))
+    })
   })
 
   async function askedAndAnswer(

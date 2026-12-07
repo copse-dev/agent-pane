@@ -3,7 +3,8 @@ import { appendFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
 export const MAX_INSTALLER_BYTES = 230 * 1024 * 1024
-export const MAX_APP_BYTES = 750 * 1024 * 1024
+// Raised from 750 MiB as a stopgap for beta.19; #4674 brings it back.
+export const MAX_APP_BYTES = 800 * 1024 * 1024
 
 export interface SizeMeasurement {
   name: string

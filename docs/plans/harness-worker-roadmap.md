@@ -63,6 +63,18 @@ shared-store writes and profile changes. Container slice C3 lands alongside.
 _Exit gate:_ an e2e kills the app's main process mid-turn, relaunches, and sees the turn
 finish once with no Retry card. Then the host is on by default.
 
+_As built:_ the gate is `tests/e2e/turn-host.e2e.ts` (H5). Since H6 the switch is in
+Settings → Agent, off by default until three relays land: a host turn cannot yet use the
+agent's browser, the canvas sink and mirror, or native steering, which live in the app's
+process (`local-turn-worker.md` H6 lists them and the specs that still fail with the
+switch on). H6 also closed the background-task gap: a host turn's background commands keep their task
+records in the app's supervisor over the host line, replayed on attach, and the app's
+startup reconciliation leaves a task alone while a live host holds its command. With no app
+attached the host keeps the command and its calls wait for the next app. An SSH project's
+turns go to its host's worker (R3) only with a switch of their own, `sshTurnsRunOnHost`
+(Experimental), off unless turned on; a profile that had saved the one switch on before
+keeps them there.
+
 ### R2. One protocol, written down
 
 _Unlocks:_ every later phase talks to a worker the same way. _Owner:_
@@ -167,7 +179,7 @@ _State._ R3 is built in five steps:
      then removed. Two builds that share a version number (developer builds) count as
      one.
    - **The thread on the host, and turns go there (done, behind Experimental).** With
-     "Run each turn in a background process" (Experimental, Background turn host) on, an SSH project's prompt starts its host's
+     "Run an SSH project's turns on its host" (Settings → Experimental) on, an SSH project's prompt starts its host's
      worker (`ssh-worker/ssh-turn-hosts.ts`), which gets the project as its own, rooted at
      the remote path with no SSH host, so its tools run there directly, and the settings
      the renderer may write, which hold no keys, less those naming other machines or
@@ -501,10 +513,11 @@ Steps (planned 1 December 2026):
    `attached`, after the writes it kept and after any scheduled minute it is in the middle of; the app's link counts as connected only then, and
    the app's schedules wait for that (at most 15 seconds) before reading anything.
 
-Background commands for a host turn with no app attached (the task supervisor, H7) still
-refuse, so a scheduled turn that sends a command to the background fails that call; moving
-the supervisor into the host is later work, as is approving and replaying deferred items
-from D2's list.
+A scheduled run fired while Copse is closed still fails a background command at once: the
+task record is the app's (`local-turn-worker.md` H6), and an ordinary host turn's command
+waits for the next app instead, which would hold the scheduled run's thread all night.
+Moving the supervisor into the host is later work, as is approving and replaying deferred
+items from D2's list.
 
 ### R7. The phone attaches to the worker
 
@@ -916,8 +929,8 @@ keeps working from the turn host since R7. R9 moves the shared chat onto the wor
    reply once.
 
 Left for later, and not needed for R10: the `ShellHost` interface and a Tauri shell that is a
-client of the worker rather than all of main under a shim (`client-server-split.md` step 2,
-`tauri-servo-migration.md`), and splitting the repository (step 4), which is the user's call.
+client of the worker rather than all of main under a shim, which is R11, and splitting the
+repository (`client-server-split.md` step 4), which is the user's call.
 
 ### R10. Moving a live thread between workers
 
@@ -1112,10 +1125,12 @@ Rules every step keeps:
    and "Bring back to this computer". The thread row and the composer say where the turn
    will run.
 
-   A machine that is going away brings its threads back first: Tear down asks to bring them
-   back; the lifetime sweep (when Settings looks, and every 15 minutes) and the watchdog's
-   idle and lifetime stops bring placed threads back before they stop or tear down, while
-   the machine can still be reached. When it cannot be reached (stopped and `resume`
+   A machine that is going away brings its threads back first, while Copse is open: Tear
+   down asks to bring them back, and the lifetime sweep (when Settings looks, and every 15
+   minutes) brings placed threads back as the machine nears its end time. The machine's
+   watchdog runs without the laptop, so its idle and lifetime stops bring nothing back: a
+   thread on a machine it stopped stays placed, with its history in the laptop's mirror up
+   to the last copy back. When the machine cannot be reached (stopped and `resume`
    refused past its end time, a Scaleway VM deleted, a container removed outside Copse),
    the thread offers "Let go of the machine": it forgets the placement, keeps the laptop's
    mirror as the thread's history, takes the parked ref back into the worktree, and says
@@ -1136,6 +1151,51 @@ Rules every step keeps:
    - the app killed part way through moving back finishes the move back on restart, with
      the transcript and branch as in the main case.
 
+### R11. A desktop shell as a client of the worker
+
+_Unlocks:_ a desktop window that is not Electron and never owns a turn: quitting or killing it
+is a detach. _Owner:_ `desktop-shell-client.md`.
+
+The Tauri prototype runs all of main under a shim, so it runs turns itself whenever the host
+is off or cannot take one, and its native dialogs are stubs. Here its Node side becomes main
+in a client-only mode: every turn goes to the profile's turn host, a turn the host refuses is
+refused in the window rather than run there, and the background task supervisor moves into
+the host. Windows, menus, notifications, file pickers, deep links and native confirmations
+come from the Rust shell over its stdio line. Confirmations stay native: only the sidecar can
+ask for one and only the OS dialog can answer it, so a page in the webview cannot grant
+itself "Send my keys" or a while-closed switch. SSH hosts and Copse machines are reached as the
+app reaches them. The shell draws with Tauri's system webview (the user's
+choice); the CI budget, refusing turns the host cannot run yet, and a developer-only build are
+the plan's defaults.
+
+Steps:
+
+1. **Client-only main.** The shim's message box fails closed (today it answers the approve
+   button of three dialogs). A `clientOnly` mode of main never runs a turn in the client, has
+   no quit hand-off or continuation, and detaches on quit. The host's hello says whether it
+   has the agent's browser tool. _Exit gate:_ unit tests that the router never places a turn
+   in the client; an Electron e2e in this mode runs a host turn, shows a refusal, quits
+   mid-turn and finds the turn finished once.
+2. **Background tasks in the host.** The task supervisor moves into the host, and clients
+   read and cancel through the line. This also clears `local-turn-worker.md` H6's last
+   blocker. _Exit gate:_ `foreground-shell-yield` passes with the host on, and a background
+   command from a host turn wakes its thread once across an app kill.
+3. **One client per profile, and a host without Electron.** The shell holds the profile lock
+   Electron and the host read, reports the build's version, and starts a plain-Node host
+   bundle. _Exit gate:_ the headless sidecar starts the host and runs a turn; an Electron app
+   on the same profile attaches to that host and is refused as a second client.
+4. **Native pieces in the shell.** The `ShellHost` interface, and a versioned shell line with
+   confirm, pickers, notifications, menu, theme, trash and deep links; the webview gets no
+   Tauri permissions. _Exit gate:_ every native call fails closed without a shell; a scripted
+   shell stand-in shows a while-closed switch saved only on the approve button and never by a
+   WebSocket frame.
+5. **The windowed shell, driven.** WebDriver for the shell's webview, a Linux CI job under
+   Xvfb, and what the shell lacks hidden or explained. _Exit gate:_ a wdio spec in the shell
+   sends a message, answers an approval and sees the reply.
+6. **Exit gate.** `tests/e2e/shell-client-reattach.e2e.ts`: the shell starts a turn held in
+   the host, is killed, is relaunched and reattaches, and the turn finishes once, with one
+   prompt, one reply, no Retry card and no turn run by the shell.
+
 ## Dependencies at a glance
 
 ```text
@@ -1145,7 +1205,7 @@ Rules every step keeps:
                                  ├─► R5 container attach
                                  ├─► R6 automations ──► R8
                                  ├─► R7 phone
-                                 └─► R9 other shells
+                                 └─► R9 other shells ──► R11 desktop shell client
 ```
 
 After R2, R3 to R7 do not depend on each other, except that R4's SSH half needs R3, so they
@@ -1175,4 +1235,5 @@ closing (R3) first, because it is the clearest "run anywhere" win.
 | Phone and web         | Need the app running                        | Need only the machine running             | R7    |
 | Cloud workspaces      | Not built                                   | A worker on a provisioned machine         | R8    |
 | Other shells          | Prototype runs all of main under a shim     | Client of the worker only                 | R9    |
+| Desktop shell         | Prototype runs turns itself under a shim    | A client of the turn host only            | R11   |
 | Provider cloud agents | Provider runs the loop                      | Unchanged                                 | —     |

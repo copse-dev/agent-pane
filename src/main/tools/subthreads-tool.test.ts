@@ -28,7 +28,11 @@ import {
   withAutomationBudget,
 } from '../services/automations/automation-budget.ts'
 import { storageRemoveFile } from '../services/storage/user-data-files.ts'
-import { sendThreadPrompt } from '../services/thread-prompts.ts'
+import {
+  sendThreadPrompt,
+  setThreadPromptSender,
+  threadPromptRefusal,
+} from '../services/thread-prompts.ts'
 
 describe('subthread orchestration', () => {
   let root: string
@@ -110,6 +114,65 @@ describe('subthread orchestration', () => {
     assert.deepEqual(await readdir(join(root, 'project')), before)
     assert.deepEqual(getSetting('threadSubthreadOwners', []), [])
     assert.deepEqual(sent, [])
+  })
+
+  it('returns why no prompt can be sent before it reserves or creates a child', async () => {
+    await setSetting('threadSubthreadAccess', ['parent'])
+    let refusal: string | null = 'Open the desktop window to send a prompt.'
+    const sentTo: string[] = []
+    tool = createSubthreadsTool(
+      async (command) => {
+        sent.push(command)
+        sentTo.push(command.thread.id)
+        return { ok: true, queued: false }
+      },
+      () => refusal,
+    )
+    const before = await readdir(join(root, 'project'))
+    for (let attempt = 0; attempt < 5; attempt++)
+      assert.equal(await run(start), 'Open the desktop window to send a prompt.')
+    assert.equal(
+      await run({ action: 'send', thread_id: 'missing', prompt: 'Continue' }),
+      'Open the desktop window to send a prompt.',
+    )
+    assert.deepEqual(await readdir(join(root, 'project')), before)
+    assert.deepEqual(getSetting('threadSubthreadOwners', []), [])
+    assert.deepEqual(sent, [])
+    // Once a prompt can be sent, the parent still has every one of its starts.
+    refusal = null
+    const childId = id(await run(start))
+    assert.deepEqual(sentTo, [childId])
+  })
+
+  it("asks the process's sender why it cannot send before it makes a child", async () => {
+    await setSetting('threadSubthreadAccess', ['parent'])
+    tool = createSubthreadsTool()
+    const before = await readdir(join(root, 'project'))
+    // No sender at all, as in a process with no window.
+    assert.equal(threadPromptRefusal(), 'Open the desktop window to send a prompt.')
+    assert.equal(await run(start), 'Open the desktop window to send a prompt.')
+    // A turn host's sender, with its own check.
+    let refusal: string | null = 'Only client-only apps are attached.'
+    setThreadPromptSender(
+      async (command) => {
+        sent.push(command)
+        return { ok: true, queued: false }
+      },
+      () => refusal,
+    )
+    try {
+      assert.equal(await run(start), 'Only client-only apps are attached.')
+      assert.deepEqual(await readdir(join(root, 'project')), before)
+      assert.deepEqual(getSetting('threadSubthreadOwners', []), [])
+      assert.deepEqual(sent, [])
+      refusal = null
+      assert.equal(threadPromptRefusal(), null)
+      id(await run(start))
+      assert.equal(sent.length, 1)
+    } finally {
+      setThreadPromptSender(null)
+    }
+    assert.equal(threadPromptRefusal(), 'Open the desktop window to send a prompt.')
   })
 
   it('refuses detached sends and restored child dispatch using the durable parent allowance', async () => {

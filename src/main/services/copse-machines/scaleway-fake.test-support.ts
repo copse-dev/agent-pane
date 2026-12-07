@@ -20,7 +20,7 @@ export interface FakeScaleway {
     }
   >
   ips: Map<string, { id: string; address: string; tags: string[] }>
-  groups: Map<string, { id: string; ports: number[] }>
+  groups: Map<string, { id: string; ports: number[]; tags: string[] }>
   /** `serverId` is empty once the volume is detached, as Scaleway leaves it when its server goes. */
   volumes: Map<string, { id: string; serverId: string; tags: string[] }>
   /** Make the next call whose `METHOD path` contains this fail with a 500. */
@@ -115,7 +115,7 @@ export function fakeScaleway(): FakeScaleway {
       }
       if (call === 'POST /security_groups') {
         const id = uuid()
-        fake.groups.set(id, { id, ports: [] })
+        fake.groups.set(id, { id, ports: [], tags: strings(body()['tags']) })
         return json(200, { security_group: { id } })
       }
       const rule = /^POST \/security_groups\/([^/]+)\/rules$/.exec(call)
@@ -138,6 +138,14 @@ export function fakeScaleway(): FakeScaleway {
         const volumeId = uuid()
         fake.volumes.set(volumeId, { id: volumeId, serverId: id, tags: [] })
         return json(200, { server: serverView(id) })
+      }
+      if (call === 'GET /security_groups') {
+        const want = (parsed.searchParams.get('tags') ?? '').split(',').filter(Boolean)
+        return json(200, {
+          security_groups: [...fake.groups.values()]
+            .filter((group) => want.every((tag) => group.tags.includes(tag)))
+            .map((group) => ({ id: group.id, tags: group.tags })),
+        })
       }
       if (call === 'GET /ips') {
         const want = (parsed.searchParams.get('tags') ?? '').split(',').filter(Boolean)

@@ -16,6 +16,9 @@ const ciExclude = [
   // A Copse machine's exit gate builds a machine image on Docker and launches the
   // app three times (about five minutes): it runs in the copse-machines workflow.
   './tests/e2e/copse-machine-exit-gate.e2e.ts',
+  // The desktop shell's one-client-per-profile gate needs the sidecar, which only
+  // `build:servo` emits: it runs in the servo-mode workflow.
+  './tests/e2e/sidecar-client-lock.e2e.ts',
 ]
 
 const outcomes = outcomeHooks(

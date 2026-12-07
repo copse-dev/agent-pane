@@ -876,11 +876,17 @@ const api: ApiClient = {
         id: string
         continuesAfterQuit?: boolean
         containerRunThreads?: string[]
+        stoppingThreads?: string[]
       }) => void,
     ) => {
       const listener = (
         _e: Electron.IpcRendererEvent,
-        req: { id: string; continuesAfterQuit?: boolean; containerRunThreads?: string[] },
+        req: {
+          id: string
+          continuesAfterQuit?: boolean
+          containerRunThreads?: string[]
+          stoppingThreads?: string[]
+        },
       ): void => {
         handler(req)
       }
