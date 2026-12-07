@@ -803,6 +803,19 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
   return dedupeTargets(targets)
 }
 
+/**
+ * The paths in `root` this checkout's own configuration loads or runs, as the
+ * guard derives them for a run: the fixed agent and hook files and folders,
+ * plus what its `.envrc` loads and what its Git config includes or names as
+ * hooks. `tree` marks a folder whose whole contents count. Throws when the
+ * Git configuration cannot be inventoried in full.
+ */
+export async function configuredWorkspacePaths(
+  root: string,
+): Promise<{ path: string; tree: boolean }[]> {
+  return (await candidateTargets(root, true)).map(({ path, tree }) => ({ path, tree }))
+}
+
 /** System git config locations git builds commonly use when none is set. */
 const SYSTEM_GIT_CONFIGS = [
   '/etc/gitconfig',

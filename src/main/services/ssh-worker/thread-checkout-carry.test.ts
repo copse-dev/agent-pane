@@ -329,6 +329,47 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     }
   })
 
+  const loadedHere: [string, (here: string) => void, string, RegExp][] = [
+    [
+      'dotenv',
+      (here): void => {
+        write(here, '.envrc', 'dotenv .envrc-vars\n')
+        git(here, 'add', '.envrc')
+        git(here, 'commit', '-q', '-m', 'direnv')
+      },
+      '.envrc-vars',
+      /"\.envrc-vars" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'include',
+      (here): void => {
+        git(here, 'config', 'include.path', '../extra.gitconfig')
+      },
+      'extra.gitconfig',
+      /"extra\.gitconfig" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'hooks-path',
+      (here): void => {
+        git(here, 'config', 'core.hooksPath', 'tools/hooks')
+      },
+      'tools/hooks/post-checkout',
+      /"tools\/hooks\/post-checkout" is a file this checkout’s configuration/,
+    ],
+  ]
+  for (const [name, configure, added, why] of loadedHere)
+    it(`writes no file this checkout’s own config loads or runs (${name})`, async () => {
+      const here = workspace()
+      configure(here)
+      const { carried, root } = await moveOut(here, name)
+      write(root, added, '[user]\n\tname = from the machine\n')
+      const { notice } = await adoptMachineCheckout(carried, name, packBack(root, carried))
+      assert.match(notice, why, name)
+      assert.match(notice, /did not come into/, name)
+      assert.equal(git(here, 'rev-parse', 'HEAD'), carried.base, name)
+      assert.equal(existsSync(join(here, added)), false, name)
+    })
+
   it('runs none of this computer’s content filters on what comes back', async () => {
     const here = workspace()
     write(here, '.gitattributes', '*.txt filter=probe\n')

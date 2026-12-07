@@ -1,6 +1,6 @@
-import { lstat, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import {
   internalGit,
   internalGitBundleCreate,
@@ -9,6 +9,7 @@ import {
 import { filterOffArgs } from '../security/git-invocation.ts'
 import { createSnapshotCommit } from '../container-runtime/thread-container.ts'
 import {
+  configuredWorkspacePaths,
   GUARDED_AGENT_CONFIG_DIRS,
   GUARDED_AGENT_CONFIG_FILES,
 } from '../../project-sandbox/workspace-integrity.ts'
@@ -333,6 +334,8 @@ async function whyNotApplied(
     if ([change.oldMode, change.newMode].includes(GITLINK))
       return `it adds or changes a submodule (${shownPath(change.path)})`
   }
+  const loaded = await loadedHere(workspace, changes)
+  if (loaded !== null) return loaded
   const written = changes.filter((change) => change.newMode !== DELETED).map((c) => c.path)
   if ((await writtenBytes(workspace, to, written)) > MAX_CHECKOUT_BYTES)
     return 'its changes are over 256 MB'
@@ -348,6 +351,36 @@ async function whyNotApplied(
         return `it would replace ${parts.slice(0, length).join('/')}, which git ignores here`
     }
   }
+  return null
+}
+
+/**
+ * Why a change touches a file this checkout's own `.envrc` or Git config
+ * loads or runs (a `dotenv` file, an included config, the hooks folder),
+ * or null. The workspace guard derives them, as it does for a run.
+ */
+async function loadedHere(
+  workspace: string,
+  changes: readonly ChangedPath[],
+): Promise<string | null> {
+  let configured: { path: string; tree: boolean }[]
+  try {
+    configured = await configuredWorkspacePaths(workspace)
+  } catch {
+    return 'this checkout’s Git configuration could not be read in full'
+  }
+  const guarded = configured.map(({ path, tree }) => ({ path: path.toLowerCase(), tree }))
+  const roots = new Set([resolve(workspace), await realpath(workspace).catch(() => workspace)])
+  for (const change of changes)
+    for (const root of roots) {
+      const path = join(root, change.path).toLowerCase()
+      if (
+        guarded.some(
+          (target) => target.path === path || (target.tree && path.startsWith(target.path + sep)),
+        )
+      )
+        return `${shownPath(change.path)} is a file this checkout’s configuration loads or runs`
+    }
   return null
 }
 
