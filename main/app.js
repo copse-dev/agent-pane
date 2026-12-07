@@ -6699,7 +6699,14 @@ function createDemoApi(scenario2, options = {}) {
       forget: () => resolved({ ok: false, error: "Not available in the demo" }),
       refusals: () => resolved([]),
       allow: () => resolved({ ok: false, error: "Not available in the demo" }),
-      disallow: () => resolved({ ok: false, error: "Not available in the demo" })
+      disallow: () => resolved({ ok: false, error: "Not available in the demo" }),
+      threadPlacements: () => resolved([]),
+      moveThread: () => resolved({ ok: false, error: "Not available in the demo" }),
+      bringThreadBack: () => resolved({ ok: true }),
+      letThreadGo: () => resolved({ ok: true }),
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {
+      }
     },
     machines: {
       state: () => resolved({
