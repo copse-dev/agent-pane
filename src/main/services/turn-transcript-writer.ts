@@ -185,6 +185,16 @@ export class TurnTranscriptWriter {
     this.quitInterrupted.add(threadId)
   }
 
+  /**
+   * A stop that reached a turn which then never ran: forget it, so the
+   * thread's next turn is not treated as stopped. A turn writing now keeps it.
+   */
+  forgetStop(threadId: string): void {
+    if (this.sessions.has(threadId)) return
+    this.quitInterrupted.delete(threadId)
+    this.userAborts.delete(threadId)
+  }
+
   /** Keep quit-interrupted turns recoverable while their accepted writes drain. */
   interruptForShutdown(): Promise<void> {
     this.shuttingDown = true

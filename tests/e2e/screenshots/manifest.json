@@ -413,6 +413,22 @@
       "sha256": "6d4a259bb0d705175c6525d227dad4060b56d620d69696c78882b681e51ac965",
       "bytes": 245391
     },
+    "advisor-denial-compact.png": {
+      "sha256": "8b0aa6360717c91e8f2c7ef1699f954d125652b8a142e72d50065ba326af6060",
+      "bytes": 23176
+    },
+    "advisor-denial-group-compact.png": {
+      "sha256": "f9176c22d4f55324ccddd80f9f371f01f76958c4030044452fc8e7356a0c117e",
+      "bytes": 26569
+    },
+    "advisor-denial-group-expanded.png": {
+      "sha256": "5df33876e3fd526bc618654f2432958a80a9db9e76b5b1d0b00df37b10d2a827",
+      "bytes": 123623
+    },
+    "advisor-denial-group-mixed-error.png": {
+      "sha256": "86a6c23d887e67b015f658df4b2da5dd24906ff63c6f8958bb6cd24f78eb4c1f",
+      "bytes": 118896
+    },
     "advisor-denial-readable.png": {
       "sha256": "9e0ee59ede3abaeecc1ca120a2a0a3fbb80f882e121329d6e143d3af380b9b0f",
       "bytes": 212473
@@ -1840,6 +1856,10 @@
     "conversation-visual-hierarchy.png": {
       "sha256": "647ada9d05793e622fb901ab05ac77687fba04ff2f4871692d23f6a263e37bc2",
       "bytes": 316735
+    },
+    "copse-machine-limits.png": {
+      "sha256": "9e41afb81557a5760ac5ef8d742e7b80b22d806715802931a1ed86d03f84100c",
+      "bytes": 144188
     },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
@@ -4820,6 +4840,26 @@
     "settings-copse-engineering-on.png": {
       "sha256": "8a4cb52e7f5b13c37868bb140a7e631571dfa89b870d2d9eaee55324f0579a01",
       "bytes": 38521
+    },
+    "settings-copse-machine-egress.png": {
+      "sha256": "d8a3157a93b469d12ee53393ef4b78a6048f952398017f76e7945a53025c9bce",
+      "bytes": 62640
+    },
+    "settings-copse-machines-docker-up.png": {
+      "sha256": "febd4c25f860e11f62f12733f88f55bf4e997fae3179237443299e011e348154",
+      "bytes": 53265
+    },
+    "settings-copse-machines-experimental.png": {
+      "sha256": "cd951720954bbacbd00e9a9e2ee8a5f857f32d20fffb032b24d4410328cf4056",
+      "bytes": 57666
+    },
+    "settings-copse-machines-scaleway.png": {
+      "sha256": "cd544d64e659d8b1bbfc7812e2c277e0070555763c55498056c5a1df624c9e4d",
+      "bytes": 172387
+    },
+    "settings-copse-machines-ssh-hosts.png": {
+      "sha256": "13bf781e4eaaf36bc577a38e15140d4a109a5e8074af9eee4e46ae26d9bb1ab3",
+      "bytes": 73162
     },
     "settings-cursor-agents-hint.png": {
       "sha256": "cc1b843dc719034faba2aa638600a82b6825211e5189dcd949dcd4c259fc818d",

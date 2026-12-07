@@ -11,6 +11,7 @@ import {
   isIndexQueryPattern,
   isMainFrameSender,
   isWindowMainFrameSender,
+  keyProviderSchema,
   lmStudioDetectSchema,
   lmStudioDownloadSchema,
   lmStudioTestSchema,
@@ -438,5 +439,13 @@ describe('ACP auth-status IPC payload', () => {
     ]) {
       assert.throws(() => parseAcpAuthStatusArgs(args), IpcValidationError)
     }
+  })
+})
+
+describe('ipc-guards key provider slugs', () => {
+  it('refuses the Copse machines namespace, which only its own confirmed channel writes', () => {
+    assert.equal(keyProviderSchema.safeParse('openai').success, true)
+    assert.equal(keyProviderSchema.safeParse('my-copse-machines-proxy').success, true)
+    assert.equal(keyProviderSchema.safeParse('copse-machines-scaleway').success, false)
   })
 })

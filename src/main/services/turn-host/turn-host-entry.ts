@@ -272,13 +272,17 @@ async function serveProfile(
   forward = (store, changes): void => {
     host.storeWrite(store, changes)
   }
-  // Background commands: their task records are the app's (H7); their
+  // Background commands: their task records are the app's (H6); their
   // completion wakes run here, where the command's turn ran.
-  const [{ installBackgroundProcessSupervisor }, { setBackgroundCompletionWakeHandler }] =
-    await Promise.all([
-      import('../exec/supervised-background-process.ts'),
-      import('../exec/background-completion-wake.ts'),
-    ])
+  const [
+    { installBackgroundProcessSupervisor },
+    { setBackgroundCompletionWakeHandler },
+    { setDiffAcceptanceHandler },
+  ] = await Promise.all([
+    import('../exec/supervised-background-process.ts'),
+    import('../exec/background-completion-wake.ts'),
+    import('../diff-acceptance-wake.ts'),
+  ])
   installBackgroundProcessSupervisor(host.tasks)
   const { setLateCommandPhaseRecorder } = await import('../exec/command-phase.ts')
   setLateCommandPhaseRecorder((owner, toolCallId, phase) =>
@@ -287,6 +291,11 @@ async function serveProfile(
     }),
   )
   setBackgroundCompletionWakeHandler((request) => host.runWake(request))
+  // An edit a host turn staged, accepted in the window: its turn goes on here.
+  setDiffAcceptanceHandler({
+    waitForIdle: (owner) => host.waitForThreadIdle(owner.projectId, owner.threadId),
+    wake: (acceptance) => host.runDiffAcceptance(acceptance),
+  })
   // Prompts to other threads (a subthread start), which the app's window submits.
   const { setThreadPromptSender } = await import('../thread-prompts.ts')
   setThreadPromptSender((command, signal) => host.threadPrompt(command, signal))

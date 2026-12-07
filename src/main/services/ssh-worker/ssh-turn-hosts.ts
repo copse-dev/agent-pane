@@ -64,6 +64,36 @@ import { defaultSshWorkerDependencies, startSshWorker, type SshWorkerStart } fro
  * thread still running there is refused, so the two copies never fork.
  */
 
+/** Told of every key lease given to a host's turn, before the turn takes it. */
+export type LeaseObserver = (hostId: string, lease: HostKeyLease) => Promise<void>
+let leaseObserver: LeaseObserver | null = null
+
+/** Watch the key leases hosts' turns are given (Copse machines admit their endpoints). */
+export function observeSshHostKeyLeases(observer: LeaseObserver | null): void {
+  leaseObserver = observer
+}
+
+/**
+ * A lease, once the observer has seen it: a Copse machine's gateway must admit
+ * the endpoints the keys are for before the turn takes them. An observer that
+ * fails is logged and the turn still gets its keys (its calls are then
+ * refused at the gateway, and show there as refusals).
+ */
+export async function observedHostKeyLease(
+  hostId: string,
+  lease: HostKeyLease | undefined,
+  log: (line: string) => void,
+  observer: LeaseObserver | null = leaseObserver,
+): Promise<HostKeyLease | undefined> {
+  if (lease === undefined || observer === null) return lease
+  await observer(hostId, lease).catch((error: unknown) => {
+    log(
+      `[ssh-worker] could not admit ${hostId}'s model endpoints: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  })
+  return lease
+}
+
 export interface SshTurnHostDependencies {
   start: (hostId: string) => Promise<SshWorkerStart>
   connection: (hostId: string) => SshConnection | null
@@ -918,13 +948,20 @@ export function createSshTurnHosts(
     // Only for a host the user opted in: its own keys, or this computer's;
     // and only over a connection that still reaches the address they were
     // given to, not one opened before the host was edited.
-    keys: (hostId, models, expiresAt): Promise<HostKeyLease | undefined> => {
+    keys: async (hostId, models, expiresAt): Promise<HostKeyLease | undefined> => {
       const connection = workerDeps.connection(hostId)
-      return connection === null ||
+      if (
+        connection === null ||
         !sshConnectionReachesSavedHost(hostId, connection.host) ||
         !sshHostHasKeys(hostId)
-        ? Promise.resolve(undefined)
-        : sshHostKeyLease(hostId, models, expiresAt, undefined, undefined, connection.host)
+      ) {
+        return undefined
+      }
+      return observedHostKeyLease(
+        hostId,
+        await sshHostKeyLease(hostId, models, expiresAt, undefined, undefined, connection.host),
+        launch.log,
+      )
     },
     notes: {
       write: noteHostTurn,

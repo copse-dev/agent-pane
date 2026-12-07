@@ -103,8 +103,11 @@ export interface TurnHostLinkDependencies {
     command: HostThreadPromptCommand,
     signal: AbortSignal,
   ) => Promise<ThreadPromptResult>
-  /** Record a host turn's background command in the app's task supervisor. */
-  callTaskSupervisor?: (call: HostTaskCall) => Promise<HostTaskCallResult>
+  /** Record a host turn's background command in the app's task supervisor, for the thread that asks. */
+  callTaskSupervisor?: (
+    call: HostTaskCall,
+    owner: { projectId: string; threadId: string },
+  ) => Promise<HostTaskCallResult>
   /** A host thread's chunk that no follower takes: a write after its turn ended. */
   onUnfollowedChunk?: (message: Extract<HostToApp, { t: 'chunk' }>) => void
   /** A host turn's live command output, for the window's terminal pane. */
@@ -172,11 +175,31 @@ export class TurnHostLink {
    * The host's pid, whether its version matches this app's and what it said it
    * can run, once it said hello.
    */
-  private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
+  private host: {
+    pid: number
+    matches: boolean
+    protocol: number
+    capabilities: WorkerCapabilities
+  } | null = null
   private helloWaiters: (() => void)[] = []
   private attachedWaiters: (() => void)[] = []
   /** Whether every kept write this connection was handed so far is on disk. */
   private keptWritesSaved: Promise<boolean> = Promise.resolve(true)
+  /**
+   * Settles once every live write the host sent so far has been applied (or
+   * refused). A prompt the host sends after a write waits for it: a subthread
+   * start's owner record must be here before the window sends the child its
+   * prompt, which checks it.
+   */
+  private liveWritesApplied: Promise<void> = Promise.resolve()
+  /** Writes, live or kept, being applied now; prompts wait while there are any. */
+  private writesInFlight = 0
+  /**
+   * Prompts waiting on those writes, once each, with the line they came on;
+   * the host replays every prompt on each attach. And those it took down meanwhile.
+   */
+  private readonly promptsAfterWrites = new Map<string, TurnHostConnection | null>()
+  private readonly withdrawnBeforeAsked = new Set<string>()
   private stoppedAllWaiters: (() => void)[] = []
   private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
@@ -199,8 +222,20 @@ export class TurnHostLink {
     (result: Extract<HostToApp, { t: 'process-result' }> | null) => void
   >()
 
+  /** Called once a host of another version, retiring, has left the line. */
+  private olderHostGone: (() => void) | null = null
+
   constructor(deps: TurnHostLinkDependencies) {
     this.deps = deps
+  }
+
+  /**
+   * Hear when a host of another version this link was on has gone: it
+   * retired after an update, staying while its commands ran, and a host of
+   * this app's version can now serve the profile.
+   */
+  whenOlderHostGone(callback: () => void): void {
+    this.olderHostGone = callback
   }
 
   /** Whether a host of this app's version is on the line and takes turns. */
@@ -374,15 +409,18 @@ export class TurnHostLink {
   }
 
   /**
-   * Ask the host about one of its background commands. Null when no host of
-   * this version is on the line, or the line dropped before it answered.
+   * Ask the host about one of its background commands. Null when no host
+   * that speaks this line is on it, or the line dropped before it answered.
+   * A host of another version still answers for its own commands while it
+   * retires: the updated app keeps the tasks of those it still holds.
    */
   async process(
     op: HostProcessOp,
     processId: string,
     owner: { projectId: string; threadId: string },
   ): Promise<Extract<HostToApp, { t: 'process-result' }> | null> {
-    if (!(await this.ensureConnected())) return null
+    if (!(await this.ensureConnected()) && this.host?.protocol !== TURN_HOST_PROTOCOL) return null
+    if (this.connection === null) return null
     const id = (this.deps.createId ?? randomUUID)()
     return new Promise((resolve) => {
       this.processWaiters.set(id, (result) => {
@@ -509,6 +547,7 @@ export class TurnHostLink {
         this.host = {
           pid: message.pid,
           matches,
+          protocol: message.protocol,
           capabilities: message.capabilities ?? NO_CAPABILITIES,
         }
         for (const waiter of this.helloWaiters.splice(0)) waiter()
@@ -562,9 +601,25 @@ export class TurnHostLink {
       case 'ssh-prompt':
       case 'thread-prompt':
       case 'task-call':
-      case 'ask-user':
-        this.ask(message)
+      case 'ask-user': {
+        if (this.writesInFlight === 0) {
+          this.ask(message)
+          return
+        }
+        // After the writes the host made before it asked, as it made them.
+        const connection = this.connection
+        // A replay of a prompt already waiting here: the one copy answers it.
+        if (this.promptsAfterWrites.get(message.id) === connection) return
+        this.promptsAfterWrites.set(message.id, connection)
+        this.withdrawnBeforeAsked.delete(message.id)
+        void Promise.all([this.liveWritesApplied, this.keptWritesSaved]).then(() => {
+          if (this.promptsAfterWrites.get(message.id) !== connection) return
+          this.promptsAfterWrites.delete(message.id)
+          const withdrawn = this.withdrawnBeforeAsked.delete(message.id)
+          if (this.connection === connection && !withdrawn) this.ask(message)
+        })
         return
+      }
       case 'taken':
         // A turn the host began itself (a background command's wake): follow it.
         this.deps.onThreadTaken?.(message.projectId, message.threadId)
@@ -615,7 +670,13 @@ export class TurnHostLink {
         }
         const seq = message.seq
         if (seq === undefined) {
-          applying().catch(failed)
+          // In order: each checks its key against what the one before left.
+          const apply = (): Promise<void> => applying().catch(failed)
+          const applied = this.writesInFlight === 0 ? apply() : this.liveWritesApplied.then(apply)
+          this.writesInFlight += 1
+          this.liveWritesApplied = applied.finally(() => {
+            this.writesInFlight -= 1
+          })
           return
         }
         // A write the host kept for an app is saved once the one before it is,
@@ -623,12 +684,15 @@ export class TurnHostLink {
         // can forget it once it is on disk, and forgets every write up to the
         // one named, so say so in order, and say nothing more once one fails:
         // the next app gets it.
+        this.writesInFlight += 1
         this.keptWritesSaved = this.keptWritesSaved.then(async (allSaved) => {
           try {
             await applying()
           } catch (error) {
             failed(error)
             return false
+          } finally {
+            this.writesInFlight -= 1
           }
           if (allSaved) this.send({ t: 'store-write-saved', seq })
           return allSaved
@@ -636,6 +700,7 @@ export class TurnHostLink {
         return
       }
       case 'approval-cancel':
+        if (this.promptsAfterWrites.has(message.id)) this.withdrawnBeforeAsked.add(message.id)
         this.prompts.get(message.id)?.abort()
         this.prompts.delete(message.id)
         return
@@ -728,7 +793,9 @@ export class TurnHostLink {
       case 'task-call': {
         const call = this.deps.callTaskSupervisor
         return call
-          ? call(prompt.call).then((result) => ({ t: 'task-call-answer', id, result }))
+          ? call(prompt.call, { projectId: prompt.projectId, threadId: prompt.threadId }).then(
+              (result) => ({ t: 'task-call-answer', id, result }),
+            )
           : null
       }
       case 'ask-user': {
@@ -830,6 +897,7 @@ export class TurnHostLink {
     for (const [id, turn] of this.pending) {
       void this.resolveLost(id, turn, host?.pid ?? null)
     }
+    if (host?.matches === false) this.olderHostGone?.()
   }
 
   /**
