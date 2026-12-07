@@ -397,6 +397,46 @@ describe('carrying a thread’s checkout to a machine and back', () => {
       /this checkout’s \.envrc is too complex to check safely/,
     ],
     [
+      'use-flake',
+      (here): void => {
+        commit(here, { '.envrc': 'use flake\n', 'flake.nix': '{ }\n' })
+      },
+      'flake.nix',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'layout',
+      (here): void => {
+        commit(here, { '.envrc': 'layout python\n' })
+      },
+      'python/x.py',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'option-value',
+      (here): void => {
+        commit(here, { '.envrc': 'export NODE_OPTIONS=--require=./x.js\n' })
+      },
+      'x.js',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'path-variable',
+      (here): void => {
+        commit(here, { '.envrc': 'export PATH=bin:$PATH\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'path-literal',
+      (here): void => {
+        commit(here, { '.envrc': 'export PATH=tools:/usr/bin\n' })
+      },
+      'tools/git',
+      /"tools\/git" is named in this checkout’s \.envrc/,
+    ],
+    [
       'whole-checkout',
       (here): void => {
         commit(here, { '.envrc': 'PATH_add .\n' })
@@ -475,7 +515,7 @@ describe('carrying a thread’s checkout to a machine and back', () => {
   it('still brings back what an .envrc does not name', async () => {
     const here = workspace()
     commit(here, {
-      '.envrc': '# tools\nPATH_add "$PWD/bin"\nlayout python\nexport LEVEL=debug # quiet\n',
+      '.envrc': '# tools\nPATH_add "$PWD/bin"\nexport LEVEL=debug # quiet\nlog_status ready\n',
     })
     const { carried, root } = await moveOut(here, 'envrc-other')
     write(root, 'src/binary.ts', 'from the machine\n')

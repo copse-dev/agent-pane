@@ -371,14 +371,12 @@ const ENVRC_PATH_COMMANDS = new Set([
   'watch_file',
   'watch_dir',
 ])
-/** direnv commands whose arguments are names, not paths. */
-const ENVRC_NAME_COMMANDS = new Set([
-  'env_vars_required',
-  'use',
-  'layout',
-  'log_status',
-  'log_error',
-])
+/**
+ * direnv commands whose arguments are names, not paths. `use` and `layout`
+ * are not: they load workspace files (`flake.nix`, `node_modules/.bin`) and
+ * run the user's own `use_*` functions, so an `.envrc` with them is not simple.
+ */
+const ENVRC_NAME_COMMANDS = new Set(['env_vars_required', 'log_status', 'log_error'])
 
 const ENVRC_TOO_COMPLEX = 'this checkout’s .envrc is too complex to check safely'
 const ENVRC_WHOLE = 'this checkout’s .envrc names the whole checkout'
@@ -397,8 +395,9 @@ function literalWord(word: string): string | null {
  * The paths a simple `.envrc` names, relative to the checkout ('' for the
  * checkout itself), or null when it is not simple. Simple is, line by line
  * after joining continuations and dropping comments, a literal assignment
- * (`NAME=value`, `export NAME=value`) or one known direnv command with
- * literal arguments: anything else is shell no parse can follow.
+ * (`NAME=value`, `export NAME=value`; only PATH and MANPATH may hold a
+ * path) or one known direnv command with literal arguments: anything else
+ * is shell no parse can follow.
  */
 function envrcPaths(envrc: string, roots: readonly string[]): string[] | null {
   const paths: string[] = []
@@ -422,7 +421,14 @@ function envrcPaths(envrc: string, roots: readonly string[]): string[] | null {
     if (assignment !== null && words.length === (first === 'export' ? 2 : 1)) {
       const value = literalWord(assignment[2] ?? '')
       if (value === null) return null
-      for (const part of value.split(':')) if (part !== '' && !add(part)) return null
+      if (assignment[1] === 'PATH' || assignment[1] === 'MANPATH') {
+        for (const part of value.split(':')) if (part !== '' && !add(part)) return null
+        continue
+      }
+      // A value with a path or an option in it (`--require=./x.js`) can make a
+      // program load a file in ways no reading follows.
+      if (/[/=]/.test(value)) return null
+      if (value !== '' && !add(value)) return null
       continue
     }
     const literal = rest.map(literalWord)
