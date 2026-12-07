@@ -25,7 +25,13 @@ export async function confirmNativeAction(
     throw new Error('The requested action is too large to confirm safely')
   }
   const pages = nativeConfirmationPages(options.detail)
-  if (usesNativeConfirmationTestStub()) return true
+  // Spelled out rather than calling usesNativeConfirmationTestStub() so that
+  // release and shell builds drop the branch and its log line, which is the
+  // marker they check for (`scripts/lib/test-scenario-markers.mts`).
+  if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
+    console.info('[e2e] native confirmation approved by the test scenario runner')
+    return true
+  }
   return withNativeConfirmationQueue(sender, signal, false, async () => {
     const owner = BrowserWindow.fromWebContents(sender)
     if (!owner || owner.isDestroyed() || !owner.isVisible()) return false

@@ -22,16 +22,23 @@
  * the real `electron` types; this module only has to agree at runtime.
  */
 import { EventEmitter } from 'node:events'
+import { z } from 'zod'
 import { homedir, hostname, tmpdir, platform } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import {
+  isShellAttached,
   shellSend,
+  onShellClosed,
   onShellMessage,
   startShellLink,
   type CreateWindowMessage,
+  type MenuEntry,
 } from '../shell-link.ts'
-import { answerMessageBoxWithoutShell, type MessageBoxAnswer } from './message-box.ts'
+import { ShellCalls } from '../shell-calls.ts'
+import { createShellHost } from '../shell-host.ts'
+import { showMessageBox, type MessageBoxAnswer } from './message-box.ts'
+import { shellMenu as buildShellMenu, type MenuItemOptions } from './shell-menu.ts'
 import { builtSidecarVersion, sidecarAppVersion } from './app-version.ts'
 import {
   leaveLostProfile,
@@ -417,10 +424,15 @@ export class BrowserWindow extends EventEmitter {
   }
   blur(): void {}
   close(): void {
+    this.tryClose()
+  }
+  /** Run the close chain; whether the window closed or something kept it open. */
+  tryClose(): boolean {
     const event = new ShimEvent()
     this.emit('close', event)
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented) return false
     this.destroy()
+    return true
   }
   destroy(): void {
     if (this.destroyed) return
@@ -503,12 +515,23 @@ export class BrowserWindow extends EventEmitter {
 
   handleShellEvent(event: 'close-requested' | 'closed' | 'focus' | 'blur'): void {
     switch (event) {
-      case 'close-requested':
-        // The shell has already let the OS window close (prototype limitation:
-        // close-confirm interception needs the shell to defer the close, a
-        // phase-2 item). Run the close chain for its persistence side-effects.
-        this.close()
+      case 'close-requested': {
+        // A shell that speaks this protocol holds the OS close until it hears
+        // whether main let the window go; an older one has already closed it,
+        // and the close chain runs for its side effects alone.
+        // A listener that throws must not take the sidecar down, and the shell
+        // still hears an answer, so its close is not held forever: the window
+        // closes if it was already destroyed, and otherwise stays open.
+        let closed: boolean
+        try {
+          closed = this.tryClose()
+        } catch (error) {
+          console.error(`[shell] closing window ${String(this.id)} failed:`, error)
+          closed = this.destroyed
+        }
+        shellHost.answerClose(this.id, closed)
         break
+      }
       case 'closed':
         this.destroy()
         break
@@ -593,22 +616,99 @@ export const sidecarInternals = {
   },
 }
 
+// The shell's own line: the only way a native dialog is answered. The
+// renderer's WebSocket (`../ws-server.ts`) has no path to `shellCalls`.
+const shellCalls = new ShellCalls({ attached: isShellAttached(), send: shellSend })
+const shellHost = createShellHost(shellCalls)
 startShellLink()
+onShellClosed(() => {
+  shellCalls.closed()
+})
 onShellMessage((message) => {
-  windowsById.get(message.winId)?.handleShellEvent(message.event)
+  if (shellCalls.receive(message)) return
+  if (message.op === 'window-event') {
+    const window = windowsById.get(message.winId)
+    if (window) {
+      window.handleShellEvent(message.event)
+    } else if (message.event === 'close-requested') {
+      // No window of that id here (already closed, or never main's): nothing
+      // in main can veto it, and the shell holds the OS close until answered.
+      shellHost.answerClose(message.winId, true)
+    }
+    return
+  }
+  shellHost.handle(message, {
+    theme: (dark) => {
+      nativeTheme.setSystemDark(dark)
+    },
+    openUrl: (url) => {
+      app.emit('open-url', new ShimEvent(), url)
+    },
+    secondLaunch: (argv, cwd) => {
+      app.emit('second-instance', new ShimEvent(), argv, cwd)
+    },
+  })
 })
 
 // ---------------------------------------------------------------------------
 // The OS-integration stubs (phase-3: move to Tauri plugins via shell RPC).
 
+const dialogFilterSchema = z.array(z.object({ name: z.string(), extensions: z.array(z.string()) }))
+const openDialogSchema = z.object({
+  title: z.string().optional(),
+  defaultPath: z.string().optional(),
+  properties: z.array(z.string()).default([]),
+  filters: dialogFilterSchema.default([]),
+})
+const saveDialogSchema = z.object({
+  title: z.string().optional(),
+  defaultPath: z.string().optional(),
+  filters: dialogFilterSchema.default([]),
+})
+
+/** Electron's dialogs take an optional window first, the options last. */
+function dialogCall(args: readonly unknown[]): { winId: number; options: unknown } {
+  const window = args.length > 1 && args[0] instanceof BrowserWindow ? args[0] : null
+  return { winId: window?.id ?? 0, options: args.at(-1) ?? {} }
+}
+
 export const dialog = {
-  showOpenDialog: (): Promise<{ canceled: boolean; filePaths: string[] }> =>
-    Promise.resolve({ canceled: true, filePaths: [] }),
-  showSaveDialog: (): Promise<{ canceled: boolean; filePath?: string }> =>
-    Promise.resolve({ canceled: true }),
-  // No OS dialog answers yet: the dialog's cancel button, never its approve one.
+  showOpenDialog: async (
+    ...args: unknown[]
+  ): Promise<{ canceled: boolean; filePaths: string[] }> => {
+    const { winId, options } = dialogCall(args)
+    const parsed = openDialogSchema.safeParse(options)
+    if (!parsed.success) return { canceled: true, filePaths: [] }
+    const { properties, title, defaultPath, filters } = parsed.data
+    const paths = await shellHost.openDialog(winId, {
+      ...(title !== undefined ? { title } : {}),
+      ...(defaultPath !== undefined ? { defaultPath } : {}),
+      filters,
+      directory: properties.includes('openDirectory'),
+      multiple: properties.includes('multiSelections'),
+    })
+    return paths === null
+      ? { canceled: true, filePaths: [] }
+      : { canceled: false, filePaths: paths }
+  },
+  showSaveDialog: async (...args: unknown[]): Promise<{ canceled: boolean; filePath?: string }> => {
+    const { winId, options } = dialogCall(args)
+    const parsed = saveDialogSchema.safeParse(options)
+    if (!parsed.success) return { canceled: true }
+    const { title, defaultPath, filters } = parsed.data
+    const path = await shellHost.saveDialog(winId, {
+      ...(title !== undefined ? { title } : {}),
+      ...(defaultPath !== undefined ? { defaultPath } : {}),
+      filters,
+    })
+    return path === null ? { canceled: true } : { canceled: false, filePath: path }
+  },
+  // Only the shell's OS dialog answers, and anything short of its answer is Cancel.
   showMessageBox: (...args: unknown[]): Promise<MessageBoxAnswer> =>
-    answerMessageBoxWithoutShell(args),
+    showMessageBox(args, {
+      host: shellHost,
+      windowOf: (value) => (value instanceof BrowserWindow ? value : null),
+    }),
   showErrorBox: (title: string, content: string): void => {
     console.error(`[electron-shim] dialog.showErrorBox: ${title}: ${content}`)
   },
@@ -632,21 +732,68 @@ export const shell = {
   showItemInFolder: (path: string): void => {
     openWithSystemHandler(path)
   },
-  trashItem: (): Promise<void> => Promise.resolve(),
+  // Never reports a trash that did not happen: a caller then deletes nothing.
+  trashItem: (path: string): Promise<void> => shellHost.trash(path),
 }
+
+function menuItemOptions(value: unknown): MenuItemOptions | null {
+  if (value instanceof MenuItem) return menuItemOptions(value.options)
+  return typeof value === 'object' && value !== null ? value : null
+}
+
+function submenuItems(value: unknown): unknown[] {
+  if (value instanceof Menu) return value.items
+  return Array.isArray(value) ? value : []
+}
+
+/** Main's menu as the shell draws it; see `shell-menu.ts`. */
+function shellMenu(template: readonly unknown[], clicks: Map<string, () => void>): MenuEntry[] {
+  return buildShellMenu(template, clicks, {
+    appName: app.name,
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    options: menuItemOptions,
+    submenu: submenuItems,
+    click: (item) => {
+      item.click?.(item, BrowserWindow.getFocusedWindow(), {})
+    },
+    quit: () => {
+      app.quit()
+    },
+    closeFocusedWindow: () => {
+      BrowserWindow.getFocusedWindow()?.close()
+    },
+    minimizeFocusedWindow: () => {
+      BrowserWindow.getFocusedWindow()?.minimize()
+    },
+    maximizeFocusedWindow: () => {
+      BrowserWindow.getFocusedWindow()?.maximize()
+    },
+  })
+}
+
+let applicationMenu: Menu | null = null
 
 export class Menu {
   items: unknown[] = []
-  static setApplicationMenu(): void {}
+  static setApplicationMenu(menu: Menu | null): void {
+    applicationMenu = menu
+    const clicks = new Map<string, () => void>()
+    shellHost.setMenu(shellMenu(menu?.items ?? [], clicks), (id) => {
+      clicks.get(id)?.()
+    })
+  }
   static getApplicationMenu(): Menu | null {
-    return null
+    return applicationMenu
   }
   static buildFromTemplate(template: unknown[]): Menu {
     const menu = new Menu()
     menu.items = template
     return menu
   }
-  append(): void {}
+  append(item: unknown): void {
+    this.items.push(item)
+  }
   popup(): void {}
   closePopup(): void {}
 }
@@ -658,17 +805,45 @@ export class MenuItem {
   }
 }
 
+const notificationOptionsSchema = z.object({
+  title: z.string().default(''),
+  body: z.string().default(''),
+})
+
 export class Notification extends EventEmitter {
   options: unknown
+  /** The shell's hold on this notification's handlers, while it is shown. */
+  private shown: { forget(): void } | null = null
   constructor(options?: unknown) {
     super()
     this.options = options
   }
   static isSupported(): boolean {
-    return false
+    return shellHost.available
   }
-  show(): void {}
-  close(): void {}
+  show(): void {
+    const parsed = notificationOptionsSchema.safeParse(this.options ?? {})
+    if (!parsed.success) return
+    this.shown?.forget()
+    this.shown = shellHost.notify(parsed.data.title, parsed.data.body, {
+      click: () => {
+        this.shown = null
+        this.emit('click', new ShimEvent())
+      },
+      closed: () => {
+        this.shown = null
+        this.emit('close', new ShimEvent())
+      },
+    })
+    if (this.shown) this.emit('show', new ShimEvent())
+  }
+  /** Drops the click handler; the OS notification itself stays until it goes. */
+  close(): void {
+    if (this.shown === null) return
+    this.shown.forget()
+    this.shown = null
+    this.emit('close', new ShimEvent())
+  }
 }
 
 export const safeStorage = {
@@ -688,12 +863,21 @@ class NativeThemeShim extends EventEmitter {
   shouldUseHighContrastColors = false
   shouldUseInvertedColorScheme = false
   private source = 'system'
+  /** The OS theme, as the shell last reported it. */
+  private systemDark = false
   get themeSource(): string {
     return this.source
   }
   set themeSource(value: string) {
     this.source = value
-    this.shouldUseDarkColors = value === 'dark'
+    this.refresh()
+  }
+  setSystemDark(dark: boolean): void {
+    this.systemDark = dark
+    this.refresh()
+  }
+  private refresh(): void {
+    this.shouldUseDarkColors = this.source === 'system' ? this.systemDark : this.source === 'dark'
     this.emit('updated')
   }
 }
