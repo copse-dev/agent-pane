@@ -7,7 +7,13 @@ import { compactionReplayStart } from '@copse/llm/provider-state.ts'
 import type { LLMMessage } from '@shared/types'
 import { storageSet } from '../storage/storage.ts'
 import { loadAgentHistory, saveAgentHistory, threadDirectoryPath } from '../thread-store.ts'
-import { dropHiddenMachineHistory, visibleMachineHistory } from './machine-history.ts'
+import { AgentDispatcher, type AgentDispatcherDependencies } from '../agent-dispatcher.ts'
+import { ToolRegistry } from '../tool-registry.ts'
+import {
+  dropHiddenMachineHistory,
+  onMachineHistoryStripped,
+  visibleMachineHistory,
+} from './machine-history.ts'
 import { forgetThreadPlacement, THREAD_PLACEMENTS_KEY } from './thread-placements.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'copse-machine-history-'))
@@ -141,6 +147,43 @@ describe('the history a machine gives back', () => {
     assert.equal(compactionReplayStart(next, { model: 'gpt-5', endpoint: '' }), -1)
     const raw = readFileSync(join(threadDirectoryPath('p1', 't1'), 'agent-history.json'), 'utf8')
     assert.doesNotMatch(raw, /planted/)
+  })
+
+  it('drops the copy of the machine’s history main had cached when it strips it', async () => {
+    writeRawHistory('cached', [crafted, ...visible])
+    placeOnMachine('cached')
+    const dependencies: AgentDispatcherDependencies = {
+      loadHistory: loadAgentHistory,
+      saveHistory: async () => undefined,
+      recoverHistory: async () => [],
+      loadEpoch: async () => null,
+      saveEpoch: async () => undefined,
+      appendMachineContinuation: async () => undefined,
+      now: () => 100,
+      createId: () => 'id',
+      loadPlan: async () => null,
+      prepareExecutionContext: async () => null,
+      isScheduledAutomationRun: () => false,
+      transcriptLength: async () => 0,
+      loadThreadSelection: async () => null,
+      run: async () => ({ usage: { inputTokens: 0, outputTokens: 0 }, messages: [] }),
+    }
+    const dispatcher = new AgentDispatcher(
+      { emit: (): undefined => undefined },
+      new ToolRegistry(),
+      dependencies,
+    )
+    // A context estimate read it while the thread was on the machine.
+    assert.equal((await dispatcher.history('p1', 'cached'))[0]?.role, 'provider_state')
+    onMachineHistoryStripped((projectId, threadId): void => {
+      dispatcher.forgetHistory(projectId, threadId)
+    })
+    try {
+      await forgetThreadPlacement('p1', 'cached')
+    } finally {
+      onMachineHistoryStripped(null)
+    }
+    assert.deepEqual(await dispatcher.history('p1', 'cached'), visible)
   })
 
   it('leaves a thread that is not on a machine, and one with no history, as they are', async () => {

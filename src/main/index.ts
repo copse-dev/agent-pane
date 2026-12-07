@@ -251,6 +251,7 @@ import {
   setPlacedThreadsRelease,
   sshTurnPlaceOf,
 } from './services/ssh-worker/thread-placements.ts'
+import { onMachineHistoryStripped } from './services/ssh-worker/machine-history.ts'
 import { stopWorkspaceIndexWatcher } from './services/search/workspace-index-watcher.ts'
 import {
   reapOversizedGortexDaemon,
@@ -1580,6 +1581,10 @@ app
     recordStartupPhase('register-handlers')
     perfMark('main:register-handlers')
     const agentDispatcher = new AgentDispatcher(agentHost, registry, undefined, transcriptWriter)
+    // A history a machine wrote, stripped on disk: the copy cached here goes too.
+    onMachineHistoryStripped((projectId, threadId) => {
+      agentDispatcher.forgetHistory(projectId, threadId)
+    })
     // A client of the turn host only: no path runs a turn in this process.
     if (clientOnlyMode()) agentDispatcher.refuseEveryTurn()
     listActiveTurns = (): HandOffTarget[] => agentDispatcher.activeTurns()
