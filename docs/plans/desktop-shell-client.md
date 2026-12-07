@@ -451,7 +451,9 @@ released, and until it is, the sidecar treats the pinned shell as one that never
   - an `error`, or an answer of the wrong kind;
   - the shell closing its stdio while the request waits.
 
-  After any of these, later requests are cancelled without being sent.
+  After any of these, later requests are cancelled without being sent. There is one
+  exception: a shell that missed the deadline and then says hello in this version is
+  ready from then on, while the requests it missed stay cancelled.
 
 - **ShellHost lives in the shim, and main is unchanged.** The plan put `ShellHost` behind
   both Electron and the shell (`client-server-split.md` step 2). As built, it is only the
@@ -466,16 +468,21 @@ released, and until it is, the sidecar treats the pinned shell as one that never
 - **Message boxes fail closed** (`electron-shim/message-box.ts`). A message box is answered
   with the button the shell reports, if that button exists. Otherwise it is answered with
   its `cancelId`: with no shell, a hidden or missing window, an aborted signal, or any of
-  the cancels above. A box without a `cancelId` is rejected, never guessed.
+  the cancels above. A box without a `cancelId` is rejected, never guessed. A box raised
+  before the shell's hello waits for the hello, up to its deadline, rather than declining.
 - **Other calls with no shell.** File dialogs report canceled, and `trashItem` rejects.
   Notifications report unsupported, and a menu is not shown.
 - **Window close.** When the shell reports `close-requested`, the window's close chain runs
   and `close-answer` tells the shell whether main let it close. A shell that speaks
-  protocol 2 holds the OS close until that answer arrives.
+  protocol 2 holds the OS close until that answer arrives. A close listener that throws
+  is logged. The shell still gets an answer, which says the window stays open unless it
+  was already destroyed.
 - **Test scenarios.** `build-tauri.mts` builds with `__COPSE_TEST_SCENARIOS__` off unless
   `COPSE_SHELL_E2E=1`, and minifies syntax so the dead branches go. It then fails if the
   sidecar or the renderer bridge still contains a scenario marker
-  (`scripts/lib/test-scenario-markers.mts`, shared with `build.mts`). The worker bundles
+  (`scripts/lib/test-scenario-markers.mts`, shared with `build.mts`). One marker is the
+  log line of `confirmNativeAction`'s branch that lets `COPSE_E2E=1` approve every native
+  confirmation, so that branch's absence is checked by name. The worker bundles
   keep the mock provider's code, as an Electron release build's do, because nothing in a
   release build turns it on. The servo-mode `client-lock` job builds with
   `COPSE_SHELL_E2E=1`, since its gate drives a scripted turn.
@@ -489,20 +496,47 @@ released, and until it is, the sidecar treats the pinned shell as one that never
   - an invoke on a confirm channel;
   - a send on a confirm channel.
 
-  Writing the setting directly is refused too. Cancel declines the change, and the approve
-  button saves it. Turning the setting off asks nothing. Closing stdio while the dialog is
-  open declines it, and with the shell gone, later dialogs decline without being sent.
+  Writing the setting directly is refused too, and a well-formed `close-confirm:respond` on
+  a live channel settles nothing. Cancel declines the change, and the approve button saves
+  it. Turning the setting off asks nothing.
+
+  The sidecar runs with `COPSE_E2E=1`. Saving a model provider (`confirmNativeAction`)
+  still asks the stand-in: Deny refuses the provider and Save provider saves it. Run
+  against an e2e build, the test fails at that step, because the provider is approved
+  without asking.
+
+  Closing stdio while the dialog is open declines it, and with the shell gone, later
+  dialogs decline without being sent.
 
 - **In tauri-shell** (`claude/project-thread-8kc90l-shell-protocol`, not released):
   - `protocol/` is a crate in its own workspace, so CI builds and tests it without Servo.
-    It holds protocol 2's messages, codec and version check, and the rule that a dialog is
-    answered with the button pressed or its cancel button.
-  - `capabilities/frontend.json` grants the webview nothing.
-    `protocol/tests/frontend_capabilities.rs` fails if any capability grants a permission,
-    or if `tauri.conf.json` enables `withGlobalTauri`.
+    It holds:
+    - protocol 2's messages, codec and version check;
+    - the rule that a dialog is answered with the button pressed or its cancel button;
+    - the message-box layout, which puts the cancel button in the OS's cancel slot.
 
-  Still to do there: wiring the protocol into `main.rs`, the single-instance and deep-link
-  plugins, and native dialogs. Then comes a release, and the `SHELL_RELEASE` bump with it.
+    A request the shell cannot read is answered with `error` when it has an id, so it
+    never hangs.
+
+  - `src/native.rs` speaks protocol 2. The shell's `hello` is the first line on the
+    sidecar's stdin, written when the sidecar is spawned, after the plugins have started.
+    Message boxes and file pickers come from the dialog plugin. Notifications use
+    `notify-rust`, and on Linux report clicks. The menu replaces Tauri's (on macOS it is
+    merged into the default one). Trash uses the `trash` crate.
+
+    The shell reports the theme. Links come from the deep-link plugin, and second launches
+    from the single-instance plugin, keyed by `TAURI_SHELL_INSTANCE_ID` and off when that
+    is unset. The shell holds an OS close for a protocol 2 sidecar.
+
+  - `capabilities/frontend.json` grants the webview nothing. `build.rs` passes the app's
+    command list (empty) to tauri-build's `AppManifest`.
+    `protocol/tests/frontend_capabilities.rs` fails in any of these cases:
+    - a capability grants a permission;
+    - `tauri.conf.json` enables `withGlobalTauri`;
+    - `src/` grants a capability in code;
+    - `src/` registers a command that list does not name.
+
+  Still to do there: a release, and the `SHELL_RELEASE` bump with it.
 
 ### 5. The windowed shell, driven
 
