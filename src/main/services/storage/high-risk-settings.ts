@@ -9,6 +9,7 @@ import { settingsConsentDetail } from './settings-consent.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
 import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
 import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
+import { isAcpTuningCategory } from '@shared/acp.ts'
 
 /**
  * The renderer-writable settings a hijacked chat view could turn into code
@@ -192,21 +193,15 @@ function advertisedOptions(
 }
 
 /**
- * Categories whose selection only tunes the model. `model` itself is not one:
- * Copse's picker never writes a model-category option (models are the picker's
- * own list), so only a direct write can change one, and that is asked about in
- * case an agent labelled something else a model.
- */
-const TUNING_CATEGORIES = new Set(['model_config', 'thought_level'])
-
-/**
  * ACP session config options are applied with `session/set_config_option`
  * before the first prompt. A `mode` option is the agent's own permission mode
- * (the successor to `permissionMode`), so choosing one is asked about; model
- * and reasoning picks are not. Only the cache stored before this write can
- * exempt an option, and a renderer write cannot set an option's category
- * ({@link trustedConfigCategories}), so no write, now or later, can relabel a
- * mode as a model to skip this.
+ * (the successor to `permissionMode`), so choosing one is asked about; effort
+ * and tuning picks are not ({@link isAcpTuningCategory}). Only the cache
+ * stored before this write can exempt an option. A renderer write cannot set
+ * an option's category ({@link trustedConfigCategories}), and a host may
+ * neither relabel nor drop an option that is asked about
+ * (`host-store-write-policy.ts`), so no write, now or later, can relabel a
+ * mode as reasoning effort to skip this.
  */
 function configOptionRows(
   name: string,
@@ -225,7 +220,7 @@ function configOptionRows(
     const value = typeof raw === 'string' ? raw : '(agent default)'
     if (before[id] === raw || (raw === undefined && typeof before[id] !== 'string')) continue
     const category = stored.get(id)?.category
-    if (category !== undefined && TUNING_CATEGORIES.has(category)) continue
+    if (isAcpTuningCategory(category)) continue
     const label = stored.get(id)?.name ?? next.get(id)?.name ?? id
     const was = before[id]
     rows.push(row(`${label} for ${name}`, value, typeof was === 'string' ? was : undefined))

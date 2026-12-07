@@ -12,6 +12,7 @@
 
 import { isDeepStrictEqual } from 'node:util'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
+import { isAcpTuningCategory } from '@shared/acp.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
@@ -83,14 +84,17 @@ function optionCategories(row: unknown): Map<unknown, unknown> {
 /**
  * A cached option's category decides whether changing its selection asks in
  * Copse's own window (`high-risk-settings.ts`), so a host may add options it
- * probed but not relabel one already stored, such as a mode as a model.
+ * probed but not relabel one already stored, such as a mode as reasoning
+ * effort. Nor may it drop an option that is asked about: dropping it in one
+ * write and adding its `configId` back as effort in the next would relabel it
+ * all the same. Only an effort or tuning option may be dropped.
  */
 function keepsOptionCategories(current: unknown, next: unknown): boolean {
   const before = rowsOf(current) ?? []
   return before.every((row, index) => {
     const after = optionCategories(Array.isArray(next) ? next[index] : undefined)
-    return [...optionCategories(row)].every(
-      ([id, category]) => !after.has(id) || after.get(id) === category,
+    return [...optionCategories(row)].every(([id, category]) =>
+      after.has(id) ? after.get(id) === category : isAcpTuningCategory(category),
     )
   })
 }

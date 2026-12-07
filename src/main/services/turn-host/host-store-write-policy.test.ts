@@ -262,4 +262,18 @@ describe("a host's probe of an ACP agent", () => {
     assert.equal(write('mode', [{ ...option('model'), configId: 'model' }]), false)
     assert.equal(write('model'), true)
   })
+
+  it('may not drop an option that is asked about, only an effort one', () => {
+    const drop = (category: string): boolean => {
+      const stored = { ...agent, availableConfigOptions: [option(category)] }
+      return refusesHostChange(
+        'settings',
+        { key: 'registeredAcpAgents', value: [{ ...agent, availableConfigOptions: [] }] },
+        [stored],
+      )
+    }
+    assert.equal(drop('mode'), true)
+    assert.equal(drop('other'), true)
+    assert.equal(drop('thought_level'), false)
+  })
 })
