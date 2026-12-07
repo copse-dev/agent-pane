@@ -1,6 +1,6 @@
 import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { join, posix, resolve, sep } from 'node:path'
 import {
   internalGit,
   internalGitBundleCreate,
@@ -355,16 +355,95 @@ async function whyNotApplied(
   return null
 }
 
-/** direnv and shell commands in an `.envrc` that load, run or watch a path. */
-const ENVRC_LOADER =
-  /^\s*(?:dotenv|dotenv_if_exists|source_env|source_env_if_exists|source_up|source_up_if_exists|source|\.|PATH_add|path_add|MANPATH_add|load_prefix|watch_file|watch_dir|env_vars_required|use|layout)(?=\s|$)(.*)$/
+/** direnv commands whose arguments are paths it loads, runs, adds to a search path or watches. */
+const ENVRC_PATH_COMMANDS = new Set([
+  'dotenv',
+  'dotenv_if_exists',
+  'source_env',
+  'source_env_if_exists',
+  'source_up',
+  'source_up_if_exists',
+  'source',
+  '.',
+  'PATH_add',
+  'MANPATH_add',
+  'load_prefix',
+  'watch_file',
+  'watch_dir',
+])
+/** direnv commands whose arguments are names, not paths. */
+const ENVRC_NAME_COMMANDS = new Set([
+  'env_vars_required',
+  'use',
+  'layout',
+  'log_status',
+  'log_error',
+])
+
+const ENVRC_TOO_COMPLEX = 'this checkout’s .envrc is too complex to check safely'
+const ENVRC_WHOLE = 'this checkout’s .envrc names the whole checkout'
+
+/**
+ * One word of a simple `.envrc` line, unquoted, with a leading `$PWD/` as
+ * the checkout's root; null when it is not a literal.
+ */
+function literalWord(word: string): string | null {
+  const unquoted = /^"[^"]*"$|^'[^']*'$/.test(word) ? word.slice(1, -1) : word
+  const rooted = unquoted.replace(/^\$(?:PWD|\{PWD\})(?=\/|$)/, '.')
+  return /[;&|`$*?[\]<>(){}\\~'"\s]/.test(rooted) ? null : rooted
+}
+
+/**
+ * The paths a simple `.envrc` names, relative to the checkout ('' for the
+ * checkout itself), or null when it is not simple. Simple is, line by line
+ * after joining continuations and dropping comments, a literal assignment
+ * (`NAME=value`, `export NAME=value`) or one known direnv command with
+ * literal arguments: anything else is shell no parse can follow.
+ */
+function envrcPaths(envrc: string, roots: readonly string[]): string[] | null {
+  const paths: string[] = []
+  function add(argument: string): boolean {
+    let path = argument
+    for (const root of roots)
+      if (path === root || path.startsWith(`${root}/`)) path = `.${path.slice(root.length)}`
+    if (posix.isAbsolute(path)) return true
+    const normalized = posix.normalize(path).replace(/\/+$/, '')
+    if (normalized === '..' || normalized.startsWith('../')) return false
+    paths.push(normalized === '.' ? '' : normalized)
+    return true
+  }
+  for (const raw of envrc.replace(/\\\r?\n/g, ' ').split('\n')) {
+    const line = raw.replace(/(^|\s)#.*$/, '').trim()
+    if (line === '') continue
+    const words = line.split(/\s+/)
+    const [first = '', ...rest] = words
+    const assignment = /^([A-Za-z_]\w*)=(.*)$/.exec(first === 'export' ? (rest[0] ?? '') : first)
+    if (first === 'export' && rest.length === 1 && /^[A-Za-z_]\w*$/.test(rest[0] ?? '')) continue
+    if (assignment !== null && words.length === (first === 'export' ? 2 : 1)) {
+      const value = literalWord(assignment[2] ?? '')
+      if (value === null) return null
+      for (const part of value.split(':')) if (part !== '' && !add(part)) return null
+      continue
+    }
+    const literal = rest.map(literalWord)
+    if (literal.some((word) => word === null)) return null
+    const args = literal.filter((word) => word !== null)
+    if (ENVRC_NAME_COMMANDS.has(first)) continue
+    if (first === 'path_add') {
+      // `path_add VAR path…`: the first is a variable's name.
+      if (args.slice(1).some((arg) => !add(arg))) return null
+      continue
+    }
+    if (!ENVRC_PATH_COMMANDS.has(first)) return null
+    if (args.some((arg) => !add(arg))) return null
+  }
+  return paths
+}
 
 /**
  * Why a change touches a path this checkout's `.envrc` names, or null. The
- * `.envrc` is a shell script run on `cd`, so no parse finds all it loads:
- * any change whose path, or a folder on its way, appears as a word in it is
- * refused, and so is every change when a loader builds its path from a
- * variable.
+ * `.envrc` is a shell script run on `cd`: only one simple enough to read
+ * line by line is followed, and with any other every change is kept aside.
  */
 async function namedByEnvrc(
   workspace: string,
@@ -379,24 +458,14 @@ async function namedByEnvrc(
     return 'this checkout’s .envrc could not be read'
   }
   const roots = [resolve(workspace), await realpath(workspace).catch(() => workspace)]
-  const words = new Set<string>()
-  for (const line of envrc.split('\n')) {
-    if (/^\s*#/.test(line)) continue
-    if (ENVRC_LOADER.exec(line)?.[1]?.includes('$') === true)
-      return 'this checkout’s .envrc loads a path it builds from a variable'
-    for (const raw of line.replaceAll('${PWD}', '$PWD').split(/[\s;&|()<>`'"=:{}]+/)) {
-      let word = raw
-        .replace(/^\$PWD\//, '')
-        .replace(/^(?:\.\/)+/, '')
-        .replace(/\/+$/, '')
-      for (const root of roots) if (word.startsWith(`${root}/`)) word = word.slice(root.length + 1)
-      if (word !== '') words.add(word.toLowerCase())
-    }
-  }
+  const named = envrcPaths(envrc, roots)
+  if (named === null) return ENVRC_TOO_COMPLEX
+  if (named.includes('')) return ENVRC_WHOLE
+  const lowered = new Set(named.map((path) => path.toLowerCase()))
   for (const change of changes) {
     const parts = change.path.toLowerCase().split('/')
     for (let length = 1; length <= parts.length; length += 1)
-      if (words.has(parts.slice(0, length).join('/')))
+      if (lowered.has(parts.slice(0, length).join('/')))
         return `${shownPath(change.path)} is named in this checkout’s .envrc`
   }
   return null

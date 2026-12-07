@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import {
   adoptMachineCheckout,
@@ -375,10 +375,66 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     [
       'variable',
       (here): void => {
-        commit(here, { '.envrc': 'source_env "$PWD/conf/env"\n' })
+        commit(here, { '.envrc': 'source_env "$HOME/conf/env"\n' })
       },
       'src/anything.ts',
-      /this checkout’s \.envrc loads a path it builds from a variable/,
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'glob-loop',
+      (here): void => {
+        commit(here, { '.envrc': 'for f in .envrc.d/*.sh; do\n  source "$f"\ndone\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'and-list',
+      (here): void => {
+        commit(here, { '.envrc': 'f=x\n[ -f x ] && . "$f"\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'whole-checkout',
+      (here): void => {
+        commit(here, { '.envrc': 'PATH_add .\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc names the whole checkout/,
+    ],
+    [
+      'pwd-bin',
+      (here): void => {
+        commit(here, { '.envrc': 'PATH_add "$PWD/bin"\n' })
+      },
+      'bin/git',
+      /"bin\/git" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'parent',
+      (here): void => {
+        commit(here, { '.envrc': `source ../${basename(here)}/env.sh\n` })
+      },
+      'env.sh',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'continued',
+      (here): void => {
+        commit(here, { '.envrc': 'watch_file \\\n  conf/settings.sh\n' })
+      },
+      'conf/settings.sh',
+      /"conf\/settings\.sh" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'gpg',
+      (here): void => {
+        git(here, 'config', 'gpg.program', './tools/sign')
+      },
+      'tools/sign',
+      /"tools\/sign" is a file this checkout’s configuration loads or runs/,
     ],
     [
       'alias',
@@ -418,12 +474,16 @@ describe('carrying a thread’s checkout to a machine and back', () => {
 
   it('still brings back what an .envrc does not name', async () => {
     const here = workspace()
-    commit(here, { '.envrc': 'PATH_add bin\nexport PATH=${PWD}/tools:$PATH\n' })
+    commit(here, {
+      '.envrc': '# tools\nPATH_add "$PWD/bin"\nlayout python\nexport LEVEL=debug # quiet\n',
+    })
     const { carried, root } = await moveOut(here, 'envrc-other')
     write(root, 'src/binary.ts', 'from the machine\n')
+    write(root, 'python/x.py', 'from the machine\n')
     const { notice } = await adoptMachineCheckout(carried, 'envrc-other', packBack(root, carried))
     assert.doesNotMatch(notice, /did not come into/)
     assert.equal(readFileSync(join(here, 'src/binary.ts'), 'utf8'), 'from the machine\n')
+    assert.equal(readFileSync(join(here, 'python/x.py'), 'utf8'), 'from the machine\n')
   })
 
   for (const [name, configure, added, why] of loadedHere)

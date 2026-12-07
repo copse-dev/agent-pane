@@ -616,7 +616,7 @@ async function derivedGitTargets(
 
 const GIT_KEYS_WITH_PATHS = /include|hookspath|worktree|bare/i
 const GIT_KEYS_WITH_PROGRAMS =
-  /include|hookspath|worktree|bare|fsmonitor|sshcommand|pager|editor|helper|alias|textconv|driver/i
+  /include|hookspath|worktree|bare|fsmonitor|sshcommand|pager|editor|helper|alias|textconv|driver|program|askpass|external|cmd|gitproxy|uploadpack|receivepack/i
 
 /** Git keys whose value is a program, or a command line, Git runs. */
 function runsProgram(key: string): boolean {
@@ -626,8 +626,15 @@ function runsProgram(key: string): boolean {
       'core.sshcommand',
       'core.pager',
       'core.editor',
+      'core.askpass',
+      'core.gitproxy',
       'credential.helper',
+      'diff.external',
+      'sequence.editor',
     ].includes(key) ||
+    (key.startsWith('gpg.') && key.endsWith('.program')) ||
+    ((key.startsWith('difftool.') || key.startsWith('mergetool.')) && key.endsWith('.cmd')) ||
+    (key.startsWith('remote.') && (key.endsWith('.uploadpack') || key.endsWith('.receivepack'))) ||
     key.startsWith('alias.') ||
     (key.startsWith('credential.') && key.endsWith('.helper')) ||
     (key.startsWith('pager.') && key !== 'pager.') ||
@@ -855,7 +862,8 @@ async function candidateTargets(
  * guard derives them for a run: the fixed agent and hook files and folders,
  * plus what its `.envrc` loads and what its Git config includes or names as
  * hooks. Beyond a run's, also the files program-valued Git settings
- * (`core.fsmonitor`, `alias.*`, `diff.*.textconv` …) name by path. Each
+ * (`core.fsmonitor`, `alias.*`, `gpg.program`, `diff.*.textconv` …) name
+ * by path. Each
  * also as it resolves through symlinks, a missing one through its nearest
  * existing folder. `tree` marks a folder whose whole contents count. Throws
  * when the Git configuration cannot be inventoried in full.
