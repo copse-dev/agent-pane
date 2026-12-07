@@ -169,8 +169,8 @@ cancel or ignored, never guessed at.
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | sidecar → shell | `confirm` (id, window, title, text, buttons, cancel) | Native message box. Answered only by `confirm-answer`.                                   |
 | sidecar → shell | `open-dialog`, `save-dialog`                         | File and folder pickers; the answer is a path or a cancel.                               |
-| sidecar → shell | `notify`                                             | A notification; clicks come back as `notification-click`.                                |
-| sidecar → shell | `menu`                                               | The app menu as ids and labels; clicks come back as `menu-click`.                        |
+| sidecar → shell | `notify`                                             | A notification; a click comes back as `notification-click`, else `notification-closed`.  |
+| sidecar → shell | `menu`                                               | The app menu as ids, labels and OS roles; clicks come back as `menu-click`.              |
 | sidecar → shell | `trash`                                              | Move a path to the OS trash.                                                             |
 | sidecar → shell | `close-answer`                                       | Answers a `close-requested` window event; the shell holds the OS close until it arrives. |
 | shell → sidecar | `theme`                                              | The OS theme at start and on change.                                                     |
@@ -435,6 +435,130 @@ headless sidecar against a scripted stand-in for the shell on stdio and a WebSoc
 the renderer's place: turning on "Keep running schedules after Copse closes" is declined when
 the stand-in answers Cancel or closes its stdio, saved when it answers the approve button,
 and never settled by any frame the WebSocket client sends.
+
+_As built:_ the sidecar's half. The shell's half is a tauri-shell change that is not yet
+released, and until it is, the sidecar treats the pinned shell as one that never says hello.
+
+- **The line, protocol 2.** `src/sidecar/shell-link.ts` sends `hello` with
+  `SHELL_PROTOCOL_VERSION` (`shell-protocol-version.mts`) when it starts. It parses each line
+  from the shell with zod, and passes a message it does not know to nobody. On the shell's
+  side, a line it does not know that carries an `id` is answered with `error`.
+  `src/sidecar/shell-calls.ts` keeps the requests that are waiting for an answer. Every way
+  a request can end other than the answer it asked for settles it as a cancel (`null`):
+  - no shell;
+  - no `hello` within five seconds;
+  - a `hello` of another version;
+  - an answer of the wrong kind, or for no request that is waiting;
+  - the shell closing its stdio while the request waits;
+  - an `error` for the request.
+
+  After any of these but the last, later requests are cancelled without being sent; a
+  wrong answer is logged as the shell breaking the protocol. An `error` is an ordinary
+  failure of that one request, such as a dialog that could not open, and the link stays
+  ready. There is one more exception: a shell that missed the deadline and then says
+  hello in this version is ready from then on, while the requests it missed stay
+  cancelled.
+
+- **ShellHost lives in the shim, and main is unchanged.** The plan put `ShellHost` behind
+  both Electron and the shell (`client-server-split.md` step 2). As built, it is only the
+  sidecar's interface: `src/sidecar/shell-host.ts`, with `confirm`, `openDialog`,
+  `saveDialog`, `notify`, `setMenu`, `trash` and `answerClose`, plus the routing for
+  `theme`, `open-url`, `second-launch`, `menu-click`, `notification-click` and
+  `notification-closed` (it keeps the newest 64 notifications' handlers). The shim's
+  `dialog`, `Menu`, `Notification`, `shell.trashItem`, `nativeTheme`, `open-url`,
+  `second-instance` and window close are built on it. Main still calls Electron's API, and
+  under the sidecar that API is the shim, so main needs no second path. An Electron
+  implementation of `ShellHost` would be code nothing calls until main is refactored to
+  call the interface, and that refactor is still `client-server-split.md` step 2.
+- **Message boxes fail closed** (`electron-shim/message-box.ts`). A message box is answered
+  with the button the shell reports, if that button exists. Otherwise it is answered with
+  its `cancelId`: with no shell, a hidden or missing window, an aborted signal, or any of
+  the cancels above. A box without a `cancelId` is rejected, never guessed. A box raised
+  before the shell's hello waits for the hello, up to its deadline, rather than declining.
+  Its window is then checked as the dialog is sent, not as it was asked for, and an abort
+  during the wait cancels it at once.
+- **Other calls with no shell.** File dialogs report canceled, and `trashItem` rejects.
+  Notifications report unsupported, and a menu is not shown.
+- **Window close.** When the shell reports `close-requested`, the window's close chain runs
+  and `close-answer` tells the shell whether main let it close. A shell that speaks
+  protocol 2 holds the OS close until that answer arrives. A close listener that throws
+  is logged. The shell still gets an answer, which says the window stays open unless it
+  was already destroyed.
+- **Test scenarios.** `build-tauri.mts` builds with `__COPSE_TEST_SCENARIOS__` off unless
+  `COPSE_SHELL_E2E=1`, and minifies syntax so the dead branches go. It then fails if the
+  sidecar or the renderer bridge still contains a scenario marker
+  (`scripts/lib/test-scenario-markers.mts`, shared with `build.mts`). One marker is the
+  log line of `confirmNativeAction`'s branch that lets `COPSE_E2E=1` approve every native
+  confirmation, so that branch's absence is checked by name. The worker bundles
+  keep the mock provider's code, as an Electron release build's do, because nothing in a
+  release build turns it on. The servo-mode `client-lock` job builds with
+  `COPSE_SHELL_E2E=1`, since its gate drives a scripted turn.
+- **The integration test** is `scripts/smoke-shell-confirm.mts`
+  (`npm run smoke:shell-confirm`), in the servo-mode `build` job after the sidecar smoke
+  test. It plays the shell on the sidecar's stdio and the renderer on its WebSocket, and
+  turns "Keep running schedules after Copse closes" on. Four frames are refused, the
+  setting is not written, and the dialog stays open:
+  - the shell's answer sent as a bare frame;
+  - the same answer as a shell line;
+  - an invoke on a confirm channel;
+  - a send on a confirm channel.
+
+  Writing the setting directly is refused too, and a well-formed `close-confirm:respond` on
+  a live channel settles nothing. Cancel declines the change, and the approve button saves
+  it. Turning the setting off asks nothing.
+
+  The sidecar runs with `COPSE_E2E=1`. Saving a model provider (`confirmNativeAction`)
+  still asks the stand-in: Deny refuses the provider and Save provider saves it. Run
+  against an e2e build, the test fails at that step, because the provider is approved
+  without asking.
+
+  Closing stdio while the dialog is open declines it, and with the shell gone, later
+  dialogs decline without being sent.
+
+- **In tauri-shell** (`claude/project-thread-8kc90l-shell-protocol`, not released):
+  - `protocol/` is a crate in its own workspace, so CI builds and tests it without Servo.
+    It holds:
+    - protocol 2's messages, codec and version check;
+    - the rule that a dialog is answered with the button pressed or its cancel button;
+    - the message-box layout. The `defaultId` button goes first, which is where Return
+      presses on macOS, Windows and GTK; the cancel button goes first when `defaultId` is
+      not a button. Only a press reported by its label counts, and Esc, closing the dialog
+      or a failure is answered with `cancelId`.
+
+    A request the shell cannot read is answered with `error` when it has an id, so it
+    never hangs.
+
+  - `src/native.rs` speaks protocol 2. The shell's `hello` is the first line on the
+    sidecar's stdin, written when the sidecar is spawned, after the plugins have started.
+    Message boxes use rfd directly, which reports a dismissal apart from a press.
+    File pickers come from the dialog plugin. Notifications use `notify-rust`. On Linux
+    they report clicks, for up to eight notifications at a time. The menu replaces Tauri's.
+    An entry's `role` (undo, copy, paste, minimize, hide and the like) becomes Tauri's
+    predefined item for it. The sidecar sends main's quit and close roles as labelled entries
+    whose clicks it runs itself, so Quit calls `app.quit()` rather than asking the shell,
+    which holds its exit while the sidecar runs. Trash uses the `trash` crate.
+
+    The shell reports the theme. Links come from the deep-link plugin, and second launches
+    from the single-instance plugin, keyed by `TAURI_SHELL_INSTANCE_ID` and off when that
+    is unset; like a link, a second launch waits for the sidecar's hello.
+
+    For a protocol 2 sidecar the shell holds an OS close, and every OS close is reported.
+    A close goes through without a `close-answer` only if the hold began at least ten
+    seconds ago and the sidecar has written no line since, so a slow but live sidecar
+    keeps its veto. Every confirm is answered exactly once, including when its dialog
+    never runs. While the sidecar
+    runs, the OS quit (Cmd-Q) does nothing, because protocol 2 has no message to ask the
+    sidecar.
+
+  - `capabilities/frontend.json` grants the webview nothing. `build.rs` passes the app's
+    command list (empty) to tauri-build's `AppManifest`.
+    `protocol/tests/frontend_capabilities.rs` fails in any of these cases:
+    - a capability grants a permission;
+    - `tauri.conf.json` enables `withGlobalTauri`;
+    - `src/` grants a capability in code;
+    - `src/` registers a command that list does not name.
+
+  Still to do there: a release, and the `SHELL_RELEASE` bump with it.
 
 ### 5. The windowed shell, driven
 

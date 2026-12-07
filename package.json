@@ -26,6 +26,7 @@
     "build:servo": "node scripts/build.mts --servo",
     "servo": "node scripts/run-servo.mts",
     "smoke:tauri-sidecar": "node scripts/smoke-sidecar.mts",
+    "smoke:shell-confirm": "node scripts/smoke-shell-confirm.mts",
     "perf:compare": "node scripts/perf-compare.mts",
     "build:release": "COPSE_RELEASE=1 node scripts/build.mts",
     "generate:icon": "node scripts/generate-icon.mts",
