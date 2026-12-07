@@ -136,6 +136,15 @@ class AppShim extends EventEmitter {
       process.once('exit', result.release)
       return true
     }
+    if (result.elsewhere) {
+      // Not "already open": this machine cannot tell whether that one still is.
+      console.error(
+        `This profile is locked by Copse on another computer (${result.holder.hostname}, pid ${String(result.holder.pid)}). ` +
+          `Quit Copse there, or remove ${join(userData, 'SingletonLock')} if it is no longer running.`,
+      )
+      this.handingOver = Promise.resolve(false)
+      return false
+    }
     this.handingOver = notifyRunningInstance(userData, {
       cwd: process.cwd(),
       argv: process.argv,
@@ -145,7 +154,14 @@ class AppShim extends EventEmitter {
   quit(): void {
     if (this.handingOver !== null) {
       // A second launch leaves once the first has its arguments, or could not take them.
-      void this.handingOver.finally(() => process.exit(0))
+      void this.handingOver.then((acknowledged) => {
+        if (!acknowledged) {
+          console.error(
+            'The Copse that has this profile did not answer; this launch is not opening it.',
+          )
+        }
+        process.exit(acknowledged ? 0 : 1)
+      })
       return
     }
     const event = new ShimEvent()

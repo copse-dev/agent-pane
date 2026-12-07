@@ -130,7 +130,6 @@ for (const bundle of STANDALONE_MAIN_BUNDLES) {
 const builtins = new Set([...builtinModules, ...builtinModules.map((name) => `node:${name}`)])
 const allowed = new Set<string>([
   ...SIDECAR_TURN_HOST_BUNDLE.external,
-  'electron',
   // Optional packages their users try inside a try and do without: `ws`'s
   // speedups, and jsdom's canvas.
   'bufferutil',
@@ -141,6 +140,15 @@ const packageOf = (specifier: string): string =>
   specifier.startsWith('@')
     ? specifier.split('/').slice(0, 2).join('/')
     : (specifier.split('/')[0] ?? '')
+// The host runs on the shell's Node, where there is no Electron to require.
+if (
+  hostExternals.some((specifier) => specifier === 'electron' || specifier.startsWith('electron/'))
+) {
+  console.error(
+    `${SIDECAR_TURN_HOST_BUNDLE.outfile} requires electron, which plain Node does not have: the host must not import it.`,
+  )
+  process.exit(1)
+}
 const unexpected = hostExternals.filter(
   (specifier) =>
     !(builtins.has(specifier) || allowed.has(specifier) || allowed.has(packageOf(specifier))),

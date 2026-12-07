@@ -354,19 +354,33 @@ _As built:_
   open (a live holder of this machine), so a host leaves schedules to the shell as it does to
   the Electron app.
 - **The sidecar takes it** (`src/sidecar/single-instance.ts`), through the shim's
-  `requestSingleInstanceLock`, so main's own single-instance code runs unchanged. It writes
-  the lock, then serves Chromium's second-launch socket: `SingletonSocket` links to a socket
-  in a private temporary directory that holds `SingletonCookie`, the same cookie the profile
-  links to. A second Electron launch connects there, sends `START`, its directory and its
-  arguments, and the sidecar answers `ACK` and raises `second-instance` in main, which brings
-  its window back (the shell's to do) and takes any thread link. A second sidecar does what
-  a second Electron launch does: it sends its launch to the holder and quits. Both print "Copse is already
-  open on this profile." The sidecar takes over a stale lock and, on exit, removes only the
-  links that are still its own. Serving the socket is required, not a courtesy: an Electron
-  launch that cannot reach it checks whether the lock's pid is a Chrome process, finds the
-  sidecar's Node, and would take the profile as orphaned. A launch in the moment between the
-  sidecar writing the lock and listening finds no socket and may do the same; the window is a
-  few milliseconds at startup.
+  `requestSingleInstanceLock`, so main's own single-instance code runs unchanged. It listens
+  on Chromium's second-launch socket first, then writes the lock and reads it back, then
+  points `SingletonSocket` at its socket, in a private temporary directory that holds
+  `SingletonCookie`, the same cookie the profile links to. A second Electron launch connects
+  there and sends `START`, its directory and its arguments, then closes its side; the
+  sidecar reads to that end, answers `ACK` and raises `second-instance` in main, which
+  brings its window back (the shell's to do) and takes any thread link. A message too long
+  to be a launch is answered `ACK` and dropped, since a launch that hears nothing may kill
+  the holder for hung. A second sidecar does what a second Electron launch does: it sends
+  its launch to the holder and quits, printing "Copse is already open on this profile.", or
+  exits non-zero when the holder does not answer.
+- **Taking a lock over.** The sidecar takes over, once, a lock whose holder of this machine
+  is gone, and one that names a live process of this machine that does not answer on the
+  profile's socket with the profile's cookie: a pid a crash left and an unrelated process
+  now has. That check connects from a short child process, since the lock is taken
+  synchronously. It removes only the lock it judged stale, and the socket and cookie links
+  only if they still lead where they did, so two launches that find the same stale lock
+  never remove each other's; whichever creates the lock first has the profile. A lock from
+  another machine is never taken: the sidecar says whose it is and exits non-zero. On exit
+  it removes only the links that are still its own.
+- **Keeping the socket.** Serving the socket is required, not a courtesy: an Electron launch
+  that cannot reach it checks whether the lock's pid is a Chrome process, finds the
+  sidecar's Node, and takes the profile as orphaned, running as a second client. So the
+  sidecar checks every ten seconds that its socket and the profile's links are still there,
+  and listens again or relinks when a temp cleaner has removed them. Two gaps remain: the
+  moment at startup between the lock and the socket link (milliseconds), and up to ten
+  seconds after a cleaner removes the socket. A launch in either is not refused.
 - **Windows.** The sidecar refuses to start there (`supported-platform.ts`) and says to open
   the Copse app instead.
 - **Version.** The sidecar reports the version of the tree it was built from
