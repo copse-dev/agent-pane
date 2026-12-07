@@ -8,6 +8,7 @@ import { getProjectRoot } from '../services/workspace.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { confirmStep } from '../windows/high-risk-confirm.ts'
 import { automationSaveStep } from '../services/high-risk-steps.ts'
+import { CLIENT_ONLY_RUN_NOW_REFUSAL, clientOnlyMode } from '../client-only.ts'
 
 const zAutomationPermission = z.union([
   z.object({
@@ -169,6 +170,8 @@ export function registerAutomationHandlers(win: BrowserWindow): void {
         z.tuple([zProjectId, zNonEmptyString.max(256)]),
         [rawProjectId, rawScheduleId],
       )
+      // Refused before anything is asked or recorded: the run would never start.
+      if (clientOnlyMode()) throw new Error(CLIENT_ONLY_RUN_NOW_REFUSAL)
       const schedule = getAutomationService()
         .list(projectId)
         .find((item) => item.id === scheduleId)

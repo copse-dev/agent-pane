@@ -876,11 +876,17 @@ const api: ApiClient = {
         id: string
         continuesAfterQuit?: boolean
         containerRunThreads?: string[]
+        stoppingThreads?: string[]
       }) => void,
     ) => {
       const listener = (
         _e: Electron.IpcRendererEvent,
-        req: { id: string; continuesAfterQuit?: boolean; containerRunThreads?: string[] },
+        req: {
+          id: string
+          continuesAfterQuit?: boolean
+          containerRunThreads?: string[]
+          stoppingThreads?: string[]
+        },
       ): void => {
         handler(req)
       }
@@ -1368,6 +1374,22 @@ const api: ApiClient = {
       ipcRenderer.invoke('machines:share', config),
     invitation: () => ipcRenderer.invoke('machines:invitation'),
     revoke: (id: string) => ipcRenderer.invoke('machines:revoke', id),
+  },
+  copseMachines: {
+    view: () => ipcRenderer.invoke('copse-machines:view'),
+    start: (provider?: 'docker' | 'scaleway') =>
+      ipcRenderer.invoke('copse-machines:start', provider),
+    setScaleway: (
+      settings: import('@shared/copse-machines.ts').CopseScalewaySettings,
+      secretKey?: string,
+    ) => ipcRenderer.invoke('copse-machines:set-scaleway', settings, secretKey),
+    stop: (id: string) => ipcRenderer.invoke('copse-machines:stop', id),
+    resume: (id: string) => ipcRenderer.invoke('copse-machines:resume', id),
+    teardown: (id: string) => ipcRenderer.invoke('copse-machines:teardown', id),
+    forget: (id: string) => ipcRenderer.invoke('copse-machines:forget', id),
+    refusals: (id: string) => ipcRenderer.invoke('copse-machines:refusals', id),
+    allow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:allow', id, rule),
+    disallow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:disallow', id, rule),
   },
   classifiers: {
     list: () => ipcRenderer.invoke('classifiers:list'),

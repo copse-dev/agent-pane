@@ -29,10 +29,13 @@ import {
 import {
   NO_CAPABILITIES,
   turnCannotRunOn,
+  turnRefusalInWindow,
   type TurnNeeds,
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
 import { isAcpModel } from '@shared/acp.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 
 /**
  * The app's end of the line to the resident turn host
@@ -49,6 +52,9 @@ import { isAcpModel } from '@shared/acp.ts'
  * assuming, always by asking the host again or reading the thread's dispatch
  * record. A turn the app cannot place either way counts as `host`, and the
  * follower settles the thread interrupted, so it is never run twice.
+ *
+ * A client-only app (`client-only.ts`) has no `app`: a turn it would place
+ * there is refused instead, with `TurnRefusedInWindow` saying why.
  */
 
 export type TurnPlacement = 'host' | 'app'
@@ -56,6 +62,11 @@ export type TurnPlacement = 'host' | 'app'
 export interface TurnHostLinkDependencies {
   /** This app's version; the host must match it to be sent turns. */
   version: string
+  /**
+   * The app never runs a turn itself (`desktop-shell-client.md`, decision 2):
+   * a turn the host will not take, or cannot be asked about, is refused.
+   */
+  clientOnly?: boolean
   /** How long a new line waits for the host's hello (tests shorten it). */
   helloTimeoutMs?: number
   /** Open a line to the profile's host; null when nothing answers. */
@@ -103,8 +114,11 @@ export interface TurnHostLinkDependencies {
     command: HostThreadPromptCommand,
     signal: AbortSignal,
   ) => Promise<ThreadPromptResult>
-  /** Record a host turn's background command in the app's task supervisor. */
-  callTaskSupervisor?: (call: HostTaskCall) => Promise<HostTaskCallResult>
+  /** Record a host turn's background command in the app's task supervisor, for the thread that asks. */
+  callTaskSupervisor?: (
+    call: HostTaskCall,
+    owner: { projectId: string; threadId: string },
+  ) => Promise<HostTaskCallResult>
   /** A host thread's chunk that no follower takes: a write after its turn ended. */
   onUnfollowedChunk?: (message: Extract<HostToApp, { t: 'chunk' }>) => void
   /** A host turn's live command output, for the window's terminal pane. */
@@ -148,11 +162,41 @@ const HELLO_TIMEOUT_MS = 10_000
 /** A host answers a release at once unless the agent is busy; past this it counts as busy. */
 const RELEASE_TIMEOUT_MS = 10_000
 
+/** Why a turn the host was sent came back to the app. */
+interface BackInApp {
+  /** For the log. */
+  why: string
+  /** For the window, when the app runs no turn itself (`inApp`). */
+  inWindow: string | null
+  /** Sending it again may work: the host never took it. */
+  sendAgain?: boolean
+  /** Another turn holds the thread: the window queues it until that ends. */
+  busy?: boolean
+}
+
+/** The host refused the turn, and said no more than its log reason. */
+const HOST_REFUSED: BackInApp = { why: 'the host refused it', inWindow: null }
+
+/** The line dropped and the host, asked again, says it never took the turn. */
+const LOST: BackInApp = {
+  why: 'the host refused it after the line dropped',
+  inWindow: 'the connection to the background process that runs chats dropped before it started',
+  sendAgain: true,
+}
+
+/** The line dropped and the host that saw the turn is gone, with no record of it. */
+const HOST_DIED: BackInApp = {
+  why: 'the host died before it claimed the turn',
+  inWindow: 'the background process that runs chats stopped before it started',
+  sendAgain: true,
+}
+
 interface Pending {
   projectId: string
   threadId: string
   answered: boolean
-  settle: (placement: TurnPlacement) => void
+  /** `back` says why a turn placed in the app came back. */
+  settle: (placement: TurnPlacement, back?: BackInApp) => void
   /** The host said the turn ended, or it was placed in the app. */
   ended: () => void
   /** Settles when \`ended\` is called. */
@@ -172,11 +216,31 @@ export class TurnHostLink {
    * The host's pid, whether its version matches this app's and what it said it
    * can run, once it said hello.
    */
-  private host: { pid: number; matches: boolean; capabilities: WorkerCapabilities } | null = null
+  private host: {
+    pid: number
+    matches: boolean
+    protocol: number
+    capabilities: WorkerCapabilities
+  } | null = null
   private helloWaiters: (() => void)[] = []
   private attachedWaiters: (() => void)[] = []
   /** Whether every kept write this connection was handed so far is on disk. */
   private keptWritesSaved: Promise<boolean> = Promise.resolve(true)
+  /**
+   * Settles once every live write the host sent so far has been applied (or
+   * refused). A prompt the host sends after a write waits for it: a subthread
+   * start's owner record must be here before the window sends the child its
+   * prompt, which checks it.
+   */
+  private liveWritesApplied: Promise<void> = Promise.resolve()
+  /** Writes, live or kept, being applied now; prompts wait while there are any. */
+  private writesInFlight = 0
+  /**
+   * Prompts waiting on those writes, once each, with the line they came on;
+   * the host replays every prompt on each attach. And those it took down meanwhile.
+   */
+  private readonly promptsAfterWrites = new Map<string, TurnHostConnection | null>()
+  private readonly withdrawnBeforeAsked = new Set<string>()
   private stoppedAllWaiters: (() => void)[] = []
   private readonly releaseWaiters = new Map<string, (released: boolean) => void>()
   private readonly pending = new Map<string, Pending>()
@@ -199,8 +263,71 @@ export class TurnHostLink {
     (result: Extract<HostToApp, { t: 'process-result' }> | null) => void
   >()
 
+  /** Called once a host of another version, retiring, has left the line. */
+  private olderHostGone: (() => void) | null = null
+  /** The launch's start of the host, while it may still be booting. */
+  private starting: Promise<unknown> | null = null
+  /** Starts the profile's host again once it has gone (a client-only app). */
+  private hostStarter: (() => Promise<unknown>) | null = null
+
   constructor(deps: TurnHostLinkDependencies) {
     this.deps = deps
+  }
+
+  /**
+   * Hear when a host of another version this link was on has gone: it
+   * retired after an update, staying while its commands ran, and a host of
+   * this app's version can now serve the profile.
+   */
+  whenOlderHostGone(callback: () => void): void {
+    this.olderHostGone = callback
+  }
+
+  /**
+   * The app is starting the profile's host (`connectOrStartTurnHost`). A
+   * client-only app's turn waits for that before it asks, rather than taking
+   * a host still booting for one that does not answer.
+   */
+  startingHost(started: Promise<unknown>): void {
+    const starting = started.catch(() => undefined)
+    this.starting = starting
+    void starting.then(() => {
+      if (this.starting === starting) this.starting = null
+    })
+  }
+
+  /**
+   * How to start the profile's host again. A client-only app has no turns of
+   * its own to fall back on, so a host that stopped is started again by the
+   * next turn rather than every later turn being refused.
+   */
+  restartHostWith(start: () => Promise<unknown>): void {
+    this.hostStarter = start
+  }
+
+  /**
+   * A client-only app's host before a turn: the launch's start awaited, or
+   * a host that has gone started again. Nothing to do while one answers, or
+   * while a host of another version still holds the line until it retires.
+   */
+  private async hostForTurn(): Promise<void> {
+    if (this.ready) return
+    // Asked again after the wait: another turn may have started it meanwhile.
+    if (
+      this.hostStarter !== null &&
+      !this.isStarting() &&
+      !(await this.ensureConnected()) &&
+      this.connection === null &&
+      !this.isStarting()
+    ) {
+      this.deps.log?.('[turn-host] the host is gone; starting it again')
+      this.startingHost(this.hostStarter())
+    }
+    if (this.starting !== null) await this.starting
+  }
+
+  private isStarting(): boolean {
+    return this.starting !== null
   }
 
   /** Whether a host of this app's version is on the line and takes turns. */
@@ -232,7 +359,7 @@ export class TurnHostLink {
     const hello = new Promise<void>((resolve) => this.helloWaiters.push(resolve))
     const attached = new Promise<void>((resolve) => this.attachedWaiters.push(resolve))
     connection.send({ t: 'hello', version: this.deps.version, protocol: TURN_HOST_PROTOCOL })
-    connection.send({ t: 'attach' })
+    connection.send(this.attachMessage())
     // A peer that took the line but never says hello must not hold every later
     // caller: drop the line and run turns in the app.
     let timer: NodeJS.Timeout | undefined
@@ -273,35 +400,49 @@ export class TurnHostLink {
     needs: TurnNeeds,
     keys?: HostKeyLease,
   ): Promise<TurnPlacement> {
-    if (await hasAutomationBudget(projectId, threadId)) {
-      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: it has a model allowance`)
-      return 'app'
-    }
-    if (!(await this.ensureConnected())) return 'app'
-    const cannot = turnCannotRunOn(this.host?.capabilities ?? NO_CAPABILITIES, needs)
-    if (cannot !== null) {
-      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: ${cannot}`)
-      return 'app'
-    }
+    if (await hasAutomationBudget(projectId, threadId))
+      return this.inApp(
+        threadId,
+        'it has a model allowance',
+        'it has a model allowance, and the background process that runs chats does not keep allowances yet',
+      )
+    if (this.deps.clientOnly === true) await this.hostForTurn()
+    if (!(await this.ensureConnected()))
+      return this.inApp(
+        threadId,
+        'no host of this version answered',
+        this.host?.matches === false
+          ? 'the background process that runs chats is from another version of Copse'
+          : 'the background process that runs chats is not answering',
+      )
+    const capabilities = this.host?.capabilities ?? NO_CAPABILITIES
+    const cannot = turnCannotRunOn(capabilities, needs)
+    if (cannot !== null)
+      return this.inApp(threadId, cannot, turnRefusalInWindow(capabilities, needs))
+    // A client-only app also refuses what the host would quietly run without.
+    const lacks = this.deps.clientOnly === true ? turnRefusalInWindow(capabilities, needs) : null
+    if (lacks !== null) return this.inApp(threadId, lacks, lacks)
     // One process holds a thread's external agent (`acp-session-owner.ts`).
     if (
       typeof needs.model === 'string' &&
       isAcpModel(needs.model) &&
       this.deps.releaseLocalAgent !== undefined &&
       !(await this.deps.releaseLocalAgent(threadId))
-    ) {
-      this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: its agent still works here`)
-      return 'app'
-    }
+    )
+      return this.inApp(
+        threadId,
+        'its agent still works here',
+        'its coding agent is still busy in this window',
+      )
     const id = (this.deps.createId ?? randomUUID)()
     const ended = Promise.withResolvers<undefined>()
-    const placed = Promise.withResolvers<TurnPlacement>()
+    const placed = Promise.withResolvers<{ placement: TurnPlacement; back: BackInApp }>()
     this.pending.set(id, {
       projectId,
       threadId,
       answered: false,
-      settle: (placement) => {
-        placed.resolve(placement)
+      settle: (placement, back = HOST_REFUSED) => {
+        placed.resolve({ placement, back })
         if (placement === 'app') ended.resolve(undefined)
       },
       ended: () => {
@@ -318,10 +459,34 @@ export class TurnHostLink {
       reviewed,
       ...(keys === undefined ? {} : { keys }),
     })
-    const placement = await placed.promise
+    const { placement, back } = await placed.promise
     if (placement === 'host') await ended.promise
     this.pending.delete(id)
-    return placement
+    // Refused, or provably never run: a client-only app runs it nowhere.
+    return placement === 'app' && this.deps.clientOnly === true
+      ? this.inApp(threadId, back.why, back.inWindow, back)
+      : placement
+  }
+
+  /**
+   * Place a turn in the app, which runs it in main. A client-only app never
+   * does: it refuses the turn with `inWindow`, the reason in plain words (or
+   * none), and the window shows it.
+   */
+  private inApp(
+    threadId: string,
+    why: string,
+    inWindow: string | null,
+    options: { sendAgain?: boolean; busy?: boolean } = {},
+  ): 'app' {
+    if (this.deps.clientOnly === true) {
+      this.deps.log?.(`[turn-host] thread ${threadId} is refused in the window: ${why}`)
+      // Busy, not refused: the window holds the prompt until the thread is free.
+      if (options.busy === true) throw new AgentTurnBusyError(threadId)
+      throw new TurnRefusedInWindow(inWindow, { sendAgain: options.sendAgain === true })
+    }
+    this.deps.log?.(`[turn-host] thread ${threadId} runs in the app: ${why}`)
+    return 'app'
   }
 
   /** Threads with a turn this app sent the host that has not ended. */
@@ -374,15 +539,18 @@ export class TurnHostLink {
   }
 
   /**
-   * Ask the host about one of its background commands. Null when no host of
-   * this version is on the line, or the line dropped before it answered.
+   * Ask the host about one of its background commands. Null when no host
+   * that speaks this line is on it, or the line dropped before it answered.
+   * A host of another version still answers for its own commands while it
+   * retires: the updated app keeps the tasks of those it still holds.
    */
   async process(
     op: HostProcessOp,
     processId: string,
     owner: { projectId: string; threadId: string },
   ): Promise<Extract<HostToApp, { t: 'process-result' }> | null> {
-    if (!(await this.ensureConnected())) return null
+    if (!(await this.ensureConnected()) && this.host?.protocol !== TURN_HOST_PROTOCOL) return null
+    if (this.connection === null) return null
     const id = (this.deps.createId ?? randomUUID)()
     return new Promise((resolve) => {
       this.processWaiters.set(id, (result) => {
@@ -479,7 +647,7 @@ export class TurnHostLink {
       send: (message): void => {
         // `attach` asks for the snapshots again; the host sends them for every
         // thread it runs, and the follower keeps only its own.
-        if (message.t === 'attach') this.send({ t: 'attach' })
+        if (message.t === 'attach') this.send(this.attachMessage())
         else this.send({ t: 'stop', threadId })
       },
       close: (): void => {
@@ -487,6 +655,15 @@ export class TurnHostLink {
         if (set.size === 0) this.subscribers.delete(threadId)
       },
     }
+  }
+
+  /**
+   * A client-only app's window starts no turn, so it tells the host it sends
+   * no prompt to another thread: a host turn then makes no subthread it would
+   * leave unrun.
+   */
+  private attachMessage(): AppToHost {
+    return this.deps.clientOnly === true ? { t: 'attach', threadPrompts: false } : { t: 'attach' }
   }
 
   close(): void {
@@ -509,6 +686,7 @@ export class TurnHostLink {
         this.host = {
           pid: message.pid,
           matches,
+          protocol: message.protocol,
           capabilities: message.capabilities ?? NO_CAPABILITIES,
         }
         for (const waiter of this.helloWaiters.splice(0)) waiter()
@@ -530,7 +708,11 @@ export class TurnHostLink {
         if (!turn) return
         this.deps.log?.(`[turn-host] ${message.threadId} runs in the app: ${message.reason}`)
         turn.answered = true
-        turn.settle('app')
+        turn.settle('app', {
+          why: message.reason,
+          inWindow: null,
+          busy: message.code === 'thread-busy',
+        })
         return
       }
       case 'ended':
@@ -562,9 +744,25 @@ export class TurnHostLink {
       case 'ssh-prompt':
       case 'thread-prompt':
       case 'task-call':
-      case 'ask-user':
-        this.ask(message)
+      case 'ask-user': {
+        if (this.writesInFlight === 0) {
+          this.ask(message)
+          return
+        }
+        // After the writes the host made before it asked, as it made them.
+        const connection = this.connection
+        // A replay of a prompt already waiting here: the one copy answers it.
+        if (this.promptsAfterWrites.get(message.id) === connection) return
+        this.promptsAfterWrites.set(message.id, connection)
+        this.withdrawnBeforeAsked.delete(message.id)
+        void Promise.all([this.liveWritesApplied, this.keptWritesSaved]).then(() => {
+          if (this.promptsAfterWrites.get(message.id) !== connection) return
+          this.promptsAfterWrites.delete(message.id)
+          const withdrawn = this.withdrawnBeforeAsked.delete(message.id)
+          if (this.connection === connection && !withdrawn) this.ask(message)
+        })
         return
+      }
       case 'taken':
         // A turn the host began itself (a background command's wake): follow it.
         this.deps.onThreadTaken?.(message.projectId, message.threadId)
@@ -615,7 +813,13 @@ export class TurnHostLink {
         }
         const seq = message.seq
         if (seq === undefined) {
-          applying().catch(failed)
+          // In order: each checks its key against what the one before left.
+          const apply = (): Promise<void> => applying().catch(failed)
+          const applied = this.writesInFlight === 0 ? apply() : this.liveWritesApplied.then(apply)
+          this.writesInFlight += 1
+          this.liveWritesApplied = applied.finally(() => {
+            this.writesInFlight -= 1
+          })
           return
         }
         // A write the host kept for an app is saved once the one before it is,
@@ -623,12 +827,15 @@ export class TurnHostLink {
         // can forget it once it is on disk, and forgets every write up to the
         // one named, so say so in order, and say nothing more once one fails:
         // the next app gets it.
+        this.writesInFlight += 1
         this.keptWritesSaved = this.keptWritesSaved.then(async (allSaved) => {
           try {
             await applying()
           } catch (error) {
             failed(error)
             return false
+          } finally {
+            this.writesInFlight -= 1
           }
           if (allSaved) this.send({ t: 'store-write-saved', seq })
           return allSaved
@@ -636,6 +843,7 @@ export class TurnHostLink {
         return
       }
       case 'approval-cancel':
+        if (this.promptsAfterWrites.has(message.id)) this.withdrawnBeforeAsked.add(message.id)
         this.prompts.get(message.id)?.abort()
         this.prompts.delete(message.id)
         return
@@ -728,7 +936,9 @@ export class TurnHostLink {
       case 'task-call': {
         const call = this.deps.callTaskSupervisor
         return call
-          ? call(prompt.call).then((result) => ({ t: 'task-call-answer', id, result }))
+          ? call(prompt.call, { projectId: prompt.projectId, threadId: prompt.threadId }).then(
+              (result) => ({ t: 'task-call-answer', id, result }),
+            )
           : null
       }
       case 'ask-user': {
@@ -830,6 +1040,7 @@ export class TurnHostLink {
     for (const [id, turn] of this.pending) {
       void this.resolveLost(id, turn, host?.pid ?? null)
     }
+    if (host?.matches === false) this.olderHostGone?.()
   }
 
   /**
@@ -842,7 +1053,7 @@ export class TurnHostLink {
       if (await this.ensureConnected()) {
         const state = await this.askStatus(id)
         if (state === 'refused') {
-          if (!turn.answered) turn.settle('app')
+          if (!turn.answered) turn.settle('app', LOST)
           return
         }
         if (state === 'running') {
@@ -871,7 +1082,7 @@ export class TurnHostLink {
       }
       if (!turn.answered && hostPid !== null && !this.deps.isAlive(hostPid)) {
         // No record and the host that saw the dispatch is gone: it never claimed it.
-        turn.settle('app')
+        turn.settle('app', HOST_DIED)
         return
       }
       this.deps.log?.(

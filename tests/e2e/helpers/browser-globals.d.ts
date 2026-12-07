@@ -10,6 +10,7 @@ declare global {
     __closeConfirmAnswers?: boolean[]
     /** What the last `startSshWorker` call answered, once it has. */
     __sshWorkerStart?: unknown
+    __machineStart?: unknown
     __pageJumps?: number[]
     __multiWindowIpc?: { changes: string[]; statusPushes: number }
     __toolDisclosureTrace?: { transitions: string[] }

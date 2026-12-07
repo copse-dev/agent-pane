@@ -426,10 +426,15 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // Defer eligible new threads across projects until their first write. Off by default.
   deferredWorktreesEnabled: z.boolean(),
   containerRunsEnabled: z.boolean(),
+  copseMachinesEnabled: z.boolean(),
   // Run each turn in the resident turn host, outside the app's main process, so
   // a crash of the app does not interrupt it (docs/plans/local-turn-worker.md,
-  // "Every turn in a turn host"). Off by default while it is experimental.
+  // "Every turn in a turn host"). Off by default until host turns can use the
+  // browser tools, canvas and native steering.
   turnsRunInHost: z.boolean(),
+  // Send an SSH project's turns to a worker on its host (harness-worker-roadmap.md,
+  // R3). Off unless turned on; needs turnsRunInHost.
+  sshTurnsRunOnHost: z.boolean(),
   // Experimental living-plan workflow: the composer's "Start planning" button
   // and dialog. Off by default — container, ACP, remote, and plugin-hosted
   // executors still fail closed while a plan is active, and completion is
@@ -497,6 +502,11 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
         user: z.string().max(256).optional(),
         identityFile: z.string().max(4096).optional(),
         forwardAgent: z.boolean().optional(),
+        knownHostsFile: z.string().max(4096).optional(),
+        copseMachineId: z
+          .string()
+          .regex(/^[a-z0-9]{8,32}$/)
+          .optional(),
       }),
     )
     .max(64),

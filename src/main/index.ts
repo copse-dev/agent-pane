@@ -17,8 +17,11 @@ import {
   createTurnHostLink,
   startTurnHost,
   turnHostPath,
+  settleSshTurnsSetting,
+  turnsRunInHost,
   type TurnHostLaunchDependencies,
 } from './services/turn-host/turn-host-launch.ts'
+import { hostLockPath } from './services/turn-host/host-lock.ts'
 import {
   SCHEDULES_RUN_WHILE_CLOSED_SETTING,
   schedulesCanRunWhileClosed,
@@ -153,8 +156,18 @@ import {
   guardWindowClose,
   setCloseConfirmContainerRuns,
   setQuitHandOffCheck,
+  setQuitStopsNothingCheck,
+  setCloseConfirmStoppingThreads,
   initCloseConfirm,
 } from './services/close-confirm.ts'
+import {
+  CLIENT_ONLY_THREAD_PROMPT_REFUSAL,
+  clientOnlyMode,
+  clientOnlyRunRefusal,
+} from './client-only.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import type { ThreadPromptResult } from '@shared/thread-prompt.ts'
 import { setForeignProcessRoots } from './services/process-manager-owned.ts'
 import { checkToolAvailability } from './services/tool-availability.ts'
 import {
@@ -189,6 +202,9 @@ import { canStoreSshCredentials } from './services/ssh-workspace/ssh-credential-
 import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
+import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
+import { admitLeasedProviders, copseMachinesFor } from './services/copse-machines/machines.ts'
+import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
 import { clearSshWorkspaceFsCache } from './services/workspace-fs/ssh-workspace-fs.ts'
 import { initDiffQueue } from './services/diff-queue.ts'
 import { senderProjectId } from './ipc/sender-project-root.ts'
@@ -204,7 +220,10 @@ import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
 import {
   awaitSshHostTurnsAtLaunch,
   createSshTurnHosts,
+  observeSshHostKeyLeases,
+  observeSshHostLetGo,
   sshProjectOf,
+  type HostContinuationGrant,
   type SshTurnHosts,
 } from './services/ssh-worker/ssh-turn-hosts.ts'
 import { stopWorkspaceIndexWatcher } from './services/search/workspace-index-watcher.ts'
@@ -281,7 +300,10 @@ import {
   withReviewedSelection,
   type AgentDispatchPayload,
   type AgentDispatchRequest,
+  type MachineAgentDispatchRequest,
 } from './services/agent-dispatcher.ts'
+import type { MachineDispatchResult } from '@shared/types/machine-dispatch.ts'
+import { hostMachineDispatch } from './services/turn-host/reviewed-request.ts'
 import {
   protectedPromptMessageMatches,
   reviewedTranscriptAttachments,
@@ -298,6 +320,7 @@ import {
 } from './services/protected-confirmations.ts'
 import {
   consumeProtectedPromptMessageAppend,
+  optimisticReceipt,
   hasProtectedPromptMessageAppend,
 } from './services/protected-prompt-receipts.ts'
 import { threadPromptDispatchGrants } from './services/thread-prompt-dispatch-grants.ts'
@@ -345,7 +368,7 @@ import { installStdioGuard, isLogSinkAlive } from './services/diagnostics/stdio-
 import { runWithDeadline } from './services/diagnostics/shutdown-deadline.ts'
 import { reportStartupBudget } from './services/diagnostics/startup-budget.ts'
 import { destroyAllTerminalSessions } from './services/exec/terminal-service.ts'
-import { getSetting } from './services/storage/settings.ts'
+import { getSetting, setSetting } from './services/storage/settings.ts'
 import { DEVELOPER_MODE_SETTING } from '@shared/developer-mode.ts'
 import {
   hasBackgroundProcessRecord,
@@ -363,6 +386,7 @@ import {
   setForeignBackgroundProcessStopper,
 } from './services/exec/supervised-background-process.ts'
 import type { HostTaskCall, HostTaskCallResult } from './services/turn-host/host-task-supervisor.ts'
+import { HostTaskRecords, type HostTaskOwner } from './services/turn-host/host-task-records.ts'
 import {
   backgroundCompletionPrompt,
   setBackgroundCompletionWakeHandler,
@@ -400,6 +424,7 @@ import { getBranchCiAutomationService } from './services/automations/branch-ci-a
 import { getTaskSupervisor } from './services/supervisor/task-supervisor.ts'
 import { installLongTaskWakeConsumer } from './services/supervisor/long-task-wake.ts'
 import {
+  continueAfterHostLetGo,
   defaultInterruptedTurnResumeDependencies,
   resumeInterruptedTurns,
 } from './services/interrupted-turn-resume.ts'
@@ -568,38 +593,22 @@ let quitHandsOff = false
 /** The user chose this quit: not a signal, a fault, or a close nobody answered. */
 let quitAttended = false
 
-/** Tasks whose background command a turn host runs (H7), by project and task id. */
-const hostTaskIds = new Set<string>()
-const hostTaskKey = (task: { projectId: string; taskId: string }): string =>
-  `${task.projectId}\0${task.taskId}`
-const isHostTask = (task: { projectId: string; taskId: string }): boolean =>
-  hostTaskIds.has(hostTaskKey(task))
-
-/** A host turn's call on the app's task supervisor, for a command the host runs. */
-async function runHostTaskCall(call: HostTaskCall): Promise<HostTaskCallResult> {
-  try {
-    await taskSupervisor.start()
-    if (call.op === 'adopt') {
-      const task = await taskSupervisor.adoptRunning(call.input, call.processHandle)
-      hostTaskIds.add(hostTaskKey(task))
-      return { task }
-    }
-    // Only tasks a host adopted: a host does not settle the app's own.
-    if (!isHostTask(call)) return { error: 'The task is not one a turn host runs.' }
-    switch (call.op) {
-      case 'complete':
-        return {
-          task: await taskSupervisor.completeExternal(call.projectId, call.taskId, call.resultRef),
-        }
-      case 'fail':
-        return { task: await taskSupervisor.failExternal(call.projectId, call.taskId, call.reason) }
-      case 'cancel':
-        return { task: await taskSupervisor.cancel(call.projectId, call.taskId) }
-    }
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) }
-  }
+/**
+ * Whether this quit leaves the turn host's turns, and their commands, running.
+ * A client-only app always detaches (`desktop-shell-client.md`, decision 3);
+ * otherwise only a quit that hands off and installs no update does.
+ */
+function quitDetachesHostTurns(): boolean {
+  return clientOnlyMode() || (quitHandsOff && !quitInstallsUpdate())
 }
+
+/** Background commands a turn host runs, whose task records this app keeps (H6). */
+const hostTasks = new HostTaskRecords(taskSupervisor, async (op, task) => {
+  const hostLink = attachedHostLink()
+  if (!hostLink || task.processHandleId === undefined) return null
+  return (await hostLink.process(op, task.processHandleId, task))?.ok ?? null
+})
+const isHostTask = (task: { projectId: string; taskId: string }): boolean => hostTasks.has(task)
 
 /** Quit without asking: a signal or a fault has nobody to answer the prompt. */
 function quitUnattended(): void {
@@ -1171,14 +1180,27 @@ app
       // Settings → Sources shows which nested instructions a host turn activated.
       onInstructionActivation: recordForeignNestedActivation,
       // A host turn's subthread start or peer prompt: this window submits it.
-      sendThreadPrompt,
-      // A host turn's background commands keep their task records here (H7).
-      callTaskSupervisor: runHostTaskCall,
+      // A client-only app's window runs no turn, so it says so before it
+      // takes the prompt, rather than queueing one it would then refuse.
+      sendThreadPrompt: clientOnlyMode()
+        ? (): Promise<ThreadPromptResult> =>
+            Promise.resolve({ ok: false, error: CLIENT_ONLY_THREAD_PROMPT_REFUSAL })
+        : sendThreadPrompt,
+      // A host turn's background commands keep their task records here (H6).
+      callTaskSupervisor: (call: HostTaskCall, owner: HostTaskOwner): Promise<HostTaskCallResult> =>
+        hostTasks.call(call, owner),
     }
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.
     scheduleHostLaunch = launch
-    if (getSetting<unknown>('turnsRunInHost', false) === true) {
+    // A client-only app sends every turn to the host, whatever the switch says.
+    const hostedTurns = clientOnlyMode() || turnsRunInHost(getSetting)
+    // SSH workers' own switch, from what the one switch meant before. Not
+    // awaited: the window asks for settings before the handlers below exist.
+    const sshTurns = settleSshTurnsSetting(getSetting, setSetting, (error: unknown) => {
+      console.warn('[ssh-worker] could not record whether SSH hosts run turns:', error)
+    })
+    if (hostedTurns) {
       const hostedLaunch = {
         ...launch,
         onUnfollowedChunk: ({
@@ -1194,7 +1216,7 @@ app
         },
       }
       scheduleHostLaunch = hostedLaunch
-      const link = createTurnHostLink(hostedLaunch)
+      const link = createTurnHostLink(hostedLaunch, clientOnlyMode() ? { clientOnly: true } : {})
       turnHostLink = link
       // A turn of a thread that runs here has the host let the thread's agent go first.
       setAcpSessionElsewhere(async (threadId) => {
@@ -1208,21 +1230,25 @@ app
           : await sshTurnHosts.releaseAgent(onHost.hostId, threadId)
       })
       // An SSH project's turns run on its host's worker, which keeps the
-      // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3).
-      sshTurnHosts = createSshTurnHosts(
-        hostedLaunch,
-        (message) => {
-          foreignTurnDependencies.deliver?.(message)
-        },
-        (projectId, threadId) => foreignTurnDependencies.repaint({ projectId, threadId }),
-      )
-      // Turns a host kept running after this app last stopped wait for it,
-      // rather than being continued here (R3 step 5).
-      sshTurnsAtLaunch = awaitSshHostTurnsAtLaunch(sshTurnHosts, storageGet('projects')).catch(
-        (error: unknown) => {
-          console.warn('[ssh-worker] could not look for turns left on SSH hosts:', error)
-        },
-      )
+      // thread there (docs/plans/harness-worker-roadmap.md, R3 step 3), when
+      // its own switch is on.
+      if (sshTurns) {
+        const onSshHosts = createSshTurnHosts(
+          hostedLaunch,
+          (message) => {
+            foreignTurnDependencies.deliver?.(message)
+          },
+          (projectId, threadId) => foreignTurnDependencies.repaint({ projectId, threadId }),
+        )
+        sshTurnHosts = onSshHosts
+        // Turns a host kept running after this app last stopped wait for it,
+        // rather than being continued here (R3 step 5).
+        sshTurnsAtLaunch = awaitSshHostTurnsAtLaunch(onSshHosts, storageGet('projects')).catch(
+          (error: unknown) => {
+            console.warn('[ssh-worker] could not look for turns left on SSH hosts:', error)
+          },
+        )
+      }
       // The host re-reads the profile before its next turn once the app wrote
       // it; one notice for every write made in the same tick.
       let profileNoticePending = false
@@ -1236,6 +1262,26 @@ app
       })
       // Never awaited: turns run in main until the host answers.
       const hostStarted = connectOrStartTurnHost(link, hostedLaunch)
+      // A client-only app's first turn waits for this rather than being refused.
+      link.startingHost(hostStarted)
+      const startHostAgain = (): Promise<boolean> => {
+        const started = connectOrStartTurnHost(link, hostedLaunch)
+        void started.then((connected) => {
+          if (connected) hostTasks.recheck()
+        })
+        return started
+      }
+      // A client-only app's next turn starts a host that stopped.
+      link.restartHostWith(startHostAgain)
+      // After an update the old host may stay a while for its commands, past
+      // the wait above: once it has gone, reach or start one of this version.
+      link.whenOlderHostGone(() => {
+        link.startingHost(startHostAgain())
+      })
+      // Tasks whose startup question the host's line dropped: asked again.
+      void hostStarted.then((connected) => {
+        if (connected) hostTasks.recheck()
+      })
       // What the host ran while the app was closed is saved before a schedule is read.
       getAutomationService().holdTicksUntil(settledWithin(hostStarted, HOST_HANDOVER_WAIT_MS))
       // Only a host already running can hold the phones' port: not one this launch starts.
@@ -1257,18 +1303,21 @@ app
       }
     }
     if (
-      getSetting<unknown>('turnsRunInHost', false) !== true &&
+      !hostedTurns &&
       ((schedulesCanRunWhileClosed() &&
         getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false) === true) ||
         (mobileCanStayConnectedWhileClosed() &&
           getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false) === true) ||
-        existsSync(keptStoreWritesPath(app.getPath('userData'))))
+        existsSync(keptStoreWritesPath(app.getPath('userData'))) ||
+        existsSync(hostLockPath(app.getPath('userData'))))
     ) {
       // A host left running to fire schedules while the app was closed
-      // (docs/plans/harness-worker-roadmap.md, R6 step 2): attach, so it hands
-      // over what its runs wrote and leaves the schedules to this app. Turns
+      // (docs/plans/harness-worker-roadmap.md, R6 step 2), or one still
+      // running turns or background commands from before the switch was
+      // turned off: attach, so it hands over what its runs wrote, leaves the
+      // schedules to this app, and keeps its commands' tasks (H6). Turns
       // still run here; nothing is started when no host answers. A profile
-      // that never turned the switch on, and has nothing kept, never connects.
+      // with none of these never connects.
       const link = createTurnHostLink(launch)
       // Set before it connects: a run it reports at once is followed on it.
       scheduleHostLink = link
@@ -1348,6 +1397,13 @@ app
       }),
     )
     initSshWorkspaceIpc(win)
+    initCopseMachinesIpc(win, app.getPath('userData'))
+    observeSshHostKeyLeases(
+      admitLeasedProviders(
+        () => copseMachinesFor(app.getPath('userData')),
+        (hostId) => findConfiguredSshHost(hostId)?.copseMachineId,
+      ),
+    )
     initDiffQueue(win, ipcMain, senderProjectId)
     initFsWatcher(win)
     // Remote watcher install prompts route through the real approval dialog.
@@ -1382,11 +1438,27 @@ app
     recordStartupPhase('register-handlers')
     perfMark('main:register-handlers')
     const agentDispatcher = new AgentDispatcher(agentHost, registry, undefined, transcriptWriter)
+    // A client of the turn host only: no path runs a turn in this process.
+    if (clientOnlyMode()) agentDispatcher.refuseEveryTurn()
     listActiveTurns = (): HandOffTarget[] => agentDispatcher.activeTurns()
     // The close dialog may only say turns keep going when a worker takes every
     // one: a quit that hands off, with no update to install, and no turn the
     // worker turns down (it waits for the next launch instead).
+    if (clientOnlyMode()) {
+      // Host turns go on after the quit; an SSH host's turn or a container
+      // run may not, so the question is asked only while one is going.
+      setQuitStopsNothingCheck(
+        () =>
+          (sshTurnHosts?.runningThreadIds().length ?? 0) === 0 &&
+          getContainerRunService().activeThreadIds().length === 0,
+      )
+      // The question names the SSH turns that stop, not the host's that go on.
+      setCloseConfirmStoppingThreads(() => sshTurnHosts?.runningThreadIds() ?? [])
+    }
     setQuitHandOffCheck(async () => {
+      // A client-only app's question names the SSH turns its quit stops; this
+      // says whether its container runs are kept, as `cleanupBeforeQuit` does.
+      if (clientOnlyMode()) return continuesTurnsAfterQuit(getSetting) && !quitInstallsUpdate()
       const { workerCannotRun } = await import('./services/turn-worker/turn-worker.ts')
       return everyTurnHandsOff(
         agentDispatcher.activeTurns(),
@@ -1474,27 +1546,34 @@ app
         return null
       return false
     }
-    getAutomationService().start(
-      (event) => {
-        if (!win.isDestroyed()) win.webContents.send('automations:triggered', event)
-      },
-      (request, host, claim) => agentDispatcher.dispatchScheduled(request, claim, host),
-      // The project the receiving window shows; once it is gone nothing would
-      // start a draft, so every schedule runs headlessly (#3958).
-      () => (win.isDestroyed() ? null : getMainWindowNavigation(win.webContents).activeProjectId),
-      isAutomationRunActive,
-      ownsAutomationAgentWork,
-    )
+    // A client-only app runs no schedule: a run is a turn, and it runs none.
+    // The host fires schedules only while no app is open, so none fire while
+    // it is (desktop-shell-client.md, step 1 as built).
+    if (!clientOnlyMode()) {
+      getAutomationService().start(
+        (event) => {
+          if (!win.isDestroyed()) win.webContents.send('automations:triggered', event)
+        },
+        (request, host, claim) => agentDispatcher.dispatchScheduled(request, claim, host),
+        // The project the receiving window shows; once it is gone nothing would
+        // start a draft, so every schedule runs headlessly (#3958).
+        () => (win.isDestroyed() ? null : getMainWindowNavigation(win.webContents).activeProjectId),
+        isAutomationRunActive,
+        ownsAutomationAgentWork,
+      )
+    }
     getAutomationService().onHealthChange((health) => {
       if (!win.isDestroyed()) win.webContents.send('automations:scheduler-health', health)
     })
-    getBranchCiAutomationService().start(
-      (event) => {
-        if (!win.isDestroyed()) win.webContents.send('automations:triggered', event)
-      },
-      isAutomationRunActive,
-      ownsAutomationAgentWork,
-    )
+    if (!clientOnlyMode()) {
+      getBranchCiAutomationService().start(
+        (event) => {
+          if (!win.isDestroyed()) win.webContents.send('automations:triggered', event)
+        },
+        isAutomationRunActive,
+        ownsAutomationAgentWork,
+      )
+    }
     // A container run is a turn on its thread but never passes through the
     // dispatcher; write it into the thread's model history when it settles
     // (A14), so the next message to the thread knows what the run did.
@@ -1512,22 +1591,11 @@ app
     disposeCiWatchConsumer = installCiWatchConsumer(taskSupervisor, agentDispatcher)
     disposeBackgroundProcessSupervisor = installBackgroundProcessSupervisor(taskSupervisor, {
       // A host turn's command carries on through a quit that keeps its turns.
-      survivesShutdown: (task) => isHostTask(task) && quitHandsOff && !quitInstallsUpdate(),
-      // After a relaunch, a command a host still runs keeps its task running.
-      isAlive: async (task) => {
-        const hostLink = attachedHostLink()
-        if (!hostLink || task.processHandleId === undefined) return false
-        const answer = await hostLink.process('alive', task.processHandleId, task)
-        if (answer?.ok !== true) return false
-        hostTaskIds.add(hostTaskKey(task))
-        return true
-      },
+      survivesShutdown: (task) => isHostTask(task) && quitDetachesHostTurns(),
+      // After a relaunch, a command a host still holds keeps its task running.
+      isAlive: (task) => hostTasks.isAlive(task),
     })
-    setForeignBackgroundProcessStopper(async (task) => {
-      const hostLink = attachedHostLink()
-      if (!hostLink || !isHostTask(task) || task.processHandleId === undefined) return false
-      return (await hostLink.process('stop', task.processHandleId, task))?.ok === true
-    })
+    setForeignBackgroundProcessStopper((task) => hostTasks.stop(task))
     setForeignBackgroundProcessLogsReader(async (processId, owner) => {
       const hostLink = attachedHostLink()
       if (!hostLink?.ready) return null
@@ -1751,9 +1819,12 @@ app
               { ...(await turnNeeds(projectId, threadId, payload.model)), sandbox: false },
             )) === 'host'
           : false
+      // A client-only app asks the host even before it answered at launch:
+      // the link waits for the launch's start of the host
+      // (`startingHost`), and refuses the turn if none comes.
       const ranInHost =
         ranOnSshHost ||
-        (turnHostLink?.ready === true
+        (turnHostLink !== undefined && (turnHostLink.ready || clientOnlyMode())
           ? (await turnHostLink.run(
               projectId,
               threadId,
@@ -1767,6 +1838,8 @@ app
       // the turn as running. `ended` comes after that write: paint it again.
       if (ranInHost) {
         agentDispatcher.forgetHistory(projectId, threadId)
+        // The host has let the thread go: it is no longer running anywhere.
+        await foreignTurns.ended(threadId)
         await foreignTurnDependencies.repaint({ projectId, threadId }).catch((error: unknown) => {
           console.warn('[turn-host] could not repaint a finished host turn:', error)
         })
@@ -1809,6 +1882,16 @@ app
         // A delegated prompt runs here, so not while an SSH host runs the thread.
         // A turn an SSH host kept since the last run is known first.
         await sshTurnsAtLaunch
+        // A client-only app runs these prompts nowhere yet: they keep their
+        // claims in this process. Refused before a grant or receipt is spent.
+        if (clientOnlyMode()) {
+          const refusal = clientOnlyRunRefusal({
+            phone: mobilePromptGrantId !== undefined,
+            delegated: delegation !== undefined,
+            scheduled: payload.automationRun === true,
+          })
+          if (refusal !== null) throw new TurnRefusedInWindow(refusal)
+        }
         if (delegation && sshTurnHosts?.runningThreadIds().includes(threadId) === true)
           throw new SshThreadRefused(SSH_THREAD_BUSY)
         if (mobilePromptGrantId !== undefined) {
@@ -2195,14 +2278,10 @@ app
                   )
                 : undefined
             // The bubble's one-use append receipt, claimed once: a host that
-            // refuses the turn leaves the claim for the in-process run below.
-            let optimisticClaim: boolean | undefined
-            const claimOptimistic = (): boolean => {
-              optimisticClaim ??=
-                optimistic !== undefined &&
-                consumeProtectedPromptMessageAppend(senderId, projectId, threadId, optimistic.id)
-              return optimisticClaim
-            }
+            // refuses the turn leaves the claim for the in-process run below,
+            // and a turn refused outright gives it back for the next send.
+            const receipt = optimisticReceipt(senderId, projectId, threadId, optimistic?.id)
+            const claimOptimistic = receipt.claim
             const ranInHost = await runReviewedTurnInHost(projectId, threadId, rawPrompt, payload, {
               content: reviewedContent,
               history: protectedInputs.history,
@@ -2212,6 +2291,10 @@ app
                 : {}),
               ...(preserveOptimisticDisplay ? { preserveOptimisticDisplay: true as const } : {}),
               ...(attachments !== undefined ? { attachments } : {}),
+            }).catch((error: unknown) => {
+              if (error instanceof TurnRefusedInWindow || error instanceof AgentTurnBusyError)
+                receipt.release()
+              throw error
             })
             if (!ranInHost) {
               await agentDispatcher.dispatch({
@@ -2734,59 +2817,184 @@ app
         // Once the tools a cut-off turn may have been using are back, continue
         // the turns the last quit, update relaunch or crash ended, except
         // those a turn worker is still continuing.
-        void Promise.all([foreignTurns.discover(), sshTurnsAtLaunch]).then(() => {
-          const resume = defaultInterruptedTurnResumeDependencies(
-            agentDispatcher,
-            async (request) => {
-              const thread = await getProjectThread(request.projectId, request.threadId)
-              const protectedInputs = await freezeProtectedInputs(
+        void Promise.all([foreignTurns.discover(), sshTurnsAtLaunch])
+          .then(() => {
+            const resume = defaultInterruptedTurnResumeDependencies(
+              agentDispatcher,
+              async (request) => {
+                // A client-only app continues a turn only on an SSH project's
+                // host (below): one it would continue here needs no review.
+                if (
+                  clientOnlyMode() &&
+                  (sshTurnHosts === undefined ||
+                    sshProjectOf(storageGet('projects'), request.projectId) === null)
+                )
+                  return null
+                const thread = await getProjectThread(request.projectId, request.threadId)
+                const protectedInputs = await freezeProtectedInputs(
+                  request.projectId,
+                  request.threadId,
+                  thread ?? null,
+                )
+                // The continuation names no model or reasoning level. Fill them
+                // from the thread's selection now and send them with the approved
+                // request, so the turn runs on the model this review shows even if
+                // the window changes the selection while the review waits.
+                const bound = withReviewedSelection(
+                  request,
+                  await loadThreadSelection(request.projectId, request.threadId),
+                )
+                const { payload } = bound
+                const submission = await protectedPromptReview.review(win, {
+                  projectId: request.projectId,
+                  threadId: request.threadId,
+                  content: payload.userContent,
+                  ...(payload.model !== undefined ? { model: payload.model } : {}),
+                  context: protectedPromptContext(payload, protectedInputs),
+                  kind: 'machine',
+                })
+                if (!submission || protectedPromptWasInterrupted(submission)) return null
+                const unchanged = protectedPromptSubmissionIsUnchanged(
+                  payload.userContent,
+                  submission,
+                )
+                return {
+                  ...bound,
+                  payload: {
+                    ...payload,
+                    userContent: withProtectedPromptText(payload.userContent, submission.text),
+                  },
+                  protectedHistory: protectedInputs.history,
+                  protectedPlan: protectedInputs.plan,
+                  canonicalPrompt: true,
+                  ...(unchanged ? {} : { display: { content: submission.text } }),
+                }
+              },
+            )
+            // Threads whose continuation either path below is handing on now,
+            // so the other leaves them.
+            const continuing = new Set<string>()
+            const resumeDeps = {
+              ...resume,
+              isRunning: (threadId: string): boolean =>
+                resume.isRunning(threadId) ||
+                foreignTurns.isFollowing(threadId) ||
+                sshTurnHosts?.runningThreadIds().includes(threadId) === true,
+            }
+            // An SSH project's continuation runs on its host, not here over SSH
+            // (R8 step 5): null for a thread not on one, or one the host did not
+            // take. Charged first to main's own ledger for the thread, as a turn
+            // a coding agent started on its own is: the host's ledger is the
+            // host's to keep, and this one decides (hooks plan decision 5).
+            const continueOnHost = async (
+              request: MachineAgentDispatchRequest,
+              grant?: HostContinuationGrant,
+            ): Promise<MachineDispatchResult | null> => {
+              const turnHosts = sshTurnHosts
+              const ssh =
+                turnHosts === undefined
+                  ? null
+                  : sshProjectOf(storageGet('projects'), request.projectId)
+              if (turnHosts === undefined || ssh === null) return null
+              const freeze = async (): Promise<Awaited<ReturnType<typeof freezeProtectedInputs>>> =>
+                freezeProtectedInputs(
+                  request.projectId,
+                  request.threadId,
+                  await getProjectThread(request.projectId, request.threadId),
+                )
+              // What a person approved in protected review runs as they saw it;
+              // otherwise the history is read once the host's copy is here.
+              const reviewed =
+                request.protectedHistory !== undefined && request.protectedPlan !== undefined
+                  ? { history: request.protectedHistory, plan: request.protectedPlan }
+                  : null
+              const onHost = hostMachineDispatch(request, reviewed ?? (await freeze()))
+              if (onHost === null) return null
+              const claim = await agentDispatcher.claimAgentInitiatedTurn(
                 request.projectId,
                 request.threadId,
-                thread ?? null,
+                { override: false },
               )
-              // The continuation names no model or reasoning level. Fill them
-              // from the thread's selection now and send them with the approved
-              // request, so the turn runs on the model this review shows even if
-              // the window changes the selection while the review waits.
-              const bound = withReviewedSelection(
-                request,
-                await loadThreadSelection(request.projectId, request.threadId),
-              )
-              const { payload } = bound
-              const submission = await protectedPromptReview.review(win, {
-                projectId: request.projectId,
-                threadId: request.threadId,
-                content: payload.userContent,
-                ...(payload.model !== undefined ? { model: payload.model } : {}),
-                context: protectedPromptContext(payload, protectedInputs),
-                kind: 'machine',
-              })
-              if (!submission || protectedPromptWasInterrupted(submission)) return null
-              const unchanged = protectedPromptSubmissionIsUnchanged(
-                payload.userContent,
-                submission,
-              )
-              return {
-                ...bound,
-                payload: {
-                  ...payload,
-                  userContent: withProtectedPromptText(payload.userContent, submission.text),
-                },
-                protectedHistory: protectedInputs.history,
-                protectedPlan: protectedInputs.plan,
-                canonicalPrompt: true,
-                ...(unchanged ? {} : { display: { content: submission.text } }),
+              if (claim.status !== 'granted') return 'budget-exhausted'
+              try {
+                const placement = await turnHosts.run(
+                  ssh.hostId,
+                  ssh.project,
+                  request.threadId,
+                  onHost.payload,
+                  onHost.reviewed,
+                  {
+                    ...(await turnNeeds(
+                      request.projectId,
+                      request.threadId,
+                      request.payload.model,
+                    )),
+                    sandbox: false,
+                  },
+                  {
+                    continuation: grant ?? {},
+                    ...(reviewed === null ? { freezeAfterSeed: freeze } : {}),
+                  },
+                )
+                return placement === 'host' ? 'completed' : null
+              } finally {
+                await claim.release()
               }
-            },
-          )
-          return resumeInterruptedTurns({
-            ...resume,
-            isRunning: (threadId) =>
-              resume.isRunning(threadId) ||
-              foreignTurns.isFollowing(threadId) ||
-              sshTurnHosts?.runningThreadIds().includes(threadId) === true,
+            }
+            // A turn an SSH host let go of unfinished (its worker was cut off),
+            // which this app's note of it allows one continuation: on that host
+            // only. One the host does not take is left for the user to continue.
+            observeSshHostLetGo((projectId, threadId, grant) => {
+              if (quitCleanupStarted || continuing.has(threadId)) return
+              continuing.add(threadId)
+              const onHost = {
+                ...resumeDeps,
+                dispatchMachine: async (
+                  request: MachineAgentDispatchRequest,
+                ): Promise<MachineDispatchResult> =>
+                  quitCleanupStarted
+                    ? 'cancelled'
+                    : ((await continueOnHost(request, grant)) ?? 'cancelled'),
+              }
+              void continueAfterHostLetGo(onHost, projectId, threadId)
+                .catch((error: unknown) => {
+                  console.error('[resume] could not continue a turn its host let go of:', error)
+                })
+                .finally(() => {
+                  continuing.delete(threadId)
+                })
+            })
+            // The launch's own pass: an SSH thread's continuation goes to its
+            // host too, and runs here as before only when the host cannot take it.
+            // A thread a follow brought back in this run is left alone: whether
+            // it gets a continuation was decided then, from the laptop's note.
+            return resumeInterruptedTurns({
+              ...resumeDeps,
+              isRunning: (threadId) =>
+                continuing.has(threadId) ||
+                sshTurnHosts?.followedBack(threadId) === true ||
+                resumeDeps.isRunning(threadId),
+              dispatchMachine: async (request) => {
+                if (continuing.has(request.threadId)) return 'observed'
+                continuing.add(request.threadId)
+                try {
+                  // The resident host continues its own turns; a client-only
+                  // app continues none here, and leaves them to the user.
+                  return (
+                    (await continueOnHost(request)) ??
+                    (clientOnlyMode() ? 'cancelled' : await resumeDeps.dispatchMachine(request))
+                  )
+                } finally {
+                  continuing.delete(request.threadId)
+                }
+              },
+            })
           })
-        })
+          .catch((error: unknown) => {
+            // Let-gos stay queued: with the app unsure which threads a worker
+            // continues, nothing is continued on its own.
+            console.error('[resume] could not look for turns to continue:', error)
+          })
       })
     disposeTerminal = disposeTerminalHandlers
     disposeVnc = disposeVncHandlers
@@ -2846,7 +3054,7 @@ let scheduleHostLaunch: TurnHostLaunchDependencies | undefined
  * closed (R7 step 1), or once none answered.
  */
 const mobileHostAnswered = Promise.withResolvers<undefined>()
-/** SSH projects' turn hosts, when `turnsRunInHost` is on. */
+/** SSH projects' turn hosts, when `sshTurnsRunOnHost` is on. */
 let sshTurnHosts: SshTurnHosts | undefined
 /** Settles once the turns SSH hosts kept since the last run wait for them. */
 let sshTurnsAtLaunch: Promise<void> = Promise.resolve()
@@ -2862,7 +3070,7 @@ function handOffInterruptedTurns(targets: readonly HandOffTarget[]): void {
   // runs the new version: a worker of this version must not run them while the
   // updater replaces the binary under it. The `hand-off` record still lets
   // that launch continue them.
-  if (targets.length === 0 || !quitHandsOff || quitInstallsUpdate()) return
+  if (targets.length === 0 || !quitHandsOff || quitInstallsUpdate() || clientOnlyMode()) return
   handOffTurns(targets, {
     execPath: process.execPath,
     workerPath: turnWorkerPath(),
@@ -2881,12 +3089,13 @@ async function cleanupBeforeQuit(): Promise<void> {
   const handOff = listActiveTurns?.() ?? []
   // Turns in the resident host carry on through a quit that hands off, as a
   // detach. Any other quit (the setting off, a signal or fault, an unanswered
-  // close, an update install) stops them as it stops in-process turns.
-  // A stopped host turn ends as a quit-interrupted one (Retry on the next
-  // launch); the quit waits for its commands to drain, as for in-process turns.
+  // close, an update install) stops them as it stops in-process turns. A
+  // client-only app's quit always detaches. A stopped host turn ends as a
+  // quit-interrupted one (Retry on the next launch); the quit waits for its
+  // commands to drain, as for in-process turns.
   const hostLink = turnHostLink
   const hostTurnsStopped = Promise.all([
-    hostLink && (!quitHandsOff || quitInstallsUpdate())
+    hostLink && !quitDetachesHostTurns()
       ? hostLink.stopAllForQuit(HOST_TURN_QUIT_DRAIN_MS)
       : undefined,
     // An SSH host's turns cannot go on without this app to make their model
@@ -3005,10 +3214,16 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitCleanupStarted) return
   quitCleanupStarted = true
+  // Asks Docker whether a machine still runs, so it waits (a few seconds at most) with the cleanup.
+  const machineNotice = quitAttended
+    ? noticeCopseMachinesOnQuit(app.getPath('userData')).catch((err: unknown) => {
+        console.warn('[copse-machines] quit notice failed:', err)
+      })
+    : Promise.resolve()
   void runWithDeadline(
     async () => {
       await runEnded
-      await cleanupBeforeQuit()
+      await Promise.all([machineNotice, cleanupBeforeQuit()])
     },
     QUIT_CLEANUP_DEADLINE_MS,
     {
