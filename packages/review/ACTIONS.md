@@ -265,13 +265,20 @@ first claim on the diff budget; if they were omitted, the status cannot pass.
 
 For an owner decision, provision a separate
 `copse-review-product-decision` environment restricted to trusted `main`,
-with the owner as required reviewer and administrative bypass disabled. Add
+with the owner as required reviewer and administrative bypass disabled. Leave
+**Prevent self-review** off because the protected run is triggered by the owner.
+Do not give automation a token that can submit the owner's deployment approval.
+Add
 `COPSE_REVIEW_DECISION_ENV_CONFIGURED=true` **only** as a secret in that
 environment. After testing that it actually waits for owner approval, enable
 `COPSE_REVIEW_HUMAN_DECISIONS=true` as a repository variable. Without this
-setup, needs-decision remains a blocking result. The workflow records approval
-for the same run and reviewed head, checks live freshness before publication,
-and does not accept a PR label as approval.
+setup, needs-decision remains a blocking result. The decision job verifies the
+owner's numeric GitHub identity and this environment in GitHub's approval
+history for the same workflow run. The status job checks the live PR head and
+base again before publishing. Reruns cannot reuse the decision because GitHub's
+approval history is per run, not per attempt. Dispatch a new review rather than
+rerunning jobs when a new owner decision is needed. A PR label or the presence
+of the environment secret is not approval.
 
 Before making the status required, replay these comparisons without giving
 the model retrospective review comments. Record exact revisions, model route,

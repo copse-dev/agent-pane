@@ -356,7 +356,7 @@ jobs:
     if: >-
       ${{ needs.authorize.outputs.request != '' && needs.copse-findings.result == 'success' &&
       needs.copse-findings.outputs.verdict == 'needs-decision' &&
-      vars.COPSE_REVIEW_HUMAN_DECISIONS == 'true' &&
+      vars.COPSE_REVIEW_HUMAN_DECISIONS == 'true' && github.run_attempt == '1' &&
       vars.COPSE_REVIEW_STATUS_APP_ID != '' && inputs.preparation == 'copse-pnpm' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') &&
       github.repository_id == '1274237362' && github.actor_id == '338988' &&
@@ -365,14 +365,37 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: copse-review-product-decision
-    permissions: {}
+    permissions:
+      actions: read
+    outputs:
+      owner-approved: ${{ steps.owner-approval.outputs.approved }}
     steps:
       - name: Confirm the protected decision environment was provisioned
         env:
           COPSE_REVIEW_DECISION_ENV_CONFIGURED: ${{ secrets.COPSE_REVIEW_DECISION_ENV_CONFIGURED }}
         run: |
           test "$COPSE_REVIEW_DECISION_ENV_CONFIGURED" = true || exit 1
-          echo 'A protected owner decision was recorded for this review attempt.'
+      - name: Verify owner approval for this run
+        id: owner-approval
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const { data: reviews } = await github.request('GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals', {
+              owner, repo, run_id: context.runId,
+            });
+            const matchesEnvironment = (review) => Array.isArray(review?.environments) && review.environments.some(
+              (environment) => environment?.name === 'copse-review-product-decision',
+            );
+            const approved = Array.isArray(reviews) &&
+              reviews.some((review) => review?.state === 'approved' &&
+                review.user?.id === 338988 && matchesEnvironment(review)) &&
+              !reviews.some((review) => review?.state === 'rejected' && matchesEnvironment(review));
+            if (!approved) {
+              core.setFailed('No verified owner approval for the product-decision environment on this run.');
+              return;
+            }
+            core.setOutput('approved', 'true');
 
   publish-required-review:
     needs: [authorize, copse-findings, product-decision]
@@ -403,6 +426,7 @@ jobs:
           COPSE_REVIEW_OUTCOME: ${{ needs.copse-findings.result }}
           COPSE_REVIEW_VERDICT: ${{ needs.copse-findings.outputs.verdict }}
           COPSE_REVIEW_PRODUCT_DECISION: ${{ needs.product-decision.result }}
+          COPSE_REVIEW_OWNER_APPROVAL: ${{ needs.product-decision.outputs.owner-approved }}
         with:
           github-token: ${{ steps.status-token.outputs.token }}
           script: |
@@ -424,7 +448,11 @@ jobs:
             }
             const completed = process.env.COPSE_REVIEW_OUTCOME === 'success';
             const needsDecision = completed && process.env.COPSE_REVIEW_VERDICT === 'needs-decision';
-            const approved = needsDecision && process.env.COPSE_REVIEW_PRODUCT_DECISION === 'success';
+            // GitHub exposes approval history per run, not per attempt. A retry
+            // must not inherit an earlier owner decision, even if this is the only job rerun.
+            const approved = needsDecision && process.env.GITHUB_RUN_ATTEMPT === '1' &&
+              process.env.COPSE_REVIEW_PRODUCT_DECISION === 'success' &&
+              process.env.COPSE_REVIEW_OWNER_APPROVAL === 'true';
             const passed = approved || (completed && process.env.COPSE_REVIEW_VERDICT === 'pass');
             const blocked = completed && process.env.COPSE_REVIEW_VERDICT === 'blocked';
             await github.rest.repos.createCommitStatus({
