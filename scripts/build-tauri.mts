@@ -28,7 +28,7 @@ import {
   type StandaloneMainBundle,
 } from './main-bundles.mts'
 import { MAIN_EXTERNALS } from './main-externals.mts'
-import { readShellChannels } from './lib/shell-channels.mts'
+import { PRELOAD_PATH, readShellChannels, testBridgeChannelsFrom } from './lib/shell-channels.mts'
 import { leakedTestScenarios } from './lib/test-scenario-markers.mts'
 
 const sharedAlias = {
@@ -63,7 +63,18 @@ const define = {
 // The sidecar's inbound channel allowlist: the published API manifest plus
 // the reviewed preload plumbing channels (`scripts/lib/shell-channels.mts`).
 // `scripts/lib/shell-channels.test.ts` checks it against the preload sources.
-const preloadChannels = readShellChannels()
+const shippedChannels = readShellChannels()
+// An e2e build also opens the e2e bridge's `test:` channels, which the
+// release build has compiled out of both ends.
+const preloadChannels = shellE2e
+  ? {
+      ...shippedChannels,
+      invoke: [
+        ...shippedChannels.invoke,
+        ...testBridgeChannelsFrom(readFileSync(PRELOAD_PATH, 'utf8')),
+      ].sort(),
+    }
+  : shippedChannels
 console.log(
   `preload contract: ${String(preloadChannels.invoke.length)} invoke + ${String(
     preloadChannels.send.length,
