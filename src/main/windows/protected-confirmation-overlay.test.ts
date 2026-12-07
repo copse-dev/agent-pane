@@ -71,7 +71,10 @@ class View {
   readonly webContents = new Contents()
   bounds?: { x: number; y: number; width: number; height: number }
   background?: string
-  constructor(readonly options: { webPreferences: Record<string, unknown> }) {}
+  readonly options: { webPreferences: Record<string, unknown> }
+  constructor(options: { webPreferences: Record<string, unknown> }) {
+    this.options = options
+  }
   setBackgroundColor(color: string): void {
     this.background = color
   }
