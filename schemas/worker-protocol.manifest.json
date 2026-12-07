@@ -25,7 +25,9 @@
           "id",
           "result"
         ],
-        "attach": [],
+        "attach": [
+          "threadPrompts?"
+        ],
         "dispatch": [
           "id",
           "keys?",

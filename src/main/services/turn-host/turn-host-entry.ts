@@ -314,7 +314,10 @@ async function serveProfile(
   })
   // Prompts to other threads (a subthread start), which the app's window submits.
   const { setThreadPromptSender } = await import('../thread-prompts.ts')
-  setThreadPromptSender((command, signal) => host.threadPrompt(command, signal))
+  setThreadPromptSender(
+    (command, signal) => host.threadPrompt(command, signal),
+    () => host.threadPromptRefusal(),
+  )
   // Nested instruction activations, which the app's Settings → Sources shows.
   const { setNestedActivationSink } = await import('../project-instructions.ts')
   setNestedActivationSink((projectKey, threadId, names) => {

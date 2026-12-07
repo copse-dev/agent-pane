@@ -1274,6 +1274,32 @@ describe('TurnHostLink in a client-only app', () => {
     assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
   })
 
+  it('tells the host at every attach that it sends no prompt to another thread', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const { link: line } = clientLink(host)
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
+    line
+      .subscribe(
+        't1',
+        () => undefined,
+        () => undefined,
+      )
+      ?.send({ t: 'attach' })
+    const attaches = host.sent.filter((m) => m.t === 'attach')
+    assert.equal(attaches.length, 2)
+    for (const attach of attaches) assert.deepEqual(attach, { t: 'attach', threadPrompts: false })
+    // An app that runs turns itself leaves the field out, as an older app does.
+    const appHost = new FakeHost()
+    acceptsAndEnds(appHost)
+    const { link: appLine } = link(appHost)
+    assert.equal(await appLine.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
+    assert.deepEqual(
+      appHost.sent.filter((m) => m.t === 'attach'),
+      [{ t: 'attach' }],
+    )
+  })
+
   it('waits for the launch to start the host rather than refusing a turn sent before', async () => {
     const host = new FakeHost()
     acceptsAndEnds(host)
