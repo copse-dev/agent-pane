@@ -90,6 +90,7 @@ import { findThreadOwners } from './services/thread-store.ts'
 import { z } from 'zod'
 import { safeJsonParse, decodeWithSchema } from '@shared/safe-json.ts'
 import { withAutomationBudget } from './services/automations/automation-budget.ts'
+import { getElectronAppVersion } from './services/electron-app-runtime.ts'
 import { setExplainerPreviewCapture } from './services/explainer-preview.ts'
 import { captureExplainerFrames } from './windows/explainer-preview.ts'
 import { attachWebContentsLockdown } from './windows/web-contents-lockdown.ts'
@@ -895,6 +896,10 @@ setPluginClientThreadOpener((projectId, threadId) => {
 const gotSingleInstanceLock =
   agentEval || acpMode || releaseSmokeTest ? true : app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
+  // Another desktop client has this profile: the Copse app, or the desktop
+  // shell, which takes the same lock (`profile-lock.ts`). It has been handed
+  // this launch's arguments and brings its window forward.
+  console.log('Copse is already open on this profile.')
   app.quit()
 } else if (!agentEval && !acpMode && !releaseSmokeTest) {
   // How this run ends decides which cut-off turns the next launch continues.
@@ -905,6 +910,7 @@ if (!gotSingleInstanceLock) {
     threadDeepLinks.accept(url)
   })
   app.on('second-instance', (_event, argv) => {
+    console.log('[app] a second launch on this profile handed its arguments here')
     for (const arg of argv) threadDeepLinks.accept(arg)
     const win = getMainWindow()
     if (win) bringBackMainWindow(win)
@@ -1182,7 +1188,10 @@ app
       execPath: process.execPath,
       hostPath: turnHostPath(),
       userDataPath: app.getPath('userData'),
-      appVersion: app.getVersion(),
+      // Copse's version, not Electron's: an unpackaged app and the desktop
+      // shell's sidecar on the same tree then agree, and one does not retire
+      // the host the other started.
+      appVersion: getElectronAppVersion(),
       packaged: app.isPackaged,
       env: process.env,
       log: (line: string): void => {
@@ -3106,7 +3115,8 @@ function handOffInterruptedTurns(targets: readonly HandOffTarget[]): void {
     execPath: process.execPath,
     workerPath: turnWorkerPath(),
     userDataPath: app.getPath('userData'),
-    appVersion: app.getVersion(),
+    // The same version the resident host is started with, Copse's own.
+    appVersion: getElectronAppVersion(),
     packaged: app.isPackaged,
     env: process.env,
     log: (line) => {
