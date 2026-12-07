@@ -116,6 +116,21 @@ describe('the shim message box while the shell has yet to say hello', () => {
     assert.equal(sent.length, 0)
   })
 
+  it('answers Cancel at once when aborted while the hello is awaited', async () => {
+    const { calls, sent, shell, window } = shellOnTheLine({ hello: false })
+    const controller = new AbortController()
+    const answer = showMessageBox(
+      [window, { ...SCHEDULES_RUN_WHILE_CLOSED_DIALOG, signal: controller.signal }],
+      shell,
+    )
+    controller.abort()
+    assert.deepEqual(await answer, { response: 1, checkboxChecked: false })
+    // A hello after the abort sends nothing for it.
+    calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(sent.length, 0)
+  })
+
   it('answers Cancel when the hello deadline passes without one', async () => {
     mock.timers.enable({ apis: ['setTimeout'] })
     try {

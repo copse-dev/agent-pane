@@ -40,6 +40,24 @@ export interface MessageBoxWindow {
 
 const DECLINED = 'This window cannot show a native dialog, so the request was declined.'
 
+/** Whether the shell said hello, settling as false at once if `signal` aborts first. */
+async function helloOrAbort(host: ShellHost, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal === undefined) return await host.untilHello()
+  if (signal.aborted) return false
+  let onAbort = (): void => undefined
+  const abort = new Promise<false>((resolve) => {
+    onAbort = (): void => {
+      resolve(false)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([host.untilHello(), abort])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
 /** Electron's `showMessageBox([window, ]options)`: the options are the last argument. */
 export async function showMessageBox(
   args: readonly unknown[],
@@ -59,7 +77,7 @@ export async function showMessageBox(
   if (shell === null || !shell.host.mayAnswer || aborted()) return cancel
   // The window is judged when the dialog would be sent, after the hello, not
   // when it was asked for: it may have been hidden or closed in between.
-  if (!shell.host.available && !(await shell.host.untilHello())) return cancel
+  if (!shell.host.available && !(await helloOrAbort(shell.host, options.signal))) return cancel
   if (aborted()) return cancel
   const window = args.length > 1 ? shell.windowOf(args[0]) : null
   // Only a dialog over a window the user can see: never one shown for a hidden window.
