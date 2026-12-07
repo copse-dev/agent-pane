@@ -147,7 +147,18 @@ revisiting this document, not silently diverging in an implementation PR.
    long-horizon task wakes (`long-task-wake.ts`, dispatched through `dispatchMachine` on the
    originating turn tree), ACP agent self-resumes (below), ACP unfinished-turn recovery, restart resumes
    of turns an update relaunch or crash cut off and local turn worker continuations (below), post-turn remediation cycles,
-   pre-review todo attempts, and todo-closeout turns. Agent-managed external-agent
+   pre-review todo attempts, and todo-closeout turns. An SSH host's cut-off turn is
+   continued too (amended 6 December 2026, `harness-worker-roadmap.md` R8 step 5): when
+   the app follows a turn it gave a host and the host lets go of it with the copy still
+   running (its worker was cut off, as when the machine restarted), the app continues it
+   once on that host, whatever ended the app's own last run. The app, not the host's
+   copy, decides whether there may be one: its own note of the turn must not already be
+   a continuation, the user must not have pressed Stop, the copy must have come back,
+   and the turn must be within its time and token budget; the continuation then shares
+   that turn's start and spend rather than getting fresh ones. It is charged to main's
+   own ledger for the thread first (`claimAgentInitiatedTurn`), and to the host's ledger
+   again when the host runs it; one the host does not take is left for the user, never
+   run in the app. Agent-managed external-agent
    turns leave unfinished-turn recovery to the agent, so they spend no recovery
    continuation. **In-loop nudges do not count**
    (truncation-continue, finalize, loop, and

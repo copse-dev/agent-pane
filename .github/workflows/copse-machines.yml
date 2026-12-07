@@ -11,6 +11,12 @@ on:
     paths:
       - 'src/main/services/copse-machines/**'
       - 'src/main/services/ssh-workspace/openssh-transport.ts'
+      - 'src/main/services/ssh-worker/**'
+      - 'src/main/services/turn-host/**'
+      - 'src/main/services/interrupted-turn-resume.ts'
+      # The exit gate's continuation is wired here.
+      - 'src/main/index.ts'
+      - 'tests/e2e/copse-machine-exit-gate.e2e.ts'
       - '.github/workflows/copse-machines.yml'
   schedule:
     - cron: '41 5 * * *'
@@ -39,3 +45,38 @@ jobs:
         env:
           COPSE_MACHINE_E2E: '1'
         run: npm test -- src/main/services/copse-machines/docker-machines.integration.test.ts
+
+  exit-gate:
+    name: Copse machine exit gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    # A cold run builds the machine image, then launches the app three times.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Same provisioning as the e2e job: ASRT needs bubblewrap and socat, and
+      # Electron's sandbox needs unprivileged user namespaces.
+      - name: Install Linux sandbox dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap socat xvfb
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: npm run build
+      # Kept out of the main e2e shards (wdio.ci.conf.ts) for its length.
+      - name: A turn on a Copse machine through kills and a worker restart
+        run: npm run test:e2e -- --spec tests/e2e/copse-machine-exit-gate.e2e.ts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: copse-machine-exit-gate
+          path: |
+            e2e-failure-artifacts/
+            tests/e2e/screenshots/
+          retention-days: 7

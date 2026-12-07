@@ -176,6 +176,17 @@
       "coverage": "Ran on macOS on 2026-11-17 (passing). Linux has no violation monitor, so the verified-block retry is not offered there yet.",
       "markers": ["describe.skip"],
       "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/copse-machine-exit-gate.e2e.ts",
+      "category": "environment",
+      "reason": "The Copse machine exit gate builds a machine image on Docker and launches the app three times (about five minutes), so it is kept out of the main e2e shards and runs in the copse-machines workflow instead. It skips itself where Docker is not available.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Copse machines and SSH worker maintainer (person assignment pending in #2719)",
+      "recordedOn": "2026-12-06",
+      "coverage": "The copse-machines workflow's exit-gate job runs it on Linux with Docker on every pull request that touches Copse machines, the SSH worker, the turn host or interrupted-turn resume, and nightly. ssh-turn-hosts.test.ts, interrupted-turn-resume.test.ts and turn-host.test.ts cover the follow, let-go and on-host continuation decisions without Docker.",
+      "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
+      "lastVerified": null
     }
   ]
 }

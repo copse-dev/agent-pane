@@ -3,7 +3,24 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { claimHostLock } from './host-lock.ts'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { claimHostLock as claimNamingStart, processStart, type HostLock } from './host-lock.ts'
+
+/**
+ * The lock with no start time read from the system unless a case gives one:
+ * the made-up pids here may be real processes on the machine running the
+ * tests, whose start times would make every lock file name one.
+ */
+function claimHostLock(
+  path: string,
+  pid: number,
+  alive: (pid: number) => boolean,
+  startOf: (pid: number) => Promise<string | null> = () => Promise.resolve(null),
+): Promise<HostLock | null> {
+  return claimNamingStart(path, pid, alive, startOf)
+}
 
 const dir = mkdtempSync(join(tmpdir(), 'copse-host-lock-'))
 after(() => {
@@ -21,6 +38,29 @@ describe('the profile host lock', async () => {
     assert.equal(await first.held(), true)
     await first.release()
     assert.ok(await claimHostLock(path, 200, () => true))
+  })
+
+  it('takes over at once a lock whose pid a new process took, as after a restart', async () => {
+    const path = file()
+    let started = '1000'
+    const startOf = (): Promise<string | null> => Promise.resolve(started)
+    assert.ok(await claimHostLock(path, 100, () => true, startOf))
+    assert.equal(readFileSync(path, 'utf8').trim(), '100 1000')
+    // The same process, still there and touching the file: held.
+    assert.equal(await claimHostLock(path, 200, () => true, startOf), null)
+    // The container restarted and pid 100 is now another process.
+    started = '5'
+    assert.ok(await claimHostLock(path, 200, () => true, startOf))
+  })
+
+  it('takes over at once a lock whose holder exited but is not yet reaped', async () => {
+    const path = file()
+    let start: string | null = '1000'
+    const startOf = (): Promise<string | null> => Promise.resolve(start)
+    assert.ok(await claimHostLock(path, 100, () => true, startOf))
+    // A zombie: its pid still answers, but it says no start time.
+    start = null
+    assert.ok(await claimHostLock(path, 200, () => true, startOf))
   })
 
   it('takes over a lock left by a host that is gone', async () => {
@@ -127,4 +167,36 @@ describe('taking over a stale host lock', async () => {
     assert.equal(await claimHostLock(path, 300, alive), null)
     assert.equal(readFileSync(path, 'utf8').trim(), '200')
   })
+
+  it(
+    "reads a live process's start time, and none for one that exited unreaped",
+    { skip: !existsSync('/proc/self/stat') && 'no /proc here' },
+    async () => {
+      assert.match((await processStart(process.pid)) ?? '', /^\d+$/)
+      // A shell starts a child and is then stopped, so it cannot reap the child:
+      // once killed, the child stays a zombie while the shell is stopped. A
+      // stop takes effect before the shell runs again, so there is no race.
+      const parent = spawn('sh', ['-c', 'sleep 600 & echo $!; wait'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      try {
+        const heard: unknown[] = await once(parent.stdout, 'data')
+        const pid = Number.parseInt(String(heard[0]), 10)
+        parent.kill('SIGSTOP')
+        process.kill(pid, 'SIGKILL')
+        const read = (path: string): Promise<string> => readFile(path, 'utf8').catch(() => '')
+        // The child is gone once its state reads Z; looked at again until then.
+        let state = ''
+        for (let looks = 0; state !== 'Z' && looks < 100_000; looks += 1) {
+          const stat = await read(`/proc/${String(pid)}/stat`)
+          assert.notEqual(stat, '', 'the child was reaped')
+          state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] ?? ''
+        }
+        assert.equal(state, 'Z')
+        assert.equal(await processStart(pid), null)
+      } finally {
+        parent.kill('SIGKILL')
+      }
+    },
+  )
 })
