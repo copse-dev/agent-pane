@@ -197,9 +197,9 @@ describe('a thread on a Copse machine', function () {
     await $('.context-menu-heading*=Move to machine').waitForDisplayed({ timeout: 10_000 })
     const choice = $('.context-menu-item')
     await expect(choice).toBeDisabled()
-    // Background turns are off by default, so no machine is offered yet.
+    // Turns in the background and on hosts are off by default, so no machine is offered yet.
     await expect(choice).toHaveText(
-      expect.stringMatching(/background turns on|No Copse machine is running/),
+      expect.stringMatching(/in the background and on hosts|No Copse machine is running/),
     )
     await saveElementScreenshot('.context-menu', 'thread-machine-placement-menu-choose.png')
     await closeMenu()
