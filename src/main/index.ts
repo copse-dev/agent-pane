@@ -1,6 +1,7 @@
 import { initClientActions } from './services/clients/client-action-ipc.ts'
 import './disable-brotli-decoding.ts' // MUST be first — see the module
 import { stopAllForegroundShellProcesses } from './services/exec/foreground-shell-process.ts'
+import { isPidAlive } from './services/exec/subprocess-kill.ts'
 import {
   continuesTurnsAfterQuit,
   everyTurnHandsOff,
@@ -611,10 +612,16 @@ function quitDetachesHostTurns(): boolean {
 const hostTaskCopy = new HostTaskMirror((projectId) => {
   getMainWindow()?.webContents.send('supervisor:changed', projectId)
 })
-hostTaskCopy.bind(async (op, projectId, taskId) => {
-  const hostLink = attachedHostLink()
-  return hostLink?.ready === true ? hostLink.taskOp(op, projectId, taskId) : null
-})
+hostTaskCopy.bind(
+  async (op, projectId, taskId) =>
+    (await attachedHostLink()?.taskOp(op, projectId, taskId)) ?? null,
+  {
+    reconnect: async () => {
+      await attachedHostLink()?.reachTasks()
+    },
+    isAlive: isPidAlive,
+  },
+)
 setHostTaskMirror(hostTaskCopy)
 
 /** Background commands a turn host of an earlier version runs, whose task records this app keeps (H6). */
@@ -1212,8 +1219,8 @@ app
       onHostTask: (task: SupervisedTaskMeta): void => {
         hostTaskCopy.update(task)
       },
-      onHostTasksLost: (): void => {
-        hostTaskCopy.lost()
+      onHostTasksLost: (hostPid: number | null): void => {
+        hostTaskCopy.lost(hostPid)
       },
     }
     // Preparing launch data is inert: a first opt-in during this session can

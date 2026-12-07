@@ -41,6 +41,7 @@ class FakeHost {
   connections = 0
   reachable = true
   pid = 4242
+  version = VERSION
   protocol = TURN_HOST_PROTOCOL
   capabilities: WorkerCapabilities | undefined = {
     roles: ['turns'],
@@ -69,7 +70,7 @@ class FakeHost {
           queueMicrotask(() => {
             onMessage({
               t: 'hello',
-              version: VERSION,
+              version: this.version,
               protocol: this.protocol,
               pid: this.pid,
               capabilities: this.capabilities,
@@ -1138,11 +1139,11 @@ describe("TurnHostLink and the host's background tasks", () => {
     }
     const snapshots: string[][] = []
     const changes: string[] = []
-    let lost = 0
+    const lost: (number | null)[] = []
     const { link: line } = link(host, {
       onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
       onHostTask: (task) => changes.push(`${task.taskId} ${task.state}`),
-      onHostTasksLost: () => (lost += 1),
+      onHostTasksLost: (hostPid) => lost.push(hostPid),
     })
     assert.equal(await line.ensureConnected(), true)
     assert.deepEqual(snapshots, [['task-1']])
@@ -1157,12 +1158,51 @@ describe("TurnHostLink and the host's background tasks", () => {
       projectId: 'p1',
       taskId: 'task-1',
     })
-    // A line that drops says so, and leaves nothing the window could cancel.
-    assert.equal(lost, 0)
+    // A line that drops says so, with the host that was on it, and leaves
+    // nothing the window could cancel.
+    assert.deepEqual(lost, [])
     host.drop()
     await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(lost, 1)
+    assert.deepEqual(lost, [4242])
     assert.deepEqual(snapshots, [['task-1']])
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null, 'no line')
+
+    // Reaching the host again, without starting one, brings its tasks back.
+    await line.reachTasks()
+    assert.deepEqual(snapshots, [['task-1'], ['task-1']])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+  })
+
+  it('cancels through a retiring host of another version that sent its tasks', async () => {
+    const host = new FakeHost()
+    host.version = '0.0.1-older'
+    host.answersAttach = false
+    let sendsTasks = true
+    host.respond = (message, reply): void => {
+      if (message.t === 'attach') {
+        if (sendsTasks) reply({ t: 'tasks', tasks: [running] })
+        reply({ t: 'attached' })
+      }
+      if (message.t === 'task-op')
+        reply({ t: 'task-op-answer', id: message.id, task: { ...running, state: 'cancelled' } })
+    }
+    const snapshots: string[][] = []
+    const { link: line } = link(host, {
+      onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
+    })
+    assert.equal(await line.ensureConnected(), false, 'it takes no turns')
+    await line.reachTasks()
+    assert.deepEqual(snapshots, [['task-1']])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+
+    // One that never sent tasks is asked nothing it may not know.
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    sendsTasks = false
+    await line.reachTasks()
+    const asked = host.sent.filter((message) => message.t === 'task-op').length
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null)
+    assert.equal(host.sent.filter((message) => message.t === 'task-op').length, asked)
   })
 
   it('answers null for a task op with no host, or when the line drops first', async () => {

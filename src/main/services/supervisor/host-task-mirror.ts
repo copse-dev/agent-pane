@@ -7,6 +7,23 @@ export type HostTaskOpSender = (
   taskId: string,
 ) => Promise<SupervisedTaskMeta | null>
 
+/** What else the mirror needs of the host's line. */
+export interface HostTaskLine {
+  /**
+   * Reach the host again, never starting one: settles once a host that
+   * answered has sent its tasks (`replace`), or once none answered.
+   */
+  reconnect: () => Promise<void>
+  /** Whether a host process is still alive. */
+  isAlive: (pid: number) => boolean
+}
+
+/** A task that was running when the line dropped, and the host that ran it. */
+interface UnreachableTask {
+  task: SupervisedTaskMeta
+  hostPid: number | null
+}
+
 const key = (projectId: string, taskId: string): string => `${projectId}\0${taskId}`
 
 /**
@@ -18,24 +35,27 @@ const key = (projectId: string, taskId: string): string => `${projectId}\0${task
  *
  * A line that drops clears the copy, since nothing on it can be cancelled
  * now, and the next attach sends the tasks again. The commands that were
- * running when it dropped are kept aside until then: the host may still run
- * them, so a thread of theirs counts as busy and cannot be stopped from here
- * until a line is back.
+ * running when it dropped are kept aside until then, with the host that ran
+ * them: while that host lives it may still run them, so a thread of theirs
+ * counts as busy, and stopping one reconnects first. Once that host is gone
+ * they are dropped, as its commands went with it.
  */
 export class HostTaskMirror {
   private readonly tasks = new Map<string, SupervisedTaskMeta>()
   /** Tasks that were running when the line dropped, until the next attach. */
-  private readonly unreachable = new Map<string, SupervisedTaskMeta>()
+  private readonly unreachable = new Map<string, UnreachableTask>()
   private readonly changed: (projectId: string) => void
   private sendOp: HostTaskOpSender = () => Promise.resolve(null)
+  private line: HostTaskLine = { reconnect: () => Promise.resolve(), isAlive: () => true }
 
   constructor(changed: (projectId: string) => void) {
     this.changed = changed
   }
 
   /** Where a cancel or retry goes: the host's line. */
-  bind(sendOp: HostTaskOpSender): void {
+  bind(sendOp: HostTaskOpSender, line?: HostTaskLine): void {
     this.sendOp = sendOp
+    if (line) this.line = line
   }
 
   /** Every task the host holds, as it attached. */
@@ -56,11 +76,11 @@ export class HostTaskMirror {
    * The line dropped: the copy goes, as nothing can be cancelled through it,
    * and the running tasks are kept aside until the next attach.
    */
-  lost(): void {
+  lost(hostPid: number | null): void {
     const projects = new Set<string>()
     for (const [id, task] of this.tasks) {
       projects.add(task.projectId)
-      if (task.state === 'running') this.unreachable.set(id, task)
+      if (task.state === 'running') this.unreachable.set(id, { task, hostPid })
     }
     this.tasks.clear()
     for (const projectId of projects) this.changed(projectId)
@@ -71,9 +91,25 @@ export class HostTaskMirror {
    * line dropped and no host has answered for it since.
    */
   hasRunning(owner: { projectId: string; threadId: string }, handler: string): boolean {
-    return [...this.tasks.values(), ...this.unreachable.values()].some(
-      (task) => runsFor(task, owner, handler) && task.state === 'running',
+    return (
+      this.unreachableFor(owner, handler) ||
+      [...this.tasks.values()].some(
+        (task) => runsFor(task, owner, handler) && task.state === 'running',
+      )
     )
+  }
+
+  /**
+   * Whether the thread has a command kept aside when the line dropped whose
+   * host still lives. One whose host is gone is dropped: no host, no command.
+   */
+  private unreachableFor(owner: { projectId: string; threadId: string }, handler: string): boolean {
+    let found = false
+    for (const [id, { task, hostPid }] of this.unreachable) {
+      if (hostPid !== null && !this.line.isAlive(hostPid)) this.unreachable.delete(id)
+      else if (runsFor(task, owner, handler)) found = true
+    }
+    return found
   }
 
   /** One task the host changed. */
@@ -99,17 +135,24 @@ export class HostTaskMirror {
    * or archiving the thread stops its own: resolves once the host answered
    * each, with the handles of the commands it was asked to stop.
    *
-   * Rejects when a command could not be stopped: the line is down, the host
-   * did not answer, or the task is still running. Deleting or archiving the
-   * thread then fails and can be retried, rather than retiring its checkout
-   * under a live command.
+   * A command kept aside when the line dropped has the line reached again
+   * first, which never starts a host: a host that answers sends its tasks,
+   * which settle what was kept aside.
+   *
+   * Rejects when a command could not be stopped: no host answers while the
+   * one that ran it lives, the host did not answer, or the task did not end.
+   * Deleting or archiving the thread then fails and can be retried, rather
+   * than retiring its checkout under a live command. A task that ended
+   * `failed` counts as stopped: the host fails a command's task once it has
+   * exited, or once it has stopped the command itself.
    */
   async cancelThread(
     owner: { projectId: string; threadId: string },
     handler: string,
   ): Promise<string[]> {
-    if ([...this.unreachable.values()].some((task) => runsFor(task, owner, handler))) {
-      throw new Error(HOST_UNREACHABLE)
+    if (this.unreachableFor(owner, handler)) {
+      await this.line.reconnect()
+      if (this.unreachableFor(owner, handler)) throw new Error(HOST_UNREACHABLE)
     }
     const running = this.list(owner.projectId).filter(
       (task) => runsFor(task, owner, handler) && task.state === 'running',

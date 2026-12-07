@@ -155,7 +155,7 @@ describe('supervised background processes', () => {
       assert.equal(hasThreadBackgroundProcesses(OWNER), true)
       assert.equal(hasThreadBackgroundProcesses({ ...OWNER, threadId: 'thread-b' }), false)
       // Still the thread's while the line is down and the host may run it.
-      mirror.lost()
+      mirror.lost(4242)
       assert.equal(hasThreadBackgroundProcesses(OWNER), true)
       mirror.replace([{ ...hosted, state: 'completed' }])
       assert.equal(hasThreadBackgroundProcesses(OWNER), false)

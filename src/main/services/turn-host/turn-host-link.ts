@@ -137,8 +137,11 @@ export interface TurnHostLinkDependencies {
    */
   onHostTasks?: (tasks: SupervisedTaskMeta[]) => void
   onHostTask?: (task: SupervisedTaskMeta) => void
-  /** The line dropped: nothing on it can cancel the host's tasks now. */
-  onHostTasksLost?: () => void
+  /**
+   * The line dropped: nothing on it can cancel the host's tasks now. With the
+   * pid of the host that was on it, when it said.
+   */
+  onHostTasksLost?: (hostPid: number | null) => void
   /**
    * Make a worker's model call with this app's keys (`host-inference-relay.ts`).
    * Left out, the call fails: only a worker on another machine asks.
@@ -268,6 +271,12 @@ export class TurnHostLink {
   private readonly inferences = new Map<string, AbortController>()
   private readonly processListWaiters = new Map<string, (processes: HostProcessRoot[]) => void>()
   private readonly taskOpWaiters = new Map<string, (task: SupervisedTaskMeta | null) => void>()
+  /**
+   * Whether the host on this line sent its tasks (`tasks`), so it records its
+   * own and answers `task-op`, whatever its version.
+   */
+  private hostSentTasks = false
+  private readonly tasksWaiters: (() => void)[] = []
   private readonly processWaiters = new Map<
     string,
     (result: Extract<HostToApp, { t: 'process-result' }> | null) => void
@@ -576,7 +585,9 @@ export class TurnHostLink {
    * on the line, the line dropped first, or the host has no such task.
    */
   taskOp(op: HostTaskOp, projectId: string, taskId: string): Promise<SupervisedTaskMeta | null> {
-    if (!this.ready) return Promise.resolve(null)
+    // Any host that sent its tasks, of this version or one retiring after an
+    // update while its commands run: the tasks shown are its own.
+    if (this.connection === null || !this.hostSentTasks) return Promise.resolve(null)
     const id = (this.deps.createId ?? randomUUID)()
     return new Promise((resolve) => {
       this.taskOpWaiters.set(id, (task) => {
@@ -585,6 +596,23 @@ export class TurnHostLink {
       })
       this.send({ t: 'task-op', id, op, projectId, taskId })
     })
+  }
+
+  /**
+   * Reach the host again for its tasks, never starting one: settles once a
+   * host that answered has sent them, or once none answered.
+   */
+  async reachTasks(): Promise<void> {
+    await this.ensureConnected()
+    if (this.connection === null || this.hostSentTasks) return
+    // A host of another version answers `attach` after `ensureConnected` settles.
+    let timer: NodeJS.Timeout | undefined
+    await new Promise<void>((resolve) => {
+      this.tasksWaiters.push(resolve)
+      timer = setTimeout(resolve, this.deps.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
+      timer.unref()
+    })
+    clearTimeout(timer)
   }
 
   /**
@@ -711,6 +739,8 @@ export class TurnHostLink {
       }
       case 'attached':
         for (const waiter of this.attachedWaiters.splice(0)) waiter()
+        // A host that sends no tasks never will on this line.
+        for (const waiter of this.tasksWaiters.splice(0)) waiter()
         return
       case 'accepted': {
         const turn = this.pending.get(message.id)
@@ -788,7 +818,9 @@ export class TurnHostLink {
         this.processWaiters.get(message.id)?.(message)
         return
       case 'tasks':
+        this.hostSentTasks = true
         this.deps.onHostTasks?.(message.tasks)
+        for (const waiter of this.tasksWaiters.splice(0)) waiter()
         return
       case 'task':
         this.deps.onHostTask?.(message.task)
@@ -1045,6 +1077,7 @@ export class TurnHostLink {
     this.host = null
     for (const waiter of this.helloWaiters.splice(0)) waiter()
     for (const waiter of this.attachedWaiters.splice(0)) waiter()
+    for (const waiter of this.tasksWaiters.splice(0)) waiter()
     for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
     // The host may live on, but this app cannot know: it counts as busy.
     for (const waiter of [...this.releaseWaiters.values()]) waiter(false)
@@ -1054,7 +1087,8 @@ export class TurnHostLink {
     for (const waiter of [...this.processWaiters.values()]) waiter(null)
     for (const waiter of [...this.taskOpWaiters.values()]) waiter(null)
     // Nothing here can cancel the host's tasks now: the next attach sends them again.
-    this.deps.onHostTasksLost?.()
+    this.hostSentTasks = false
+    this.deps.onHostTasksLost?.(host?.pid ?? null)
     for (const waiter of [...this.processListWaiters.values()]) waiter([])
     // The host still waits on them, and asks again once a line is back.
     for (const controller of this.prompts.values()) controller.abort()

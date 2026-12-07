@@ -1,5 +1,7 @@
 import { isTerminalTaskState, type SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
+import { isBackgroundProcessLive } from '../exec/background-process.ts'
 import type { BackgroundProcessSupervisor } from '../exec/supervised-background-process.ts'
+import type { ThreadExecutionOwner } from '../thread-execution-context.ts'
 import type { EnqueueSupervisedTaskInput, TaskSupervisor } from '../supervisor/task-supervisor.ts'
 
 /** What of the host's task supervisor its turns and clients use. */
@@ -30,12 +32,17 @@ export class HostTasks {
   /** Tasks the host failed itself, whose commands it then stopped. */
   private readonly abandoned = new Set<string>()
 
+  /** Whether a command's process is still running here. */
+  private readonly processLive: (handle: string, owner: ThreadExecutionOwner) => boolean
+
   constructor(
     supervisor: HostTaskSupervisor,
     refuseAdopt: (input: EnqueueSupervisedTaskInput) => string | null = () => null,
+    processLive: (handle: string, owner: ThreadExecutionOwner) => boolean = isBackgroundProcessLive,
   ) {
     this.supervisor = supervisor
     this.refuseAdopt = refuseAdopt
+    this.processLive = processLive
     const adopt: BackgroundProcessSupervisor['adoptRunning'] = async (input, handle) => {
       const refused = this.refuseAdopt(input)
       if (refused !== null) throw new Error(refused)
@@ -92,10 +99,16 @@ export class HostTasks {
   /** A client's cancel or retry of one of the host's tasks. */
   async op(op: HostTaskOp, projectId: string, taskId: string): Promise<SupervisedTaskMeta | null> {
     await this.supervisor.start()
-    if (this.supervisor.get(projectId, taskId) === null) return null
-    return op === 'cancel'
-      ? this.supervisor.cancel(projectId, taskId)
-      : this.supervisor.retry(projectId, taskId)
+    const before = this.supervisor.get(projectId, taskId)
+    if (before === null) return null
+    if (op === 'retry') return this.supervisor.retry(projectId, taskId)
+    const after = await this.supervisor.cancel(projectId, taskId)
+    // The supervisor records the cancel before it stops the command, and a
+    // stop that throws is only logged: a command still running was not
+    // stopped, whatever the record says, and the client must not count it so.
+    const handle = before.processHandleId
+    if (handle !== undefined && this.processLive(handle, before)) return null
+    return after
   }
 
   /** Whether a task of the host's is still running. */

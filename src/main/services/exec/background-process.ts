@@ -720,6 +720,12 @@ export async function stopBackgroundProcessesForThread(
   return entries.map((entry) => entry.id)
 }
 
+/** Whether a thread's process is still tracked here and has not exited. */
+export function isBackgroundProcessLive(id: string, owner: ThreadExecutionOwner): boolean {
+  const entry = ownedProcess(id, owner)
+  return entry !== null && !entry.exited
+}
+
 export function hasBackgroundProcessesForThread(owner: ThreadExecutionOwner): boolean {
   return [...processes.values()].some((entry) => !entry.exited && sameOwner(entry.owner, owner))
 }

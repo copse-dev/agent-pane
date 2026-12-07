@@ -74,6 +74,40 @@ describe('HostTasks', () => {
     await supervisor.shutdown()
   })
 
+  it('answers no task for a cancel whose command is still running', async () => {
+    const supervisor = new TaskSupervisor({ store })
+    // A stop that throws is only logged by the supervisor.
+    supervisor.registerExternalCanceller('shell_process', () => {
+      throw new Error('could not signal it')
+    })
+    const live = new Set(['bg-stuck'])
+    const tasks = new HostTasks(
+      supervisor,
+      () => null,
+      (handle) => live.has(handle),
+    )
+    const adopt = (handle: string): Promise<SupervisedTaskMeta> =>
+      tasks.background.adoptRunning(
+        {
+          projectId: 'p1',
+          threadId: 't1',
+          handler: 'shell_process',
+          provenance: 'agent',
+          trigger: { kind: 'immediate' },
+          permissionSnapshot: RUNNING.permissionSnapshot,
+          reapproveOnWake: true,
+          concurrencyClass: 'shell_process',
+          maxAttempts: 1,
+        },
+        handle,
+      )
+    const stuck = await adopt('bg-stuck')
+    assert.equal(await tasks.op('cancel', 'p1', stuck.taskId), null)
+    const stopped = await adopt('bg-stopped')
+    assert.equal((await tasks.op('cancel', 'p1', stopped.taskId))?.state, 'cancelled')
+    await supervisor.shutdown()
+  })
+
   it('fails a command a host before it left running, and wakes nobody for it', async () => {
     // What a host that stopped mid-command leaves in its own store.
     await store.saveTransition(RUNNING, {

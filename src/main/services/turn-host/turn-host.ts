@@ -1024,8 +1024,10 @@ export class TurnHost {
         // The host's tasks, for the app's Background tasks control, before it
         // counts itself connected; changes follow as `task`. Read and sent in
         // one step, so a change broadcast meanwhile cannot arrive first and
-        // then be overwritten by an older copy.
-        if (loaded) client.send({ t: 'tasks', tasks: this.tasks.snapshot() })
+        // then be overwritten by an older copy. A host whose tasks could not
+        // be loaded runs none (each command's task starts them first), so it
+        // says it holds none.
+        client.send({ t: 'tasks', tasks: loaded ? this.tasks.snapshot() : [] })
         client.send({ t: 'attached' })
       })
     const byProject = new Map<string, string[]>()

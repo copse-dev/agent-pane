@@ -82,31 +82,71 @@ describe('HostTaskMirror', () => {
     assert.equal(mirror.hasRunning(owner, 'shell_process'), false)
   })
 
-  it('keeps a thread busy after the line drops, until a host answers for its commands', async () => {
+  it('keeps a thread busy after the line drops, and reaches the host again to stop it', async () => {
     const owner = { projectId: 'p1', threadId: 't1' }
     const changed: string[] = []
     const mirror = new HostTaskMirror((projectId) => changed.push(projectId))
     const asked: string[] = []
-    mirror.bind((op, projectId, taskId) => {
-      asked.push(`${op} ${taskId}`)
-      return Promise.resolve(task(taskId, projectId, 'cancelled'))
-    })
+    let reconnects = 0
+    let hostAnswers = false
+    mirror.bind(
+      (op, projectId, taskId) => {
+        asked.push(`${op} ${taskId}`)
+        return Promise.resolve(task(taskId, projectId, 'cancelled'))
+      },
+      {
+        reconnect: () => {
+          reconnects += 1
+          // A host that answers sends its tasks again.
+          if (hostAnswers) mirror.replace([task('a1')])
+          return Promise.resolve()
+        },
+        isAlive: () => true,
+      },
+    )
     mirror.replace([task('a1'), task('a2', 'p1', 'failed')])
     assert.equal(mirror.hasRunning(owner, 'shell_process'), true)
 
     changed.length = 0
-    mirror.lost()
+    mirror.lost(4242)
     assert.deepEqual(mirror.list('p1'), [], 'nothing shown can be cancelled now')
     assert.deepEqual(changed, ['p1'])
     assert.equal(mirror.hasRunning(owner, 'shell_process'), true, 'the host may still run it')
     assert.equal(mirror.hasRunning({ projectId: 'p1', threadId: 't2' }, 'shell_process'), false)
+
+    // No host answers while the one that ran it lives: the stop fails.
     await assert.rejects(mirror.cancelThread(owner, 'shell_process'), /Try again/)
+    assert.equal(reconnects, 1)
     assert.deepEqual(asked, [], 'nothing is asked of a line that is down')
 
-    // A host that attaches answers for every task.
-    mirror.replace([])
+    // A retry reaches the host, which sends its tasks, and stops the command.
+    hostAnswers = true
+    assert.deepEqual(await mirror.cancelThread(owner, 'shell_process'), [])
+    assert.equal(reconnects, 2)
+    assert.deepEqual(asked, ['cancel a1'])
+    assert.equal(mirror.hasRunning(owner, 'shell_process'), false)
+  })
+
+  it('lets go of the commands kept aside once the host that ran them is gone', async () => {
+    const owner = { projectId: 'p1', threadId: 't1' }
+    const mirror = new HostTaskMirror(() => undefined)
+    let alive = true
+    let reconnects = 0
+    mirror.bind(() => Promise.resolve(null), {
+      reconnect: () => {
+        reconnects += 1
+        return Promise.resolve()
+      },
+      isAlive: (pid) => pid === 4242 && alive,
+    })
+    mirror.replace([task('a1')])
+    mirror.lost(4242)
+    assert.equal(mirror.hasRunning(owner, 'shell_process'), true)
+    alive = false
+    // No host, no command: nothing to stop, and no host is reached for it.
     assert.equal(mirror.hasRunning(owner, 'shell_process'), false)
     assert.deepEqual(await mirror.cancelThread(owner, 'shell_process'), [])
+    assert.equal(reconnects, 0)
   })
 
   it('hands out copies, so a caller cannot change what it holds', () => {
