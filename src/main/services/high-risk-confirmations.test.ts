@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  pluginInstallConfirmation,
   automationGrantConfirmation,
   commandLine,
   enableMcpServerConfirmation,
@@ -10,6 +11,26 @@ import {
 } from './high-risk-confirmations.ts'
 
 describe('high-risk confirmation text', () => {
+  it('names the exact plugin revision and every skill it installs', () => {
+    const confirmation = pluginInstallConfirmation({
+      operation: 'install',
+      pluginId: 'acme.tools',
+      name: 'Tools',
+      publisher: 'Acme',
+      revision: 'abc123',
+      contentHash: 'sha256-xyz',
+      skillCount: 2,
+      skills: ['lint', 'format'],
+      mcpServers: [],
+      warnings: [],
+    })
+    const rows = new Map(confirmation.rows.map((row) => [row.label, row.value]))
+    assert.equal(rows.get('Plugin ID'), 'acme.tools')
+    assert.equal(rows.get('Revision'), 'abc123')
+    assert.equal(rows.get('Content hash'), 'sha256-xyz')
+    assert.equal(rows.get('Skills (2)'), 'lint\nformat')
+  })
+
   it('quotes command words that a shell would split, and nothing else', () => {
     assert.equal(commandLine('npx', ['-y', '@scope/pkg@1.2.3']), 'npx -y @scope/pkg@1.2.3')
     assert.equal(commandLine('sh', ['-c', "echo 'hi'; id"]), `sh -c 'echo '\\''hi'\\''; id'`)

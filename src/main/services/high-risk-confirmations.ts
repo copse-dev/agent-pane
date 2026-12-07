@@ -328,16 +328,27 @@ export function automationGrantConfirmation(
   }
 }
 
+/**
+ * The renderer's review card is not consent, so this window shows what the
+ * approval pins: the plugin's id, revision and content hash, and every skill.
+ */
 export function pluginInstallConfirmation(review: {
   operation: 'install' | 'update'
+  pluginId: string
   name: string
   publisher: string
+  revision: string
+  contentHash: string
   skillCount: number
+  skills: readonly string[]
   mcpServers: readonly { name: string; transport: string; target: string }[]
   warnings: readonly string[]
 }): HighRiskConfirmation {
   const rows: HighRiskConfirmRow[] = [
     { label: 'Plugin', value: `${review.name} by ${review.publisher}` },
+    { label: 'Plugin ID', value: review.pluginId },
+    { label: 'Revision', value: review.revision },
+    { label: 'Content hash', value: review.contentHash },
   ]
   if (review.mcpServers.length > 0) {
     rows.push({
@@ -346,7 +357,11 @@ export function pluginInstallConfirmation(review: {
       multiline: true,
     })
   }
-  rows.push({ label: 'Skills', value: String(review.skillCount) })
+  rows.push({
+    label: `Skills (${String(review.skillCount)})`,
+    value: review.skills.length > 0 ? lineList(review.skills) : 'none',
+    multiline: review.skills.length > 0,
+  })
   for (const warning of review.warnings) rows.push({ label: 'Warning', value: warning })
   const verb = review.operation === 'install' ? 'Install' : 'Update'
   return {
