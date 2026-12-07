@@ -32,6 +32,7 @@ import {
   stopAllBackgroundProcesses,
   hasBackgroundProcessRecord,
   hasBackgroundProcessesForThread,
+  watchBackgroundProcessExit,
 } from './background-process.ts'
 import { hasLiveWorktreeWriter } from '../worktree-writers.ts'
 import {
@@ -152,6 +153,22 @@ describe('background process manager', () => {
       false,
     )
     assert.equal(stopBackgroundProcess(info.id, OWNER), false)
+  })
+
+  it('watches a stopped process until it has exited', async () => {
+    const info = await startBackgroundProcess({
+      command: 'sleep 30',
+      cwd: process.cwd(),
+      waitMs: 10,
+      owner: OWNER,
+    })
+    assert.equal(info.running, true)
+    assert.equal(watchBackgroundProcessExit(info.id, { ...OWNER, threadId: 'other' }), null)
+    const exited = watchBackgroundProcessExit(info.id, OWNER)
+    assert.ok(exited)
+    assert.equal(stopBackgroundProcess(info.id, OWNER), true)
+    assert.equal(await exited, true)
+    assert.equal(watchBackgroundProcessExit(info.id, OWNER), null, 'forgotten once stopped')
   })
 
   it('adopts an early background formatter even when the command later fails', async () => {

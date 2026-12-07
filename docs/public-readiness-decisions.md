@@ -94,8 +94,8 @@ Decision owner/date: Jonathan Kingston, 2026-08-27.
 ## D10 — English-only Chromium locales in the Mac app
 
 The macOS app ships only Electron's English locale bundles (`electronLanguages: ["en"]`), matching
-Copse's English-only interface and keeping each installed architecture under the 750 MiB release
-budget (#806). Chromium- and macOS-provided menu and dialog strings therefore appear in English
+Copse's English-only interface and keeping each installed architecture under the release
+budget (#806; 800 MiB since v0.1.0-beta.19, target 750 MiB in #4674). Chromium- and macOS-provided menu and dialog strings therefore appear in English
 for every user. Revisit when Copse localizes its own interface.
 
 Decision owner/date: Jonathan Kingston, 2026-09-30.

@@ -74,7 +74,8 @@ installed beta can advance to that stable version. The workflow publishes every
 finalized macOS metadata file with the exact zip files it references.
 
 CI fails an architecture job if either client-downloadable DMG/ZIP exceeds 230
-MiB or the installed app exceeds 750 MiB. The two architecture artifacts remain
+MiB or the installed app exceeds 800 MiB (raised from 750 MiB for
+v0.1.0-beta.19; #4674 tracks getting back under 750). The two architecture artifacts remain
 separate in Actions; a small third artifact carries the combined update feed,
 portable checksums, and release notes. GitHub Releases expose the individual
 files, so a client downloads only the DMG or ZIP matching its own architecture.

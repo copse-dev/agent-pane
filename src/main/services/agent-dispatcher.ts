@@ -53,6 +53,7 @@ import { perfMark } from './diagnostics/perf-trace.ts'
 import { getAutomationService } from './automations/automation-service.ts'
 import { beginDeferralMode, endDeferralMode } from './security/deferral-mode.ts'
 import { runWithAutomationGrantScope } from './security/automation-grant-scope.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 
 export interface AgentDispatchPayload {
   userContent: UserContent
@@ -454,6 +455,8 @@ export class AgentDispatcher {
   /** Per running turn: whether its writer lease was lost (see {@link WriterFence}). */
   private readonly fences = new Map<string, WriterFence>()
   private readonly machineOperations = new Map<string, Promise<MachineDispatchResult>>()
+  /** A client-only app's dispatcher: it runs no turn (`refuseEveryTurn`). */
+  private refusesEveryTurn = false
   private readonly host: AgentHost<StreamChunk>
   private readonly registry: ToolRegistry
   private readonly dependencies: AgentDispatcherDependencies
@@ -1188,7 +1191,18 @@ export class AgentDispatcher {
     })
   }
 
+  /**
+   * Run no turn in this process from now on: every dispatch throws
+   * `TurnRefusedInWindow`. A client-only app's main sends its turns to the
+   * turn host, and this keeps any path that would run one here from doing so
+   * (`docs/plans/desktop-shell-client.md`, step 1).
+   */
+  refuseEveryTurn(): void {
+    this.refusesEveryTurn = true
+  }
+
   private assertDispatchable(projectId: string, threadId: string): void {
+    if (this.refusesEveryTurn) throw new TurnRefusedInWindow(null)
     const elsewhere = this.dependencies.placedElsewhere?.(projectId, threadId) ?? null
     if (elsewhere !== null) throw new ThreadPlacedElsewhereError(elsewhere)
     const key = dispatchKey(projectId, threadId)

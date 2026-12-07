@@ -179,7 +179,12 @@ export class ScalewayApi {
   }
 
   /** A security group that drops every inbound connection but SSH to `ports`. */
-  async createSecurityGroup(name: string, tags: string[], ports: number[]): Promise<string> {
+  async createSecurityGroup(
+    name: string,
+    tags: string[],
+    ports: number[],
+    onCreated: (id: string) => void = () => {},
+  ): Promise<string> {
     const parsed = await this.call(
       z.object({ security_group: z.object({ id: z.string() }) }),
       'POST',
@@ -195,6 +200,8 @@ export class ScalewayApi {
       },
     )
     const id = parsed.security_group.id
+    // Recorded before its rules, so a rule that fails still leaves the group to clean up.
+    onCreated(id)
     for (const port of ports) {
       await this.call(
         nothing,
@@ -210,6 +217,17 @@ export class ScalewayApi {
       )
     }
     return id
+  }
+
+  /** Security groups in this project carrying every one of `tags`. */
+  async securityGroups(tags: string[]): Promise<string[]> {
+    const query = `?per_page=100&project=${encodeURIComponent(this.projectId)}&tags=${encodeURIComponent(tags.join(','))}`
+    const parsed = await this.call(
+      z.object({ security_groups: z.array(z.object({ id: z.string() })) }),
+      'GET',
+      this.instance(`/security_groups${query}`),
+    )
+    return parsed.security_groups.map((group) => group.id)
   }
 
   async deleteSecurityGroup(id: string): Promise<void> {

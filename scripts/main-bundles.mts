@@ -200,3 +200,24 @@ export const STANDALONE_MAIN_BUNDLES: StandaloneMainBundle[] = [
     },
   },
 ]
+
+/**
+ * The turn host as the desktop shell's sidecar starts it, on the Node that
+ * runs the sidecar rather than Electron's (`docs/plans/desktop-shell-client.md`,
+ * step 3, G4). Self-contained like the SSH worker above, so it needs none of
+ * the app's packaged JavaScript, except what cannot be bundled: the sandbox
+ * runtime (it finds its helper files by path) and the two native modules,
+ * which are Node-API addons, so one binary loads in Electron and in plain Node.
+ * Unlike the SSH worker it keeps node-pty and the keyring: it runs on this
+ * machine, with this machine's keys.
+ */
+export const SIDECAR_TURN_HOST_BUNDLE = {
+  entry: 'src/main/services/turn-host/turn-host-entry.ts',
+  outfile: 'dist/sidecar/turn-host.js',
+  external: [
+    '@anthropic-ai/sandbox-runtime',
+    'node-pty',
+    '@napi-rs/keyring',
+    './xhr-sync-worker.js',
+  ],
+} as const satisfies StandaloneMainBundle
