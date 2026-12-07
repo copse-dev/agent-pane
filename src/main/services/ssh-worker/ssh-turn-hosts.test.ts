@@ -31,7 +31,7 @@ const reviewed = (content: string): ReviewedTurn => ({ content, history: [], pla
 
 const NODE = { version: '24.1.0', execPath: '/usr/bin/node', home: '/home/me' }
 const PROJECT = { id: 'p1', name: 'Site', path: '/srv/site' }
-const NEEDS = { model: 'm', pluginRuntimes: false, sandbox: false }
+const NEEDS = { model: 'm', pluginRuntimes: false, sandbox: false, browserTools: false }
 
 /** The time the hosts see, which a test moves on. */
 const clock = { now: 1_000 }

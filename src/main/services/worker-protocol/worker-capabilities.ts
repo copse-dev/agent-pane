@@ -4,6 +4,7 @@ import { isChatGptPlanModel } from '@copse/llm/chatgpt-plan.ts'
 import { isAcpModel } from '@shared/acp.ts'
 import { isRemoteAgentModel } from '@shared/remote-agent.ts'
 import { parsePluginModelSelection } from '@shared/plugin-model.ts'
+import { displayModelLabel } from '@shared/model-display.ts'
 
 /**
  * What a harness worker says it can run, in its `hello`
@@ -41,6 +42,12 @@ export interface WorkerCapabilities {
    * container run, inside the container.
    */
   sandbox: boolean
+  /**
+   * Whether a turn there has the agent's built-in browser (`browser_*` tools),
+   * which needs a browser engine the worker can drive. A worker that leaves it
+   * out has none.
+   */
+  browserTools: boolean
 }
 
 const knownRole = memberOf(WORKER_ROLES)
@@ -61,6 +68,8 @@ export const workerCapabilitiesSchema = z.object({
   }),
   pluginRuntimes: z.boolean(),
   sandbox: z.boolean(),
+  // Added after the first workers shipped: one that does not say has none.
+  browserTools: z.boolean().default(false),
 })
 
 /** A worker that said nothing about itself: it can run nothing. */
@@ -69,6 +78,7 @@ export const NO_CAPABILITIES: WorkerCapabilities = {
   models: { chatgptPlan: false, externalAgents: false, remoteAgents: false },
   pluginRuntimes: false,
   sandbox: false,
+  browserTools: false,
 }
 
 /** What one turn needs of the worker that runs it, as the app sees the thread. */
@@ -79,6 +89,8 @@ export interface TurnNeeds {
   pluginRuntimes: boolean
   /** The app confines project commands, so the worker must too. */
   sandbox: boolean
+  /** The agent's built-in browser is on, so the turn may call it. */
+  browserTools: boolean
 }
 
 /**
@@ -106,5 +118,39 @@ export function modelCannotRunOn(capabilities: WorkerCapabilities, model: string
     return 'it runs on a remote agent, which the worker does not connect to'
   if (parsePluginModelSelection(model) !== null && !capabilities.pluginRuntimes)
     return "its model is a plugin's, and the worker runs no plugin runtimes"
+  return null
+}
+
+/**
+ * Why a client that never runs a turn itself must refuse this one, in plain
+ * words for the window, or null when the worker can run it
+ * (`docs/plans/desktop-shell-client.md`, decision 2). It reads as the rest of
+ * "This chat can't run from this window yet: …".
+ */
+export function turnRefusalInWindow(
+  capabilities: WorkerCapabilities,
+  needs: TurnNeeds,
+): string | null {
+  if (!capabilities.roles.includes('turns'))
+    return 'the background process that runs chats does not take them'
+  const model = needs.model
+  if (model !== undefined) {
+    // The model as the picker names it, not its selection id.
+    const name = displayModelLabel(model)
+    if (isChatGptPlanModel(model) && !capabilities.models.chatgptPlan)
+      return `its model, ${name}, signs in with ChatGPT, which only the Copse app does for now`
+    if (isAcpModel(model) && !capabilities.models.externalAgents)
+      return `its model, ${name}, is an external coding agent, which the background process does not run`
+    if (isRemoteAgentModel(model) && !capabilities.models.remoteAgents)
+      return `its model, ${name}, is a remote agent, which the background process does not reach`
+    if (parsePluginModelSelection(model) !== null && !capabilities.pluginRuntimes)
+      return `its model, ${name}, comes from a plugin, which the background process does not run`
+  }
+  if (needs.pluginRuntimes && !capabilities.pluginRuntimes)
+    return 'a plugin with its own tools is on, and the background process cannot run them'
+  if (needs.sandbox && !capabilities.sandbox)
+    return "Copse confines the agent's commands here, and the background process cannot"
+  if (needs.browserTools && !capabilities.browserTools)
+    return "the agent's browser is on (Settings, Permissions), and only the Copse app has it"
   return null
 }

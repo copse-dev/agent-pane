@@ -671,6 +671,7 @@ export interface ApiClient {
         id: string
         continuesAfterQuit?: boolean
         containerRunThreads?: string[]
+        stoppingThreads?: string[]
       }) => void,
     ) => () => void
   }

@@ -68,6 +68,7 @@ import {
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
 import { machineRequest, reviewedRequest } from './reviewed-request.ts'
+import { CLIENT_ONLY_THREAD_PROMPT_REFUSAL } from '../../client-only.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -89,6 +90,9 @@ import { machineRequest, reviewedRequest } from './reviewed-request.ts'
 
 /** How long the host stays up with no turn running and no app attached. */
 export const TURN_HOST_IDLE_MS = 10 * 60_000
+
+/** Why the host refuses a dispatch for a thread one of its turns still runs. */
+const THREAD_BUSY_HERE = 'the thread already has a turn running here'
 
 /** How often a retiring host looks again at agents still at work. */
 const RETIRING_RECHECK_MS = 5_000
@@ -201,6 +205,8 @@ export class TurnHost {
   private readonly transcripts: TurnTranscriptWriter
   private readonly clients = new WeakMap<TurnHostClient, ClientState>()
   private readonly attachedClients = new Set<TurnHostClient>()
+  /** Attached apps that said at attach that they send no prompt to another thread. */
+  private readonly withoutThreadPrompts = new Set<TurnHostClient>()
   /** Threads with a turn running here, by key, with their project. */
   private readonly running = new Map<
     string,
@@ -379,8 +385,11 @@ export class TurnHost {
         // Only an app that said which version it is, and is not only asking
         // that, sees this host's turns.
         const state = this.clients.get(client)
-        if (state !== undefined && !state.probe) this.attach(client)
-        else this.deps.log('an app asked to attach without saying hello first: ignored')
+        if (state !== undefined && !state.probe) {
+          if (message.threadPrompts === false) this.withoutThreadPrompts.add(client)
+          else this.withoutThreadPrompts.delete(client)
+          this.attach(client)
+        } else this.deps.log('an app asked to attach without saying hello first: ignored')
         return
       }
       case 'stop':
@@ -518,15 +527,29 @@ export class TurnHost {
     command: HostThreadPromptCommand,
     signal?: AbortSignal,
   ): Promise<ThreadPromptResult> {
-    if (this.joined === 0) {
-      return Promise.resolve({ ok: false, error: 'Open the desktop window to send a prompt.' })
-    }
+    const refusal = this.threadPromptRefusal()
+    if (refusal !== null) return Promise.resolve({ ok: false, error: refusal })
     return this.approvals.sendThreadPrompt(
       command.projectId,
       command.sourceThreadId,
       command,
       signal,
     )
+  }
+
+  /**
+   * Why a host turn cannot prompt another thread now, or null when it can: no
+   * app is attached, or every attached app said it sends no such prompt (a
+   * client-only app). A subthread start asks before it makes the child.
+   */
+  threadPromptRefusal(): string | null {
+    if (this.joined === 0) return 'Open the desktop window to send a prompt.'
+    if (
+      this.attachedClients.size > 0 &&
+      [...this.attachedClients].every((client) => this.withoutThreadPrompts.has(client))
+    )
+      return CLIENT_ONLY_THREAD_PROMPT_REFUSAL
+    return null
   }
 
   /** Why this host cannot run a model (what its hello says), or null when it can. */
@@ -961,6 +984,7 @@ export class TurnHost {
     if (client !== undefined) {
       this.deps.inferenceRelay?.left(client)
       this.attachedClients.delete(client)
+      this.withoutThreadPrompts.delete(client)
       // With no app left, none holds an agent: a pending ask need not wait out its timeout.
       if (this.attachedClients.size === 0)
         for (const settle of [...this.releaseWaiters.values()]) settle(true)
@@ -1084,7 +1108,7 @@ export class TurnHost {
       return `the app is version ${version ?? 'unknown'}, the host ${this.deps.version}`
     }
     if (this.running.has(key(message.projectId, message.threadId))) {
-      return 'the thread already has a turn running here'
+      return THREAD_BUSY_HERE
     }
     const thread = await getProjectThread(message.projectId, message.threadId)
     const setting = getSetting<unknown>('model', undefined)
@@ -1123,10 +1147,12 @@ export class TurnHost {
     stopped: AbortController,
   ): Promise<boolean> {
     const { id, projectId, threadId } = message
-    const refuse = (reason: string): void => {
+    const refuse = (reason: string, busy = false): void => {
       this.operations.set(id, 'refused')
       this.deps.log(`thread ${threadId}: refused (${reason})`)
-      client.send({ t: 'refused', id, threadId, reason })
+      // A thread another turn holds is busy, not refused for good: a client
+      // that runs no turn itself sends it again once the thread is free.
+      client.send({ t: 'refused', id, threadId, reason, ...(busy ? { code: 'thread-busy' } : {}) })
     }
     let payload: ReturnType<typeof parseAgentRunPayload>
     try {
@@ -1148,7 +1174,7 @@ export class TurnHost {
     await this.settling.get(key(projectId, threadId))
     const reason = await this.refusal(message, client, payload.model)
     if (reason !== null) {
-      refuse(reason)
+      refuse(reason, reason === THREAD_BUSY_HERE)
       return false
     }
 
@@ -1207,6 +1233,7 @@ export class TurnHost {
           error instanceof AgentTurnBusyError
             ? 'another process holds the thread'
             : `the host could not take the thread: ${String(error)}`,
+          error instanceof AgentTurnBusyError,
         )
         return false
       } else {
