@@ -448,12 +448,16 @@ released, and until it is, the sidecar treats the pinned shell as one that never
   - no shell;
   - no `hello` within five seconds;
   - a `hello` of another version;
-  - an `error`, or an answer of the wrong kind;
-  - the shell closing its stdio while the request waits.
+  - an answer of the wrong kind, or for no request that is waiting;
+  - the shell closing its stdio while the request waits;
+  - an `error` for the request.
 
-  After any of these, later requests are cancelled without being sent. There is one
-  exception: a shell that missed the deadline and then says hello in this version is
-  ready from then on, while the requests it missed stay cancelled.
+  After any of these but the last, later requests are cancelled without being sent; a
+  wrong answer is logged as the shell breaking the protocol. An `error` is an ordinary
+  failure of that one request, such as a dialog that could not open, and the link stays
+  ready. There is one more exception: a shell that missed the deadline and then says
+  hello in this version is ready from then on, while the requests it missed stay
+  cancelled.
 
 - **ShellHost lives in the shim, and main is unchanged.** The plan put `ShellHost` behind
   both Electron and the shell (`client-server-split.md` step 2). As built, it is only the

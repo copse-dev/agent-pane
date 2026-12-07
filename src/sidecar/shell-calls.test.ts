@@ -130,16 +130,38 @@ describe('requests to the shell', () => {
     assert.equal(sent.length, 2)
   })
 
-  it('settles as a cancel on an error, or on an answer of the wrong kind', async () => {
+  it('settles only that request as a cancel on an error, and stays ready', async () => {
     const { calls, sent } = line()
     calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
     const failed = calls.request(CONFIRM)
     calls.receive({ op: 'error', id: idOf(sent.at(-1)), message: 'no display' })
     assert.equal(await failed, null)
-    const mismatched = calls.request(CONFIRM)
-    calls.receive({ op: 'dialog-answer', id: idOf(sent.at(-1)), paths: ['/etc'] })
-    assert.equal(await mismatched, null)
+    assert.equal(calls.ready, true)
+    const next = calls.request(CONFIRM)
+    calls.receive({ op: 'confirm-answer', id: idOf(sent.at(-1)), response: 0 })
+    assert.equal((await next)?.op, 'confirm-answer')
   })
+
+  for (const wrong of ['an answer of the wrong kind', 'an answer for no request'] as const) {
+    it(`takes ${wrong} as the shell breaking the protocol, and asks nothing more`, async () => {
+      const { calls, sent, logged } = line()
+      calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+      const mismatched = calls.request(CONFIRM)
+      const waiting = calls.request(CONFIRM)
+      assert.equal(sent.length, 2)
+      const id = wrong === 'an answer of the wrong kind' ? idOf(sent[0]) : 99
+      assert.equal(calls.receive({ op: 'dialog-answer', id, paths: ['/etc'] }), true)
+      assert.deepEqual(await Promise.all([mismatched, waiting]), [null, null])
+      assert.equal(calls.ready, false)
+      assert.equal(calls.mayAnswer, false)
+      assert.match(logged.at(-1) ?? '', /dialog-answer/)
+      // Later requests are cancelled without being sent, and a later answer settles nothing.
+      assert.equal(await calls.request(CONFIRM), null)
+      assert.equal(calls.notify('Done', 'It finished'), null)
+      calls.receive({ op: 'confirm-answer', id: idOf(sent[1]), response: 0 })
+      assert.equal(sent.length, 2)
+    })
+  }
 
   it('numbers each request itself, so an answer settles only the request it names', async () => {
     const { calls, sent } = line()
@@ -147,7 +169,6 @@ describe('requests to the shell', () => {
     const first = calls.request(CONFIRM)
     const second = calls.request(CONFIRM)
     assert.notEqual(idOf(sent[0]), idOf(sent[1]))
-    assert.equal(calls.receive({ op: 'confirm-answer', id: 99, response: 0 }), true)
     calls.receive({ op: 'confirm-answer', id: idOf(sent[1]), response: 1 })
     calls.receive({ op: 'confirm-answer', id: idOf(sent[0]), response: 0 })
     assert.deepEqual(

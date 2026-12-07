@@ -6,7 +6,9 @@
  * `hello` names another protocol or never comes, a shell that answers with an
  * error or with something that does not fit the request, or a shell that
  * exits before it answers, the request settles as `null`, which each caller
- * turns into its own cancel. Nothing but the shell's line reaches this module:
+ * turns into its own cancel. An `error` fails only its own request (a dialog
+ * that could not open); an answer that fits no request breaks the protocol,
+ * and every later request is cancelled without being sent. Nothing but the shell's line reaches this module:
  * the renderer's WebSocket has no path to `receive`.
  */
 import {
@@ -41,6 +43,8 @@ type LinkState =
   | { kind: 'waiting'; queued: Array<() => void> }
   | { kind: 'ready' }
   | { kind: 'unsupported'; protocol: number | null }
+  // The shell answered something no request asked for.
+  | { kind: 'broken' }
   | { kind: 'gone' }
 
 export interface ShellCallsOptions {
@@ -129,8 +133,18 @@ export class ShellCalls {
       message.op === 'trash-answer'
     ) {
       const entry = this.pending.get(message.id)
-      // An answer of the wrong kind settles nothing but the request: as a cancel.
-      this.settle(message.id, entry?.answer === message.op ? message : null)
+      if (entry?.answer === message.op) {
+        this.settle(message.id, message)
+        return true
+      }
+      // An answer for no request, or of the wrong kind: the shell does not
+      // keep to the protocol, so nothing more is asked of it.
+      if (this.state.kind === 'ready') {
+        this.log(
+          `[shell-link] the shell sent ${message.op} for ${entry === undefined ? 'no request' : `a ${entry.answer} request`} (id ${String(message.id)}): native dialogs will cancel`,
+        )
+        this.become({ kind: 'broken' })
+      }
       return true
     }
     return false
