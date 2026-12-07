@@ -506,7 +506,10 @@ export async function bringThreadsBackFrom<Connection, Node>(
         hostId: placed.hostId,
         result: {
           ok: false,
-          error: refusal(error, 'Copse could not copy the thread back from there.'),
+          error: refusal(
+            error,
+            'Copse could not finish taking the thread off the machine. Try again.',
+          ),
         },
         letGo: false,
       }

@@ -362,6 +362,10 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     assert.equal(readFileSync(join(here, 'new.txt'), 'utf8'), 'untracked here\n')
     assert.equal(git(here, 'status', '--porcelain'), before)
     assert.equal(git(here, 'for-each-ref', 'refs/copse/parked'), '')
+    // A let-go tried again after it put them back finds nothing to put back.
+    await unparkChanges({ ...packed, parked }, 't8')
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
+    assert.equal(git(here, 'status', '--porcelain'), before)
   })
 
   it('never parks over an earlier park, or a repository git does not track', async () => {
