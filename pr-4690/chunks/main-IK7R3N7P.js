@@ -5482,7 +5482,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     if (openingProtected !== null) return;
     openingProtected = req.id;
     const openedAtFocus = focusEpoch;
-    void api2.approval.respond(req.id, true, false, "once").then(
+    void api2.approval.openProtected(req.id).then(
       (result) => {
         if (result !== "deferred" || openingProtected !== req.id) return;
         openingProtected = null;

@@ -6318,7 +6318,7 @@ function createDemoApi(scenario2, options = {}) {
       },
       onConflict: subscribe
     },
-    approval: { respond: () => Promise.resolve(void 0) },
+    approval: { respond: resolvedVoid, openProtected: () => Promise.resolve(void 0) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },
@@ -7702,7 +7702,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-3ZDXSWVI.js").then(async (main) => {
+    void import("./chunks/main-IK7R3N7P.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
