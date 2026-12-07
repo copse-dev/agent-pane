@@ -470,7 +470,8 @@ released, and until it is, the sidecar treats the pinned shell as one that never
   its `cancelId`: with no shell, a hidden or missing window, an aborted signal, or any of
   the cancels above. A box without a `cancelId` is rejected, never guessed. A box raised
   before the shell's hello waits for the hello, up to its deadline, rather than declining.
-  Its window is then checked as the dialog is sent, not as it was asked for.
+  Its window is then checked as the dialog is sent, not as it was asked for, and an abort
+  during the wait cancels it at once.
 - **Other calls with no shell.** File dialogs report canceled, and `trashItem` rejects.
   Notifications report unsupported, and a menu is not shown.
 - **Window close.** When the shell reports `close-requested`, the window's close chain runs
@@ -533,8 +534,11 @@ released, and until it is, the sidecar treats the pinned shell as one that never
     from the single-instance plugin, keyed by `TAURI_SHELL_INSTANCE_ID` and off when that
     is unset; like a link, a second launch waits for the sidecar's hello.
 
-    For a protocol 2 sidecar the shell holds an OS close. Every OS close is reported, and
-    one requested after ten seconds with no `close-answer` goes through. While the sidecar
+    For a protocol 2 sidecar the shell holds an OS close, and every OS close is reported.
+    A close goes through without a `close-answer` only if the hold began at least ten
+    seconds ago and the sidecar has written no line since, so a slow but live sidecar
+    keeps its veto. Every confirm is answered exactly once, including when its dialog
+    never runs. While the sidecar
     runs, the OS quit (Cmd-Q) does nothing, because protocol 2 has no message to ask the
     sidecar.
 
