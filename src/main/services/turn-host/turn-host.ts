@@ -1011,16 +1011,21 @@ export class TurnHost {
     const settled = this.deps.handedBack?.() ?? Promise.resolve()
     void settled
       .catch(() => undefined)
-      // The host's tasks, for the app's Background tasks control, before it
-      // counts itself connected; changes follow as `task`.
-      .then(() => this.tasks.snapshot())
-      .catch((error: unknown) => {
-        this.deps.log(`could not read the background tasks: ${String(error)}`)
-        return null
-      })
-      .then((tasks) => {
+      .then(() => this.tasks.start())
+      .then(
+        () => true,
+        (error: unknown) => {
+          this.deps.log(`could not read the background tasks: ${String(error)}`)
+          return false
+        },
+      )
+      .then((loaded) => {
         if (!this.attachedClients.has(client)) return
-        if (tasks !== null) client.send({ t: 'tasks', tasks })
+        // The host's tasks, for the app's Background tasks control, before it
+        // counts itself connected; changes follow as `task`. Read and sent in
+        // one step, so a change broadcast meanwhile cannot arrive first and
+        // then be overwritten by an older copy.
+        if (loaded) client.send({ t: 'tasks', tasks: this.tasks.snapshot() })
         client.send({ t: 'attached' })
       })
     const byProject = new Map<string, string[]>()

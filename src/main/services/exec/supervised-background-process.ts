@@ -13,6 +13,7 @@ import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import {
   startBackgroundProcess,
   adoptBackgroundProcess,
+  hasBackgroundProcessesForThread,
   peekBackgroundProcessLogs,
   stopBackgroundProcess,
   stopBackgroundProcessesForThread,
@@ -337,6 +338,19 @@ export async function stopSupervisedBackgroundProcessesForThread(
   if (failures.length) throw new AggregateError(failures, 'Failed to stop all thread processes')
   const background = results[1]
   return background.status === 'fulfilled' ? background.value : []
+}
+
+/**
+ * Whether a thread has a background command running: one of this app's, or
+ * one the turn host runs for a host turn (desktop-shell-client.md, step 2),
+ * including one it ran when its line dropped and no host has answered for
+ * since. Its checkout is in use while either runs.
+ */
+export function hasThreadBackgroundProcesses(owner: ThreadExecutionOwner): boolean {
+  return (
+    hasBackgroundProcessesForThread(owner) ||
+    (hostTaskMirror()?.hasRunning(owner, BACKGROUND_PROCESS_HANDLER) ?? false)
+  )
 }
 
 async function stopThreadBackgroundProcesses(owner: ThreadExecutionOwner): Promise<string[]> {

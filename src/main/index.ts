@@ -1212,6 +1212,9 @@ app
       onHostTask: (task: SupervisedTaskMeta): void => {
         hostTaskCopy.update(task)
       },
+      onHostTasksLost: (): void => {
+        hostTaskCopy.lost()
+      },
     }
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.

@@ -1138,9 +1138,11 @@ describe("TurnHostLink and the host's background tasks", () => {
     }
     const snapshots: string[][] = []
     const changes: string[] = []
+    let lost = 0
     const { link: line } = link(host, {
       onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
       onHostTask: (task) => changes.push(`${task.taskId} ${task.state}`),
+      onHostTasksLost: () => (lost += 1),
     })
     assert.equal(await line.ensureConnected(), true)
     assert.deepEqual(snapshots, [['task-1']])
@@ -1155,10 +1157,12 @@ describe("TurnHostLink and the host's background tasks", () => {
       projectId: 'p1',
       taskId: 'task-1',
     })
-    // A line that drops leaves nothing the window could cancel.
+    // A line that drops says so, and leaves nothing the window could cancel.
+    assert.equal(lost, 0)
     host.drop()
     await new Promise((resolve) => setImmediate(resolve))
-    assert.deepEqual(snapshots, [['task-1'], []])
+    assert.equal(lost, 1)
+    assert.deepEqual(snapshots, [['task-1']])
   })
 
   it('answers null for a task op with no host, or when the line drops first', async () => {

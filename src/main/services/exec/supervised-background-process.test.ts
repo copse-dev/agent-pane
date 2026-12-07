@@ -11,6 +11,7 @@ import { FileSupervisedTaskStore } from '../supervisor/task-store.ts'
 import { listBackgroundProcesses, stopAllBackgroundProcesses } from './background-process.ts'
 import {
   hasBackgroundCompletionWake,
+  hasThreadBackgroundProcesses,
   installBackgroundProcessSupervisor,
   runWithBackgroundProcessSupervisor,
   startSupervisedBackgroundProcess,
@@ -119,6 +120,45 @@ describe('supervised background processes', () => {
       assert.deepEqual(stopped, ['bg-mine'])
       assert.equal(mirror.get(OWNER.projectId, 'mine')?.state, 'cancelled')
       assert.equal(mirror.get(OWNER.projectId, 'other')?.state, 'running')
+    } finally {
+      setHostTaskMirror(null)
+    }
+  })
+
+  it("counts a host turn's running command as its thread's, so archiving asks first", () => {
+    const hosted: SupervisedTaskMeta = {
+      taskId: 'hosted-1',
+      projectId: OWNER.projectId,
+      threadId: OWNER.threadId,
+      handler: 'shell_process',
+      provenance: 'agent',
+      state: 'running',
+      createdAt: 1,
+      updatedAt: 1,
+      trigger: { kind: 'immediate' },
+      permissionSnapshot: {
+        capturedAt: 1,
+        autoRunSandboxCommands: true,
+        projectSandboxEnabled: false,
+      },
+      reapproveOnWake: true,
+      concurrencyClass: 'shell_process',
+      attempt: 1,
+      maxAttempts: 1,
+      processHandleId: 'bg-hosted-1',
+    }
+    const mirror = new HostTaskMirror(() => undefined)
+    setHostTaskMirror(mirror)
+    try {
+      assert.equal(hasThreadBackgroundProcesses(OWNER), false)
+      mirror.replace([hosted])
+      assert.equal(hasThreadBackgroundProcesses(OWNER), true)
+      assert.equal(hasThreadBackgroundProcesses({ ...OWNER, threadId: 'thread-b' }), false)
+      // Still the thread's while the line is down and the host may run it.
+      mirror.lost()
+      assert.equal(hasThreadBackgroundProcesses(OWNER), true)
+      mirror.replace([{ ...hosted, state: 'completed' }])
+      assert.equal(hasThreadBackgroundProcesses(OWNER), false)
     } finally {
       setHostTaskMirror(null)
     }

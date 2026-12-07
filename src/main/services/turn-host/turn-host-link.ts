@@ -137,6 +137,8 @@ export interface TurnHostLinkDependencies {
    */
   onHostTasks?: (tasks: SupervisedTaskMeta[]) => void
   onHostTask?: (task: SupervisedTaskMeta) => void
+  /** The line dropped: nothing on it can cancel the host's tasks now. */
+  onHostTasksLost?: () => void
   /**
    * Make a worker's model call with this app's keys (`host-inference-relay.ts`).
    * Left out, the call fails: only a worker on another machine asks.
@@ -1052,7 +1054,7 @@ export class TurnHostLink {
     for (const waiter of [...this.processWaiters.values()]) waiter(null)
     for (const waiter of [...this.taskOpWaiters.values()]) waiter(null)
     // Nothing here can cancel the host's tasks now: the next attach sends them again.
-    this.deps.onHostTasks?.([])
+    this.deps.onHostTasksLost?.()
     for (const waiter of [...this.processListWaiters.values()]) waiter([])
     // The host still waits on them, and asks again once a line is back.
     for (const controller of this.prompts.values()) controller.abort()

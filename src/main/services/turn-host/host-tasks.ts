@@ -69,12 +69,19 @@ export class HostTasks {
   }
 
   /**
-   * The tasks the host holds that have not finished, for a client that
-   * attaches; a finished one reached any app attached at the time as `task`.
+   * The tasks a client that attaches is sent: those that have not finished,
+   * and those that failed, which stay in its Background tasks control until
+   * the store compacts them, as the app's own do (a command can fail while no
+   * app is attached, and an app whose line dropped has let go of its copy). A
+   * completed or cancelled one reached any app attached at the time as `task`.
+   *
+   * Synchronous, after {@link start}: the caller sends it in the same step, so
+   * no change can reach the client between the read and the send.
    */
-  async snapshot(): Promise<SupervisedTaskMeta[]> {
-    await this.supervisor.start()
-    return this.supervisor.list().filter((task) => !isTerminalTaskState(task.state))
+  snapshot(): SupervisedTaskMeta[] {
+    return this.supervisor
+      .list()
+      .filter((task) => !isTerminalTaskState(task.state) || task.state === 'failed')
   }
 
   /** Hear each change to a task, to send to the attached clients. */

@@ -283,12 +283,16 @@ _As built:_
   waits for the next app. A retiring host that fails its tasks past its limit wakes nobody
   for the commands it then stops.
 - **Clients read and cancel through the line.** On attach the host sends the tasks it holds
-  that have not finished (`tasks`, before `attached`), then each change (`task`). The app keeps
-  a copy (`host-task-mirror.ts`) that the Background tasks control lists beside the app's own
-  tasks, and drops it when the line drops. Cancel and Resume on a host task go back as
-  `task-op`. A quit that keeps no turns (`stop-all`) cancels the host's running tasks too, as
-  the app's own quit cancels its own, and deleting or archiving a thread cancels its host
-  commands and waits for the host's answers.
+  that have not finished, and those that failed (`tasks`, before `attached`, read and sent in
+  one step), then each change (`task`). A failed task stays in the Background tasks control
+  until the store compacts it, as the app's own do, even when it failed while no app was
+  attached. The app keeps a copy (`host-task-mirror.ts`) that the control lists beside the
+  app's own tasks, and drops it when the line drops. Cancel and Resume on a host task go back
+  as `task-op`. A quit that keeps no turns (`stop-all`) cancels the host's running tasks too,
+  as the app's own quit cancels its own. Deleting or archiving a thread cancels its host
+  commands and waits for the host's answers; it fails, to be retried, when the host does not
+  stop one or the line is down while one was running. Until a host attaches again, a command
+  that was running when the line dropped keeps its thread busy, so archiving asks first.
 - **Startup reconciliation.** The app's store no longer gets host tasks, so its startup
   reconciliation has none to leave alone. A new host fails the running tasks a host before it
   left, since their commands went with it. The app still answers the task calls of a host of

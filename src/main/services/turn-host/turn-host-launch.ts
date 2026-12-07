@@ -129,6 +129,7 @@ export interface TurnHostLaunchDependencies {
   /** The host's background tasks, for the Background tasks control (`host-task-mirror.ts`). */
   onHostTasks?: TurnHostLinkDependencies['onHostTasks']
   onHostTask?: TurnHostLinkDependencies['onHostTask']
+  onHostTasksLost?: TurnHostLinkDependencies['onHostTasksLost']
   onInstructionActivation?: (projectKey: string, threadId: string, names: string[]) => void
   sendThreadPrompt?: TurnHostLinkDependencies['sendThreadPrompt']
   callTaskSupervisor?: TurnHostLinkDependencies['callTaskSupervisor']
@@ -198,6 +199,7 @@ export function createTurnHostLink(
       | 'callTaskSupervisor'
       | 'onHostTasks'
       | 'onHostTask'
+      | 'onHostTasksLost'
       | 'askSsh'
       | 'clientOnly'
     >
@@ -250,6 +252,7 @@ export function createTurnHostLink(
     ...(deps.onShellOutput ? { onShellOutput: deps.onShellOutput } : {}),
     ...(deps.onHostTasks ? { onHostTasks: deps.onHostTasks } : {}),
     ...(deps.onHostTask ? { onHostTask: deps.onHostTask } : {}),
+    ...(deps.onHostTasksLost ? { onHostTasksLost: deps.onHostTasksLost } : {}),
     ...(deps.onInstructionActivation
       ? { onInstructionActivation: deps.onInstructionActivation }
       : {}),

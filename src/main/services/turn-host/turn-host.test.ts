@@ -1427,11 +1427,14 @@ describe('TurnHost', { timeout: 30_000 }, () => {
 
     // It ends with no app attached: settled here, with nothing left for an app.
     assert.equal((await background.completeExternal('p1', task.taskId))?.state, 'completed')
+    // One that fails with no app attached stays to be shown.
+    const failing = await background.adoptRunning(commandInput('t1'), 'bg-fails')
+    assert.equal((await background.failExternal('p1', failing.taskId, 'exit 1'))?.state, 'failed')
 
     // Another is still running when an app attaches.
     const still = await background.adoptRunning(commandInput('t1'), 'bg-still')
 
-    // The app gets the unfinished ones before it counts itself connected.
+    // The app gets the unfinished and failed ones before it counts itself connected.
     const first = app()
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, first.client)
     turnHost.handle({ t: 'attach' }, first.client)
@@ -1442,7 +1445,10 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.ok(tasksAt < first.sent.findIndex((m) => m.t === 'attached'))
     assert.deepEqual(
       snapshot.tasks.map((t) => [t.taskId, t.state]),
-      [[still.taskId, 'running']],
+      [
+        [failing.taskId, 'failed'],
+        [still.taskId, 'running'],
+      ],
     )
     assert.equal(first.sent.filter((m) => m.t === 'task-call').length, 0, 'nothing asked of it')
 

@@ -104,7 +104,11 @@ describe('HostTasks', () => {
     assert.equal((await store.get('p1', RUNNING.taskId))?.state, 'failed')
     assert.deepEqual(changes, ['left-running failed'])
     assert.equal(tasks.running, false)
-    assert.deepEqual(await tasks.snapshot(), [], 'an attaching app is sent only unfinished tasks')
+    assert.deepEqual(
+      tasks.snapshot().map((task) => [task.taskId, task.state]),
+      [['left-running', 'failed']],
+      'an attaching app is shown the failure',
+    )
     assert.deepEqual(wakes, [], 'a command the host lost wakes no thread')
     await supervisor.shutdown()
   })
