@@ -1,4 +1,5 @@
 import * as esbuild from 'esbuild'
+import { leakedTestScenarios } from './lib/test-scenario-markers.mts'
 import { execSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
@@ -479,17 +480,8 @@ console.log(
 
 // Verify both sides of the test bridge are removed, along with the scenario runner.
 if (isRelease) {
-  const markers = [
-    'test:setMockScenario',
-    'test:releaseMockScenario',
-    'Mock scenario',
-    'No host-authorized coordination demo run',
-    'Run the scripted coordination demo as the license collector.',
-    'Scripted coordination demo — completed',
-  ]
   for (const file of ['dist/main/index.js', 'dist/preload/index.js']) {
-    const bundle = readFileSync(file, 'utf8')
-    const leaked = markers.filter((marker) => bundle.includes(marker))
+    const leaked = leakedTestScenarios(readFileSync(file, 'utf8'))
     if (leaked.length > 0) {
       throw new Error(`Release build leaked test-only scenarios in ${file}: ${leaked.join(', ')}`)
     }
