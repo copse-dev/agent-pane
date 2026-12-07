@@ -558,7 +558,7 @@ released, and until it is, the sidecar treats the pinned shell as one that never
     - `src/` grants a capability in code;
     - `src/` registers a command that list does not name.
 
-  Still to do there: a release, and the `SHELL_RELEASE` bump with it.
+  Released as tauri-shell v0.2.0, which `SHELL_RELEASE` pins (step 5's pull request).
 
 ### 5. The windowed shell, driven
 
