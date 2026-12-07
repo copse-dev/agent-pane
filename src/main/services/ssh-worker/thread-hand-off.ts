@@ -92,7 +92,11 @@ export interface ThreadHandOffDependencies<Connection = unknown, Node = unknown>
    * Park the worktree's uncommitted changes while the thread is away; puts
    * them back itself when it fails. Resolves what was parked, or null.
    */
-  park: (carried: Omit<CarriedCheckout, 'parked'>, threadId: string) => Promise<string | null>
+  park: (
+    carried: Omit<CarriedCheckout, 'parked'>,
+    projectId: string,
+    threadId: string,
+  ) => Promise<string | null>
   /**
    * Take a placement's parked changes back into its worktree; resolves a
    * sentence saying where they are kept when they could not go back.
@@ -298,7 +302,7 @@ async function moveNow<Connection, Node>(
     // Parked last, so a move that stops earlier leaves the worktree as it was.
     let parked: string | null
     try {
-      parked = await deps.park(carried, threadId)
+      parked = await deps.park(carried, project.id, threadId)
     } catch (error) {
       deps.log(`[hand-off] ${threadId} stays here: ${failed(error)}`)
       await undo()

@@ -174,6 +174,61 @@ export async function forgetThreadPlacement(
   if (placed) await dropHiddenMachineHistory(projectId, threadId)
 }
 
+/**
+ * Threads whose worktree changes a move is parking, or parked, before its
+ * placement was recorded (R10 step 2). A launch looks for parks a stopped
+ * move left only in the projects these name, so a launch with none runs no
+ * git. Recorded before the park, and dropped once the placement is recorded
+ * or the changes are back.
+ */
+export const THREAD_PARKS_KEY = 'threadParksInFlight'
+const MAX_PARKS = 200
+
+export interface PendingPark {
+  projectId: string
+  threadId: string
+}
+
+const pendingParkSchema = z.object({ projectId: id, threadId: id })
+
+function parseParks(value: unknown): PendingPark[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const parsed = pendingParkSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+/** The parks a move may have left without a placement. */
+export function pendingParks(
+  read: () => unknown = () => storageGet(THREAD_PARKS_KEY),
+): PendingPark[] {
+  return parseParks(read())
+}
+
+/** Note a park about to start, before anything is parked. */
+export function recordPendingPark(projectId: string, threadId: string): Promise<void> {
+  return storageUpdate(THREAD_PARKS_KEY, (current) =>
+    [
+      ...parseParks(current).filter(
+        (entry) => entry.projectId !== projectId || entry.threadId !== threadId,
+      ),
+      { projectId, threadId },
+    ].slice(-MAX_PARKS),
+  )
+}
+
+/** The park is recorded with a placement, or its changes are back: nothing to look for. */
+export async function clearPendingPark(projectId: string, threadId: string): Promise<void> {
+  if (!pendingParks().some((entry) => entry.projectId === projectId && entry.threadId === threadId))
+    return
+  await storageUpdate(THREAD_PARKS_KEY, (current) =>
+    parseParks(current).filter(
+      (entry) => entry.projectId !== projectId || entry.threadId !== threadId,
+    ),
+  )
+}
+
 /** Threads a let-go left on a machine, with what the machine did since their last copy back. */
 export const THREAD_LEFT_ON_KEY = 'threadsLeftOnMachines'
 const MAX_LEFT_ON = 200

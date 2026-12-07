@@ -1532,7 +1532,8 @@ app
     onThreadHandsChanged(() => {
       if (!win.isDestroyed()) win.webContents.send('copse-machines:threads-changed')
     })
-    // A move out that stopped after parking a worktree's changes takes them back.
+    // A move out that stopped after parking a worktree's changes takes them
+    // back. Only the parks a move noted are looked at.
     void restoreOrphanedParks(storageGet('projects'), threadPlacements(), (line) => {
       console.warn(line)
     }).catch((error: unknown) => {

@@ -131,7 +131,7 @@ function deps(world: World): ThreadHandOffDependencies<string, string> {
       world.steps.push(`carry in ${threadId}`)
       return Promise.resolve(CARRIED)
     },
-    park: (carried, threadId): Promise<string | null> => {
+    park: (carried, _projectId, threadId): Promise<string | null> => {
       if (world.parkFails) return Promise.reject(world.parkFails)
       world.steps.push(`park ${threadId}`)
       return Promise.resolve(carried.snapshot)
