@@ -4,7 +4,7 @@ import { getActiveRunThread } from '../active-run-identity.ts'
 import { currentThreadExecutionContext } from '../thread-execution-context-store.ts'
 import { getSetting, updateSetting } from '../storage/settings.ts'
 
-type ThreadAccess = 'read' | 'send' | 'orchestrate'
+export type ThreadAccess = 'read' | 'send' | 'orchestrate'
 const keys = {
   read: 'threadReadAccess',
   send: 'threadSendAccess',
@@ -24,6 +24,72 @@ export async function revokeThreadAccess(threadId: string, access: ThreadAccess)
   )
 }
 
+/** The thread access an approval of this cause grants, if any. */
+export function threadAccessFromCause(cause: string | undefined): ThreadAccess | null {
+  switch (cause) {
+    case 'thread-read-access':
+      return 'read'
+    case 'thread-send-access':
+      return 'send'
+    case 'thread-orchestration-access':
+      return 'orchestrate'
+    default:
+      return null
+  }
+}
+
+/**
+ * The approval that asks for a thread access, as `requestApproval` takes it.
+ * Spelled out rather than imported, so this module stays clear of the
+ * approval service's graph, which stdout-protocol workers reach through it.
+ */
+type ThreadAccessRequest = ReturnType<typeof threadAccessApproval> & {
+  type: 'mcp'
+  cause: 'thread-read-access' | 'thread-send-access' | 'thread-orchestration-access'
+  scope: string
+  subject: string
+}
+
+/** The approval that asks for a thread access: the app's own wording and identity. */
+export function threadAccessRequest(access: ThreadAccess): ThreadAccessRequest {
+  return {
+    ...threadAccessApproval(access),
+    type: 'mcp',
+    cause:
+      access === 'read'
+        ? 'thread-read-access'
+        : access === 'send'
+          ? 'thread-send-access'
+          : 'thread-orchestration-access',
+    scope: `thread-${access}`,
+    subject: `thread-${access}-access`,
+  }
+}
+
+/** How often a thread's access was revoked: read before asking, for {@link grantThreadAccess}. */
+export function threadAccessRevision(threadId: string, access: ThreadAccess): number {
+  return revisions.get(`${threadId}:${access}`) ?? 0
+}
+
+/**
+ * Record a grant the user gave in this app's window for a thread whose turn
+ * runs elsewhere (the turn host, `docs/plans/local-turn-worker.md` H6): that
+ * process cannot save it, as no grant is taken from its writes. A revoke
+ * since `revision` was read wins, as it does for {@link ensureThreadAccess}.
+ */
+export async function grantThreadAccess(
+  threadId: string,
+  access: ThreadAccess,
+  revision: number,
+): Promise<boolean> {
+  const current = (): boolean => threadAccessRevision(threadId, access) === revision
+  if (!current()) return false
+  await updateSetting<string[]>(keys[access], [], (grants) =>
+    current() ? [...new Set([...grants, threadId])] : grants,
+  )
+  return current() && hasThreadAccess(threadId, access)
+}
+
 export async function ensureThreadAccess(
   access: ThreadAccess,
   signal?: AbortSignal,
@@ -36,21 +102,7 @@ export async function ensureThreadAccess(
   // The approval service coalesces prompts while tracking each caller's signal.
   // Sharing a Promise here would let one caller's cancellation deny its siblings.
   const { requestApproval } = await import('../approval.ts')
-  const { approved } = await requestApproval(
-    {
-      ...threadAccessApproval(access),
-      type: 'mcp',
-      cause:
-        access === 'read'
-          ? 'thread-read-access'
-          : access === 'send'
-            ? 'thread-send-access'
-            : 'thread-orchestration-access',
-      scope: `thread-${access}`,
-      subject: `thread-${access}-access`,
-    },
-    signal,
-  )
+  const { approved } = await requestApproval(threadAccessRequest(access), signal)
   if (!approved || signal?.aborted || (revisions.get(key) ?? 0) !== revision) return false
   await updateSetting<string[]>(keys[access], [], (grants) =>
     signal?.aborted || (revisions.get(key) ?? 0) !== revision

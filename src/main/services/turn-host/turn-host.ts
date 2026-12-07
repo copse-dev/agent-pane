@@ -17,7 +17,8 @@ import { abortAgent } from '../agent-service.ts'
 import type { AcpToolContinuation } from '../acp/tool-completion.ts'
 import { runWithApprovalHandler } from '../approval.ts'
 import { runWithAskUserHandler } from '../ask-user.ts'
-import { runWithStagedDiffResolver } from '../diff-queue.ts'
+import { runWithStagedDiffReviewer } from '../diff-queue.ts'
+import { diffAcceptancePrompt, type DiffAcceptance } from '../diff-acceptance-wake.ts'
 import { runWithSshPromptHandler } from '../ssh-workspace/ssh-prompt.ts'
 import { getSetting } from '../storage/settings.ts'
 import {
@@ -32,9 +33,11 @@ import type { ThreadWriterClaimResult } from '../thread-writer-lease.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
 import { TurnTranscriptWriter } from '../turn-transcript-writer.ts'
 import { HostApprovals, type HostPhoneDecisions } from './host-approvals.ts'
-import { HostTaskSupervisor, type HostTaskCall } from './host-task-supervisor.ts'
+import { HostTasks, type HostTaskSupervisor } from './host-tasks.ts'
+import { getTaskSupervisor } from '../supervisor/task-supervisor.ts'
 import {
   listBackgroundProcessPids,
+  stopAllBackgroundProcesses,
   peekBackgroundProcessLogs,
   stopBackgroundProcess,
 } from '../exec/background-process.ts'
@@ -66,6 +69,7 @@ import {
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
 import { machineRequest, reviewedRequest } from './reviewed-request.ts'
+import { CLIENT_ONLY_THREAD_PROMPT_REFUSAL } from '../../client-only.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -88,6 +92,9 @@ import { machineRequest, reviewedRequest } from './reviewed-request.ts'
 /** How long the host stays up with no turn running and no app attached. */
 export const TURN_HOST_IDLE_MS = 10 * 60_000
 
+/** Why the host refuses a dispatch for a thread one of its turns still runs. */
+const THREAD_BUSY_HERE = 'the thread already has a turn running here'
+
 /** How often a retiring host looks again at agents still at work. */
 const RETIRING_RECHECK_MS = 5_000
 
@@ -97,6 +104,13 @@ const RETIRING_RECHECK_MS = 5_000
  * the host stops waiting on it.
  */
 export const AGENT_BUSY_LIMIT_MS = 30 * 60_000
+/**
+ * How long a retiring host stays for its background commands: while one
+ * runs, it finishes here and wakes its thread.
+ */
+export const RETIRING_COMMANDS_LIMIT_MS = 30 * 60_000
+/** Past that, how long it waits for the failures of the commands it stopped to be written. */
+export const RETIRING_FAIL_WAIT_MS = 60_000
 
 export interface TurnHostDependencies {
   registry: ToolRegistry
@@ -157,6 +171,10 @@ export interface TurnHostDependencies {
    * answers this host's approvals and questions (R7).
    */
   phoneDecisions?: HostPhoneDecisions
+  /** The task supervisor its turns' background tasks are recorded in (tests pass their own). */
+  tasks?: HostTaskSupervisor
+  /** Why this host's turns may not leave a command in the background, if they may not. */
+  backgroundCommandsRefused?: string
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -191,6 +209,8 @@ export class TurnHost {
   private readonly transcripts: TurnTranscriptWriter
   private readonly clients = new WeakMap<TurnHostClient, ClientState>()
   private readonly attachedClients = new Set<TurnHostClient>()
+  /** Attached apps that said at attach that they send no prompt to another thread. */
+  private readonly withoutThreadPrompts = new Set<TurnHostClient>()
   /** Threads with a turn running here, by key, with their project. */
   private readonly running = new Map<
     string,
@@ -203,6 +223,10 @@ export class TurnHost {
   private joined = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private retiring = false
+  /** Since when this host retires, while it waits for its commands. */
+  private retiringSince: number | null = null
+  /** When a retiring host stopped the commands it waited for too long. */
+  private commandsAbandonedAt: number | null = null
   /** Stopped for a quit: the agents here start no turns of their own until an app attaches. */
   private quitStopped = false
   /** Since when the host's agents have been at work on their own, while they are. */
@@ -213,27 +237,36 @@ export class TurnHost {
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
   private readonly approvals: HostApprovals
-  /** Background commands' task records, which the app keeps (H7). */
-  readonly tasks = new HostTaskSupervisor((call) => {
-    const [projectId, threadId] = this.callOwner(call)
-    // A scheduled run fired while Copse is closed has nobody to record its
-    // background command, so the command fails at once rather than wait all
-    // night with the thread held (an app that attaches answers later ones).
-    if (
-      call.op === 'adopt' &&
-      this.joined === 0 &&
-      this.scheduledRuns.has(key(projectId, threadId))
-    )
-      return Promise.resolve({
-        error: 'A scheduled run cannot start a background command while Copse is closed.',
-      })
-    return this.approvals.callTaskSupervisor(projectId, threadId, call)
-  })
+  /** Background tasks this host's turns started, which it records (`host-tasks.ts`). */
+  readonly tasks: HostTasks
+  private readonly stopTaskEvents: () => void
+  /** Each thread's staged-edit decisions still being applied, in order. */
+  private readonly diffDecisions = new Map<string, Promise<void>>()
   /** Threads whose scheduled run this host fired, while it runs. */
   private readonly scheduledRuns = new Set<string>()
+  /**
+   * Dispatches still being checked, before their turn is running here. A Stop
+   * pressed just after Send reaches the host then: it aborts the dispatch's
+   * own signal, which goes with it into \`running\`, and the agent run is
+   * aborted as soon as it starts.
+   */
+  private readonly starting = new Map<string, { threadId: string; stopped: AbortController }>()
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
+    this.tasks = new HostTasks(deps.tasks ?? getTaskSupervisor(), (input) => {
+      if (deps.backgroundCommandsRefused !== undefined) return deps.backgroundCommandsRefused
+      // A scheduled run fired while Copse is closed leaves nothing running in
+      // the background, rather than hold its thread all night with nobody
+      // there (an app that attaches lets later ones).
+      if (this.joined === 0 && this.scheduledRuns.has(key(input.projectId, input.threadId)))
+        return 'A scheduled run cannot start a background command while Copse is closed.'
+      return null
+    })
+    // Every attached app's Background tasks control follows the host's tasks.
+    this.stopTaskEvents = this.tasks.subscribe((task) => {
+      this.broadcastTo({ t: 'task', task })
+    })
     this.approvals = new HostApprovals(
       (message) => {
         this.broadcastTo(message)
@@ -271,6 +304,12 @@ export class TurnHost {
       deps.registry,
       {
         ...base,
+        // A run registers its abort synchronously, so a stop that came first reaches it here.
+        run: (threadId, ...rest): ReturnType<AgentDispatcherDependencies['run']> => {
+          const run = base.run(threadId, ...rest)
+          if (this.stoppedBeforeRun(threadId)) abortAgent(threadId)
+          return run
+        },
         // Steer goes to the app's main process, which cannot reach a run here.
         nativeSteering: false,
         // A turn is the host's once the dispatcher holds the thread's lease;
@@ -350,8 +389,11 @@ export class TurnHost {
         // Only an app that said which version it is, and is not only asking
         // that, sees this host's turns.
         const state = this.clients.get(client)
-        if (state !== undefined && !state.probe) this.attach(client)
-        else this.deps.log('an app asked to attach without saying hello first: ignored')
+        if (state !== undefined && !state.probe) {
+          if (message.threadPrompts === false) this.withoutThreadPrompts.add(client)
+          else this.withoutThreadPrompts.delete(client)
+          this.attach(client)
+        } else this.deps.log('an app asked to attach without saying hello first: ignored')
         return
       }
       case 'stop':
@@ -383,7 +425,10 @@ export class TurnHost {
       case 'stop-all': {
         // A quit stops the agents' own turns, and the next ones until an app is back.
         this.quitStopped = true
-        const threadIds = new Set([...this.running.values()].map((turn) => turn.threadId))
+        // Turns still starting too: they would otherwise start after \`stopped-all\`.
+        const threadIds = new Set(
+          [...this.running.values(), ...this.starting.values()].map((turn) => turn.threadId),
+        )
         for (const threadId of threadIds) this.stop(threadId, message.reason)
         // And what the agents here started on their own, which no turn of ours runs.
         const agents = (this.deps.stopAgentTurns?.() ?? Promise.resolve()).catch(
@@ -391,7 +436,11 @@ export class TurnHost {
             this.deps.log(`could not stop the agents' own turns: ${String(error)}`)
           },
         )
-        void Promise.all([this.whenNothingRuns(), agents]).then(() => {
+        // And the background commands they left, as the app's own quit stops its own.
+        const commands = this.tasks.cancelRunning().catch((error: unknown) => {
+          this.deps.log(`could not stop the background commands: ${String(error)}`)
+        })
+        void Promise.all([this.whenNothingRuns(), agents, commands]).then(() => {
           client.send({ t: 'stopped-all' })
         })
         return
@@ -430,10 +479,19 @@ export class TurnHost {
         this.approvals.answerQuestions(message.id, message.result)
         return
       case 'task-call-answer':
-        this.approvals.answerTaskCall(message.id, message.result)
-        return
       case 'task-changed':
-        this.tasks.changed(message.task)
+        // An app's answers about tasks it records for older hosts: this host records its own.
+        return
+      case 'task-op':
+        void this.tasks
+          .op(message.op, message.projectId, message.taskId)
+          .catch((error: unknown) => {
+            this.deps.log(`could not ${message.op} task ${message.taskId}: ${String(error)}`)
+            return null
+          })
+          .then((task) => {
+            client.send({ t: 'task-op-answer', id: message.id, task })
+          })
         return
       case 'process':
         client.send(this.processResult(message))
@@ -486,15 +544,29 @@ export class TurnHost {
     command: HostThreadPromptCommand,
     signal?: AbortSignal,
   ): Promise<ThreadPromptResult> {
-    if (this.joined === 0) {
-      return Promise.resolve({ ok: false, error: 'Open the desktop window to send a prompt.' })
-    }
+    const refusal = this.threadPromptRefusal()
+    if (refusal !== null) return Promise.resolve({ ok: false, error: refusal })
     return this.approvals.sendThreadPrompt(
       command.projectId,
       command.sourceThreadId,
       command,
       signal,
     )
+  }
+
+  /**
+   * Why a host turn cannot prompt another thread now, or null when it can: no
+   * app is attached, or every attached app said it sends no such prompt (a
+   * client-only app). A subthread start asks before it makes the child.
+   */
+  threadPromptRefusal(): string | null {
+    if (this.joined === 0) return 'Open the desktop window to send a prompt.'
+    if (
+      this.attachedClients.size > 0 &&
+      [...this.attachedClients].every((client) => this.withoutThreadPrompts.has(client))
+    )
+      return CLIENT_ONLY_THREAD_PROMPT_REFUSAL
+    return null
   }
 
   /** Why this host cannot run a model (what its hello says), or null when it can. */
@@ -555,12 +627,12 @@ export class TurnHost {
       // The run's one-use unattended grant is claimed while this host holds
       // the thread, as the app does, so a run that cannot claim it falls back
       // to protected review instead of running unclaimed.
-      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+      return await this.withPrompts(projectId, threadId, () =>
         this.dispatcher.dispatchScheduled(request, claim, sink),
       )
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
+      this.release(turnKey, stopped)
       this.scheduledRuns.delete(turnKey)
       this.armIdle()
       this.deps.log(`thread ${threadId}: scheduled run ended`)
@@ -594,13 +666,11 @@ export class TurnHost {
       if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'busy'
       if (!(await start())) return 'busy'
       this.dispatcher.forgetHistory(projectId, threadId)
-      await this.withPrompts(projectId, threadId, stopped.signal, () =>
-        this.dispatcher.dispatch(request, sink),
-      )
+      await this.withPrompts(projectId, threadId, () => this.dispatcher.dispatch(request, sink))
       return 'ran'
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
+      this.release(turnKey, stopped)
       this.armIdle()
       this.deps.log(`thread ${threadId}: phone message ended`)
     }
@@ -624,7 +694,7 @@ export class TurnHost {
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
       if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
-      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+      return await this.withPrompts(projectId, threadId, () =>
         this.dispatcher.dispatchMachine({
           projectId,
           threadId,
@@ -640,7 +710,7 @@ export class TurnHost {
       )
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
+      this.release(turnKey, stopped)
       this.armIdle()
       this.deps.log(`thread ${threadId}: wake turn ended`)
     }
@@ -666,7 +736,7 @@ export class TurnHost {
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
       if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
-      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+      return await this.withPrompts(projectId, threadId, () =>
         this.dispatcher.dispatchMachine({
           projectId,
           threadId,
@@ -678,9 +748,58 @@ export class TurnHost {
       )
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
-      this.running.delete(turnKey)
+      this.release(turnKey, stopped)
       this.armIdle()
       this.deps.log(`thread ${threadId}: tool continuation ended`)
+    }
+  }
+
+  /**
+   * The user accepted in the window's diff panel an edit a host turn staged:
+   * the turn that staged it goes on here, as the app wakes its own
+   * (`diff-acceptance-wake.ts`). Once the thread runs nothing here.
+   */
+  async waitForThreadIdle(projectId: string, threadId: string): Promise<void> {
+    // The window's other decisions of the same Accept all first: they join one wake.
+    const threadKey = key(projectId, threadId)
+    for (let pending = this.diffDecisions.get(threadKey); pending;) {
+      await pending
+      pending = this.diffDecisions.get(threadKey)
+    }
+    await this.dispatcher.waitForIdle(projectId, threadId)
+  }
+
+  async runDiffAcceptance(acceptance: DiffAcceptance): Promise<MachineDispatchResult> {
+    const { projectId, threadId } = acceptance.owner
+    const turnKey = key(projectId, threadId)
+    if (this.running.has(turnKey) || this.claimed.has(turnKey)) return 'stale'
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: staged edits accepted, continuing its turn`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
+      return await this.withPrompts(projectId, threadId, () =>
+        this.dispatcher.dispatchMachine({
+          projectId,
+          threadId,
+          operationId: acceptance.operationId,
+          turnTreeId: acceptance.turnTreeId,
+          display: 'hidden',
+          payload: {
+            userContent: diffAcceptancePrompt(acceptance),
+            invokedSkills: [],
+            priorTodos: [],
+          },
+        }),
+      )
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.release(turnKey, stopped)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: accepted-edit continuation ended`)
     }
   }
 
@@ -734,18 +853,50 @@ export class TurnHost {
     })
   }
 
+  /**
+   * A thread's staged-edit decisions, applied one at a time in the order the
+   * window gave them, as the app applies an Accept all: the files land, and
+   * the turn is told of them, in the panel's order.
+   */
+  private decideInTurn(threadKey: string, decide: () => Promise<string>): Promise<string> {
+    const decided = (this.diffDecisions.get(threadKey) ?? Promise.resolve()).then(decide)
+    const settled = decided.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.diffDecisions.set(threadKey, settled)
+    void settled.then(() => {
+      if (this.diffDecisions.get(threadKey) === settled) this.diffDecisions.delete(threadKey)
+    })
+    return decided
+  }
+
   /** Run a host turn with its prompts put to the window. */
-  private withPrompts<T>(
-    projectId: string,
-    threadId: string,
-    stopped: AbortSignal,
-    run: () => Promise<T>,
-  ): Promise<T> {
+  private withPrompts<T>(projectId: string, threadId: string, run: () => Promise<T>): Promise<T> {
     return runWithApprovalHandler(
       (request, signal) => this.approvals.ask(projectId, threadId, request, signal),
       () =>
-        runWithStagedDiffResolver(
-          (entry) => this.approvals.reviewDiff(projectId, threadId, entry, stopped),
+        // A staged edit waits in the window's diff panel without holding the
+        // turn, as one staged in the app does: the user's decision, whenever it
+        // comes, is applied here, where the edit was staged.
+        runWithStagedDiffReviewer(
+          (entry, decide) => {
+            void this.approvals
+              .reviewDiff(projectId, threadId, entry)
+              .then((approved) =>
+                this.decideInTurn(key(projectId, threadId), () => decide(approved)),
+              )
+              .then(
+                (outcome) => {
+                  this.deps.log(`thread ${threadId}: ${outcome}`)
+                },
+                (error: unknown) => {
+                  this.deps.log(
+                    `thread ${threadId}: could not settle a staged edit: ${String(error)}`,
+                  )
+                },
+              )
+          },
           () =>
             runWithSshPromptHandler(
               // Remembering a secret writes the profile's keyring, which a
@@ -776,13 +927,6 @@ export class TurnHost {
     phase: CommandPhase,
   ): Promise<void> {
     return this.transcripts.updateCommandPhase(owner.projectId, owner.threadId, toolCallId, phase)
-  }
-
-  /** Which thread a task call is for, to show with it. */
-  private callOwner(call: HostTaskCall): [string, string] {
-    if (call.op === 'adopt') return [call.input.projectId, call.input.threadId]
-    const threadId = this.tasks.get(call.projectId, call.taskId)?.threadId ?? 'unknown'
-    return [call.projectId, threadId]
   }
 
   /** Answer the app about one of this host's background commands. */
@@ -846,6 +990,7 @@ export class TurnHost {
     if (client !== undefined) {
       this.deps.inferenceRelay?.left(client)
       this.attachedClients.delete(client)
+      this.withoutThreadPrompts.delete(client)
       // With no app left, none holds an agent: a pending ask need not wait out its timeout.
       if (this.attachedClients.size === 0)
         for (const settle of [...this.releaseWaiters.values()]) settle(true)
@@ -887,8 +1032,24 @@ export class TurnHost {
     const settled = this.deps.handedBack?.() ?? Promise.resolve()
     void settled
       .catch(() => undefined)
-      .then(() => {
-        if (this.attachedClients.has(client)) client.send({ t: 'attached' })
+      .then(() => this.tasks.start())
+      .then(
+        () => true,
+        (error: unknown) => {
+          this.deps.log(`could not read the background tasks: ${String(error)}`)
+          return false
+        },
+      )
+      .then((loaded) => {
+        if (!this.attachedClients.has(client)) return
+        // The host's tasks, for the app's Background tasks control, before it
+        // counts itself connected; changes follow as `task`. Read and sent in
+        // one step, so a change broadcast meanwhile cannot arrive first and
+        // then be overwritten by an older copy. A host whose tasks could not
+        // be loaded runs none (each command's task starts them first), so it
+        // says it holds none.
+        client.send({ t: 'tasks', tasks: loaded ? this.tasks.snapshot() : [] })
+        client.send({ t: 'attached' })
       })
     const byProject = new Map<string, string[]>()
     for (const turn of this.running.values()) {
@@ -914,16 +1075,30 @@ export class TurnHost {
     this.stop(threadId, undefined)
   }
 
+  /** A turn ends: let its thread go, unless a next turn already holds it. */
+  private release(turnKey: string, stopped: AbortController): void {
+    if (this.running.get(turnKey)?.stopped === stopped) this.running.delete(turnKey)
+  }
+
+  /** Whether the turn running a thread was stopped before its agent run began. */
+  private stoppedBeforeRun(threadId: string): boolean {
+    for (const turn of this.running.values()) {
+      if (turn.threadId === threadId && turn.stopped.signal.aborted) return true
+    }
+    return false
+  }
+
   private stop(threadId: string, reason: 'quit' | undefined): void {
     let found = false
-    for (const turn of this.running.values()) {
+    for (const turn of [...this.running.values(), ...this.starting.values()]) {
       if (turn.threadId !== threadId) continue
       found = true
       this.deps.log(`stop requested for thread ${threadId}${reason ? ` (${reason})` : ''}`)
       if (reason === 'quit') this.transcripts.interruptThreadForShutdown(threadId)
       else this.transcripts.noteUserAbort(threadId, 'stop')
-      // A staged edit waiting on the diff panel has no signal of its own.
+      // Seen by a turn still starting, and by its wait for the thread's agent.
       turn.stopped.abort()
+      // The run may not have started yet: it is aborted when it does.
       abortAgent(threadId)
     }
     // No turn of ours: a turn the thread's agent started on its own, if any.
@@ -955,7 +1130,7 @@ export class TurnHost {
       return `the app is version ${version ?? 'unknown'}, the host ${this.deps.version}`
     }
     if (this.running.has(key(message.projectId, message.threadId))) {
-      return 'the thread already has a turn running here'
+      return THREAD_BUSY_HERE
     }
     const thread = await getProjectThread(message.projectId, message.threadId)
     const setting = getSetting<unknown>('model', undefined)
@@ -970,24 +1145,49 @@ export class TurnHost {
     message: Extract<AppToHost, { t: 'dispatch' }>,
     client: TurnHostClient,
   ): Promise<void> {
+    const { projectId, threadId } = message
+    const turnKey = key(projectId, threadId)
+    const stopped = new AbortController()
+    // Seen by a Stop from now on, though not running until the checks below pass.
+    const starting = { threadId, stopped }
+    if (!this.starting.has(turnKey)) this.starting.set(turnKey, starting)
+    let ran = false
+    try {
+      ran = await this.dispatchChecked(message, client, turnKey, stopped)
+    } finally {
+      if (this.starting.get(turnKey) === starting) this.starting.delete(turnKey)
+      // Stopped while starting and then refused: nothing ran to take the stop.
+      if (!ran && stopped.signal.aborted) this.transcripts.forgetStop(threadId)
+      this.armIdle()
+    }
+  }
+
+  private async dispatchChecked(
+    message: Extract<AppToHost, { t: 'dispatch' }>,
+    client: TurnHostClient,
+    turnKey: string,
+    stopped: AbortController,
+  ): Promise<boolean> {
     const { id, projectId, threadId } = message
-    const refuse = (reason: string): void => {
+    const refuse = (reason: string, busy = false): void => {
       this.operations.set(id, 'refused')
       this.deps.log(`thread ${threadId}: refused (${reason})`)
-      client.send({ t: 'refused', id, threadId, reason })
+      // A thread another turn holds is busy, not refused for good: a client
+      // that runs no turn itself sends it again once the thread is free.
+      client.send({ t: 'refused', id, threadId, reason, ...(busy ? { code: 'thread-busy' } : {}) })
     }
     let payload: ReturnType<typeof parseAgentRunPayload>
     try {
       payload = parseAgentRunPayload(message.payload)
     } catch (error) {
       refuse(`the payload did not parse: ${String(error)}`)
-      return
+      return false
     }
     // A schedule run is corroborated against the app's own run record, which
     // this process does not have.
     if (payload.automationRun === true) {
       refuse('automation runs stay in the app')
-      return
+      return false
     }
     // Before the turn reads its settings: the app's writes since the last turn.
     await this.refreshProfile()
@@ -996,13 +1196,12 @@ export class TurnHost {
     await this.settling.get(key(projectId, threadId))
     const reason = await this.refusal(message, client, payload.model)
     if (reason !== null) {
-      refuse(reason)
-      return
+      refuse(reason, reason === THREAD_BUSY_HERE)
+      return false
     }
 
-    const turnKey = key(projectId, threadId)
-    const stopped = new AbortController()
     this.running.set(turnKey, { projectId, threadId, stopped })
+    this.starting.delete(turnKey)
     // The turn's model calls go to the app that sent it while it is attached.
     this.deps.inferenceRelay?.placed(threadId, client, message.keys)
     this.armIdle()
@@ -1020,7 +1219,7 @@ export class TurnHost {
     const settled = Promise.withResolvers<undefined>()
     try {
       const { machine } = message.reviewed
-      const result = await this.withPrompts(projectId, threadId, stopped.signal, async () => {
+      const result = await this.withPrompts(projectId, threadId, async () => {
         if (machine === undefined) {
           await this.dispatcher.dispatch(
             reviewedRequest(projectId, threadId, payload, message.reviewed),
@@ -1048,6 +1247,7 @@ export class TurnHost {
       await this.finish(projectId, threadId, id)
       this.tell(client, { t: 'ended', id, threadId })
       this.deps.log(`thread ${threadId}: turn ended`)
+      return true
     } catch (error) {
       if (!turn.accepted) {
         // The thread was never claimed, so nothing ran: the app may run it.
@@ -1055,16 +1255,19 @@ export class TurnHost {
           error instanceof AgentTurnBusyError
             ? 'another process holds the thread'
             : `the host could not take the thread: ${String(error)}`,
+          error instanceof AgentTurnBusyError,
         )
+        return false
       } else {
         this.settling.set(turnKey, settled.promise)
         await this.finish(projectId, threadId, id)
         this.tell(client, { t: 'ended', id, threadId, error: String(error) })
         this.deps.log(`thread ${threadId}: turn failed: ${String(error)}`)
+        return true
       }
     } finally {
       this.claimed.delete(turnKey)
-      this.running.delete(turnKey)
+      this.release(turnKey, stopped)
       this.deps.inferenceRelay?.placed(threadId, null)
       if (this.settling.get(turnKey) === settled.promise) this.settling.delete(turnKey)
       settled.resolve(undefined)
@@ -1092,7 +1295,7 @@ export class TurnHost {
 
   /** Resolves once no turn runs here (at once if none does). */
   private whenNothingRuns(): Promise<void> {
-    if (this.running.size === 0) return Promise.resolve()
+    if (this.running.size === 0 && this.starting.size === 0) return Promise.resolve()
     return new Promise((resolve) => {
       this.idleWaiters.push(resolve)
     })
@@ -1100,14 +1303,19 @@ export class TurnHost {
 
   /** (Re)start the idle countdown when nothing holds the host up, else stop it. */
   private armIdle(): void {
-    if (this.running.size === 0) for (const waiter of this.idleWaiters.splice(0)) waiter()
+    if (this.running.size === 0 && this.starting.size === 0)
+      for (const waiter of this.idleWaiters.splice(0)) waiter()
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.idleTimer = null
-    if (this.running.size > 0) return
+    if (this.running.size > 0 || this.starting.size > 0) return
     // A retiring host has nothing more to wait for once its turns are over,
     // and its agents' turns they started themselves.
     if (this.retiring) {
-      if (!this.agentsStillBusy() && this.deps.pendingWork?.() !== true) {
+      if (
+        !this.agentsStillBusy() &&
+        this.deps.pendingWork?.() !== true &&
+        !this.commandsHoldRetiringHost()
+      ) {
         this.deps.onIdle()
         return
       }
@@ -1121,10 +1329,11 @@ export class TurnHost {
     if (this.joined > 0) return
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      // A background command a turn left running, or an agent still at work
-      // on a turn it started itself, keeps the host up.
+      // A background command or task a turn left running, or an agent still
+      // at work on a turn it started itself, keeps the host up.
       if (
         listBackgroundProcessPids().length > 0 ||
+        this.tasks.running ||
         this.agentsStillBusy() ||
         this.deps.pendingWork?.() === true ||
         this.deps.holdsUp?.() === true
@@ -1136,6 +1345,29 @@ export class TurnHost {
   }
 
   /** Whether an agent's own work still keeps the host up: for at most `AGENT_BUSY_LIMIT_MS`. */
+  /**
+   * A background command or task still running here: a retiring host waits
+   * for them, for at most {@link RETIRING_COMMANDS_LIMIT_MS}, so they finish
+   * and wake their threads where they ran.
+   */
+  private commandsHoldRetiringHost(): boolean {
+    if (!this.tasks.running && listBackgroundProcessPids().length === 0) return false
+    const now = (this.deps.now ?? Date.now)()
+    this.retiringSince ??= now
+    if (now - this.retiringSince < RETIRING_COMMANDS_LIMIT_MS) return true
+    // Waited long enough: stop the commands and fail their tasks, rather
+    // than leave them running with nobody to end them. It waits a little
+    // for those failures to be written.
+    if (this.commandsAbandonedAt === null) {
+      this.commandsAbandonedAt = now
+      this.deps.log('retiring: stopping the background commands still running')
+      // Failed first, so the commands' exits wake no thread.
+      void this.tasks.failRunning('The turn host stopped it on retiring after an update.')
+      stopAllBackgroundProcesses()
+    }
+    return this.tasks.running && now - this.commandsAbandonedAt < RETIRING_FAIL_WAIT_MS
+  }
+
   private agentsStillBusy(): boolean {
     if (this.deps.agentsBusy?.() !== true) {
       this.agentsBusySince = null
@@ -1150,6 +1382,7 @@ export class TurnHost {
   dispose(): void {
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.idleTimer = null
+    this.stopTaskEvents()
   }
 }
 

@@ -194,256 +194,281 @@ async function start(
   return scenario
 }
 
-describe('bounded foreground command yielding', function () {
-  this.timeout(120_000)
+/** What a screenshot checks before it captures, without the capture. */
+async function checkWithoutCapture(
+  _filename: string,
+  _size?: { width: number; height: number },
+  beforeCapture?: () => Promise<void>,
+): Promise<void> {
+  await beforeCapture?.()
+}
 
-  beforeEach(async () => {
-    resetUserData()
-    // The prior turn is finished before this hook. Remove only this spec's
-    // isolated stores so prior cases do not become unrelated orphan UI.
-    const store = e2eWorkspaceDir()
-    if (existsSync(store)) {
-      for (const project of readdirSync(store)) {
-        if (project.startsWith('e2e-foreground-shell-yield')) removeE2eTree(join(store, project))
-      }
-    }
-    root = seedStableWorkspace({ files: { 'hold.cjs': FIXTURE } })
-    projectId = `e2e-foreground-shell-yield-${String(++caseNumber)}`
-    seedEmptyProject(root, projectId, {
-      subagentsEnabled: false,
-      model: 'claude-sonnet-4-6',
-      // The quit case covers a quit that stops the turns. A quit that keeps
-      // them leaves a background host turn's command running with its turn.
-      continueTurnsAfterQuit: false,
-    })
-    await browser.reloadSession()
-    await $('.prompt-input').waitForExist({ timeout: 30_000 })
-  })
+/**
+ * The same cases twice: in the app's own process, and with "Run each turn in a
+ * background process" on, where the command, its task and its completion
+ * wake are the turn host's and the window reads and cancels the task over the
+ * host's line (`desktop-shell-client.md`, step 2). The reference screenshots
+ * are the app's; the host's run checks the same states without capturing.
+ */
+function yieldingCases(inHost: boolean): void {
+  const capture = inHost ? checkWithoutCapture : saveAppScreenshot
+  describe(`bounded foreground command yielding${inHost ? ' in the turn host' : ''}`, function () {
+    this.timeout(120_000)
 
-  afterEach(() => {
-    for (const pid of fixtureHostPids(root)) {
-      try {
-        process.kill(pid, 'SIGKILL')
-      } catch {
-        // A completed, cancelled or timed-out fixture is already gone.
-      }
-    }
-    resetUserData()
-  })
-
-  it('keeps the original process and defers dependent edits until its one completion wake', async () => {
-    const scenario = await start('success')
-    const threadId = await $('.chat-row.selected').getAttribute('data-thread-id')
-    assert.ok(threadId)
-    const pids = fixtureHostPids(root)
-    assert.equal(pids.length, 2)
-    assert.ok(pids.every(alive))
-    await $(`${card} .tool-task-logs-button`).click()
-    await expect($(`${card} .tool-task-logs-output pre`)).toHaveText(
-      'checkpoint saved; bounded check is running',
-    )
-    await parkPointer()
-    await saveAppScreenshot('foreground-shell-yield-running.png', undefined, async () => {
-      // Agent idle precedes the async follow-up response. Capture this thread's
-      // settled composer after framing, while its original command still runs.
-      await expect(
-        $(`.project-entry[data-project-id="${projectId}"] .chat-row.selected`),
-      ).toHaveAttribute('data-thread-id', threadId)
-      const changes = $('.follow-up-suggestions:not([hidden]) .follow-up-bubble[data-id="changes"]')
-      await expect(changes).toBeDisplayed()
-      await expect(changes.$('.follow-up-stat-add')).toHaveText('+4')
-      await expect(changes.$('.follow-up-stat-del')).toHaveText('-0')
-      await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
-      await expectPhase('running', /^Background task \S+$/)
-      // Framing can rebuild this live card. Reopen its logs only when needed,
-      // then verify the original process output in the final capture state.
-      const logs = $(`${card} .tool-task-logs-output pre`)
-      if (!(await logs.isDisplayed())) await $(`${card} .tool-task-logs-button`).click()
-      await expect(logs).toBeDisplayed()
-      await expect(logs).toHaveText('checkpoint saved; bounded check is running')
-    })
-    const wakeCount = (await $$('.msg-machine-origin').getElements()).length
-    writeFileSync(join(root, 'release.txt'), '')
-    await browser.waitUntil(
-      async () => {
-        await approvePending()
-        return existsSync(join(root, 'dependent.txt'))
-      },
-      { timeout: 30_000, interval: 100 },
-    )
-    await scenario.waitForComplete()
-    await waitForAgentIdle(30_000)
-    await $('.msg-machine-origin .msg-origin-command-link').click()
-    assert.ok(
-      await browser.execute((selector) => {
-        const target = document.querySelector(selector)
-        const list = target?.closest<HTMLElement>('.messages-list')
-        if (!target || !list || !target.classList.contains('tool-card-revealed')) return false
-        const rect = target.getBoundingClientRect()
-        const view = list.getBoundingClientRect()
-        const band = Number.parseFloat(list.style.getPropertyValue('--sticky-prompt-band')) || 0
-        return (
-          rect.bottom > view.top + band &&
-          rect.top < view.bottom &&
-          rect.right > view.left &&
-          rect.left < view.right
-        )
-      }, card),
-      'Show command must reveal the originating command inside the transcript viewport',
-    )
-    await openCard()
-    // Successful exits intentionally retire the phase badge. Check the saved
-    // exit as well as the visible success state, rather than inventing a badge.
-    const phase = await browser.execute(async (project) => {
-      const threadId =
-        document.querySelector<HTMLElement>('.chat-row.selected')?.dataset['threadId']
-      if (!threadId) throw new Error('No selected thread')
-      const messages = await window.api.threads.loadMessages(project, threadId)
-      return messages
-        .flatMap((message) => message.toolCalls)
-        .find((call) => call.name === 'run_shell')?.commandPhase
-    }, projectId)
-    assert.ok(phase)
-    assert.equal(phase.state, 'exited')
-    assert.equal(phase.exitCode, 0)
-    await expect($(`${card} .tool-command-phase`)).not.toExist()
-    await expect($(`${card} .tool-status-icon`)).toHaveAttribute('aria-label', 'done')
-    await expect($('.messages-list')).toHaveText(
-      expect.stringContaining('The check passed. I continued from the saved checkpoint.'),
-    )
-    assert.equal((await $$('.msg-machine-origin').getElements()).length, wakeCount + 1)
-    assert.equal(readFileSync(join(root, 'starts.txt'), 'utf8'), 'once\n')
-    assert.equal(
-      readFileSync(join(root, 'dependent.txt'), 'utf8'),
-      'Only after the completed check.\n',
-    )
-    await browser.waitUntil(async () => pids.every((pid) => !alive(pid)), { timeout: 10_000 })
-    await settleReveal()
-    await parkPointer()
-    await saveAppScreenshot('foreground-shell-yield-completed.png', undefined, async () => {
-      // Agent idle does not guarantee the final review or scroll position. Frame
-      // the completed turn only after the screenshot helper has sized the app.
-      const reviewSelector =
-        '.messages-list > .msg-assistant:not(:has(~ .msg-assistant)) + details[data-review-card]'
-      await $(
-        `${reviewSelector}[data-status="done"][data-issues-found="false"]:not([open])`,
-      ).waitForExist({ timeout: 30_000 })
-      await browser.execute(() => {
-        const list = document.querySelector<HTMLElement>('.messages-list')
-        if (!list) throw new Error('Transcript is missing')
-        list.scrollTop = list.scrollHeight
-      })
-      await waitForTranscriptScrollSettled(false)
-      const framing = await browser.execute((selector) => {
-        const review = document.querySelector(selector)
-        const reply = review?.previousElementSibling
-        const list = review?.closest<HTMLElement>('.messages-list')
-        if (!review || !reply || !list) return null
-        const view = list.getBoundingClientRect()
-        const band = Number.parseFloat(list.style.getPropertyValue('--sticky-prompt-band')) || 0
-        return {
-          bottomGap: list.scrollHeight - list.clientHeight - list.scrollTop,
-          visible: [reply, review].every((element) => {
-            const rect = element.getBoundingClientRect()
-            return (
-              rect.width > 0 &&
-              rect.height > 0 &&
-              rect.top >= view.top + band - 1 &&
-              rect.bottom <= view.bottom + 1 &&
-              rect.left >= view.left - 1 &&
-              rect.right <= view.right + 1
-            )
-          }),
+    beforeEach(async () => {
+      resetUserData()
+      // The prior turn is finished before this hook. Remove only this spec's
+      // isolated stores so prior cases do not become unrelated orphan UI.
+      const store = e2eWorkspaceDir()
+      if (existsSync(store)) {
+        for (const project of readdirSync(store)) {
+          if (project.startsWith('e2e-foreground-shell-yield')) removeE2eTree(join(store, project))
         }
-      }, reviewSelector)
-      assert.ok(framing)
-      // Back to latest hides within 48px, which still permits a clipped review.
-      assert.ok(Math.abs(framing.bottomGap) <= 1, 'Completed capture must be at the exact bottom')
-      assert.ok(framing.visible, 'The final reply and review must be fully inside the transcript')
+      }
+      root = seedStableWorkspace({ files: { 'hold.cjs': FIXTURE } })
+      projectId = `e2e-foreground-shell-yield-${String(++caseNumber)}`
+      seedEmptyProject(root, projectId, {
+        subagentsEnabled: false,
+        model: 'claude-sonnet-4-6',
+        // The quit case covers a quit that stops the turns. A quit that keeps
+        // them leaves a background host turn's command running with its turn.
+        continueTurnsAfterQuit: false,
+        turnsRunInHost: inHost,
+      })
+      await browser.reloadSession()
+      await $('.prompt-input').waitForExist({ timeout: 30_000 })
     })
-  })
 
-  for (const ending of ['failure', 'deadline'] as const) {
-    it(`retains the checkpoint and reports the ${ending} without replay`, async () => {
-      const scenario = await start(ending)
+    afterEach(() => {
+      for (const pid of fixtureHostPids(root)) {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          // A completed, cancelled or timed-out fixture is already gone.
+        }
+      }
+      resetUserData()
+    })
+
+    it('keeps the original process and defers dependent edits until its one completion wake', async () => {
+      const scenario = await start('success')
+      const threadId = await $('.chat-row.selected').getAttribute('data-thread-id')
+      assert.ok(threadId)
       const pids = fixtureHostPids(root)
-      if (ending === 'failure') writeFileSync(join(root, 'release.txt'), '')
-      await scenario.waitForComplete(30_000)
+      assert.equal(pids.length, 2)
+      assert.ok(pids.every(alive))
+      await $(`${card} .tool-task-logs-button`).click()
+      await expect($(`${card} .tool-task-logs-output pre`)).toHaveText(
+        'checkpoint saved; bounded check is running',
+      )
+      await parkPointer()
+      await capture('foreground-shell-yield-running.png', undefined, async () => {
+        // Agent idle precedes the async follow-up response. Capture this thread's
+        // settled composer after framing, while its original command still runs.
+        await expect(
+          $(`.project-entry[data-project-id="${projectId}"] .chat-row.selected`),
+        ).toHaveAttribute('data-thread-id', threadId)
+        const changes = $(
+          '.follow-up-suggestions:not([hidden]) .follow-up-bubble[data-id="changes"]',
+        )
+        await expect(changes).toBeDisplayed()
+        await expect(changes.$('.follow-up-stat-add')).toHaveText('+4')
+        await expect(changes.$('.follow-up-stat-del')).toHaveText('-0')
+        await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
+        await expectPhase('running', /^Background task \S+$/)
+        // Framing can rebuild this live card. Reopen its logs only when needed,
+        // then verify the original process output in the final capture state.
+        const logs = $(`${card} .tool-task-logs-output pre`)
+        if (!(await logs.isDisplayed())) await $(`${card} .tool-task-logs-button`).click()
+        await expect(logs).toBeDisplayed()
+        await expect(logs).toHaveText('checkpoint saved; bounded check is running')
+      })
+      const wakeCount = (await $$('.msg-machine-origin').getElements()).length
+      writeFileSync(join(root, 'release.txt'), '')
+      await browser.waitUntil(
+        async () => {
+          await approvePending()
+          return existsSync(join(root, 'dependent.txt'))
+        },
+        { timeout: 30_000, interval: 100 },
+      )
+      await scenario.waitForComplete()
       await waitForAgentIdle(30_000)
       await $('.msg-machine-origin .msg-origin-command-link').click()
-      await openCard()
-      await expectPhase(
-        ending === 'deadline' ? 'timed_out' : 'exited',
-        ending === 'deadline' ? 'Timed out' : 'Exit 3',
+      assert.ok(
+        await browser.execute((selector) => {
+          const target = document.querySelector(selector)
+          const list = target?.closest<HTMLElement>('.messages-list')
+          if (!target || !list || !target.classList.contains('tool-card-revealed')) return false
+          const rect = target.getBoundingClientRect()
+          const view = list.getBoundingClientRect()
+          const band = Number.parseFloat(list.style.getPropertyValue('--sticky-prompt-band')) || 0
+          return (
+            rect.bottom > view.top + band &&
+            rect.top < view.bottom &&
+            rect.right > view.left &&
+            rect.left < view.right
+          )
+        }, card),
+        'Show command must reveal the originating command inside the transcript viewport',
       )
+      await openCard()
+      // Successful exits intentionally retire the phase badge. Check the saved
+      // exit as well as the visible success state, rather than inventing a badge.
+      const phase = await browser.execute(async (project) => {
+        const threadId =
+          document.querySelector<HTMLElement>('.chat-row.selected')?.dataset['threadId']
+        if (!threadId) throw new Error('No selected thread')
+        const messages = await window.api.threads.loadMessages(project, threadId)
+        return messages
+          .flatMap((message) => message.toolCalls)
+          .find((call) => call.name === 'run_shell')?.commandPhase
+      }, projectId)
+      assert.ok(phase)
+      assert.equal(phase.state, 'exited')
+      assert.equal(phase.exitCode, 0)
+      await expect($(`${card} .tool-command-phase`)).not.toExist()
+      await expect($(`${card} .tool-status-icon`)).toHaveAttribute('aria-label', 'done')
+      await expect($('.messages-list')).toHaveText(
+        expect.stringContaining('The check passed. I continued from the saved checkpoint.'),
+      )
+      assert.equal((await $$('.msg-machine-origin').getElements()).length, wakeCount + 1)
       assert.equal(readFileSync(join(root, 'starts.txt'), 'utf8'), 'once\n')
-      assert.equal(existsSync(join(root, 'dependent.txt')), false)
+      assert.equal(
+        readFileSync(join(root, 'dependent.txt'), 'utf8'),
+        'Only after the completed check.\n',
+      )
       await browser.waitUntil(async () => pids.every((pid) => !alive(pid)), { timeout: 10_000 })
       await settleReveal()
       await parkPointer()
-      await saveAppScreenshot(
-        ending === 'deadline'
-          ? 'foreground-shell-yield-deadline.png'
-          : 'foreground-shell-yield-failed.png',
-      )
+      await capture('foreground-shell-yield-completed.png', undefined, async () => {
+        // Agent idle does not guarantee the final review or scroll position. Frame
+        // the completed turn only after the screenshot helper has sized the app.
+        const reviewSelector =
+          '.messages-list > .msg-assistant:not(:has(~ .msg-assistant)) + details[data-review-card]'
+        await $(
+          `${reviewSelector}[data-status="done"][data-issues-found="false"]:not([open])`,
+        ).waitForExist({ timeout: 30_000 })
+        await browser.execute(() => {
+          const list = document.querySelector<HTMLElement>('.messages-list')
+          if (!list) throw new Error('Transcript is missing')
+          list.scrollTop = list.scrollHeight
+        })
+        await waitForTranscriptScrollSettled(false)
+        const framing = await browser.execute((selector) => {
+          const review = document.querySelector(selector)
+          const reply = review?.previousElementSibling
+          const list = review?.closest<HTMLElement>('.messages-list')
+          if (!review || !reply || !list) return null
+          const view = list.getBoundingClientRect()
+          const band = Number.parseFloat(list.style.getPropertyValue('--sticky-prompt-band')) || 0
+          return {
+            bottomGap: list.scrollHeight - list.clientHeight - list.scrollTop,
+            visible: [reply, review].every((element) => {
+              const rect = element.getBoundingClientRect()
+              return (
+                rect.width > 0 &&
+                rect.height > 0 &&
+                rect.top >= view.top + band - 1 &&
+                rect.bottom <= view.bottom + 1 &&
+                rect.left >= view.left - 1 &&
+                rect.right <= view.right + 1
+              )
+            }),
+          }
+        }, reviewSelector)
+        assert.ok(framing)
+        // Back to latest hides within 48px, which still permits a clipped review.
+        assert.ok(Math.abs(framing.bottomGap) <= 1, 'Completed capture must be at the exact bottom')
+        assert.ok(framing.visible, 'The final reply and review must be fully inside the transcript')
+      })
     })
-  }
 
-  it('cancels the owned process tree through the existing Background tasks control', async () => {
-    const scenario = await start('stop')
-    const pids = fixtureHostPids(root)
-    await $('button[aria-label="Open terminal"]').click()
-    const cancel = $('.supervised-task-row[data-state="running"] .supervised-task-cancel')
-    await cancel.waitForDisplayed({ timeout: 10_000 })
-    await cancel.click()
-    await expectPhase('cancelled', 'Stopped')
-    await browser.waitUntil(async () => pids.every((pid) => !alive(pid)), { timeout: 10_000 })
-    const frozen = beats()
-    await browser.pause(300)
-    assert.deepEqual(beats(), frozen)
-    assert.equal(existsSync(join(root, 'finished.txt')), false)
-    assert.equal((await $$('.msg-machine-origin').getElements()).length, 0)
-    await scenario.assertComplete()
-    await $('button[aria-label="Open terminal"]').click()
-    await openCard()
-    await expect($(`${card} .tool-command-phase[data-phase="cancelled"]`)).toBeDisplayed()
-    await parkPointer()
-    await saveAppScreenshot('foreground-shell-yield-cancelled.png')
-  })
+    for (const ending of ['failure', 'deadline'] as const) {
+      it(`retains the checkpoint and reports the ${ending} without replay`, async () => {
+        const scenario = await start(ending)
+        const pids = fixtureHostPids(root)
+        if (ending === 'failure') writeFileSync(join(root, 'release.txt'), '')
+        await scenario.waitForComplete(30_000)
+        await waitForAgentIdle(30_000)
+        await $('.msg-machine-origin .msg-origin-command-link').click()
+        await openCard()
+        await expectPhase(
+          ending === 'deadline' ? 'timed_out' : 'exited',
+          ending === 'deadline' ? 'Timed out' : 'Exit 3',
+        )
+        assert.equal(readFileSync(join(root, 'starts.txt'), 'utf8'), 'once\n')
+        assert.equal(existsSync(join(root, 'dependent.txt')), false)
+        await browser.waitUntil(async () => pids.every((pid) => !alive(pid)), { timeout: 10_000 })
+        await settleReveal()
+        await parkPointer()
+        await capture(
+          ending === 'deadline'
+            ? 'foreground-shell-yield-deadline.png'
+            : 'foreground-shell-yield-failed.png',
+        )
+      })
+    }
 
-  it('drains the adopted process tree when the isolated app quits', async () => {
-    const scenario = await start('quit')
-    const pids = fixtureHostPids(root)
-    assert.equal(pids.length, 2)
-    await scenario.assertComplete()
-    const mainPid = await browser.execute(
-      async () =>
-        (await window.api.processManager.snapshot()).processes.find((row) => row.type === 'App')
-          ?.pid ?? null,
-    )
-    assert.ok(mainPid !== null && mainPid > 1)
-    process.kill(mainPid, 'SIGTERM')
-    await browser.waitUntil(
-      async () => {
-        if (!alive(mainPid)) return true
-        try {
-          const confirm = $('#confirm-dialog')
-          if (await confirm.isDisplayed()) await confirm.$('.confirm-dialog-confirm').click()
-        } catch (error) {
-          if (!/no such window|web view not found/.test(String(error))) throw error
-        }
-        return !alive(mainPid)
-      },
-      { timeout: 30_000, interval: 100, timeoutMsg: 'isolated Copse did not finish shutdown' },
-    )
-    await browser.reloadSession()
-    await $('.prompt-input').waitForExist({ timeout: 30_000 })
-    await browser.waitUntil(async () => pids.every((pid) => !alive(pid)), { timeout: 10_000 })
-    const frozen = beats()
-    await browser.pause(300)
-    assert.deepEqual(beats(), frozen)
-    assert.equal(readFileSync(join(root, 'starts.txt'), 'utf8'), 'once\n')
-    assert.equal(existsSync(join(root, 'finished.txt')), false)
-    assert.equal(existsSync(join(root, 'dependent.txt')), false)
+    it('cancels the owned process tree through the existing Background tasks control', async () => {
+      const scenario = await start('stop')
+      const pids = fixtureHostPids(root)
+      await $('button[aria-label="Open terminal"]').click()
+      const cancel = $('.supervised-task-row[data-state="running"] .supervised-task-cancel')
+      await cancel.waitForDisplayed({ timeout: 10_000 })
+      await cancel.click()
+      await expectPhase('cancelled', 'Stopped')
+      await browser.waitUntil(async () => pids.every((pid) => !alive(pid)), { timeout: 10_000 })
+      const frozen = beats()
+      await browser.pause(300)
+      assert.deepEqual(beats(), frozen)
+      assert.equal(existsSync(join(root, 'finished.txt')), false)
+      assert.equal((await $$('.msg-machine-origin').getElements()).length, 0)
+      await scenario.assertComplete()
+      await $('button[aria-label="Open terminal"]').click()
+      await openCard()
+      await expect($(`${card} .tool-command-phase[data-phase="cancelled"]`)).toBeDisplayed()
+      await parkPointer()
+      await capture('foreground-shell-yield-cancelled.png')
+    })
+
+    it('drains the adopted process tree when the isolated app quits', async () => {
+      const scenario = await start('quit')
+      const pids = fixtureHostPids(root)
+      assert.equal(pids.length, 2)
+      await scenario.assertComplete()
+      const mainPid = await browser.execute(
+        async () =>
+          (await window.api.processManager.snapshot()).processes.find((row) => row.type === 'App')
+            ?.pid ?? null,
+      )
+      assert.ok(mainPid !== null && mainPid > 1)
+      process.kill(mainPid, 'SIGTERM')
+      await browser.waitUntil(
+        async () => {
+          if (!alive(mainPid)) return true
+          try {
+            const confirm = $('#confirm-dialog')
+            if (await confirm.isDisplayed()) await confirm.$('.confirm-dialog-confirm').click()
+          } catch (error) {
+            if (!/no such window|web view not found/.test(String(error))) throw error
+          }
+          return !alive(mainPid)
+        },
+        { timeout: 30_000, interval: 100, timeoutMsg: 'isolated Copse did not finish shutdown' },
+      )
+      await browser.reloadSession()
+      await $('.prompt-input').waitForExist({ timeout: 30_000 })
+      await browser.waitUntil(async () => pids.every((pid) => !alive(pid)), { timeout: 10_000 })
+      const frozen = beats()
+      await browser.pause(300)
+      assert.deepEqual(beats(), frozen)
+      assert.equal(readFileSync(join(root, 'starts.txt'), 'utf8'), 'once\n')
+      assert.equal(existsSync(join(root, 'finished.txt')), false)
+      assert.equal(existsSync(join(root, 'dependent.txt')), false)
+    })
   })
-})
+}
+
+yieldingCases(false)
+yieldingCases(true)

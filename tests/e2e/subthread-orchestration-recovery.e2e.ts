@@ -139,6 +139,9 @@ async function mainPid(): Promise<number> {
 
 async function restartElectron(): Promise<void> {
   const before = await mainPid()
+  // The turn host outlives the app: drop its copies of the finished scenarios
+  // too, as a restart drops the app's.
+  await browser.execute(() => window.__copseE2e?.clearMockScenarios())
   await browser.reloadSession()
   await $('.chat-row.selected').waitForExist({ timeout: 30_000 })
   const after = await mainPid()

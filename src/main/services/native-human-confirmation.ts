@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, type WebContents } from 'electron'
 import { nativeConfirmationPages } from './native-confirmation-pages.ts'
+import { confirmationPageDialog } from '../native-dialog-options.ts'
 
 const MAX_PENDING_CONFIRMATIONS = 32
 const confirmationQueues = new WeakMap<WebContents, { tail: Promise<void>; pending: number }>()
@@ -37,19 +38,14 @@ export async function confirmNativeAction(
     if (!owner || owner.isDestroyed() || !owner.isVisible()) return false
     for (const [index, page] of pages.entries()) {
       if (signal?.aborted || owner.isDestroyed()) return false
-      const finalPage = index === pages.length - 1
       const answer = await dialog.showMessageBox(owner, {
-        type: 'warning',
-        title: 'Copse permission',
-        message:
-          pages.length === 1
-            ? options.title
-            : `${options.title} (${String(index + 1)}/${String(pages.length)})`,
-        detail: page,
-        buttons: ['Deny', finalPage ? (options.approveLabel ?? 'Approve') : 'Next page'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
+        ...confirmationPageDialog({
+          title: options.title,
+          page,
+          index,
+          pages: pages.length,
+          ...(options.approveLabel !== undefined ? { approveLabel: options.approveLabel } : {}),
+        }),
         ...(signal ? { signal } : {}),
       })
       if (answer.response !== 1) return false

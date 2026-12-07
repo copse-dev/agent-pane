@@ -847,15 +847,10 @@ export class CopseMachines {
    * when Docker does not answer in a few seconds.
    */
   async quitNotice(): Promise<string | null> {
-    const docker: DockerRunner = (args) =>
-      this.deps.docker(args, { timeoutMs: QUIT_NOTICE_TIMEOUT_MS })
-    let machines: MachineStatus[]
-    try {
-      machines = await this.statusWith(docker, false)
-    } catch {
-      return null
-    }
+    // With no machine recorded there is nothing to ask Docker about.
+    if (this.list().length === 0) return null
     // A Scaleway start cut off part way, or one whose clean-up failed, may hold a VM that bills.
+    // Read from the records alone, so Docker being down does not hide it.
     const unfinished = this.list().find(
       (record) =>
         record.provider === 'scaleway' &&
@@ -863,6 +858,14 @@ export class CopseMachines {
     )
     if (unfinished !== undefined) {
       return `A Copse machine on Scaleway did not finish starting, and its server may keep billing after Copse closes. Copse deletes it when it next opens. To stop the charge without Copse, delete ${scalewayServerName(unfinished.id)} in ${unfinished.scaleway?.zone ?? 'its zone'} in Scaleway's console.`
+    }
+    const docker: DockerRunner = (args) =>
+      this.deps.docker(args, { timeoutMs: QUIT_NOTICE_TIMEOUT_MS })
+    let machines: MachineStatus[]
+    try {
+      machines = await this.statusWith(docker, false)
+    } catch {
+      return null
     }
     const first = machines.find(
       (machine) => machine.state === 'running' && machine.worker === 'running',

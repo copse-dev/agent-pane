@@ -95,14 +95,31 @@ type Send = (
   signal?: AbortSignal,
 ) => Promise<ThreadPromptResult>
 let send: Send | null = null
+let sendRefusal: (() => string | null) | null = null
+
+const NO_WINDOW = 'Open the desktop window to send a prompt.'
 
 /**
  * Where prompts to other threads go in a process with no window: the turn host
- * sends them to the app's window (\`turn-host.ts\`). The window's own sender
- * replaces it in the app.
+ * sends them to the app's window (\`turn-host.ts\`), and \`refusal\` says why it
+ * cannot now. The window's own sender replaces it in the app.
  */
-export function setThreadPromptSender(next: Send | null): void {
+export function setThreadPromptSender(
+  next: Send | null,
+  refusal: (() => string | null) | null = null,
+): void {
   send = next
+  sendRefusal = next ? refusal : null
+}
+
+/**
+ * Why a prompt to another thread cannot be sent now, or null when it can be
+ * tried. A subthread start asks this before it makes the child, so a prompt
+ * that would be refused leaves no unrun child behind.
+ */
+export function threadPromptRefusal(): string | null {
+  if (!send) return NO_WINDOW
+  return sendRefusal?.() ?? null
 }
 
 export async function sendThreadPrompt(
@@ -113,10 +130,7 @@ export async function sendThreadPrompt(
   await rejectAutomationBudgetDelegation(
     context?.threadId === command.sourceThreadId ? context : undefined,
   )
-  return (
-    send?.(command, signal) ??
-    Promise.resolve({ ok: false, error: 'Open the desktop window to send a prompt.' })
-  )
+  return send?.(command, signal) ?? Promise.resolve({ ok: false, error: NO_WINDOW })
 }
 
 const replySchema = z.tuple([
@@ -283,9 +297,13 @@ export function initThreadPrompts(win: BrowserWindow, ipcMain: IpcMain): void {
     })
   }
   send = sender
+  sendRefusal = null
   win.once('closed', () => {
     threadPromptDispatchGrants.revokeSender(rendererSenderId)
-    if (send === sender) send = null
+    if (send === sender) {
+      send = null
+      sendRefusal = null
+    }
     for (const settle of pending.values())
       settle({ ok: false, error: 'The desktop window closed.' })
     grantCommands.clear()

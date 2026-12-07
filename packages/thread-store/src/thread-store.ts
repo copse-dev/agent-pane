@@ -3423,7 +3423,12 @@ export function deleteQueuedMessage(
       invalidateKnownMessageIds(dir)
     }
     onRetired?.()
-    const next = withoutDeletedQueue(meta, deletedMessageIdsFor(dir))
+    // Read again: the spine write above was awaited, and another process may
+    // have settled this thread's metadata meanwhile (see
+    // {@link appliedSteeringMessageIds}). The copy read before that await
+    // would put its fields back.
+    const latest = readMeta(dir) ?? meta
+    const next = withoutDeletedQueue(latest, deletedMessageIdsFor(dir))
     atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(next)}\n`)
     refreshCatalogLine(projectId, threadId)
   })
@@ -3762,6 +3767,9 @@ export function updateMeta(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
+    // Read before the metadata, so the read and the write below are not parted
+    // by an await (see {@link appliedSteeringMessageIds}).
+    const applied = await appliedSteeringMessageIds(dir)
     const current = readMeta(dir)
     // updateMeta only patches an existing thread; `createThread` writes the
     // initial meta.json, so a missing base means there is nothing to patch.
@@ -3776,7 +3784,7 @@ export function updateMeta(
       ...(current.commitProductions ? { commitProductions: current.commitProductions } : {}),
       ...mergedLinksField(current, patch),
     }
-    const durable = await withoutAppliedSteering(dir, withoutDeletedQueueFromDisk(merged, dir))
+    const durable = withoutAppliedSteering(applied, withoutDeletedQueueFromDisk(merged, dir))
     atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(durable)}\n`)
     refreshCatalogLine(projectId, threadId)
   })
@@ -3829,6 +3837,8 @@ export function updateMetaOrThrow(
 ): Promise<void> {
   return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
+    // As in `updateMeta`: nothing is awaited between the read and the write.
+    const applied = await appliedSteeringMessageIds(dir)
     const current = readMeta(dir)
     if (current === null) throw new Error('Thread is not persisted yet; retry sending the message')
     const lastSettledAt = completionTimeForPatch(current, patch)
@@ -3841,7 +3851,7 @@ export function updateMetaOrThrow(
       ...(current.commitProductions ? { commitProductions: current.commitProductions } : {}),
       ...mergedLinksField(current, patch),
     }
-    const durable = await withoutAppliedSteering(dir, withoutDeletedQueueFromDisk(merged, dir))
+    const durable = withoutAppliedSteering(applied, withoutDeletedQueueFromDisk(merged, dir))
     atomicWriteFile(join(dir, META_FILE), `${JSON.stringify(durable)}\n`)
     refreshCatalogLine(projectId, threadId)
   })
@@ -4684,8 +4694,7 @@ export function appendUserSteeringReceipt(
       atomicWriteFile(join(dir, META_FILE), `${JSON.stringify({ ...current, pendingMessages })}\n`)
       refreshCatalogLine(projectId, threadId)
     }
-    const path = join(dir, 'user-steering.jsonl')
-    await appendJsonlLine(path, JSON.stringify(validated))
+    await appendJsonlLine(join(dir, STEERING_RECEIPTS_FILE), JSON.stringify(validated))
   })
 }
 
@@ -4693,7 +4702,7 @@ async function readUserSteeringReceipts(
   dir: string,
   skipInvalidLines = false,
 ): Promise<UserSteeringReceipt[]> {
-  const raw = await readOrNull(join(dir, 'user-steering.jsonl'), true)
+  const raw = await readOrNull(join(dir, STEERING_RECEIPTS_FILE), true)
   if (raw === null) return []
   return raw
     .split('\n')
@@ -4708,15 +4717,41 @@ async function readUserSteeringReceipts(
     })
 }
 
+/** Where a thread's steering delivery receipts live. */
+const STEERING_RECEIPTS_FILE = 'user-steering.jsonl'
+
+/**
+ * The notes a turn has already delivered, or the error reading them hit.
+ *
+ * A metadata write reads this *before* it reads the `meta.json` it rewrites, so
+ * nothing is awaited between that read and the write: another process writes
+ * the same file (a turn host or turn worker settling the thread it runs), and
+ * an await in between loses what it wrote, because the whole file is rewritten
+ * from the copy read first. The error is raised only when the write actually
+ * carries queued notes, as it was when this read came after the merge.
+ */
+async function appliedSteeringMessageIds(dir: string): Promise<ReadonlySet<string> | Error> {
+  // A thread with no receipts at all has nothing to filter, and this check
+  // keeps the common write free of an await altogether.
+  if (!existsSync(join(dir, STEERING_RECEIPTS_FILE))) return new Set<string>()
+  try {
+    const receipts = await readUserSteeringReceipts(dir, true)
+    return new Set(
+      receipts.filter((receipt) => receipt.state === 'applied').map((receipt) => receipt.messageId),
+    )
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error))
+  }
+}
+
 /** A late renderer autosave must not resurrect an already delivered note. */
-async function withoutAppliedSteering(dir: string, meta: ThreadMeta): Promise<ThreadMeta> {
+function withoutAppliedSteering(
+  applied: ReadonlySet<string> | Error,
+  meta: ThreadMeta,
+): ThreadMeta {
   const { nativeSteeringRunId: _nativeSteeringRunId, ...durable } = meta
   if (!durable.pendingMessages?.length) return durable
-  const applied = new Set(
-    (await readUserSteeringReceipts(dir, true))
-      .filter((receipt) => receipt.state === 'applied')
-      .map((receipt) => receipt.messageId),
-  )
+  if (applied instanceof Error) throw applied
   return {
     ...durable,
     pendingMessages: durable.pendingMessages.filter((item) => !applied.has(item.messageId)),
