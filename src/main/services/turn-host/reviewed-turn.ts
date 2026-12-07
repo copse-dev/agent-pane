@@ -22,9 +22,24 @@ export interface ReviewedTurn {
   /** Review made no text edit, so the window keeps the bubble it shows. */
   preserveOptimisticDisplay?: true | undefined
   attachments?: TranscriptAttachment[] | undefined
+  /**
+   * Main's own continuation of a turn, not a human prompt: the host runs it
+   * as main would a machine turn, under this operation and with this
+   * transcript line (`docs/plans/harness-worker-roadmap.md`, R8 step 5).
+   */
+  machine?: ReviewedMachineTurn | undefined
+}
+
+export interface ReviewedMachineTurn {
+  operationId: string
+  turnTreeId: string
+  display: string
 }
 
 const id = z.string().min(1).max(256)
+
+/** The longest transcript line a machine turn carries across the line. */
+export const MACHINE_DISPLAY_MAX = 2_000
 
 const attachmentSchema = z
   .object({
@@ -56,6 +71,9 @@ export const reviewedTurnSchema = z
     optimisticMessageId: id.optional(),
     preserveOptimisticDisplay: z.literal(true).optional(),
     attachments: z.array(attachmentSchema).max(64).optional(),
+    machine: z
+      .object({ operationId: id, turnTreeId: id, display: z.string().max(MACHINE_DISPLAY_MAX) })
+      .optional(),
   })
   .transform(
     ({
@@ -65,6 +83,7 @@ export const reviewedTurnSchema = z
       optimisticMessageId,
       preserveOptimisticDisplay,
       attachments,
+      machine,
     }): ReviewedTurn => ({
       content,
       history,
@@ -72,5 +91,6 @@ export const reviewedTurnSchema = z
       ...(optimisticMessageId !== undefined ? { optimisticMessageId } : {}),
       ...(preserveOptimisticDisplay !== undefined ? { preserveOptimisticDisplay } : {}),
       ...(attachments !== undefined ? { attachments } : {}),
+      ...(machine !== undefined ? { machine } : {}),
     }),
   )

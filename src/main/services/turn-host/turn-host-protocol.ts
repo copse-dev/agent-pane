@@ -57,7 +57,10 @@ import {
  *   thread is claimed, or `refused` with a reason, then `ended` when the turn
  *   is over. A refused turn runs in the app as before.
  * - `attach` joins the stream: every chunk and snapshot of every thread the host
- *   runs, in the order an in-process turn reaches the window.
+ *   runs, in the order an in-process turn reaches the window. An app that
+ *   sends no prompt to another thread (a client-only app) says
+ *   `threadPrompts: false`, so a host turn learns that before it makes a
+ *   subthread; an app that leaves it out sends them.
  * - `stop` aborts one thread's turn, as the Stop button does in-process.
  * - `status` asks what became of a dispatch by its operation id, for an app
  *   that lost the answer. A repeated `dispatch` of an id it has seen gets the
@@ -120,7 +123,14 @@ export type AppToHost =
       /** Keys the user leased this host for the turn, so it runs with the app away. */
       keys?: HostKeyLease | undefined
     }
-  | { t: 'attach' }
+  | {
+      t: 'attach'
+      /**
+       * False: this app does not send one thread's prompt to another (a
+       * client-only app). Left out, as an older app does, it does.
+       */
+      threadPrompts?: boolean | undefined
+    }
   | { t: 'stop'; threadId: string; reason?: 'quit' | undefined }
   /** A quit that keeps no turns: stop every turn the host runs, then say `stopped-all`. */
   | { t: 'stop-all'; reason: 'quit' }
@@ -289,7 +299,18 @@ export type HostToApp =
       capabilities?: WorkerCapabilities | undefined
     }
   | { t: 'accepted'; id: string; threadId: string }
-  | { t: 'refused'; id: string; threadId: string; reason: string }
+  | {
+      t: 'refused'
+      id: string
+      threadId: string
+      reason: string
+      /**
+       * Why, for the app to act on: `thread-busy` while another turn holds the
+       * thread. Older hosts send none, and a reader treats a code it does not
+       * know as none.
+       */
+      code?: string | undefined
+    }
   | { t: 'ended'; id: string; threadId: string; error?: string | undefined }
   | { t: 'status'; id: string; state: DispatchState }
   | { t: 'chunk'; threadId: string; chunk: StreamChunk; stamp?: TranscriptStamp | undefined }
@@ -365,7 +386,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       })
       .optional(),
   }),
-  z.object({ t: z.literal('attach') }),
+  z.object({ t: z.literal('attach'), threadPrompts: z.boolean().optional() }),
   z.object({ t: z.literal('stop'), threadId: id, reason: z.literal('quit').optional() }),
   z.object({ t: z.literal('release-agent'), id, threadId: id }),
   z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
@@ -576,7 +597,13 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     capabilities: workerCapabilitiesSchema.optional(),
   }),
   z.object({ t: z.literal('accepted'), id, threadId: id }),
-  z.object({ t: z.literal('refused'), id, threadId: id, reason: z.string().max(2_000) }),
+  z.object({
+    t: z.literal('refused'),
+    id,
+    threadId: id,
+    reason: z.string().max(2_000),
+    code: z.string().max(64).optional(),
+  }),
   z.object({ t: z.literal('ended'), id, threadId: id, error: z.string().max(4_000).optional() }),
   z.object({
     t: z.literal('status'),

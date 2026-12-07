@@ -32,6 +32,7 @@ import { ensureThreadMessages } from './thread-hydration.ts'
 import { mark as perfMark } from '../perf.ts'
 import { isAgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { sshThreadRefusal } from '@shared/ssh-thread-refused.ts'
+import { turnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 import { showToast } from '../views/toast.ts'
 import { isSubthreadPromptHeldError } from '@shared/thread-prompt.ts'
 import { markSendNowAbort } from './send-now-aborts.ts'
@@ -406,10 +407,11 @@ function dispatchAgentRunWithCharge(
     }
     holdQueuedPrompt(store, threadId, queued, charge)
   })
-  // An SSH thread's host would not take it: no turn ran, so the thread is idle
-  // again, the reason shows, and a queued prompt waits for the user.
+  // An SSH thread's host would not take it, or this window runs no turns and
+  // the turn host would not take it: no turn ran, so the thread is idle again,
+  // the reason shows, and a queued prompt waits for the user.
   const refused = (err: unknown): boolean => {
-    const reason = sshThreadRefusal(err)
+    const reason = sshThreadRefusal(err) ?? turnRefusedInWindow(err)
     if (reason === null) return false
     setThreadStatus(store, threadId, 'idle')
     syncAgentActivity(store, threadId, false)
