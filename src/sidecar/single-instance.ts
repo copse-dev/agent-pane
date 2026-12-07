@@ -239,8 +239,9 @@ function removeLockAsRead(path: string, read: LockRead): void {
 }
 
 /** Exit statuses of the probe child, by what the connection met. */
-const PROBE_REFUSED = 10
-const PROBE_MISSING = 11
+// Outside the codes Node uses for its own failures.
+const PROBE_REFUSED = 70
+const PROBE_MISSING = 71
 
 /**
  * Connect to `path` from a child process and close without a message: the
@@ -420,8 +421,27 @@ function holdProfile(
     release()
     machine.onLost?.()
   }
+  /**
+   * Whether the lock is still this process's. A lock another client wrote is
+   * lost; a lock that has gone (an outside tool removed it) is written again,
+   * and lost only if another client wrote one first; a lock that cannot be
+   * read just now (ESTALE, EIO) is left for the next check.
+   */
+  const stillOurs = (): boolean => {
+    const lock = readLock(lockPath)
+    if (lock.kind === 'link') return lock.target === target
+    if (lock.kind === 'other') return true
+    try {
+      symlinkSync(target, lockPath)
+      console.error('[single-instance] the profile lock had gone: wrote it again')
+      return true
+    } catch (error) {
+      if (hasCode(error, 'EEXIST')) return readLinkOrNull(lockPath) === target
+      throw error
+    }
+  }
   const keep = (): void => {
-    if (readLinkOrNull(lockPath) !== target) {
+    if (!stillOurs()) {
       lost()
       return
     }
@@ -439,13 +459,46 @@ function holdProfile(
       relinked = true
     }
     // The lock may have changed hands while this relinked: undo it, and go.
-    if (relinked && readLinkOrNull(lockPath) !== target) {
+    const now = readLock(lockPath)
+    if (relinked && now.kind === 'link' && now.target !== target) {
       unlinkIfStill(socketLink, listener.socketPath)
       unlinkIfStill(cookieLink, listener.cookie)
       lost()
     }
   }
   return release
+}
+
+/** How long a quit after losing the profile may take before the process exits anyway. */
+export const LOST_PROFILE_EXIT_MS = 15_000
+
+/**
+ * Leave a profile another client has taken: quit through main's handler for
+ * SIGTERM, the path for a quit nobody is there to answer, so no "still
+ * running" prompt can keep this client open on a profile it no longer holds.
+ * With no handler yet (main still starting) it exits at once, and if the quit
+ * has not finished within `graceMs` it exits then.
+ */
+export function leaveLostProfile(
+  host: {
+    emit: (signal: 'SIGTERM', name: 'SIGTERM') => boolean
+    exit: (code: number) => void
+  } = {
+    emit: (signal, name): boolean => process.emit(signal, name),
+    exit: (code): void => {
+      process.exit(code)
+    },
+  },
+  graceMs = LOST_PROFILE_EXIT_MS,
+): void {
+  if (!host.emit('SIGTERM', 'SIGTERM')) {
+    host.exit(1)
+    return
+  }
+  setTimeout(() => {
+    console.error('[single-instance] the quit did not finish: exiting')
+    host.exit(1)
+  }, graceMs).unref()
 }
 
 /**
