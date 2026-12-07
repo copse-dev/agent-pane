@@ -34,6 +34,7 @@ type CloseConfirmHandler = (req: {
   id: string
   continuesAfterQuit?: boolean
   containerRunThreads?: string[]
+  stoppingThreads?: string[]
 }) => void
 
 const responses: { id: string; confirmed: boolean }[] = []
@@ -155,6 +156,57 @@ describe('close-confirm', () => {
     clickActiveConfirmDialogCancel()
     await flush()
     assert.deepEqual(responses, [{ id: 'close-7', confirmed: false }])
+  })
+
+  it('asks only about the turns a quit stops, saying the others go on', async () => {
+    const store = createStore({
+      threads: [thread('h', 'Host chat', 'running'), thread('s', 'SSH chat', 'running')],
+    })
+    mountCloseConfirm(api, store)
+
+    emit({ id: 'close-8', continuesAfterQuit: true, stoppingThreads: ['s'] })
+    await flush()
+
+    const dialog = qsRequired<HTMLDialogElement>(document, '#confirm-dialog')
+    const detail = qsRequired(dialog, '.confirm-dialog-detail').textContent
+    assert.match(detail, /^SSH chat is mid-turn\. Closing stops the run/)
+    assert.doesNotMatch(detail, /Host chat/)
+    assert.match(detail, /Another thread keeps going in the background\.$/)
+    assert.equal(qsRequired(dialog, '.confirm-dialog-confirm').textContent, 'Close anyway')
+    clickActiveConfirmDialogCancel()
+    await flush()
+    assert.deepEqual(responses, [{ id: 'close-8', confirmed: false }])
+  })
+
+  it('says a kept container run goes on beside turns that never stop', async () => {
+    const store = createStore({
+      threads: [thread('h', 'Host chat', 'running'), thread('c', 'Fix the lint backlog')],
+    })
+    mountCloseConfirm(api, store)
+
+    emit({
+      id: 'close-9',
+      continuesAfterQuit: true,
+      containerRunThreads: ['c'],
+      stoppingThreads: [],
+    })
+    await flush()
+
+    const dialog = qsRequired<HTMLDialogElement>(document, '#confirm-dialog')
+    assert.equal(
+      qsRequired(dialog, '.confirm-dialog-message').textContent,
+      'Close Copse while a container run is going?',
+    )
+    const detail = qsRequired(dialog, '.confirm-dialog-detail').textContent
+    assert.match(
+      detail,
+      /Fix the lint backlog has a container run going\. It keeps going outside Copse/,
+    )
+    assert.match(detail, /Another thread keeps going in the background\.$/)
+    assert.doesNotMatch(detail, /Closing stops/)
+    clickActiveConfirmDialogConfirm()
+    await flush()
+    assert.deepEqual(responses, [{ id: 'close-9', confirmed: true }])
   })
 
   it('allows the close when the user confirms anyway', async () => {

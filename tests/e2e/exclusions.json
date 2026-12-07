@@ -24,6 +24,28 @@
       "lastVerified": null
     },
     {
+      "spec": "tests/e2e/client-only-main.e2e.ts",
+      "category": "platform",
+      "reason": "The spec finds the turn host by the pids in its log and checks it outlives a quit with POSIX signals (kill 0, SIGTERM), which do not carry over to Windows processes.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Main runtime and turn host maintainer",
+      "recordedOn": "2026-12-07",
+      "coverage": "The spec runs in Linux CI and macOS native runs. turn-host-link.test.ts and the sidecar smoke cover client-only placement on every platform; no successful native Windows run is claimed by this inventory.",
+      "markers": ["this.skip"],
+      "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/turn-host-background-wake.e2e.ts",
+      "category": "platform",
+      "reason": "The spec kills the app and stops the turn host and its fixture command by pid with POSIX signals, which do not carry over to Windows processes.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Main runtime and turn host maintainer",
+      "recordedOn": "2026-12-07",
+      "coverage": "The spec runs in Linux CI and macOS native runs. turn-host.test.ts covers the host recording, settling and cancelling its own background tasks on every platform; no successful native Windows run is claimed by this inventory.",
+      "markers": ["this.skip"],
+      "lastVerified": null
+    },
+    {
       "spec": "tests/e2e/acp-command-preflight.e2e.ts",
       "category": "platform",
       "reason": "The read-only executable preflight is POSIX-only; Windows retains normal agent startup. This recovery fixture uses a POSIX executable launcher.",
@@ -175,6 +197,28 @@
       "recordedOn": "2026-11-17",
       "coverage": "Ran on macOS on 2026-11-17 (passing). Linux has no violation monitor, so the verified-block retry is not offered there yet.",
       "markers": ["describe.skip"],
+      "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/copse-machine-exit-gate.e2e.ts",
+      "category": "environment",
+      "reason": "The Copse machine exit gate builds a machine image on Docker and launches the app three times (about five minutes), so it is kept out of the main e2e shards and runs in the copse-machines workflow instead. It skips itself where Docker is not available.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Copse machines and SSH worker maintainer (person assignment pending in #2719)",
+      "recordedOn": "2026-12-06",
+      "coverage": "The copse-machines workflow's exit-gate job runs it on Linux with Docker on every pull request that touches Copse machines, the SSH worker, the turn host or interrupted-turn resume, and nightly. ssh-turn-hosts.test.ts, interrupted-turn-resume.test.ts and turn-host.test.ts cover the follow, let-go and on-host continuation decisions without Docker.",
+      "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
+      "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/sidecar-client-lock.e2e.ts",
+      "category": "environment",
+      "reason": "The desktop shell's step 3 gate starts the headless sidecar, which only `npm run build:servo` emits; the main e2e shards run on the default build, which is asserted to carry no servo artifacts. It runs in the servo-mode workflow instead. It skips itself on Windows, where the profile lock is not a symlink and the shell does not start.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Desktop shell maintainer (person assignment pending in #2719)",
+      "recordedOn": "2026-12-07",
+      "coverage": "The servo-mode workflow's client-lock job runs it on Linux after `npm run build:servo` on every pull request that touches the sidecar, the profile lock, the host bundle or the turn host, and weekly. profile-lock.test.ts and single-instance.test.ts cover the lock's format, staleness, take-over and second-launch hand-over on every platform but Windows; client-only-main.e2e.ts covers main as a client of the host in the main shards.",
+      "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
       "lastVerified": null
     }
   ]

@@ -22,7 +22,7 @@
  * the real `electron` types; this module only has to agree at runtime.
  */
 import { EventEmitter } from 'node:events'
-import { homedir, tmpdir, platform } from 'node:os'
+import { homedir, hostname, tmpdir, platform } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import {
@@ -31,6 +31,14 @@ import {
   startShellLink,
   type CreateWindowMessage,
 } from '../shell-link.ts'
+import { answerMessageBoxWithoutShell, type MessageBoxAnswer } from './message-box.ts'
+import { builtSidecarVersion, sidecarAppVersion } from './app-version.ts'
+import {
+  leaveLostProfile,
+  notifyRunningInstance,
+  takeSingleInstanceLock,
+} from '../single-instance.ts'
+import { isPidAlive } from '../../main/services/exec/subprocess-kill.ts'
 
 class ShimEvent {
   defaultPrevented = false
@@ -64,7 +72,7 @@ class AppShim extends EventEmitter {
     this.name = name
   }
   getVersion(): string {
-    return process.env['npm_package_version'] ?? '0.0.0-sidecar'
+    return sidecarAppVersion(builtSidecarVersion())
   }
   getPath(name: string): string {
     const set = this.paths.get(name)
@@ -104,15 +112,72 @@ class AppShim extends EventEmitter {
     // Electron's ready event gives relative to module evaluation.
     return new Promise((resolve) => {
       setImmediate(() => {
+        // A second launch never boots: it only hands its arguments over.
+        if (this.handingOver !== null) return
         this.emit('ready')
         resolve()
       })
     })
   }
+  /** Set while a second launch hands its arguments to the client that has the profile. */
+  private handingOver: Promise<boolean> | null = null
+  /**
+   * The profile's lock, in the form Electron writes it, so the Electron app,
+   * this shell and the turn host agree whether a desktop client is open
+   * (`../single-instance.ts`). A second launch hands its arguments to the
+   * client that holds it, which brings its window forward.
+   */
   requestSingleInstanceLock(): boolean {
-    return true
+    const userData = this.getPath('userData')
+    const result = takeSingleInstanceLock(
+      userData,
+      {
+        hostname: hostname(),
+        pid: process.pid,
+        isAlive: isPidAlive,
+        // Another client took the profile while this one held it: two must
+        // not share its stores, so this one goes.
+        onLost: () => {
+          console.error('Another Copse has taken this profile over; this one is quitting.')
+          leaveLostProfile()
+        },
+      },
+      ({ argv, cwd }) => {
+        this.emit('second-instance', new ShimEvent(), argv, cwd)
+      },
+    )
+    if (result.taken) {
+      process.once('exit', result.release)
+      return true
+    }
+    if (result.elsewhere) {
+      // Not "already open": this machine cannot tell whether that one still is.
+      console.error(
+        `This profile is locked by Copse on another computer (${result.holder.hostname}, pid ${String(result.holder.pid)}). ` +
+          `Quit Copse there, or remove ${join(userData, 'SingletonLock')} if it is no longer running.`,
+      )
+      // Before main says "already open", which this machine cannot know.
+      process.exit(1)
+    }
+    this.handingOver = notifyRunningInstance(userData, {
+      cwd: process.cwd(),
+      argv: process.argv,
+    })
+    return false
   }
   quit(): void {
+    if (this.handingOver !== null) {
+      // A second launch leaves once the first has its arguments, or could not take them.
+      void this.handingOver.then((acknowledged) => {
+        if (!acknowledged) {
+          console.error(
+            'The Copse that has this profile did not answer; this launch is not opening it.',
+          )
+        }
+        process.exit(acknowledged ? 0 : 1)
+      })
+      return
+    }
     const event = new ShimEvent()
     this.emit('before-quit', event)
     if (event.defaultPrevented) return
@@ -134,6 +199,9 @@ class AppShim extends EventEmitter {
 export const app = new AppShim()
 
 // ---------------------------------------------------------------------------
+// An Electron-only child view is not a Servo-sidecar capability.
+export const WebContentsView = undefined
+
 // webContents / BrowserWindow
 
 let nextWebContentsId = 1
@@ -538,8 +606,9 @@ export const dialog = {
     Promise.resolve({ canceled: true, filePaths: [] }),
   showSaveDialog: (): Promise<{ canceled: boolean; filePath?: string }> =>
     Promise.resolve({ canceled: true }),
-  showMessageBox: (): Promise<{ response: number; checkboxChecked: boolean }> =>
-    Promise.resolve({ response: 0, checkboxChecked: false }),
+  // No OS dialog answers yet: the dialog's cancel button, never its approve one.
+  showMessageBox: (...args: unknown[]): Promise<MessageBoxAnswer> =>
+    answerMessageBoxWithoutShell(args),
   showErrorBox: (title: string, content: string): void => {
     console.error(`[electron-shim] dialog.showErrorBox: ${title}: ${content}`)
   },

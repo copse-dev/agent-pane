@@ -17,10 +17,18 @@
  * See docs/plans/tauri-servo-migration.md.
  */
 import * as esbuild from 'esbuild'
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { builtinModules } from 'node:module'
 import { resolve, basename } from 'node:path'
-import { STANDALONE_MAIN_BUNDLES } from './main-bundles.mts'
+import { z } from 'zod'
+import {
+  SIDECAR_TURN_HOST_BUNDLE,
+  STANDALONE_MAIN_BUNDLES,
+  type StandaloneMainBundle,
+} from './main-bundles.mts'
 import { MAIN_EXTERNALS } from './main-externals.mts'
+import { readShellChannels } from './lib/shell-channels.mts'
 
 const sharedAlias = {
   '@shared': resolve('./src/shared'),
@@ -31,60 +39,23 @@ if (!existsSync('dist/renderer/index.html')) {
   process.exit(1)
 }
 
+// The build's own version, which the sidecar reports as the app's so that it
+// and an Electron app of the same commit share a turn host (G3).
+const buildVersion = z
+  .object({ version: z.string().min(1) })
+  .parse(JSON.parse(readFileSync('package.json', 'utf8'))).version
+
 const define = {
+  __COPSE_SIDECAR_VERSION__: JSON.stringify(buildVersion),
   __COPSE_TEST_SCENARIOS__: 'true',
   __COPSE_BUILD_COMMIT__: JSON.stringify(null),
   __COPSE_BUILD_DIRTY__: JSON.stringify(null),
 }
 
-// The sidecar's inbound channel allowlist, generated from the preload
-// contract. Under Electron the renderer reaches only the channels the preload
-// exposes; over the WS transport any page script could open its own socket,
-// so the server must enforce the same surface or a renderer compromise would
-// escalate to every registered ipcMain channel. Extracted from the literal
-// channel names in the preload sources at build time — the same sources the
-// ws-bridge bundle is built from, so the two cannot drift.
-function extractPreloadChannels(): { invoke: string[]; send: string[] } {
-  const preloadDir = 'src/preload'
-  const invoke = new Set<string>()
-  const send = new Set<string>()
-  for (const name of readdirSync(preloadDir)) {
-    if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue
-    // The decoder window's preload is not part of the ws-bridge bundle — the
-    // prototype does not bridge that window — so its channels stay off the
-    // allowlist (fail closed). Bridging it later means adding its channels
-    // here, or the transport will reject them with 4007.
-    if (name === 'video-decoder.ts') continue
-    const source = readFileSync(resolve(preloadDir, name), 'utf8')
-    for (const match of source.matchAll(/ipcRenderer\s*\.\s*invoke\(\s*'([^']+)'/g)) {
-      invoke.add(match[1] ?? '')
-    }
-    for (const match of source.matchAll(/ipcRenderer\s*\.\s*send\(\s*'([^']+)'/g)) {
-      send.add(match[1] ?? '')
-    }
-    // A computed channel name would silently escape the allowlist; the
-    // preload only ever uses literals, so treat anything else as a build
-    // error rather than shipping a broken contract.
-    // `(?![\s'])` rather than `(?!')`: `\s*` backtracks, so a lookahead for
-    // just the quote would false-positive on multi-line literal calls.
-    for (const match of source.matchAll(/ipcRenderer\s*\.\s*(invoke|send)\(\s*(?![\s'])/g)) {
-      console.error(`non-literal ipcRenderer.${match[1] ?? ''}( channel in ${preloadDir}/${name}`)
-      process.exit(1)
-    }
-  }
-  invoke.delete('')
-  send.delete('')
-  if (invoke.size < 100) {
-    console.error(
-      `preload channel extraction found only ${String(
-        invoke.size,
-      )} invoke channels — the scanner is broken.`,
-    )
-    process.exit(1)
-  }
-  return { invoke: [...invoke].sort(), send: [...send].sort() }
-}
-const preloadChannels = extractPreloadChannels()
+// The sidecar's inbound channel allowlist: the published API manifest plus
+// the reviewed preload plumbing channels (`scripts/lib/shell-channels.mts`).
+// `scripts/lib/shell-channels.test.ts` checks it against the preload sources.
+const preloadChannels = readShellChannels()
 console.log(
   `preload contract: ${String(preloadChannels.invoke.length)} invoke + ${String(
     preloadChannels.send.length,
@@ -126,16 +97,72 @@ await esbuild.build({
 // 2. The standalone worker bundles, emitted next to the sidecar because the
 // runtime resolves them relative to its own bundle (`__dirname`). These must
 // stay electron-free, so they keep `electron` external (a stray import fails
-// at require time, same contract as build.mts).
-for (const { entry, outfile } of STANDALONE_MAIN_BUNDLES) {
-  await esbuild.build({
+// at require time, same contract as build.mts). A bundle with its own
+// externals and aliases keeps them, as build.mts builds it; the turn host is
+// the self-contained one the sidecar starts on plain Node (G4).
+let hostExternals: string[] = []
+for (const bundle of STANDALONE_MAIN_BUNDLES) {
+  const outfile = `dist/sidecar/${basename(bundle.outfile)}`
+  const own: StandaloneMainBundle =
+    outfile === SIDECAR_TURN_HOST_BUNDLE.outfile ? SIDECAR_TURN_HOST_BUNDLE : bundle
+  const alias = Object.fromEntries(
+    Object.entries(own.alias ?? {}).map(([from, to]) => [from, resolve(to)]),
+  )
+  const result = await esbuild.build({
     ...nodeOpts,
-    external: [...nodeOpts.external, 'electron'],
-    alias: sharedAlias,
-    entryPoints: [entry],
-    outfile: `dist/sidecar/${basename(outfile)}`,
+    external: own.external ? [...own.external, 'electron'] : [...nodeOpts.external, 'electron'],
+    alias: { ...sharedAlias, ...alias },
+    ...(own.logOverride ? { logOverride: own.logOverride } : {}),
+    entryPoints: [bundle.entry],
+    outfile,
+    metafile: true,
   })
+  if (outfile === SIDECAR_TURN_HOST_BUNDLE.outfile) {
+    hostExternals = Object.values(result.metafile.outputs).flatMap((output) =>
+      output.imports.filter((entry) => entry.external).map((entry) => entry.path),
+    )
+  }
 }
+
+// The turn host the sidecar starts needs nothing of the app's packaged
+// JavaScript: every package it requires at run time is one it keeps external
+// on purpose, and those load in the Node that runs this build.
+const builtins = new Set([...builtinModules, ...builtinModules.map((name) => `node:${name}`)])
+const allowed = new Set<string>([
+  ...SIDECAR_TURN_HOST_BUNDLE.external,
+  // Optional packages their users try inside a try and do without: `ws`'s
+  // speedups, and jsdom's canvas.
+  'bufferutil',
+  'utf-8-validate',
+  'canvas',
+])
+const packageOf = (specifier: string): string =>
+  specifier.startsWith('@')
+    ? specifier.split('/').slice(0, 2).join('/')
+    : (specifier.split('/')[0] ?? '')
+// The host runs on the shell's Node, where there is no Electron to require.
+if (
+  hostExternals.some((specifier) => specifier === 'electron' || specifier.startsWith('electron/'))
+) {
+  console.error(
+    `${SIDECAR_TURN_HOST_BUNDLE.outfile} requires electron, which plain Node does not have: the host must not import it.`,
+  )
+  process.exit(1)
+}
+const unexpected = hostExternals.filter(
+  (specifier) =>
+    !(builtins.has(specifier) || allowed.has(specifier) || allowed.has(packageOf(specifier))),
+)
+if (unexpected.length > 0) {
+  console.error(
+    `${SIDECAR_TURN_HOST_BUNDLE.outfile} requires ${unexpected.join(', ')} at run time — bundle them, or keep them external on purpose.`,
+  )
+  process.exit(1)
+}
+execFileSync(process.execPath, ['-e', "require('node-pty'); require('@napi-rs/keyring')"], {
+  stdio: 'inherit',
+})
+console.log(`${SIDECAR_TURN_HOST_BUNDLE.outfile} is self-contained for plain Node ✓`)
 
 // 3. The renderer-side bridge: the real preload over WebSocket.
 await esbuild.build({
