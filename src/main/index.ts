@@ -3115,7 +3115,8 @@ function handOffInterruptedTurns(targets: readonly HandOffTarget[]): void {
     execPath: process.execPath,
     workerPath: turnWorkerPath(),
     userDataPath: app.getPath('userData'),
-    appVersion: app.getVersion(),
+    // The same version the resident host is started with, Copse's own.
+    appVersion: getElectronAppVersion(),
     packaged: app.isPackaged,
     env: process.env,
     log: (line) => {

@@ -14,9 +14,10 @@
 # needs a new shim, a dependency that arrives through the lockfile. src/main
 # is deliberately NOT in the filter; it is touched by most pull requests, and
 # a job that runs on most pull requests is the thing this is trying not to be.
-# The exceptions are the profile lock and the turn host: the client-lock gate
-# below runs the host the sidecar starts on plain Node, so a change to either
-# can break the shell without touching anything else listed.
+# The exceptions are main's entry, the profile lock, the turn host and what the
+# client-lock gate below imports: it runs the host the sidecar starts on plain
+# Node and the Electron app beside it, so a change to any of them can break the
+# shell without touching anything else listed.
 #
 # The Rust shell is not built here either. That compiles Servo and takes the
 # better part of an hour; what this covers is the JavaScript half — the
@@ -40,12 +41,20 @@ on:
       - scripts/main-bundles.mts
       - scripts/main-externals.mts
       - scripts/smoke-sidecar.mts
+      - src/main/index.ts
       - src/main/profile-lock.ts
+      - src/main/services/exec/subprocess-kill.ts
+      - src/main/services/storage/copse-paths.ts
       - src/main/services/turn-host/**
       - src/preload/**
       - src/shared/tauri/**
       - src/sidecar/**
+      - tests/e2e/helpers/e2e-env.ts
+      - tests/e2e/helpers/electron-executable.ts
       - tests/e2e/helpers/headless-sidecar.ts
+      - tests/e2e/helpers/mock-scenario.ts
+      - tests/e2e/helpers/seed-config.ts
+      - tests/e2e/helpers/turn-host-processes.ts
       - tests/e2e/sidecar-client-lock.e2e.ts
   pull_request:
     paths:
@@ -57,12 +66,20 @@ on:
       - scripts/main-bundles.mts
       - scripts/main-externals.mts
       - scripts/smoke-sidecar.mts
+      - src/main/index.ts
       - src/main/profile-lock.ts
+      - src/main/services/exec/subprocess-kill.ts
+      - src/main/services/storage/copse-paths.ts
       - src/main/services/turn-host/**
       - src/preload/**
       - src/shared/tauri/**
       - src/sidecar/**
+      - tests/e2e/helpers/e2e-env.ts
+      - tests/e2e/helpers/electron-executable.ts
       - tests/e2e/helpers/headless-sidecar.ts
+      - tests/e2e/helpers/mock-scenario.ts
+      - tests/e2e/helpers/seed-config.ts
+      - tests/e2e/helpers/turn-host-processes.ts
       - tests/e2e/sidecar-client-lock.e2e.ts
   schedule:
     - cron: '23 5 * * 1'
