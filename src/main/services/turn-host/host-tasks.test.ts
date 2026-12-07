@@ -74,17 +74,21 @@ describe('HostTasks', () => {
     await supervisor.shutdown()
   })
 
-  it('answers no task for a cancel whose command is still running', async () => {
+  it('answers a cancel once the command has exited, and no task while it still runs', async () => {
     const supervisor = new TaskSupervisor({ store })
     // A stop that throws is only logged by the supervisor.
     supervisor.registerExternalCanceller('shell_process', () => {
       throw new Error('could not signal it')
     })
-    const live = new Set(['bg-stuck'])
+    const exits = new Map<string, PromiseWithResolvers<boolean>>()
     const tasks = new HostTasks(
       supervisor,
       () => null,
-      (handle) => live.has(handle),
+      (handle) => {
+        const exit = Promise.withResolvers<boolean>()
+        exits.set(handle, exit)
+        return exit.promise
+      },
     )
     const adopt = (handle: string): Promise<SupervisedTaskMeta> =>
       tasks.background.adoptRunning(
@@ -101,10 +105,26 @@ describe('HostTasks', () => {
         },
         handle,
       )
+
+    // The answer waits for the command to exit.
+    const stopping = await adopt('bg-stopping')
+    const answer: { task?: SupervisedTaskMeta | null } = {}
+    const answered = tasks.op('cancel', 'p1', stopping.taskId).then((task) => {
+      answer.task = task
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal('task' in answer, false, 'no answer while the command is exiting')
+    exits.get('bg-stopping')?.resolve(true)
+    await answered
+    assert.equal(answer.task?.state, 'cancelled')
+
+    // Still running after the kill grace: not stopped, whatever the record says.
     const stuck = await adopt('bg-stuck')
-    assert.equal(await tasks.op('cancel', 'p1', stuck.taskId), null)
-    const stopped = await adopt('bg-stopped')
-    assert.equal((await tasks.op('cancel', 'p1', stopped.taskId))?.state, 'cancelled')
+    const stuckAnswer = tasks.op('cancel', 'p1', stuck.taskId)
+    await new Promise((resolve) => setImmediate(resolve))
+    exits.get('bg-stuck')?.resolve(false)
+    assert.equal(await stuckAnswer, null)
+    assert.equal(supervisor.get('p1', stuck.taskId)?.state, 'cancelled')
     await supervisor.shutdown()
   })
 

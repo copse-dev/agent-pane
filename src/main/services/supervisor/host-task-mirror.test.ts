@@ -99,7 +99,7 @@ describe('HostTaskMirror', () => {
           reconnects += 1
           // A host that answers sends its tasks again.
           if (hostAnswers) mirror.replace([task('a1')])
-          return Promise.resolve()
+          return Promise.resolve(hostAnswers ? 'tasks' : 'no-tasks')
         },
         isAlive: () => true,
       },
@@ -135,7 +135,7 @@ describe('HostTaskMirror', () => {
     mirror.bind(() => Promise.resolve(null), {
       reconnect: () => {
         reconnects += 1
-        return Promise.resolve()
+        return Promise.resolve('no-tasks')
       },
       isAlive: (pid) => pid === 4242 && alive,
     })
@@ -147,6 +147,40 @@ describe('HostTaskMirror', () => {
     assert.equal(mirror.hasRunning(owner, 'shell_process'), false)
     assert.deepEqual(await mirror.cancelThread(owner, 'shell_process'), [])
     assert.equal(reconnects, 0)
+  })
+
+  it('lets go of a kept-aside command when the host that ran it dies while it is reached', async () => {
+    const owner = { projectId: 'p1', threadId: 't1' }
+    const mirror = new HostTaskMirror(() => undefined)
+    let alive = true
+    mirror.bind(() => Promise.resolve(null), {
+      reconnect: () => {
+        // Nothing answered, and meanwhile the host's process went.
+        alive = false
+        return Promise.resolve('no-tasks')
+      },
+      isAlive: () => alive,
+    })
+    mirror.replace([task('a1')])
+    mirror.lost(4242)
+    assert.deepEqual(await mirror.cancelThread(owner, 'shell_process'), [])
+    assert.equal(mirror.hasRunning(owner, 'shell_process'), false)
+  })
+
+  it("lets go of a thread's kept-aside commands when nothing listens for a host", async () => {
+    const owner = { projectId: 'p1', threadId: 't1' }
+    const other = { projectId: 'p1', threadId: 't2' }
+    const mirror = new HostTaskMirror(() => undefined)
+    mirror.bind(() => Promise.resolve(null), {
+      reconnect: () => Promise.resolve('no-host'),
+      // The pid was reused by another process.
+      isAlive: () => true,
+    })
+    mirror.replace([task('a1'), { ...task('b1'), threadId: 't2' }])
+    mirror.lost(4242)
+    assert.deepEqual(await mirror.cancelThread(owner, 'shell_process'), [])
+    assert.equal(mirror.hasRunning(owner, 'shell_process'), false)
+    assert.equal(mirror.hasRunning(other, 'shell_process'), true, "only this thread's")
   })
 
   it('hands out copies, so a caller cannot change what it holds', () => {

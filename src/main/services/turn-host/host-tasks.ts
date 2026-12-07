@@ -1,5 +1,5 @@
 import { isTerminalTaskState, type SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
-import { isBackgroundProcessLive } from '../exec/background-process.ts'
+import { watchBackgroundProcessExit } from '../exec/background-process.ts'
 import type { BackgroundProcessSupervisor } from '../exec/supervised-background-process.ts'
 import type { ThreadExecutionOwner } from '../thread-execution-context.ts'
 import type { EnqueueSupervisedTaskInput, TaskSupervisor } from '../supervisor/task-supervisor.ts'
@@ -32,17 +32,23 @@ export class HostTasks {
   /** Tasks the host failed itself, whose commands it then stopped. */
   private readonly abandoned = new Set<string>()
 
-  /** Whether a command's process is still running here. */
-  private readonly processLive: (handle: string, owner: ThreadExecutionOwner) => boolean
+  /** Watch a command's process exit, before it is stopped (`watchBackgroundProcessExit`). */
+  private readonly watchExit: (
+    handle: string,
+    owner: ThreadExecutionOwner,
+  ) => Promise<boolean> | null
 
   constructor(
     supervisor: HostTaskSupervisor,
     refuseAdopt: (input: EnqueueSupervisedTaskInput) => string | null = () => null,
-    processLive: (handle: string, owner: ThreadExecutionOwner) => boolean = isBackgroundProcessLive,
+    watchExit: (
+      handle: string,
+      owner: ThreadExecutionOwner,
+    ) => Promise<boolean> | null = watchBackgroundProcessExit,
   ) {
     this.supervisor = supervisor
     this.refuseAdopt = refuseAdopt
-    this.processLive = processLive
+    this.watchExit = watchExit
     const adopt: BackgroundProcessSupervisor['adoptRunning'] = async (input, handle) => {
       const refused = this.refuseAdopt(input)
       if (refused !== null) throw new Error(refused)
@@ -102,12 +108,15 @@ export class HostTasks {
     const before = this.supervisor.get(projectId, taskId)
     if (before === null) return null
     if (op === 'retry') return this.supervisor.retry(projectId, taskId)
-    const after = await this.supervisor.cancel(projectId, taskId)
-    // The supervisor records the cancel before it stops the command, and a
-    // stop that throws is only logged: a command still running was not
-    // stopped, whatever the record says, and the client must not count it so.
+    // The stop signals the command and forgets it at once, and the supervisor
+    // records the cancel before stopping it and only logs a stop that throws.
+    // A client deletes or archives the thread's checkout on this answer, so it
+    // comes once the command has exited, as the app's own stop waits, and is
+    // no task when it still runs after the kill grace.
     const handle = before.processHandleId
-    if (handle !== undefined && this.processLive(handle, before)) return null
+    const exited = handle === undefined ? null : this.watchExit(handle, before)
+    const after = await this.supervisor.cancel(projectId, taskId)
+    if (exited !== null && !(await exited)) return null
     return after
   }
 

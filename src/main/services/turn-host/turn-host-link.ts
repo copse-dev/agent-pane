@@ -276,6 +276,8 @@ export class TurnHostLink {
    * own and answers `task-op`, whatever its version.
    */
   private hostSentTasks = false
+  /** Whether the last attempt to connect found nothing listening. */
+  private nobodyListened = false
   private readonly tasksWaiters: (() => void)[] = []
   private readonly processWaiters = new Map<
     string,
@@ -373,6 +375,8 @@ export class TurnHostLink {
         if (this.connection === connection) this.lost()
       },
     )
+    // Nothing listens on the host's socket: no host is running.
+    this.nobodyListened = connection === null
     if (connection === null) return false
     this.connection = connection
     const hello = new Promise<void>((resolve) => this.helloWaiters.push(resolve))
@@ -600,11 +604,14 @@ export class TurnHostLink {
 
   /**
    * Reach the host again for its tasks, never starting one: settles once a
-   * host that answered has sent them, or once none answered.
+   * host that answered has sent them, or once none answered. Whether a host
+   * sent them (`tasks`), nothing listens on the host's socket at all
+   * (`no-host`: a live host always holds it), or neither (`no-tasks`).
    */
-  async reachTasks(): Promise<void> {
+  async reachTasks(): Promise<'tasks' | 'no-host' | 'no-tasks'> {
     await this.ensureConnected()
-    if (this.connection === null || this.hostSentTasks) return
+    if (this.connection === null) return this.nobodyListened ? 'no-host' : 'no-tasks'
+    if (this.hostSentTasks) return 'tasks'
     // A host of another version answers `attach` after `ensureConnected` settles.
     let timer: NodeJS.Timeout | undefined
     await new Promise<void>((resolve) => {
@@ -613,6 +620,12 @@ export class TurnHostLink {
       timer.unref()
     })
     clearTimeout(timer)
+    return this.tasksSent() ? 'tasks' : 'no-tasks'
+  }
+
+  /** Read after an await: `tasks` may have arrived meanwhile. */
+  private tasksSent(): boolean {
+    return this.hostSentTasks
   }
 
   /**

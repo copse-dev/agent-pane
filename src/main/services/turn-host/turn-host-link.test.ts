@@ -1168,7 +1168,7 @@ describe("TurnHostLink and the host's background tasks", () => {
     assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null, 'no line')
 
     // Reaching the host again, without starting one, brings its tasks back.
-    await line.reachTasks()
+    assert.equal(await line.reachTasks(), 'tasks')
     assert.deepEqual(snapshots, [['task-1'], ['task-1']])
     assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
   })
@@ -1191,7 +1191,7 @@ describe("TurnHostLink and the host's background tasks", () => {
       onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
     })
     assert.equal(await line.ensureConnected(), false, 'it takes no turns')
-    await line.reachTasks()
+    assert.equal(await line.reachTasks(), 'tasks')
     assert.deepEqual(snapshots, [['task-1']])
     assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
 
@@ -1199,10 +1199,16 @@ describe("TurnHostLink and the host's background tasks", () => {
     host.drop()
     await new Promise((resolve) => setImmediate(resolve))
     sendsTasks = false
-    await line.reachTasks()
+    assert.equal(await line.reachTasks(), 'no-tasks')
     const asked = host.sent.filter((message) => message.t === 'task-op').length
     assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null)
     assert.equal(host.sent.filter((message) => message.t === 'task-op').length, asked)
+
+    // Nothing listening at all: no host runs.
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    host.reachable = false
+    assert.equal(await line.reachTasks(), 'no-host')
   })
 
   it('answers null for a task op with no host, or when the line drops first', async () => {

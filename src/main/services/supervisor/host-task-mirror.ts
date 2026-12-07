@@ -12,8 +12,9 @@ export interface HostTaskLine {
   /**
    * Reach the host again, never starting one: settles once a host that
    * answered has sent its tasks (`replace`), or once none answered.
+   * `no-host` when nothing listens on the host's socket, so no host runs.
    */
-  reconnect: () => Promise<void>
+  reconnect: () => Promise<'tasks' | 'no-host' | 'no-tasks'>
   /** Whether a host process is still alive. */
   isAlive: (pid: number) => boolean
 }
@@ -46,7 +47,10 @@ export class HostTaskMirror {
   private readonly unreachable = new Map<string, UnreachableTask>()
   private readonly changed: (projectId: string) => void
   private sendOp: HostTaskOpSender = () => Promise.resolve(null)
-  private line: HostTaskLine = { reconnect: () => Promise.resolve(), isAlive: () => true }
+  private line: HostTaskLine = {
+    reconnect: () => Promise.resolve('no-tasks'),
+    isAlive: () => true,
+  }
 
   constructor(changed: (projectId: string) => void) {
     this.changed = changed
@@ -112,6 +116,12 @@ export class HostTaskMirror {
     return found
   }
 
+  private dropUnreachable(owner: { projectId: string; threadId: string }, handler: string): void {
+    for (const [id, { task }] of this.unreachable) {
+      if (runsFor(task, owner, handler)) this.unreachable.delete(id)
+    }
+  }
+
   /** One task the host changed. */
   update(task: SupervisedTaskMeta): void {
     this.tasks.set(key(task.projectId, task.taskId), structuredClone(task))
@@ -151,7 +161,8 @@ export class HostTaskMirror {
     handler: string,
   ): Promise<string[]> {
     if (this.unreachableFor(owner, handler)) {
-      await this.line.reconnect()
+      // No host listening means none runs, whatever a reused pid says.
+      if ((await this.line.reconnect()) === 'no-host') this.dropUnreachable(owner, handler)
       if (this.unreachableFor(owner, handler)) throw new Error(HOST_UNREACHABLE)
     }
     const running = this.list(owner.projectId).filter(

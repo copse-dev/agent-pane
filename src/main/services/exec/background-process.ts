@@ -720,10 +720,33 @@ export async function stopBackgroundProcessesForThread(
   return entries.map((entry) => entry.id)
 }
 
-/** Whether a thread's process is still tracked here and has not exited. */
-export function isBackgroundProcessLive(id: string, owner: ThreadExecutionOwner): boolean {
+/**
+ * Watch a thread's process exit, from before it is stopped: settles true once
+ * it has exited, or false if it still runs after the kill grace (the stop
+ * sends SIGKILL at its end), as `stopBackgroundProcessesForThread` waits. Null
+ * when there is no such process. Call it before the stop, which forgets the
+ * process at once.
+ */
+export function watchBackgroundProcessExit(
+  id: string,
+  owner: ThreadExecutionOwner,
+): Promise<boolean> | null {
   const entry = ownedProcess(id, owner)
-  return entry !== null && !entry.exited
+  if (!entry) return null
+  const gone = (): boolean =>
+    entry.exited || entry.proc.exitCode !== null || entry.proc.signalCode !== null
+  if (gone()) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timeout)
+      entry.proc.off('exit', finish)
+      entry.proc.off('close', finish)
+      resolve(gone())
+    }
+    entry.proc.once('exit', finish)
+    entry.proc.once('close', finish)
+    const timeout = setTimeout(finish, SUBPROCESS_KILL_GRACE_MS + 250)
+  })
 }
 
 export function hasBackgroundProcessesForThread(owner: ThreadExecutionOwner): boolean {

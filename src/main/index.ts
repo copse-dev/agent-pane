@@ -616,9 +616,7 @@ hostTaskCopy.bind(
   async (op, projectId, taskId) =>
     (await attachedHostLink()?.taskOp(op, projectId, taskId)) ?? null,
   {
-    reconnect: async () => {
-      await attachedHostLink()?.reachTasks()
-    },
+    reconnect: async () => (await attachedHostLink()?.reachTasks()) ?? 'no-tasks',
     isAlive: isPidAlive,
   },
 )

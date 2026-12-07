@@ -294,14 +294,17 @@ _As built:_
   turns (`stop-all`) cancels the host's running tasks too, as the app's own quit cancels its
   own.
 - **Stopping a thread's host commands.** Deleting or archiving a thread cancels its host
-  commands and waits for the host's answers. It fails, to be retried, unless the host ended
-  each task and no longer runs its process: the host answers no task for a cancel whose
-  process is still running, since the supervisor records a cancel before stopping the
-  command and only logs a stop that throws. A command that was running when the line dropped
-  is kept aside with the pid of the host that ran it, and keeps its thread busy, so archiving
-  asks first. Stopping it reaches the host again (connecting, never starting one); the tasks
-  a host sends settle what was kept aside. Once that host's process is gone the commands are
-  dropped, as they went with it (a new host fails their tasks when it starts).
+  commands and waits for the host's answers. The host answers a cancel once the command has
+  exited, waiting out the kill grace as the app's own stop does, and answers no task when it
+  still runs after that: the stop forgets the command as it signals it, and the supervisor
+  records a cancel before stopping the command and only logs a stop that throws. The delete
+  or archive fails, to be retried, unless every answer is a task that ended. A command that
+  was running when the line dropped is kept aside with the pid of the host that ran it, and
+  keeps its thread busy, so archiving asks first. Stopping it reaches the host again
+  (connecting, never starting one); the tasks a host sends settle what was kept aside. The
+  commands are dropped once that host's process is gone, or once nothing listens on the
+  host's socket (a live host always holds it), as they went with it (a new host fails their
+  tasks when it starts).
 - **Startup reconciliation.** The app's store no longer gets host tasks, so its startup
   reconciliation has none to leave alone. A new host fails the running tasks a host before it
   left, since their commands went with it. The app still answers the task calls of a host of
