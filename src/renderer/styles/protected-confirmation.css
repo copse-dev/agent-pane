@@ -52,8 +52,12 @@ pre {
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  margin: 0 0 var(--spacing-lg);
-  color: var(--text-secondary);
+  margin: 0 0 var(--spacing-md);
+  padding: var(--spacing-md);
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: var(--radius);
+  background: var(--bg-base);
+  color: var(--text-primary);
   font: var(--font-size-sm)/var(--line-height-base) var(--font-mono);
 }
 
