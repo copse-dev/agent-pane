@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, mkdtempSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,6 +20,7 @@ import {
   parseLaunchMessage,
   takeSingleInstanceLock,
   type SecondLaunch,
+  type SocketProbe,
 } from './single-instance.ts'
 
 const made: string[] = []
@@ -36,6 +46,9 @@ function machine(
   isAlive: (pid: number) => boolean
   socketParent: string
   socketCheckIntervalMs: number
+  pause: (ms: number) => void
+  probe?: (path: string) => SocketProbe
+  onLost?: () => void
 } {
   return {
     hostname: 'build-box.local',
@@ -43,7 +56,18 @@ function machine(
     isAlive: (candidate) => alive.includes(candidate),
     socketParent: profile(),
     socketCheckIntervalMs: 50,
+    pause: (): void => undefined,
   }
+}
+
+/** A lock of `pid` with socket and cookie links that agree, as a live holder leaves them. */
+function heldBy(dir: string, pid: number): string {
+  const socketDir = profile()
+  symlinkSync('their-cookie', join(socketDir, SINGLETON_COOKIE))
+  symlinkSync(`build-box.local-${String(pid)}`, join(dir, SINGLETON_LOCK))
+  symlinkSync(join(socketDir, SINGLETON_SOCKET), join(dir, SINGLETON_SOCKET))
+  symlinkSync('their-cookie', join(dir, SINGLETON_COOKIE))
+  return socketDir
 }
 
 /** Send `parts` on the holder's socket one at a time, then end, and read the answer. */
@@ -131,6 +155,60 @@ describe("the shell's single-instance lock", () => {
     symlinkSync('old-cookie', join(dir, SINGLETON_COOKIE))
     const result = take(dir, machine(4242, [4242, 77]))
     assert.equal(result.taken, true)
+    assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-4242')
+  })
+
+  it('keeps a lock whose holder could not be checked: a probe that timed out or failed', () => {
+    for (const probe of ['unknown', 'answers'] as const) {
+      const dir = profile()
+      heldBy(dir, 77)
+      const who = { ...machine(4242, [4242, 77]), probe: (): SocketProbe => probe }
+      assert.deepEqual(take(dir, who), {
+        taken: false,
+        holder: { hostname: 'build-box.local', pid: 77 },
+        elsewhere: false,
+      })
+      assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-77')
+    }
+    // Only a refused connection or a missing socket is a holder that has gone.
+    const dir = profile()
+    heldBy(dir, 77)
+    assert.equal(
+      take(dir, { ...machine(4242, [4242, 77]), probe: (): SocketProbe => 'absent' }).taken,
+      true,
+    )
+  })
+
+  it('waits once for a new holder to write its links, and counts a live pid with none as held', () => {
+    const dir = profile()
+    symlinkSync('build-box.local-77', join(dir, SINGLETON_LOCK))
+    const pauses: number[] = []
+    const who = { ...machine(4242, [4242, 77]), pause: (ms: number): void => void pauses.push(ms) }
+    assert.equal(take(dir, who).taken, false)
+    assert.equal(pauses.length, 1)
+    assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-77')
+  })
+
+  it('decides from one read: a lock that changes while it is judged is never removed', () => {
+    const dir = profile()
+    symlinkSync('build-box.local-77', join(dir, SINGLETON_LOCK))
+    const who = machine(4242, [4242, 77, 5555])
+    let raced = false
+    // While this launch waits for 77's links, the lock passes to another launch.
+    who.pause = (): void => {
+      if (raced) return
+      raced = true
+      rmSync(join(dir, SINGLETON_LOCK))
+      symlinkSync('build-box.local-5555', join(dir, SINGLETON_LOCK))
+    }
+    assert.equal(take(dir, who).taken, false)
+    assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-5555')
+  })
+
+  it('removes a lock that is not a link, which no holder writes', () => {
+    const dir = profile()
+    writeFileSync(join(dir, SINGLETON_LOCK), 'not a link')
+    assert.equal(take(dir, machine(4242)).taken, true)
     assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-4242')
   })
 
@@ -236,6 +314,48 @@ describe("the shell's single-instance lock", () => {
       assert.notEqual(readlinkSync(join(dir, SINGLETON_SOCKET)), before)
       assert.deepEqual(launches, [second])
     } finally {
+      mock.timers.reset()
+    }
+  })
+
+  it("lets the profile go, and says so, when its lock is another client's now", () => {
+    mock.timers.enable({ apis: ['setInterval'] })
+    try {
+      const dir = profile()
+      let lost = 0
+      const who = { ...machine(4242), onLost: (): void => void (lost += 1) }
+      take(dir, who)
+      rmSync(join(dir, SINGLETON_LOCK))
+      symlinkSync('build-box.local-5555', join(dir, SINGLETON_LOCK))
+      mock.timers.tick(50)
+      assert.equal(lost, 1)
+      assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-5555', 'theirs')
+      mock.timers.tick(50)
+      assert.equal(lost, 1, 'once')
+    } finally {
+      mock.timers.reset()
+    }
+  })
+
+  it('keeps running when a check fails, and recovers on a later one', async () => {
+    mock.timers.enable({ apis: ['setInterval'] })
+    const logged = mock.method(console, 'error', () => undefined)
+    try {
+      const dir = profile()
+      const who = machine(4242)
+      take(dir, who)
+      // The socket's directory goes, and so does its parent: listening again fails.
+      rmSync(who.socketParent, { recursive: true, force: true })
+      mock.timers.tick(50)
+      assert.ok(
+        logged.mock.calls.some((call) => String(call.arguments[0]).includes('could not check')),
+      )
+      mkdirSync(who.socketParent)
+      mock.timers.tick(50)
+      const second = { cwd: '/', argv: ['node', 'copse://thread/3'] }
+      assert.equal(await notifyRunningInstance(dir, second), true)
+    } finally {
+      logged.mock.restore()
       mock.timers.reset()
     }
   })

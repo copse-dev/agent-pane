@@ -127,7 +127,17 @@ class AppShim extends EventEmitter {
     const userData = this.getPath('userData')
     const result = takeSingleInstanceLock(
       userData,
-      { hostname: hostname(), pid: process.pid, isAlive: isPidAlive },
+      {
+        hostname: hostname(),
+        pid: process.pid,
+        isAlive: isPidAlive,
+        // Another client took the profile while this one held it: two must
+        // not share its stores, so this one goes.
+        onLost: () => {
+          console.error('Another Copse has taken this profile over; this one is quitting.')
+          this.quit()
+        },
+      },
       ({ argv, cwd }) => {
         this.emit('second-instance', new ShimEvent(), argv, cwd)
       },
@@ -142,8 +152,8 @@ class AppShim extends EventEmitter {
         `This profile is locked by Copse on another computer (${result.holder.hostname}, pid ${String(result.holder.pid)}). ` +
           `Quit Copse there, or remove ${join(userData, 'SingletonLock')} if it is no longer running.`,
       )
-      this.handingOver = Promise.resolve(false)
-      return false
+      // Before main says "already open", which this machine cannot know.
+      process.exit(1)
     }
     this.handingOver = notifyRunningInstance(userData, {
       cwd: process.cwd(),
