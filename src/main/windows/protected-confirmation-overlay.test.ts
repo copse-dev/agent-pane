@@ -101,6 +101,7 @@ class Owner extends EventEmitter {
 
   size: [number, number] = [360, 300]
   visible = true
+  focused = true
   destroyed = false
   constructor() {
     super()
@@ -111,6 +112,9 @@ class Owner extends EventEmitter {
   }
   isVisible(): boolean {
     return this.visible
+  }
+  isFocused(): boolean {
+    return this.focused
   }
   isDestroyed(): boolean {
     return this.destroyed
@@ -358,5 +362,14 @@ it('does not stack views and permits a fresh one-time choice after closing', asy
   clock = PROTECTED_CONFIRMATION_SETTLE_MS
   invoke(second.contents, 'decide', ['once', 1])
   assert.equal(await second.result, 'once')
+  assert.equal(owner.views.size, 0)
+})
+
+it('does not open a protected chooser over an unfocused owner', async () => {
+  const owner = new Owner()
+  owner.focused = false
+  const { showProtectedChoices } = await runtime
+  const result = await showProtectedChoices(asElectronSender(owner.webContents), request)
+  assert.equal(result, null)
   assert.equal(owner.views.size, 0)
 })
