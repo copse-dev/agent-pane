@@ -62,6 +62,19 @@ pre {
   justify-content: flex-end;
   gap: var(--spacing-sm);
 }
+.actions:has(#confirmation-choices:not([hidden])) {
+  flex-wrap: wrap;
+}
+#confirmation-choices button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#confirmation-choices:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  justify-content: flex-end;
+}
 button:focus-visible,
 input:focus-visible {
   outline: 2px solid var(--accent);

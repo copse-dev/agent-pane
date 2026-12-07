@@ -185,7 +185,10 @@ import {
 import { loadCustomTools } from './services/mcp/custom-tools-registry.ts'
 import { disposeAllAcpSessions, hasActiveAcpTurn } from './services/acp/acp-session-pool.ts'
 import { initApproval, requestApproval } from './services/approval.ts'
-import { confirmNativeApproval } from './services/native-approval-confirmation.ts'
+import {
+  chooseNativeShellApproval,
+  confirmNativeApproval,
+} from './services/native-approval-confirmation.ts'
 import { confirmNativeAction } from './services/native-human-confirmation.ts'
 import {
   setSimulatorDesktopPanelPresenter,
@@ -1367,7 +1370,13 @@ app
 
     const alertUser = createElectronUserAlertSender(win, app.dock, getFocusedMainWindow)
     setExplainerPreviewCapture(captureExplainerFrames)
-    const replayApprovals = initApproval(win, ipcMain, alertUser, confirmNativeApproval)
+    const replayApprovals = initApproval(
+      win,
+      ipcMain,
+      alertUser,
+      confirmNativeApproval,
+      chooseNativeShellApproval,
+    )
     const replayQuestions = initAskUser(win, ipcMain, alertUser)
     ipcMain.handle('agent:replay-pending-decisions', (event) => {
       assertMainFrameSender(event, win)

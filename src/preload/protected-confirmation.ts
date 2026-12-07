@@ -6,6 +6,7 @@ interface ConfirmationPage {
   page: number
   pageCount: number
   approveLabel: string
+  choices?: readonly { id: string; label: string }[]
 }
 
 interface PickerEntry {
@@ -37,7 +38,7 @@ contextBridge.exposeInMainWorld('protectedConfirmation', {
       handler(page)
     })
   },
-  decide(approved: boolean): Promise<void> {
+  decide(approved: boolean | string): Promise<void> {
     return ipcRenderer.invoke('protected-confirmation:decide', approved)
   },
   onPickerSeed(handler: (seed: PickerSeed) => void): void {

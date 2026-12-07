@@ -34,7 +34,7 @@ import {
 import { isDeferralModeActive } from './security/deferral-mode.ts'
 import { deferApproval } from './security/deferred-approval-store.ts'
 import type { UserAlertSender } from './user-alerts.ts'
-import { resolveRendererPromptTarget } from './renderer-prompt-target.ts'
+import { resolveRendererPromptTarget, type RendererPromptTarget } from './renderer-prompt-target.ts'
 import { getAgentExecutionRoot } from './execution-root.ts'
 import {
   humanDecisions,
@@ -250,6 +250,64 @@ export type ConfirmDesktopApproval = (
   proposed: ApprovalResponse,
   signal: AbortSignal,
 ) => Promise<boolean>
+
+export type ChooseDesktopApproval = (
+  sender: WebContents,
+  request: ApprovalRequest,
+  signal: AbortSignal,
+) => Promise<unknown>
+
+export function usesProtectedShellChoices(request: ApprovalRequest): boolean {
+  // Preserve special two-tier prompts unless the protected view can name their
+  // explicit persistent scope. Workspace trust has a separate workflow.
+  const supportsExistingGrant =
+    request.approveOnceLabel === undefined ||
+    (request.allowRemember === true && Boolean(request.rememberLabel && request.rememberSubject))
+  return (
+    request.type === 'shell' &&
+    request.subject === SHELL_DECISION_SUBJECT &&
+    request.workspaceTrustOffer === undefined &&
+    supportsExistingGrant
+  )
+}
+
+export function protectedShellChoices(request: ApprovalRequest): { id: string; label: string }[] {
+  if (!usesProtectedShellChoices(request)) return []
+  const choices = [{ id: 'once', label: request.approveOnceLabel ?? 'Allow once' }]
+  if (
+    request.allowTurnTreeLease === true &&
+    request.turnTreeLeaseLabel &&
+    request.turnTreeLeaseSubject
+  ) {
+    choices.push({ id: 'turn-tree', label: request.turnTreeLeaseLabel })
+  }
+  if (request.allowRemember === true && request.rememberLabel && request.rememberSubject) {
+    choices.push({ id: 'remember', label: request.rememberLabel })
+  }
+  return choices
+}
+
+export async function confirmDesktopShellChoice(
+  request: ApprovalRequest,
+  signal: AbortSignal,
+  choose: () => Promise<unknown>,
+): Promise<ApprovalResponse> {
+  if (signal.aborted || !usesProtectedShellChoices(request)) return DESKTOP_DENIED
+  try {
+    const selected = await choose()
+    signal.throwIfAborted()
+    if (!protectedShellChoices(request).some((choice) => choice.id === selected))
+      return DESKTOP_DENIED
+    return proposedDesktopApproval(
+      request,
+      true,
+      selected === 'remember',
+      selected === 'turn-tree' ? 'turn-tree' : 'once',
+    )
+  } catch {
+    return DESKTOP_DENIED
+  }
+}
 
 const DENIED: ApprovalResponse = { approved: false, remember: false }
 const DESKTOP_DENIED: ApprovalResponse = { approved: false, remember: false, resolution: 'user' }
@@ -1235,11 +1293,13 @@ export function initApproval(
   ipcMain: IpcMain,
   alertUser: UserAlertSender,
   confirmDesktopApproval: ConfirmDesktopApproval,
+  chooseDesktopApproval?: ChooseDesktopApproval,
 ): (target: object) => void {
   const pending = new Map<
     string,
     {
       request: ApprovalRequest
+      owner: RendererPromptTarget
       resolve: (response: ApprovalResponse) => void
       abort: AbortController
     }
@@ -1263,22 +1323,30 @@ export function initApproval(
       const [id, approved, remember, grantScope] = parseIpcArgs(approvalRespondSchema, rawArgs)
       const entry = pending.get(id)
       if (!entry) return
-      const proposed = proposedDesktopApproval(entry.request, approved, remember, grantScope)
+      const protectedChoice = chooseDesktopApproval && usesProtectedShellChoices(entry.request)
+      if (protectedChoice && entry.owner !== event.sender) return
       if (!approved) {
-        settle(id, proposed)
+        settle(id, DESKTOP_DENIED)
         return
       }
       if (confirming.has(id)) return
       confirming.add(id)
       let response: ApprovalResponse
       try {
-        response = await confirmDesktopProposal(
-          entry.request,
-          proposed,
-          entry.abort.signal,
-          (request, answer, signal) =>
-            confirmDesktopApproval(event.sender, request, answer, signal),
-        )
+        const signal = entry.abort.signal
+        // A positive renderer response opens the protected view; its scope
+        // proposal has no effect on the shell grant the user chooses there.
+        response = protectedChoice
+          ? await confirmDesktopShellChoice(entry.request, signal, () =>
+              chooseDesktopApproval(event.sender, entry.request, signal),
+            )
+          : await confirmDesktopProposal(
+              entry.request,
+              proposedDesktopApproval(entry.request, approved, remember, grantScope),
+              signal,
+              (request, answer, abort) =>
+                confirmDesktopApproval(event.sender, request, answer, abort),
+            )
       } finally {
         confirming.delete(id)
       }
@@ -1318,7 +1386,14 @@ export function initApproval(
           return
         }
         const send = (): void => {
-          if (!dest.isDestroyed()) dest.send('agent:approval-request', { id, threadId, ...req })
+          if (!dest.isDestroyed())
+            dest.send('agent:approval-request', {
+              id,
+              threadId,
+              ...req,
+              protectedGrantReview:
+                chooseDesktopApproval !== undefined && usesProtectedShellChoices(req),
+            })
         }
         replay.set(id, { target: dest, send })
         if (req.workspaceTrustOffer) workspaceTrustOffers.set(id, req.workspaceTrustOffer.root)
@@ -1373,6 +1448,7 @@ export function initApproval(
             : (): void => {}
         pending.set(id, {
           request: req,
+          owner: dest,
           abort: new AbortController(),
           resolve: (response) => {
             workspaceTrustOffers.delete(id)

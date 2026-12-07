@@ -2,9 +2,13 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   confirmDesktopProposal,
+  confirmDesktopShellChoice,
+  protectedShellChoices,
   proposedDesktopApproval,
   type ApprovalRequest,
 } from './approval.ts'
+
+import { SHELL_DECISION_SUBJECT } from '@shared/threads/decision-log.ts'
 
 const request: ApprovalRequest = {
   title: 'Run outside sandbox?',
@@ -78,6 +82,74 @@ describe('desktop approval IPC decision', () => {
       (
         await confirmDesktopProposal(request, proposed, new AbortController().signal, async () => {
           throw new Error('dialog closed')
+        })
+      ).approved,
+      false,
+    )
+  })
+})
+
+const shell: ApprovalRequest = {
+  ...request,
+  subject: SHELL_DECISION_SUBJECT,
+  rememberLabel: 'Remember this permission',
+  rememberSubject: 'test permission',
+  turnTreeLeaseSubject: 'echo synthetic',
+  turnTreeLeaseDefault: true,
+}
+
+describe('protected desktop shell scope', () => {
+  it('uses the explicit protected choice, not any renderer scope or lease default', async () => {
+    assert.deepEqual(
+      protectedShellChoices(shell).map((choice) => choice.id),
+      ['once', 'turn-tree', 'remember'],
+    )
+    const signal = new AbortController().signal
+    for (const [selected, remember, scope] of [
+      ['once', false, 'once'],
+      ['remember', true, 'once'],
+      ['turn-tree', false, 'turn-tree'],
+    ] as const) {
+      assert.deepEqual(await confirmDesktopShellChoice(shell, signal, async () => selected), {
+        approved: true,
+        remember,
+        grantScope: scope,
+        resolution: 'user',
+      })
+    }
+  })
+
+  it('does not offer or grant unsupported, cancelled, or off-scope choices', async () => {
+    const narrow = { ...shell, allowTurnTreeLease: false, allowRemember: false }
+    const signal = new AbortController().signal
+    assert.deepEqual(
+      protectedShellChoices(narrow).map((choice) => choice.id),
+      ['once'],
+    )
+    for (const choice of [true, 'remember', 'turn-tree', 'unknown', null]) {
+      assert.equal(
+        (await confirmDesktopShellChoice(narrow, signal, async () => choice)).approved,
+        false,
+      )
+    }
+    assert.equal(
+      (
+        await confirmDesktopShellChoice({ ...shell, type: 'mcp' }, signal, async () =>
+          assert.fail('not eligible'),
+        )
+      ).approved,
+      false,
+    )
+    assert.deepEqual(
+      protectedShellChoices({ ...shell, workspaceTrustOffer: { root: '/test/project' } }),
+      [],
+    )
+    const abort = new AbortController()
+    assert.equal(
+      (
+        await confirmDesktopShellChoice(shell, abort.signal, async () => {
+          abort.abort()
+          return 'remember'
         })
       ).approved,
       false,

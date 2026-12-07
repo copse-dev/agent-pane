@@ -3,16 +3,22 @@ import { join } from 'node:path'
 import { nativeConfirmationPages } from './native-confirmation-pages.ts'
 import { claimProtectedOverlay } from './protected-overlay-lease.ts'
 
+export interface ProtectedChoice {
+  id: string
+  label: string
+}
+
 interface ConfirmationRequest {
   title: string
   detail: string
   approveLabel?: string
+  choices?: readonly ProtectedChoice[]
 }
 
 interface PendingConfirmation {
   view: WebContentsView
   owner: BrowserWindow
-  resolve: (approved: boolean) => void
+  resolve: (selected: string | null) => void
   page: number
   pages: string[]
   request: ConfirmationRequest
@@ -33,10 +39,11 @@ function sendPage(confirmation: PendingConfirmation): void {
     page: page + 1,
     pageCount: pages.length,
     approveLabel: page === pages.length - 1 ? (request.approveLabel ?? 'Approve') : 'Next page',
+    ...(page === pages.length - 1 && request.choices ? { choices: request.choices } : {}),
   })
 }
 
-function finish(confirmation: PendingConfirmation, approved: boolean): void {
+function finish(confirmation: PendingConfirmation, selected: string | null): void {
   const id = confirmation.view.webContents.id
   if (pending.get(id) !== confirmation) return
   pending.delete(id)
@@ -46,7 +53,7 @@ function finish(confirmation: PendingConfirmation, approved: boolean): void {
     confirmation.owner.webContents.focus()
   }
   if (!confirmation.view.webContents.isDestroyed()) confirmation.view.webContents.close()
-  confirmation.resolve(approved)
+  confirmation.resolve(selected)
 }
 
 function registerHandlers(): void {
@@ -55,34 +62,61 @@ function registerHandlers(): void {
   ipcMain.handle('protected-confirmation:decide', (event, approved: unknown) => {
     const confirmation = pending.get(event.sender.id)
     if (!confirmation || event.sender !== confirmation.view.webContents) return
-    if (event.senderFrame !== event.sender.mainFrame || typeof approved !== 'boolean') return
-    if (!approved) {
-      finish(confirmation, false)
+    if (event.senderFrame !== event.sender.mainFrame) return
+    if (approved === false) {
+      finish(confirmation, null)
       return
     }
     if (confirmation.page < confirmation.pages.length - 1) {
+      if (approved !== true) return
       confirmation.page += 1
       sendPage(confirmation)
       return
     }
-    finish(confirmation, true)
+    if (confirmation.request.choices) {
+      if (
+        typeof approved !== 'string' ||
+        !confirmation.request.choices.some((choice) => choice.id === approved)
+      )
+        return
+      finish(confirmation, approved)
+    } else if (approved === true) {
+      finish(confirmation, 'approve')
+    }
   })
 }
 
 /** Main-owned decision in an isolated in-window surface. The app renderer cannot answer it. */
-export function showProtectedConfirmation(
+export async function showProtectedConfirmation(
+  sender: WebContents,
+  request: Omit<ConfirmationRequest, 'choices'>,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return (await showProtectedDecision(sender, request, signal)) === 'approve'
+}
+
+export function showProtectedChoices(
+  sender: WebContents,
+  request: ConfirmationRequest & { choices: readonly ProtectedChoice[] },
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (request.choices.length === 0) return Promise.resolve(null)
+  return showProtectedDecision(sender, request, signal)
+}
+
+function showProtectedDecision(
   sender: WebContents,
   request: ConfirmationRequest,
   signal?: AbortSignal,
-): Promise<boolean> {
-  if (signal?.aborted) return Promise.resolve(false)
+): Promise<string | null> {
+  if (signal?.aborted) return Promise.resolve(null)
   if (request.title.length > 512)
     throw new Error('The requested action is too large to confirm safely')
   const pages = nativeConfirmationPages(request.detail)
   const owner = BrowserWindow.fromWebContents(sender)
-  if (!owner || owner.isDestroyed() || !owner.isVisible()) return Promise.resolve(false)
+  if (!owner || owner.isDestroyed() || !owner.isVisible()) return Promise.resolve(null)
   const releaseOverlay = claimProtectedOverlay(owner)
-  if (!releaseOverlay) return Promise.resolve(false)
+  if (!releaseOverlay) return Promise.resolve(null)
   registerHandlers()
   const view = new WebContentsView({
     webPreferences: {
@@ -115,15 +149,15 @@ export function showProtectedConfirmation(
   view.webContents.on('will-navigate', (event) => {
     event.preventDefault()
   })
-  return new Promise<boolean>((resolve) => {
+  return new Promise<string | null>((resolve) => {
     const abort = (): void => {
-      finish(confirmation, false)
+      finish(confirmation, null)
     }
     const closed = (): void => {
-      finish(confirmation, false)
+      finish(confirmation, null)
     }
     const destroyed = (): void => {
-      finish(confirmation, false)
+      finish(confirmation, null)
     }
     const cleanup = (): void => {
       releaseOverlay()
@@ -154,7 +188,7 @@ export function showProtectedConfirmation(
     })
     const path = join(__dirname, '../renderer/protected-confirmation.html')
     void view.webContents.loadFile(path).catch(() => {
-      finish(confirmation, false)
+      finish(confirmation, null)
     })
   })
 }

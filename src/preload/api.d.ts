@@ -526,6 +526,7 @@ export interface ApiClient {
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean

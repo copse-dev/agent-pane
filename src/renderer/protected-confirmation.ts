@@ -6,6 +6,7 @@ interface ConfirmationPage {
   page: number
   pageCount: number
   approveLabel: string
+  choices?: readonly { id: string; label: string }[]
 }
 
 interface PickerEntry {
@@ -35,7 +36,7 @@ declare global {
   interface Window {
     protectedConfirmation: {
       onPage(handler: (page: ConfirmationPage) => void): void
-      decide(approved: boolean): Promise<void>
+      decide(approved: boolean | string): Promise<void>
       onPickerSeed(handler: (seed: PickerSeed) => void): void
       browse(path: string): Promise<PickerListing | null>
       choose(path: string, token?: string): Promise<PickerChoice>
@@ -67,6 +68,10 @@ const deny = required(
 const approve = required(
   document.querySelector<HTMLButtonElement>('#confirmation-approve'),
   '#confirmation-approve',
+)
+const choices = required(
+  document.querySelector<HTMLElement>('#confirmation-choices'),
+  '#confirmation-choices',
 )
 const picker = required(document.querySelector<HTMLElement>('#picker'), '#picker')
 const directory = required(
@@ -127,6 +132,19 @@ window.protectedConfirmation.onPage((page) => {
   pageLabel.textContent = `Page ${String(page.page)} of ${String(page.pageCount)}`
   pageLabel.hidden = page.pageCount === 1
   approve.textContent = page.approveLabel
+  approve.hidden = page.choices !== undefined
+  choices.hidden = page.choices === undefined
+  choices.replaceChildren()
+  for (const choice of page.choices ?? []) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = choice.id === 'once' ? 'ui-btn ui-btn-primary' : 'ui-btn ui-btn-secondary'
+    button.textContent = choice.label
+    button.addEventListener('click', () => {
+      void window.protectedConfirmation.decide(choice.id)
+    })
+    choices.append(button)
+  }
   deny.focus()
 })
 window.protectedConfirmation.onPickerSeed((seed) => {
