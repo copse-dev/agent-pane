@@ -274,6 +274,11 @@ if (!isDemo) {
     entryPoints: ['src/preload/protected-prompt.ts'],
     outfile: 'dist/preload/protected-prompt.js',
   })
+  await bundle({
+    ...nodeOpts,
+    entryPoints: ['src/preload/protected-confirmation.ts'],
+    outfile: 'dist/preload/protected-confirmation.js',
+  })
 }
 const browserOpts = {
   bundle: true,
@@ -329,6 +334,15 @@ if (!isDemo) {
     outfile: `${rendererOutDir}/protected-prompt.js`,
   })
   copyFileSync('src/renderer/protected-prompt.html', `${rendererOutDir}/protected-prompt.html`)
+  await bundle({
+    ...browserOpts,
+    entryPoints: ['src/renderer/protected-confirmation.ts'],
+    outfile: `${rendererOutDir}/protected-confirmation.js`,
+  })
+  copyFileSync(
+    'src/renderer/protected-confirmation.html',
+    `${rendererOutDir}/protected-confirmation.html`,
+  )
   await bundle({
     ...browserOpts,
     entryPoints: ['src/renderer/video/decoder.ts'],

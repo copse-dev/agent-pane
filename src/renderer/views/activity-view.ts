@@ -312,11 +312,14 @@ export function createActivityView(
       button.disabled = true
       button.dataset['answered'] = 'true'
     }
+    const protectedReview = row.approval?.protectedGrantReview === true
     const sent = sources.approvals.answerOnce(row.requestId, approved)
     status.textContent = !sent
       ? 'That request was already answered.'
       : approved
-        ? `Approved once for ${row.threadTitle}.`
+        ? protectedReview
+          ? `Permission review requested for ${row.threadTitle}.`
+          : `Approved once for ${row.threadTitle}.`
         : `Rejected for ${row.threadTitle}.`
     scheduleRender()
   }
@@ -592,6 +595,8 @@ export function createActivityView(
     const decide: HTMLElement[] = []
     if (row.state === 'needs-approval' && row.approval) {
       const title = row.approval.title
+      const approveLabel =
+        row.approval.protectedGrantReview === true ? 'Review permission' : 'Approve'
       decide.push(
         button(
           'ui-btn-secondary activity-reject',
@@ -606,11 +611,11 @@ export function createActivityView(
       const approve = button(
         'ui-btn-primary activity-approve',
         'approve',
-        'Approve',
+        approveLabel,
         () => {
           answerApproval(row, true)
         },
-        `Approve: ${title} (${row.threadTitle})`,
+        `${approveLabel}: ${title} (${row.threadTitle})`,
       )
       approve.disabled = settling
       decide.push(approve)

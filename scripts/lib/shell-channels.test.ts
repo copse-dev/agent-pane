@@ -5,7 +5,11 @@ import { describe, it } from 'node:test'
 import { readShellChannels, shellChannelsFrom, type ShellPlumbing } from './shell-channels.mts'
 
 /** Preloads the ws-bridge bundle does not carry: other windows' own preloads. */
-const OTHER_WINDOWS = new Set(['video-decoder.ts', 'protected-prompt.ts'])
+const OTHER_WINDOWS = new Set([
+  'video-decoder.ts',
+  'protected-prompt.ts',
+  'protected-confirmation.ts',
+])
 
 /** The literal channels the main window's preload sources call. */
 function preloadLiterals(): { invoke: string[]; send: string[] } {
