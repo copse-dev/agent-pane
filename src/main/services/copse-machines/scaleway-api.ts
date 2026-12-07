@@ -219,6 +219,17 @@ export class ScalewayApi {
     return id
   }
 
+  /** Security groups in this project carrying every one of `tags`. */
+  async securityGroups(tags: string[]): Promise<string[]> {
+    const query = `?per_page=100&project=${encodeURIComponent(this.projectId)}&tags=${encodeURIComponent(tags.join(','))}`
+    const parsed = await this.call(
+      z.object({ security_groups: z.array(z.object({ id: z.string() })) }),
+      'GET',
+      this.instance(`/security_groups${query}`),
+    )
+    return parsed.security_groups.map((group) => group.id)
+  }
+
   async deleteSecurityGroup(id: string): Promise<void> {
     await this.ignoreGone(
       this.call(nothing, 'DELETE', this.instance(`/security_groups/${encodeURIComponent(id)}`)),

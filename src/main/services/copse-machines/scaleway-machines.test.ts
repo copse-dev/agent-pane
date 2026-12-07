@@ -89,6 +89,23 @@ describe('Scaleway machines', () => {
     assert.equal(fake.volumes.size, 0)
   })
 
+  it('deletes a security group whose create answer was lost, by its tags', async () => {
+    const fake = fakeScaleway()
+    fake.loseAnswerOn = 'POST /security_groups'
+    const api = new ScalewayApi(credentials, fake.fetch)
+    await assert.rejects(
+      createScalewayServer(api, {
+        id: 'abcdef123456',
+        profileId: 'p1',
+        endsAt: 9_000,
+        commercialType: 'PLAY2-MICRO',
+        keys,
+      }),
+    )
+    assert.equal(fake.groups.size, 0)
+    assert.equal(fake.ips.size, 0)
+  })
+
   it('deletes its security group when a rule on it fails', async () => {
     const fake = fakeScaleway()
     fake.failOn = '/rules'
