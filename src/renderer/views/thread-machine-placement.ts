@@ -220,8 +220,8 @@ export function machineChoices(
   if (view.threadsMove === false)
     return [
       unavailable(
-        'Threads move only with background turns on',
-        'Settings → Experimental → “Run each turn in a background process”, then relaunch Copse',
+        'Threads move only with turns in the background and on hosts',
+        'Turn on “Run each turn in a background process” (Settings → Agent) and “Run an SSH project’s turns on its host” (Settings → Experimental), then relaunch Copse',
       ),
     ]
   const open = machinesToMoveTo(view.machines, now)
@@ -322,7 +322,12 @@ function placedEntries(
         })
       },
     })
-  if (machine === null || machine.state !== 'running' || unreachable.has(hostId))
+  // An older main names no machine: only one Copse could not reach offers the let-go.
+  if (
+    machine === null ||
+    (machine !== undefined && machine.state !== 'running') ||
+    unreachable.has(hostId)
+  )
     entries.push({
       label: 'Let go of the machine…',
       ...busy,
