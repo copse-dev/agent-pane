@@ -18,12 +18,6 @@ import {
 } from './helpers/seed-config.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { acceptProtectedPrompt, setComposerValue, submitComposer } from './helpers/composer.ts'
-import {
-  currentProtectedOverlayFixture,
-  protectedPromptText,
-  protectedPromptValue,
-  waitForProtectedOverlay,
-} from './helpers/protected-overlay.ts'
 import { parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 import { frameInTranscript } from './helpers/sticky-prompt.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
@@ -68,13 +62,18 @@ async function reviewHumanPrompt(action: () => Promise<void>, expectedText: stri
   if (!threadId) throw new Error('The human prompt must target the selected thread')
   const threadTitle = await $('.chat-row.selected .chat-title').getText()
   await action()
-  const fixtureDir = currentProtectedOverlayFixture()
-  await waitForProtectedOverlay(fixtureDir, 'prompt', true)
-  expect(await browser.getWindowHandles()).toEqual(handlesBefore)
-  expect(await protectedPromptValue(fixtureDir)).toBe(expectedText)
-  expect(await protectedPromptText(fixtureDir, '#protected-prompt-thread')).toBe(
-    `${threadTitle} — ${threadId}`,
+  await browser.waitUntil(
+    async () =>
+      (await browser.getWindowHandles()).some((handle) => !handlesBefore.includes(handle)),
+    { timeout: 15_000, timeoutMsg: 'Expected this human action to open protected review' },
   )
+  const reviewHandle = (await browser.getWindowHandles()).find(
+    (handle) => !handlesBefore.includes(handle),
+  )
+  if (!reviewHandle) throw new Error('The human prompt review window is missing')
+  await browser.switchToWindow(reviewHandle)
+  await expect($('#protected-prompt-text')).toHaveValue(expectedText)
+  await expect($('#protected-prompt-thread')).toHaveText(`${threadTitle} — ${threadId}`)
   await acceptProtectedPrompt(mainHandle, handlesBefore)
 }
 

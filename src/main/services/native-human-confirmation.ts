@@ -1,49 +1,60 @@
-import { type WebContents } from 'electron'
+import { BrowserWindow, dialog, type WebContents } from 'electron'
 import { nativeConfirmationPages } from './native-confirmation-pages.ts'
-import {
-  showProtectedChoices,
-  showProtectedConfirmation,
-  type ProtectedChoice,
-} from './protected-confirmation-overlay.ts'
+import { confirmationPageDialog } from '../native-dialog-options.ts'
 
 const MAX_PENDING_CONFIRMATIONS = 32
 const confirmationQueues = new WeakMap<WebContents, { tail: Promise<void>; pending: number }>()
 
-type ConfirmationOptions = { title: string; detail: string; approveLabel?: string }
+/**
+ * Existing WDIO renderer scenarios simulate native decisions. The real
+ * protected chooser is tested separately in an isolated Electron fixture.
+ * This is compiled out of release builds and cannot be set over IPC.
+ */
+export function usesNativeConfirmationTestStub(): boolean {
+  return __COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1'
+}
 
-/** A renderer request is not proof of a human decision. An isolated view owns this final step. */
-export function confirmNativeAction(
+/** A renderer request is not proof of a human decision. The OS owns this final step. */
+export async function confirmNativeAction(
   sender: WebContents,
-  options: ConfirmationOptions,
+  options: { title: string; detail: string; approveLabel?: string },
   signal?: AbortSignal,
 ): Promise<boolean> {
-  return queuedDecision(sender, options, signal, false, () =>
-    showProtectedConfirmation(sender, options, signal),
-  )
+  if (signal?.aborted) return false
+  if (options.title.length > 512) {
+    throw new Error('The requested action is too large to confirm safely')
+  }
+  const pages = nativeConfirmationPages(options.detail)
+  if (usesNativeConfirmationTestStub()) return true
+  return withNativeConfirmationQueue(sender, signal, false, async () => {
+    const owner = BrowserWindow.fromWebContents(sender)
+    if (!owner || owner.isDestroyed() || !owner.isVisible()) return false
+    for (const [index, page] of pages.entries()) {
+      if (signal?.aborted || owner.isDestroyed()) return false
+      const answer = await dialog.showMessageBox(owner, {
+        ...confirmationPageDialog({
+          title: options.title,
+          page,
+          index,
+          pages: pages.length,
+          ...(options.approveLabel !== undefined ? { approveLabel: options.approveLabel } : {}),
+        }),
+        ...(signal ? { signal } : {}),
+      })
+      if (answer.response !== 1) return false
+    }
+    return !signal?.aborted && !owner.isDestroyed()
+  })
 }
 
-export function chooseNativeAction(
+/** Share serialization with the isolated Electron shell chooser. */
+export async function withNativeConfirmationQueue<T>(
   sender: WebContents,
-  options: ConfirmationOptions & { choices: readonly ProtectedChoice[] },
-  signal: AbortSignal,
-): Promise<string | null> {
-  return queuedDecision(sender, options, signal, null, () =>
-    showProtectedChoices(sender, options, signal),
-  )
-}
-
-async function queuedDecision<T>(
-  sender: WebContents,
-  options: ConfirmationOptions,
   signal: AbortSignal | undefined,
   refusal: T,
   show: () => Promise<T>,
 ): Promise<T> {
   if (signal?.aborted) return refusal
-  if (options.title.length > 512) {
-    throw new Error('The requested action is too large to confirm safely')
-  }
-  nativeConfirmationPages(options.detail)
   let queue = confirmationQueues.get(sender)
   if (!queue) {
     queue = { tail: Promise.resolve(), pending: 0 }

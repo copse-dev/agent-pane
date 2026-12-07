@@ -1,5 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
-import { showProtectedPathPicker } from '../services/protected-path-picker.ts'
+import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { z } from 'zod'
 import { syncPluginClientApi } from '../services/plugins/plugin-client-service.ts'
 import { PLUGIN_CLIENT_API_ID } from '@copse/agent/plugins/plugin-client-api-plugin.ts'
@@ -175,11 +174,12 @@ export function registerPluginHandlers(win: BrowserWindow, registry: ToolRegistr
   })
   ipcMain.handle('plugins:add-source', async (event) => {
     assertMainFrameSender(event, win)
-    const sourcePath = await showProtectedPathPicker(win, {
+    const result = await dialog.showOpenDialog(win, {
       title: 'Add plugin',
-      kind: 'directory',
+      properties: ['openDirectory'],
     })
-    if (sourcePath) {
+    const sourcePath = result.filePaths[0]
+    if (!result.canceled && sourcePath) {
       await getPluginService().addPluginSource(sourcePath)
     }
     return { plugins: getPluginService().list() }

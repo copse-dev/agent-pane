@@ -5,7 +5,6 @@ import { awaitPendingThreadPersistence } from '../controller/persistence.ts'
 import { el, clear } from '../dom/helpers.ts'
 import { ipcErrorMessage } from '../ipc-error-message.ts'
 import { showConfirmDialog } from './confirm-dialog.ts'
-import { pickAttachmentInApp } from '../attachments/pick-attachment.ts'
 import { showContextMenu } from '../dom/context-menu.ts'
 import { paneLoadingRow } from '../dom/pane-loading.ts'
 import { paneMaximizeButton } from './pane-maximize-button.ts'
@@ -2572,10 +2571,6 @@ export function mountRoadmapPane(
     void addAttachmentFiles(files)
   })
   attachBtn.addEventListener('click', () => {
-    if (window.copseFiles?.pickAttachment) {
-      void pickAttachmentInApp().then((file) => file && addAttachmentFiles([file]))
-      return
-    }
     attachFileInput.click()
   })
   attachFileInput.addEventListener('change', () => {

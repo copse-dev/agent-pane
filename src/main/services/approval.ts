@@ -1,4 +1,4 @@
-import type { ProtectedChoice } from './protected-confirmation-overlay.ts'
+import type { ProtectedChoice } from '../windows/protected-confirmation-overlay.ts'
 import type { BrowserWindow, IpcMain, WebContents } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { AcpTurnEnded } from './acp/turn-end.ts'

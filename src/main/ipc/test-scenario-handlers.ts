@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
+import { getElectronAppVersion } from '../services/electron-app-runtime.ts'
 import { z } from 'zod'
 import { registerAllowedWorkspaceRoot } from '../services/workspace.ts'
 import {
@@ -212,7 +213,11 @@ export function registerTestScenarioHandlers(win: BrowserWindow): void {
     ipcMain.handle('test:startSshWorker', async (event, rawHostId: unknown) => {
       assertMainFrameSender(event, win)
       const hostId = parseIpcArgs(z.string().min(1).max(256), [rawHostId])
-      const deps = defaultSshWorkerDependencies(app.getVersion(), app.getPath('userData'))
+      const deps = defaultSshWorkerDependencies(
+        // The version the app's own SSH and machine turns greet the worker with.
+        getElectronAppVersion(),
+        app.getPath('userData'),
+      )
       const started = await startSshWorker(hostId, deps)
       if (started.ok) await stopSshWorkerForward(hostId, deps)
       return started

@@ -104,9 +104,6 @@ const ELECTRON_SURFACE = [
   'src/main/services/user-alerts-electron.ts',
   // Native permission confirmation is a desktop-only OS dialog adapter.
   'src/main/services/native-human-confirmation.ts',
-  // Protected confirmation and path picking render isolated Electron views.
-  'src/main/services/protected-confirmation-overlay.ts',
-  'src/main/services/protected-path-picker.ts',
   'src/main/services/plugins/plugin-browser-panel.ts',
   'src/main/services/ssh-workspace/ssh-workspace-ipc.ts',
   // DEBUG BRANCH: patches `ipcMain.handle` to time every channel. It is by

@@ -8,7 +8,7 @@ import {
   type ApprovalRequest,
 } from './approval.ts'
 
-import type { ProtectedChoice } from './protected-confirmation-overlay.ts'
+import type { ProtectedChoice } from '../windows/protected-confirmation-overlay.ts'
 import { SHELL_DECISION_SUBJECT } from '@shared/threads/decision-log.ts'
 
 const request: ApprovalRequest = {

@@ -10,6 +10,7 @@ import {
   type TurnHostConnection,
 } from './turn-host-protocol.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
+import type { LocalLineFailure } from '../local-socket.ts'
 import { createAutomationBudget } from '../automations/automation-budget.ts'
 import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
@@ -41,6 +42,7 @@ class FakeHost {
   connections = 0
   reachable = true
   pid = 4242
+  version = VERSION
   protocol = TURN_HOST_PROTOCOL
   capabilities: WorkerCapabilities | undefined = {
     roles: ['turns'],
@@ -55,8 +57,13 @@ class FakeHost {
   private current: { onClose: () => void; open: boolean } | null = null
   private listener: ((message: HostToApp) => void) | null = null
 
-  connect: TurnHostLinkDependencies['connect'] = (onMessage, onClose) => {
-    if (!this.reachable) return Promise.resolve(null)
+  /** Why a connect finds nothing while it is unreachable. */
+  failure: LocalLineFailure = 'nobody-listening'
+  connect: TurnHostLinkDependencies['connect'] = (onMessage, onClose, onFailed) => {
+    if (!this.reachable) {
+      onFailed?.(this.failure)
+      return Promise.resolve(null)
+    }
     this.connections += 1
     const line = { onClose, open: true }
     this.current = line
@@ -69,7 +76,7 @@ class FakeHost {
           queueMicrotask(() => {
             onMessage({
               t: 'hello',
-              version: VERSION,
+              version: this.version,
               protocol: this.protocol,
               pid: this.pid,
               capabilities: this.capabilities,
@@ -1103,6 +1110,124 @@ describe('TurnHostLink', () => {
       !host.sent.some((m) => m.t === 'store-write-saved'),
       'the host keeps all three for the next app',
     )
+  })
+})
+
+/** The host's background tasks (`desktop-shell-client.md`, step 2), as the app reads them. */
+describe("TurnHostLink and the host's background tasks", () => {
+  const running = {
+    taskId: 'task-1',
+    projectId: 'p1',
+    threadId: 't1',
+    handler: 'shell_process',
+    provenance: 'agent',
+    state: 'running',
+    createdAt: 1,
+    updatedAt: 1,
+    trigger: { kind: 'immediate' },
+    permissionSnapshot: {
+      capturedAt: 1,
+      autoRunSandboxCommands: true,
+      projectSandboxEnabled: false,
+    },
+    reapproveOnWake: true,
+    concurrencyClass: 'shell_process',
+    attempt: 1,
+    maxAttempts: 1,
+  } as const
+
+  it("hands the host's tasks on, and cancels one over the line", async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'attach') reply({ t: 'tasks', tasks: [running] })
+      if (message.t === 'task-op')
+        reply({ t: 'task-op-answer', id: message.id, task: { ...running, state: 'cancelled' } })
+    }
+    const snapshots: string[][] = []
+    const changes: string[] = []
+    const lost: (number | null)[] = []
+    const { link: line } = link(host, {
+      onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
+      onHostTask: (task) => changes.push(`${task.taskId} ${task.state}`),
+      onHostTasksLost: (hostPid) => lost.push(hostPid),
+    })
+    assert.equal(await line.ensureConnected(), true)
+    assert.deepEqual(snapshots, [['task-1']])
+    host.say({ t: 'task', task: { ...running, state: 'completed' } })
+    assert.deepEqual(changes, ['task-1 completed'])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+    const asked = host.sent.find((message) => message.t === 'task-op')
+    assert.deepEqual(asked, {
+      t: 'task-op',
+      id: 'op-1',
+      op: 'cancel',
+      projectId: 'p1',
+      taskId: 'task-1',
+    })
+    // A line that drops says so, with the host that was on it, and leaves
+    // nothing the window could cancel.
+    assert.deepEqual(lost, [])
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(lost, [4242])
+    assert.deepEqual(snapshots, [['task-1']])
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null, 'no line')
+
+    // Reaching the host again, without starting one, brings its tasks back.
+    assert.equal(await line.reachTasks(), 'tasks')
+    assert.deepEqual(snapshots, [['task-1'], ['task-1']])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+  })
+
+  it('cancels through a retiring host of another version that sent its tasks', async () => {
+    const host = new FakeHost()
+    host.version = '0.0.1-older'
+    host.answersAttach = false
+    let sendsTasks = true
+    host.respond = (message, reply): void => {
+      if (message.t === 'attach') {
+        if (sendsTasks) reply({ t: 'tasks', tasks: [running] })
+        reply({ t: 'attached' })
+      }
+      if (message.t === 'task-op')
+        reply({ t: 'task-op-answer', id: message.id, task: { ...running, state: 'cancelled' } })
+    }
+    const snapshots: string[][] = []
+    const { link: line } = link(host, {
+      onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
+    })
+    assert.equal(await line.ensureConnected(), false, 'it takes no turns')
+    assert.equal(await line.reachTasks(), 'tasks')
+    assert.deepEqual(snapshots, [['task-1']])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+
+    // One that never sent tasks is asked nothing it may not know.
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    sendsTasks = false
+    assert.equal(await line.reachTasks(), 'no-tasks')
+    const asked = host.sent.filter((message) => message.t === 'task-op').length
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null)
+    assert.equal(host.sent.filter((message) => message.t === 'task-op').length, asked)
+
+    // Nothing listening at all: no host runs.
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    host.reachable = false
+    assert.equal(await line.reachTasks(), 'no-host')
+    // A connect that failed otherwise, as on a full backlog, says nothing of a host.
+    host.failure = 'error'
+    assert.equal(await line.reachTasks(), 'no-tasks')
+  })
+
+  it('answers null for a task op with no host, or when the line drops first', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host)
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null, 'no host on the line')
+    assert.equal(await line.ensureConnected(), true)
+    const asked = line.taskOp('cancel', 'p1', 'task-1')
+    host.drop()
+    assert.equal(await asked, null)
   })
 })
 

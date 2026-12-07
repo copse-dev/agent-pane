@@ -1,5 +1,4 @@
-import { BrowserWindow, ipcMain, webContents, type WebContents } from 'electron'
-import { showProtectedPathPicker } from '../services/protected-path-picker.ts'
+import { BrowserWindow, dialog, ipcMain, webContents, type WebContents } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import { browserPartitionForContents } from '../windows/browser-web-contents.ts'
@@ -82,12 +81,12 @@ export function registerBrowserShareHandlers(win: BrowserWindow): void {
     return await exportBrowserPagePdf(
       contents,
       async (defaultFilename) => {
-        return showProtectedPathPicker(win, {
+        const result = await dialog.showSaveDialog(win, {
           title: 'Export PDF',
           defaultPath: defaultFilename,
-          kind: 'save',
-          extension: 'pdf',
+          filters: [{ name: 'PDF', extensions: ['pdf'] }],
         })
+        return result.canceled || !result.filePath ? null : result.filePath
       },
       async (filePath, data) => {
         await writeFile(filePath, data)
@@ -100,12 +99,12 @@ export function registerBrowserShareHandlers(win: BrowserWindow): void {
     return await exportBrowserPageHtml(
       contents,
       async (defaultFilename) => {
-        return showProtectedPathPicker(win, {
+        const result = await dialog.showSaveDialog(win, {
           title: 'Download page',
           defaultPath: defaultFilename,
-          kind: 'save',
-          extension: 'html',
+          filters: [{ name: 'HTML document', extensions: ['html'] }],
         })
+        return result.canceled || !result.filePath ? null : result.filePath
       },
       async (filePath, body) => {
         await writeFile(filePath, body, 'utf8')
@@ -129,12 +128,12 @@ export function registerBrowserShareHandlers(win: BrowserWindow): void {
     return await exportCanvasArtefact(
       artefact,
       async (defaultFilename) => {
-        return showProtectedPathPicker(win, {
+        const result = await dialog.showSaveDialog(win, {
           title: 'Download canvas',
           defaultPath: defaultFilename,
-          kind: 'save',
-          extension: 'html',
+          filters: [{ name: 'HTML document', extensions: ['html'] }],
         })
+        return result.canceled || !result.filePath ? null : result.filePath
       },
       async (filePath, body) => {
         await writeFile(filePath, body, 'utf8')

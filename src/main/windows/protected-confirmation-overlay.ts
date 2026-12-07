@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain, WebContentsView, type Session, type WebContents } from 'electron'
 import { join } from 'node:path'
-import { nativeConfirmationPages } from './native-confirmation-pages.ts'
-import { ConfirmationPresentation } from './protected-confirmation-gate.ts'
+import { nativeConfirmationPages } from '../services/native-confirmation-pages.ts'
+import { ConfirmationPresentation } from '../services/protected-confirmation-gate.ts'
 import { claimProtectedOverlay } from './protected-overlay-lease.ts'
 
 export interface ProtectedChoice {
@@ -13,9 +13,10 @@ export interface ProtectedChoice {
 interface ConfirmationRequest {
   title: string
   detail: string
-  approveLabel?: string
-  choices?: readonly ProtectedChoice[]
+  choices: readonly ProtectedChoice[]
 }
+
+const PRESENTATION_TIMEOUT_MS = 10_000
 
 interface PendingConfirmation {
   view: WebContentsView
@@ -24,6 +25,7 @@ interface PendingConfirmation {
   page: number
   pages: string[]
   presentation: ConfirmationPresentation
+  presentationTimer: ReturnType<typeof setTimeout>
   request: ConfirmationRequest
   signal?: AbortSignal
   cleanup: () => void
@@ -37,13 +39,17 @@ function sendPage(confirmation: PendingConfirmation): void {
   const { view, page, pages, request } = confirmation
   if (view.webContents.isDestroyed()) return
   confirmation.presentation.reset(page + 1)
+  clearTimeout(confirmation.presentationTimer)
+  confirmation.presentationTimer = setTimeout(() => {
+    finish(confirmation, null)
+  }, PRESENTATION_TIMEOUT_MS)
   view.webContents.send('protected-confirmation:page', {
     title: request.title,
     detail: pages[page],
     page: page + 1,
     pageCount: pages.length,
-    approveLabel: page === pages.length - 1 ? (request.approveLabel ?? 'Approve') : 'Next page',
-    ...(page === pages.length - 1 && request.choices ? { choices: request.choices } : {}),
+    approveLabel: page === pages.length - 1 ? 'Approve' : 'Next page',
+    ...(page === pages.length - 1 ? { choices: request.choices } : {}),
   })
 }
 
@@ -51,13 +57,20 @@ function finish(confirmation: PendingConfirmation, selected: string | null): voi
   const id = confirmation.view.webContents.id
   if (pending.get(id) !== confirmation) return
   pending.delete(id)
+  clearTimeout(confirmation.presentationTimer)
   confirmation.cleanup()
-  if (!confirmation.owner.isDestroyed()) {
-    confirmation.owner.contentView.removeChildView(confirmation.view)
-    confirmation.owner.webContents.focus()
+  try {
+    if (!confirmation.owner.isDestroyed()) {
+      confirmation.owner.contentView.removeChildView(confirmation.view)
+      confirmation.owner.webContents.focus()
+    }
+  } finally {
+    try {
+      if (!confirmation.view.webContents.isDestroyed()) confirmation.view.webContents.close()
+    } finally {
+      confirmation.resolve(selected)
+    }
   }
-  if (!confirmation.view.webContents.isDestroyed()) confirmation.view.webContents.close()
-  confirmation.resolve(selected)
 }
 
 function registerHandlers(): void {
@@ -73,7 +86,9 @@ function registerHandlers(): void {
       !event.sender.isFocused()
     )
       return false
-    return confirmation.presentation.acknowledge(page)
+    const acknowledged = confirmation.presentation.acknowledge(page)
+    if (acknowledged) clearTimeout(confirmation.presentationTimer)
+    return acknowledged
   })
   ipcMain.handle('protected-confirmation:decide', (event, approved: unknown, page: unknown) => {
     const confirmation = pending.get(event.sender.id)
@@ -95,31 +110,18 @@ function registerHandlers(): void {
       sendPage(confirmation)
       return
     }
-    if (confirmation.request.choices) {
-      if (
-        typeof approved !== 'string' ||
-        !confirmation.request.choices.some((choice) => choice.id === approved)
-      )
-        return
-      finish(confirmation, approved)
-    } else if (approved === true) {
-      finish(confirmation, 'approve')
-    }
+    if (
+      typeof approved !== 'string' ||
+      !confirmation.request.choices.some((choice) => choice.id === approved)
+    )
+      return
+    finish(confirmation, approved)
   })
-}
-
-/** Main-owned decision in an isolated in-window surface. The app renderer cannot answer it. */
-export async function showProtectedConfirmation(
-  sender: WebContents,
-  request: Omit<ConfirmationRequest, 'choices'>,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  return (await showProtectedDecision(sender, request, signal)) === 'approve'
 }
 
 export function showProtectedChoices(
   sender: WebContents,
-  request: ConfirmationRequest & { choices: readonly ProtectedChoice[] },
+  request: ConfirmationRequest,
   signal?: AbortSignal,
 ): Promise<string | null> {
   if (request.choices.length === 0) return Promise.resolve(null)
@@ -198,6 +200,7 @@ function showProtectedDecision(
       page: 0,
       pages,
       presentation: new ConfirmationPresentation(),
+      presentationTimer: setTimeout(abort, PRESENTATION_TIMEOUT_MS),
       request,
       cleanup,
       ...(signal ? { signal } : {}),

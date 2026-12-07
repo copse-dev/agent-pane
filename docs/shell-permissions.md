@@ -26,13 +26,13 @@ neither supplies OS containment when the sandbox is absent.
 
 The renderer is not a trusted witness to a human click. For desktop approval prompts, its
 `approval:respond` message is a proposal; main retains the original request and requires a
-separate confirmation in an isolated, main-owned WebContentsView before accepting an approval or remembered grant. Main also asks
-for that protected confirmation before renderer-initiated changes to security settings, project roots,
+separate OS-owned confirmation before accepting an approval or remembered grant. Main also asks
+for OS confirmation before renderer-initiated changes to security settings, project roots,
 workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,
-GitHub PR writes, and renderer-supplied system-browser links. Denial, cancellation,
+GitHub PR writes, and renderer-supplied system-browser links. Native denial, cancellation,
 missing windows, and dialog errors fail closed.
 Project MCP server definitions are pinned to the exact configuration the user reviewed;
-changes leave those servers inert until a new protected confirmation.
+changes leave those servers inert until a new OS confirmation.
 Project stdio servers start inside the enforcing project sandbox and fail closed if it is
 unavailable. Their configured environment is applied after the sandbox starts. External
 agents do not receive those stdio definitions for direct launch.
@@ -275,6 +275,11 @@ uses the existing confirmation and the normal login shell on approval. Linux ret
 existing confirmation: its current writable sandbox can leave temporary mount points in the
 checkout while a terminal stays open. The existing prompts also apply to remote and other
 full-access terminals.
+
+On Electron, eligible shell requests open **Review permission** in chat or Activity. Choose the
+grant only in the isolated decision view: deny, allow once, or the explicitly offered task or
+saved scope. If the protected view cannot name every existing option, the existing prompt stays in
+place. Other approvals, file pickers and the separate desktop shell keep their existing flows.
 
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client

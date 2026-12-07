@@ -134,10 +134,6 @@ if (process.env.COPSE_E2E_NATIVE_ALERTS) {
   require('./native-alerts-fixture.cjs').install(process.env.COPSE_E2E_NATIVE_ALERTS)
 }
 
-if (process.env.COPSE_E2E === '1' && process.env.COPSE_E2E_PROTECTED_OVERLAY) {
-  require('./protected-overlay-fixture.cjs').install(process.env.COPSE_E2E_PROTECTED_OVERLAY)
-}
-
 // Delay only the committed lookup at Electron's existing IPC dependency boundary.
 if (process.env.COPSE_E2E === '1' && process.env.COPSE_E2E_GIT_COMMITTED_BARRIER) {
   require('./git-committed-barrier-fixture.cjs').install(

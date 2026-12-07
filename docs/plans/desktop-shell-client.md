@@ -272,6 +272,59 @@ reconciliation with a live host. `foreground-shell-yield` passes with the host o
 e2e starts a background command from a host turn, kills the app, relaunches, and sees the
 command's completion wake the thread once.
 
+_As built:_
+
+- **The host's own supervisor.** The host's process-wide task supervisor
+  (`useTurnHostTaskStore`) keeps its records in `host-tasks/` beside each project's `tasks/`,
+  so neither the app's supervisor nor the host's loads, settles or compacts the other's. A host
+  turn's background command, its native workers and their completion wakes are recorded and
+  settled there (`host-tasks.ts`). A command that ends while no app is attached settles at
+  once, and the host starts its thread's wake; the wake's own approval, if it needs one,
+  waits for the next app. A retiring host that fails its tasks past its limit wakes nobody
+  for the commands it then stops.
+- **Clients read and cancel through the line.** On attach the host sends the tasks it holds
+  that have not finished, and those that failed (`tasks`, before `attached`, read and sent in
+  one step), then each change (`task`). A host that could not load its tasks sends an empty
+  `tasks`: each command's task loads them first, so it runs none. A failed task stays in the
+  Background tasks control until the store compacts it, as the app's own do, even when it
+  failed while no app was attached. The app keeps a copy (`host-task-mirror.ts`) that the
+  control lists beside the app's own tasks, and drops it when the line drops. Cancel and
+  Resume on a host task go back as `task-op`, to any host on the line that sent its tasks,
+  including one of an earlier version retiring while its commands run. A quit that keeps no
+  turns (`stop-all`) cancels the host's running tasks too, as the app's own quit cancels its
+  own.
+- **Stopping a thread's host commands.** Deleting or archiving a thread cancels its host
+  commands and waits for the host's answers. The host answers a cancel once the command has
+  exited, waiting out the kill grace as the app's own stop does, and answers no task when it
+  still runs after that: the stop forgets the command as it signals it, and the supervisor
+  records a cancel before stopping the command and only logs a stop that throws. The delete
+  or archive fails, to be retried, unless every answer is a task that ended. A command that
+  was running when the line dropped is kept aside with the pid of the host that ran it, and
+  keeps its thread busy, so archiving asks first. Stopping it reaches the host again
+  (connecting, never starting one); the tasks a host sends settle what was kept aside. The
+  commands are dropped once that host's process is gone, or once nothing listens on the
+  host's socket (a live host always holds it), as they went with it (a new host fails their
+  tasks when it starts).
+- **Startup reconciliation.** The app's store no longer gets host tasks, so its startup
+  reconciliation has none to leave alone. A new host fails the running tasks a host before it
+  left, since their commands went with it. The app still answers the task calls of a host of
+  an earlier version (`host-task-records.ts`), as one retiring after an update hands its
+  commands over, and still asks a live host about the tasks it recorded for one. The other
+  way does not hold: after a downgrade, an older app cannot see or cancel the tasks a newer
+  host records, since it does not know the `tasks` and `task` messages and drops them. Those
+  commands still settle and wake in the host.
+- **Native workers.** A host turn's read-only and isolated workers are recorded by the host's
+  supervisor too, so their rows show in the window and cancelling one reaches the host
+  (`local-turn-worker.md` H6, "Native worker tasks").
+- **SSH hosts and schedules.** An SSH host's worker still refuses to leave a command in the
+  background. A scheduled run the host fires while no app is attached is still refused one
+  when it adopts it, as before; with an app attached it may leave one running.
+- **e2e.** `foreground-shell-yield` runs its cases in the app and again with the host on, and
+  `turn-host-background-wake` kills the app while a host turn's background command runs and
+  finishes the command with no app. It checks that the host's store records the task
+  completed and that the host starts the wake before the relaunch, then that the relaunched
+  app shows one wake and one reply, with the command started once.
+
 ### 3. One client per profile, and a host without Electron
 
 - The sidecar takes the profile's `SingletonLock` in the form Electron writes, so the
@@ -290,6 +343,81 @@ _Exit gate:_ unit tests for the lock's format and staleness. An integration test
 headless sidecar (no Rust, `TAURI_SHELL` unset), which starts the host on plain Node and runs
 a mock turn there; then an Electron e2e on the same profile attaches to that host, follows
 the thread, and is refused a second client while the sidecar holds the lock.
+
+_As built:_
+
+- **The lock.** `src/main/profile-lock.ts` reads the lock in Electron's POSIX form: a
+  `SingletonLock` symlink to `<hostname>-<pid>`, the pid after the last dash. A profile is
+  free with no link, held by a live process of this machine, stale when that process is gone
+  or the link names nobody, and another machine's when it names another host, which this one
+  cannot check and the sidecar does not take. `host-schedules.ts` asks it whether an app is
+  open (a live holder of this machine), so a host leaves schedules to the shell as it does to
+  the Electron app.
+- **The sidecar takes it** (`src/sidecar/single-instance.ts`), through the shim's
+  `requestSingleInstanceLock`, so main's own single-instance code runs unchanged. It listens
+  on Chromium's second-launch socket first, then writes the lock and reads it back, then
+  points `SingletonSocket` at its socket, in a private temporary directory that holds
+  `SingletonCookie`, the same cookie the profile links to. A second Electron launch connects
+  there and sends `START`, its directory and its arguments, then closes its side; the
+  sidecar reads to that end, answers `ACK` and raises `second-instance` in main, which
+  brings its window back (the shell's to do) and takes any thread link. A message too long
+  to be a launch is answered `ACK` and dropped, since a launch that hears nothing may kill
+  the holder for hung. A second sidecar does what a second Electron launch does: it sends
+  its launch to the holder and quits, printing "Copse is already open on this profile.", or
+  exits non-zero when the holder does not answer.
+- **Taking a lock over.** The sidecar takes over, once, a lock whose holder of this machine
+  is gone, and one that names a live process of this machine whose socket refuses the
+  connection or is not there: a pid a crash left and an unrelated process now has. That
+  check connects from a short child process, since the lock is taken synchronously, and
+  only an explicit refusal or a missing socket counts: a check that fails or times out, a
+  live holder whose socket links are still missing after a quarter of a second (one that
+  has just written its lock), or a socket that answers without the profile's cookie, all
+  count as held. Each decision and the removal it leads to come from one read of the lock;
+  a takeover removes only the lock it read, and the socket and cookie links only if they
+  still lead where they did, so two launches that find the same stale lock never remove
+  each other's. A lock from another machine is never taken: the sidecar says whose it is
+  and exits non-zero before main says anything. The windowed shell must show that message
+  itself (step 5), since a sidecar's stderr is not a window. On exit the sidecar removes
+  only the links that are still its own. One case is taken over that should not be: a live
+  Electron app whose socket directory a temp cleaner has removed refuses nothing, so the
+  sidecar finds the socket missing and takes the profile, and the two then share it until
+  one quits. Telling that app from a reused pid needs the holder's executable, which
+  Chromium checks and the sidecar does not yet.
+- **Keeping the socket.** Serving the socket is required, not a courtesy: an Electron launch
+  that cannot reach it checks whether the lock's pid is a Chrome process, finds the
+  sidecar's Node, and takes the profile as orphaned, running as a second client. So the
+  sidecar listens before it writes the lock, and fails to take the lock if its socket is
+  not there. Every ten seconds it checks that its socket and the profile's links are still
+  there, and listens again or relinks when a temp cleaner has removed them; a check that
+  fails is logged and tried again at the next. A lock that has gone is written again; a
+  lock that cannot be read just now is left for the next check. A check that finds the
+  lock is another client's now (it relinked just as the lock changed hands, or another
+  launch took the lock over) lets the profile go and quits the sidecar through main's
+  SIGTERM handler, the quit nobody is there to answer, so no "still running" prompt keeps
+  it open; if that quit has not finished in fifteen seconds, it exits. Two
+  gaps remain: the moment at startup between the lock and the socket link (milliseconds),
+  and up to ten seconds after a cleaner removes the socket. A launch in either is not
+  refused.
+- **Windows.** The sidecar refuses to start there (`supported-platform.ts`) and says to open
+  the Copse app instead.
+- **Version.** The sidecar reports the version of the tree it was built from
+  (`__COPSE_SIDECAR_VERSION__`), and an unpackaged Electron app now launches and greets the
+  host with Copse's version, not Electron's, so the two attach to each other's host rather
+  than retiring it.
+- **The host on plain Node.** `build:servo` bundles `dist/sidecar/turn-host.js` from the host
+  entry with only the native and optional modules external
+  (`SIDECAR_TURN_HOST_BUNDLE`), checks the bundle's imports from esbuild's metafile against
+  that list, and loads node-pty and the keyring under plain Node. Both are Node-API modules,
+  so the copies Electron uses load in Node unchanged; the sandbox runtime is JavaScript. The
+  sidecar starts the host with its own Node, the shell's.
+- **The gate.** `tests/e2e/sidecar-client-lock.e2e.ts` seeds a profile with the Electron app,
+  quits it, starts the headless sidecar and sends a scripted turn over its WebSocket as the
+  webview would. The host runs it on plain Node from the sidecar's bundle and holds it. An
+  Electron launch on the profile is refused and hands its launch to the sidecar; the sidecar
+  quits, and the Electron app attaches to the same host, which neither retires nor is
+  replaced, and shows the turn finish once. It needs a servo build, so it runs in the
+  servo-mode workflow's `client-lock` job rather than the main shards, and skips on Windows.
+  Protected prompt review is off in it: its window is the shell's to open (step 4).
 
 ### 4. Native pieces in the shell
 

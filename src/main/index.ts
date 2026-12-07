@@ -1,6 +1,7 @@
 import { initClientActions } from './services/clients/client-action-ipc.ts'
 import './disable-brotli-decoding.ts' // MUST be first — see the module
 import { stopAllForegroundShellProcesses } from './services/exec/foreground-shell-process.ts'
+import { isPidAlive } from './services/exec/subprocess-kill.ts'
 import {
   continuesTurnsAfterQuit,
   everyTurnHandsOff,
@@ -89,6 +90,7 @@ import { findThreadOwners } from './services/thread-store.ts'
 import { z } from 'zod'
 import { safeJsonParse, decodeWithSchema } from '@shared/safe-json.ts'
 import { withAutomationBudget } from './services/automations/automation-budget.ts'
+import { getElectronAppVersion } from './services/electron-app-runtime.ts'
 import { setExplainerPreviewCapture } from './services/explainer-preview.ts'
 import { captureExplainerFrames } from './windows/explainer-preview.ts'
 import { attachWebContentsLockdown } from './windows/web-contents-lockdown.ts'
@@ -185,11 +187,15 @@ import {
 import { loadCustomTools } from './services/mcp/custom-tools-registry.ts'
 import { disposeAllAcpSessions, hasActiveAcpTurn } from './services/acp/acp-session-pool.ts'
 import { initApproval, requestApproval } from './services/approval.ts'
+import { confirmNativeApproval } from './services/native-approval-confirmation.ts'
 import {
   chooseNativeShellApproval,
-  confirmNativeApproval,
-} from './services/native-approval-confirmation.ts'
-import { confirmNativeAction } from './services/native-human-confirmation.ts'
+  desktopShellChooserAvailable,
+} from './windows/desktop-shell-approval.ts'
+import {
+  confirmNativeAction,
+  usesNativeConfirmationTestStub,
+} from './services/native-human-confirmation.ts'
 import {
   setSimulatorDesktopPanelPresenter,
   SIMULATOR_DESKTOP_SHOW_CHANNEL,
@@ -388,8 +394,10 @@ import {
   setForeignBackgroundProcessLogsReader,
   setForeignBackgroundProcessStopper,
 } from './services/exec/supervised-background-process.ts'
-import type { HostTaskCall, HostTaskCallResult } from './services/turn-host/host-task-supervisor.ts'
+import type { HostTaskCall, HostTaskCallResult } from './services/turn-host/host-task-records.ts'
 import { HostTaskRecords, type HostTaskOwner } from './services/turn-host/host-task-records.ts'
+import { HostTaskMirror, setHostTaskMirror } from './services/supervisor/host-task-mirror.ts'
+import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import {
   backgroundCompletionPrompt,
   setBackgroundCompletionWakeHandler,
@@ -605,7 +613,24 @@ function quitDetachesHostTurns(): boolean {
   return clientOnlyMode() || (quitHandsOff && !quitInstallsUpdate())
 }
 
-/** Background commands a turn host runs, whose task records this app keeps (H6). */
+/**
+ * The turn host's own background tasks, which the Background tasks control
+ * shows beside this app's and cancels over the host's line (step 2).
+ */
+const hostTaskCopy = new HostTaskMirror((projectId) => {
+  getMainWindow()?.webContents.send('supervisor:changed', projectId)
+})
+hostTaskCopy.bind(
+  async (op, projectId, taskId) =>
+    (await attachedHostLink()?.taskOp(op, projectId, taskId)) ?? null,
+  {
+    reconnect: async () => (await attachedHostLink()?.reachTasks()) ?? 'no-tasks',
+    isAlive: isPidAlive,
+  },
+)
+setHostTaskMirror(hostTaskCopy)
+
+/** Background commands a turn host of an earlier version runs, whose task records this app keeps (H6). */
 const hostTasks = new HostTaskRecords(taskSupervisor, async (op, task) => {
   const hostLink = attachedHostLink()
   if (!hostLink || task.processHandleId === undefined) return null
@@ -878,6 +903,10 @@ setPluginClientThreadOpener((projectId, threadId) => {
 const gotSingleInstanceLock =
   agentEval || acpMode || releaseSmokeTest ? true : app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
+  // Another desktop client has this profile: the Copse app, or the desktop
+  // shell, which takes the same lock (`profile-lock.ts`). It has been handed
+  // this launch's arguments and brings its window forward.
+  console.log('Copse is already open on this profile.')
   app.quit()
 } else if (!agentEval && !acpMode && !releaseSmokeTest) {
   // How this run ends decides which cut-off turns the next launch continues.
@@ -888,6 +917,7 @@ if (!gotSingleInstanceLock) {
     threadDeepLinks.accept(url)
   })
   app.on('second-instance', (_event, argv) => {
+    console.log('[app] a second launch on this profile handed its arguments here')
     for (const arg of argv) threadDeepLinks.accept(arg)
     const win = getMainWindow()
     if (win) bringBackMainWindow(win)
@@ -1165,7 +1195,10 @@ app
       execPath: process.execPath,
       hostPath: turnHostPath(),
       userDataPath: app.getPath('userData'),
-      appVersion: app.getVersion(),
+      // Copse's version, not Electron's: an unpackaged app and the desktop
+      // shell's sidecar on the same tree then agree, and one does not retire
+      // the host the other started.
+      appVersion: getElectronAppVersion(),
       packaged: app.isPackaged,
       env: process.env,
       log: (line: string): void => {
@@ -1189,9 +1222,20 @@ app
         ? (): Promise<ThreadPromptResult> =>
             Promise.resolve({ ok: false, error: CLIENT_ONLY_THREAD_PROMPT_REFUSAL })
         : sendThreadPrompt,
-      // A host turn's background commands keep their task records here (H6).
+      // A host of an earlier version's background commands keep their task
+      // records here (H6); a host of this version keeps its own, which the
+      // Background tasks control shows from this copy.
       callTaskSupervisor: (call: HostTaskCall, owner: HostTaskOwner): Promise<HostTaskCallResult> =>
         hostTasks.call(call, owner),
+      onHostTasks: (tasks: SupervisedTaskMeta[]): void => {
+        hostTaskCopy.replace(tasks)
+      },
+      onHostTask: (task: SupervisedTaskMeta): void => {
+        hostTaskCopy.update(task)
+      },
+      onHostTasksLost: (hostPid: number | null): void => {
+        hostTaskCopy.lost(hostPid)
+      },
     }
     // Preparing launch data is inert: a first opt-in during this session can
     // start the host at quit without opening a connection at launch.
@@ -1375,7 +1419,9 @@ app
       ipcMain,
       alertUser,
       confirmNativeApproval,
-      chooseNativeShellApproval,
+      desktopShellChooserAvailable && !usesNativeConfirmationTestStub()
+        ? chooseNativeShellApproval
+        : undefined,
     )
     const replayQuestions = initAskUser(win, ipcMain, alertUser)
     ipcMain.handle('agent:replay-pending-decisions', (event) => {
@@ -3084,7 +3130,8 @@ function handOffInterruptedTurns(targets: readonly HandOffTarget[]): void {
     execPath: process.execPath,
     workerPath: turnWorkerPath(),
     userDataPath: app.getPath('userData'),
-    appVersion: app.getVersion(),
+    // The same version the resident host is started with, Copse's own.
+    appVersion: getElectronAppVersion(),
     packaged: app.isPackaged,
     env: process.env,
     log: (line) => {

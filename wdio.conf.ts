@@ -298,10 +298,6 @@ export const config: WebdriverIO.Config = {
       // same disposable root during migration and path-contract tests.
       COPSE_DIR: e2eUserDataDir,
       COPSE_PANEL_USER_DATA: e2eUserDataDir,
-      // Main-owned protected WebContentsViews are outside ChromeDriver's
-      // renderer DOM. The Electron-shell fixture inspects their own contents.
-      COPSE_E2E_PROTECTED_OVERLAY: join(e2eUserDataDir, 'protected-overlay-fixture'),
-      COPSE_E2E_AUTOCONFIRM: '1',
       // Filesystem-native thread store (issue #644) — isolate it per run under the
       // throwaway profile so seeded threads don't touch the developer's real
       // ~/.copse/workspace. Seed helpers mirror this path.

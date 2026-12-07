@@ -10,39 +10,12 @@ interface ConfirmationPage {
   choices?: readonly { id: string; label: string; description?: string }[]
 }
 
-interface PickerEntry {
-  name: string
-  path: string
-  directory: boolean
-}
-interface PickerListing {
-  directory: string
-  entries: PickerEntry[]
-  error?: string
-}
-interface PickerSeed {
-  title: string
-  kind: 'directory' | 'file' | 'save'
-  path: string
-  listing: PickerListing
-}
-interface PickerChoice {
-  selected?: boolean
-  error?: string
-  overwrite?: boolean
-  token?: string
-}
-
 declare global {
   interface Window {
     protectedConfirmation: {
       onPage(handler: (page: ConfirmationPage) => void): void
       presented(page: number): Promise<boolean>
       decide(approved: boolean | string, page?: number): Promise<void>
-      onPickerSeed(handler: (seed: PickerSeed) => void): void
-      browse(path: string): Promise<PickerListing | null>
-      choose(path: string, token?: string): Promise<PickerChoice>
-      cancelPicker(): Promise<void>
     }
   }
 }
@@ -79,59 +52,7 @@ const choiceDetail = required(
   document.querySelector<HTMLElement>('#confirmation-choice-detail'),
   '#confirmation-choice-detail',
 )
-const picker = required(document.querySelector<HTMLElement>('#picker'), '#picker')
-const directory = required(
-  document.querySelector<HTMLElement>('#picker-directory'),
-  '#picker-directory',
-)
-const list = required(document.querySelector<HTMLElement>('#picker-list'), '#picker-list')
-const pathInput = required(document.querySelector<HTMLInputElement>('#picker-path'), '#picker-path')
-const pickerError = required(document.querySelector<HTMLElement>('#picker-error'), '#picker-error')
-const up = required(document.querySelector<HTMLButtonElement>('#picker-up'), '#picker-up')
-
 let currentPage: ConfirmationPage | undefined
-let pickerMode = false
-let pickerKind: 'directory' | 'file' | 'save' = 'directory'
-let pickerApproveLabel = ''
-let overwriteToken: string | undefined
-
-function showError(message: string): void {
-  pickerError.textContent = message
-  pickerError.hidden = !message
-}
-
-function showListing(listing: PickerListing): void {
-  if (listing.error) {
-    showError(listing.error)
-    return
-  }
-  showError('')
-  directory.textContent = listing.directory
-  list.replaceChildren()
-  for (const entry of listing.entries) {
-    const row = document.createElement('button')
-    row.type = 'button'
-    row.className = 'picker-entry ui-btn'
-    row.textContent = `${entry.directory ? '▸ ' : ''}${entry.name}`
-    row.addEventListener('click', () => {
-      const selected = entry.path
-      if (entry.directory) {
-        void window.protectedConfirmation.browse(selected).then((next) => {
-          if (next) {
-            showListing(next)
-            if (!next.error && pickerKind === 'directory') pathInput.value = next.directory
-          }
-        })
-      } else {
-        pathInput.value = selected
-        overwriteToken = undefined
-        approve.textContent = pickerApproveLabel
-        showError('')
-      }
-    })
-    list.append(row)
-  }
-}
 
 window.protectedConfirmation.onPage((page) => {
   currentPage = page
@@ -180,66 +101,12 @@ window.protectedConfirmation.onPage((page) => {
     })
   })
 })
-window.protectedConfirmation.onPickerSeed((seed) => {
-  currentPage = undefined
-  pickerMode = true
-  approve.disabled = false
-  overwriteToken = undefined
-  pickerKind = seed.kind
-  title.textContent = seed.title
-  detail.hidden = true
-  pageLabel.hidden = true
-  picker.hidden = false
-  approve.hidden = false
-  choiceDetail.hidden = true
-  pathInput.value = seed.path
-  deny.textContent = 'Cancel'
-  pickerApproveLabel =
-    seed.kind === 'directory' ? 'Choose folder' : seed.kind === 'file' ? 'Attach file' : 'Save'
-  approve.textContent = pickerApproveLabel
-  showListing(seed.listing)
-  pathInput.focus()
-})
 deny.addEventListener('click', () => {
-  if (pickerMode) void window.protectedConfirmation.cancelPicker()
-  else void window.protectedConfirmation.decide(false)
+  void window.protectedConfirmation.decide(false)
 })
 approve.addEventListener('click', () => {
-  if (!pickerMode) {
-    void window.protectedConfirmation.decide(true, currentPage?.page)
-    return
-  }
-  void window.protectedConfirmation
-    .choose(pathInput.value.trim(), overwriteToken)
-    .then((result) => {
-      if (result.overwrite) {
-        overwriteToken = result.token
-        showError('This file already exists. Choose Replace file to overwrite it.')
-        approve.textContent = 'Replace file'
-      } else if (result.error) {
-        overwriteToken = undefined
-        showError(result.error)
-        approve.textContent = pickerApproveLabel
-      }
-    })
-})
-pathInput.addEventListener('input', () => {
-  if (!pickerMode) return
-  overwriteToken = undefined
-  approve.textContent = pickerApproveLabel
-  showError('')
-})
-up.addEventListener('click', () => {
-  void window.protectedConfirmation.browse('..').then((next) => {
-    if (next) {
-      showListing(next)
-      if (!next.error && pickerKind === 'directory') pathInput.value = next.directory
-    }
-  })
+  void window.protectedConfirmation.decide(true, currentPage?.page)
 })
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') {
-    if (pickerMode) void window.protectedConfirmation.cancelPicker()
-    else void window.protectedConfirmation.decide(false)
-  }
+  if (event.key === 'Escape') void window.protectedConfirmation.decide(false)
 })
