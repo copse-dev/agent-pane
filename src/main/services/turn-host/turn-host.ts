@@ -17,7 +17,8 @@ import { abortAgent } from '../agent-service.ts'
 import type { AcpToolContinuation } from '../acp/tool-completion.ts'
 import { runWithApprovalHandler } from '../approval.ts'
 import { runWithAskUserHandler } from '../ask-user.ts'
-import { runWithStagedDiffResolver } from '../diff-queue.ts'
+import { runWithStagedDiffReviewer } from '../diff-queue.ts'
+import { diffAcceptancePrompt, type DiffAcceptance } from '../diff-acceptance-wake.ts'
 import { runWithSshPromptHandler } from '../ssh-workspace/ssh-prompt.ts'
 import { getSetting } from '../storage/settings.ts'
 import {
@@ -241,6 +242,8 @@ export class TurnHost {
       })
     return this.approvals.callTaskSupervisor(projectId, threadId, call)
   })
+  /** Each thread's staged-edit decisions still being applied, in order. */
+  private readonly diffDecisions = new Map<string, Promise<void>>()
   /** Threads whose scheduled run this host fired, while it runs. */
   private readonly scheduledRuns = new Set<string>()
   /**
@@ -583,7 +586,7 @@ export class TurnHost {
       // The run's one-use unattended grant is claimed while this host holds
       // the thread, as the app does, so a run that cannot claim it falls back
       // to protected review instead of running unclaimed.
-      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+      return await this.withPrompts(projectId, threadId, () =>
         this.dispatcher.dispatchScheduled(request, claim, sink),
       )
     } finally {
@@ -622,9 +625,7 @@ export class TurnHost {
       if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'busy'
       if (!(await start())) return 'busy'
       this.dispatcher.forgetHistory(projectId, threadId)
-      await this.withPrompts(projectId, threadId, stopped.signal, () =>
-        this.dispatcher.dispatch(request, sink),
-      )
+      await this.withPrompts(projectId, threadId, () => this.dispatcher.dispatch(request, sink))
       return 'ran'
     } finally {
       await this.transcripts.settled(threadId).catch(() => undefined)
@@ -652,7 +653,7 @@ export class TurnHost {
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
       if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
-      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+      return await this.withPrompts(projectId, threadId, () =>
         this.dispatcher.dispatchMachine({
           projectId,
           threadId,
@@ -694,7 +695,7 @@ export class TurnHost {
     this.broadcastTo({ t: 'taken', projectId, threadId })
     try {
       if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
-      return await this.withPrompts(projectId, threadId, stopped.signal, () =>
+      return await this.withPrompts(projectId, threadId, () =>
         this.dispatcher.dispatchMachine({
           projectId,
           threadId,
@@ -709,6 +710,49 @@ export class TurnHost {
       this.release(turnKey, stopped)
       this.armIdle()
       this.deps.log(`thread ${threadId}: tool continuation ended`)
+    }
+  }
+
+  /**
+   * The user accepted in the window's diff panel an edit a host turn staged:
+   * the turn that staged it goes on here, as the app wakes its own
+   * (`diff-acceptance-wake.ts`). Once the thread runs nothing here.
+   */
+  waitForThreadIdle(projectId: string, threadId: string): Promise<void> {
+    return this.dispatcher.waitForIdle(projectId, threadId)
+  }
+
+  async runDiffAcceptance(acceptance: DiffAcceptance): Promise<MachineDispatchResult> {
+    const { projectId, threadId } = acceptance.owner
+    const turnKey = key(projectId, threadId)
+    if (this.running.has(turnKey) || this.claimed.has(turnKey)) return 'stale'
+    const stopped = new AbortController()
+    this.running.set(turnKey, { projectId, threadId, stopped })
+    this.deps.inferenceRelay?.placed(threadId, null)
+    this.armIdle()
+    this.deps.log(`thread ${threadId}: staged edits accepted, continuing its turn`)
+    this.broadcastTo({ t: 'taken', projectId, threadId })
+    try {
+      if (!(await this.agentFreeForOwnTurn(threadId, stopped.signal))) return 'stale'
+      return await this.withPrompts(projectId, threadId, () =>
+        this.dispatcher.dispatchMachine({
+          projectId,
+          threadId,
+          operationId: acceptance.operationId,
+          turnTreeId: acceptance.turnTreeId,
+          display: 'hidden',
+          payload: {
+            userContent: diffAcceptancePrompt(acceptance),
+            invokedSkills: [],
+            priorTodos: [],
+          },
+        }),
+      )
+    } finally {
+      await this.transcripts.settled(threadId).catch(() => undefined)
+      this.release(turnKey, stopped)
+      this.armIdle()
+      this.deps.log(`thread ${threadId}: accepted-edit continuation ended`)
     }
   }
 
@@ -762,18 +806,50 @@ export class TurnHost {
     })
   }
 
+  /**
+   * A thread's staged-edit decisions, applied one at a time in the order the
+   * window gave them, as the app applies an Accept all: the files land, and
+   * the turn is told of them, in the panel's order.
+   */
+  private decideInTurn(threadKey: string, decide: () => Promise<string>): Promise<string> {
+    const decided = (this.diffDecisions.get(threadKey) ?? Promise.resolve()).then(decide)
+    const settled = decided.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.diffDecisions.set(threadKey, settled)
+    void settled.then(() => {
+      if (this.diffDecisions.get(threadKey) === settled) this.diffDecisions.delete(threadKey)
+    })
+    return decided
+  }
+
   /** Run a host turn with its prompts put to the window. */
-  private withPrompts<T>(
-    projectId: string,
-    threadId: string,
-    stopped: AbortSignal,
-    run: () => Promise<T>,
-  ): Promise<T> {
+  private withPrompts<T>(projectId: string, threadId: string, run: () => Promise<T>): Promise<T> {
     return runWithApprovalHandler(
       (request, signal) => this.approvals.ask(projectId, threadId, request, signal),
       () =>
-        runWithStagedDiffResolver(
-          (entry) => this.approvals.reviewDiff(projectId, threadId, entry, stopped),
+        // A staged edit waits in the window's diff panel without holding the
+        // turn, as one staged in the app does: the user's decision, whenever it
+        // comes, is applied here, where the edit was staged.
+        runWithStagedDiffReviewer(
+          (entry, decide) => {
+            void this.approvals
+              .reviewDiff(projectId, threadId, entry)
+              .then((approved) =>
+                this.decideInTurn(key(projectId, threadId), () => decide(approved)),
+              )
+              .then(
+                (outcome) => {
+                  this.deps.log(`thread ${threadId}: ${outcome}`)
+                },
+                (error: unknown) => {
+                  this.deps.log(
+                    `thread ${threadId}: could not settle a staged edit: ${String(error)}`,
+                  )
+                },
+              )
+          },
           () =>
             runWithSshPromptHandler(
               // Remembering a secret writes the profile's keyring, which a
@@ -967,7 +1043,7 @@ export class TurnHost {
       this.deps.log(`stop requested for thread ${threadId}${reason ? ` (${reason})` : ''}`)
       if (reason === 'quit') this.transcripts.interruptThreadForShutdown(threadId)
       else this.transcripts.noteUserAbort(threadId, 'stop')
-      // A staged edit waiting on the diff panel has no signal of its own.
+      // Seen by a turn still starting, and by its wait for the thread's agent.
       turn.stopped.abort()
       // The run may not have started yet: it is aborted when it does.
       abortAgent(threadId)
@@ -1087,7 +1163,7 @@ export class TurnHost {
     this.dispatcher.forgetHistory(projectId, threadId)
     const settled = Promise.withResolvers<undefined>()
     try {
-      await this.withPrompts(projectId, threadId, stopped.signal, () =>
+      await this.withPrompts(projectId, threadId, () =>
         this.dispatcher.dispatch(reviewedRequest(projectId, threadId, payload, message.reviewed)),
       )
       accept()
