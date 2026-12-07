@@ -84,7 +84,7 @@ import {
 armPerfTrace()
 installIpcPerfTracing()
 
-import { app, BrowserWindow, ipcMain, nativeImage, safeStorage } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeImage, Notification, safeStorage } from 'electron'
 import { ThreadDeepLinks } from './services/thread-deep-links.ts'
 import { findThreadOwners } from './services/thread-store.ts'
 import { z } from 'zod'
@@ -212,12 +212,22 @@ import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
+import { sshThreadHandOffDependencies } from './services/ssh-worker/thread-hand-off-host.ts'
+import {
+  bringThreadsBackFrom,
+  onThreadHandsChanged,
+  threadHandOffRunner,
+} from './services/ssh-worker/thread-hand-off.ts'
 import { admitLeasedProviders, copseMachinesFor } from './services/copse-machines/machines.ts'
 import { findConfiguredSshHost } from './services/ssh-workspace/hosts.ts'
 import { clearSshWorkspaceFsCache } from './services/workspace-fs/ssh-workspace-fs.ts'
 import { initDiffQueue } from './services/diff-queue.ts'
 import { senderProjectId } from './ipc/sender-project-root.ts'
-import { diffAcceptancePrompt, setDiffAcceptanceHandler } from './services/diff-acceptance-wake.ts'
+import {
+  diffAcceptancePrompt,
+  hasPendingDiffAcceptance,
+  setDiffAcceptanceHandler,
+} from './services/diff-acceptance-wake.ts'
 import { initFsWatcher, closeAllWatchers } from './ipc/fs-watcher.ts'
 import { setRemoteWatcherInstallApprover } from './services/ssh-workspace/remote-watcher-install-approval.ts'
 import { storageGet } from './services/storage/storage.ts'
@@ -231,10 +241,17 @@ import {
   createSshTurnHosts,
   observeSshHostKeyLeases,
   observeSshHostLetGo,
-  sshProjectOf,
   type HostContinuationGrant,
   type SshTurnHosts,
 } from './services/ssh-worker/ssh-turn-hosts.ts'
+import {
+  forgetThreadPlacement,
+  onThreadHandOffNotice,
+  recordThreadHandOffNotice,
+  setPlacedThreadsRelease,
+  sshTurnPlaceOf,
+} from './services/ssh-worker/thread-placements.ts'
+import { onMachineHistoryStripped } from './services/ssh-worker/machine-history.ts'
 import { stopWorkspaceIndexWatcher } from './services/search/workspace-index-watcher.ts'
 import {
   reapOversizedGortexDaemon,
@@ -1271,7 +1288,9 @@ app
         // An SSH thread's agent may be in its host's worker instead (R4 step 2).
         const projectId = getThreadExecutionContext()?.projectId
         const onHost =
-          projectId === undefined ? null : sshProjectOf(storageGet('projects'), projectId)
+          projectId === undefined
+            ? null
+            : sshTurnPlaceOf(storageGet('projects'), projectId, threadId)
         return onHost === null || sshTurnHosts === undefined
           ? true
           : await sshTurnHosts.releaseAgent(onHost.hostId, threadId)
@@ -1452,7 +1471,76 @@ app
       }),
     )
     initSshWorkspaceIpc(win)
-    initCopseMachinesIpc(win, app.getPath('userData'))
+    // Moving a thread to a Copse machine and back (R10), through the SSH turn hosts.
+    const threadHandOff = (): ReturnType<typeof sshThreadHandOffDependencies> | null => {
+      const hosts = sshTurnHosts
+      if (hosts === undefined) return null
+      return sshThreadHandOffDependencies({
+        reach: (hostId) => hosts.reach(hostId),
+        // A turn, one followed elsewhere, or anything due to wake the thread.
+        busyHere: (projectId, threadId) =>
+          listRunningThreadIds().includes(threadId) ||
+          foreignTurns.isFollowing(threadId) ||
+          hosts.runningThreadIds().includes(threadId) ||
+          getContainerRunService().isActive(threadId) ||
+          hasBackgroundCompletionWake({ projectId, threadId }) ||
+          hasPendingDiffAcceptance({ projectId, threadId }),
+        containerRun: (threadId) => getContainerRunService().isActive(threadId),
+        // The host runs its own commands, which the app does not confine.
+        turnCannotRun: async (hostId, projectId, threadId) =>
+          hosts.turnCannotRun(hostId, {
+            ...(await turnNeeds(projectId, threadId, undefined)),
+            sandbox: false,
+          }),
+        settings: () => hosts.workerSettings(),
+        log: (line) => {
+          console.log(line)
+        },
+      })
+    }
+    initCopseMachinesIpc(win, app.getPath('userData'), {
+      handOff: () => {
+        const deps = threadHandOff()
+        return deps === null ? null : threadHandOffRunner(deps)
+      },
+      busyHere: (projectId, threadId) =>
+        listRunningThreadIds().includes(threadId) ||
+        foreignTurns.isFollowing(threadId) ||
+        sshTurnHosts?.runningThreadIds().includes(threadId) === true ||
+        hasBackgroundCompletionWake({ projectId, threadId }),
+    })
+    // A machine going away brings its threads back first, while it can.
+    setPlacedThreadsRelease(async (hostId, options) => {
+      const deps = threadHandOff()
+      return deps === null ? [] : bringThreadsBackFrom(deps, hostId, options)
+    })
+    // What happened to a thread while nobody watched shows natively too; the
+    // window shows it once it looks.
+    onThreadHandOffNotice((notice) => {
+      if (!Notification.isSupported()) return
+      new Notification({ title: 'Copse machine', body: notice.text, silent: true }).show()
+    })
+    // The window reads where threads are again whenever a hand starts or ends,
+    // main's own (at launch, the sweep) as much as its.
+    onThreadHandsChanged(() => {
+      if (!win.isDestroyed()) win.webContents.send('copse-machines:threads-changed')
+    })
+    // A move back a crash cut short runs again from the start.
+    const resumedHandOff = threadHandOff()
+    if (resumedHandOff !== null)
+      void bringThreadsBackFrom(resumedHandOff, null, { letGo: false, onlyComingBack: true })
+        .then(async (outcomes) => {
+          for (const { projectId, threadId, result } of outcomes)
+            if (result.ok && result.notice !== undefined)
+              await recordThreadHandOffNotice({
+                projectId,
+                threadId,
+                text: `Copse finished bringing this thread back from its machine. ${result.notice}`,
+              })
+        })
+        .catch((error: unknown) => {
+          console.warn('[hand-off] could not finish bringing threads back:', error)
+        })
     observeSshHostKeyLeases(
       admitLeasedProviders(
         () => copseMachinesFor(app.getPath('userData')),
@@ -1493,6 +1581,10 @@ app
     recordStartupPhase('register-handlers')
     perfMark('main:register-handlers')
     const agentDispatcher = new AgentDispatcher(agentHost, registry, undefined, transcriptWriter)
+    // A history a machine wrote, stripped on disk: the copy cached here goes too.
+    onMachineHistoryStripped((projectId, threadId) => {
+      agentDispatcher.forgetHistory(projectId, threadId)
+    })
     // A client of the turn host only: no path runs a turn in this process.
     if (clientOnlyMode()) agentDispatcher.refuseEveryTurn()
     listActiveTurns = (): HandOffTarget[] => agentDispatcher.activeTurns()
@@ -1556,6 +1648,10 @@ app
         },
         forgetAgentHistory: (projectId, threadId) => {
           agentDispatcher.forgetHistory(projectId, threadId)
+          // A deleted thread no longer takes its project's place on a machine.
+          void forgetThreadPlacement(projectId, threadId).catch((error: unknown) => {
+            console.warn('[hand-off] could not forget a deleted thread on its machine:', error)
+          })
         },
       },
       {
@@ -1860,8 +1956,13 @@ app
       if (payload.automationRun === true) return false
       const onSshHost =
         sshTurnHosts && !listRunningThreadIds().includes(threadId)
-          ? sshProjectOf(storageGet('projects'), projectId)
+          ? sshTurnPlaceOf(storageGet('projects'), projectId, threadId)
           : null
+      // Nothing runs a thread on its way back from a machine, there or here.
+      if (onSshHost?.comingBack === true)
+        throw new Error(
+          'This thread is on its way back from a Copse machine. Bring it back again, or let go of the machine, before you continue it.',
+        )
       const ranOnSshHost =
         onSshHost !== null && sshTurnHosts
           ? (await sshTurnHosts.run(
@@ -1872,8 +1973,16 @@ app
               reviewed,
               // The host runs its own commands, which the app does not confine.
               { ...(await turnNeeds(projectId, threadId, payload.model)), sandbox: false },
+              // A moved thread's turn the machine cannot run is refused with why.
+              { placed: onSshHost.placed },
             )) === 'host'
           : false
+      // A thread moved to a machine lives there: running it here would fork it.
+      // (The dispatcher refuses it too, on every other path.)
+      if (onSshHost?.placed === true && !ranOnSshHost)
+        throw new Error(
+          'This thread is on a Copse machine that Copse could not reach. Start the machine, bring the thread back, or let go of the machine.',
+        )
       // A client-only app asks the host even before it answered at launch:
       // the link waits for the launch's start of the host
       // (`startingHost`), and refuses the turn if none comes.
@@ -2877,12 +2986,14 @@ app
             const resume = defaultInterruptedTurnResumeDependencies(
               agentDispatcher,
               async (request) => {
-                // A client-only app continues a turn only on an SSH project's
-                // host (below): one it would continue here needs no review.
+                // A client-only app continues a turn only on an SSH host (below):
+                // an SSH project's, or the machine a thread is placed on. One it
+                // would continue here needs no review.
                 if (
                   clientOnlyMode() &&
                   (sshTurnHosts === undefined ||
-                    sshProjectOf(storageGet('projects'), request.projectId) === null)
+                    sshTurnPlaceOf(storageGet('projects'), request.projectId, request.threadId) ===
+                      null)
                 )
                   return null
                 const thread = await getProjectThread(request.projectId, request.threadId)
@@ -2949,8 +3060,12 @@ app
               const ssh =
                 turnHosts === undefined
                   ? null
-                  : sshProjectOf(storageGet('projects'), request.projectId)
+                  : sshTurnPlaceOf(storageGet('projects'), request.projectId, request.threadId)
               if (turnHosts === undefined || ssh === null) return null
+              // Nothing runs a thread on its way back from a machine; a thread
+              // placed on one never continues here (R10): that would fork it.
+              if (ssh.comingBack) return 'cancelled'
+              const orHere = ssh.placed ? 'cancelled' : null
               const freeze = async (): Promise<Awaited<ReturnType<typeof freezeProtectedInputs>>> =>
                 freezeProtectedInputs(
                   request.projectId,
@@ -2964,7 +3079,7 @@ app
                   ? { history: request.protectedHistory, plan: request.protectedPlan }
                   : null
               const onHost = hostMachineDispatch(request, reviewed ?? (await freeze()))
-              if (onHost === null) return null
+              if (onHost === null) return orHere
               const claim = await agentDispatcher.claimAgentInitiatedTurn(
                 request.projectId,
                 request.threadId,
@@ -2991,7 +3106,7 @@ app
                     ...(reviewed === null ? { freezeAfterSeed: freeze } : {}),
                   },
                 )
-                return placement === 'host' ? 'completed' : null
+                return placement === 'host' ? 'completed' : orHere
               } finally {
                 await claim.release()
               }

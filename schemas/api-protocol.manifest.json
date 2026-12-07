@@ -794,6 +794,13 @@
           2
         ]
       },
+      "copse-machines:bring-thread-back": {
+        "api": "copseMachines.bringThreadBack",
+        "args": [
+          2,
+          2
+        ]
+      },
       "copse-machines:disallow": {
         "api": "copseMachines.disallow",
         "args": [
@@ -806,6 +813,20 @@
         "args": [
           1,
           1
+        ]
+      },
+      "copse-machines:let-thread-go": {
+        "api": "copseMachines.letThreadGo",
+        "args": [
+          2,
+          2
+        ]
+      },
+      "copse-machines:move-thread": {
+        "api": "copseMachines.moveThread",
+        "args": [
+          3,
+          3
         ]
       },
       "copse-machines:refusals": {
@@ -843,11 +864,25 @@
           1
         ]
       },
+      "copse-machines:take-thread-notices": {
+        "api": "copseMachines.takeThreadNotices",
+        "args": [
+          0,
+          0
+        ]
+      },
       "copse-machines:teardown": {
         "api": "copseMachines.teardown",
         "args": [
           1,
           1
+        ]
+      },
+      "copse-machines:thread-placements": {
+        "api": "copseMachines.threadPlacements",
+        "args": [
+          0,
+          0
         ]
       },
       "copse-machines:view": {
@@ -3316,6 +3351,13 @@
         "args": [
           1,
           1
+        ]
+      },
+      "copse-machines:threads-changed": {
+        "api": "copseMachines.onThreadsChanged",
+        "args": [
+          0,
+          0
         ]
       },
       "deep-links:open-thread": {

@@ -11,6 +11,7 @@ import type { ProviderDescription } from '../providers/provider-description.ts'
 import type { HostKeyLease } from '../turn-host/turn-host-protocol.ts'
 import { sshHostKeyLease } from '../ssh-worker/ssh-host-keys.ts'
 import { observedHostKeyLease } from '../ssh-worker/ssh-turn-hosts.ts'
+import { BRING_BACK_BEFORE_END_MS } from '../ssh-worker/thread-placements.ts'
 import {
   admitLeasedProviders,
   CopseMachines,
@@ -78,8 +79,12 @@ describe('Copse machines', () => {
   let records: Map<string, unknown>
   let clock: number
 
-  function machines(docker: DockerRunner): CopseMachines {
+  function machines(
+    docker: DockerRunner,
+    extra: Partial<MachinesDependencies> = {},
+  ): CopseMachines {
     const deps: MachinesDependencies = {
+      ...extra,
       userDataPath: dir,
       docker,
       store: { get: (key) => records.get(key), set: (key, value) => records.set(key, value) },
@@ -231,6 +236,34 @@ describe('Copse machines', () => {
     assert.ok(!calls.some((args) => args[0] === 'rm'), 'no container was removed')
   })
 
+  it('forgets what a let-go left on a machine only once the machine is gone', async () => {
+    let failing = false
+    const { docker } = fakeDocker((args) => {
+      if (failing && args[0] === 'rm') throw new Error('Cannot connect to the Docker daemon')
+      return ''
+    })
+    const events: string[] = []
+    const service = machines(docker, {
+      releaseThreads: (hostId) => {
+        events.push(`release ${hostId}`)
+        return Promise.resolve()
+      },
+      forgetLeftOn: (hostId) => {
+        events.push(`forget left on ${hostId}`)
+        return Promise.resolve()
+      },
+    })
+    const record = await service.start()
+    const hostId = machineHostId(record.id)
+    failing = true
+    await assert.rejects(service.teardown(record.id))
+    // The delete failed and the machine still runs: what was left on it stays guarded.
+    assert.deepEqual(events, [`release ${hostId}`])
+    failing = false
+    await service.teardown(record.id)
+    assert.deepEqual(events, [`release ${hostId}`, `release ${hostId}`, `forget left on ${hostId}`])
+  })
+
   it('treats resources already gone as torn down', async () => {
     let gone = false
     const { docker } = fakeDocker((args) => {
@@ -312,6 +345,28 @@ describe('Copse machines', () => {
     )
     await service.status()
     assert.ok(!calls.slice(before).some((args) => args[0] === 'rm'))
+  })
+
+  it('brings its threads back as it nears its end time, while it still runs', async () => {
+    const { docker } = fakeDocker()
+    const asked: string[] = []
+    const service = machines(docker, {
+      bringThreadsBackBeforeEnd: (hostId, endsAt) => {
+        asked.push(`${hostId}@${String(endsAt)}`)
+        return Promise.resolve()
+      },
+    })
+    const record = await service.start()
+    clock = record.endsAt - BRING_BACK_BEFORE_END_MS - 1
+    await service.sweepExpired()
+    assert.deepEqual(asked, [])
+    clock = record.endsAt - BRING_BACK_BEFORE_END_MS
+    await service.sweepExpired()
+    assert.deepEqual(asked, [`${record.hostId}@${String(record.endsAt)}`])
+    // Past its end time its watchdog has stopped it: nothing can come back from it now.
+    clock = record.endsAt
+    await service.sweepExpired()
+    assert.equal(asked.length, 1)
   })
 
   it('does not promise limits to a machine made before it had them', async () => {

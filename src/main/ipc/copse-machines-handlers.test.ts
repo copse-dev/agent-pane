@@ -5,10 +5,19 @@ import type {
   ScalewayMachineSettings,
   ScalewayStartPin,
 } from '../services/copse-machines/machines.ts'
+import type { ThreadHandOffRunner } from '../services/ssh-worker/thread-hand-off.ts'
+import {
+  BRING_BACK_BEFORE_END_MS,
+  type ThreadHandOffNotice,
+  type ThreadPlacement,
+} from '../services/ssh-worker/thread-placements.ts'
 import {
   createCopseMachinesHandlers,
+  localProject,
+  SWEEP_EVERY_MS,
   type CopseMachineConfirmation,
   type CopseMachinesHandlers,
+  type CopseMachineThreadDependencies,
   type CopseMachinesService,
 } from './copse-machines-handlers.ts'
 
@@ -56,6 +65,8 @@ interface Setup {
   records?: MachineRecord[]
   sweepFails?: boolean
   orphansFail?: boolean
+  /** Threads placed on machines, for handlers given the hand-off. */
+  placed?: ThreadPlacement[]
   /** Runs while the native dialog is open, as another window's IPC could. */
   whileAsked?: (scaleway: {
     settings: ScalewayMachineSettings | null
@@ -142,6 +153,21 @@ function setup(options: Setup = {}): {
         : Promise.resolve([])
     },
   }
+  const placed = options.placed
+  const threads: CopseMachineThreadDependencies | undefined =
+    placed === undefined
+      ? undefined
+      : {
+          handOff: () => null,
+          busyHere: () => false,
+          projects: () => [],
+          placements: () => placed,
+          forget: () => Promise.resolve(),
+          handing: () => false,
+          takeNotices: () => Promise.resolve([]),
+          threadTitle: () => Promise.resolve(null),
+          log: () => undefined,
+        }
   const handlers = createCopseMachinesHandlers<string>({
     enabled: () => enabled,
     service: () => service,
@@ -151,6 +177,7 @@ function setup(options: Setup = {}): {
       options.whileAsked?.(scaleway)
       return Promise.resolve(options.confirm ?? true)
     },
+    ...(threads === undefined ? {} : { threads }),
   })
   return {
     handlers,
@@ -484,7 +511,7 @@ describe('Copse machines IPC handlers', () => {
     )
   })
 
-  it('sweeps fully with the switch on, only recorded Scaleway machines with it off, and swallows a failure', async () => {
+  it('sweeps fully with the switch on, with it off only recorded Scaleway machines or placed threads, and swallows a failure', async () => {
     const off = setup({ enabled: false })
     await off.handlers.sweep()
     assert.deepEqual(off.calls, [])
@@ -492,6 +519,22 @@ describe('Copse machines IPC handlers', () => {
     const offWithVm = setup({ enabled: false, records: [SCALEWAY_RECORD] })
     await offWithVm.handlers.sweep()
     assert.deepEqual(offWithVm.calls, ['sweep:records'])
+    // A thread on a Docker machine still comes back before its end time.
+    const offWithThread = setup({
+      enabled: false,
+      placed: [
+        {
+          projectId: 'here',
+          threadId: 't1',
+          hostId: RECORD.hostId,
+          root: '/home/copse/checkouts/here/t1',
+          placedAt: 5,
+          phase: 'placed',
+        },
+      ],
+    })
+    await offWithThread.handlers.sweep()
+    assert.deepEqual(offWithThread.calls, ['sweep:records'])
 
     const on = setup({ sweepFails: true })
     await on.handlers.sweep()
@@ -528,5 +571,160 @@ describe('Copse machines IPC handlers', () => {
     assert.equal(result.ok, false)
     assert.deepEqual(calls, [])
     assert.deepEqual(asked, [])
+  })
+})
+
+describe('moving threads to a machine and back (R10)', () => {
+  const PLACED: ThreadPlacement = {
+    projectId: 'here',
+    threadId: 't1',
+    hostId: 'copse-machine-abcd1234',
+    root: '/home/copse/checkouts/here/t1',
+    placedAt: 5,
+    phase: 'coming-back',
+  }
+
+  function threadSetup(
+    options: { enabled?: boolean; running?: boolean; confirm?: boolean; busy?: boolean } = {},
+  ): {
+    handlers: CopseMachinesHandlers<string>
+    calls: string[]
+    asked: CopseMachineConfirmation[]
+    placements: ThreadPlacement[]
+  } {
+    const calls: string[] = []
+    const asked: CopseMachineConfirmation[] = []
+    const placements: ThreadPlacement[] = [PLACED]
+    const notices: ThreadHandOffNotice[] = [
+      { projectId: 'here', threadId: 't1', text: 'Brought back.', at: 1 },
+      { projectId: 'here', threadId: 't9', text: 'Let go.', at: 2 },
+    ]
+    const runner: ThreadHandOffRunner = {
+      move: (project, threadId, hostId) => {
+        calls.push(`move:${project.id}:${threadId}:${hostId}`)
+        return Promise.resolve({ ok: true })
+      },
+      bringBack: (projectId, threadId) => {
+        calls.push(`back:${projectId}:${threadId}`)
+        return Promise.resolve({ ok: true })
+      },
+    }
+    const handlers = createCopseMachinesHandlers<string>({
+      enabled: () => options.enabled ?? true,
+      service: () => {
+        throw new Error('not used')
+      },
+      dockerReachable: () => Promise.resolve(true),
+      confirm: (_sender, confirmation) => {
+        asked.push(confirmation)
+        return Promise.resolve(options.confirm ?? true)
+      },
+      threads: {
+        handOff: () => (options.running === false ? null : runner),
+        busyHere: () => options.busy === true,
+        projects: () => [
+          { id: 'here', name: 'Here', path: '/a' },
+          { id: 'ssh', name: 'SSH', path: '/b', sshHost: 'box' },
+        ],
+        placements: () => placements,
+        forget: (projectId, threadId): Promise<void> => {
+          calls.push(`forget:${projectId}:${threadId}`)
+          placements.splice(0, placements.length)
+          return Promise.resolve()
+        },
+        handing: (_projectId, threadId) => threadId === 't1',
+        takeNotices: () => {
+          const taken = notices.splice(0, notices.length)
+          return Promise.resolve(taken)
+        },
+        threadTitle: (_projectId, threadId) => Promise.resolve(threadId === 't1' ? 'Fix it' : null),
+        log: () => undefined,
+      },
+    })
+    return { handlers, calls, asked, placements }
+  }
+
+  it('lists placed threads with the switch off, saying which are coming back', () => {
+    const { handlers } = threadSetup({ enabled: false })
+    assert.deepEqual(handlers.threadPlacements(), [
+      {
+        projectId: 'here',
+        threadId: 't1',
+        hostId: 'copse-machine-abcd1234',
+        placedAt: 5,
+        comingBack: true,
+        handing: true,
+      },
+    ])
+  })
+
+  it('gives the window each notice kept for a thread once, with its title, with the switch off too', async () => {
+    const { handlers } = threadSetup({ enabled: false })
+    assert.deepEqual(await handlers.takeThreadNotices(), [
+      { projectId: 'here', threadId: 't1', title: 'Fix it', text: 'Brought back.' },
+      { projectId: 'here', threadId: 't9', title: null, text: 'Let go.' },
+    ])
+    assert.deepEqual(await handlers.takeThreadNotices(), [])
+  })
+
+  it('moves only a local project’s thread, and only with the switch on', async () => {
+    const { handlers, calls } = threadSetup()
+    assert.deepEqual(await handlers.moveThread('here', 't2', 'copse-machine-abcd1234'), {
+      ok: true,
+    })
+    assert.equal((await handlers.moveThread('ssh', 't2', 'copse-machine-abcd1234')).ok, false)
+    assert.equal((await handlers.moveThread('gone', 't2', 'copse-machine-abcd1234')).ok, false)
+    assert.deepEqual(calls, ['move:here:t2:copse-machine-abcd1234'])
+    const off = threadSetup({ enabled: false })
+    assert.equal((await off.handlers.moveThread('here', 't2', 'copse-machine-abcd1234')).ok, false)
+    assert.deepEqual(off.calls, [])
+  })
+
+  it('brings back with the switch off, and says how out when the hosts are not running', async () => {
+    const off = threadSetup({ enabled: false })
+    assert.deepEqual(await off.handlers.bringThreadBack('here', 't1'), { ok: true })
+    assert.deepEqual(off.calls, ['back:here:t1'])
+    const stopped = threadSetup({ running: false })
+    const back = await stopped.handlers.bringThreadBack('here', 't1')
+    assert.ok(!back.ok)
+    assert.match(back.error, /Let go/)
+    assert.deepEqual(await stopped.handlers.bringThreadBack('here', 'not-placed'), { ok: true })
+  })
+
+  it('lets go only after asking natively, and not while the thread is busy here', async () => {
+    const declined = threadSetup({ confirm: false })
+    assert.deepEqual(await declined.handlers.letThreadGo('win', 'here', 't1'), {
+      ok: false,
+      error: 'declined',
+    })
+    assert.equal(declined.placements.length, 1)
+    const busy = threadSetup({ busy: true })
+    assert.equal((await busy.handlers.letThreadGo('win', 'here', 't1')).ok, false)
+    assert.equal(busy.placements.length, 1)
+    const { handlers, calls, asked, placements } = threadSetup()
+    assert.deepEqual(await handlers.letThreadGo('win', 'here', 't1'), { ok: true })
+    assert.deepEqual(calls, ['forget:here:t1'])
+    assert.equal(asked.length, 1)
+    assert.deepEqual(placements, [])
+    // Nothing placed: nothing to ask.
+    assert.deepEqual(await handlers.letThreadGo('win', 'here', 't1'), { ok: true })
+    assert.equal(asked.length, 1)
+  })
+
+  it('sweeps often enough that one sweep falls in the margin before a machine’s end time', () => {
+    assert.ok(SWEEP_EVERY_MS < BRING_BACK_BEFORE_END_MS)
+  })
+
+  it('takes only a project on this computer as one whose threads may move', () => {
+    const projects = [
+      { id: 'here', name: 'Here', path: '/a' },
+      { id: 'ssh', name: 'SSH', path: '/b', sshHost: 'box' },
+      { id: 'gone', name: 'Gone', path: '/c', missing: true },
+    ]
+    assert.deepEqual(localProject(projects, 'here'), { id: 'here', name: 'Here' })
+    assert.equal(localProject(projects, 'ssh'), null)
+    assert.equal(localProject(projects, 'gone'), null)
+    assert.equal(localProject(projects, 'other'), null)
+    assert.equal(localProject(undefined, 'here'), null)
   })
 })
