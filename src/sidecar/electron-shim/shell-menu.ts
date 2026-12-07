@@ -32,6 +32,8 @@ export interface MenuItemOptions {
 
 export interface ShellMenuContext {
   appName: string
+  /** The app's version, for the About panel. */
+  appVersion: string
   platform: NodeJS.Platform
   /** An item's options, unwrapping the shim's `MenuItem`. */
   options(value: unknown): MenuItemOptions | null
@@ -179,6 +181,9 @@ export function shellMenu(
           label: ownLabel ?? shell.label(context.appName),
           enabled,
           role: shell.role,
+          ...(shell.role === 'about'
+            ? { about: { name: context.appName, version: context.appVersion } }
+            : {}),
           ...(accelerator !== null ? { accelerator } : {}),
         })
         return

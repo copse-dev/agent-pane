@@ -747,6 +747,7 @@ function submenuItems(value: unknown): unknown[] {
 function shellMenu(template: readonly unknown[], clicks: Map<string, () => void>): MenuEntry[] {
   return buildShellMenu(template, clicks, {
     appName: app.name,
+    appVersion: app.getVersion(),
     platform: process.platform,
     options: menuItemOptions,
     submenu: submenuItems,

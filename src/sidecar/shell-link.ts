@@ -106,8 +106,10 @@ export interface NotifyMessage {
 
 /**
  * Items the shell draws as the OS's own (the Edit menu's copy and paste,
- * minimize, hide). A shell that does not know a role draws a plain item,
- * whose click comes back as `menu-click` like any other.
+ * minimize, hide). Where the OS has no such item, or the shell does not know
+ * the role, the shell draws a plain item whose click comes back as
+ * `menu-click`; the sidecar runs only minimize's and zoom's, so for any other
+ * role that click does nothing.
  */
 export const SHELL_MENU_ROLES = [
   'undo',
@@ -137,6 +139,8 @@ export type MenuEntry =
       enabled: boolean
       accelerator?: string
       role?: ShellMenuRole
+      /** On the `about` entry: what the OS's About panel names, not the shell's own. */
+      about?: { name: string; version: string }
       items?: MenuEntry[]
     }
 

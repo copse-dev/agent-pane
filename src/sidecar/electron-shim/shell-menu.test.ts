@@ -14,6 +14,7 @@ interface Calls {
 function context(platform: NodeJS.Platform, calls: Calls): ShellMenuContext {
   return {
     appName: 'Copse',
+    appVersion: '1.2.3',
     platform,
     options: (value): MenuItemOptions | null =>
       typeof value === 'object' && value !== null ? value : null,
@@ -139,7 +140,14 @@ describe('shellMenu', () => {
       ],
       'darwin',
     )
-    assert.ok(find(entries, 'Copse', 'About Copse'))
+    // About names the app and its version, not the shell's.
+    assert.deepEqual(find(entries, 'Copse', 'About Copse'), {
+      id: 'm.0.0',
+      label: 'About Copse',
+      enabled: true,
+      role: 'about',
+      about: { name: 'Copse', version: '1.2.3' },
+    })
     assert.ok(find(entries, 'Copse', 'Hide Copse'))
     assert.deepEqual(find(entries, 'Copse', 'Hide Others'), {
       id: 'm.0.2',
