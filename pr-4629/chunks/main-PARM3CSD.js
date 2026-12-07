@@ -89,6 +89,7 @@ import {
   buildToolRunDisplayItems,
   bumpUiScale,
   canOpenWorkspaceFileInBrowser,
+  canSteerQueuedMessage,
   canonicalAcpAgentId,
   clamp,
   classifyAutomationFailureMessage,
@@ -387,6 +388,7 @@ import {
   proposingThreadId,
   queuedMessageIds,
   queuedPayloadText,
+  queuedSteeringIsBusy,
   recordContextTrim,
   recordThreadArchives,
   recordThreadVideos,
@@ -464,6 +466,7 @@ import {
   sortThreadsNewestFirst,
   splitAppendedReminders,
   startHumanTurnTree,
+  steerQueuedMessage,
   stripShellCdPrefix,
   stripUrlTrailingPunctuation,
   sumSubagentUsage,
@@ -493,7 +496,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-3PSAZ5XS.js";
+} from "./chunk-LXVO3D73.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -512,7 +515,7 @@ import {
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-Z5QBOQQH.js";
+} from "./chunk-D5TMMZDL.js";
 import {
   StreamingMarkdownRenderer,
   appLinkDecorator,
@@ -593,7 +596,7 @@ import {
   warningIcon,
   workspaceLinkTargetFromHref,
   zapIcon
-} from "./chunk-YOU6KAJU.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isDefined,
@@ -14595,7 +14598,7 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       entry.autoOpenedAt = null;
       cancelReveal(key);
     },
-    update(threadId, key, { kind, status, autoRevealEligible }) {
+    update(threadId, key, { kind, status, autoRevealEligible, compactError }) {
       const entry = entryFor(threadId, key);
       entry.failed = status === "error";
       if (status === "interrupted") entry.autoOpenedAt = null;
@@ -14604,6 +14607,10 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       if (entry.mode !== "auto") return entry.mode === "user-open";
       if (kind === "container") return false;
       if (entry.failed) {
+        if (compactError) {
+          entry.autoOpenedAt = null;
+          return false;
+        }
         markAutoOpen(entry);
         return true;
       }
@@ -14851,10 +14858,18 @@ function createToolCardRefresher(host) {
       for (const child of item.children) labelUserInterruptions(child);
     }
   }
+  function isPolicyDenial(call) {
+    if (call.status !== "error" || !call.result) return false;
+    return call.result.includes("This action was rejected due to unacceptable risk.") || call.result.includes("Status: Denied");
+  }
   function applyToolCardOpenState(card, item, threadId, messageId, autoRevealEligible) {
     if (card.classList.contains("thread-proposal")) return;
     const key = `${threadId}:${messageId}:${toolCardKey(item)}`;
-    const itemStatus2 = item.type === "individual" ? cardStatus([item.toolCall]) : cardStatus(item.toolCalls);
+    const calls = item.type === "individual" ? [item.toolCall] : item.toolCalls;
+    const itemStatus2 = cardStatus(calls);
+    const failures = calls.filter(
+      (call) => call.status === "error" && userInterruption(call) === void 0
+    );
     card.dataset["status"] = itemStatus2;
     bindDisclosure(card, threadId, key);
     const container = item.type === "rollup" || item.type === "step";
@@ -14862,7 +14877,8 @@ function createToolCardRefresher(host) {
     card.open = disclosures.update(threadId, key, {
       kind: container ? "container" : "tool",
       status: subagentRunning ? "running" : itemStatus2,
-      autoRevealEligible
+      autoRevealEligible,
+      compactError: failures.length > 0 && failures.every(isPolicyDenial)
     });
     if (card.open) ensureToolCardBodyRendered2(card);
     if (container) {
@@ -14878,17 +14894,18 @@ function createToolCardRefresher(host) {
       return;
     }
     if (item.type === "group") {
-      const calls = new Map(item.toolCalls.map((call) => [call.id, call]));
+      const calls2 = new Map(item.toolCalls.map((call) => [call.id, call]));
       card.querySelectorAll(".tool-group-item[data-tool-id]").forEach((entry) => {
         const id = entry.dataset["toolId"];
-        const call = id ? calls.get(id) : void 0;
+        const call = id ? calls2.get(id) : void 0;
         if (!id || !call) return;
         const itemKey = `${threadId}:${messageId}:t:${id}`;
         bindDisclosure(entry, threadId, itemKey);
         entry.open = disclosures.update(threadId, itemKey, {
           kind: "entry",
           status: cardStatus([call]),
-          autoRevealEligible: false
+          autoRevealEligible: false,
+          compactError: isPolicyDenial(call)
         });
         if (entry.open) ensureToolCardBodyRendered2(entry);
       });
@@ -22686,6 +22703,16 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildHeldActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const projectId = store2.getState().activeProjectId;
+    if (projectId && thread && queued && queuedSteeringIsBusy(store2, projectId, thread, queued)) {
+      return el(
+        "div",
+        { class: "message-queued-ui steering-pending", role: "status" },
+        "Waiting for the next agent step\u2026"
+      );
+    }
     const releaseBtn = el(
       "button",
       { class: "queued-action queued-release", type: "button" },
@@ -22722,6 +22749,21 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildQueuedActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const steerBtn = el(
+      "button",
+      {
+        class: "queued-action queued-steer",
+        type: "button",
+        title: "Add this note at the next native agent step without interrupting the turn"
+      },
+      "Steer"
+    );
+    steerBtn.addEventListener("click", () => {
+      const threadId = store2.getState().activeThreadId;
+      if (threadId) void steerQueuedMessage(store2, api2, threadId, messageId);
+    });
     const editBtn = el("button", { class: "queued-action queued-edit", type: "button" }, "Edit");
     editBtn.addEventListener("click", () => {
       startEditing(messageId);
@@ -22752,6 +22794,7 @@ function mountConversation(root, store2, api2, options = {}) {
         buildQueuedModelPicker(messageId),
         editBtn,
         sendNowBtn,
+        ...thread && queued && canSteerQueuedMessage(thread, queued) ? [steerBtn] : [],
         deleteBtn
       )
     );
@@ -91556,6 +91599,55 @@ function createTranscriptReducer(store2, hooks = {}) {
   const apply2 = (threadId, chunk) => {
     const st = get2(threadId);
     switch (chunk.type) {
+      case "steering_ready":
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const { nativeSteeringRunId: _old, ...rest } = current;
+          return chunk.runId === null ? rest : { ...rest, nativeSteeringRunId: chunk.runId };
+        });
+        store2.emit("threads_changed");
+        break;
+      case "steering_applied": {
+        if (st.msgId) store2.emit("message_done", st.msgId);
+        st.msgId = null;
+        st.toolSinceText = false;
+        st.currentText = "";
+        const thread = getThreadById(store2, threadId);
+        if (!thread?.messages.some((message2) => message2.id === chunk.messageId)) {
+          addMessage(store2, threadId, "user", chunk.text, void 0, void 0, {
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
+          });
+        } else {
+          setMessagePromptContent(
+            store2,
+            threadId,
+            chunk.messageId,
+            chunk.text,
+            void 0,
+            void 0,
+            chunk.promptRepresentation
+          );
+          store2.emit("message_done", chunk.messageId);
+        }
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const note = current.messages.find((message2) => message2.id === chunk.messageId);
+          const messages = current.messages.filter((message2) => message2.id !== chunk.messageId);
+          const pendingIds = new Set(current.pendingMessages?.map((item) => item.messageId));
+          let boundary = 0;
+          messages.forEach((message2, index) => {
+            if (!pendingIds.has(message2.id)) boundary = index + 1;
+          });
+          if (note) messages.splice(boundary, 0, note);
+          return {
+            ...current,
+            messages,
+            pendingMessages: (current.pendingMessages ?? []).filter(
+              (item) => item.messageId !== chunk.messageId
+            )
+          };
+        });
+        break;
+      }
       case "machine_turn_start": {
         patchThreadAnywhere(store2, threadId, (thread) => {
           if (thread.interruptedTurnAt === void 0) return thread;
@@ -92262,9 +92354,11 @@ function startAgentController(store2, api2) {
         thread.messages.map((message2) => message2.id),
         () => {
           patchThreadAnywhere(store2, thread.id, (current2) => {
+            const { nativeSteeringRunId: _staleRunId, ...runtimeBase } = current2;
             return {
-              ...current2,
+              ...source === "runtime" ? runtimeBase : current2,
               ...transcriptMeta(thread),
+              ...source === "runtime" && thread.nativeSteeringRunId !== void 0 ? { nativeSteeringRunId: thread.nativeSteeringRunId } : {},
               // A cold read can arrive while a queued dispatch awaits its grant,
               // or after that dispatch has been denied and restored as held.
               // Preserve that local status/interruption decision against an
