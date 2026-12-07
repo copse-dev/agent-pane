@@ -128,7 +128,9 @@ function install(dir) {
               const picker = document.querySelector('#picker');
               const title = document.querySelector('#confirmation-title')?.textContent;
               const step = document.querySelector('#confirmation-page')?.textContent;
-              return picker?.hidden && title ? title + ':' + step : null;
+              const approve = document.querySelector('#confirmation-approve');
+              return picker?.hidden && title && approve && !approve.hidden && !approve.disabled
+                ? title + ':' + step : null;
             })()`)
             .catch(() => null)
           if (!page || answered.get(view.id) === page) continue

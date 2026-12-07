@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, WebContentsView, type Session, type WebContents } from 'electron'
 import { join } from 'node:path'
 import { nativeConfirmationPages } from './native-confirmation-pages.ts'
+import { ConfirmationPresentation } from './protected-confirmation-gate.ts'
 import { claimProtectedOverlay } from './protected-overlay-lease.ts'
 
 export interface ProtectedChoice {
@@ -22,6 +23,7 @@ interface PendingConfirmation {
   resolve: (selected: string | null) => void
   page: number
   pages: string[]
+  presentation: ConfirmationPresentation
   request: ConfirmationRequest
   signal?: AbortSignal
   cleanup: () => void
@@ -34,6 +36,7 @@ let handlersRegistered = false
 function sendPage(confirmation: PendingConfirmation): void {
   const { view, page, pages, request } = confirmation
   if (view.webContents.isDestroyed()) return
+  confirmation.presentation.reset(page + 1)
   view.webContents.send('protected-confirmation:page', {
     title: request.title,
     detail: pages[page],
@@ -60,7 +63,19 @@ function finish(confirmation: PendingConfirmation, selected: string | null): voi
 function registerHandlers(): void {
   if (handlersRegistered) return
   handlersRegistered = true
-  ipcMain.handle('protected-confirmation:decide', (event, approved: unknown) => {
+  ipcMain.handle('protected-confirmation:presented', (event, page: unknown) => {
+    const confirmation = pending.get(event.sender.id)
+    if (
+      !confirmation ||
+      event.sender !== confirmation.view.webContents ||
+      event.senderFrame !== event.sender.mainFrame ||
+      !confirmation.owner.isVisible() ||
+      !event.sender.isFocused()
+    )
+      return false
+    return confirmation.presentation.acknowledge(page)
+  })
+  ipcMain.handle('protected-confirmation:decide', (event, approved: unknown, page: unknown) => {
     const confirmation = pending.get(event.sender.id)
     if (!confirmation || event.sender !== confirmation.view.webContents) return
     if (event.senderFrame !== event.sender.mainFrame) return
@@ -68,6 +83,12 @@ function registerHandlers(): void {
       finish(confirmation, null)
       return
     }
+    if (
+      !confirmation.owner.isVisible() ||
+      !event.sender.isFocused() ||
+      !confirmation.presentation.canAccept(page)
+    )
+      return
     if (confirmation.page < confirmation.pages.length - 1) {
       if (approved !== true) return
       confirmation.page += 1
@@ -164,6 +185,9 @@ function showProtectedDecision(
       releaseOverlay()
       owner.off('resize', resize)
       owner.off('closed', closed)
+      owner.off('hide', closed)
+      owner.off('minimize', closed)
+      view.webContents.off('render-process-gone', destroyed)
       view.webContents.off('destroyed', destroyed)
       signal?.removeEventListener('abort', abort)
     }
@@ -173,6 +197,7 @@ function showProtectedDecision(
       resolve,
       page: 0,
       pages,
+      presentation: new ConfirmationPresentation(),
       request,
       cleanup,
       ...(signal ? { signal } : {}),
@@ -180,12 +205,15 @@ function showProtectedDecision(
     pending.set(view.webContents.id, confirmation)
     owner.on('resize', resize)
     owner.once('closed', closed)
+    owner.once('hide', closed)
+    owner.once('minimize', closed)
+    view.webContents.once('render-process-gone', destroyed)
     view.webContents.once('destroyed', destroyed)
     signal?.addEventListener('abort', abort, { once: true })
     view.webContents.once('did-finish-load', () => {
       if (pending.get(view.webContents.id) !== confirmation) return
-      sendPage(confirmation)
       view.webContents.focus()
+      sendPage(confirmation)
     })
     const path = join(__dirname, '../renderer/protected-confirmation.html')
     void view.webContents.loadFile(path).catch(() => {

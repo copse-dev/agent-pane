@@ -121,7 +121,7 @@ describe('protected desktop shell scope', () => {
   })
 
   it('explains repeat-command scopes without renaming the project-read grant', () => {
-    const option = (scope: ApprovalRequest['scope']): ProtectedChoice | undefined =>
+    const option = (scope: NonNullable<ApprovalRequest['scope']>): ProtectedChoice | undefined =>
       protectedShellChoices({ ...shell, scope }).find((choice) => choice.id === 'turn-tree')
     assert.deepEqual(option('sandbox'), {
       id: 'turn-tree',
@@ -137,6 +137,13 @@ describe('protected desktop shell scope', () => {
       id: 'turn-tree',
       label: shell.turnTreeLeaseLabel,
     })
+  })
+
+  it('preserves the existing prompt when the protected view cannot name an offered scope', () => {
+    const { rememberSubject: _rememberSubject, ...missingRemember } = shell
+    const { turnTreeLeaseSubject: _turnTreeLeaseSubject, ...missingTask } = shell
+    assert.deepEqual(protectedShellChoices(missingRemember), [])
+    assert.deepEqual(protectedShellChoices(missingTask), [])
   })
 
   it('does not offer or grant unsupported, cancelled, or off-scope choices', async () => {

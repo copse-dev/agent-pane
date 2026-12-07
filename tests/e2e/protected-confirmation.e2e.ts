@@ -79,6 +79,16 @@ describe('protected in-window confirmation', () => {
 
     await decide(!initial)
     await waitForProtectedOverlay(fixtureDir, 'confirmation', true)
+    await browser.waitUntil(
+      () =>
+        evaluateProtectedOverlay(
+          fixtureDir,
+          'confirmation',
+          "document.querySelector('#confirmation-approve')?.disabled === false",
+          z.boolean(),
+        ),
+      { timeout: 10_000, timeoutMsg: 'Protected confirmation action never became ready' },
+    )
     await evaluateProtectedOverlay(
       fixtureDir,
       'confirmation',

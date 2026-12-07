@@ -38,8 +38,11 @@ contextBridge.exposeInMainWorld('protectedConfirmation', {
       handler(page)
     })
   },
-  decide(approved: boolean | string): Promise<void> {
-    return ipcRenderer.invoke('protected-confirmation:decide', approved)
+  presented(page: number): Promise<boolean> {
+    return ipcRenderer.invoke('protected-confirmation:presented', page)
+  },
+  decide(approved: boolean | string, page?: number): Promise<void> {
+    return ipcRenderer.invoke('protected-confirmation:decide', approved, page)
   },
   onPickerSeed(handler: (seed: PickerSeed) => void): void {
     ipcRenderer.on('protected-picker:seed', (_event, seed: PickerSeed) => {

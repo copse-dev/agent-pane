@@ -261,9 +261,13 @@ export type ChooseDesktopApproval = (
 export function usesProtectedShellChoices(request: ApprovalRequest): boolean {
   // Preserve special two-tier prompts unless the protected view can name their
   // explicit persistent scope. Workspace trust has a separate workflow.
+  const canNameRemember = Boolean(request.rememberLabel && request.rememberSubject)
+  const canNameTaskScope = Boolean(request.turnTreeLeaseLabel && request.turnTreeLeaseSubject)
   const supportsExistingGrant =
-    request.approveOnceLabel === undefined ||
-    (request.allowRemember === true && Boolean(request.rememberLabel && request.rememberSubject))
+    (request.approveOnceLabel === undefined ||
+      (request.allowRemember === true && canNameRemember)) &&
+    (request.allowRemember !== true || canNameRemember) &&
+    (request.allowTurnTreeLease !== true || canNameTaskScope)
   return (
     request.type === 'shell' &&
     request.subject === SHELL_DECISION_SUBJECT &&

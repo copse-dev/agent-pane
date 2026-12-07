@@ -1,4 +1,5 @@
 import './styles/protected-confirmation.css'
+import { PROTECTED_CONFIRMATION_SETTLE_MS } from '@shared/protected-confirmation-settle.ts'
 
 interface ConfirmationPage {
   title: string
@@ -36,7 +37,8 @@ declare global {
   interface Window {
     protectedConfirmation: {
       onPage(handler: (page: ConfirmationPage) => void): void
-      decide(approved: boolean | string): Promise<void>
+      presented(page: number): Promise<boolean>
+      decide(approved: boolean | string, page?: number): Promise<void>
       onPickerSeed(handler: (seed: PickerSeed) => void): void
       browse(path: string): Promise<PickerListing | null>
       choose(path: string, token?: string): Promise<PickerChoice>
@@ -87,6 +89,7 @@ const pathInput = required(document.querySelector<HTMLInputElement>('#picker-pat
 const pickerError = required(document.querySelector<HTMLElement>('#picker-error'), '#picker-error')
 const up = required(document.querySelector<HTMLButtonElement>('#picker-up'), '#picker-up')
 
+let currentPage: ConfirmationPage | undefined
 let pickerMode = false
 let pickerKind: 'directory' | 'file' | 'save' = 'directory'
 let pickerApproveLabel = ''
@@ -131,6 +134,9 @@ function showListing(listing: PickerListing): void {
 }
 
 window.protectedConfirmation.onPage((page) => {
+  currentPage = page
+  approve.disabled = true
+  const affirmativeButtons = [approve]
   title.textContent = page.title
   detail.textContent = page.detail
   pageLabel.textContent = `Page ${String(page.page)} of ${String(page.pageCount)}`
@@ -147,16 +153,37 @@ window.protectedConfirmation.onPage((page) => {
     button.type = 'button'
     button.className = choice.id === 'once' ? 'ui-btn ui-btn-primary' : 'ui-btn ui-btn-secondary'
     button.textContent = choice.label
+    button.disabled = true
+    affirmativeButtons.push(button)
     if (choice.description) button.setAttribute('aria-describedby', choiceDetail.id)
     button.addEventListener('click', () => {
-      void window.protectedConfirmation.decide(choice.id)
+      void window.protectedConfirmation.decide(choice.id, page.page)
     })
     choices.append(button)
   }
   deny.focus()
+  // Wait for the browser to present the populated page before requesting the
+  // main-owned input guard. Deny stays available while the actions settle.
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (currentPage !== page) return
+      void window.protectedConfirmation.presented(page.page).then(
+        (accepted) => {
+          if (!accepted) return
+          window.setTimeout(() => {
+            if (currentPage !== page) return
+            for (const button of affirmativeButtons) button.disabled = false
+          }, PROTECTED_CONFIRMATION_SETTLE_MS)
+        },
+        () => undefined,
+      )
+    })
+  })
 })
 window.protectedConfirmation.onPickerSeed((seed) => {
+  currentPage = undefined
   pickerMode = true
+  approve.disabled = false
   overwriteToken = undefined
   pickerKind = seed.kind
   title.textContent = seed.title
@@ -179,7 +206,7 @@ deny.addEventListener('click', () => {
 })
 approve.addEventListener('click', () => {
   if (!pickerMode) {
-    void window.protectedConfirmation.decide(true)
+    void window.protectedConfirmation.decide(true, currentPage?.page)
     return
   }
   void window.protectedConfirmation
