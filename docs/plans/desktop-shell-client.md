@@ -470,6 +470,7 @@ released, and until it is, the sidecar treats the pinned shell as one that never
   its `cancelId`: with no shell, a hidden or missing window, an aborted signal, or any of
   the cancels above. A box without a `cancelId` is rejected, never guessed. A box raised
   before the shell's hello waits for the hello, up to its deadline, rather than declining.
+  Its window is then checked as the dialog is sent, not as it was asked for.
 - **Other calls with no shell.** File dialogs report canceled, and `trashItem` rejects.
   Notifications report unsupported, and a menu is not shown.
 - **Window close.** When the shell reports `close-requested`, the window's close chain runs
@@ -513,20 +514,29 @@ released, and until it is, the sidecar treats the pinned shell as one that never
     It holds:
     - protocol 2's messages, codec and version check;
     - the rule that a dialog is answered with the button pressed or its cancel button;
-    - the message-box layout, which puts the cancel button in the OS's cancel slot.
+    - the message-box layout. The `defaultId` button goes first, which is where Return
+      presses on macOS, Windows and GTK; the cancel button goes first when `defaultId` is
+      not a button. Only a press reported by its label counts, and Esc, closing the dialog
+      or a failure is answered with `cancelId`.
 
     A request the shell cannot read is answered with `error` when it has an id, so it
     never hangs.
 
   - `src/native.rs` speaks protocol 2. The shell's `hello` is the first line on the
     sidecar's stdin, written when the sidecar is spawned, after the plugins have started.
-    Message boxes and file pickers come from the dialog plugin. Notifications use
-    `notify-rust`, and on Linux report clicks. The menu replaces Tauri's (on macOS it is
+    Message boxes use rfd directly, which reports a dismissal apart from a press.
+    File pickers come from the dialog plugin. Notifications use `notify-rust`. On Linux
+    they report clicks, for up to eight notifications at a time. The menu replaces Tauri's (on macOS it is
     merged into the default one). Trash uses the `trash` crate.
 
     The shell reports the theme. Links come from the deep-link plugin, and second launches
     from the single-instance plugin, keyed by `TAURI_SHELL_INSTANCE_ID` and off when that
-    is unset. The shell holds an OS close for a protocol 2 sidecar.
+    is unset; like a link, a second launch waits for the sidecar's hello.
+
+    For a protocol 2 sidecar the shell holds an OS close. Every OS close is reported, and
+    one requested after ten seconds with no `close-answer` goes through. While the sidecar
+    runs, the OS quit (Cmd-Q) does nothing, because protocol 2 has no message to ask the
+    sidecar.
 
   - `capabilities/frontend.json` grants the webview nothing. `build.rs` passes the app's
     command list (empty) to tauri-build's `AppManifest`.
