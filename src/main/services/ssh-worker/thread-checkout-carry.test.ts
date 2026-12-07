@@ -338,7 +338,7 @@ describe('carrying a thread’s checkout to a machine and back', () => {
         git(here, 'commit', '-q', '-m', 'direnv')
       },
       '.envrc-vars',
-      /"\.envrc-vars" is a file this checkout’s configuration loads or runs/,
+      /"\.envrc-vars" is (?:named in this checkout’s \.envrc|a file this checkout’s configuration)/,
     ],
     [
       'include',
@@ -356,7 +356,76 @@ describe('carrying a thread’s checkout to a machine and back', () => {
       'tools/hooks/post-checkout',
       /"tools\/hooks\/post-checkout" is a file this checkout’s configuration/,
     ],
+    [
+      'source',
+      (here): void => {
+        commit(here, { '.envrc': 'source scripts/env.sh\n', 'scripts/env.sh': 'export A=1\n' })
+      },
+      'scripts/env.sh',
+      /"scripts\/env\.sh" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'path-add',
+      (here): void => {
+        commit(here, { '.envrc': 'PATH_add ./bin/\n' })
+      },
+      'bin/git',
+      /"bin\/git" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'variable',
+      (here): void => {
+        commit(here, { '.envrc': 'source_env "$PWD/conf/env"\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc loads a path it builds from a variable/,
+    ],
+    [
+      'alias',
+      (here): void => {
+        git(here, 'config', 'alias.t', '!sh ./tools/t.sh --fast')
+      },
+      'tools/t.sh',
+      /"tools\/t\.sh" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'textconv',
+      (here): void => {
+        git(here, 'config', 'diff.bin.textconv', 'conv/show')
+      },
+      'conv/show',
+      /"conv\/show" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'linked-folder',
+      (here): void => {
+        write(here, 'real/.keep', '')
+        symlinkSync('real', join(here, 'linked'))
+        git(here, 'add', 'real/.keep', 'linked')
+        git(here, 'commit', '-q', '-m', 'linked folder')
+        git(here, 'config', 'include.path', '../linked/extra.gitconfig')
+      },
+      'real/extra.gitconfig',
+      /"real\/extra\.gitconfig" is a file this checkout’s configuration loads or runs/,
+    ],
   ]
+  /** Commit just these files, leaving the workspace's own edits uncommitted. */
+  function commit(here: string, files: Record<string, string>): void {
+    for (const [path, text] of Object.entries(files)) write(here, path, text)
+    git(here, 'add', ...Object.keys(files))
+    git(here, 'commit', '-q', '-m', 'configure')
+  }
+
+  it('still brings back what an .envrc does not name', async () => {
+    const here = workspace()
+    commit(here, { '.envrc': 'PATH_add bin\nexport PATH=${PWD}/tools:$PATH\n' })
+    const { carried, root } = await moveOut(here, 'envrc-other')
+    write(root, 'src/binary.ts', 'from the machine\n')
+    const { notice } = await adoptMachineCheckout(carried, 'envrc-other', packBack(root, carried))
+    assert.doesNotMatch(notice, /did not come into/)
+    assert.equal(readFileSync(join(here, 'src/binary.ts'), 'utf8'), 'from the machine\n')
+  })
+
   for (const [name, configure, added, why] of loadedHere)
     it(`writes no file this checkout’s own config loads or runs (${name})`, async () => {
       const here = workspace()
@@ -367,7 +436,8 @@ describe('carrying a thread’s checkout to a machine and back', () => {
       assert.match(notice, why, name)
       assert.match(notice, /did not come into/, name)
       assert.equal(git(here, 'rev-parse', 'HEAD'), carried.base, name)
-      assert.equal(existsSync(join(here, added)), false, name)
+      const landed = existsSync(join(here, added)) ? readFileSync(join(here, added), 'utf8') : ''
+      assert.doesNotMatch(landed, /from the machine/, name)
     })
 
   it('runs none of this computer’s content filters on what comes back', async () => {

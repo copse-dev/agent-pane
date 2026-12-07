@@ -535,6 +535,7 @@ async function nestedRepositoryTargets(
  */
 async function derivedGitTargets(
   seeds: readonly { path: string; checkout: string | null }[],
+  programs = false,
 ): Promise<Target[]> {
   const targets: Target[] = []
   const visited = new Set<string>()
@@ -572,7 +573,8 @@ async function derivedGitTargets(
     if (state.kind !== 'file' || state.bytes === null) refuse('unreadable included configuration')
     bytes -= state.bytes.length
     if (bytes < 0) refuse('configuration byte limit exceeded')
-    if (!/include|hookspath|worktree|bare/i.test(state.bytes.toString('latin1'))) return
+    const keys = programs ? GIT_KEYS_WITH_PROGRAMS : GIT_KEYS_WITH_PATHS
+    if (!keys.test(state.bytes.toString('latin1'))) return
     const entries = await gitConfigOf(canonical, state)
     if (entries === null) refuse('unreadable included configuration')
     visiting.add(canonical)
@@ -599,6 +601,9 @@ async function derivedGitTargets(
           if (canonicalHooks !== hooks) {
             targets.push({ path: canonicalHooks, comparator: 'bytes', tree: true })
           }
+        } else if (programs && runsProgram(key)) {
+          for (const path of programPaths(entry.value, checkout))
+            targets.push({ path, comparator: 'bytes', tree: false })
         }
       }
     } finally {
@@ -607,6 +612,44 @@ async function derivedGitTargets(
   }
   for (const seed of seeds) await visit(seed.path, seed.checkout, 0)
   return targets
+}
+
+const GIT_KEYS_WITH_PATHS = /include|hookspath|worktree|bare/i
+const GIT_KEYS_WITH_PROGRAMS =
+  /include|hookspath|worktree|bare|fsmonitor|sshcommand|pager|editor|helper|alias|textconv|driver/i
+
+/** Git keys whose value is a program, or a command line, Git runs. */
+function runsProgram(key: string): boolean {
+  return (
+    [
+      'core.fsmonitor',
+      'core.sshcommand',
+      'core.pager',
+      'core.editor',
+      'credential.helper',
+    ].includes(key) ||
+    key.startsWith('alias.') ||
+    (key.startsWith('credential.') && key.endsWith('.helper')) ||
+    (key.startsWith('pager.') && key !== 'pager.') ||
+    (key.startsWith('diff.') && key.endsWith('.textconv')) ||
+    (key.startsWith('merge.') && key.endsWith('.driver'))
+  )
+}
+
+/**
+ * The files a program-valued Git setting names by path: each word with a
+ * slash, as the shell would split it. A bare name is looked up on `PATH`.
+ */
+function programPaths(value: string, checkout: string | null): string[] {
+  const paths: string[] = []
+  for (const word of value.replace(/^!/, '').split(/[\s;&|()<>`'"=]+/)) {
+    if (!word.includes('/') && !word.startsWith('~')) continue
+    if (word.startsWith('~') && word !== '~' && !word.startsWith('~/')) continue
+    const expanded = expandHome(word)
+    if (!isAbsolute(expanded) && checkout === null) continue
+    paths.push(resolve(checkout ?? '/', expanded))
+  }
+  return paths
 }
 
 /** Resolve administration ownership without running repository-configured Git. */
@@ -747,7 +790,11 @@ async function symlinkedTargets(targets: readonly Target[]): Promise<Target[]> {
   return out
 }
 
-async function candidateTargets(root: string, derive: boolean): Promise<Target[]> {
+async function candidateTargets(
+  root: string,
+  derive: boolean,
+  programs = false,
+): Promise<Target[]> {
   const targets: Target[] = [
     ...GUARDED_AGENT_CONFIG_FILES.map((path): Target => ({
       path: join(root, path),
@@ -799,7 +846,7 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
   for (const path of await userGitConfigFiles()) {
     seeds.push({ path, checkout: repository.checkout })
   }
-  targets.push(...(await derivedGitTargets(seeds)))
+  targets.push(...(await derivedGitTargets(seeds, programs)))
   return dedupeTargets(targets)
 }
 
@@ -807,13 +854,38 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
  * The paths in `root` this checkout's own configuration loads or runs, as the
  * guard derives them for a run: the fixed agent and hook files and folders,
  * plus what its `.envrc` loads and what its Git config includes or names as
- * hooks. `tree` marks a folder whose whole contents count. Throws when the
- * Git configuration cannot be inventoried in full.
+ * hooks. Beyond a run's, also the files program-valued Git settings
+ * (`core.fsmonitor`, `alias.*`, `diff.*.textconv` …) name by path. Each
+ * also as it resolves through symlinks, a missing one through its nearest
+ * existing folder. `tree` marks a folder whose whole contents count. Throws
+ * when the Git configuration cannot be inventoried in full.
  */
 export async function configuredWorkspacePaths(
   root: string,
 ): Promise<{ path: string; tree: boolean }[]> {
-  return (await candidateTargets(root, true)).map(({ path, tree }) => ({ path, tree }))
+  const out: { path: string; tree: boolean }[] = []
+  for (const { path, tree } of await candidateTargets(root, true, true)) {
+    out.push({ path, tree })
+    const canonical = await canonicalThroughAncestor(path)
+    if (canonical !== path) out.push({ path: canonical, tree })
+  }
+  return out
+}
+
+/** `path` with its nearest existing ancestor (or itself) resolved through symlinks. */
+async function canonicalThroughAncestor(path: string): Promise<string> {
+  const rest: string[] = []
+  let at = path
+  for (;;) {
+    try {
+      return join(await realpath(at), ...rest.reverse())
+    } catch {
+      const parent = dirname(at)
+      if (parent === at) return path
+      rest.push(basename(at))
+      at = parent
+    }
+  }
 }
 
 /** System git config locations git builds commonly use when none is set. */

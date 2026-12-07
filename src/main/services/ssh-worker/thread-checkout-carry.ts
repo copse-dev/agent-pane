@@ -7,6 +7,7 @@ import {
   internalGitRaw,
 } from '../security/internal-git-exec.ts'
 import { filterOffArgs } from '../security/git-invocation.ts'
+import { isRecord } from '@shared/unknown-value.ts'
 import { createSnapshotCommit } from '../container-runtime/thread-container.ts'
 import {
   configuredWorkspacePaths,
@@ -334,7 +335,7 @@ async function whyNotApplied(
     if ([change.oldMode, change.newMode].includes(GITLINK))
       return `it adds or changes a submodule (${shownPath(change.path)})`
   }
-  const loaded = await loadedHere(workspace, changes)
+  const loaded = (await namedByEnvrc(workspace, changes)) ?? (await loadedHere(workspace, changes))
   if (loaded !== null) return loaded
   const written = changes.filter((change) => change.newMode !== DELETED).map((c) => c.path)
   if ((await writtenBytes(workspace, to, written)) > MAX_CHECKOUT_BYTES)
@@ -350,6 +351,53 @@ async function whyNotApplied(
       if (length === parts.length || !found.isDirectory())
         return `it would replace ${parts.slice(0, length).join('/')}, which git ignores here`
     }
+  }
+  return null
+}
+
+/** direnv and shell commands in an `.envrc` that load, run or watch a path. */
+const ENVRC_LOADER =
+  /^\s*(?:dotenv|dotenv_if_exists|source_env|source_env_if_exists|source_up|source_up_if_exists|source|\.|PATH_add|path_add|MANPATH_add|load_prefix|watch_file|watch_dir|env_vars_required|use|layout)(?=\s|$)(.*)$/
+
+/**
+ * Why a change touches a path this checkout's `.envrc` names, or null. The
+ * `.envrc` is a shell script run on `cd`, so no parse finds all it loads:
+ * any change whose path, or a folder on its way, appears as a word in it is
+ * refused, and so is every change when a loader builds its path from a
+ * variable.
+ */
+async function namedByEnvrc(
+  workspace: string,
+  changes: readonly ChangedPath[],
+): Promise<string | null> {
+  if (changes.length === 0) return null
+  let envrc: string
+  try {
+    envrc = await readFile(join(workspace, '.envrc'), 'utf8')
+  } catch (error) {
+    if (isRecord(error) && error['code'] === 'ENOENT') return null
+    return 'this checkout’s .envrc could not be read'
+  }
+  const roots = [resolve(workspace), await realpath(workspace).catch(() => workspace)]
+  const words = new Set<string>()
+  for (const line of envrc.split('\n')) {
+    if (/^\s*#/.test(line)) continue
+    if (ENVRC_LOADER.exec(line)?.[1]?.includes('$') === true)
+      return 'this checkout’s .envrc loads a path it builds from a variable'
+    for (const raw of line.replaceAll('${PWD}', '$PWD').split(/[\s;&|()<>`'"=:{}]+/)) {
+      let word = raw
+        .replace(/^\$PWD\//, '')
+        .replace(/^(?:\.\/)+/, '')
+        .replace(/\/+$/, '')
+      for (const root of roots) if (word.startsWith(`${root}/`)) word = word.slice(root.length + 1)
+      if (word !== '') words.add(word.toLowerCase())
+    }
+  }
+  for (const change of changes) {
+    const parts = change.path.toLowerCase().split('/')
+    for (let length = 1; length <= parts.length; length += 1)
+      if (words.has(parts.slice(0, length).join('/')))
+        return `${shownPath(change.path)} is named in this checkout’s .envrc`
   }
   return null
 }
