@@ -1033,10 +1033,12 @@ Rules every step keeps:
    and "Bring back to this computer". The thread row and the composer say where the turn
    will run.
 
-   A machine that is going away brings its threads back first: Tear down asks to bring them
-   back; the lifetime sweep (when Settings looks, and every 15 minutes) and the watchdog's
-   idle and lifetime stops bring placed threads back before they stop or tear down, while
-   the machine can still be reached. When it cannot be reached (stopped and `resume`
+   A machine that is going away brings its threads back first, while Copse is open: Tear
+   down asks to bring them back, and the lifetime sweep (when Settings looks, and every 15
+   minutes) brings placed threads back as the machine nears its end time. The machine's
+   watchdog runs without the laptop, so its idle and lifetime stops bring nothing back: a
+   thread on a machine it stopped stays placed, with its history in the laptop's mirror up
+   to the last copy back. When the machine cannot be reached (stopped and `resume`
    refused past its end time, a Scaleway VM deleted, a container removed outside Copse),
    the thread offers "Let go of the machine": it forgets the placement, keeps the laptop's
    mirror as the thread's history, takes the parked ref back into the worktree, and says
