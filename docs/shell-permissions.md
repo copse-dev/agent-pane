@@ -276,6 +276,11 @@ existing confirmation: its current writable sandbox can leave temporary mount po
 checkout while a terminal stays open. The existing prompts also apply to remote and other
 full-access terminals.
 
+On Electron, eligible shell requests open **Review permission** in chat or Activity. Choose the
+grant only in the isolated decision view: deny, allow once, or the explicitly offered task or
+saved scope. If the protected view cannot name every existing option, the existing prompt stays in
+place. Other approvals, file pickers and the separate desktop shell keep their existing flows.
+
 A short list of renderer-requested actions is confirmed in Copse's own small window (`confirmHighRiskAction`, `src/main/windows/high-risk-confirm.ts`) instead of a native alert, because a hijacked chat view could otherwise turn them into code execution or a credential leak and a native alert cannot show the details readably. The window has its own session partition, no network, no navigation and a preload that can only answer or resize it. Main renders its text, shows invisible and bidi characters as `\uXXXX`, and refuses rather than truncates anything too long to show in full. Where the window asks, the ordinary native confirmation for the same step is not shown as well. The list, and why each is on it:
 
 - **How an agent starts**: an ACP agent's command line, environment, sandbox (including none), permission mode, or a session config option the agent advertises as a mode (judged by the probe cache stored before the write; a write from the app window can refresh that cache but never set an option’s category, which comes only from Copse’s own probe or what was already stored, so neither one write nor a sequence of writes can relabel it). Copse spawns that command with the user's access. A catalog agent added exactly as Copse writes it, and empty placeholders for its documented variables, are not asked about. Title, model, options and the probe cache never are.

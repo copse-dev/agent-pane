@@ -4,5 +4,13 @@
  * entry point before main, so the mode holds from main's first line.
  */
 import { enableClientOnly } from '../main/client-only.ts'
+import { unsupportedPlatformRefusal } from './supported-platform.ts'
+
+// Before main: a shell that does not start must not take the profile either.
+const refusal = unsupportedPlatformRefusal(process.platform)
+if (refusal !== null) {
+  console.error(refusal)
+  process.exit(1)
+}
 
 enableClientOnly()

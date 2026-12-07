@@ -29,6 +29,7 @@ interface ApprovalEvent {
   body: string
   bodyAdvice?: string
   bodyFooter?: string
+  protectedGrantReview?: boolean
   type: string
 }
 
@@ -373,6 +374,22 @@ describe('activity panel', () => {
     qsRequired<HTMLButtonElement>(detail(), '.activity-open-thread').click()
     assert.equal(panel.isOpen(), false)
     assert.equal(store.getState().activeThreadId, 'deps')
+  })
+
+  it('opens protected review from Activity without reporting an approval', () => {
+    mount([thread('focused'), thread('auth')])
+    emitApproval({ ...shell('req-protected', 'auth'), protectedGrantReview: true })
+    panel.open()
+    const button = review('approval:req-protected')
+    assert.equal(button.textContent, 'Review permission')
+    button.click()
+    assert.deepEqual(responses, [
+      { id: 'req-protected', approved: true, remember: false, grantScope: 'once' },
+    ])
+    assert.match(
+      qsRequired(document, '.activity-panel-status').textContent,
+      /Permission review requested/,
+    )
   })
 
   it('approves a background thread once, routed to its own request id, without switching', () => {

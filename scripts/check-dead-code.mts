@@ -107,6 +107,9 @@ const productRoots = [
   ...STANDALONE_MAIN_BUNDLES.map((bundle) => bundle.entry),
   'src/preload/index.ts',
   'src/preload/video-decoder.ts',
+  // Separate preload and page bundles loaded by the shell approval WebContentsView.
+  'src/preload/protected-confirmation.ts',
+  'src/renderer/protected-confirmation.ts',
   // Tauri sidecar bundle entries — keep in sync with scripts/build-tauri.mts.
   'src/sidecar/index.ts',
   'src/sidecar/ws-bridge/entry.ts',
