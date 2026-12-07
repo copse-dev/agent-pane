@@ -129,8 +129,28 @@ export function initTerminal(win: BrowserWindow): () => void {
     // passphrase prompt until it timed out (#2507).
     return runWithRendererPromptTarget(event.sender, async () => {
       const projectRoot = getProjectRoot(meta.projectId)
+      const explicitLocalRoot = meta.executionTarget === 'local' ? homedir() : null
+      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
+        confirmNativeAction(event.sender, {
+          title: 'Open an unsandboxed terminal?',
+          detail: warning
+            ? `Open a terminal in ${JSON.stringify(root)}? ${warning}`
+            : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
+          approveLabel: 'Open terminal',
+        })
+      const confirmedLocal: { root: string | null } = { root: null }
       const permitted = await ensureTerminalPermitted(
-        meta.executionTarget === 'local' ? { projectRoot, remoteTarget: false } : { projectRoot },
+        explicitLocalRoot === null
+          ? { projectRoot }
+          : {
+              projectRoot,
+              remoteTarget: false,
+              confirmUnconfinedLocal: async (warning): Promise<boolean> => {
+                if (!(await confirmFullAccountAccess(explicitLocalRoot, warning))) return false
+                confirmedLocal.root = explicitLocalRoot
+                return true
+              },
+            },
       )
       if (!permitted) throw new Error('Terminal access was not approved')
       const execution = await resolveTerminalRoot(meta)
@@ -158,13 +178,12 @@ export function initTerminal(win: BrowserWindow): () => void {
         !resolveSshHostForWorkspaceRoot(projectRoot) &&
         !spawnRunsOnSshTarget(execution.root) &&
         isProjectSandboxEnabled()
-      if (!confined) {
-        const confirmed = await confirmNativeAction(event.sender, {
-          title: 'Open an unsandboxed terminal?',
-          detail: `Open a terminal in ${JSON.stringify(execution.root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
-          approveLabel: 'Open terminal',
-        })
-        if (!confirmed) throw new Error('Terminal access was not confirmed')
+      // Explicit local terminals always use this machine and its home directory.
+      // Count a protected decision for this exact path once, not once per gate.
+      if (!confined && execution.root !== confirmedLocal.root) {
+        if (!(await confirmFullAccountAccess(execution.root))) {
+          throw new Error('Terminal access was not confirmed')
+        }
       }
       const create = async (): Promise<{
         sessionId: string
