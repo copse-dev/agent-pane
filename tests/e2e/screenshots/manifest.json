@@ -1461,6 +1461,10 @@
       "sha256": "48920480ce695d4c39ddd04c04dd61f19941bf68489b90670ef1728bafddbe8c",
       "bytes": 95105
     },
+    "client-only-turn-refused.png": {
+      "sha256": "ebe59c1f6885ab34755e1c6aeb2c6a94c0b8a0f8cf8d281c2f2c14debb347a1e",
+      "bytes": 26093
+    },
     "close-confirm-container-run.png": {
       "sha256": "6d3c75ee52a87abcf4df19219a4976df8292210ba56439d87b778b85ffab5e0b",
       "bytes": 51153
