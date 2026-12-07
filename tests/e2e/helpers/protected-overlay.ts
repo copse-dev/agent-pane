@@ -88,7 +88,9 @@ export async function waitForProtectedOverlay(
     )
   } catch (error) {
     const probe = await request(dir, 'probe', surface)
-    throw new Error(`${String(error)}; web contents: ${JSON.stringify(probe.diagnostics)}`)
+    throw new Error(`${String(error)}; web contents: ${JSON.stringify(probe.diagnostics)}`, {
+      cause: error,
+    })
   }
 }
 
