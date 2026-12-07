@@ -718,8 +718,14 @@ export class TurnHost {
    * the turn that staged it goes on here, as the app wakes its own
    * (`diff-acceptance-wake.ts`). Once the thread runs nothing here.
    */
-  waitForThreadIdle(projectId: string, threadId: string): Promise<void> {
-    return this.dispatcher.waitForIdle(projectId, threadId)
+  async waitForThreadIdle(projectId: string, threadId: string): Promise<void> {
+    // The window's other decisions of the same Accept all first: they join one wake.
+    const threadKey = key(projectId, threadId)
+    for (let pending = this.diffDecisions.get(threadKey); pending;) {
+      await pending
+      pending = this.diffDecisions.get(threadKey)
+    }
+    await this.dispatcher.waitForIdle(projectId, threadId)
   }
 
   async runDiffAcceptance(acceptance: DiffAcceptance): Promise<MachineDispatchResult> {
