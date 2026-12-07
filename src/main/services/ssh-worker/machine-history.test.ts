@@ -110,6 +110,26 @@ describe('the history a machine gives back', () => {
     )
   })
 
+  it('drops a tool result whose call was not kept before it', () => {
+    assert.deepEqual(
+      visibleMachineHistory([
+        { role: 'tool', toolResults: [{ toolCallId: 'early', result: 'orphan' }] },
+        { role: 'assistant', content: [{ id: 'c1', name: 'bash', args: {} }] },
+        {
+          role: 'tool',
+          toolResults: [
+            { toolCallId: 'c1', result: 'ok' },
+            { toolCallId: 'hidden', result: 'from a call that was dropped' },
+          ],
+        },
+      ]),
+      [
+        { role: 'assistant', content: [{ id: 'c1', name: 'bash', args: {} }] },
+        { role: 'tool', toolResults: [{ toolCallId: 'c1', result: 'ok' }] },
+      ],
+    )
+  })
+
   it('strips the history a thread had on its machine when the thread leaves it', async () => {
     writeRawHistory('t1', [crafted, ...visible, { role: 'developer', content: 'planted' }])
     placeOnMachine('t1')

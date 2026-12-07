@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import { SshThreadRefused } from '@shared/ssh-thread-refused.ts'
@@ -7,6 +7,7 @@ import { isRecord } from '@shared/unknown-value.ts'
 import { z } from 'zod'
 import type { AcpAgentConfig } from '@shared/types/acp.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
+import { findConfiguredSshHost } from '../ssh-workspace/hosts.ts'
 import {
   isRendererWritableSettingKey,
   isSecretSettingKey,
@@ -22,7 +23,8 @@ import {
   walk,
   type ArchiveEntry,
 } from './ssh-worker-package.ts'
-import { threadPlacementOf } from './thread-placements.ts'
+import { visibleMachineHistoryFile } from './machine-history.ts'
+import { historyFromMachine, threadPlacementOf } from './thread-placements.ts'
 import {
   packThreadArgv,
   remoteThreadDir,
@@ -590,21 +592,39 @@ export async function pullThreadMirror(
       prompts = grew && mine !== null ? unrunPrompts(mine, keep, shared, queuedIds(here)) : null
       if (prompts === null) throw new SshThreadRefused(SSH_THREAD_FORKED)
     }
-    const laptopOwns =
-      seeded.laptopOwnsState === true || threadPlacementOf(projectId, threadId) !== null
+    const placed = threadPlacementOf(projectId, threadId) !== null
+    const laptopOwns = seeded.laptopOwnsState === true || placed
+    // A copy from a machine the thread is no longer on (a turn there that
+    // ended after a let-go) loses its hidden entries, as the let-go's own
+    // copy did. While the thread is placed its copy here is the machine's,
+    // which the next turn there is given back, so it is left whole.
+    const strip =
+      !placed &&
+      (findConfiguredSshHost(connection.host.id)?.copseMachineId !== undefined ||
+        (await historyFromMachine(projectId, threadId)))
     // The spine goes last, meta just before it: the append is the commit
     // point, so a copy cut short leaves events that still show the host
     // ahead, and the next copy back takes the rest.
     const rank = (path: string): number =>
       path === 'events.jsonl' ? 2 : path === 'meta.json' ? 1 : 0
     for (const entry of [...entries].sort((a, b) => rank(a.path) - rank(b.path))) {
+      const file = join(dir, ...entry.path.split('/'))
+      let history: Buffer | null = null
+      if (strip && entry.path === 'agent-history.json') {
+        history = visibleMachineHistoryFile(entry.data)
+        if (history === null) {
+          // Not a history this build reads: none is kept rather than this one.
+          await rm(file, { force: true })
+          continue
+        }
+      }
       const data =
-        entry.path === 'meta.json'
+        history ??
+        (entry.path === 'meta.json'
           ? mergedMeta(entry.data, here, seeded, threadId, laptopOwns)
           : entry.path === 'events.jsonl' && prompts !== null
             ? Buffer.concat([withLineEnd(entry.data), prompts])
-            : entry.data
-      const file = join(dir, ...entry.path.split('/'))
+            : entry.data)
       await mkdir(dirname(file), { recursive: true })
       const part = `${file}.mirror-${String(process.pid)}`
       await writeFile(part, data)

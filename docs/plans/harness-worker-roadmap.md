@@ -982,10 +982,11 @@ Rules every step keeps:
   thread's execution mode come from this computer's settings and laptop-owned meta only,
   so a returned thread's next local turn runs with the permissions it had before it left.
   Nothing else in the machine's store is read. Decided in review: when a thread leaves a
-  machine (brought back, let go of, or its machine going away), its history keeps only the
-  messages the transcript shows; `provider_state`, `system` and `developer` entries, unknown
-  entries and unknown fields are dropped (`machine-history.ts`), so nothing the transcript
-  does not show comes back. SSH hosts keep R3's trust rule for now.
+  machine (brought back, let go of, or its machine going away, and any copy back after that),
+  its history keeps only user, assistant and tool messages with their own fields;
+  `provider_state`, `system` and `developer` entries, unknown entries and unknown fields are
+  dropped (`machine-history.ts`). The text of the messages kept is the machine's own. SSH
+  hosts keep R3's trust rule for now.
 - **Consent.** The first move of a thread to a given machine asks natively, naming the
   machine and saying that the thread's transcript and code, including uncommitted changes,
   will be copied there. The answer is remembered for that machine until it is torn down.

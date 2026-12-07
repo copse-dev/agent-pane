@@ -442,6 +442,52 @@ describe('bringing a thread back', () => {
     assert.deepEqual(w.steps, ['unpark t1', 'forget t1'])
   })
 
+  it('goes on to the next thread when one cannot be forgotten', async () => {
+    const w = world({
+      placements: [
+        {
+          projectId: 'p1',
+          threadId: 't1',
+          hostId: 'machine-a',
+          root: '/r1',
+          placedAt: 1,
+          phase: 'placed',
+        },
+        {
+          projectId: 'p1',
+          threadId: 't2',
+          hostId: 'machine-a',
+          root: '/r2',
+          placedAt: 1,
+          phase: 'placed',
+        },
+      ],
+    })
+    const base = deps(w)
+    const outcomes = await bringThreadsBackFrom(
+      {
+        ...base,
+        forget: (projectId, threadId, leftOn): Promise<void> =>
+          threadId === 't1'
+            ? Promise.reject(new Error('could not strip'))
+            : base.forget(projectId, threadId, leftOn),
+      },
+      'machine-a',
+      { letGo: true },
+    )
+    assert.deepEqual(
+      outcomes.map((outcome) => [outcome.threadId, outcome.result.ok, outcome.letGo]),
+      [
+        ['t1', false, false],
+        ['t2', true, false],
+      ],
+    )
+    assert.deepEqual(
+      w.placements.map((entry) => entry.threadId),
+      ['t1'],
+    )
+  })
+
   it('only finishes moves back a crash left when asked to', async () => {
     const w = placed()
     await bringThreadsBackFrom(deps(w), null, { letGo: false, onlyComingBack: true })

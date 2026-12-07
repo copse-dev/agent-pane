@@ -2990,8 +2990,9 @@ app
             const resume = defaultInterruptedTurnResumeDependencies(
               agentDispatcher,
               async (request) => {
-                // A client-only app continues a turn only on an SSH project's
-                // host (below): one it would continue here needs no review.
+                // A client-only app continues a turn only on an SSH host (below):
+                // an SSH project's, or the machine a thread is placed on. One it
+                // would continue here needs no review.
                 if (
                   clientOnlyMode() &&
                   (sshTurnHosts === undefined ||

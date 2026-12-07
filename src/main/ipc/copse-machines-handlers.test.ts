@@ -782,7 +782,10 @@ describe('moving threads to a machine and back (R10)', () => {
       RECORD.hostId,
     )
     assert.ok(!off.ok)
-    assert.match(off.error, /Run each turn in a background process.*relaunch/)
+    assert.match(
+      off.error,
+      /Run each turn in a background process.*Run an SSH project’s turns on its host.*relaunch/,
+    )
   })
 
   it('brings back with the switch off, and says how out when the hosts are not running', async () => {

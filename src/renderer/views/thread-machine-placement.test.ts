@@ -249,7 +249,7 @@ describe('choosing the machine to move to', () => {
     const noHosts = { machines: [machine('aaaa1111')], threadsMove: false }
     assert.match(
       greyed(machineChoices(noHosts, new Set(), 0, () => {}))[0] ?? '',
-      /Run each turn in a background process/,
+      /Run each turn in a background process.*Run an SSH project’s turns on its host/,
     )
   })
 })

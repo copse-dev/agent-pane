@@ -467,7 +467,7 @@ export function createCopseMachinesHandlers<Sender>(
   }
 
   const TURNS_NOT_IN_BACKGROUND =
-    'Moving a thread needs Settings → Experimental → “Run each turn in a background process”. Turn it on and relaunch Copse.'
+    'Moving a thread needs “Run each turn in a background process” in Settings → Agent and “Run an SSH project’s turns on its host” in Settings → Experimental. Turn both on and relaunch Copse.'
 
   /** Ask once per machine before a thread's code is copied to it. */
   async function consentToMove(sender: Sender, record: MachineRecord): Promise<boolean> {

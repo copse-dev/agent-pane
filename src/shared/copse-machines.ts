@@ -72,7 +72,8 @@ export interface CopseMachinesView {
   scaleway: (CopseScalewaySettings & { hasSecretKey: boolean }) | null
   /**
    * Whether threads can move to a machine in this run of Copse (R10): it needs
-   * background turns, which start at launch. Absent from an older main.
+   * background turns and turns on hosts, which start at launch. Absent from an
+   * older main.
    */
   threadsMove?: boolean
 }
@@ -150,8 +151,11 @@ export interface CopseThreadPlacement {
   placedAt: number
   /** A move back started and has not finished; nothing runs the thread until it does. */
   comingBack: boolean
-  /** The machine as Copse last recorded it; null when Copse has no such machine any more. */
-  machine: { id: string; state: CopseMachineView['state'] } | null
+  /**
+   * The machine as Copse last recorded it; null when Copse has no such
+   * machine any more. Absent from an older main.
+   */
+  machine?: { id: string; state: CopseMachineView['state'] } | null
   /** A move, move back or let-go of the thread runs or waits in main now. */
   handing: boolean
 }
