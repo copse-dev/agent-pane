@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { auditSenders, inspectInventory } from './studio-preflight.mts'
 
 type Fixture = {
@@ -100,6 +101,40 @@ void test('measured entries clear the advisory, and malformed evidence does not 
     f.write('scripts/e2e-shard-weights.json', '{"seconds":{"invalid":-1}}')
     const bad = f.commit()
     assert.throws(() => inspectInventory(f.cwd, base, bad), /invalid/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+void test('leaves missing objects unavailable in a partial clone without fetching them', () => {
+  const f = fixture()
+  try {
+    const head = f.commit()
+    const sourceGit = (...args: string[]): Buffer => execFileSync('git', ['-C', f.cwd, ...args])
+    sourceGit('config', 'uploadpack.allowFilter', 'true')
+    sourceGit('config', 'uploadpack.allowAnySHA1InWant', 'true')
+    const partial = join(f.cwd, 'blobless')
+    execFileSync('git', [
+      'clone',
+      '--quiet',
+      '--no-checkout',
+      '--filter=blob:none',
+      pathToFileURL(f.cwd).href,
+      partial,
+    ])
+    const missingObjects = (): string[] =>
+      execFileSync('git', ['-C', partial, 'rev-list', '--objects', '--missing=print', head], {
+        encoding: 'utf8',
+        env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+      })
+        .split('\n')
+        .filter((line) => line.startsWith('?'))
+        .sort()
+    const missingBefore = missingObjects()
+    assert.ok(missingBefore.length > 0, 'the fixture must actually be missing blobs')
+
+    assert.throws(() => inspectInventory(partial, head, head), /e2e-shard-weights\.json/u)
+    assert.deepEqual(missingObjects(), missingBefore)
   } finally {
     f.cleanup()
   }

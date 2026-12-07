@@ -13,10 +13,13 @@ const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 const BLOB_ROW = /^(100644|100755) blob ([a-f0-9]+)\t([^\0]+)$/u
 const MAX_BYTES = 64 * 1024 * 1024
 const TIMEOUT = 15_000
+// Exact commit evidence is local-only, including when the object store is a partial clone.
+const LOCAL_GIT_ENV = { ...process.env, GIT_NO_LAZY_FETCH: '1' }
 
 function git(repo: string, args: string[], input?: string): Buffer {
   return execFileSync('git', ['--no-replace-objects', '-C', repo, ...args], {
     input,
+    env: LOCAL_GIT_ENV,
     maxBuffer: MAX_BYTES,
     timeout: TIMEOUT,
   })
@@ -38,6 +41,7 @@ function assertRefreshedCommits(repo: string, base: string, head: string): void 
     'git',
     ['--no-replace-objects', '-C', repo, 'merge-base', '--is-ancestor', base, head],
     {
+      env: LOCAL_GIT_ENV,
       encoding: 'utf8',
       timeout: TIMEOUT,
     },
@@ -61,6 +65,7 @@ function view(repo: string, oid: string): OracleFiles {
     read: (path) => git(repo, ['show', `${oid}:${path}`]).toString('utf8'),
     exists: (path) =>
       spawnSync('git', ['--no-replace-objects', '-C', repo, 'cat-file', '-e', `${oid}:${path}`], {
+        env: LOCAL_GIT_ENV,
         timeout: TIMEOUT,
         stdio: 'ignore',
       }).status === 0,
