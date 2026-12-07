@@ -614,7 +614,8 @@ approval instead; the native path waits on protected prompt review in the shell.
 - **Still to do:**
   - The Linux CI job, which needs a tauri-shell release with the `system-webview` asset.
   - Hiding, or explaining, what the shell does not offer. With protected confirmations on,
-    the protected prompt review window opens the main page instead of refusing.
+    the protected prompt review window opens the main page instead of refusing (see
+    "Protected prompt review in the shell" under step 6).
 
 ### 6. Exit gate: kill, relaunch, reattach
 
@@ -633,6 +634,109 @@ scripted hold in the host (the `test-scenario` verb):
 
 The same steps run headless (sidecar only, a WebSocket client in the renderer's place) on
 every pull request; the windowed run is the gate.
+
+**As built (step 6).**
+
+- **The sidecar quits when its shell goes.** A shell that quit, crashed or was killed left its
+  sidecar running, with no window and still holding the profile, so the next launch was handed
+  to a client nobody could see. The sidecar now quits once the shell's end of stdin closes,
+  unattended, through main's SIGTERM path (`sidecar/unattended-quit.ts`, which it already took
+  on losing the profile). A turn in the host goes on. `smoke:shell-confirm` checks it exits 0,
+  unlocks the profile and leaves the host running.
+- **The windowed gate.** `tests/e2e-shell/shell-reattach.e2e.ts`. The mock turn answers once
+  (text and a `read_file`), then holds. The spec kills the shell and the sidecar with SIGKILL
+  (the sidecar found by its bundle path and the profile in its environment, the shell as its
+  parent). It then checks:
+  - the host is alive, and holds the thread's writer lease, unreleased;
+  - the thread is still `running`, and nothing but the lease has changed in the thread's
+    directory for three seconds after the kill.
+
+  `browser.reloadSession()` relaunches the shell. The relaunched window shows the first
+  answer, with Stop up. Releasing the hold finishes the turn there. The checks at the end:
+  - one prompt and one reply, with no Retry card;
+  - the dispatch record is `ended` under the same `operationId`;
+  - the host log shows one `turn starting` for the thread, from the same host pid.
+
+  A client-only sidecar runs no turn itself, so the turn ran in the host alone.
+
+- **Headless, on every pull request.** `tests/e2e/sidecar-reattach.e2e.ts` runs the same
+  steps with two headless sidecars in turn and a WebSocket client in the webview's place. It
+  runs in servo-mode's `client-lock` job, beside step 3's gate, and is kept out of the main
+  shards for the same reason.
+- **Still to do:** the windowed suite's CI job (step 5's, waiting on a release with the
+  `system-webview` asset).
+
+### Protected prompt review in the shell: what it would take
+
+Not built. Today, with `protectedConfirmationsEnabled` on, the review opens a second copy of
+the main page. The setting is not the only way in, either. These always go through review,
+whatever the setting says:
+
+- machine runs (`agent:run-machine`);
+- a delegated subthread's first prompt;
+- steering a native parent (`agent:steer`);
+- continuing an interrupted turn on an SSH host.
+
+In the shell each of these opens the main page and waits, and closing that window cancels
+the prompt.
+
+**Why it opens the main page.** The shim's `loadFile` maps every page but the video decoder
+to `tauri.html`, so `protected-prompt.html` never loads. Even if it did, the page could not
+answer: the WebSocket allowlist is generated from the main preload, which has no
+`protected-prompt:*` channel.
+
+**What the review guarantees under Electron, which the shell must keep.** A page the agent can
+influence, the main renderer included, cannot submit a prompt as reviewed. Only a person in
+the review window can. Electron gets this from:
+
+- a separate `protected-prompt` partition with its network locked;
+- a sandboxed page whose preload exposes four channels and nothing else;
+- main accepting an answer only from that window's own main frame (`isWindowMainFrameSender`
+  on the real `webContents`, which no page can forge).
+
+**What breaks that in the shell.** Every window authenticates with the same per-launch token,
+and a client names its own `winId` in its `hello`. The main page has the token in its boot URL,
+so it could connect a second socket as the review window's id and submit. Opening the
+channels alone would make the review worse than refusing it.
+
+**The work, roughly in order:**
+
+1. **Refuse it for now.** In client-only mode with a shell attached, every path that would
+   open the review should refuse, with a reason the window shows. The settings toggle should
+   be hidden, or say the shell lacks it, as the step 5 notes ask. This is small and sidecar
+   only. The table above says "refused in the shell, as now", and today that is not true.
+2. **A credential per window.** The sidecar mints a token for each window and puts it only in
+   that window's boot URL. A `hello` must present the token of the `winId` it names, so the
+   main page can bind only window 1. This is a `ws-server.ts` and shim change, with unit tests
+   and a smoke check that window 1's token cannot bind the review window.
+3. **An allowlist per window kind.**
+   - The review window may invoke only `protected-prompt:submit`, `:cancel` and
+     `:interrupted`, and receives only `:seed` and `:interrupt`. Generate the list from
+     `preload/protected-prompt.ts`, as `shell-channels.mts` does from the main preload.
+   - The main window may not invoke a `protected-prompt:*` channel at all.
+   - The shim's `makeIpcEvent` then gives a review answer the review window's `webContents`,
+     and `isWindowMainFrameSender` means what it says.
+4. **A shell page for the review.** `build-tauri.mts` emits a `protected-prompt` page with a
+   minimal bridge that exposes `window.protectedPrompt` over the socket and nothing else, under
+   a CSP that allows connecting only to the loopback socket. The shim's `loadFile` maps
+   `protected-prompt.html` to it.
+5. **Isolation in the shell** (a tauri-shell change, so a protocol bump and a release):
+   - `create-window` gains `parent` and `modal`, so the review sits over its window and blocks
+     it, as Electron's modal child does.
+   - The shell refuses navigation and new windows for that window.
+   - It gives that window its own storage, or none (wry's incognito, or a data directory per
+     window), since the main page shares its origin and so its storage.
+   - Developer tools stay off.
+6. **Tests.**
+   - Unit tests for the per-window tokens and allowlists.
+   - A headless smoke check: window 1 cannot bind as, or speak for, the review window; the
+     review window can submit only its own seed.
+   - A windowed spec: with review on, Send opens the review window (tauri-driver switches to
+     it), Submit sends the turn, and the reply arrives. Step 5's deferred native-dialog path
+     can then be gated too.
+
+Items 1 to 4 are sidecar and build work in this repository. Item 5 needs a tauri-shell release.
+Item 1 can ship alone, and should come first.
 
 ## Risks
 
