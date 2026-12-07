@@ -27,6 +27,7 @@ import {
   getProjectThread,
   threadDirectoryPath,
   updateMeta,
+  loadAgentTurnEpoch,
 } from '../thread-store.ts'
 import type { ThreadWriterClaimResult } from '../thread-writer-lease.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
@@ -66,7 +67,7 @@ import {
   NO_CAPABILITIES,
   type WorkerCapabilities,
 } from '../worker-protocol/worker-capabilities.ts'
-import { reviewedRequest } from './reviewed-request.ts'
+import { machineRequest, reviewedRequest } from './reviewed-request.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -1169,9 +1170,30 @@ export class TurnHost {
     this.dispatcher.forgetHistory(projectId, threadId)
     const settled = Promise.withResolvers<undefined>()
     try {
-      await this.withPrompts(projectId, threadId, () =>
-        this.dispatcher.dispatch(reviewedRequest(projectId, threadId, payload, message.reviewed)),
-      )
+      const { machine } = message.reviewed
+      const result = await this.withPrompts(projectId, threadId, async () => {
+        if (machine === undefined) {
+          await this.dispatcher.dispatch(
+            reviewedRequest(projectId, threadId, payload, message.reviewed),
+          )
+          return 'completed' as const
+        }
+        // The thread's turn tree is this copy's: the turns ran here.
+        const epoch = await loadAgentTurnEpoch(projectId, threadId)
+        return this.dispatcher.dispatchMachine(
+          machineRequest(
+            projectId,
+            threadId,
+            payload,
+            { ...machine, turnTreeId: epoch?.turnTreeId ?? machine.turnTreeId },
+            message.reviewed,
+          ),
+        )
+      })
+      // Declined (already run, stale, out of budget): it simply ends. A
+      // refusal would have the app run it itself, which none of those allow.
+      if (result !== 'completed')
+        this.deps.log(`thread ${threadId}: the continuation did not run (${result})`)
       accept()
       this.settling.set(turnKey, settled.promise)
       await this.finish(projectId, threadId, id)
