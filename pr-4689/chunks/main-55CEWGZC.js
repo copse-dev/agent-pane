@@ -496,7 +496,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-7IIAGIUP.js";
+} from "./chunk-SMAJZSUM.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -54735,36 +54735,6 @@ var init_archive_media = __esm({
   }
 });
 
-// src/renderer/attachments/pick-attachment.ts
-function protectedPickedPath(file) {
-  return pickedPaths.get(file) ?? null;
-}
-async function pickAttachmentInApp() {
-  const bridge = window.copseFiles;
-  if (!bridge?.pickAttachment) return null;
-  try {
-    const picked = await bridge.pickAttachment();
-    if (!picked) return null;
-    if ("error" in picked) {
-      showToast(picked.error, { variant: "error" });
-      return null;
-    }
-    const file = new File([new Uint8Array(picked.bytes)], picked.name);
-    pickedPaths.set(file, picked.path);
-    return file;
-  } catch {
-    showToast("Could not open the selected file", { variant: "error" });
-    return null;
-  }
-}
-var pickedPaths;
-var init_pick_attachment = __esm({
-  "src/renderer/attachments/pick-attachment.ts"() {
-    init_toast();
-    pickedPaths = /* @__PURE__ */ new WeakMap();
-  }
-});
-
 // src/renderer/attachments/handle-file-drop.ts
 function looksBinary(text, validEncoding = false) {
   if (text.includes("\0")) return true;
@@ -54807,7 +54777,7 @@ function refuseOversizedPick(name, bytes2) {
   );
 }
 function diskPathOf(file) {
-  const path = protectedPickedPath(file) ?? window.copseFiles?.pathForFile(file) ?? "";
+  const path = window.copseFiles?.pathForFile(file) ?? "";
   return path === "" ? null : path;
 }
 function readAsDataUrl(blob) {
@@ -54971,7 +54941,6 @@ var init_handle_file_drop = __esm({
     init_workspace_path();
     init_file_bytes();
     init_toast();
-    init_pick_attachment();
     WORKSPACE_PATH_MIME = "application/x-copse-panel-path";
     UNSUPPORTED_IMAGE_MESSAGE = "Can't attach this image \u2014 its format isn't supported here. Save it as PNG or JPEG and try again.";
     MAX_TEXT_ATTACHMENT_BYTES = 4 * 1024 * 1024;
@@ -61383,19 +61352,6 @@ ${reply}`);
   }
   const unsubscribeRecordings = subscribeActiveRecordings(renderRecordingChips);
   attachBtn.addEventListener("click", () => {
-    if (window.copseFiles?.pickAttachment) {
-      void pickAttachmentInApp().then((file) => {
-        if (!file) return;
-        return attachFiles(
-          [file],
-          attachmentHandlers,
-          api2,
-          store2.getState().workspaceRoot,
-          getActiveThreadOwner(store2)
-        );
-      });
-      return;
-    }
     fileInput.click();
   });
   const onFileInputChange = () => {
@@ -61764,7 +61720,6 @@ var init_input_bar = __esm({
     init_thread_branch();
     init_sync_thread_branch();
     init_toast();
-    init_pick_attachment();
     init_image_path();
     init_file_bytes();
     init_composer_draft_autosave();
@@ -83907,10 +83862,6 @@ Notes: ${notes}` : prompt;
     void addAttachmentFiles(files);
   });
   attachBtn.addEventListener("click", () => {
-    if (window.copseFiles?.pickAttachment) {
-      void pickAttachmentInApp().then((file) => file && addAttachmentFiles([file]));
-      return;
-    }
     attachFileInput.click();
   });
   attachFileInput.addEventListener("change", () => {
@@ -84004,7 +83955,6 @@ var init_roadmap_pane = __esm({
     init_helpers();
     init_ipc_error_message();
     init_confirm_dialog();
-    init_pick_attachment();
     init_context_menu();
     init_pane_loading();
     init_pane_maximize_button();
