@@ -7,7 +7,8 @@ import type { SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
 import type { ThreadPromptResult } from '@shared/thread-prompt.ts'
 import type { AskUserResult } from '../ask-user.ts'
 import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
-import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
+import type { HostTaskOp } from './host-tasks.ts'
+import type { HostTaskCall, HostTaskCallResult } from './host-task-records.ts'
 import type { HostDispatchRecord } from './host-dispatch-record.ts'
 import {
   INFER_ALIVE_MS,
@@ -26,6 +27,7 @@ import {
   type TestScenarioResult,
   type TurnHostConnection,
 } from './turn-host-protocol.ts'
+import type { LocalLineFailure } from '../local-socket.ts'
 import {
   NO_CAPABILITIES,
   turnCannotRunOn,
@@ -73,6 +75,8 @@ export interface TurnHostLinkDependencies {
   connect: (
     onMessage: (message: HostToApp) => void,
     onClose: () => void,
+    /** Why it connected to nothing, when it says. */
+    onFailed?: (failure: LocalLineFailure) => void,
   ) => Promise<TurnHostConnection | null>
   /** The thread's dispatch record (`host-dispatch-record.ts`). */
   readRecord: (projectId: string, threadId: string) => Promise<HostDispatchRecord | null>
@@ -130,6 +134,17 @@ export interface TurnHostLinkDependencies {
   applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => Promise<void> | void
   /** A host thread's lease is held: the follower should follow it now. */
   onThreadTaken?: (projectId: string, threadId: string) => void
+  /**
+   * The host's background tasks (`host-tasks.ts`): every one it holds when a
+   * line attaches (`tasks`), then each change (`task`).
+   */
+  onHostTasks?: (tasks: SupervisedTaskMeta[]) => void
+  onHostTask?: (task: SupervisedTaskMeta) => void
+  /**
+   * The line dropped: nothing on it can cancel the host's tasks now. With the
+   * pid of the host that was on it, when it said.
+   */
+  onHostTasksLost?: (hostPid: number | null) => void
   /**
    * Make a worker's model call with this app's keys (`host-inference-relay.ts`).
    * Left out, the call fails: only a worker on another machine asks.
@@ -258,6 +273,15 @@ export class TurnHostLink {
   /** Model calls this app is making for the worker, by id. */
   private readonly inferences = new Map<string, AbortController>()
   private readonly processListWaiters = new Map<string, (processes: HostProcessRoot[]) => void>()
+  private readonly taskOpWaiters = new Map<string, (task: SupervisedTaskMeta | null) => void>()
+  /**
+   * Whether the host on this line sent its tasks (`tasks`), so it records its
+   * own and answers `task-op`, whatever its version.
+   */
+  private hostSentTasks = false
+  /** Whether the last attempt to connect found nothing listening. */
+  private nobodyListened = false
+  private readonly tasksWaiters: (() => void)[] = []
   private readonly processWaiters = new Map<
     string,
     (result: Extract<HostToApp, { t: 'process-result' }> | null) => void
@@ -346,6 +370,7 @@ export class TurnHostLink {
 
   private async open(): Promise<boolean> {
     if (this.connection !== null) return this.ready
+    const failed: { why?: LocalLineFailure } = {}
     const connection = await this.deps.connect(
       (message) => {
         this.receive(message)
@@ -353,7 +378,13 @@ export class TurnHostLink {
       () => {
         if (this.connection === connection) this.lost()
       },
+      (why) => {
+        failed.why = why
+      },
     )
+    // Nothing listens on the host's socket: no host is running. Any other
+    // failure (a full backlog, no file descriptors left) says nothing of that.
+    this.nobodyListened = connection === null && failed.why === 'nobody-listening'
     if (connection === null) return false
     this.connection = connection
     const hello = new Promise<void>((resolve) => this.helloWaiters.push(resolve))
@@ -576,6 +607,50 @@ export class TurnHostLink {
   }
 
   /**
+   * Cancel or retry one of the host's background tasks. Null when no host is
+   * on the line, the line dropped first, or the host has no such task.
+   */
+  taskOp(op: HostTaskOp, projectId: string, taskId: string): Promise<SupervisedTaskMeta | null> {
+    // Any host that sent its tasks, of this version or one retiring after an
+    // update while its commands run: the tasks shown are its own.
+    if (this.connection === null || !this.hostSentTasks) return Promise.resolve(null)
+    const id = (this.deps.createId ?? randomUUID)()
+    return new Promise((resolve) => {
+      this.taskOpWaiters.set(id, (task) => {
+        this.taskOpWaiters.delete(id)
+        resolve(task)
+      })
+      this.send({ t: 'task-op', id, op, projectId, taskId })
+    })
+  }
+
+  /**
+   * Reach the host again for its tasks, never starting one: settles once a
+   * host that answered has sent them, or once none answered. Whether a host
+   * sent them (`tasks`), nothing listens on the host's socket at all
+   * (`no-host`: a live host always holds it), or neither (`no-tasks`).
+   */
+  async reachTasks(): Promise<'tasks' | 'no-host' | 'no-tasks'> {
+    await this.ensureConnected()
+    if (this.connection === null) return this.nobodyListened ? 'no-host' : 'no-tasks'
+    if (this.hostSentTasks) return 'tasks'
+    // A host of another version answers `attach` after `ensureConnected` settles.
+    let timer: NodeJS.Timeout | undefined
+    await new Promise<void>((resolve) => {
+      this.tasksWaiters.push(resolve)
+      timer = setTimeout(resolve, this.deps.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
+      timer.unref()
+    })
+    clearTimeout(timer)
+    return this.tasksSent() ? 'tasks' : 'no-tasks'
+  }
+
+  /** Read after an await: `tasks` may have arrived meanwhile. */
+  private tasksSent(): boolean {
+    return this.hostSentTasks
+  }
+
+  /**
    * The commands the host's turns started, for the Process Manager. Empty when
    * no host is up (this never starts one) or it does not answer in time.
    */
@@ -708,6 +783,8 @@ export class TurnHostLink {
       }
       case 'attached':
         for (const waiter of this.attachedWaiters.splice(0)) waiter()
+        // A host that sends no tasks never will on this line.
+        for (const waiter of this.tasksWaiters.splice(0)) waiter()
         return
       case 'accepted': {
         const turn = this.pending.get(message.id)
@@ -783,6 +860,17 @@ export class TurnHostLink {
         return
       case 'process-result':
         this.processWaiters.get(message.id)?.(message)
+        return
+      case 'tasks':
+        this.hostSentTasks = true
+        this.deps.onHostTasks?.(message.tasks)
+        for (const waiter of this.tasksWaiters.splice(0)) waiter()
+        return
+      case 'task':
+        this.deps.onHostTask?.(message.task)
+        return
+      case 'task-op-answer':
+        this.taskOpWaiters.get(message.id)?.(message.task)
         return
       case 'processes-result':
         this.processListWaiters.get(message.id)?.(message.processes)
@@ -1033,6 +1121,7 @@ export class TurnHostLink {
     this.host = null
     for (const waiter of this.helloWaiters.splice(0)) waiter()
     for (const waiter of this.attachedWaiters.splice(0)) waiter()
+    for (const waiter of this.tasksWaiters.splice(0)) waiter()
     for (const waiter of this.stoppedAllWaiters.splice(0)) waiter()
     // The host may live on, but this app cannot know: it counts as busy.
     for (const waiter of [...this.releaseWaiters.values()]) waiter(false)
@@ -1040,6 +1129,10 @@ export class TurnHostLink {
     for (const waiter of [...this.statusWaiters.values()]) waiter('unknown')
     for (const waiter of [...this.scenarioWaiters.values()]) waiter(null)
     for (const waiter of [...this.processWaiters.values()]) waiter(null)
+    for (const waiter of [...this.taskOpWaiters.values()]) waiter(null)
+    // Nothing here can cancel the host's tasks now: the next attach sends them again.
+    this.hostSentTasks = false
+    this.deps.onHostTasksLost?.(host?.pid ?? null)
     for (const waiter of [...this.processListWaiters.values()]) waiter([])
     // The host still waits on them, and asks again once a line is back.
     for (const controller of this.prompts.values()) controller.abort()

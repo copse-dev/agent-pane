@@ -33,7 +33,8 @@ import type { ThreadWriterClaimResult } from '../thread-writer-lease.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
 import { TurnTranscriptWriter } from '../turn-transcript-writer.ts'
 import { HostApprovals, type HostPhoneDecisions } from './host-approvals.ts'
-import { HostTaskSupervisor, type HostTaskCall } from './host-task-supervisor.ts'
+import { HostTasks, type HostTaskSupervisor } from './host-tasks.ts'
+import { getTaskSupervisor } from '../supervisor/task-supervisor.ts'
 import {
   listBackgroundProcessPids,
   stopAllBackgroundProcesses,
@@ -105,11 +106,10 @@ const RETIRING_RECHECK_MS = 5_000
 export const AGENT_BUSY_LIMIT_MS = 30 * 60_000
 /**
  * How long a retiring host stays for its background commands: while one
- * runs, or a task call about one waits for an app, the updated app can keep
- * its task (it asks this host, of the old version, about the command).
+ * runs, it finishes here and wakes its thread.
  */
 export const RETIRING_COMMANDS_LIMIT_MS = 30 * 60_000
-/** Past that, how long it waits for the app to take the failures of the commands it stopped. */
+/** Past that, how long it waits for the failures of the commands it stopped to be written. */
 export const RETIRING_FAIL_WAIT_MS = 60_000
 
 export interface TurnHostDependencies {
@@ -171,6 +171,10 @@ export interface TurnHostDependencies {
    * answers this host's approvals and questions (R7).
    */
   phoneDecisions?: HostPhoneDecisions
+  /** The task supervisor its turns' background tasks are recorded in (tests pass their own). */
+  tasks?: HostTaskSupervisor
+  /** Why this host's turns may not leave a command in the background, if they may not. */
+  backgroundCommandsRefused?: string
   /** The clock; tests set it. */
   now?: () => number
   /**
@@ -242,22 +246,9 @@ export class TurnHost {
   private profileStale = false
   private broadcastTo: (message: HostToApp) => void = () => undefined
   private readonly approvals: HostApprovals
-  /** Background commands' task records, which the app keeps (H6). */
-  readonly tasks = new HostTaskSupervisor((call) => {
-    const [projectId, threadId] = this.callOwner(call)
-    // A scheduled run fired while Copse is closed has nobody to record its
-    // background command, so the command fails at once rather than wait all
-    // night with the thread held (an app that attaches answers later ones).
-    if (
-      call.op === 'adopt' &&
-      this.joined === 0 &&
-      this.scheduledRuns.has(key(projectId, threadId))
-    )
-      return Promise.resolve({
-        error: 'A scheduled run cannot start a background command while Copse is closed.',
-      })
-    return this.approvals.callTaskSupervisor(projectId, threadId, call)
-  })
+  /** Background tasks this host's turns started, which it records (`host-tasks.ts`). */
+  readonly tasks: HostTasks
+  private readonly stopTaskEvents: () => void
   /** Each thread's staged-edit decisions still being applied, in order. */
   private readonly diffDecisions = new Map<string, Promise<void>>()
   /** Threads whose scheduled run this host fired, while it runs. */
@@ -272,6 +263,19 @@ export class TurnHost {
 
   constructor(deps: TurnHostDependencies) {
     this.deps = deps
+    this.tasks = new HostTasks(deps.tasks ?? getTaskSupervisor(), (input) => {
+      if (deps.backgroundCommandsRefused !== undefined) return deps.backgroundCommandsRefused
+      // A scheduled run fired while Copse is closed leaves nothing running in
+      // the background, rather than hold its thread all night with nobody
+      // there (an app that attaches lets later ones).
+      if (this.joined === 0 && this.scheduledRuns.has(key(input.projectId, input.threadId)))
+        return 'A scheduled run cannot start a background command while Copse is closed.'
+      return null
+    })
+    // Every attached app's Background tasks control follows the host's tasks.
+    this.stopTaskEvents = this.tasks.subscribe((task) => {
+      this.broadcastTo({ t: 'task', task })
+    })
     this.approvals = new HostApprovals(
       (message) => {
         this.broadcastTo(message)
@@ -441,7 +445,11 @@ export class TurnHost {
             this.deps.log(`could not stop the agents' own turns: ${String(error)}`)
           },
         )
-        void Promise.all([this.whenNothingRuns(), agents]).then(() => {
+        // And the background commands they left, as the app's own quit stops its own.
+        const commands = this.tasks.cancelRunning().catch((error: unknown) => {
+          this.deps.log(`could not stop the background commands: ${String(error)}`)
+        })
+        void Promise.all([this.whenNothingRuns(), agents, commands]).then(() => {
           client.send({ t: 'stopped-all' })
           // After the turns, whose cells end with them; the quit need not wait.
           this.stopCodeCells()
@@ -482,10 +490,19 @@ export class TurnHost {
         this.approvals.answerQuestions(message.id, message.result)
         return
       case 'task-call-answer':
-        this.approvals.answerTaskCall(message.id, message.result)
-        return
       case 'task-changed':
-        this.tasks.changed(message.task)
+        // An app's answers about tasks it records for older hosts: this host records its own.
+        return
+      case 'task-op':
+        void this.tasks
+          .op(message.op, message.projectId, message.taskId)
+          .catch((error: unknown) => {
+            this.deps.log(`could not ${message.op} task ${message.taskId}: ${String(error)}`)
+            return null
+          })
+          .then((task) => {
+            client.send({ t: 'task-op-answer', id: message.id, task })
+          })
         return
       case 'process':
         client.send(this.processResult(message))
@@ -939,13 +956,6 @@ export class TurnHost {
     return this.transcripts.updateCommandPhase(owner.projectId, owner.threadId, toolCallId, phase)
   }
 
-  /** Which thread a task call is for, to show with it. */
-  private callOwner(call: HostTaskCall): [string, string] {
-    if (call.op === 'adopt') return [call.input.projectId, call.input.threadId]
-    const threadId = this.tasks.get(call.projectId, call.taskId)?.threadId ?? 'unknown'
-    return [call.projectId, threadId]
-  }
-
   /** Answer the app about one of this host's background commands. */
   private processResult(message: Extract<AppToHost, { t: 'process' }>): HostToApp {
     const owner = { projectId: message.projectId, threadId: message.threadId }
@@ -957,14 +967,10 @@ export class TurnHost {
           ok: stopBackgroundProcess(message.processId, owner),
         }
       case 'alive':
-        // Also a command that exited while its outcome waits for this app:
-        // the app keeps the task running until the host's replayed call settles it.
         return {
           t: 'process-result',
           id: message.id,
-          ok:
-            peekBackgroundProcessLogs(message.processId, owner)?.running === true ||
-            this.tasks.holds(message.processId, owner),
+          ok: peekBackgroundProcessLogs(message.processId, owner)?.running === true,
         }
       case 'logs': {
         const logs = peekBackgroundProcessLogs(message.processId, owner)
@@ -1053,8 +1059,24 @@ export class TurnHost {
     const settled = this.deps.handedBack?.() ?? Promise.resolve()
     void settled
       .catch(() => undefined)
-      .then(() => {
-        if (this.attachedClients.has(client)) client.send({ t: 'attached' })
+      .then(() => this.tasks.start())
+      .then(
+        () => true,
+        (error: unknown) => {
+          this.deps.log(`could not read the background tasks: ${String(error)}`)
+          return false
+        },
+      )
+      .then((loaded) => {
+        if (!this.attachedClients.has(client)) return
+        // The host's tasks, for the app's Background tasks control, before it
+        // counts itself connected; changes follow as `task`. Read and sent in
+        // one step, so a change broadcast meanwhile cannot arrive first and
+        // then be overwritten by an older copy. A host whose tasks could not
+        // be loaded runs none (each command's task starts them first), so it
+        // says it holds none.
+        client.send({ t: 'tasks', tasks: loaded ? this.tasks.snapshot() : [] })
+        client.send({ t: 'attached' })
       })
     const byProject = new Map<string, string[]>()
     for (const turn of this.running.values()) {
@@ -1334,12 +1356,11 @@ export class TurnHost {
     if (this.joined > 0) return
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      // A background command a turn left running, one whose task record
-      // waits for an app, or an agent still at work on a turn it started
-      // itself, keeps the host up.
+      // A background command or task a turn left running, or an agent still
+      // at work on a turn it started itself, keeps the host up.
       if (
         listBackgroundProcessPids().length > 0 ||
-        this.tasks.unsettled ||
+        this.tasks.running ||
         this.agentsStillBusy() ||
         this.deps.pendingWork?.() === true ||
         this.deps.holdsUp?.() === true
@@ -1352,26 +1373,26 @@ export class TurnHost {
 
   /** Whether an agent's own work still keeps the host up: for at most `AGENT_BUSY_LIMIT_MS`. */
   /**
-   * A background command still running here, or a task call about one an
-   * app has not answered: a retiring host waits for them, for at most
-   * {@link RETIRING_COMMANDS_LIMIT_MS}, so the updated app keeps their tasks.
+   * A background command or task still running here: a retiring host waits
+   * for them, for at most {@link RETIRING_COMMANDS_LIMIT_MS}, so they finish
+   * and wake their threads where they ran.
    */
   private commandsHoldRetiringHost(): boolean {
-    if (!this.tasks.unsettled && !this.tasks.running && listBackgroundProcessPids().length === 0)
-      return false
+    if (!this.tasks.running && listBackgroundProcessPids().length === 0) return false
     const now = (this.deps.now ?? Date.now)()
     this.retiringSince ??= now
     if (now - this.retiringSince < RETIRING_COMMANDS_LIMIT_MS) return true
-    // Waited long enough: stop the commands and tell the app their tasks
-    // failed, rather than leave them running in its list with nobody to end
-    // them. It waits a little for the app to take that.
+    // Waited long enough: stop the commands and fail their tasks, rather
+    // than leave them running with nobody to end them. It waits a little
+    // for those failures to be written.
     if (this.commandsAbandonedAt === null) {
       this.commandsAbandonedAt = now
       this.deps.log('retiring: stopping the background commands still running')
-      stopAllBackgroundProcesses()
+      // Failed first, so the commands' exits wake no thread.
       void this.tasks.failRunning('The turn host stopped it on retiring after an update.')
+      stopAllBackgroundProcesses()
     }
-    return this.tasks.unsettled && now - this.commandsAbandonedAt < RETIRING_FAIL_WAIT_MS
+    return this.tasks.running && now - this.commandsAbandonedAt < RETIRING_FAIL_WAIT_MS
   }
 
   private agentsStillBusy(): boolean {
@@ -1388,6 +1409,7 @@ export class TurnHost {
   dispose(): void {
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.idleTimer = null
+    this.stopTaskEvents()
   }
 }
 
