@@ -114,16 +114,19 @@ export function setThreadPlacementPhase(
  *
  * Every way a thread leaves a machine (brought back, let go of, or its
  * machine going away) ends here, so this is where the provider history the
- * machine wrote loses what the transcript does not show, before anything on
- * this computer can run the thread again (`machine-history.ts`).
+ * machine wrote loses its hidden entries, before anything on this computer
+ * can run the thread again (`machine-history.ts`). It is stripped once more
+ * after the placement is gone: a mirror that landed in between wrote the
+ * machine's copy as it is, and one that lands later strips it itself
+ * (`pullThreadMirror`).
  */
 export async function forgetThreadPlacement(
   projectId: string,
   threadId: string,
   leftOn?: string,
 ): Promise<void> {
-  if (threadPlacementOf(projectId, threadId) !== null)
-    await dropHiddenMachineHistory(projectId, threadId)
+  const placed = threadPlacementOf(projectId, threadId) !== null
+  if (placed) await dropHiddenMachineHistory(projectId, threadId)
   if (leftOn !== undefined)
     await storageUpdate(THREAD_LEFT_ON_KEY, (current) =>
       [
@@ -138,6 +141,7 @@ export async function forgetThreadPlacement(
       (entry) => entry.projectId !== projectId || entry.threadId !== threadId,
     ),
   )
+  if (placed) await dropHiddenMachineHistory(projectId, threadId)
 }
 
 /** Threads a let-go left on a machine, with what the machine did since their last copy back. */
