@@ -104,9 +104,41 @@ export interface NotifyMessage {
   body: string
 }
 
+/**
+ * Items the shell draws as the OS's own (the Edit menu's copy and paste,
+ * minimize, hide). A shell that does not know a role draws a plain item,
+ * whose click comes back as `menu-click` like any other.
+ */
+export const SHELL_MENU_ROLES = [
+  'undo',
+  'redo',
+  'cut',
+  'copy',
+  'paste',
+  'selectAll',
+  'minimize',
+  'zoom',
+  'togglefullscreen',
+  'hide',
+  'hideOthers',
+  'unhide',
+  'services',
+  'front',
+  'about',
+] as const
+
+export type ShellMenuRole = (typeof SHELL_MENU_ROLES)[number]
+
 export type MenuEntry =
   | { separator: true }
-  | { id: string; label: string; enabled: boolean; accelerator?: string; items?: MenuEntry[] }
+  | {
+      id: string
+      label: string
+      enabled: boolean
+      accelerator?: string
+      role?: ShellMenuRole
+      items?: MenuEntry[]
+    }
 
 /** The whole app menu, replacing any before it. Clicks come back as `menu-click`. */
 export interface MenuMessage {

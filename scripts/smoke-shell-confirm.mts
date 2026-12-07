@@ -234,6 +234,35 @@ async function connectWhenReady(): Promise<Renderer> {
 const renderer = await connectWhenReady()
 console.log('renderer connected as window 1; the stand-in shell said hello')
 
+// Main's menu reaches the shell with its role items: Quit as an item the
+// sidecar runs, Copy as the OS's own.
+type SentMenuEntry = { label?: string; role?: string; id?: string; items?: SentMenuEntry[] }
+const menuEntries = (entries: SentMenuEntry[]): SentMenuEntry[] =>
+  entries.flatMap((entry) => [entry, ...menuEntries(entry.items ?? [])])
+const menuUntil = Date.now() + 10_000
+let sentMenu: SentMenuEntry[] | null = null
+while (sentMenu === null) {
+  const message = fromSidecar.findLast((each) => each['op'] === 'menu')
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the sidecar's own `menu` message
+  if (message !== undefined) sentMenu = menuEntries(message['items'] as SentMenuEntry[])
+  else if (Date.now() > menuUntil) fail('main never sent the shell a menu')
+  else await sleep(50)
+}
+const quitEntry = sentMenu.find((entry) => entry.label?.startsWith('Quit') === true)
+check(
+  quitEntry !== undefined && quitEntry.role === undefined && typeof quitEntry.id === 'string',
+  `the shell menu has no Quit item the sidecar runs: ${JSON.stringify(sentMenu.map((e) => e.label))}`,
+)
+check(
+  sentMenu.some((entry) => entry.label === 'Copy' && entry.role === 'copy'),
+  'the shell menu has no Copy item with the copy role',
+)
+check(
+  sentMenu.some((entry) => entry.label === 'Help'),
+  'the shell menu has no Help menu',
+)
+console.log('the shell menu has Quit, Copy (role copy) and Help')
+
 const setting = async (): Promise<unknown> => await renderer.invoke('settings:get', SETTING)
 
 /** Whether `promise` is still unsettled after `ms`. */

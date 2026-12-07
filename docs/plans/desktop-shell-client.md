@@ -170,7 +170,7 @@ cancel or ignored, never guessed at.
 | sidecar → shell | `confirm` (id, window, title, text, buttons, cancel) | Native message box. Answered only by `confirm-answer`.                                   |
 | sidecar → shell | `open-dialog`, `save-dialog`                         | File and folder pickers; the answer is a path or a cancel.                               |
 | sidecar → shell | `notify`                                             | A notification; clicks come back as `notification-click`.                                |
-| sidecar → shell | `menu`                                               | The app menu as ids and labels; clicks come back as `menu-click`.                        |
+| sidecar → shell | `menu`                                               | The app menu as ids, labels and OS roles; clicks come back as `menu-click`.              |
 | sidecar → shell | `trash`                                              | Move a path to the OS trash.                                                             |
 | sidecar → shell | `close-answer`                                       | Answers a `close-requested` window event; the shell holds the OS close until it arrives. |
 | shell → sidecar | `theme`                                              | The OS theme at start and on change.                                                     |
@@ -527,8 +527,11 @@ released, and until it is, the sidecar treats the pinned shell as one that never
     sidecar's stdin, written when the sidecar is spawned, after the plugins have started.
     Message boxes use rfd directly, which reports a dismissal apart from a press.
     File pickers come from the dialog plugin. Notifications use `notify-rust`. On Linux
-    they report clicks, for up to eight notifications at a time. The menu replaces Tauri's (on macOS it is
-    merged into the default one). Trash uses the `trash` crate.
+    they report clicks, for up to eight notifications at a time. The menu replaces Tauri's.
+    An entry's `role` (undo, copy, paste, minimize, hide and the like) becomes Tauri's
+    predefined item for it. The sidecar sends main's quit and close roles as labelled entries
+    whose clicks it runs itself, so Quit calls `app.quit()` rather than asking the shell,
+    which holds its exit while the sidecar runs. Trash uses the `trash` crate.
 
     The shell reports the theme. Links come from the deep-link plugin, and second launches
     from the single-instance plugin, keyed by `TAURI_SHELL_INSTANCE_ID` and off when that

@@ -38,6 +38,7 @@ import {
 import { ShellCalls } from '../shell-calls.ts'
 import { createShellHost } from '../shell-host.ts'
 import { showMessageBox, type MessageBoxAnswer } from './message-box.ts'
+import { shellMenu as buildShellMenu, type MenuItemOptions } from './shell-menu.ts'
 import { builtSidecarVersion, sidecarAppVersion } from './app-version.ts'
 import {
   leaveLostProfile,
@@ -732,17 +733,6 @@ export const shell = {
   trashItem: (path: string): Promise<void> => shellHost.trash(path),
 }
 
-interface MenuItemOptions {
-  label?: string
-  type?: string
-  role?: string
-  enabled?: boolean
-  visible?: boolean
-  accelerator?: string
-  submenu?: unknown
-  click?: (...args: unknown[]) => void
-}
-
 function menuItemOptions(value: unknown): MenuItemOptions | null {
   if (value instanceof MenuItem) return menuItemOptions(value.options)
   return typeof value === 'object' && value !== null ? value : null
@@ -753,43 +743,29 @@ function submenuItems(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
 }
 
-/**
- * The menu as the shell draws it, ids and labels only, and what each id runs.
- * Items the shell has no way to act on (a role with no label of its own) are
- * left out rather than drawn and inert.
- */
-function shellMenu(
-  template: readonly unknown[],
-  clicks: Map<string, () => void>,
-  prefix = 'm',
-): MenuEntry[] {
-  const entries: MenuEntry[] = []
-  template.forEach((raw, index) => {
-    const item = menuItemOptions(raw)
-    if (item === null || item.visible === false) return
-    if (item.type === 'separator') {
-      entries.push({ separator: true })
-      return
-    }
-    if (typeof item.label !== 'string' || item.label.length === 0) return
-    const id = `${prefix}.${String(index)}`
-    const click = item.click
-    if (click) {
-      clicks.set(id, () => {
-        click(item, BrowserWindow.getFocusedWindow(), {})
-      })
-    }
-    const items =
-      item.submenu === undefined ? [] : shellMenu(submenuItems(item.submenu), clicks, id)
-    entries.push({
-      id,
-      label: item.label,
-      enabled: item.enabled !== false,
-      ...(typeof item.accelerator === 'string' ? { accelerator: item.accelerator } : {}),
-      ...(item.submenu !== undefined ? { items } : {}),
-    })
+/** Main's menu as the shell draws it; see `shell-menu.ts`. */
+function shellMenu(template: readonly unknown[], clicks: Map<string, () => void>): MenuEntry[] {
+  return buildShellMenu(template, clicks, {
+    appName: app.name,
+    platform: process.platform,
+    options: menuItemOptions,
+    submenu: submenuItems,
+    click: (item) => {
+      item.click?.(item, BrowserWindow.getFocusedWindow(), {})
+    },
+    quit: () => {
+      app.quit()
+    },
+    closeFocusedWindow: () => {
+      BrowserWindow.getFocusedWindow()?.close()
+    },
+    minimizeFocusedWindow: () => {
+      BrowserWindow.getFocusedWindow()?.minimize()
+    },
+    maximizeFocusedWindow: () => {
+      BrowserWindow.getFocusedWindow()?.maximize()
+    },
   })
-  return entries
 }
 
 let applicationMenu: Menu | null = null
