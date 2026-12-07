@@ -5301,7 +5301,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     return batch.length === 1 ? batch[0] ?? null : null;
   }
   function approveOnceGrant() {
-    return soloRequest()?.approveOnceLabel ?? "";
+    return batch.some((req) => req.protectedGrantReview) ? "" : soloRequest()?.approveOnceLabel ?? "";
   }
   function detailsToggle() {
     const toggle = el(
@@ -5388,7 +5388,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
         return el("div", { class: "approval-item" }, ...rowChildren);
       })
     );
-    approveButton.textContent = count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
+    const protectedReview = batch.some((req) => req.protectedGrantReview);
+    approveButton.textContent = protectedReview ? count > 1 ? `Review permissions (${String(count)})` : "Review permission" : count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
     rejectButton.textContent = count > 1 ? `Reject all (${String(count)})` : "Reject";
     const onceLabel = approveOnceGrant();
     const showOnce = onceLabel !== "" && (!collapseDetails || detailsExpanded);
@@ -5399,13 +5400,13 @@ function mountApprovalDialog(api2, store2, options = {}) {
     approveButton.classList.toggle("ui-btn-primary", !showOnce);
     approveButton.classList.toggle("ui-btn-secondary", showOnce);
     renderTrustOffer();
-    const grant = onceLabel !== "" ? null : rememberGrant();
+    const grant = protectedReview || onceLabel !== "" ? null : rememberGrant();
     rememberLabel.hidden = grant === null;
     if (grant === null) rememberInput.checked = false;
     else rememberLabelText.textContent = grant;
     const leaseLabel = batch[0]?.turnTreeLeaseLabel;
     const leaseSubject = batch[0]?.turnTreeLeaseSubject;
-    const offersTurnTreeLease = batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
+    const offersTurnTreeLease = !protectedReview && batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
       (request) => request.allowTurnTreeLease === true && request.turnTreeLeaseLabel === leaseLabel && request.turnTreeLeaseSubject === leaseSubject
     );
     turnTreeLeaseLabel.hidden = !offersTurnTreeLease;
@@ -5592,6 +5593,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
       approveLabel,
       collapseDetails,
       approveOnceLabel,
+      protectedGrantReview,
       showWhileSettingsOpen,
       standalone,
       allowTurnTreeLease,
@@ -5618,6 +5620,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
         approveLabel,
         collapseDetails,
         approveOnceLabel,
+        protectedGrantReview,
         showWhileSettingsOpen,
         standalone,
         allowTurnTreeLease,
@@ -5698,7 +5701,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
       bodyAdvice: req.bodyAdvice,
       bodyFooter: req.bodyFooter,
       type: req.type,
-      receivedAt: req.receivedAt
+      receivedAt: req.receivedAt,
+      ...req.protectedGrantReview ? { protectedGrantReview: true } : {}
     })),
     answerOnce: (id, approved) => {
       if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false;
@@ -5857,8 +5861,9 @@ function createActivityView(api2, store2, sources3, deps, host) {
       button2.disabled = true;
       button2.dataset["answered"] = "true";
     }
+    const protectedReview = row2.approval?.protectedGrantReview === true;
     const sent = sources3.approvals.answerOnce(row2.requestId, approved);
-    status.textContent = !sent ? "That request was already answered." : approved ? `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
+    status.textContent = !sent ? "That request was already answered." : approved ? protectedReview ? `Permission review requested for ${row2.threadTitle}.` : `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
     scheduleRender();
   }
   function hasAnswer(requestId) {
@@ -6076,6 +6081,7 @@ function createActivityView(api2, store2, sources3, deps, host) {
     const decide = [];
     if (row2.state === "needs-approval" && row2.approval) {
       const title = row2.approval.title;
+      const approveLabel = row2.approval.protectedGrantReview === true ? "Review permission" : "Approve";
       decide.push(
         button(
           "ui-btn-secondary activity-reject",
@@ -6090,11 +6096,11 @@ function createActivityView(api2, store2, sources3, deps, host) {
       const approve = button(
         "ui-btn-primary activity-approve",
         "approve",
-        "Approve",
+        approveLabel,
         () => {
           answerApproval(row2, true);
         },
-        `Approve: ${title} (${row2.threadTitle})`
+        `${approveLabel}: ${title} (${row2.threadTitle})`
       );
       approve.disabled = settling;
       decide.push(approve);
