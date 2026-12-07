@@ -22510,22 +22510,22 @@ var init_model_catalog_generated = __esm({
         maxOutputTokens: 128e3
       },
       "gpt-5.6-sol": {
-        inputPricePerMTok: 4,
-        outputPricePerMTok: 20,
-        cacheReadPricePerMTok: 0.4,
-        cacheCreationPricePerMTok: 5,
+        inputPricePerMTok: 5,
+        outputPricePerMTok: 30,
+        cacheReadPricePerMTok: 0.5,
+        cacheCreationPricePerMTok: 6.25,
         serviceTierPricing: {
           flex: {
-            inputPricePerMTok: 2,
-            outputPricePerMTok: 10,
-            cacheReadPricePerMTok: 0.2,
-            cacheCreationPricePerMTok: 2.5
+            inputPricePerMTok: 2.5,
+            outputPricePerMTok: 15,
+            cacheReadPricePerMTok: 0.25,
+            cacheCreationPricePerMTok: 3.125
           },
           priority: {
-            inputPricePerMTok: 8,
-            outputPricePerMTok: 40,
-            cacheReadPricePerMTok: 0.8,
-            cacheCreationPricePerMTok: 10
+            inputPricePerMTok: 10,
+            outputPricePerMTok: 60,
+            cacheReadPricePerMTok: 1,
+            cacheCreationPricePerMTok: 12.5
           }
         },
         contextWindow: 922e3,
