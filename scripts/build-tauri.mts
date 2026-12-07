@@ -17,9 +17,16 @@
  * See docs/plans/tauri-servo-migration.md.
  */
 import * as esbuild from 'esbuild'
+import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { builtinModules } from 'node:module'
 import { resolve, basename } from 'node:path'
-import { STANDALONE_MAIN_BUNDLES } from './main-bundles.mts'
+import { z } from 'zod'
+import {
+  SIDECAR_TURN_HOST_BUNDLE,
+  STANDALONE_MAIN_BUNDLES,
+  type StandaloneMainBundle,
+} from './main-bundles.mts'
 import { MAIN_EXTERNALS } from './main-externals.mts'
 import { readShellChannels } from './lib/shell-channels.mts'
 
@@ -32,7 +39,14 @@ if (!existsSync('dist/renderer/index.html')) {
   process.exit(1)
 }
 
+// The build's own version, which the sidecar reports as the app's so that it
+// and an Electron app of the same commit share a turn host (G3).
+const buildVersion = z
+  .object({ version: z.string().min(1) })
+  .parse(JSON.parse(readFileSync('package.json', 'utf8'))).version
+
 const define = {
+  __COPSE_SIDECAR_VERSION__: JSON.stringify(buildVersion),
   __COPSE_TEST_SCENARIOS__: 'true',
   __COPSE_BUILD_COMMIT__: JSON.stringify(null),
   __COPSE_BUILD_DIRTY__: JSON.stringify(null),
@@ -83,16 +97,64 @@ await esbuild.build({
 // 2. The standalone worker bundles, emitted next to the sidecar because the
 // runtime resolves them relative to its own bundle (`__dirname`). These must
 // stay electron-free, so they keep `electron` external (a stray import fails
-// at require time, same contract as build.mts).
-for (const { entry, outfile } of STANDALONE_MAIN_BUNDLES) {
-  await esbuild.build({
+// at require time, same contract as build.mts). A bundle with its own
+// externals and aliases keeps them, as build.mts builds it; the turn host is
+// the self-contained one the sidecar starts on plain Node (G4).
+let hostExternals: string[] = []
+for (const bundle of STANDALONE_MAIN_BUNDLES) {
+  const outfile = `dist/sidecar/${basename(bundle.outfile)}`
+  const own: StandaloneMainBundle =
+    outfile === SIDECAR_TURN_HOST_BUNDLE.outfile ? SIDECAR_TURN_HOST_BUNDLE : bundle
+  const alias = Object.fromEntries(
+    Object.entries(own.alias ?? {}).map(([from, to]) => [from, resolve(to)]),
+  )
+  const result = await esbuild.build({
     ...nodeOpts,
-    external: [...nodeOpts.external, 'electron'],
-    alias: sharedAlias,
-    entryPoints: [entry],
-    outfile: `dist/sidecar/${basename(outfile)}`,
+    external: own.external ? [...own.external, 'electron'] : [...nodeOpts.external, 'electron'],
+    alias: { ...sharedAlias, ...alias },
+    ...(own.logOverride ? { logOverride: own.logOverride } : {}),
+    entryPoints: [bundle.entry],
+    outfile,
+    metafile: true,
   })
+  if (outfile === SIDECAR_TURN_HOST_BUNDLE.outfile) {
+    hostExternals = Object.values(result.metafile.outputs).flatMap((output) =>
+      output.imports.filter((entry) => entry.external).map((entry) => entry.path),
+    )
+  }
 }
+
+// The turn host the sidecar starts needs nothing of the app's packaged
+// JavaScript: every package it requires at run time is one it keeps external
+// on purpose, and those load in the Node that runs this build.
+const builtins = new Set([...builtinModules, ...builtinModules.map((name) => `node:${name}`)])
+const allowed = new Set<string>([
+  ...SIDECAR_TURN_HOST_BUNDLE.external,
+  'electron',
+  // Optional packages their users try inside a try and do without: `ws`'s
+  // speedups, and jsdom's canvas.
+  'bufferutil',
+  'utf-8-validate',
+  'canvas',
+])
+const packageOf = (specifier: string): string =>
+  specifier.startsWith('@')
+    ? specifier.split('/').slice(0, 2).join('/')
+    : (specifier.split('/')[0] ?? '')
+const unexpected = hostExternals.filter(
+  (specifier) =>
+    !(builtins.has(specifier) || allowed.has(specifier) || allowed.has(packageOf(specifier))),
+)
+if (unexpected.length > 0) {
+  console.error(
+    `${SIDECAR_TURN_HOST_BUNDLE.outfile} requires ${unexpected.join(', ')} at run time — bundle them, or keep them external on purpose.`,
+  )
+  process.exit(1)
+}
+execFileSync(process.execPath, ['-e', "require('node-pty'); require('@napi-rs/keyring')"], {
+  stdio: 'inherit',
+})
+console.log(`${SIDECAR_TURN_HOST_BUNDLE.outfile} is self-contained for plain Node ✓`)
 
 // 3. The renderer-side bridge: the real preload over WebSocket.
 await esbuild.build({

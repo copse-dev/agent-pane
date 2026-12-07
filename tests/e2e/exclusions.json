@@ -209,6 +209,17 @@
       "coverage": "The copse-machines workflow's exit-gate job runs it on Linux with Docker on every pull request that touches Copse machines, the SSH worker, the turn host or interrupted-turn resume, and nightly. ssh-turn-hosts.test.ts, interrupted-turn-resume.test.ts and turn-host.test.ts cover the follow, let-go and on-host continuation decisions without Docker.",
       "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
       "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/sidecar-client-lock.e2e.ts",
+      "category": "environment",
+      "reason": "The desktop shell's step 3 gate starts the headless sidecar, which only `npm run build:servo` emits; the main e2e shards run on the default build, which is asserted to carry no servo artifacts. It runs in the servo-mode workflow instead. It skips itself on Windows, where the profile lock is not a symlink and the shell does not start.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Desktop shell maintainer (person assignment pending in #2719)",
+      "recordedOn": "2026-12-07",
+      "coverage": "The servo-mode workflow's client-lock job runs it on Linux after `npm run build:servo` on every pull request that touches the sidecar, the profile lock, the host bundle or the turn host, and weekly. profile-lock.test.ts and single-instance.test.ts cover the lock's format, staleness, take-over and second-launch hand-over on every platform but Windows; client-only-main.e2e.ts covers main as a client of the host in the main shards.",
+      "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
+      "lastVerified": null
     }
   ]
 }

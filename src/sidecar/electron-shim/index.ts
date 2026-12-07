@@ -22,7 +22,7 @@
  * the real `electron` types; this module only has to agree at runtime.
  */
 import { EventEmitter } from 'node:events'
-import { homedir, tmpdir, platform } from 'node:os'
+import { homedir, hostname, tmpdir, platform } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import {
@@ -32,6 +32,9 @@ import {
   type CreateWindowMessage,
 } from '../shell-link.ts'
 import { answerMessageBoxWithoutShell, type MessageBoxAnswer } from './message-box.ts'
+import { builtSidecarVersion, sidecarAppVersion } from './app-version.ts'
+import { notifyRunningInstance, takeSingleInstanceLock } from '../single-instance.ts'
+import { isPidAlive } from '../../main/services/exec/subprocess-kill.ts'
 
 class ShimEvent {
   defaultPrevented = false
@@ -65,7 +68,7 @@ class AppShim extends EventEmitter {
     this.name = name
   }
   getVersion(): string {
-    return process.env['npm_package_version'] ?? '0.0.0-sidecar'
+    return sidecarAppVersion(builtSidecarVersion())
   }
   getPath(name: string): string {
     const set = this.paths.get(name)
@@ -105,15 +108,46 @@ class AppShim extends EventEmitter {
     // Electron's ready event gives relative to module evaluation.
     return new Promise((resolve) => {
       setImmediate(() => {
+        // A second launch never boots: it only hands its arguments over.
+        if (this.handingOver !== null) return
         this.emit('ready')
         resolve()
       })
     })
   }
+  /** Set while a second launch hands its arguments to the client that has the profile. */
+  private handingOver: Promise<boolean> | null = null
+  /**
+   * The profile's lock, in the form Electron writes it, so the Electron app,
+   * this shell and the turn host agree whether a desktop client is open
+   * (`../single-instance.ts`). A second launch hands its arguments to the
+   * client that holds it, which brings its window forward.
+   */
   requestSingleInstanceLock(): boolean {
-    return true
+    const userData = this.getPath('userData')
+    const result = takeSingleInstanceLock(
+      userData,
+      { hostname: hostname(), pid: process.pid, isAlive: isPidAlive },
+      ({ argv, cwd }) => {
+        this.emit('second-instance', new ShimEvent(), argv, cwd)
+      },
+    )
+    if (result.taken) {
+      process.once('exit', result.release)
+      return true
+    }
+    this.handingOver = notifyRunningInstance(userData, {
+      cwd: process.cwd(),
+      argv: process.argv,
+    })
+    return false
   }
   quit(): void {
+    if (this.handingOver !== null) {
+      // A second launch leaves once the first has its arguments, or could not take them.
+      void this.handingOver.finally(() => process.exit(0))
+      return
+    }
     const event = new ShimEvent()
     this.emit('before-quit', event)
     if (event.defaultPrevented) return

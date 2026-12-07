@@ -344,6 +344,50 @@ headless sidecar (no Rust, `TAURI_SHELL` unset), which starts the host on plain 
 a mock turn there; then an Electron e2e on the same profile attaches to that host, follows
 the thread, and is refused a second client while the sidecar holds the lock.
 
+_As built:_
+
+- **The lock.** `src/main/profile-lock.ts` reads the lock in Electron's POSIX form: a
+  `SingletonLock` symlink to `<hostname>-<pid>`, the pid after the last dash. A profile is
+  free with no link, held by a live process of this machine, stale when that process is gone
+  or the link names nobody, and another machine's when it names another host, which this one
+  cannot check and the sidecar does not take. `host-schedules.ts` asks it whether an app is
+  open (a live holder of this machine), so a host leaves schedules to the shell as it does to
+  the Electron app.
+- **The sidecar takes it** (`src/sidecar/single-instance.ts`), through the shim's
+  `requestSingleInstanceLock`, so main's own single-instance code runs unchanged. It writes
+  the lock, then serves Chromium's second-launch socket: `SingletonSocket` links to a socket
+  in a private temporary directory that holds `SingletonCookie`, the same cookie the profile
+  links to. A second Electron launch connects there, sends `START`, its directory and its
+  arguments, and the sidecar answers `ACK` and raises `second-instance` in main, which brings
+  its window back (the shell's to do) and takes any thread link. A second sidecar does what
+  a second Electron launch does: it sends its launch to the holder and quits. Both print "Copse is already
+  open on this profile." The sidecar takes over a stale lock and, on exit, removes only the
+  links that are still its own. Serving the socket is required, not a courtesy: an Electron
+  launch that cannot reach it checks whether the lock's pid is a Chrome process, finds the
+  sidecar's Node, and would take the profile as orphaned. A launch in the moment between the
+  sidecar writing the lock and listening finds no socket and may do the same; the window is a
+  few milliseconds at startup.
+- **Windows.** The sidecar refuses to start there (`supported-platform.ts`) and says to open
+  the Copse app instead.
+- **Version.** The sidecar reports the version of the tree it was built from
+  (`__COPSE_SIDECAR_VERSION__`), and an unpackaged Electron app now launches and greets the
+  host with Copse's version, not Electron's, so the two attach to each other's host rather
+  than retiring it.
+- **The host on plain Node.** `build:servo` bundles `dist/sidecar/turn-host.js` from the host
+  entry with only the native and optional modules external
+  (`SIDECAR_TURN_HOST_BUNDLE`), checks the bundle's imports from esbuild's metafile against
+  that list, and loads node-pty and the keyring under plain Node. Both are Node-API modules,
+  so the copies Electron uses load in Node unchanged; the sandbox runtime is JavaScript. The
+  sidecar starts the host with its own Node, the shell's.
+- **The gate.** `tests/e2e/sidecar-client-lock.e2e.ts` seeds a profile with the Electron app,
+  quits it, starts the headless sidecar and sends a scripted turn over its WebSocket as the
+  webview would. The host runs it on plain Node from the sidecar's bundle and holds it. An
+  Electron launch on the profile is refused and hands its launch to the sidecar; the sidecar
+  quits, and the Electron app attaches to the same host, which neither retires nor is
+  replaced, and shows the turn finish once. It needs a servo build, so it runs in the
+  servo-mode workflow's `client-lock` job rather than the main shards, and skips on Windows.
+  Protected prompt review is off in it: its window is the shell's to open (step 4).
+
 ### 4. Native pieces in the shell
 
 - The `ShellHost` interface (`client-server-split.md` step 2): window, dialogs, confirm,
