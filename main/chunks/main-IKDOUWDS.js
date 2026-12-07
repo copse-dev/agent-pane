@@ -14598,7 +14598,7 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       entry.autoOpenedAt = null;
       cancelReveal(key);
     },
-    update(threadId, key, { kind, status, autoRevealEligible }) {
+    update(threadId, key, { kind, status, autoRevealEligible, compactError }) {
       const entry = entryFor(threadId, key);
       entry.failed = status === "error";
       if (status === "interrupted") entry.autoOpenedAt = null;
@@ -14607,6 +14607,10 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       if (entry.mode !== "auto") return entry.mode === "user-open";
       if (kind === "container") return false;
       if (entry.failed) {
+        if (compactError) {
+          entry.autoOpenedAt = null;
+          return false;
+        }
         markAutoOpen(entry);
         return true;
       }
@@ -14854,10 +14858,18 @@ function createToolCardRefresher(host) {
       for (const child of item.children) labelUserInterruptions(child);
     }
   }
+  function isPolicyDenial(call) {
+    if (call.status !== "error" || !call.result) return false;
+    return call.result.includes("This action was rejected due to unacceptable risk.") || call.result.includes("Status: Denied");
+  }
   function applyToolCardOpenState(card, item, threadId, messageId, autoRevealEligible) {
     if (card.classList.contains("thread-proposal")) return;
     const key = `${threadId}:${messageId}:${toolCardKey(item)}`;
-    const itemStatus2 = item.type === "individual" ? cardStatus([item.toolCall]) : cardStatus(item.toolCalls);
+    const calls = item.type === "individual" ? [item.toolCall] : item.toolCalls;
+    const itemStatus2 = cardStatus(calls);
+    const failures = calls.filter(
+      (call) => call.status === "error" && userInterruption(call) === void 0
+    );
     card.dataset["status"] = itemStatus2;
     bindDisclosure(card, threadId, key);
     const container = item.type === "rollup" || item.type === "step";
@@ -14865,7 +14877,8 @@ function createToolCardRefresher(host) {
     card.open = disclosures.update(threadId, key, {
       kind: container ? "container" : "tool",
       status: subagentRunning ? "running" : itemStatus2,
-      autoRevealEligible
+      autoRevealEligible,
+      compactError: failures.length > 0 && failures.every(isPolicyDenial)
     });
     if (card.open) ensureToolCardBodyRendered2(card);
     if (container) {
@@ -14881,17 +14894,18 @@ function createToolCardRefresher(host) {
       return;
     }
     if (item.type === "group") {
-      const calls = new Map(item.toolCalls.map((call) => [call.id, call]));
+      const calls2 = new Map(item.toolCalls.map((call) => [call.id, call]));
       card.querySelectorAll(".tool-group-item[data-tool-id]").forEach((entry) => {
         const id = entry.dataset["toolId"];
-        const call = id ? calls.get(id) : void 0;
+        const call = id ? calls2.get(id) : void 0;
         if (!id || !call) return;
         const itemKey = `${threadId}:${messageId}:t:${id}`;
         bindDisclosure(entry, threadId, itemKey);
         entry.open = disclosures.update(threadId, itemKey, {
           kind: "entry",
           status: cardStatus([call]),
-          autoRevealEligible: false
+          autoRevealEligible: false,
+          compactError: isPolicyDenial(call)
         });
         if (entry.open) ensureToolCardBodyRendered2(entry);
       });
