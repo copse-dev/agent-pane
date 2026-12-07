@@ -24,9 +24,8 @@ import {
 export const BACKGROUND_PROCESS_HANDLER = 'shell_process'
 
 /**
- * What a background command needs of the task supervisor. The app's own
- * supervisor, or in the turn host one that keeps its records in the app's
- * (\`host-task-supervisor.ts\`).
+ * What a background command needs of the task supervisor: the app's own, or
+ * in the turn host the host's (\`host-tasks.ts\`).
  */
 export type BackgroundProcessSupervisor = Pick<
   TaskSupervisor,

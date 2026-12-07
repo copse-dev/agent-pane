@@ -126,6 +126,9 @@ export interface TurnHostLaunchDependencies {
   onThreadTaken: (projectId: string, threadId: string) => void
   /** Paint a host turn's live command output into the window's terminal pane. */
   onShellOutput?: (chunk: string, taskId: string | null) => void
+  /** The host's background tasks, for the Background tasks control (`host-task-mirror.ts`). */
+  onHostTasks?: TurnHostLinkDependencies['onHostTasks']
+  onHostTask?: TurnHostLinkDependencies['onHostTask']
   onInstructionActivation?: (projectKey: string, threadId: string, names: string[]) => void
   sendThreadPrompt?: TurnHostLinkDependencies['sendThreadPrompt']
   callTaskSupervisor?: TurnHostLinkDependencies['callTaskSupervisor']
@@ -193,6 +196,8 @@ export function createTurnHostLink(
       | 'applyStoreWrite'
       | 'sendThreadPrompt'
       | 'callTaskSupervisor'
+      | 'onHostTasks'
+      | 'onHostTask'
       | 'askSsh'
       | 'clientOnly'
     >
@@ -243,6 +248,8 @@ export function createTurnHostLink(
     infer: appInference,
     redact: (text) => redactSecrets(text, knownSecrets()),
     ...(deps.onShellOutput ? { onShellOutput: deps.onShellOutput } : {}),
+    ...(deps.onHostTasks ? { onHostTasks: deps.onHostTasks } : {}),
+    ...(deps.onHostTask ? { onHostTask: deps.onHostTask } : {}),
     ...(deps.onInstructionActivation
       ? { onInstructionActivation: deps.onInstructionActivation }
       : {}),

@@ -1068,6 +1068,9 @@ export function createSshTurnHosts(
               'Background commands do not run on an SSH host yet, so this one was stopped. Run it in the foreground instead.',
           }),
         askSsh: () => Promise.resolve({ value: '' }),
+        // The profile's own host's tasks are the ones the window shows.
+        onHostTasks: (): void => undefined,
+        onHostTask: (): void => undefined,
         // A turn the worker starts itself is seen at the thread's next turn.
         onThreadTaken: (_projectId, threadId): void => {
           launch.log(`[ssh-worker] the host took ${threadId} on its own`)

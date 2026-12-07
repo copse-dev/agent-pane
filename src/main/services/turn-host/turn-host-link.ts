@@ -7,7 +7,8 @@ import type { SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
 import type { ThreadPromptResult } from '@shared/thread-prompt.ts'
 import type { AskUserResult } from '../ask-user.ts'
 import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
-import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
+import type { HostTaskOp } from './host-tasks.ts'
+import type { HostTaskCall, HostTaskCallResult } from './host-task-records.ts'
 import type { HostDispatchRecord } from './host-dispatch-record.ts'
 import {
   INFER_ALIVE_MS,
@@ -130,6 +131,12 @@ export interface TurnHostLinkDependencies {
   applyStoreWrite?: (message: Extract<HostToApp, { t: 'store-write' }>) => Promise<void> | void
   /** A host thread's lease is held: the follower should follow it now. */
   onThreadTaken?: (projectId: string, threadId: string) => void
+  /**
+   * The host's background tasks (`host-tasks.ts`): every one it holds when a
+   * line attaches (`tasks`), then each change (`task`).
+   */
+  onHostTasks?: (tasks: SupervisedTaskMeta[]) => void
+  onHostTask?: (task: SupervisedTaskMeta) => void
   /**
    * Make a worker's model call with this app's keys (`host-inference-relay.ts`).
    * Left out, the call fails: only a worker on another machine asks.
@@ -258,6 +265,7 @@ export class TurnHostLink {
   /** Model calls this app is making for the worker, by id. */
   private readonly inferences = new Map<string, AbortController>()
   private readonly processListWaiters = new Map<string, (processes: HostProcessRoot[]) => void>()
+  private readonly taskOpWaiters = new Map<string, (task: SupervisedTaskMeta | null) => void>()
   private readonly processWaiters = new Map<
     string,
     (result: Extract<HostToApp, { t: 'process-result' }> | null) => void
@@ -562,6 +570,22 @@ export class TurnHostLink {
   }
 
   /**
+   * Cancel or retry one of the host's background tasks. Null when no host is
+   * on the line, the line dropped first, or the host has no such task.
+   */
+  taskOp(op: HostTaskOp, projectId: string, taskId: string): Promise<SupervisedTaskMeta | null> {
+    if (!this.ready) return Promise.resolve(null)
+    const id = (this.deps.createId ?? randomUUID)()
+    return new Promise((resolve) => {
+      this.taskOpWaiters.set(id, (task) => {
+        this.taskOpWaiters.delete(id)
+        resolve(task)
+      })
+      this.send({ t: 'task-op', id, op, projectId, taskId })
+    })
+  }
+
+  /**
    * The commands the host's turns started, for the Process Manager. Empty when
    * no host is up (this never starts one) or it does not answer in time.
    */
@@ -760,6 +784,15 @@ export class TurnHostLink {
         return
       case 'process-result':
         this.processWaiters.get(message.id)?.(message)
+        return
+      case 'tasks':
+        this.deps.onHostTasks?.(message.tasks)
+        return
+      case 'task':
+        this.deps.onHostTask?.(message.task)
+        return
+      case 'task-op-answer':
+        this.taskOpWaiters.get(message.id)?.(message.task)
         return
       case 'processes-result':
         this.processListWaiters.get(message.id)?.(message.processes)
@@ -1017,6 +1050,7 @@ export class TurnHostLink {
     for (const waiter of [...this.statusWaiters.values()]) waiter('unknown')
     for (const waiter of [...this.scenarioWaiters.values()]) waiter(null)
     for (const waiter of [...this.processWaiters.values()]) waiter(null)
+    for (const waiter of [...this.taskOpWaiters.values()]) waiter(null)
     for (const waiter of [...this.processListWaiters.values()]) waiter([])
     // The host still waits on them, and asks again once a line is back.
     for (const controller of this.prompts.values()) controller.abort()

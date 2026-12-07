@@ -1106,6 +1106,68 @@ describe('TurnHostLink', () => {
   })
 })
 
+/** The host's background tasks (`desktop-shell-client.md`, step 2), as the app reads them. */
+describe("TurnHostLink and the host's background tasks", () => {
+  const running = {
+    taskId: 'task-1',
+    projectId: 'p1',
+    threadId: 't1',
+    handler: 'shell_process',
+    provenance: 'agent',
+    state: 'running',
+    createdAt: 1,
+    updatedAt: 1,
+    trigger: { kind: 'immediate' },
+    permissionSnapshot: {
+      capturedAt: 1,
+      autoRunSandboxCommands: true,
+      projectSandboxEnabled: false,
+    },
+    reapproveOnWake: true,
+    concurrencyClass: 'shell_process',
+    attempt: 1,
+    maxAttempts: 1,
+  } as const
+
+  it("hands the host's tasks on, and cancels one over the line", async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'attach') reply({ t: 'tasks', tasks: [running] })
+      if (message.t === 'task-op')
+        reply({ t: 'task-op-answer', id: message.id, task: { ...running, state: 'cancelled' } })
+    }
+    const snapshots: string[][] = []
+    const changes: string[] = []
+    const { link: line } = link(host, {
+      onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
+      onHostTask: (task) => changes.push(`${task.taskId} ${task.state}`),
+    })
+    assert.equal(await line.ensureConnected(), true)
+    assert.deepEqual(snapshots, [['task-1']])
+    host.say({ t: 'task', task: { ...running, state: 'completed' } })
+    assert.deepEqual(changes, ['task-1 completed'])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+    const asked = host.sent.find((message) => message.t === 'task-op')
+    assert.deepEqual(asked, {
+      t: 'task-op',
+      id: 'op-1',
+      op: 'cancel',
+      projectId: 'p1',
+      taskId: 'task-1',
+    })
+  })
+
+  it('answers null for a task op with no host, or when the line drops first', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host)
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null, 'no host on the line')
+    assert.equal(await line.ensureConnected(), true)
+    const asked = line.taskOp('cancel', 'p1', 'task-1')
+    host.drop()
+    assert.equal(await asked, null)
+  })
+})
+
 /**
  * A client-only app (`docs/plans/desktop-shell-client.md`, step 1) has no
  * `app` placement: every way a turn would come back to main is a refusal the

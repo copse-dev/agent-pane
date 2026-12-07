@@ -96,6 +96,12 @@
         "task-changed": [
           "task"
         ],
+        "task-op": [
+          "id",
+          "op",
+          "projectId",
+          "taskId"
+        ],
         "test-scenario": [
           "id",
           "op"
@@ -217,11 +223,21 @@
           "projectId",
           "threadId"
         ],
+        "task": [
+          "task"
+        ],
         "task-call": [
           "call",
           "id",
           "projectId",
           "threadId"
+        ],
+        "task-op-answer": [
+          "id",
+          "task"
+        ],
+        "tasks": [
+          "tasks"
         ],
         "test-scenario-result": [
           "error?",

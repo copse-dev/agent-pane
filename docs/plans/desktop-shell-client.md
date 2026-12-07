@@ -272,6 +272,34 @@ reconciliation with a live host. `foreground-shell-yield` passes with the host o
 e2e starts a background command from a host turn, kills the app, relaunches, and sees the
 command's completion wake the thread once.
 
+_As built:_
+
+- **The host's own supervisor.** The host's process-wide task supervisor
+  (`useTurnHostTaskStore`) keeps its records in `host-tasks/` beside each project's `tasks/`,
+  so neither the app's supervisor nor the host's loads, settles or compacts the other's. A host
+  turn's background command, its native workers and their completion wakes are recorded and
+  settled there (`host-tasks.ts`). Nothing about a task waits for an app any more: a command
+  that ends while no app is attached settles and wakes its thread at once.
+- **Clients read and cancel through the line.** On attach the host sends every task it holds
+  (`tasks`, before `attached`), then each change (`task`). The app keeps a copy
+  (`host-task-mirror.ts`) that the Background tasks control lists beside the app's own tasks.
+  Cancel and Resume on a host task go back as `task-op`. A quit that keeps no turns
+  (`stop-all`) cancels the host's running tasks too, as the app's own quit cancels its own.
+- **Startup reconciliation.** The app's store no longer gets host tasks, so its startup
+  reconciliation has none to leave alone. A new host fails the running tasks a host before it
+  left, since their commands went with it. The app still answers the task calls of a host of
+  an earlier version (`host-task-records.ts`), as one retiring after an update hands its
+  commands over, and still asks a live host about the tasks it recorded for one.
+- **Native workers.** A host turn's read-only and isolated workers are recorded by the host's
+  supervisor too, so their rows show in the window and cancelling one reaches the host
+  (`local-turn-worker.md` H6, "Native worker tasks").
+- **SSH hosts and schedules.** An SSH host's worker still refuses to leave a command in the
+  background. A scheduled run the host fires while Copse is closed may now leave one running,
+  since nothing waits for an app to record it.
+- **e2e.** `foreground-shell-yield` runs its cases in the app and again with the host on, and
+  `turn-host-background-wake` kills the app while a host turn's background command runs,
+  finishes the command with no app, relaunches, and sees one wake.
+
 ### 3. One client per profile, and a host without Electron
 
 - The sidecar takes the profile's `SingletonLock` in the form Electron writes, so the
