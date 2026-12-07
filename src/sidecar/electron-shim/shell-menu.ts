@@ -26,6 +26,8 @@ export interface MenuItemOptions {
   enabled?: boolean
   visible?: boolean
   accelerator?: string
+  /** False: the accelerator is only shown, and the renderer handles the keys. */
+  registerAccelerator?: boolean
   submenu?: unknown
   click?: (...args: unknown[]) => void
 }
@@ -145,7 +147,10 @@ export function shellMenu(
     const id = `${prefix}.${String(index)}`
     const role = nonEmpty(item.role)?.toLowerCase() ?? null
     const ownLabel = nonEmpty(item.label)
-    const accelerator = nonEmpty(item.accelerator)
+    // The shell registers any accelerator it is sent (muda has no shown-only
+    // one), so one main does not register is not sent at all.
+    const registers = item.registerAccelerator !== false
+    const accelerator = registers ? nonEmpty(item.accelerator) : null
     const enabled = item.enabled !== false
 
     if (item.submenu !== undefined) {
@@ -168,7 +173,7 @@ export function shellMenu(
           id,
           label: ownLabel ?? own.label,
           enabled,
-          accelerator: accelerator ?? own.accelerator,
+          ...(registers ? { accelerator: accelerator ?? own.accelerator } : {}),
         })
         return
       }

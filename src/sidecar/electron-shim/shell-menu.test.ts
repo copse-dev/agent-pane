@@ -198,6 +198,43 @@ describe('shellMenu', () => {
     assert.ok(find(entries, 'Window', 'Zoom'))
   })
 
+  it('sends no accelerator that main only shows, so the shell does not register it', () => {
+    const { entries } = build([
+      {
+        label: 'View',
+        submenu: [
+          {
+            label: 'Toggle Panel',
+            accelerator: 'CmdOrCtrl+J',
+            registerAccelerator: false,
+            click: (): void => undefined,
+          },
+          { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+B', click: (): void => undefined },
+          { role: 'copy', accelerator: 'CmdOrCtrl+C', registerAccelerator: false },
+          { role: 'quit', registerAccelerator: false },
+        ],
+      },
+    ])
+    assert.deepEqual(find(entries, 'View', 'Toggle Panel'), {
+      id: 'm.0.0',
+      label: 'Toggle Panel',
+      enabled: true,
+    })
+    assert.deepEqual(find(entries, 'View', 'Toggle Sidebar'), {
+      id: 'm.0.1',
+      label: 'Toggle Sidebar',
+      enabled: true,
+      accelerator: 'CmdOrCtrl+B',
+    })
+    assert.deepEqual(find(entries, 'View', 'Copy'), {
+      id: 'm.0.2',
+      label: 'Copy',
+      enabled: true,
+      role: 'copy',
+    })
+    assert.deepEqual(find(entries, 'View', 'Quit'), { id: 'm.0.3', label: 'Quit', enabled: true })
+  })
+
   it('runs a labelled item’s own click', () => {
     const { clicks, calls } = build([
       { label: 'View', submenu: [{ label: 'Reload', click: (): void => undefined }] },
