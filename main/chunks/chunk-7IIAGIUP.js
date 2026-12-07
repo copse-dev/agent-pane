@@ -27625,6 +27625,22 @@ var init_ssh_thread_refused = __esm({
   }
 });
 
+// src/shared/turn-refused-in-window.ts
+function turnRefusedInWindow(reason) {
+  if (reason instanceof Error && reason.name === TURN_REFUSED_IN_WINDOW_ERROR_NAME)
+    return reason.message;
+  const text = errorMessage(reason);
+  const at3 = text.indexOf(`${TURN_REFUSED_IN_WINDOW_ERROR_NAME}: `);
+  return at3 < 0 ? null : text.slice(at3 + TURN_REFUSED_IN_WINDOW_ERROR_NAME.length + 2);
+}
+var TURN_REFUSED_IN_WINDOW_ERROR_NAME;
+var init_turn_refused_in_window = __esm({
+  "src/shared/turn-refused-in-window.ts"() {
+    init_errors4();
+    TURN_REFUSED_IN_WINDOW_ERROR_NAME = "TurnRefusedInWindow";
+  }
+});
+
 // src/shared/thread-prompt.ts
 function isSubthreadPromptHeldError(reason) {
   if (reason instanceof Error && reason.name === SUBTHREAD_PROMPT_HELD_ERROR_NAME) return true;
@@ -27837,7 +27853,7 @@ function dispatchAgentRunWithCharge(store, api, threadId, payload, queued, charg
     holdQueuedPrompt(store, threadId, queued, charge);
   });
   const refused = (err) => {
-    const reason = sshThreadRefusal(err);
+    const reason = sshThreadRefusal(err) ?? turnRefusedInWindow(err);
     if (reason === null) return false;
     setThreadStatus(store, threadId, "idle");
     syncAgentActivity(store, threadId, false);
@@ -28566,6 +28582,7 @@ var init_message_queue = __esm({
     init_perf();
     init_agent_turn_busy();
     init_ssh_thread_refused();
+    init_turn_refused_in_window();
     init_toast();
     init_thread_prompt();
     init_send_now_aborts();
