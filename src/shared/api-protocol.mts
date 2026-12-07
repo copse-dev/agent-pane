@@ -103,4 +103,4 @@
 // v63 versions background default-branch fetch and configurable web-search settings updates.
 // v64 versions Decision Index classifier connection variants.
 // v65 integrates remote machine classifier connections.
-export const API_PROTOCOL_VERSION = 70 as const
+export const API_PROTOCOL_VERSION = 71 as const
