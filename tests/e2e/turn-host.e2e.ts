@@ -6,6 +6,7 @@ import { copseUserDataDir } from '../../src/main/services/storage/copse-paths.ts
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { turnHostPids } from './helpers/turn-host-processes.ts'
+import { saveAppScreenshot } from './helpers/screenshot.ts'
 import {
   e2eWorkspaceDir,
   resetUserData,
@@ -14,7 +15,7 @@ import {
 } from './helpers/seed-config.ts'
 
 /**
- * With Settings → Experimental → "Run turns in a background host" on, every
+ * With "Run each turn in a background process" on (Settings → Agent; off by default), every
  * turn runs in the resident turn host rather than the app's main process
  * (`docs/plans/local-turn-worker.md`, "Every turn in a turn host"). The app is
  * a view of the host's turns: it can crash mid-turn and the turn still finishes,
@@ -124,6 +125,14 @@ describe('turns in the background host', function () {
     await expect($('[data-turn-recovery-card]')).not.toExist()
     const replies = await $$('.msg-assistant .message-text').map((node) => node.getText())
     expect(replies.filter((text) => text.includes(CRASH_REPLY))).toHaveLength(1)
+    await $('.stop-btn').waitForDisplayed({ reverse: true, timeout: 15_000 })
+    await expect($$('.messages-list .msg-assistant')).toBeElementsArrayOfSize(1)
+    await saveAppScreenshot('turn-host-crash-recovery-complete.png', undefined, async () => {
+      await expectAssistantReply(CRASH_REPLY)
+      await expect($$('.messages-list .msg-assistant')).toBeElementsArrayOfSize(1)
+      await expect($('.stop-btn')).not.toBeDisplayed()
+      await expect($('[data-turn-recovery-card]')).not.toExist()
+    })
   })
 
   it("answers a host turn's approval in the window", async () => {

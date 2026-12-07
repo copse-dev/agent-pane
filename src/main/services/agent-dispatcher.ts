@@ -1,5 +1,6 @@
 import { runWithWorkerDispatchSlots } from './agents/isolated-worker-scope.ts'
 import { runWithThreadPlan } from './thread-plan-context.ts'
+import { withAutomationBudget } from './automations/automation-budget.ts'
 import type { StoredThreadPlan } from '@copse/thread-store/plan-schema.ts'
 import type { AgentHost } from '@copse/agent/agent-host.ts'
 import { canContinue } from '@copse/agent/hooks/continuation-budget.ts'
@@ -8,6 +9,7 @@ import type {
   MachineDispatchResult,
   MachineTurnDisplay,
   StreamChunk,
+  TranscriptAttachment,
   UserContent,
 } from '@shared/types'
 import {
@@ -23,9 +25,9 @@ import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import type { AgentInitiatedTurnClaim } from './acp/agent-initiated-turn.ts'
 import { abortAgent, runAgent, type RunAgentOptions } from './agent-service.ts'
 import { claimThreadWriter, type ThreadWriterClaimResult } from './thread-writer-lease.ts'
-import type { TurnTranscript } from './turn-transcript-writer.ts'
+import { TranscriptSettlementTimeoutError, type TurnTranscript } from './turn-transcript-writer.ts'
 import { contextLossNotice, contextWasLost } from './context-loss-notice.ts'
-import { recoverAgentHistory } from './history-recovery.ts'
+import { recoverThreadHistory } from './history-recovery.ts'
 import {
   prepareThreadExecutionContext,
   releaseUpgradedThreadExecutionContext,
@@ -49,6 +51,8 @@ import type { ToolRegistry } from './tool-registry.ts'
 import { perfMark } from './diagnostics/perf-trace.ts'
 import { getAutomationService } from './automations/automation-service.ts'
 import { beginDeferralMode, endDeferralMode } from './security/deferral-mode.ts'
+import { runWithAutomationGrantScope } from './security/automation-grant-scope.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 
 export interface AgentDispatchPayload {
   userContent: UserContent
@@ -71,6 +75,8 @@ export interface AgentDispatchPayload {
   reviewContext?: string
   /** Set by the long-horizon task wake; never parsed from a renderer payload. */
   longTaskWake?: true
+  /** Main-only proof that the exact frozen first schedule turn consumed its grant. */
+  scheduledRunGrantClaimed?: true
 }
 
 /** Opens the main-owned transcript of one dispatched turn. */
@@ -82,12 +88,28 @@ export interface AgentDispatchRequest {
   projectId: string
   threadId: string
   payload: AgentDispatchPayload
+  /** Main-owned canonical prompt emitted before provider execution. */
+  protectedHumanStart?: {
+    content: UserContent
+    /** Keep a verified optimistic bubble when isolated review made no text edit. */
+    preserveOptimisticDisplay?: true
+    /** Display snapshots retained only after Main verifies that optimistic bubble. */
+    attachments?: TranscriptAttachment[]
+    /** Persist acceptance and claim display reconciliation after this dispatcher owns the thread. */
+    acceptMessageId: () => Promise<string>
+  }
+  /** Exact main-owned provider history frozen before protected review. */
+  protectedHistory?: LLMMessage[]
+  /** Exact main-owned plan state frozen before protected review, including null. */
+  protectedPlan?: StoredThreadPlan | null
 }
 
 export interface MachineAgentDispatchRequest extends AgentDispatchRequest {
   operationId: string
   turnTreeId: string
   display?: MachineTurnDisplay | 'hidden'
+  /** Main reviewed the exact machine prompt before this dispatch. */
+  canonicalPrompt?: true
   /**
    * Checked once the thread is claimed: true when the agent already saw what
    * this wake would report, so it is recorded without a turn or budget charge.
@@ -98,7 +120,8 @@ export interface MachineAgentDispatchRequest extends AgentDispatchRequest {
    * renderer's own machine run reads model, reasoning and execution mode from
    * the chat, so a field it leaves out means the chat has none. Main sends such
    * a payload as it is. A wake main starts on its own goes through
-   * {@link mainStartedTurnPayload} instead.
+   * {@link mainStartedTurnPayload} instead, and one a person reviews first is
+   * bound to what the review showed with {@link withReviewedSelection}.
    */
   payloadCarriesSelection?: true
 }
@@ -133,13 +156,19 @@ export class WriterLeaseLostError extends Error {
 }
 
 export interface AgentDispatcherDependencies {
+  /**
+   * False in a process the window's Steer request cannot reach (the turn host,
+   * a per-turn worker): `agent:steer` looks the run up in the app's main
+   * process, so a turn here must not advertise a steering mailbox.
+   */
+  nativeSteering?: boolean
   loadPlan: (projectId: string, threadId: string) => Promise<StoredThreadPlan | null>
   loadHistory: (projectId: string, threadId: string) => Promise<LLMMessage[]>
   saveHistory: (projectId: string, threadId: string, messages: LLMMessage[]) => Promise<void>
   /**
    * Provider history rebuilt from the visible transcript, for a thread whose
    * sidecar is empty because an earlier run never committed one. See
-   * {@link recoverAgentHistory}.
+   * {@link recoverThreadHistory}.
    */
   recoverHistory: (projectId: string, threadId: string) => Promise<LLMMessage[]>
   loadEpoch: (projectId: string, threadId: string) => Promise<AgentTurnEpoch | null>
@@ -195,9 +224,10 @@ async function threadTranscriptLength(projectId: string, threadId: string): Prom
 }
 
 /**
- * Rebuild this thread's provider history from its own transcript. Reads the
- * thread only on the recovery path (an empty sidecar), and the result is cached
- * by {@link AgentDispatcher.history} like any other load.
+ * Rebuild this thread's provider history from its transcript (after its
+ * parent's, for a side chat). Reads the thread only on the recovery path (an
+ * empty sidecar), and the result is cached by {@link AgentDispatcher.history}
+ * like any other load.
  */
 async function recoverHistoryFromTranscript(
   projectId: string,
@@ -205,7 +235,7 @@ async function recoverHistoryFromTranscript(
 ): Promise<LLMMessage[]> {
   const thread = await getProjectThread(projectId, threadId)
   if (!thread) return []
-  return recoverAgentHistory(thread.messages)
+  return recoverThreadHistory(thread, (id) => getProjectThread(projectId, id))
 }
 
 export async function loadThreadSelection(
@@ -258,6 +288,23 @@ function mainStartedTurnPayload(
   }
 }
 
+/**
+ * A turn main starts that a person reviews before it runs: fill its model and
+ * reasoning now, for the review to show, and send it as carrying its selection.
+ * The dispatcher then runs exactly what the review showed, the global default
+ * included, even if the chat's selection changes while the review waits.
+ */
+export function withReviewedSelection(
+  request: MachineAgentDispatchRequest,
+  selection: ThreadTurnSelection | null,
+): MachineAgentDispatchRequest {
+  return {
+    ...request,
+    payload: mainStartedTurnPayload(request.payload, selection),
+    payloadCarriesSelection: true,
+  }
+}
+
 export const defaultAgentDispatcherDependencies: AgentDispatcherDependencies = {
   loadPlan: getLatestThreadPlan,
   loadHistory: loadAgentHistory,
@@ -306,6 +353,8 @@ function dispatchedTurnTreeId(threadId: string, epoch: AgentTurnEpoch): string |
 interface HistoryCheckpointWriter {
   /** Record the newest snapshot; never throws and never blocks the caller. */
   submit: (messages: LLMMessage[]) => void
+  /** Awaited, failure-reporting write for a human steering boundary. */
+  commit: (messages: LLMMessage[]) => Promise<void>
   /** Stop accepting, and resolve once every accepted snapshot has been written. */
   close: () => Promise<void>
 }
@@ -327,18 +376,14 @@ interface HistoryCheckpointWriter {
 function createHistoryCheckpointWriter(
   save: (messages: LLMMessage[]) => Promise<void>,
 ): HistoryCheckpointWriter {
-  let pending: LLMMessage[] | null = null
+  let pending: { messages: LLMMessage[] } | null = null
   let chain: Promise<void> = Promise.resolve()
   let closed = false
 
-  const flushNewest = async (): Promise<void> => {
-    const next = pending
-    pending = null
-    // Already written by an earlier link in the chain — this snapshot was
-    // superseded before it reached the front of the queue.
-    if (!next) return
+  const flushNewest = async (batch: { messages: LLMMessage[] }): Promise<void> => {
+    if (pending === batch) pending = null
     try {
-      await save(next)
+      await save(batch.messages)
     } catch {
       // A checkpoint is a best-effort durability aid. The end-of-turn commit
       // remains the authority, and a failing disk will surface there.
@@ -348,8 +393,20 @@ function createHistoryCheckpointWriter(
   return {
     submit(messages: LLMMessage[]): void {
       if (closed) return
-      pending = messages
-      chain = chain.then(flushNewest)
+      if (pending) {
+        pending.messages = messages
+        return
+      }
+      const batch = { messages }
+      pending = batch
+      chain = chain.then(() => flushNewest(batch))
+    },
+    commit(messages: LLMMessage[]): Promise<void> {
+      if (closed) return Promise.reject(new Error('The turn history is already closed.'))
+      pending = null
+      const committed = chain.then(() => save(messages))
+      chain = committed.catch(() => undefined)
+      return committed
     },
     close(): Promise<void> {
       closed = true
@@ -361,7 +418,15 @@ function createHistoryCheckpointWriter(
 /** Main-process authority for starting primary agent turns and committing provider history. */
 export class AgentDispatcher {
   private readonly histories = new Map<string, LLMMessage[]>()
+  /**
+   * Loads still in flight, so callers that miss {@link histories} together (a
+   * context estimate and a dispatch at launch, say) share one read and parse of
+   * the sidecar rather than each loading a file that can be tens of megabytes.
+   */
+  private readonly historyLoads = new Map<string, Promise<LLMMessage[]>>()
   private readonly active = new Map<string, Promise<unknown>>()
+  /** Issued writes retain ownership even after the caller's saving deadline. */
+  private readonly pendingPersistence = new Map<string, TranscriptSettlementTimeoutError>()
   private readonly deleting = new Set<string>()
   private readonly editingHistory = new Set<string>()
   private readonly epochs = new Map<string, { turnTreeId: string; continuationUsed: number }>()
@@ -369,6 +434,8 @@ export class AgentDispatcher {
   /** Per running turn: whether its writer lease was lost (see {@link WriterFence}). */
   private readonly fences = new Map<string, WriterFence>()
   private readonly machineOperations = new Map<string, Promise<MachineDispatchResult>>()
+  /** A client-only app's dispatcher: it runs no turn (`refuseEveryTurn`). */
+  private refusesEveryTurn = false
   private readonly host: AgentHost<StreamChunk>
   private readonly registry: ToolRegistry
   private readonly dependencies: AgentDispatcherDependencies
@@ -413,7 +480,8 @@ export class AgentDispatcher {
       await this.dispatchExclusively(
         request,
         key,
-        (deferringHost) => this.dispatchAccepted(request, key, deferringHost, settleEpochWrite),
+        (deferringHost) =>
+          this.dispatchAccepted(request, key, deferringHost, undefined, settleEpochWrite),
         host,
         'at-dispatch',
         () => {
@@ -429,14 +497,125 @@ export class AgentDispatcher {
     request: AgentDispatchRequest,
     key: string,
     host: AgentHost<StreamChunk>,
-    settleEpochWrite: () => void,
+    preparedExecutionContext?: ThreadExecutionContext,
+    // `dispatch` registers its epoch write when it claims the thread; the other
+    // entry points have none, so the write is registered here.
+    settleEpochWrite?: () => void,
   ): Promise<void> {
+    if (request.protectedHumanStart) {
+      const messageId = await request.protectedHumanStart.acceptMessageId()
+      host.emit(request.threadId, {
+        type: 'protected_human_turn_start',
+        content: request.protectedHumanStart.content,
+        messageId,
+        promptRepresentation: 'canonical-provider',
+        ...(request.protectedHumanStart.preserveOptimisticDisplay === true
+          ? { preserveOptimisticDisplay: true as const }
+          : {}),
+        ...(request.protectedHumanStart.preserveOptimisticDisplay === true &&
+        request.protectedHumanStart.attachments !== undefined
+          ? {
+              attachments: request.protectedHumanStart.attachments.map((attachment) => ({
+                ...attachment,
+              })),
+            }
+          : {}),
+      })
+    }
+    if (!settleEpochWrite) {
+      const epochWrite = this.observeRendererEpoch(key, request)
+      this.epochWrites.set(key, epochWrite)
+      try {
+        await epochWrite
+      } finally {
+        if (this.epochWrites.get(key) === epochWrite) this.epochWrites.delete(key)
+      }
+      await this.execute(request, key, host, preparedExecutionContext)
+      return
+    }
     try {
       await this.observeRendererEpoch(key, request)
     } finally {
       settleEpochWrite()
     }
-    await this.execute(request, key, host)
+    await this.execute(request, key, host, preparedExecutionContext)
+  }
+
+  /**
+   * Dispatch an exact schedule turn only after its one-use grant is consumed
+   * while this dispatcher owns the thread. A rejected claim emits no chunk and
+   * opens no transcript, so the caller can fall back to protected human review.
+   */
+  async dispatchScheduled(
+    request: AgentDispatchRequest,
+    claim: () => Promise<boolean>,
+    host: AgentHost<StreamChunk> = this.host,
+  ): Promise<boolean> {
+    const key = dispatchKey(request.projectId, request.threadId)
+    return this.dispatchExclusively(
+      request,
+      key,
+      async (host) => {
+        const executionContext = await this.dependencies.prepareExecutionContext(
+          request.projectId,
+          request.threadId,
+          host,
+        )
+        if (executionContext?.checkoutMode !== 'worktree') return false
+        if (!(await claim())) return false
+        await this.dispatchAccepted(
+          {
+            ...request,
+            payload: { ...request.payload, scheduledRunGrantClaimed: true },
+          },
+          key,
+          host,
+          executionContext,
+        )
+        return true
+      },
+      host,
+      'on-first-chunk',
+    )
+  }
+
+  /**
+   * Start a delegated child turn only inside the child's validated isolated
+   * execution context. The Main-owned claim runs after the dispatch slot and
+   * worktree are secured, so a renderer cannot spend authority in a shared
+   * checkout or race another turn between validation and provider execution.
+   */
+  async dispatchProtectedWorktree(
+    projectId: string,
+    threadId: string,
+    claim: () => Promise<AgentDispatchRequest | null>,
+    host: AgentHost<StreamChunk> = this.host,
+  ): Promise<boolean> {
+    const placeholder: AgentDispatchRequest = {
+      projectId,
+      threadId,
+      payload: { userContent: '', invokedSkills: [], priorTodos: [] },
+    }
+    const key = dispatchKey(projectId, threadId)
+    return this.dispatchExclusively(
+      placeholder,
+      key,
+      async (deferringHost) => {
+        const executionContext = await this.dependencies.prepareExecutionContext(
+          projectId,
+          threadId,
+          deferringHost,
+        )
+        if (executionContext?.checkoutMode !== 'worktree') return false
+        const request = await claim()
+        if (!request || request.projectId !== projectId || request.threadId !== threadId)
+          return false
+        await this.dispatchAccepted(request, key, deferringHost, executionContext)
+        return true
+      },
+      host,
+      'on-first-chunk',
+    )
   }
 
   async dispatchMachine(request: MachineAgentDispatchRequest): Promise<MachineDispatchResult> {
@@ -506,12 +685,13 @@ export class AgentDispatcher {
   }
 
   isActive(projectId: string, threadId: string): boolean {
-    return this.active.has(dispatchKey(projectId, threadId))
+    const key = dispatchKey(projectId, threadId)
+    return this.active.has(key) || this.pendingPersistence.has(key)
   }
 
   /** Every thread with a turn in this process's slots. */
   activeTurns(): { projectId: string; threadId: string }[] {
-    return [...this.active.keys()].map((key) => {
+    return [...new Set([...this.active.keys(), ...this.pendingPersistence.keys()])].map((key) => {
       const [projectId = '', threadId = ''] = key.split('\0')
       return { projectId, threadId }
     })
@@ -538,6 +718,8 @@ export class AgentDispatcher {
   ): Promise<T> {
     const key = dispatchKey(projectId, threadId)
     for (;;) {
+      const failure = this.pendingPersistence.get(key)
+      if (failure) throw failure
       const active = this.active.get(key)
       if (!active) break
       try {
@@ -571,7 +753,13 @@ export class AgentDispatcher {
    */
   beginThreadHistoryEdit(projectId: string, threadId: string): boolean {
     const key = dispatchKey(projectId, threadId)
-    if (this.active.has(key) || this.deleting.has(key) || this.editingHistory.has(key)) return false
+    if (
+      this.active.has(key) ||
+      this.pendingPersistence.has(key) ||
+      this.deleting.has(key) ||
+      this.editingHistory.has(key)
+    )
+      return false
     this.editingHistory.add(key)
     return true
   }
@@ -583,6 +771,8 @@ export class AgentDispatcher {
   /** Resolve once the thread no longer owns a dispatch slot, regardless of run outcome. */
   async waitForIdle(projectId: string, threadId: string): Promise<void> {
     const key = dispatchKey(projectId, threadId)
+    const failure = this.pendingPersistence.get(key)
+    if (failure) throw failure
     const operationPrefix = `${key}\0`
     const pending = [...this.machineOperations]
       .filter(([operationKey]) => operationKey.startsWith(operationPrefix))
@@ -590,29 +780,56 @@ export class AgentDispatcher {
     const running = this.active.get(key)
     if (running) pending.push(running.then(() => 'completed'))
     await Promise.allSettled(pending)
+    const unsettled = this.pendingPersistence.get(key)
+    if (unsettled) throw unsettled
   }
 
-  async history(projectId: string, threadId: string): Promise<LLMMessage[]> {
+  history(projectId: string, threadId: string): Promise<LLMMessage[]> {
     const key = dispatchKey(projectId, threadId)
-    let messages = this.histories.get(key)
-    if (!messages) {
-      messages = await this.dependencies.loadHistory(projectId, threadId)
-      // An empty sidecar means either a genuinely fresh thread or a run that
-      // died before it could commit one. Only the transcript can tell the two
-      // apart, and only in the second case does it have anything to give back —
-      // so ask it rather than starting a thread with visible history from zero.
-      if (messages.length === 0) {
-        messages = await this.dependencies.recoverHistory(projectId, threadId)
-      }
-      this.histories.set(key, messages)
-    }
-    return messages
+    const cached = this.histories.get(key)
+    if (cached) return Promise.resolve(cached)
+    const inFlight = this.historyLoads.get(key)
+    if (inFlight) return inFlight
+    const load = this.loadOrRecoverHistory(projectId, threadId).then(
+      (messages) => {
+        if (this.historyLoads.get(key) !== load) return messages
+        this.historyLoads.delete(key)
+        // A checkpoint committed while the file was being read is newer than
+        // what the read found.
+        const current = this.histories.get(key)
+        if (current) return current
+        this.histories.set(key, messages)
+        return messages
+      },
+      (error: unknown) => {
+        if (this.historyLoads.get(key) === load) this.historyLoads.delete(key)
+        throw error
+      },
+    )
+    this.historyLoads.set(key, load)
+    return load
+  }
+
+  private async loadOrRecoverHistory(projectId: string, threadId: string): Promise<LLMMessage[]> {
+    const messages = await this.dependencies.loadHistory(projectId, threadId)
+    // An empty sidecar means either a genuinely fresh thread or a run that
+    // died before it could commit one. Only the transcript can tell the two
+    // apart, and only in the second case does it have anything to give back —
+    // so ask it rather than starting a thread with visible history from zero.
+    if (messages.length > 0) return messages
+    return this.dependencies.recoverHistory(projectId, threadId)
   }
 
   forgetHistory(projectId: string, threadId: string): void {
     const key = dispatchKey(projectId, threadId)
-    this.histories.delete(key)
+    this.dropCachedHistory(key)
     this.epochs.delete(key)
+  }
+
+  private dropCachedHistory(key: string): void {
+    this.histories.delete(key)
+    // A load already reading the old file must not cache what it finds.
+    this.historyLoads.delete(key)
   }
 
   private async observeRendererEpoch(key: string, request: AgentDispatchRequest): Promise<void> {
@@ -718,6 +935,9 @@ export class AgentDispatcher {
         ...(hidden ? { hidden: true as const } : {}),
         content: display?.content ?? request.payload.userContent,
         origin: { kind: 'machine', operationId: request.operationId },
+        ...(request.canonicalPrompt === true
+          ? { promptRepresentation: 'canonical-provider' as const }
+          : {}),
         ...(display?.attachments ? { attachments: display.attachments } : {}),
         ...(display?.startingCommit !== undefined
           ? { startingCommit: display.startingCommit }
@@ -778,10 +998,10 @@ export class AgentDispatcher {
   }
 
   /**
-   * Keep a turn's ownership through the final history commit, but publish its
-   * terminal outcome and `done` only after that ownership releases. The renderer
-   * treats `done` as permission to submit the next turn; publishing it while the
-   * active map still owns the thread turns an immediate follow-up into a false
+   * Keep a turn's ownership through its final history and transcript writes,
+   * but publish its terminal outcome and `done` only after ownership releases.
+   * The renderer treats `done` as permission to submit the next turn; publishing
+   * it while the active map still owns the thread turns a follow-up into a false
    * "already running" rejection. Deferring those terminal records does not defer
    * post-turn work: `execute` has already awaited it and persisted history.
    */
@@ -833,6 +1053,29 @@ export class AgentDispatcher {
         deliver(threadId, chunk)
       },
     }
+    let publishTranscript: (() => void) | undefined
+    const runOwned = async (): Promise<T> => {
+      let committed = false
+      try {
+        const result = await withAutomationBudget(request.projectId, request.threadId, () =>
+          run(terminalDeferringHost),
+        )
+        committed = true
+        return result
+      } finally {
+        // Reduce the terminal records before releasing the cross-process
+        // lease. A follower treats that release as permission to read the
+        // settled transcript; another writer may immediately claim the thread.
+        // Delivery waits until the in-process slot is free as well.
+        const closing: StreamChunk[] = []
+        if (committed && terminalDone !== undefined) {
+          if (terminalOutcome !== undefined) closing.push(terminalOutcome)
+          closing.push(terminalDone)
+          open()
+        }
+        if (transcript) publishTranscript = await transcript.seal(closing)
+      }
+    }
     const claimWriter = this.dependencies.claimWriter
     const running = claimWriter
       ? (async (): Promise<T> => {
@@ -855,15 +1098,26 @@ export class AgentDispatcher {
             )
           }
           this.fences.set(key, fence)
+          let releaseDeferred = false
           try {
             if (openTranscript === 'at-dispatch') open()
-            return await run(terminalDeferringHost)
+            return await runOwned()
+          } catch (error) {
+            if (error instanceof TranscriptSettlementTimeoutError) {
+              releaseDeferred = true
+              this.retainPendingPersistence(key, error, () => claimed.claim.release())
+            }
+            throw error
           } finally {
             if (this.fences.get(key) === fence) this.fences.delete(key)
-            await claimed.claim.release()
+            if (!releaseDeferred) await claimed.claim.release()
           }
         })()
-      : run(terminalDeferringHost)
+      : runOwned().catch((error: unknown) => {
+          if (error instanceof TranscriptSettlementTimeoutError)
+            this.retainPendingPersistence(key, error)
+          throw error
+        })
     this.active.set(key, running)
     onAdmitted?.()
     let committed = false
@@ -877,16 +1131,51 @@ export class AgentDispatcher {
       // reached disk. Do not tell the renderer the turn succeeded when the
       // final commit failed; a retry must start from the still-authoritative
       // persisted history instead.
-      if (committed && terminalDone !== undefined) {
+      if (committed && publishTranscript) {
+        publishTranscript()
+      } else if (committed && terminalDone !== undefined) {
         if (terminalOutcome !== undefined) deliver(request.threadId, terminalOutcome)
         deliver(request.threadId, terminalDone)
       }
+      // A failed finalization must still detach its session. end() is
+      // idempotent, including when seal() already settled it.
       transcript?.end()
     }
   }
 
+  private retainPendingPersistence(
+    key: string,
+    error: TranscriptSettlementTimeoutError,
+    release?: () => Promise<void>,
+  ): void {
+    this.pendingPersistence.set(key, error)
+    // A deadline cannot revoke issued filesystem writes. Fail callers promptly,
+    // but keep the real lease and exclusion until those writes actually settle.
+    const cleanup = async (): Promise<void> => {
+      await error.settled
+      await release?.()
+      if (this.pendingPersistence.get(key) === error) this.pendingPersistence.delete(key)
+    }
+    void cleanup().catch((failure: unknown) => {
+      console.error('[dispatch] could not release pending transcript ownership', failure)
+    })
+  }
+
+  /**
+   * Run no turn in this process from now on: every dispatch throws
+   * `TurnRefusedInWindow`. A client-only app's main sends its turns to the
+   * turn host, and this keeps any path that would run one here from doing so
+   * (`docs/plans/desktop-shell-client.md`, step 1).
+   */
+  refuseEveryTurn(): void {
+    this.refusesEveryTurn = true
+  }
+
   private assertDispatchable(projectId: string, threadId: string): void {
+    if (this.refusesEveryTurn) throw new TurnRefusedInWindow(null)
     const key = dispatchKey(projectId, threadId)
+    const failure = this.pendingPersistence.get(key)
+    if (failure) throw failure
     if (this.deleting.has(key)) {
       throw new Error(`Thread "${threadId}" is being deleted`)
     }
@@ -931,20 +1220,33 @@ export class AgentDispatcher {
     request: AgentDispatchRequest,
     key: string,
     host: AgentHost<StreamChunk>,
+    preparedExecutionContext?: ThreadExecutionContext,
   ): Promise<TurnOutcome | undefined> {
     const { projectId, threadId, payload } = request
     // Context estimates can cache an empty history before the outgoing prompt
-    // is saved. Rebuild against the now-persisted transcript at dispatch, rather
-    // than treating that earlier empty projection as authoritative forever.
+    // is saved, or still be loading one. Rebuild against the now-persisted
+    // transcript at dispatch, rather than treating that earlier empty
+    // projection as authoritative forever.
     if (this.histories.get(key)?.length === 0) this.histories.delete(key)
-    const priorMessages = await this.history(projectId, threadId)
-    const executionContext = await this.dependencies.prepareExecutionContext(
-      projectId,
-      threadId,
-      host,
-    )
+    let priorMessages: LLMMessage[]
+    if (request.protectedHistory !== undefined) {
+      priorMessages = this.useProtectedHistory(key, request.protectedHistory)
+    } else {
+      const loadStartedEarlier = this.historyLoads.has(key)
+      priorMessages = await this.history(projectId, threadId)
+      if (loadStartedEarlier && priorMessages.length === 0) {
+        this.histories.delete(key)
+        priorMessages = await this.history(projectId, threadId)
+      }
+    }
+    const executionContext =
+      preparedExecutionContext ??
+      (await this.dependencies.prepareExecutionContext(projectId, threadId, host))
     if (!executionContext) return undefined
-    const plan = await this.dependencies.loadPlan(projectId, threadId)
+    const plan =
+      request.protectedPlan !== undefined
+        ? request.protectedPlan
+        : await this.dependencies.loadPlan(projectId, threadId)
     perfMark('ttft:dispatch-preflight-complete')
 
     // Reports on the pre-turn state, so it runs before the checkpoint writer
@@ -971,6 +1273,9 @@ export class AgentDispatcher {
       priorTodos: plan?.meta.status === 'draft' ? [] : payload.priorTodos,
       ...(payload.invokedAgent !== undefined ? { invokedAgent: payload.invokedAgent } : {}),
       onHistoryCheckpoint: checkpoints.submit,
+      ...(this.dependencies.nativeSteering === false
+        ? {}
+        : { onSteeringCheckpoint: checkpoints.commit }),
       ...(payload.workingBrief !== undefined ? { workingBrief: payload.workingBrief } : {}),
       ...(payload.model !== undefined ? { model: payload.model } : {}),
       ...(payload.reasoning !== undefined ? { reasoning: payload.reasoning } : {}),
@@ -993,11 +1298,33 @@ export class AgentDispatcher {
     // The first turn of a schedule-created thread runs without a person waiting
     // at the approval dialog. Keep the normal interactive path for later turns
     // the user sends to that same thread.
-    const deferApprovals =
+    const scheduledTranscriptLength =
+      payload.automationRun === true
+        ? await this.dependencies.transcriptLength(projectId, threadId).catch(() => Infinity)
+        : Infinity
+    const verifiedScheduledFirstTurn =
       payload.automationRun === true &&
-      !priorMessages.some((message) => message.role === 'assistant' || message.role === 'tool') &&
-      this.dependencies.isScheduledAutomationRun(executionContext)
-    if (deferApprovals) beginDeferralMode(threadId)
+      scheduledTranscriptLength === 1 &&
+      plan === null &&
+      typeof payload.userContent === 'string' &&
+      payload.model !== undefined &&
+      payload.invokedSkills.length === 0 &&
+      payload.priorTodos.length === 0 &&
+      payload.invokedAgent === undefined &&
+      payload.executionMode === undefined &&
+      payload.workingBrief === undefined &&
+      payload.reviewContext === undefined &&
+      payload.reasoning === undefined &&
+      payload.longTaskWake === undefined &&
+      (payload.continuationBudgetUsed ?? 0) === 0 &&
+      priorMessages.length <= 1 &&
+      priorMessages.every(
+        (message) => message.role === 'user' && message.content === payload.userContent,
+      ) &&
+      executionContext.checkoutMode === 'worktree' &&
+      this.dependencies.isScheduledAutomationRun(executionContext) &&
+      payload.scheduledRunGrantClaimed === true
+    if (verifiedScheduledFirstTurn) beginDeferralMode(threadId)
     try {
       result = await runWithThreadExecutionContext(executionContext, () =>
         runWithThreadPlan(plan, () =>
@@ -1012,21 +1339,23 @@ export class AgentDispatcher {
                 // registers its abort controller synchronously, so from this
                 // check on a loss reaches it.
                 if (fenced()) throw new WriterLeaseLostError(threadId)
-                return this.dependencies.run(
-                  threadId,
-                  payload.userContent,
-                  priorMessages,
-                  host,
-                  this.registry,
-                  options,
-                )
+                const invoke = (): ReturnType<AgentDispatcherDependencies['run']> =>
+                  this.dependencies.run(
+                    threadId,
+                    payload.userContent,
+                    priorMessages,
+                    host,
+                    this.registry,
+                    options,
+                  )
+                return verifiedScheduledFirstTurn ? runWithAutomationGrantScope(invoke) : invoke()
               },
             ),
           ),
         ),
       )
     } finally {
-      if (deferApprovals) endDeferralMode(threadId)
+      if (verifiedScheduledFirstTurn) endDeferralMode(threadId)
       stopCheckoutForwarding?.()
       if (executionContext.deferredWorktree) releaseUpgradedThreadExecutionContext(executionContext)
       // Drain before the commit below so no checkpoint can land on top of the
@@ -1035,7 +1364,7 @@ export class AgentDispatcher {
     }
     if (fenced()) {
       // The new holder's history is the thread's now; this cache is not.
-      this.histories.delete(key)
+      this.dropCachedHistory(key)
       throw new WriterLeaseLostError(threadId)
     }
     try {
@@ -1046,8 +1375,13 @@ export class AgentDispatcher {
       // The final write can fail after a successful checkpoint. Forget the
       // cache so the next turn reloads the authoritative sidecar rather than
       // reusing an uncommitted final snapshot.
-      this.histories.delete(key)
+      this.dropCachedHistory(key)
       throw error
     }
+  }
+
+  private useProtectedHistory(key: string, frozenHistory: LLMMessage[]): LLMMessage[] {
+    this.histories.set(key, frozenHistory)
+    return frozenHistory
   }
 }

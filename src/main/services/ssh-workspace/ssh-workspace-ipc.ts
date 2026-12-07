@@ -1,21 +1,14 @@
 import type { BrowserWindow } from 'electron'
 import { dialog, ipcMain } from 'electron'
 import type { SshConnectionState } from '@shared/types/ssh-workspace.ts'
-import {
-  assertMainFrameSender,
-  IpcValidationError,
-  keyProviderSchema,
-  parseIpcArgs,
-  zPathString,
-  zSshHostId,
-} from '../../ipc/ipc-guards.ts'
+import { assertMainFrameSender } from '../../ipc/ipc-guards.ts'
 import { readSshConfigAliases } from './ssh-config.ts'
 import { findConfiguredSshHost, hostFromSshConfigAlias, listConfiguredSshHosts } from './hosts.ts'
 import { getSshConnectionManager } from './connection-manager.ts'
 import { listRemoteDirectory, registerRemoteWorkspaceRoot } from './remote-directory.ts'
-import { z } from 'zod'
 import { forgetSshCredentials } from './ssh-credential-cache.ts'
 import { listStoredSshCredentialHostIds } from './ssh-credential-store.ts'
+import { confirmNativeAction } from '../native-human-confirmation.ts'
 import {
   destinationOf,
   forgetSshHostKeys,
@@ -24,10 +17,10 @@ import {
   sshHostKeyProviders,
   sshHostUsesOwnKeys,
 } from '../ssh-worker/ssh-host-keys.ts'
-import { LEASED_KEY_MAX } from '../turn-host/turn-host-protocol.ts'
+import { createSshWorkspaceHandlers } from './ssh-workspace-handlers.ts'
+import { sendKeysDialog } from '../../native-dialog-options.ts'
 
-const sshBrowseSchema = z.tuple([zSshHostId, zPathString])
-
+/** Each channel checks its request came from the app window; `ssh-workspace-handlers.ts` does the rest. */
 export function initSshWorkspaceIpc(win: BrowserWindow): void {
   const manager = getSshConnectionManager()
 
@@ -37,151 +30,105 @@ export function initSshWorkspaceIpc(win: BrowserWindow): void {
 
   manager.onChange(pushStates)
 
+  const handlers = createSshWorkspaceHandlers({
+    connections: manager,
+    listHosts: listConfiguredSshHosts,
+    findHost: findConfiguredSshHost,
+    configAliasHosts: () => readSshConfigAliases().map(hostFromSshConfigAlias),
+    credentialHostIds: listStoredSshCredentialHostIds,
+    forgetCredentials: forgetSshCredentials,
+    keys: {
+      providers: sshHostKeyProviders,
+      set: setSshHostKey,
+      usesOwn: sshHostUsesOwnKeys,
+      setUsesOwn: setSshHostUsesOwnKeys,
+      destination: destinationOf,
+      forget: forgetSshHostKeys,
+    },
+    askSendKeys: async (message, detail) => {
+      const { response } = await dialog.showMessageBox(win, sendKeysDialog(message, detail))
+      return response === 0
+    },
+    confirm: confirmNativeAction,
+    listDirectory: listRemoteDirectory,
+    registerRoot: registerRemoteWorkspaceRoot,
+    warn: (line) => {
+      console.warn(line)
+    },
+  })
+
   ipcMain.handle('ssh-workspace:list-hosts', (event) => {
     assertMainFrameSender(event, win)
-    return listConfiguredSshHosts()
+    return handlers.listHosts()
   })
 
   ipcMain.handle('ssh-workspace:list-config-aliases', (event) => {
     assertMainFrameSender(event, win)
-    return readSshConfigAliases().map(hostFromSshConfigAlias)
+    return handlers.listConfigAliases()
   })
 
   ipcMain.handle('ssh-workspace:get-states', (event) => {
     assertMainFrameSender(event, win)
-    return manager.listStates()
+    return handlers.getStates()
   })
 
   ipcMain.handle('ssh-workspace:list-credential-host-ids', (event) => {
     assertMainFrameSender(event, win)
-    return listStoredSshCredentialHostIds()
+    return handlers.listCredentialHostIds()
   })
 
   ipcMain.handle('ssh-workspace:list-host-key-providers', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    return sshHostKeyProviders(parseIpcArgs(zSshHostId, rawArgs))
+    return handlers.listHostKeyProviders(rawArgs)
   })
 
-  // A key the user made for this host alone, which its turns take with them.
   ipcMain.handle('ssh-workspace:set-host-key', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const [hostId, provider, key] = parseIpcArgs(
-      z.tuple([zSshHostId, keyProviderSchema, z.string().max(LEASED_KEY_MAX)]),
-      rawArgs,
-    )
-    return setSshHostKey(hostId, provider, key)
+    return handlers.setHostKey(rawArgs)
   })
 
   ipcMain.handle('ssh-workspace:host-uses-own-keys', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    return sshHostUsesOwnKeys(parseIpcArgs(zSshHostId, rawArgs))
+    return handlers.hostUsesOwnKeys(rawArgs)
   })
 
-  // "Keep running while this computer is closed": this computer's own keys go
-  // with each of the host's turns. Turning it on asks in a native dialog that
-  // names the address read here, so the renderer alone cannot send the keys.
-  ipcMain.handle(
-    'ssh-workspace:set-host-uses-own-keys',
-    async (event, ...rawArgs): Promise<'saved' | 'declined' | 'missing'> => {
-      assertMainFrameSender(event, win)
-      const [hostId, on] = parseIpcArgs(z.tuple([zSshHostId, z.boolean()]), rawArgs)
-      const host = findConfiguredSshHost(hostId)
-      const shown = destinationOf(hostId)
-      if (host === undefined || shown === null) return 'missing'
-      if (on && !sshHostUsesOwnKeys(hostId)) {
-        const target = `${host.user ? `${host.user}@` : ''}${host.host}${host.port ? `:${String(host.port)}` : ''}`
-        const { response } = await dialog.showMessageBox(win, {
-          type: 'warning',
-          buttons: ['Send my keys', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1,
-          message: `Send your API keys to ${target}?`,
-          detail:
-            'Each turn on this host will take your API keys with it, so it keeps running while this computer is closed. Anyone who can use your account on that host, and its administrators, can copy them while a turn runs and keep using them until you revoke them at the provider.',
-        })
-        if (response !== 0) return 'declined'
-      }
-      // Bound to the address the dialog named: a host moved meanwhile is not opted in.
-      return setSshHostUsesOwnKeys(hostId, on, shown) ? 'saved' : 'missing'
-    },
-  )
+  ipcMain.handle('ssh-workspace:set-host-uses-own-keys', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return handlers.setHostUsesOwnKeys(rawArgs)
+  })
 
   ipcMain.handle('ssh-workspace:forget-host-keys', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    forgetSshHostKeys(parseIpcArgs(zSshHostId, rawArgs))
+    handlers.forgetHostKeys(rawArgs)
   })
 
-  ipcMain.handle('ssh-workspace:forget-credentials', async (event, ...rawArgs) => {
+  ipcMain.handle('ssh-workspace:forget-credentials', (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
-    const hostId = parseIpcArgs(zSshHostId, rawArgs)
-    // End the live ControlMaster too: otherwise OpenSSH would keep using an
-    // already-authenticated connection after the user explicitly forgot it.
-    try {
-      await manager.disconnect(hostId)
-    } catch (error) {
-      console.warn(
-        `[copse-panel] could not disconnect SSH host ${hostId} while forgetting authentication:`,
-        error instanceof Error ? error.message : error,
-      )
-    }
-    forgetSshCredentials(hostId)
+    return handlers.forgetCredentials(rawArgs)
   })
 
-  ipcMain.handle('ssh-workspace:connect', async (event, ...rawArgs) => {
-    try {
-      assertMainFrameSender(event, win)
-      const hostId = parseIpcArgs(zSshHostId, rawArgs)
-      await manager.connect(hostId)
-      return manager.listStates()
-    } catch (err) {
-      if (err instanceof IpcValidationError) throw err
-      throw err
-    }
+  ipcMain.handle('ssh-workspace:connect', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return handlers.connect(rawArgs)
   })
 
-  ipcMain.handle('ssh-workspace:disconnect', async (event, ...rawArgs) => {
-    try {
-      assertMainFrameSender(event, win)
-      const hostId = parseIpcArgs(zSshHostId, rawArgs)
-      await manager.disconnect(hostId)
-      return manager.listStates()
-    } catch (err) {
-      if (err instanceof IpcValidationError) throw err
-      throw err
-    }
+  ipcMain.handle('ssh-workspace:disconnect', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return handlers.disconnect(rawArgs)
   })
 
-  ipcMain.handle('ssh-workspace:reconnect', async (event, ...rawArgs) => {
-    try {
-      assertMainFrameSender(event, win)
-      const hostId = parseIpcArgs(zSshHostId, rawArgs)
-      await manager.reconnect(hostId)
-      return manager.listStates()
-    } catch (err) {
-      if (err instanceof IpcValidationError) throw err
-      throw err
-    }
+  ipcMain.handle('ssh-workspace:reconnect', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return handlers.reconnect(rawArgs)
   })
 
-  ipcMain.handle('ssh-workspace:list-directory', async (event, ...rawArgs) => {
-    try {
-      assertMainFrameSender(event, win)
-      const [hostId, dirPath] = parseIpcArgs(sshBrowseSchema, rawArgs)
-      return await listRemoteDirectory(hostId, dirPath)
-    } catch (err) {
-      if (err instanceof IpcValidationError) throw err
-      throw err
-    }
+  ipcMain.handle('ssh-workspace:list-directory', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return handlers.listDirectory(rawArgs)
   })
 
-  ipcMain.handle('ssh-workspace:register-root', async (event, ...rawArgs) => {
-    try {
-      assertMainFrameSender(event, win)
-      const [hostId, dirPath] = parseIpcArgs(sshBrowseSchema, rawArgs)
-      return await registerRemoteWorkspaceRoot(hostId, dirPath)
-    } catch (err) {
-      if (err instanceof IpcValidationError) throw err
-      throw err
-    }
+  ipcMain.handle('ssh-workspace:register-root', (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    return handlers.registerRoot(event.sender, rawArgs)
   })
 }

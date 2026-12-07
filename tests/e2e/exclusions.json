@@ -2,6 +2,39 @@
   "version": 2,
   "entries": [
     {
+      "spec": "tests/e2e/continue-after-quit-visuals.e2e.ts",
+      "category": "platform",
+      "reason": "Two lifecycle cases skip Windows, where no profile lock lets the host observe an unattached app: the schedule-host first-opt-in quit case (schedulesRunAfterQuit returns false there) and the paired-phone first-opt-in case (phone serving after quit is unsupported there). Existing visual cases remain enabled on Windows.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Turn-host, automations and Mobile Companion maintainer",
+      "recordedOn": "2026-12-03",
+      "coverage": "The real Electron settings IPC, quit regression and phone listener handoff remain enabled in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses closed-app scheduling, and HostMobile and mobileServedAfterQuit unit tests cover the disabled and unsupported-platform decisions. No Windows acceptance is claimed.",
+      "markers": ["this.skip", "this.skip"],
+      "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/turn-host-schedules.e2e.ts",
+      "category": "platform",
+      "reason": "Schedules never run while Copse is closed on Windows: schedulesCanRunWhileClosed returns false there, so the spec has nothing to exercise.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Main runtime and automations maintainer",
+      "recordedOn": "2026-12-04",
+      "coverage": "The spec runs in Linux CI and macOS native runs. host-schedules.test.ts checks that Windows refuses the switch; no successful native run is claimed by this inventory.",
+      "markers": ["this.skip"],
+      "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/client-only-main.e2e.ts",
+      "category": "platform",
+      "reason": "The spec finds the turn host by the pids in its log and checks it outlives a quit with POSIX signals (kill 0, SIGTERM), which do not carry over to Windows processes.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Main runtime and turn host maintainer",
+      "recordedOn": "2026-12-07",
+      "coverage": "The spec runs in Linux CI and macOS native runs. turn-host-link.test.ts and the sidecar smoke cover client-only placement on every platform; no successful native Windows run is claimed by this inventory.",
+      "markers": ["this.skip"],
+      "lastVerified": null
+    },
+    {
       "spec": "tests/e2e/acp-command-preflight.e2e.ts",
       "category": "platform",
       "reason": "The read-only executable preflight is POSIX-only; Windows retains normal agent startup. This recovery fixture uses a POSIX executable launcher.",
@@ -153,6 +186,17 @@
       "recordedOn": "2026-11-17",
       "coverage": "Ran on macOS on 2026-11-17 (passing). Linux has no violation monitor, so the verified-block retry is not offered there yet.",
       "markers": ["describe.skip"],
+      "lastVerified": null
+    },
+    {
+      "spec": "tests/e2e/copse-machine-exit-gate.e2e.ts",
+      "category": "environment",
+      "reason": "The Copse machine exit gate builds a machine image on Docker and launches the app three times (about five minutes), so it is kept out of the main e2e shards and runs in the copse-machines workflow instead. It skips itself where Docker is not available.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Copse machines and SSH worker maintainer (person assignment pending in #2719)",
+      "recordedOn": "2026-12-06",
+      "coverage": "The copse-machines workflow's exit-gate job runs it on Linux with Docker on every pull request that touches Copse machines, the SSH worker, the turn host or interrupted-turn resume, and nightly. ssh-turn-hosts.test.ts, interrupted-turn-resume.test.ts and turn-host.test.ts cover the follow, let-go and on-host continuation decisions without Docker.",
+      "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
       "lastVerified": null
     }
   ]

@@ -92,6 +92,17 @@ export interface QueuedUserMessage {
   payload: AgentRunPayload
   createdAt: number
   /**
+   * One-use main-process grant for a prompt entered through an authenticated
+   * Mobile Companion control session. Renderer state may carry this opaque id,
+   * but only main can mint it and it is bound to the exact target and content.
+   */
+  mobilePromptGrantId?: string
+  /**
+   * One-use Main-process grant for an exact model-authored subthread prompt.
+   * The renderer may carry this id, but cannot mint or broaden its scope.
+   */
+  threadPromptGrantId?: string
+  /**
    * Model selected for this prompt when it was queued. Human-authored queued
    * prompts keep this snapshot so a later footer-model change does not retarget
    * them. Hook-authored prompts omit it and follow the thread selection at drain
@@ -120,6 +131,8 @@ export interface QueuedUserMessage {
    * C3 — when an over-budget hook message arrives.
    */
   autoDispatch?: false
+  /** A human requested delivery at this run's next native step boundary. */
+  steeringRequested?: string
   /**
    * Emitting turn-tree epoch (decision 16) for hook-originated items. Compared
    * against the thread's current turn tree to detect a stale late output; a
@@ -506,6 +519,8 @@ export interface Thread {
    * Absent on threads written before this was captured.
    */
   resolvedModel?: string
+  /** Ephemeral native-loop nonce; stale persisted values cannot authorize delivery. */
+  nativeSteeringRunId?: string
   /**
    * Per-chat reasoning dial, set from the composer footer. Overrides the level
    * saved against the model in Settings for this chat's turns only, so "this
@@ -616,6 +631,12 @@ export interface Thread {
 export interface ForkedHistoryResult {
   source: 'copied' | 'rebuilt' | 'empty'
   messageCount: number
+  /**
+   * The fork as Main stored it. Its messages are Main's canonical copies, which
+   * can differ from a live window's optimistic chip-bearing prompt bubbles, so
+   * the window inserts this thread rather than the one it sent.
+   */
+  thread?: Thread
 }
 
 /**
@@ -659,6 +680,14 @@ export interface ThreadCatalogHit extends ThreadCatalogEntry {
 export interface TranscriptAttachment {
   kind: 'paste' | 'file' | 'thread' | 'shell' | 'video' | 'archive'
   label: string
+  /** The composer placed this paste/thread chip at an exact text position. */
+  placement?: 'inline'
+  /**
+   * Main verified that this paste snapshot is represented by its exact
+   * generated block in canonical protected prompt content. Display-only;
+   * renderer IPC cannot set it.
+   */
+  projection?: 'canonical-block' | 'canonical-thread-label'
   /**
    * Exact text snapshot represented by a text-like chip. Persisted out-of-line
    * in the thread store so the sent attachment remains inspectable even when a
@@ -679,6 +708,8 @@ export interface Message {
   id: string
   role: 'user' | 'assistant' | 'error'
   content: string // accumulated text (appended during streaming)
+  /** Main accepted `content` as the exact validated bytes before dispatch policy. */
+  promptRepresentation?: 'canonical-provider'
   /** Display-only attachment chips for user messages (see {@link TranscriptAttachment}). */
   attachments?: TranscriptAttachment[]
   /**

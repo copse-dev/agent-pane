@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { classifierProfileSchema } from '@copse/llm/classifiers/schemas.ts'
 import { TOOL_PERMISSION_POLICIES } from '@shared/types/tool-permissions.ts'
-import { keyProviderSchema, zNonEmptyString } from './ipc-guards.ts'
+import { zNonEmptyString } from './ipc-guards.ts'
 
 // Argument schemas for the environment-setup, tool-permissions and classifier
 // channels. They live apart from the handlers, which import Electron, so the
@@ -22,7 +22,12 @@ export const toolPermissionsSetArgs = z.tuple([
 /** `tool-permissions:reset ({ toolIds })`. */
 export const toolPermissionsResetArgs = z.tuple([z.object({ toolIds: zToolIds })])
 
-const zClassifierId = keyProviderSchema.max(53)
+// A classifier id is not a key slot, so it keeps the plain slug pattern:
+// the key slots' reserved `copse-machines-` prefix does not apply here.
+const zClassifierId = z
+  .string()
+  .regex(/^[a-z0-9-]{1,64}$/)
+  .max(53)
 /** `classifiers:save (profile)`. */
 export const classifierSaveArgs = z.tuple([classifierProfileSchema])
 /** `classifiers:remove`, `classifiers:test` and every `local-classifiers:*` action `(id)`. */

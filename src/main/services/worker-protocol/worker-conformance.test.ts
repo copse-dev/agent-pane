@@ -74,6 +74,7 @@ const turnHost: WorkerUnderTest = {
         models: { chatgptPlan: false, externalAgents: false, remoteAgents: false },
         pluginRuntimes: false,
         sandbox: false,
+        browserTools: false,
       }),
     })
     const server = await serveTurnHost(

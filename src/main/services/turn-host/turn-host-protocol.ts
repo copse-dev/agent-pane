@@ -26,8 +26,12 @@ import {
 import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 import type { QueueEntry } from '../diff-queue.ts'
-import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
+import type {
+  ProfileStoreChange,
+  ProfileStorePrior,
+} from '../turn-worker/read-only-profile-store.ts'
 import type { SshPromptRequest, SshPromptResponse } from '../ssh-workspace/ssh-prompt.ts'
+import { reviewedTurnSchema, type ReviewedTurn } from './reviewed-turn.ts'
 import {
   workerCapabilitiesSchema,
   type WorkerCapabilities,
@@ -47,11 +51,16 @@ import {
  *   version, and only turns the host said it can run; a host of another
  *   version finishes what it has and retires.
  * - `dispatch` starts a turn: the same project, thread and raw payload the
- *   window sends main on `agent:run`. The host answers `accepted` once the
+ *   window sends main on `agent:run`, with what main's protected review
+ *   decided (`reviewed-turn.ts`): the approved prompt, the history and plan
+ *   frozen before review, and the bubble acceptance may keep. The host answers `accepted` once the
  *   thread is claimed, or `refused` with a reason, then `ended` when the turn
  *   is over. A refused turn runs in the app as before.
  * - `attach` joins the stream: every chunk and snapshot of every thread the host
- *   runs, in the order an in-process turn reaches the window.
+ *   runs, in the order an in-process turn reaches the window. An app that
+ *   sends no prompt to another thread (a client-only app) says
+ *   `threadPrompts: false`, so a host turn learns that before it makes a
+ *   subthread; an app that leaves it out sends them.
  * - `stop` aborts one thread's turn, as the Stop button does in-process.
  * - `status` asks what became of a dispatch by its operation id, for an app
  *   that lost the answer. A repeated `dispatch` of an id it has seen gets the
@@ -71,6 +80,9 @@ import {
  *   (settings, config) to the app, which owns those files and applies it.
  *   `profile-changed` tells the host the app wrote the profile, so it reads it
  *   again before its next turn starts.
+ * - `attached` ends the host's answer to `attach`: every write the host kept for
+ *   an app while none was attached came before it (R6 step 1), so an app that
+ *   has it holds the profile as the host left it.
  *
  * - `test-scenario` (e2e builds only) sets, releases, clears or reads a scripted
  *   model scenario in the host, where host turns claim their responses; the
@@ -103,10 +115,18 @@ export type AppToHost =
       projectId: string
       threadId: string
       payload: string
+      reviewed: ReviewedTurn
       /** Keys the user leased this host for the turn, so it runs with the app away. */
       keys?: HostKeyLease | undefined
     }
-  | { t: 'attach' }
+  | {
+      t: 'attach'
+      /**
+       * False: this app does not send one thread's prompt to another (a
+       * client-only app). Left out, as an older app does, it does.
+       */
+      threadPrompts?: boolean | undefined
+    }
   | { t: 'stop'; threadId: string; reason?: 'quit' | undefined }
   /** A quit that keeps no turns: stop every turn the host runs, then say `stopped-all`. */
   | { t: 'stop-all'; reason: 'quit' }
@@ -119,6 +139,8 @@ export type AppToHost =
   | { t: 'review-diff-answer'; id: string; approved: boolean }
   | { t: 'ssh-prompt-answer'; id: string; response: SshPromptResponse }
   | { t: 'profile-changed' }
+  /** Every kept write up to `seq` is saved (or refused); the host may forget them. */
+  | { t: 'store-write-saved'; seq: number }
   | { t: 'test-scenario'; id: string; op: TestScenarioOp }
   | { t: 'thread-prompt-answer'; id: string; result: ThreadPromptResult }
   | { t: 'ask-user-answer'; id: string; result: AskUserResult }
@@ -269,7 +291,18 @@ export type HostToApp =
       capabilities?: WorkerCapabilities | undefined
     }
   | { t: 'accepted'; id: string; threadId: string }
-  | { t: 'refused'; id: string; threadId: string; reason: string }
+  | {
+      t: 'refused'
+      id: string
+      threadId: string
+      reason: string
+      /**
+       * Why, for the app to act on: `thread-busy` while another turn holds the
+       * thread. Older hosts send none, and a reader treats a code it does not
+       * know as none.
+       */
+      code?: string | undefined
+    }
   | { t: 'ended'; id: string; threadId: string; error?: string | undefined }
   | { t: 'status'; id: string; state: DispatchState }
   | { t: 'chunk'; threadId: string; chunk: StreamChunk; stamp?: TranscriptStamp | undefined }
@@ -304,12 +337,23 @@ export type HostToApp =
   /** A turn the host started itself runs the thread's agent: let the app's go, if idle. */
   | { t: 'release-agent'; id: string; threadId: string; projectId?: string | undefined }
   | { t: 'approval-cancel'; id: string }
-  | { t: 'store-write'; store: string; changes: ProfileStoreChange[] }
+  | {
+      t: 'store-write'
+      store: string
+      changes: ProfileStoreChange[]
+      /** Set on a write kept while no app was attached: say `store-write-saved` once saved. */
+      seq?: number | undefined
+    }
+  | { t: 'attached' }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
   | { t: 'instruction-activation'; projectKey: string; threadId: string; names: string[] }
   | ({ t: 'test-scenario-result'; id: string } & TestScenarioResult)
 
 const id = z.string().min(1).max(256)
+const storePriorSchema = z
+  .object({ value: z.unknown() })
+  .partial()
+  .transform((prior): ProfileStorePrior => ('value' in prior ? { value: prior.value } : {}))
 
 export const appToHostSchema = z.discriminatedUnion('t', [
   z.object({
@@ -325,6 +369,8 @@ export const appToHostSchema = z.discriminatedUnion('t', [
     threadId: id,
     // The raw `agent:run` payload; the host parses it as main does.
     payload: z.string(),
+    // What main's protected review decided; the host runs no human prompt without it.
+    reviewed: reviewedTurnSchema,
     keys: z
       .object({
         expiresAt: z.number().int().positive(),
@@ -332,7 +378,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       })
       .optional(),
   }),
-  z.object({ t: z.literal('attach') }),
+  z.object({ t: z.literal('attach'), threadPrompts: z.boolean().optional() }),
   z.object({ t: z.literal('stop'), threadId: id, reason: z.literal('quit').optional() }),
   z.object({ t: z.literal('release-agent'), id, threadId: id }),
   z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
@@ -366,6 +412,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       ),
   }),
   z.object({ t: z.literal('profile-changed') }),
+  z.object({ t: z.literal('store-write-saved'), seq: z.number().int().nonnegative() }),
   z.object({
     t: z.literal('task-call-answer'),
     id,
@@ -540,7 +587,13 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     capabilities: workerCapabilitiesSchema.optional(),
   }),
   z.object({ t: z.literal('accepted'), id, threadId: id }),
-  z.object({ t: z.literal('refused'), id, threadId: id, reason: z.string().max(2_000) }),
+  z.object({
+    t: z.literal('refused'),
+    id,
+    threadId: id,
+    reason: z.string().max(2_000),
+    code: z.string().max(64).optional(),
+  }),
   z.object({ t: z.literal('ended'), id, threadId: id, error: z.string().max(4_000).optional() }),
   z.object({
     t: z.literal('status'),
@@ -694,19 +747,39 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
       ...(status === undefined ? {} : { status }),
       ...(error === undefined ? {} : { error }),
     })),
+  z.object({ t: z.literal('attached') }),
   z.object({
     t: z.literal('store-write'),
     store: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     changes: z
       .array(
         z.union([
-          z.object({ key: z.string().min(1).max(256), deleted: z.literal(true) }),
           z
-            .object({ key: z.string().min(1).max(256), value: z.unknown() })
-            .transform(({ key, value }): ProfileStoreChange => ({ key, value })),
+            .object({
+              key: z.string().min(1).max(256),
+              deleted: z.literal(true),
+              prior: storePriorSchema.optional(),
+            })
+            .transform(({ key, prior }): ProfileStoreChange => ({
+              key,
+              deleted: true,
+              ...(prior === undefined ? {} : { prior }),
+            })),
+          z
+            .object({
+              key: z.string().min(1).max(256),
+              value: z.unknown(),
+              prior: storePriorSchema.optional(),
+            })
+            .transform(({ key, value, prior }): ProfileStoreChange => ({
+              key,
+              value,
+              ...(prior === undefined ? {} : { prior }),
+            })),
         ]),
       )
       .max(1_000),
+    seq: z.number().int().nonnegative().optional(),
   }),
 ])
 

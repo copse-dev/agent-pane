@@ -1,4 +1,9 @@
 import { projectAllowsPortBinding, rememberProjectPortBinding } from './project-port-grants.ts'
+import {
+  projectReadFolderOffer,
+  projectReadFoldersCover,
+  rememberProjectReadFolders,
+} from './project-read-grants.ts'
 import { planToolBlockReason } from '../thread-plan-context.ts'
 import { z } from 'zod'
 import {
@@ -17,9 +22,9 @@ import {
   grantBrowserOrigin,
 } from '../browser/browser-network-grants.ts'
 import { existsSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { relative, resolve } from 'node:path'
-import { getChatStoreRoot } from '../workspace.ts'
+import { getChatStoreRoot, getInternalWorkspaceRootRegistration } from '../workspace.ts'
 import { ensureThreadAccess, needsOtherThreadRead } from './thread-access.ts'
 import { currentAgentRoots, getAgentExecutionRoot, getAgentProjectRoot } from '../execution-root.ts'
 import {
@@ -103,6 +108,10 @@ import {
 } from './command-routing-config.ts'
 import { resolveAutoApproval, workspaceTrustWouldAutoApprove } from './auto-approval-config.ts'
 import { AUTO_APPROVAL_RANK, type AutoApprovalTier } from '@shared/auto-approval.ts'
+import { planScopedNetwork, type ScopedNetworkPlan } from './network-scoped-shell.ts'
+import { readRepoNetworkFacts } from './git-network-facts.ts'
+import { outgoingPushSecretReason } from './push-secret-scan.ts'
+import { resolveProgramOutsideRoots } from './program-resolution.ts'
 import {
   BROWSER_TOOLS,
   READ_ONLY_BROWSER_TOOLS,
@@ -177,6 +186,7 @@ import {
   isReplayableOpaqueLocalExecution,
 } from './shell-scope.ts'
 import { getAutomationService } from '../automations/automation-service.ts'
+import { hasAutomationGrantScope } from './automation-grant-scope.ts'
 import { getGithubRepoSlug } from '../github/git-service.ts'
 
 const SANDBOX_REPLAY_LABEL =
@@ -221,6 +231,7 @@ export type { ShellPermissionDecision, PermissionCheck } from './permission-poli
 export { decideShellPermission } from './permission-policy.ts'
 
 import type { PermissionCheck } from './permission-policy.ts'
+import { keepForProjectReadLabel } from '@shared/sandbox-read-access.ts'
 
 export interface ShellCommandPermissionOptions {
   sandboxEnabled?: boolean
@@ -487,6 +498,27 @@ async function resolveReadOutsideProject(
   }
 
   const threadId = getActiveRunThread()
+  const projectRoot = getAgentProjectRoot()
+  const canonical = canonicalTargets.filter((target) => target !== null)
+  // Folders this project approved (Settings → Permissions → Sandbox read
+  // access). Usually the classifier already ran such a read contained; this
+  // covers the shapes it does not call read-only but this proof accepts.
+  if (
+    canonical.length === canonicalTargets.length &&
+    projectReadFoldersCover(projectRoot, analysis.resolvedTargets, canonical)
+  ) {
+    recordDecision({
+      kind: 'shell',
+      actor: 'user',
+      verdict: 'allowed',
+      subject: SHELL_DECISION_SUBJECT,
+      scope: 'external-read',
+      reasons,
+      source: 'project-read-grant',
+    })
+    return true
+  }
+
   if (hasReadOutsideProjectGrant(threadId, analysis.resolvedTargets)) {
     recordDecision({
       kind: 'shell',
@@ -500,12 +532,23 @@ async function resolveReadOutsideProject(
     return true
   }
 
-  const { approved, remember } = await requestApproval(
+  // The primary action grants this chat, as before. When every target is a
+  // folder the project may keep, an unticked box offers the standing project
+  // grant as an explicit secondary choice (the replay-lease tick box, carrying
+  // the folder list as its subject so a batch never shares one tick across
+  // different folders). A handler with no thread can hold neither grant.
+  const projectOffer = threadId ? projectReadFolderOffer(projectRoot, canonical) : null
+  const response = await requestApproval(
     {
       title: READ_OUTSIDE_PROJECT_TITLE,
       type: 'shell',
       ...shellPromptToApprovalFields(
-        formatReadOutsideProjectPromptParts(command, analysis, canonicalTargets),
+        formatReadOutsideProjectPromptParts(
+          command,
+          analysis,
+          canonicalTargets,
+          projectOffer ? 'project' : 'thread',
+        ),
       ),
       subject: SHELL_DECISION_SUBJECT,
       scope: 'external-read',
@@ -519,12 +562,41 @@ async function resolveReadOutsideProject(
       collapseDetails: true,
       approveLabel: 'Allow reads for this chat',
       approveOnceLabel: 'Approve this command',
+      ...(projectOffer
+        ? {
+            allowTurnTreeLease: true,
+            turnTreeLeaseLabel: keepForProjectReadLabel(projectOffer.length),
+            turnTreeLeaseDefault: false,
+            turnTreeLeaseSubject: `project-read:${projectOffer.join('\n')}`,
+          }
+        : {}),
     },
     signal,
   )
-  // A handler with no thread (headless/ACP) can hold no grant, so its approval
-  // covers this command only.
-  if (approved && remember && threadId) {
+  const { approved, remember } = response
+  const keepForProject =
+    approved && response.grantScope === 'turn-tree' && projectOffer !== null && projectRoot !== null
+  if (keepForProject) {
+    // Only the project grant: it already covers this thread, and unlike a chat
+    // grant it stops the moment it is removed in Settings or locked down.
+    const added = await rememberProjectReadFolders(projectRoot, projectOffer)
+    // The answer above already logged its verdict; this line names the
+    // standing grant itself, so the log shows what outlives the thread.
+    if (added.length > 0) {
+      recordDecision({
+        kind: 'shell',
+        actor: 'user',
+        verdict: 'allowed',
+        subject: SHELL_DECISION_SUBJECT,
+        scope: 'external-read',
+        remembered: true,
+        reasons: [`project read access granted: ${added.join(', ')}`],
+        source: 'project-read-grant',
+      })
+    }
+  } else if (approved && remember && threadId) {
+    // A handler with no thread (headless/ACP) can hold no grant, so its approval
+    // covers this command only.
     grantReadOutsideProject(threadId, analysis.resolvedTargets)
   }
   return approved
@@ -638,21 +710,15 @@ async function promptGuardedYoloHarm(
 }
 
 /**
- * Prompt when a sandboxed command failed and may succeed unsandboxed.
- *
- * `readGrantApplied` says the failed run had already been given the read-access
- * relaxation for the paths it names. That command has now been contained with
- * exactly what the read grant promised and still hit the sandbox, so the grant
- * has been spent: it must not also auto-answer the full-escape question. Falling
- * through to "Run outside sandbox?" puts the escalation back in front of the
- * user, where a read grant silently approving writes and network never belonged.
+ * Prompt when a sandboxed command failed and may succeed unsandboxed. A read
+ * grant never answers it: the sandbox already gave the command everything a
+ * read grant promised, so whatever it hit is beyond that grant.
  */
 export async function promptUnsandboxedShell(
   command: string,
   reasons: string[],
   signal?: AbortSignal,
   opts: {
-    readGrantApplied?: boolean
     requireInteractiveApproval?: boolean
     /**
      * Authorize exactly this one outside execution: offer no trusted-command
@@ -687,13 +753,10 @@ export async function promptUnsandboxedShell(
   const leaseIdentity =
     forceAsk || oneShot ? null : expectedBlockLeaseIdentity(command, getAgentExecutionRoot())
   if (leaseIdentity && consumeShellReplayLease(leaseIdentity, command)) return true
-  // A command that failed inside the sandbox because it reads a file in the
-  // user's home directory is the same read-access question as the up-front gate,
-  // so a thread that already granted that scope should not be asked again.
-  if (!forceAsk && !oneShot && opts.readGrantApplied !== true) {
-    const readOutside = await resolveReadOutsideProject(command, getAgentExecutionRoot(), signal)
-    if (readOutside !== null) return readOutside
-  }
+  // No read grant (a chat's, or a folder this project approved) answers this
+  // question. The retry runs outside the sandbox, where the credential denies
+  // a read grant keeps are gone and writes and network are open; a read
+  // approval never covered that, so the escape always reaches the user.
   return requestEscalationApproval(
     'Run outside sandbox?',
     formatUnsandboxedPromptParts(command, reasons),
@@ -856,6 +919,7 @@ interface AutomationPermissionTarget {
 function automationPermissionTarget(
   permission: AutomationPermission,
 ): AutomationPermissionTarget | null {
+  if (!hasAutomationGrantScope()) return null
   const context = getThreadExecutionContext()
   if (!context?.automation) return null
   const preference = getAutomationService().permissionPreferenceForThread(
@@ -1408,6 +1472,79 @@ function harmHostReachContext(): Pick<
 }
 
 /**
+ * Whether `command` may run contained with network scoped to its own hosts, and
+ * the plan when it may (`network-scoped-shell.ts`). Standard mode only: the
+ * harm gate must allow the command, and the auto-approval classifier must place
+ * it in a tier the user enabled, under the same trust and auto-run gates as any
+ * auto-approval. Shared by the permission gate and `run_shell`, so the approval
+ * and the run are decided from the same inputs.
+ */
+export function scopedNetworkRunFor(
+  command: string,
+  executionRoot: string | null = getAgentExecutionRoot(),
+): ScopedNetworkPlan | null {
+  if (executionRoot === null) return null
+  if (!commandRunsSandboxed(executionRoot)) return null
+  if (currentRunUsesGuardedYolo(getActiveRunThread())) return null
+  // gh honours GH_HOST over the repository; a non-github.com host is not GitHub's scope.
+  const ghHost = process.env['GH_HOST']
+  if (ghHost !== undefined && ghHost !== '' && ghHost !== 'github.com') return null
+  const projectRoot = getAgentProjectRoot()
+  const approval = resolveAutoApproval(command, { projectRoot, executionRoot }, true, {
+    networkContained: true,
+  })
+  if (approval.action !== 'auto-approve') return null
+  const harm = assessShellHarm(command, {
+    workspaceRoot: executionRoot,
+    homeDir: homedir(),
+    canonicalizePath: realpathSync.native,
+    readScript: readScriptForHarm,
+    isCompiledProgram,
+    ...harmHostReachContext(),
+  })
+  if (harm.action !== 'allow') return null
+  const assessment = planScopedNetwork(
+    command,
+    readRepoNetworkFacts(
+      executionRoot,
+      projectRoot,
+      getInternalWorkspaceRootRegistration(executionRoot)?.gitDir ?? null,
+    ),
+  )
+  if (assessment.action !== 'scope') return null
+  // Where contained commands write. A program, or a PATH entry ahead of it,
+  // inside one of these could be a stand-in planted to hold the scope's egress.
+  const writableRoots = [executionRoot, projectRoot, darwinUserTempDir(), tmpdir(), '/tmp'].filter(
+    (root) => root !== null,
+  )
+  for (const program of assessment.plan.programs) {
+    if (resolveProgramOutsideRoots(program, process.env['PATH'] ?? '', writableRoots) === null) {
+      return null
+    }
+  }
+  return assessment.plan
+}
+
+/**
+ * Commands the gate let through only because they will run network-scoped, so
+ * `run_shell` can refuse to run one outside the sandbox should its own plan
+ * disagree. Exact command text and root; consumed once.
+ */
+const scopedNetworkApprovals = new Set<string>()
+
+function scopedNetworkApprovalKey(command: string, executionRoot: string | null): string {
+  return `${executionRoot ?? ''}\0${command}`
+}
+
+/** Whether the gate approved `command` on the strength of a network scope. Consumes it. */
+export function consumeScopedNetworkApproval(
+  command: string,
+  executionRoot: string | null,
+): boolean {
+  return scopedNetworkApprovals.delete(scopedNetworkApprovalKey(command, executionRoot))
+}
+
+/**
  * The contained-runtime gate: an unattended run on a container decides every
  * shell command by where its effect lands, not by whether a host sandbox would
  * have contained it. The harm gate still runs first — its hard denies (fork
@@ -1822,6 +1959,50 @@ export async function ensureShellCommandPermitted(
     return approved
   }
 
+  // Per-command network scope. A recognised network shape the harm gate allows
+  // runs contained with egress to its own hosts only, instead of asking to leave
+  // the sandbox. Checked before the escape-granting classifier below so a shape
+  // both would accept stays contained.
+  // Set when a scoped push would publish a secret: it must reach the prompt,
+  // not an auto-approval below (run_shell still runs it scoped once approved).
+  let pushPublishesSecret = false
+  if (!forceAsk && sandboxEnabled) {
+    const plan = scopedNetworkRunFor(command, workspaceRoot)
+    const secretReason =
+      plan && plan.pushRemotes.length > 0 && workspaceRoot !== null
+        ? await outgoingPushSecretReason(workspaceRoot, plan.pushRemotes)
+        : null
+    if (secretReason !== null) {
+      pushPublishesSecret = true
+      recordDecision({
+        kind: 'shell',
+        actor: 'classifier',
+        verdict: 'observed',
+        subject: SHELL_DECISION_SUBJECT,
+        scope: 'sandbox',
+        reasons: [secretReason],
+        source: 'network-scope',
+      })
+    }
+    if (plan && secretReason === null) {
+      if (scopedNetworkApprovals.size >= 64) {
+        const oldest = scopedNetworkApprovals.values().next().value
+        if (oldest !== undefined) scopedNetworkApprovals.delete(oldest)
+      }
+      scopedNetworkApprovals.add(scopedNetworkApprovalKey(command, workspaceRoot))
+      recordDecision({
+        kind: 'shell',
+        actor: 'classifier',
+        verdict: 'allowed',
+        subject: SHELL_DECISION_SUBJECT,
+        scope: 'sandbox',
+        reasons: [`network scoped to ${plan.domains.join(', ')}`, ...plan.reasons],
+        source: 'network-scope',
+      })
+      return true
+    }
+  }
+
   // Auto-approval classifier. The policy has resolved to `prompt`, so this is the
   // single point where a bounded-risk shape can skip the interruption — it can
   // only ever turn a prompt into an allow, never widen an `allow` or soften a
@@ -1829,6 +2010,7 @@ export async function ensureShellCommandPermitted(
   // auto-approval.ts for the enumerated shapes and the safety argument.
   if (
     !forceAsk &&
+    !pushPublishesSecret &&
     autoApproveShell(
       command,
       outsideSandbox ? 'external' : 'sandbox',
@@ -1873,7 +2055,13 @@ export async function ensureShellCommandPermitted(
   const leaseIdentity =
     leaseRoot !== null ? activeShellReplayLeaseIdentity(leaseRoot, 'project-sandbox') : null
   const leaseOfferIdentity = leaseCore !== null ? leaseIdentity : null
-  if (!forceAsk && leaseIdentity && consumeShellReplayLease(leaseIdentity, command)) return true
+  if (
+    !forceAsk &&
+    !pushPublishesSecret &&
+    leaseIdentity &&
+    consumeShellReplayLease(leaseIdentity, command)
+  )
+    return true
 
   // Reads of accountable paths outside the project ask the narrower read-access
   // question — and can be answered once for the whole thread — instead of the
@@ -2126,13 +2314,10 @@ async function checkBackgroundProcessPermission(
 }
 
 /**
- * User-initiated integrated terminals always spawn outside the project seatbelt
- * (see terminal-service.ts). On platforms without an OS sandbox boundary, or
- * when an SSH-backed PTY necessarily runs outside the local seatbelt, opening
- * one is an explicit user decision. A local integrated terminal is already
- * user-directed and unsandboxed, so an agent's process-global network scope does
- * not add a separate approval boundary. Agent shell confinement stays on
- * run_shell / run_background. (#662, #803, #812)
+ * Integrated-terminal admission before the caller chooses a confined local
+ * PTY or asks for full account access. SSH and platforms without an active
+ * project sandbox still need an explicit decision. Agent shell confinement
+ * remains separate on run_shell / run_background.
  */
 export async function ensureTerminalPermitted(opts: TerminalPermissionOptions): Promise<boolean> {
   if (!opts.projectRoot) throw new Error('No workspace open.')

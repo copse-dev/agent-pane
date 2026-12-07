@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
+import { submitComposer } from './helpers/composer.ts'
 import { resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
@@ -113,7 +114,7 @@ describe('thread worktree with submodules', () => {
       { name: 'init_submodules', args: {} },
       reply,
     )
-    await $('.submit-btn').click()
+    await submitComposer()
     await expectAssistantReply(reply)
     await scenario.assertComplete()
 
@@ -123,6 +124,31 @@ describe('thread worktree with submodules', () => {
     )
     assert.match(readFileSync(join(worktree, 'vendor', 'lib', '.git'), 'utf8'), /worktrees/)
     assert.equal(git(root, ['branch', '--show-current']), 'main', 'project checkout untouched')
-    await saveAppScreenshot('thread-submodule-worktree-sent.png')
+    await saveAppScreenshot('thread-submodule-worktree-sent.png', undefined, async () => {
+      // The titlebar and footer refresh independently after the initial branch rename.
+      await browser.waitUntil(
+        () =>
+          browser.execute(
+            async ({ projectId, threadId }) => {
+              const thread = (await window.api.threads.loadProject(projectId)).find(
+                (candidate) => candidate.id === threadId,
+              )
+              const branch = thread?.worktree?.branch
+              // New chat's automatic branch name replaces the allocation's
+              // provisional copse/thread-thread name asynchronously.
+              if (!thread || branch !== 'copse/new-chat-thread' || thread.gitBranch !== branch)
+                return false
+              const status = await window.api.git.branchStatus(projectId, threadId, branch)
+              return (
+                status.currentBranch === branch &&
+                document.querySelector('.workspace-branch')?.textContent === branch &&
+                document.querySelector('.footer-branch-label')?.textContent === branch
+              )
+            },
+            { projectId: PROJECT, threadId: THREAD },
+          ),
+        { timeout: 10_000, timeoutMsg: 'Submodule capture branches must match its real worktree' },
+      )
+    })
   })
 })

@@ -593,6 +593,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
     },
     threadPrompts: {
       // Demo scenarios never dispatch native delegated work.
+      activateGrant: () => resolved('rejected' as const),
       canDispatch: () => resolved(false),
       canSubmit: () => resolved(true),
       onPrompt: () => () => {},
@@ -753,6 +754,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         }),
       stopRun: () => resolved(null),
       attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () =>
         resolved({
           applied: [
@@ -855,13 +857,13 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         replay?.abort()
         return resolvedVoid()
       },
+      steer: () => resolved({ state: 'held' }),
       // A fixture thread seeded as running IS the live run in the demo world.
       // Answering [] here would have resumePendingQueues flip it to idle as a
       // crash leftover the moment the project loads (#1406's reconciliation).
       runningThreadIds: () =>
         resolved(threads.filter((t) => t.status === 'running').map((t) => t.id)),
       retryReview: resolvedVoid,
-      clearHistory: resolvedVoid,
       refreshModelContext: resolvedVoid,
       suggestTitle: () => resolved(null),
       suggestTerminalTitle: () => resolved(null),
@@ -1191,6 +1193,16 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         }
         return resolvedVoid()
       },
+      deleteQueuedMessage: (_projectId: string, threadId: string, messageId: string) => {
+        const thread = threads.find((candidate) => candidate.id === threadId)
+        if (thread) {
+          thread.messages = thread.messages.filter((message) => message.id !== messageId)
+          const pending = thread.pendingMessages?.filter((item) => item.messageId !== messageId)
+          if (pending?.length) thread.pendingMessages = pending
+          else delete thread.pendingMessages
+        }
+        return resolvedVoid()
+      },
       annotateMessage: (
         _projectId: string,
         threadId: string,
@@ -1352,6 +1364,19 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       onUiScaleZoomOut: subscribe,
       onUiScaleReset: subscribe,
     },
+    copseMachines: {
+      view: () =>
+        resolved({ enabled: false, docker: false, machines: [], orphans: [], scaleway: null }),
+      start: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      setScaleway: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      stop: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      resume: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      teardown: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      forget: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      refusals: () => resolved([]),
+      allow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      disallow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+    },
     machines: {
       state: () =>
         resolved({
@@ -1446,6 +1471,27 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         return resolvedVoid()
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on: boolean) => {
+        settings.set('schedulesRunWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      setMobileConnectedWhileClosed: (on: boolean) => {
+        settings.set('mobileConnectedWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      revokeSandboxReadFolder: (projectRoot: string, folder: string) => {
+        const key = 'sandboxReadProjectFolders'
+        const current = settings.get(key)
+        if (current && typeof current === 'object' && !Array.isArray(current)) {
+          const entries = Object.entries(current).flatMap(([root, folders]) => {
+            if (!Array.isArray(folders)) return []
+            const kept = root === projectRoot ? folders.filter((path) => path !== folder) : folders
+            return kept.length > 0 ? [[root, kept] as const] : []
+          })
+          settings.set(key, Object.fromEntries(entries))
+        }
+        return resolvedVoid()
+      },
       // The demo stands in for a configured install: the provider behind the
       // scenario's model reads as available, so the footer names the model that
       // answered instead of labelling it "(no key)".

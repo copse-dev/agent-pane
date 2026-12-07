@@ -180,22 +180,22 @@ source of truth, so they must agree on what a consumer may send or expect:
       conformance check) and writes a canonical `<task>.headless.jsonl` envelope
       beside each existing raw trace. The first real adapter proving the contract.
 - [ ] **Phase 2 — spine projection.** Show the persisted `SpineMessageLine` /
-      `SpineToolCall` shapes derive from (or validate against) the canonical event
-      vocabulary, so the replayable artifact and the live stream share one model.
-      _Proposed revision:_ the spine is the source and every projection (ACP v1/v2,
-      the frozen v1 event envelope) is checked by a round trip back to it.
+      `SpineToolCall` shapes are the source, and every projection (ACP v1/v2, the
+      frozen v1 event envelope) is checked by a round trip back to them, so the
+      replayable artifact and the live stream share one model (decided in
+      [acp-v2-execution-boundary.md](acp-v2-execution-boundary.md)).
       Prerequisite fix: `projectStreamChunk` drops `text_replace`, so the envelope
       can keep text the loop later stripped.
 - [ ] **Phase 3 — ACP adapter conformance.** Route the ACP agent server's
-      `session/new | resume | prompt | cancel | request_permission` through the
-      contract's request/event/permission types, keeping ACP as a transport adapter.
-      _Proposed revision (reverses the direction):_ the ACP server emits ACP
-      directly from the runtime; it consumes this contract only for policy,
-      budgets and ownership. Conformance is the round trip, not a type mapping.
+      The ACP agent server emits ACP directly from the runtime and consumes this
+      contract only for policy, budgets and ownership. Conformance is the round
+      trip to the thread store, not a type mapping (decided in
+      [acp-v2-execution-boundary.md](acp-v2-execution-boundary.md); this reverses
+      the earlier plan to route ACP through the contract's types).
 - [ ] **Phase 4 — CLI surface.** A documented `copse` headless entry point that
       consumes `headlessRunRequestSchema` on stdin and emits the event envelope, with
       the deny-by-default profile as its non-interactive default.
-      _Open under the revision:_ either keep the frozen v1 envelope for one-way CI
+      _Open:_ either keep the frozen v1 envelope for one-way CI
       output or emit an ACP ndjson transcript; decide on consumer evidence.
 
 ## Acceptance-criteria mapping (from #1079)

@@ -386,7 +386,43 @@ describe('unattended container run (browser-hosted)', () => {
     expect((await $('.prompt-input').getText()).trim()).toBe('')
     const cards = await $$('.tool-card-subagent[data-tool-id^="container-run:"]').getElements()
     await expect(cards[1]).toHaveAttribute('data-status', 'running')
-    // A busy container is not a target: the picker falls back to the thread.
-    await expect(target).toHaveValue('thread')
+    // A running container takes a follow-up for its next turn (R5 step 3), so
+    // the picker stays on it and says so.
+    await expect(target).toHaveValue('container')
+    await expect(target.$('option[value="container"]')).toHaveText('To the running container')
+  })
+
+  it('shows a running turn in its card as it goes, in place of the log', async () => {
+    await browser.url('/?scenario=container-run-live')
+    await $('.input-footer').waitForExist()
+    const card = await $('.tool-card-subagent[data-tool-id^="container-run:"]').getElement()
+    await card.waitForExist()
+    await expect(card).toHaveAttribute('data-status', 'running')
+    // A running card opens on its own, so the turn is in view while it moves.
+    await expect(card).toHaveAttribute('open')
+    await expect(card.$('.subagent-inner-tool')).toBeDisplayed()
+    const cardText = await card.getText()
+    // What the turn has said so far, with the call it is in the middle of.
+    expect(cardText).toContain('Reading the lint report')
+    expect(cardText).toContain('Removing the eleven stale suppressions')
+    await expect(
+      card.$('.subagent-inner-tool[data-tool-id="guest-t2"][data-status="running"]'),
+    ).toBeExisting()
+    // The log gives way to the turn while it moves.
+    expect(cardText).not.toContain('egress proxy on')
+    // A follow-up the window sent the running guest reads as the user's (R5 step 3).
+    await expect(card.$('.subagent-message-user')).toHaveText(
+      'Leave the suppressions in the test helpers alone.',
+    )
+    // The run stops from its card in the thread, as a turn does.
+    await expect(card.$('.subagent-container-stop')).toBeDisplayed()
+    await expect(card.$('.subagent-container-apply')).not.toBeExisting()
+    await parkPointer()
+    await waitForSettledLayout('.tool-card-subagent[data-tool-id^="container-run:"]')
+    await saveElementScreenshot(
+      '.tool-card-subagent[data-tool-id^="container-run:"]',
+      'container-run-card-live.png',
+      { frame: 'document' },
+    )
   })
 })

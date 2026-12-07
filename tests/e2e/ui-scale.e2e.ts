@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { $, browser, expect } from '@wdio/globals'
+import { $, $$, browser, expect } from '@wdio/globals'
 import {
   resetUserData,
   seedConversationVisualHierarchyFixture,
@@ -95,6 +95,10 @@ async function visualViewportSnapshot(): Promise<VisualViewportSnapshot | null> 
 // Use the same explicit transcript position for native and comparison captures.
 // The composer box can settle before its ResizeObserver reserve is applied.
 async function prepareScaleComparisonCapture(): Promise<void> {
+  await $('.conversation-todos-host .plugin-panel').waitForDisplayed()
+  await expect($('.conversation-todos-host .plugin-panel-title')).toHaveText('To-dos')
+  await expect($$('.conversation-todos-host .plugin-panel-row')).toBeElementsArrayOfSize(3)
+  await waitForSettledLayout('.conversation-todos-host')
   await waitForSettledLayout('#input-bar')
   await browser.waitUntil(
     () =>

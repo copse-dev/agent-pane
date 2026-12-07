@@ -11,6 +11,7 @@ import {
   isIndexQueryPattern,
   isMainFrameSender,
   isWindowMainFrameSender,
+  keyProviderSchema,
   lmStudioDetectSchema,
   lmStudioDownloadSchema,
   lmStudioTestSchema,
@@ -18,6 +19,7 @@ import {
   parsePortKillArgs,
   parseAcpAuthStatusArgs,
   projectIsActiveForSender,
+  protectedHumanTurnDisplaySchema,
   vncDiscoveryHostSchema,
   vncTargetSchema,
   zHttpUrl,
@@ -91,6 +93,50 @@ describe('project-scoped artifact IPC', () => {
     assert.equal(projectIsActiveForSender('project-1', 'project-1'), true)
     assert.equal(projectIsActiveForSender('project-1', 'project-2'), false)
     assert.equal(projectIsActiveForSender(null, 'project-1'), false)
+  })
+})
+
+describe('protected human display hints', () => {
+  it('does not impose composer attachment-count limits on display-only metadata', () => {
+    const attachments = Array.from({ length: 12 }, (_, index) => ({
+      kind: 'file' as const,
+      label: `file-${String(index)}.txt`,
+      content: 'display snapshot',
+    }))
+    const parsed = protectedHumanTurnDisplaySchema.safeParse({
+      messageId: 'optimistic',
+      snapshot: { content: 'visible prompt', attachments },
+    })
+
+    assert.equal(parsed.success, true)
+    assert.deepEqual(parsed.data?.snapshot?.attachments, attachments)
+  })
+
+  it('accepts inline placement but rejects a renderer-forged canonical projection', () => {
+    const attachment = {
+      kind: 'paste' as const,
+      label: 'Notes',
+      content: 'snapshot',
+      placement: 'inline' as const,
+    }
+    const display = {
+      messageId: 'optimistic',
+      snapshot: { content: `Prompt ${String.fromCodePoint(0xfffc)}`, attachments: [attachment] },
+    }
+
+    assert.deepEqual(protectedHumanTurnDisplaySchema.parse(display)?.snapshot?.attachments, [
+      attachment,
+    ])
+    assert.equal(
+      protectedHumanTurnDisplaySchema.safeParse({
+        ...display,
+        snapshot: {
+          ...display.snapshot,
+          attachments: [{ ...attachment, projection: 'canonical-block' }],
+        },
+      }).success,
+      false,
+    )
   })
 })
 
@@ -393,5 +439,13 @@ describe('ACP auth-status IPC payload', () => {
     ]) {
       assert.throws(() => parseAcpAuthStatusArgs(args), IpcValidationError)
     }
+  })
+})
+
+describe('ipc-guards key provider slugs', () => {
+  it('refuses the Copse machines namespace, which only its own confirmed channel writes', () => {
+    assert.equal(keyProviderSchema.safeParse('openai').success, true)
+    assert.equal(keyProviderSchema.safeParse('my-copse-machines-proxy').success, true)
+    assert.equal(keyProviderSchema.safeParse('copse-machines-scaleway').success, false)
   })
 })

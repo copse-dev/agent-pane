@@ -101,6 +101,14 @@ async function sessionReplies(): Promise<string[]> {
 
 async function idle(): Promise<void> {
   await $('.stop-btn').waitForDisplayed({ reverse: true, timeout: 60_000 })
+  // The window can show the turn done before the app hears it ended; until
+  // then submitComposer takes the next prompt for a queued one and leaves its
+  // protected review unanswered.
+  await browser.waitUntil(
+    async () =>
+      (await browser.execute(async () => window.api.agent.runningThreadIds())).length === 0,
+    { timeout: 30_000, timeoutMsg: 'the app still counts the turn as running' },
+  )
 }
 
 /**
@@ -139,7 +147,11 @@ describe("a coding agent's turn on an SSH host with the laptop closed", function
       ...readSeededSettings(),
       model: ROUTE,
       subagentsEnabled: false,
+      // SSH workers are set up only when turns run in the background process,
+      // which is off by default; only then do an SSH project's turns go to
+      // its host's worker.
       turnsRunInHost: true,
+      sshTurnsRunOnHost: true,
       acpOverSshEnabled: true,
       registeredAcpAgents: [
         // Keep an ambient Codex CLI's adapter-install approval out of this journey.

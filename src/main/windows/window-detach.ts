@@ -21,6 +21,11 @@
  * renderer: it still owns human submissions, the queue and remote read relays.
  * Explicit Quit still stops the app; a sleeping host cannot serve phones.
  *
+ * Neither holds when the profile's turn host takes over on a quit (R7): with
+ * "Keep the phone connected after Copse closes" on, every running turn in the
+ * host and the quit keeping host turns, the host serves the phone and finishes
+ * the turns, so the close goes on to quit as the user asked.
+ *
  * With no turn running and no phone attached, closing the last window outside
  * macOS still quits (after the usual confirmation).
  *
@@ -37,11 +42,20 @@ export interface DetachDecisionInput {
   runningTurns: number
   /** Mobile chat still needs the primary renderer for submissions, queues and reads. */
   mobileCompanionEnabled?: boolean
+  /**
+   * A quit now leaves the turn host serving the phone and finishing every
+   * running turn, so the app is needed for neither.
+   */
+  hostTakesOver?: boolean
 }
 
 /** Whether a close of the primary window should detach it rather than close it. */
 export function shouldDetachOnClose(input: DetachDecisionInput): boolean {
-  return !input.quitting && (input.mobileCompanionEnabled === true || input.runningTurns > 0)
+  return (
+    !input.quitting &&
+    input.hostTakesOver !== true &&
+    (input.mobileCompanionEnabled === true || input.runningTurns > 0)
+  )
 }
 
 export interface DetachedIdleInput {

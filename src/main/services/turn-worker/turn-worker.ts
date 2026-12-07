@@ -17,6 +17,7 @@ import { beginDeferralMode, endDeferralMode } from '../security/deferral-mode.ts
 import { getSetting } from '../storage/settings.ts'
 import {
   appendMessage,
+  placeMessageAfter,
   getProjectThread,
   loadProjectThreadMetas,
   loadThreadMessages,
@@ -307,6 +308,7 @@ async function continueTurn(
     },
     loadThread: getProjectThread,
     appendMessage,
+    placeMessageAfter,
     updateMeta,
     defaultModel: (): string | undefined => {
       const model = getSetting<unknown>('model', undefined)
@@ -325,6 +327,8 @@ async function continueTurn(
     deps.registry,
     {
       ...defaultAgentDispatcherDependencies,
+      // Steer goes to the app's main process, which cannot reach a run here.
+      nativeSteering: false,
       // The turn runs under the worker's own claim, which outlives it: the
       // lease is given back once the turn's last write has landed, not at the
       // end of the turn, so nothing else starts on the thread under that write.
@@ -356,7 +360,13 @@ async function continueTurn(
     },
   })
 
-  const resume = defaultInterruptedTurnResumeDependencies(dispatcher)
+  // No window here to recheck the window-written checklist and brief in, so the
+  // worker continues without them; the agent's own checklist calls stay in its
+  // provider history.
+  const resume = defaultInterruptedTurnResumeDependencies(dispatcher, (request) => {
+    const { workingBrief: _unreviewed, ...payload } = request.payload
+    return Promise.resolve({ ...request, payload: { ...payload, priorTodos: [] } })
+  })
   beginDeferralMode(threadId)
   try {
     const resumed = await runWithApprovalHandler(
