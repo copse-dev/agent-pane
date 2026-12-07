@@ -6,7 +6,7 @@ interface ConfirmationPage {
   page: number
   pageCount: number
   approveLabel: string
-  choices?: readonly { id: string; label: string }[]
+  choices?: readonly { id: string; label: string; description?: string }[]
 }
 
 interface PickerEntry {
@@ -73,6 +73,10 @@ const choices = required(
   document.querySelector<HTMLElement>('#confirmation-choices'),
   '#confirmation-choices',
 )
+const choiceDetail = required(
+  document.querySelector<HTMLElement>('#confirmation-choice-detail'),
+  '#confirmation-choice-detail',
+)
 const picker = required(document.querySelector<HTMLElement>('#picker'), '#picker')
 const directory = required(
   document.querySelector<HTMLElement>('#picker-directory'),
@@ -135,11 +139,15 @@ window.protectedConfirmation.onPage((page) => {
   approve.hidden = page.choices !== undefined
   choices.hidden = page.choices === undefined
   choices.replaceChildren()
+  const description = (page.choices ?? []).find((choice) => choice.description)?.description
+  choiceDetail.textContent = description ?? ''
+  choiceDetail.hidden = description === undefined
   for (const choice of page.choices ?? []) {
     const button = document.createElement('button')
     button.type = 'button'
     button.className = choice.id === 'once' ? 'ui-btn ui-btn-primary' : 'ui-btn ui-btn-secondary'
     button.textContent = choice.label
+    if (choice.description) button.setAttribute('aria-describedby', choiceDetail.id)
     button.addEventListener('click', () => {
       void window.protectedConfirmation.decide(choice.id)
     })
@@ -155,6 +163,8 @@ window.protectedConfirmation.onPickerSeed((seed) => {
   detail.hidden = true
   pageLabel.hidden = true
   picker.hidden = false
+  approve.hidden = false
+  choiceDetail.hidden = true
   pathInput.value = seed.path
   deny.textContent = 'Cancel'
   pickerApproveLabel =

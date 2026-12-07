@@ -8,6 +8,7 @@ import {
   type ApprovalRequest,
 } from './approval.ts'
 
+import type { ProtectedChoice } from './protected-confirmation-overlay.ts'
 import { SHELL_DECISION_SUBJECT } from '@shared/threads/decision-log.ts'
 
 const request: ApprovalRequest = {
@@ -117,6 +118,25 @@ describe('protected desktop shell scope', () => {
         resolution: 'user',
       })
     }
+  })
+
+  it('explains repeat-command scopes without renaming the project-read grant', () => {
+    const option = (scope: ApprovalRequest['scope']): ProtectedChoice | undefined =>
+      protectedShellChoices({ ...shell, scope }).find((choice) => choice.id === 'turn-tree')
+    assert.deepEqual(option('sandbox'), {
+      id: 'turn-tree',
+      label: 'Run and allow the same command again',
+      description: shell.turnTreeLeaseLabel,
+    })
+    assert.deepEqual(option('external'), {
+      id: 'turn-tree',
+      label: 'Run and allow repeats outside the sandbox',
+      description: shell.turnTreeLeaseLabel,
+    })
+    assert.deepEqual(option('external-read'), {
+      id: 'turn-tree',
+      label: shell.turnTreeLeaseLabel,
+    })
   })
 
   it('does not offer or grant unsupported, cancelled, or off-scope choices', async () => {

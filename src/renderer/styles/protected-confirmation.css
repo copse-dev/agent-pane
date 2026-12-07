@@ -57,6 +57,11 @@ pre {
   font: var(--font-size-sm)/var(--line-height-base) var(--font-mono);
 }
 
+/* Shared UI buttons set display explicitly, so the UA [hidden] style loses. */
+#confirmation-approve[hidden] {
+  display: none;
+}
+
 .actions {
   display: flex;
   justify-content: flex-end;
@@ -66,6 +71,7 @@ pre {
   flex-wrap: wrap;
 }
 #confirmation-choices button {
+  max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
 }

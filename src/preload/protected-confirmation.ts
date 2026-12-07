@@ -6,7 +6,7 @@ interface ConfirmationPage {
   page: number
   pageCount: number
   approveLabel: string
-  choices?: readonly { id: string; label: string }[]
+  choices?: readonly { id: string; label: string; description?: string }[]
 }
 
 interface PickerEntry {

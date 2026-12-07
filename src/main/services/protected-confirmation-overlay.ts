@@ -6,6 +6,7 @@ import { claimProtectedOverlay } from './protected-overlay-lease.ts'
 export interface ProtectedChoice {
   id: string
   label: string
+  description?: string
 }
 
 interface ConfirmationRequest {

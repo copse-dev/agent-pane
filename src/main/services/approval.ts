@@ -1,3 +1,4 @@
+import type { ProtectedChoice } from './protected-confirmation-overlay.ts'
 import type { BrowserWindow, IpcMain, WebContents } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { AcpTurnEnded } from './acp/turn-end.ts'
@@ -271,15 +272,29 @@ export function usesProtectedShellChoices(request: ApprovalRequest): boolean {
   )
 }
 
-export function protectedShellChoices(request: ApprovalRequest): { id: string; label: string }[] {
+export function protectedShellChoices(request: ApprovalRequest): ProtectedChoice[] {
   if (!usesProtectedShellChoices(request)) return []
-  const choices = [{ id: 'once', label: request.approveOnceLabel ?? 'Allow once' }]
+  const choices: ProtectedChoice[] = [
+    { id: 'once', label: request.approveOnceLabel ?? 'Allow once' },
+  ]
   if (
     request.allowTurnTreeLease === true &&
     request.turnTreeLeaseLabel &&
     request.turnTreeLeaseSubject
   ) {
-    choices.push({ id: 'turn-tree', label: request.turnTreeLeaseLabel })
+    if (request.scope === 'sandbox' || request.scope === 'external') {
+      choices.push({
+        id: 'turn-tree',
+        label:
+          request.scope === 'external'
+            ? 'Run and allow repeats outside the sandbox'
+            : 'Run and allow the same command again',
+        description: request.turnTreeLeaseLabel,
+      })
+    } else {
+      // The project-read option uses the same internal ID but is not a rerun grant.
+      choices.push({ id: 'turn-tree', label: request.turnTreeLeaseLabel })
+    }
   }
   if (request.allowRemember === true && request.rememberLabel && request.rememberSubject) {
     choices.push({ id: 'remember', label: request.rememberLabel })

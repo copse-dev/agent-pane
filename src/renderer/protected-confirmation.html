@@ -32,10 +32,16 @@
         <input id="picker-path" type="text" spellcheck="false" />
         <p id="picker-error" role="alert" hidden></p>
       </section>
+      <p id="confirmation-choice-detail" hidden></p>
       <div class="actions">
         <button id="confirmation-deny" class="ui-btn ui-btn-secondary" type="button">Deny</button>
         <div id="confirmation-choices" hidden></div>
-        <button id="confirmation-approve" class="ui-btn ui-btn-primary" type="button"></button>
+        <button
+          id="confirmation-approve"
+          class="ui-btn ui-btn-primary"
+          type="button"
+          hidden
+        ></button>
       </div>
     </main>
     <script type="module" src="./protected-confirmation.js"></script>
