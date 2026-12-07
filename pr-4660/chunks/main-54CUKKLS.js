@@ -496,7 +496,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-LXVO3D73.js";
+} from "./chunk-SMAJZSUM.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -89895,9 +89895,12 @@ function summariseWorkingThreads(titles2) {
   if (listed.length < 2) return listed.join("");
   return `${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1] ?? ""}`;
 }
-function containerRunTitles(store2, threadIds) {
+function threadTitles(store2, threadIds) {
   const threads = store2.getState().threads;
   return threadIds.map((id) => threadLabel(threads.find((thread) => thread.id === id)?.title ?? ""));
+}
+function threadsKeptGoing(store2, stopping) {
+  return store2.getState().threads.filter((thread) => thread.status === "running" && !stopping.includes(thread.id)).length;
 }
 function containerRunSentence(titles2, continuesAfterQuit) {
   const one = titles2.length === 1;
@@ -89905,22 +89908,25 @@ function containerRunSentence(titles2, continuesAfterQuit) {
   return continuesAfterQuit ? `${going} ${one ? "It keeps" : "They keep"} going outside Copse, and you can stop ${one ? "it" : "them"} from Copse when you open it again.` : `${going} Closing stops ${one ? "it" : "them"}.`;
 }
 async function confirmClose(store2, options = {}) {
-  const titles2 = workingThreadTitles(store2);
-  const runs = containerRunTitles(store2, options.containerRunThreads ?? []);
+  const stopping = options.stoppingThreads;
+  const titles2 = stopping === void 0 ? workingThreadTitles(store2) : threadTitles(store2, stopping);
+  const runs = threadTitles(store2, options.containerRunThreads ?? []);
   const continues = options.continuesAfterQuit === true;
   if (titles2.length === 0 && runs.length === 0) return true;
+  const kept = stopping === void 0 ? 0 : threadsKeptGoing(store2, stopping);
+  const others = kept === 0 ? "" : ` ${kept === 1 ? "Another thread keeps" : "Other threads keep"} going in the background.`;
   if (titles2.length === 0) {
     const one2 = runs.length === 1;
     return await showConfirmDialog({
       message: one2 ? "Close Copse while a container run is going?" : `Close Copse while ${String(runs.length)} container runs are going?`,
-      detail: containerRunSentence(runs, continues),
+      detail: `${containerRunSentence(runs, continues)}${others}`,
       ...continues ? { confirmLabel: "Close", cancelLabel: "Keep Copse open" } : { confirmLabel: "Close anyway", cancelLabel: "Keep Copse open", danger: true }
     });
   }
   const one = titles2.length === 1;
   const working = `${summariseWorkingThreads(titles2)} ${one ? "is" : "are"} mid-turn.`;
   const containers = runs.length > 0 ? ` ${containerRunSentence(runs, continues)}` : "";
-  if (continues) {
+  if (continues && stopping === void 0) {
     return await showConfirmDialog({
       message: one ? "Close Copse while the agent is still working?" : `Close Copse while ${String(titles2.length)} threads are still working?`,
       detail: `${working} ${one ? "It keeps" : "They keep"} going in the background after Copse closes, and ${one ? "is" : "are"} here when you open it again.${containers}`,
@@ -89930,7 +89936,7 @@ async function confirmClose(store2, options = {}) {
   }
   return await showConfirmDialog({
     message: one ? "Close Copse while the agent is still working?" : `Close Copse while ${String(titles2.length)} threads are still working?`,
-    detail: `${working} Closing stops the run \u2014 anything the agent has not already written to your files is lost.${containers}`,
+    detail: `${working} Closing stops the run \u2014 anything the agent has not already written to your files is lost.${containers}${others}`,
     confirmLabel: "Close anyway",
     cancelLabel: one ? "Keep working" : "Keep them working",
     danger: true
@@ -89940,7 +89946,8 @@ function mountCloseConfirm(api2, store2) {
   return api2.closeConfirm.onRequest((req) => {
     void confirmClose(store2, {
       ...req.continuesAfterQuit !== void 0 ? { continuesAfterQuit: req.continuesAfterQuit } : {},
-      ...req.containerRunThreads ? { containerRunThreads: req.containerRunThreads } : {}
+      ...req.containerRunThreads ? { containerRunThreads: req.containerRunThreads } : {},
+      ...req.stoppingThreads ? { stoppingThreads: req.stoppingThreads } : {}
     }).then((confirmed) => api2.closeConfirm.respond(req.id, confirmed));
   });
 }
