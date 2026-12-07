@@ -123,11 +123,30 @@ export function visibleMachineHistoryFile(data: Buffer): Buffer | null {
   return Buffer.from(`${JSON.stringify({ v: 1, messages })}\n`)
 }
 
+let historyStripped: ((projectId: string, threadId: string) => void) | null = null
+
+/**
+ * What to tell when a thread's provider history was stripped on disk: main
+ * drops its cached copy (`AgentDispatcher.forgetHistory`), or the next turn
+ * here would run on, and save back, the history as the machine wrote it.
+ */
+export function onMachineHistoryStripped(
+  listener: ((projectId: string, threadId: string) => void) | null,
+): void {
+  historyStripped = listener
+}
+
+/** Tell that the thread's history on disk was stripped, or may have been. */
+export function machineHistoryStripped(projectId: string, threadId: string): void {
+  historyStripped?.(projectId, threadId)
+}
+
 /**
  * Drop the hidden entries from a thread's provider history as it came back
  * from a machine; nothing for a thread with none. When it cannot
  * be rewritten it is removed, and the next turn rebuilds it from the
  * transcript (`history-recovery.ts`); throws only when it can be neither.
+ * Either way, any copy cached in main is dropped.
  */
 export async function dropHiddenMachineHistory(projectId: string, threadId: string): Promise<void> {
   try {
@@ -138,5 +157,7 @@ export async function dropHiddenMachineHistory(projectId: string, threadId: stri
       throw new Error('Copse could not strip the history that came back from the machine', {
         cause: error,
       })
+  } finally {
+    machineHistoryStripped(projectId, threadId)
   }
 }

@@ -196,6 +196,7 @@ export interface PendingApprovalSummary {
   bodyAdvice: string | undefined
   bodyFooter: string | undefined
   type: string
+  protectedGrantReview?: boolean
   /** Renderer clock when the request arrived — how long it has been waiting. */
   receivedAt: number
 }
@@ -210,7 +211,7 @@ export interface ApprovalRequests {
   pending(): PendingApprovalSummary[]
   /**
    * Answer one request with the narrowest decision the prompt offers: approve
-   * this request once (no remembered grant, no task lease), or reject it.
+   * this request once, open protected scope review when available, or reject it.
    *
    * Returns false, and sends nothing, when the request is no longer pending —
    * it was answered here or on the prompt already, or main cancelled it. That is
@@ -348,6 +349,7 @@ export function mountApprovalDialog(
     approveLabel: string | undefined
     collapseDetails: boolean | undefined
     approveOnceLabel: string | undefined
+    protectedGrantReview: boolean | undefined
     showWhileSettingsOpen: boolean | undefined
     standalone: boolean | undefined
     allowTurnTreeLease: boolean | undefined
@@ -523,7 +525,9 @@ export function mountApprovalDialog(
 
   /** Label for the secondary approve button, or '' when this prompt has none. */
   function approveOnceGrant(): string {
-    return soloRequest()?.approveOnceLabel ?? ''
+    return batch.some((req) => req.protectedGrantReview)
+      ? ''
+      : (soloRequest()?.approveOnceLabel ?? '')
   }
 
   /** Disclosure control for a collapsed body; re-renders so the buttons follow it. */
@@ -636,8 +640,14 @@ export function mountApprovalDialog(
       }),
     )
 
-    approveButton.textContent =
-      count > 1 ? `Approve all (${String(count)})` : (soloRequest()?.approveLabel ?? 'Approve')
+    const protectedReview = batch.some((req) => req.protectedGrantReview)
+    approveButton.textContent = protectedReview
+      ? count > 1
+        ? `Review permissions (${String(count)})`
+        : 'Review permission'
+      : count > 1
+        ? `Approve all (${String(count)})`
+        : (soloRequest()?.approveLabel ?? 'Approve')
     rejectButton.textContent = count > 1 ? `Reject all (${String(count)})` : 'Reject'
 
     // The narrower answer is offered alongside the details it refers to: with the
@@ -659,7 +669,7 @@ export function mountApprovalDialog(
     // A two-tier prompt owns the remember channel through its buttons, so the
     // checkbox stays out of the way rather than offering a second, conflicting
     // way to answer the same question.
-    const grant = onceLabel !== '' ? null : rememberGrant()
+    const grant = protectedReview || onceLabel !== '' ? null : rememberGrant()
     rememberLabel.hidden = grant === null
     if (grant === null) rememberInput.checked = false
     else rememberLabelText.textContent = grant
@@ -673,6 +683,7 @@ export function mountApprovalDialog(
     const leaseLabel = batch[0]?.turnTreeLeaseLabel
     const leaseSubject = batch[0]?.turnTreeLeaseSubject
     const offersTurnTreeLease =
+      !protectedReview &&
       batch.length > 0 &&
       leaseLabel !== undefined &&
       leaseSubject !== undefined &&
@@ -957,6 +968,7 @@ export function mountApprovalDialog(
       approveLabel,
       collapseDetails,
       approveOnceLabel,
+      protectedGrantReview,
       showWhileSettingsOpen,
       standalone,
       allowTurnTreeLease,
@@ -983,6 +995,7 @@ export function mountApprovalDialog(
         approveLabel,
         collapseDetails,
         approveOnceLabel,
+        protectedGrantReview,
         showWhileSettingsOpen,
         standalone,
         allowTurnTreeLease,
@@ -1109,6 +1122,7 @@ export function mountApprovalDialog(
           bodyFooter: req.bodyFooter,
           type: req.type,
           receivedAt: req.receivedAt,
+          ...(req.protectedGrantReview ? { protectedGrantReview: true } : {}),
         })),
     answerOnce: (id, approved): boolean => {
       if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; connect-src 'none'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Copse confirmation</title>
+    <link rel="stylesheet" href="./protected-confirmation.css" />
+  </head>
+  <body>
+    <main role="dialog" aria-modal="true" aria-labelledby="confirmation-title">
+      <h2 id="confirmation-title"></h2>
+      <p id="confirmation-page" hidden></p>
+      <pre id="confirmation-detail"></pre>
+      <p id="confirmation-choice-detail" hidden></p>
+      <div class="actions">
+        <button id="confirmation-deny" class="ui-btn ui-btn-secondary" type="button">Deny</button>
+        <div id="confirmation-choices" hidden></div>
+        <button
+          id="confirmation-approve"
+          class="ui-btn ui-btn-primary"
+          type="button"
+          hidden
+        ></button>
+      </div>
+    </main>
+    <script type="module" src="./protected-confirmation.js"></script>
+  </body>
+</html>

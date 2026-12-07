@@ -188,7 +188,14 @@ import { loadCustomTools } from './services/mcp/custom-tools-registry.ts'
 import { disposeAllAcpSessions, hasActiveAcpTurn } from './services/acp/acp-session-pool.ts'
 import { initApproval, requestApproval } from './services/approval.ts'
 import { confirmNativeApproval } from './services/native-approval-confirmation.ts'
-import { confirmNativeAction } from './services/native-human-confirmation.ts'
+import {
+  chooseNativeShellApproval,
+  desktopShellChooserAvailable,
+} from './windows/desktop-shell-approval.ts'
+import {
+  confirmNativeAction,
+  usesNativeConfirmationTestStub,
+} from './services/native-human-confirmation.ts'
 import {
   setSimulatorDesktopPanelPresenter,
   SIMULATOR_DESKTOP_SHOW_CHANNEL,
@@ -250,6 +257,7 @@ import {
   threadPlacements,
   sshTurnPlaceOf,
 } from './services/ssh-worker/thread-placements.ts'
+import { onMachineHistoryStripped } from './services/ssh-worker/machine-history.ts'
 import { stopWorkspaceIndexWatcher } from './services/search/workspace-index-watcher.ts'
 import {
   reapOversizedGortexDaemon,
@@ -1431,7 +1439,15 @@ app
 
     const alertUser = createElectronUserAlertSender(win, app.dock, getFocusedMainWindow)
     setExplainerPreviewCapture(captureExplainerFrames)
-    const replayApprovals = initApproval(win, ipcMain, alertUser, confirmNativeApproval)
+    const replayApprovals = initApproval(
+      win,
+      ipcMain,
+      alertUser,
+      confirmNativeApproval,
+      desktopShellChooserAvailable && !usesNativeConfirmationTestStub()
+        ? chooseNativeShellApproval
+        : undefined,
+    )
     const replayQuestions = initAskUser(win, ipcMain, alertUser)
     ipcMain.handle('agent:replay-pending-decisions', (event) => {
       assertMainFrameSender(event, win)
@@ -1578,6 +1594,10 @@ app
     recordStartupPhase('register-handlers')
     perfMark('main:register-handlers')
     const agentDispatcher = new AgentDispatcher(agentHost, registry, undefined, transcriptWriter)
+    // A history a machine wrote, stripped on disk: the copy cached here goes too.
+    onMachineHistoryStripped((projectId, threadId) => {
+      agentDispatcher.forgetHistory(projectId, threadId)
+    })
     // A client of the turn host only: no path runs a turn in this process.
     if (clientOnlyMode()) agentDispatcher.refuseEveryTurn()
     listActiveTurns = (): HandOffTarget[] => agentDispatcher.activeTurns()
