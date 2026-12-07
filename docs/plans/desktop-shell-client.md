@@ -571,6 +571,47 @@ _Exit gate:_ a wdio spec in the shell opens a seeded project, sends a message, a
 command approval through the native dialog's test path, and sees the reply. The renderer is
 the same bundle the Electron e2e suite drives.
 
+**As built (step 5, in progress).**
+
+- **The engine for WebDriver.** The pinned shell renders with Servo, which `tauri-driver`
+  cannot drive. tauri-shell gains a `system-webview` build
+  (`cargo build --no-default-features --features system-webview`): the same shell on
+  Tauri's wry runtime, which is WebKitGTK on Linux. `scripts/tauri-shell.mts` takes an
+  engine. The `system-webview` engine comes from `COPSE_TAURI_SHELL_WEBVIEW_BIN`, or from
+  the pinned release's `tauri-shell-webview-linux-x86_64.tar.gz` once a release carries
+  one.
+- **The suite.** `wdio.shell.conf.ts` runs `tests/e2e-shell/` (`pnpm test:e2e:shell`, after
+  `COPSE_SHELL_E2E=1 pnpm build:servo`). Each worker gets a throwaway profile and a
+  throwaway HOME, so no agent configuration of the developer's is read. The worker starts
+  `tauri-driver` with that environment, and WebKitWebDriver launches the shell. A relaunch
+  first stops the profile's sidecar, as quitting the app would, because closing the shell's
+  window does not stop it. The end of a session stops the profile's sidecar and turn host,
+  and nothing else, before it removes the profile.
+- **The e2e bridge in an e2e shell build.** `window.__copseE2e` needs `COPSE_E2E=1` in the
+  webview, which inherits no environment. The sidecar puts `copseE2e=1` on the boot URL,
+  and `ws-bridge/e2e-env.ts` copies it into the bundle's stub `process.env`, as
+  `perf-env.ts` does for the perf tracer. That build also opens the bridge's `test:`
+  channels on the WebSocket. Both are compiled out unless `COPSE_SHELL_E2E=1`, and a plain
+  shell build still fails if a scenario marker is left in it.
+- **The gate.** `tests/e2e-shell/shell-turn.e2e.ts` opens a seeded project in the shell's
+  window, sends a message, and approves the `run_shell` approval it raises in the window.
+  The turn runs in the host, and the spec sees the reply. Protected prompt review and the
+  agent's browser are off, as the shell offers neither. The command approval is the
+  window's own dialog; with protected confirmations off, no native confirmation follows it.
+- **Found on the way.** The shim lacked `shell.beep`, `app.setBadgeCount`,
+  `app.getAppMetrics` and `app.setAsDefaultProtocolClient`. The alert that comes with every
+  approval called the first two, so it threw before the approval was registered, and an
+  answer from the window settled nothing. `electron-shim/shell-coverage.test.ts` now fails
+  when main calls a member of `shell` or `app` that the shim lacks.
+- **The launcher.** `pnpm servo` sets `TAURI_SHELL_INSTANCE_ID` to an id per profile
+  (`scripts/lib/tauri-shell-instance.mts`, a hash of the profile path). A second launch on
+  the profile is then handed to the first window, and launches on other profiles run
+  apart.
+- **Still to do:**
+  - The Linux CI job, which needs a tauri-shell release with the `system-webview` asset.
+  - Hiding, or explaining, what the shell does not offer. With protected confirmations on,
+    the protected prompt review window opens the main page instead of refusing.
+
 ### 6. Exit gate: kill, relaunch, reattach
 
 `tests/e2e/shell-client-reattach.e2e.ts`, on an isolated profile with the mock provider and a
