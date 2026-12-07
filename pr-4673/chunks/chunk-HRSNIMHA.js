@@ -71793,8 +71793,9 @@ var init_agent_markup = __esm({
               <p class="field-hint">
                 Turns run in a separate Copse process that keeps going if this window or the app
                 quits or crashes, and Copse follows them when it opens again. Approvals, staged
-                edits and questions come to this window as usual. On by default. Takes effect when
-                Copse next starts.
+                edits and questions come to this window as usual. Browser and canvas tools and
+                steering a running turn are not available there yet. Off by default. Takes effect
+                when Copse next starts.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="schedulesRunWhileClosed" />
@@ -71930,7 +71931,7 @@ var init_agent_markup = __esm({
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
       { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
-      { name: "turnsRunInHost", kind: "checkbox", default: true, save: true },
+      { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
