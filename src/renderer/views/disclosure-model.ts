@@ -36,6 +36,8 @@ export interface DisclosureUpdate {
   status: DisclosureStatus
   /** Whether this disclosure may reveal itself after the delay while running. */
   autoRevealEligible: boolean
+  /** Keep policy denials compact; the user can still expand their details. */
+  compactError?: boolean
 }
 
 export interface DisclosureTiming {
@@ -208,7 +210,7 @@ export function createDisclosureModel(
       entry.autoOpenedAt = null
       cancelReveal(key)
     },
-    update(threadId, key, { kind, status, autoRevealEligible }): boolean {
+    update(threadId, key, { kind, status, autoRevealEligible, compactError }): boolean {
       const entry = entryFor(threadId, key)
       entry.failed = status === 'error'
       if (status === 'interrupted') entry.autoOpenedAt = null
@@ -221,6 +223,10 @@ export function createDisclosureModel(
       if (entry.mode !== 'auto') return entry.mode === 'user-open'
       if (kind === 'container') return false
       if (entry.failed) {
+        if (compactError) {
+          entry.autoOpenedAt = null
+          return false
+        }
         // Failed tools stay expanded so the error is visible without a click,
         // including those that never ran long enough to reveal.
         markAutoOpen(entry)
