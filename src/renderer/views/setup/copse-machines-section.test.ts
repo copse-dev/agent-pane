@@ -7,7 +7,14 @@ import type {
   CopseMachineView,
   CopseMachinesView,
 } from '@shared/copse-machines.ts'
-import { createCopseMachinesSection, machineStateText } from './copse-machines-section.ts'
+import {
+  consoleText,
+  costText,
+  createCopseMachinesSection,
+  limitsText,
+  machineStateText,
+  mayStillBillText,
+} from './copse-machines-section.ts'
 
 const machine: CopseMachineView = {
   id: 'abcdef123456',
@@ -27,9 +34,11 @@ function sectionWith(view: CopseMachinesView): ReturnType<typeof createCopseMach
     copseMachines: {
       view: () => Promise.resolve(view),
       start: ok,
+      setScaleway: ok,
       stop: ok,
       resume: ok,
       teardown: ok,
+      forget: ok,
       refusals: () => Promise.resolve([]),
       allow: ok,
       disallow: ok,
@@ -54,7 +63,13 @@ describe('Copse machines section', () => {
   })
 
   it('still lists a machine once the Experimental switch is off, with Tear down only', async () => {
-    const section = sectionWith({ enabled: false, docker: false, machines: [machine], orphans: [] })
+    const section = sectionWith({
+      enabled: false,
+      docker: false,
+      machines: [machine],
+      orphans: [],
+      scaleway: null,
+    })
     await section.refresh()
     assert.equal(section.root.hidden, false)
     assert.ok(section.root.querySelector('.copse-machine-teardown'))
@@ -66,9 +81,64 @@ describe('Copse machines section', () => {
   })
 
   it('stays hidden with the switch off and nothing to tear down', async () => {
-    const section = sectionWith({ enabled: false, docker: false, machines: [], orphans: [] })
+    const section = sectionWith({
+      enabled: false,
+      docker: false,
+      machines: [],
+      orphans: [],
+      scaleway: null,
+    })
     await section.refresh()
     assert.equal(section.root.hidden, true)
+  })
+})
+
+describe('Copse machine row text on Scaleway', () => {
+  const hour = 3_600_000
+  const machine = {
+    provider: 'scaleway' as const,
+    scaleway: { hourlyPrice: 0.04 },
+    createdAt: 0,
+  }
+
+  it('estimates a Scaleway machine from its hourly price, and says a halted one still bills', () => {
+    assert.equal(
+      costText(machine, 3 * hour),
+      'About €0.040 an hour for the server, €0.12 so far, plus its IP and volume. Billed until Copse deletes it, halted or not',
+    )
+    assert.match(
+      costText({ ...machine, scaleway: { hourlyPrice: null } }, hour),
+      /Billed by Scaleway/,
+    )
+    assert.equal(
+      costText({ provider: 'docker', createdAt: 0 }, hour),
+      "No charge on this computer's Docker",
+    )
+    assert.match(
+      limitsText({ ...machine, state: 'running', idleMinutes: 240, endsAt: 25 * hour }, 3 * hour),
+      /in 22 h 0 min at the latest · About €0\.040 an hour/,
+    )
+    assert.match(
+      limitsText({ ...machine, state: 'stopped', idleMinutes: 240, endsAt: hour }, 3 * hour),
+      /Copse deletes it while Copse is open/,
+    )
+  })
+
+  it("names a Scaleway machine's server for Scaleway's console, since Copse deletes it only while open", () => {
+    assert.equal(consoleText({ id: 'abcdef123456', provider: 'docker' }), null)
+    assert.match(
+      consoleText({ id: 'abcdef123456', provider: 'scaleway', scaleway: { zone: 'fr-par-2' } }) ??
+        '',
+      /only while Copse is open.*delete the server copse-m-abcdef123456 in fr-par-2/,
+    )
+  })
+
+  it('says a failed start may still bill until Copse has deleted its parts', () => {
+    const failed = { provider: 'scaleway' as const, state: 'failed' as const, scaleway: {} }
+    assert.match(mayStillBillText(failed) ?? '', /may still bill/)
+    assert.equal(mayStillBillText({ ...failed, scaleway: { cleaned: true } }), null)
+    assert.equal(mayStillBillText({ ...failed, state: 'running' }), null)
+    assert.equal(mayStillBillText({ ...failed, provider: 'docker' }), null)
   })
 })
 
@@ -99,13 +169,16 @@ function egressSection(
           docker: true,
           machines: [{ ...current, egressRules: [...current.egressRules] }],
           orphans: [],
+          scaleway: null,
           ...view,
         })
       },
       start: ok,
+      setScaleway: ok,
       stop: ok,
       resume: ok,
       teardown: ok,
+      forget: ok,
       refusals: (id) => {
         calls.push(`refusals ${id}`)
         const answered = read
@@ -251,7 +324,7 @@ type Result = { ok: true } | { ok: false; error: string }
 
 /** A section over an API that records each call and answers `answers[call]`, or ok. */
 function recorded(
-  view: CopseMachinesView,
+  view: Omit<CopseMachinesView, 'scaleway'>,
   answers: Record<string, Result> = {},
 ): {
   section: ReturnType<typeof createCopseMachinesSection>
@@ -268,11 +341,13 @@ function recorded(
   const section = createCopseMachinesSection(
     {
       copseMachines: {
-        view: () => Promise.resolve(view),
+        view: () => Promise.resolve({ scaleway: null, ...view }),
         start: () => answer('start'),
+        setScaleway: () => answer('setScaleway'),
         stop: (id) => answer(`stop:${id}`),
         resume: (id) => answer(`resume:${id}`),
         teardown: (id) => answer(`teardown:${id}`),
+        forget: (id) => answer(`forget:${id}`),
         refusals: () => Promise.resolve([]),
         allow: (id, rule) => answer(`allow:${id}:${rule}`),
         disallow: (id, rule) => answer(`disallow:${id}:${rule}`),
