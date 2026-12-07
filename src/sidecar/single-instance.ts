@@ -33,7 +33,6 @@ import {
   SINGLETON_LOCK,
   SINGLETON_SOCKET,
   parseProfileLockTarget,
-  profileLockState,
   profileLockTarget,
   type ProfileLockHolder,
 } from '../main/profile-lock.ts'
@@ -51,6 +50,13 @@ const SOCKET_CHECK_INTERVAL_MS = 10_000
 /** How long the check that a holder answers on its socket may take. */
 const PROBE_TIMEOUT_MS = 2_000
 
+/**
+ * What a connection to a holder's socket found: someone listening, nobody
+ * (the connection was refused, or the socket is not there), or no clear
+ * answer (the check failed or timed out), which is never taken for "gone".
+ */
+export type SocketProbe = 'answers' | 'absent' | 'unknown'
+
 export interface SingleInstanceMachine {
   hostname: string
   pid: number
@@ -58,13 +64,16 @@ export interface SingleInstanceMachine {
   /** Where the socket's private directory goes; the system's temp directory by default. */
   socketParent?: string
   /**
-   * Whether something accepts connections on the socket at `path`. By default
-   * a short child process tries to connect, since this check must be
-   * synchronous, as `requestSingleInstanceLock` is.
+   * Connect to the socket at `path`. By default a short child process tries,
+   * since this check must be synchronous, as `requestSingleInstanceLock` is.
    */
-  answers?: (path: string) => boolean
-  /** How often the holder re-checks its socket and links; tests shorten it. */
+  probe?: (path: string) => SocketProbe
+  /** Wait synchronously before reading links a new holder may still be writing. */
+  pause?: (ms: number) => void
+  /** How often the holder re-checks its lock, socket and links; tests shorten it. */
   socketCheckIntervalMs?: number
+  /** The holder found another client has the lock now: it must stop using the profile. */
+  onLost?: () => void
 }
 
 /** A second launch's arguments, as it handed them over. */
@@ -77,21 +86,34 @@ export type SingleInstanceResult =
   | { taken: true; release: () => void }
   | { taken: false; holder: ProfileLockHolder; elsewhere: boolean }
 
+/** The profile lock as one read found it. */
+type LockRead = { kind: 'missing' } | { kind: 'link'; target: string } | { kind: 'other' }
+
+/** What one read of the lock decides. */
+type Verdict =
+  | { kind: 'missing' }
+  | { kind: 'held'; holder: ProfileLockHolder }
+  | { kind: 'elsewhere'; holder: ProfileLockHolder }
+  | { kind: 'orphaned'; lock: LockRead; socket: string | null; cookie: string | null }
+
 /**
  * Take the profile's lock, or say who holds it. Synchronous, as Electron's
  * `requestSingleInstanceLock` is.
  *
  * A lock is taken over, once, when its holder is gone, or when it names a
- * live process of this machine that does not answer on the profile's socket
- * with the profile's cookie: a pid reused by an unrelated process after a
- * crash, as Chromium's own check of the holder's executable allows for. A lock
- * a process of another machine holds is never taken: that machine may be
- * using the profile, and this one cannot ask it.
+ * live process of this machine whose socket refuses the connection or is not
+ * there: a pid reused by an unrelated process after a crash, as Chromium's own
+ * check of the holder's executable allows for. A check that fails, times out,
+ * or finds the socket links not written yet (after a short wait for a holder
+ * still writing them) counts as held. A lock a process of another machine
+ * holds is never taken: that machine may be using the profile, and this one
+ * cannot ask it.
  *
- * Two launches may find the same stale lock. Each removes only the lock it
- * judged stale, and only the socket and cookie links that were there when it
- * judged it; whichever then creates the lock first has it, and the other finds
- * a live holder.
+ * Each decision and the removal it leads to come from the same read: a
+ * takeover removes only the lock it read, and the socket and cookie links
+ * only if they still lead where they did, so two launches that find the same
+ * stale lock never remove each other's. Whichever then creates the lock first
+ * has it, and the other finds a live holder.
  */
 export function takeSingleInstanceLock(
   userDataPath: string,
@@ -106,8 +128,9 @@ export function takeSingleInstanceLock(
   // this process's lock finds a socket behind it too.
   const listener = listenForSecondLaunches(machine, onSecondLaunch)
   let tookOver = false
-  // A lock that vanishes between the two reads is tried again; a few rounds
-  // settle any race, since a takeover happens once.
+  let holder: ProfileLockHolder = { hostname: machine.hostname, pid: 0 }
+  // A lock that vanishes between two reads is tried again; a few rounds settle
+  // any race, since a takeover happens once.
   for (let attempt = 0; attempt < 4; attempt += 1) {
     let created = false
     try {
@@ -123,67 +146,115 @@ export function takeSingleInstanceLock(
     if (created && readLinkOrNull(lockPath) === target) {
       return { taken: true, release: holdProfile(userDataPath, target, listener, machine) }
     }
-    const seen = {
-      lock: readLinkOrNull(lockPath),
-      socket: readLinkOrNull(join(userDataPath, SINGLETON_SOCKET)),
-      cookie: readLinkOrNull(join(userDataPath, SINGLETON_COOKIE)),
-    }
-    const state = profileLockState(userDataPath, machine)
-    if (state.kind === 'elsewhere') {
+    const verdict = judgeLock(userDataPath, machine)
+    if (verdict.kind === 'missing') continue
+    if (verdict.kind === 'elsewhere') {
       listener.close()
-      return { taken: false, holder: state.holder, elsewhere: true }
+      return { taken: false, holder: verdict.holder, elsewhere: true }
     }
-    if (state.kind === 'free') continue
-    if ((state.kind === 'held' && holderAnswers(userDataPath, machine)) || tookOver) {
+    if (verdict.kind === 'held') holder = verdict.holder
+    if (verdict.kind === 'held' || tookOver) {
       listener.close()
-      return { taken: false, holder: holderOf(state, seen.lock, machine), elsewhere: false }
+      return { taken: false, holder, elsewhere: false }
     }
-    // Stale, or a live pid that is not the profile's holder: take it over once.
+    // Orphaned: take it over once, removing only what this read found.
     tookOver = true
-    if (seen.lock === null) removeQuietly(lockPath) // not a link: no holder's
-    else unlinkIfStill(lockPath, seen.lock)
-    unlinkIfStill(join(userDataPath, SINGLETON_SOCKET), seen.socket)
-    unlinkIfStill(join(userDataPath, SINGLETON_COOKIE), seen.cookie)
+    removeLockAsRead(lockPath, verdict.lock)
+    unlinkIfStill(join(userDataPath, SINGLETON_SOCKET), verdict.socket)
+    unlinkIfStill(join(userDataPath, SINGLETON_COOKIE), verdict.cookie)
   }
   listener.close()
+  return { taken: false, holder, elsewhere: false }
+}
+
+/** How long to give a new holder to write its socket and cookie links. */
+const LINK_SETTLE_MS = 250
+
+/** Decide from one read of the lock whether it is held, another machine's, or orphaned. */
+function judgeLock(userDataPath: string, machine: SingleInstanceMachine): Verdict {
+  const lockPath = join(userDataPath, SINGLETON_LOCK)
+  const lock = readLock(lockPath)
+  let links = readLinks(userDataPath)
+  if (lock.kind === 'missing') return { kind: 'missing' }
+  const orphaned = (): Verdict => ({ kind: 'orphaned', lock, ...links })
+  if (lock.kind === 'other') return orphaned()
+  const holder = parseProfileLockTarget(lock.target)
+  if (holder === null) return orphaned()
+  if (holder.hostname !== machine.hostname) return { kind: 'elsewhere', holder }
+  if (!machine.isAlive(holder.pid)) return orphaned()
+  // A live pid: the profile's holder, unless its socket says nobody is there.
+  if (!linksAgree(links)) {
+    // A holder that has just written the lock may still be writing its links.
+    ;(machine.pause ?? pauseSync)(LINK_SETTLE_MS)
+    if (readLinkOrNull(lockPath) !== lock.target) return { kind: 'missing' }
+    links = readLinks(userDataPath)
+  }
+  // No socket link at all, after the wait: held, as Chromium would find it.
+  if (links.socket === null || links.cookie === null) return { kind: 'held', holder }
+  const probe = (machine.probe ?? probeSocket)(links.socket)
+  if (probe === 'absent') return orphaned()
+  // Something answers, but not behind the profile's cookie: not clear enough to take.
+  return { kind: 'held', holder }
+}
+
+function readLinks(userDataPath: string): {
+  socket: string | null
+  cookie: string | null
+  socketCookie: string | null
+} {
+  const socket = readLinkOrNull(join(userDataPath, SINGLETON_SOCKET))
   return {
-    taken: false,
-    holder: holderOf({ kind: 'stale' }, readLinkOrNull(lockPath), machine),
-    elsewhere: false,
+    socket,
+    cookie: readLinkOrNull(join(userDataPath, SINGLETON_COOKIE)),
+    socketCookie: socket === null ? null : readLinkOrNull(join(dirname(socket), SINGLETON_COOKIE)),
   }
 }
 
-function holderOf(
-  state: ReturnType<typeof profileLockState>,
-  lock: string | null,
-  machine: SingleInstanceMachine,
-): ProfileLockHolder {
-  if (state.kind === 'held' || state.kind === 'elsewhere') return state.holder
-  return parseProfileLockTarget(lock ?? '') ?? { hostname: machine.hostname, pid: 0 }
+function linksAgree(links: ReturnType<typeof readLinks>): boolean {
+  return links.socket !== null && links.cookie !== null && links.socketCookie === links.cookie
 }
 
-/**
- * Whether the lock's holder is the profile's client: the socket link leads to
- * a directory holding the profile's cookie, and something answers there.
- */
-function holderAnswers(userDataPath: string, machine: SingleInstanceMachine): boolean {
-  const socketPath = readLinkOrNull(join(userDataPath, SINGLETON_SOCKET))
-  const cookie = readLinkOrNull(join(userDataPath, SINGLETON_COOKIE))
-  if (socketPath === null || cookie === null) return false
-  if (readLinkOrNull(join(dirname(socketPath), SINGLETON_COOKIE)) !== cookie) return false
-  return (machine.answers ?? socketAnswers)(socketPath)
+function readLock(path: string): LockRead {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return { kind: 'other' }
+    return { kind: 'link', target: readlinkSync(path) }
+  } catch (error) {
+    return hasCode(error, 'ENOENT') ? { kind: 'missing' } : { kind: 'other' }
+  }
 }
+
+/** Remove the lock only if it is still what the read that judged it orphaned found. */
+function removeLockAsRead(path: string, read: LockRead): void {
+  if (read.kind === 'link') {
+    unlinkIfStill(path, read.target)
+    return
+  }
+  if (read.kind !== 'other') return
+  try {
+    // Not a link, so no holder's: but one may have made the link since.
+    if (!lstatSync(path).isSymbolicLink()) unlinkSync(path)
+  } catch {
+    // Gone, or not removable (a directory): the next attempt finds it.
+  }
+}
+
+/** Exit statuses of the probe child, by what the connection met. */
+const PROBE_REFUSED = 10
+const PROBE_MISSING = 11
 
 /**
  * Connect to `path` from a child process and close without a message: the
- * holder reads an empty message and ignores it, as Chromium's does.
+ * holder reads an empty message and ignores it, as Chromium's does. Only a
+ * refused connection or a missing socket is "absent"; a check that could not
+ * run, timed out or met any other error is "unknown".
  */
-function socketAnswers(path: string): boolean {
+function probeSocket(path: string): SocketProbe {
   const probe = spawnSync(
     process.execPath,
     [
       '-e',
-      `const s=require('node:net').createConnection(process.argv[1],()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1))`,
+      `const s=require('node:net').createConnection(process.argv[1],()=>{s.end();process.exit(0)});` +
+        `s.on('error',(e)=>process.exit(e.code==='ECONNREFUSED'?${String(PROBE_REFUSED)}:e.code==='ENOENT'?${String(PROBE_MISSING)}:1))`,
       path,
     ],
     {
@@ -192,7 +263,14 @@ function socketAnswers(path: string): boolean {
       timeout: PROBE_TIMEOUT_MS,
     },
   )
-  return probe.status === 0
+  if (probe.error !== undefined) return 'unknown'
+  if (probe.status === 0) return 'answers'
+  if (probe.status === PROBE_REFUSED || probe.status === PROBE_MISSING) return 'absent'
+  return 'unknown'
+}
+
+function pauseSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
 interface SecondLaunchListener {
@@ -206,7 +284,8 @@ interface SecondLaunchListener {
 /**
  * The socket a second launch hands its arguments to, in a private temporary
  * directory that holds the cookie too. It is listening when this returns: a
- * Unix socket binds within `listen`.
+ * Unix socket binds within `listen`, and a socket that is not there then
+ * throws rather than leaving a lock nobody can reach.
  */
 function listenForSecondLaunches(
   machine: SingleInstanceMachine,
@@ -216,20 +295,27 @@ function listenForSecondLaunches(
   const cookie = randomBytes(8).toString('hex')
   let directory = ''
   let server: Server | null = null
-  const open = (): void => {
-    directory = mkdtempSync(join(parent, 'copse-singleton-'))
-    symlinkSync(cookie, join(directory, SINGLETON_COOKIE))
-    server = createServer({ allowHalfOpen: true }, (socket) => {
-      answerSecondLaunch(socket, onSecondLaunch)
-    })
-    server.on('error', () => undefined)
-    server.listen(join(directory, SINGLETON_SOCKET))
-    server.unref()
-  }
   const shut = (): void => {
     server?.close()
     server = null
-    rmSync(directory, { recursive: true, force: true })
+    if (directory !== '') rmSync(directory, { recursive: true, force: true })
+  }
+  const open = (): void => {
+    directory = mkdtempSync(join(parent, 'copse-singleton-'))
+    symlinkSync(cookie, join(directory, SINGLETON_COOKIE))
+    const socketPath = join(directory, SINGLETON_SOCKET)
+    server = createServer({ allowHalfOpen: true }, (socket) => {
+      answerSecondLaunch(socket, onSecondLaunch)
+    })
+    server.on('error', (error) => {
+      console.error('[single-instance] the profile socket failed:', error)
+    })
+    server.listen(socketPath)
+    server.unref()
+    if (!isSocket(socketPath)) {
+      shut()
+      throw new Error(`Could not listen on ${socketPath} for second launches`)
+    }
   }
   open()
   return {
@@ -286,8 +372,10 @@ function answerSecondLaunch(socket: Socket, onSecondLaunch: (launch: SecondLaunc
  * them so while it holds the lock: a temp cleaner may remove the socket's
  * directory, and a second Electron launch that cannot reach the socket checks
  * whether the lock's pid is a Chrome process, finds Node, and takes the
- * profile as orphaned. Returns what releases the lock and the socket, which
- * removes only what is still this process's own.
+ * profile as orphaned. A check that finds the lock is another client's now
+ * stops and calls `onLost`: two clients must not share the profile. Returns
+ * what releases the lock and the socket, which removes only what is still this
+ * process's own.
  */
 function holdProfile(
   userDataPath: string,
@@ -298,23 +386,18 @@ function holdProfile(
   const lockPath = join(userDataPath, SINGLETON_LOCK)
   const socketLink = join(userDataPath, SINGLETON_SOCKET)
   const cookieLink = join(userDataPath, SINGLETON_COOKIE)
-  replaceLink(listener.socketPath, socketLink)
-  replaceLink(listener.cookie, cookieLink)
+  // Set up first, so a release while linking stops it too; it first runs a
+  // check later.
   const check = setInterval(() => {
-    // Another client took the profile over: it is theirs now.
-    if (readLinkOrNull(lockPath) !== target) return
-    if (!isSocket(listener.socketPath)) {
-      listener.restore()
-      console.error('[single-instance] the profile socket had gone: listening again')
+    try {
+      keep()
+    } catch (error) {
+      console.error('[single-instance] could not check the profile socket:', error)
     }
-    if (readLinkOrNull(socketLink) !== listener.socketPath) {
-      replaceLink(listener.socketPath, socketLink)
-    }
-    if (readLinkOrNull(cookieLink) !== listener.cookie) replaceLink(listener.cookie, cookieLink)
   }, machine.socketCheckIntervalMs ?? SOCKET_CHECK_INTERVAL_MS)
   check.unref()
   let released = false
-  return () => {
+  const release = (): void => {
     if (released) return
     released = true
     clearInterval(check)
@@ -325,6 +408,44 @@ function holdProfile(
     if (readLinkOrNull(socketLink) === socketPath) removeQuietly(socketLink)
     if (readLinkOrNull(cookieLink) === listener.cookie) removeQuietly(cookieLink)
   }
+  try {
+    replaceLink(listener.socketPath, socketLink)
+    replaceLink(listener.cookie, cookieLink)
+  } catch (error) {
+    release()
+    throw error
+  }
+  const lost = (): void => {
+    console.error('[single-instance] another client has this profile now: letting it go')
+    release()
+    machine.onLost?.()
+  }
+  const keep = (): void => {
+    if (readLinkOrNull(lockPath) !== target) {
+      lost()
+      return
+    }
+    if (!isSocket(listener.socketPath)) {
+      listener.restore()
+      console.error('[single-instance] the profile socket had gone: listening again')
+    }
+    let relinked = false
+    if (readLinkOrNull(socketLink) !== listener.socketPath) {
+      replaceLink(listener.socketPath, socketLink)
+      relinked = true
+    }
+    if (readLinkOrNull(cookieLink) !== listener.cookie) {
+      replaceLink(listener.cookie, cookieLink)
+      relinked = true
+    }
+    // The lock may have changed hands while this relinked: undo it, and go.
+    if (relinked && readLinkOrNull(lockPath) !== target) {
+      unlinkIfStill(socketLink, listener.socketPath)
+      unlinkIfStill(cookieLink, listener.cookie)
+      lost()
+    }
+  }
+  return release
 }
 
 /**

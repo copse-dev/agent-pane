@@ -366,21 +366,31 @@ _As built:_
   its launch to the holder and quits, printing "Copse is already open on this profile.", or
   exits non-zero when the holder does not answer.
 - **Taking a lock over.** The sidecar takes over, once, a lock whose holder of this machine
-  is gone, and one that names a live process of this machine that does not answer on the
-  profile's socket with the profile's cookie: a pid a crash left and an unrelated process
-  now has. That check connects from a short child process, since the lock is taken
-  synchronously. It removes only the lock it judged stale, and the socket and cookie links
-  only if they still lead where they did, so two launches that find the same stale lock
-  never remove each other's; whichever creates the lock first has the profile. A lock from
-  another machine is never taken: the sidecar says whose it is and exits non-zero. On exit
-  it removes only the links that are still its own.
+  is gone, and one that names a live process of this machine whose socket refuses the
+  connection or is not there: a pid a crash left and an unrelated process now has. That
+  check connects from a short child process, since the lock is taken synchronously, and
+  only an explicit refusal or a missing socket counts: a check that fails or times out, a
+  live holder whose socket links are still missing after a quarter of a second (one that
+  has just written its lock), or a socket that answers without the profile's cookie, all
+  count as held. Each decision and the removal it leads to come from one read of the lock;
+  a takeover removes only the lock it read, and the socket and cookie links only if they
+  still lead where they did, so two launches that find the same stale lock never remove
+  each other's. A lock from another machine is never taken: the sidecar says whose it is
+  and exits non-zero before main says anything. The windowed shell must show that message
+  itself (step 5), since a sidecar's stderr is not a window. On exit the sidecar removes
+  only the links that are still its own.
 - **Keeping the socket.** Serving the socket is required, not a courtesy: an Electron launch
   that cannot reach it checks whether the lock's pid is a Chrome process, finds the
   sidecar's Node, and takes the profile as orphaned, running as a second client. So the
-  sidecar checks every ten seconds that its socket and the profile's links are still there,
-  and listens again or relinks when a temp cleaner has removed them. Two gaps remain: the
-  moment at startup between the lock and the socket link (milliseconds), and up to ten
-  seconds after a cleaner removes the socket. A launch in either is not refused.
+  sidecar listens before it writes the lock, and fails to take the lock if its socket is
+  not there. Every ten seconds it checks that its socket and the profile's links are still
+  there, and listens again or relinks when a temp cleaner has removed them; a check that
+  fails is logged and tried again at the next. A check that finds the lock is another
+  client's now (it relinked just as the lock changed hands, or another launch took the
+  lock over) lets the profile go and quits the sidecar, so two clients never share it. Two
+  gaps remain: the moment at startup between the lock and the socket link (milliseconds),
+  and up to ten seconds after a cleaner removes the socket. A launch in either is not
+  refused.
 - **Windows.** The sidecar refuses to start there (`supported-platform.ts`) and says to open
   the Copse app instead.
 - **Version.** The sidecar reports the version of the tree it was built from
