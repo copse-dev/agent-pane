@@ -18395,6 +18395,14 @@ dialog.activity-panel-overlay {
   display: grid;
   gap: var(--spacing-sm);
 }
+.ssh-host-machine-note {
+  flex: 1 0 100%;
+  margin: 0;
+}
+.ssh-host-machine-badge {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
 .ssh-host-keys-summary {
   width: fit-content;
   color: var(--text-secondary);
@@ -18503,6 +18511,28 @@ dialog.activity-panel-overlay {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+.copse-machine-allowed,
+.copse-machine-refused {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.copse-machine-allowed li,
+.copse-machine-refused li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary, var(--text-primary));
+}
+.copse-machine-allowed code,
+.copse-machine-refused code {
+  color: var(--text-primary);
 }
 
 /* src/renderer/styles/global/mobile-companion.css */
