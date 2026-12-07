@@ -1,6 +1,8 @@
-import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
+import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { showProtectedPathPicker } from '../services/protected-path-picker.ts'
 import { homedir } from 'node:os'
 import { basename } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
 import { z } from 'zod'
 import { revalidateStaleAcpModels, runAcpAutoSetup } from '../services/acp/acp-auto-setup.ts'
 import { initAgentsRegistry } from '../services/agents/agents-registry.ts'
@@ -74,11 +76,24 @@ export function registerWorkspaceHandlers(
   registry: ToolRegistry,
   reloadMcpForWorkspace: () => void,
 ): void {
+  // Main reads only the file chosen in the isolated in-window picker. The
+  // ordinary renderer receives that path for in-project attachment handling,
+  // but cannot supply a path to this read endpoint.
+  ipcMain.handle('files:pick-attachment', async (event) => {
+    assertMainFrameSender(event, win)
+    const path = await showProtectedPathPicker(win, { title: 'Attach file', kind: 'file' })
+    if (!path) return null
+    const info = await stat(path)
+    if (!info.isFile() || info.size > 32 * 1024 * 1024) {
+      return { error: 'Choose a file smaller than 32 MiB.' }
+    }
+    return { name: basename(path), path, bytes: new Uint8Array(await readFile(path)) }
+  })
   ipcMain.handle('workspace:open', async (event) => {
     assertMainFrameSender(event, win)
-    const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
-    if (result.canceled || !result.filePaths[0]) return null
-    const root = await registerAllowedWorkspaceRoot(result.filePaths[0])
+    const selected = await showProtectedPathPicker(win, { title: 'Open folder', kind: 'directory' })
+    if (!selected) return null
+    const root = await registerAllowedWorkspaceRoot(selected)
     setWorkspaceRoot(root)
     reloadMcpForWorkspace()
     // Scheduled, not awaited — index builds must not block the renderer's
@@ -107,12 +122,10 @@ export function registerWorkspaceHandlers(
   // (the project folder created under it is registered by `workspace:create-project`).
   ipcMain.handle('workspace:pick-parent-directory', async (event) => {
     assertMainFrameSender(event, win)
-    const result = await dialog.showOpenDialog(win, {
+    return showProtectedPathPicker(win, {
       title: 'Choose a parent directory for the new project',
-      properties: ['openDirectory', 'createDirectory'],
+      kind: 'directory',
     })
-    if (result.canceled || !result.filePaths[0]) return null
-    return result.filePaths[0]
   })
 
   // Create a brand-new project folder under a caller-chosen parent directory:

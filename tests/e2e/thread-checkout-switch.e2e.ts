@@ -6,6 +6,12 @@ import { join } from 'node:path'
 import { $, $$, browser, expect } from '@wdio/globals'
 import { resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
 import { acceptProtectedPrompt, setComposerValue } from './helpers/composer.ts'
+import {
+  currentProtectedOverlayFixture,
+  protectedPromptText,
+  protectedPromptValue,
+  waitForProtectedOverlay,
+} from './helpers/protected-overlay.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { E2E_SCREENSHOT_DIR, parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 import { installMockScenario } from './helpers/mock-scenario.ts'
@@ -63,15 +69,14 @@ function writeCheckoutHoldFilter(root: string, entered: string, release: string)
 
 async function acceptThreadPrompt(threadId: string, text: string): Promise<void> {
   const main = await browser.getWindowHandle()
-  await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 2, {
-    timeout: 15_000,
-  })
-  const child = (await browser.getWindowHandles()).find((handle) => handle !== main)
-  assert.ok(child)
-  await browser.switchToWindow(child)
-  await expect($('#protected-prompt-text')).toHaveValue(text)
-  await expect($('#protected-prompt-thread')).toHaveText(expect.stringContaining(` — ${threadId}`))
-  await browser.switchToWindow(main)
+  const fixtureDir = currentProtectedOverlayFixture()
+  await waitForProtectedOverlay(fixtureDir, 'prompt', true)
+  assert.deepEqual(await browser.getWindowHandles(), [main])
+  assert.equal(await protectedPromptValue(fixtureDir), text)
+  assert.match(
+    await protectedPromptText(fixtureDir, '#protected-prompt-thread'),
+    new RegExp(` — ${threadId}$`),
+  )
   await acceptProtectedPrompt(main, [main])
 }
 

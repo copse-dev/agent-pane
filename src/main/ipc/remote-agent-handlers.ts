@@ -1,4 +1,5 @@
-import { dialog, ipcMain, type BrowserWindow } from 'electron'
+import { ipcMain, type BrowserWindow } from 'electron'
+import { showProtectedPathPicker } from '../services/protected-path-picker.ts'
 import { writeFile } from 'node:fs/promises'
 import { z } from 'zod'
 import {
@@ -41,11 +42,11 @@ export function registerRemoteAgentHandlers(
     },
     readOpenAiArtifact,
     async chooseSavePath(defaultPath) {
-      const result = await dialog.showSaveDialog(win, {
+      return showProtectedPathPicker(win, {
         title: 'Save agent artifact',
         defaultPath,
+        kind: 'save',
       })
-      return result.canceled ? null : result.filePath
     },
     writeFile,
     resolveCursorUrl: (agentId, path) => resolveRemoteArtifactDownloadUrl({ agentId, path }),

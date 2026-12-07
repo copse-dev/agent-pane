@@ -26,13 +26,13 @@ neither supplies OS containment when the sandbox is absent.
 
 The renderer is not a trusted witness to a human click. For desktop approval prompts, its
 `approval:respond` message is a proposal; main retains the original request and requires a
-separate OS-owned confirmation before accepting an approval or remembered grant. Main also asks
-for OS confirmation before renderer-initiated changes to security settings, project roots,
+separate confirmation in an isolated, main-owned WebContentsView before accepting an approval or remembered grant. Main also asks
+for that protected confirmation before renderer-initiated changes to security settings, project roots,
 workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,
-GitHub PR writes, and renderer-supplied system-browser links. Native denial, cancellation,
+GitHub PR writes, and renderer-supplied system-browser links. Denial, cancellation,
 missing windows, and dialog errors fail closed.
 Project MCP server definitions are pinned to the exact configuration the user reviewed;
-changes leave those servers inert until a new OS confirmation.
+changes leave those servers inert until a new protected confirmation.
 Project stdio servers start inside the enforcing project sandbox and fail closed if it is
 unavailable. Their configured environment is applied after the sandbox starts. External
 agents do not receive those stdio definitions for direct launch.

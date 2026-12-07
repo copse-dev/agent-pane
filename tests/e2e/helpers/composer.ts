@@ -1,4 +1,10 @@
 import { $, browser } from '@wdio/globals'
+import assert from 'node:assert/strict'
+import {
+  clickProtectedPrompt,
+  currentProtectedOverlayFixture,
+  waitForProtectedOverlay,
+} from './protected-overlay.ts'
 
 /**
  * The chat composer is a contenteditable (`composer-editor.ts`), not a
@@ -39,7 +45,7 @@ export async function composerText(): Promise<string> {
 }
 
 /**
- * Accept the isolated native review opened by a human-originated prompt.
+ * Accept the isolated review opened by a human-originated prompt.
  *
  * Callers must opt in at the exact UI action that is expected to dispatch a
  * prompt. Keeping this explicit prevents unrelated security specs from
@@ -51,37 +57,12 @@ export async function acceptProtectedPrompt(
 ): Promise<void> {
   const mainHandle = mainHandleArg ?? (await browser.getWindowHandle())
   const handlesBefore = handlesBeforeArg ?? [mainHandle]
-  await browser.waitUntil(
-    async () =>
-      (await browser.getWindowHandles()).some((handle) => !handlesBefore.includes(handle)),
-    {
-      timeout: 15_000,
-      timeoutMsg: 'Protected prompt window did not open',
-    },
-  )
-  const protectedHandle = (await browser.getWindowHandles()).find(
-    (handle) => !handlesBefore.includes(handle),
-  )
-  if (!protectedHandle) throw new Error('Protected prompt window handle is missing')
-  await browser.switchToWindow(protectedHandle)
-  await browser.execute(() => {
-    const send = document.querySelector<HTMLButtonElement>('#protected-prompt-send')
-    if (!send) throw new Error('Protected prompt send button is missing')
-    // Electron destroys this modal as soon as Main accepts the submission.
-    // Schedule the real form action so ChromeDriver can leave the child first;
-    // destroying its active window can terminate the entire driver session.
-    window.setTimeout(() => {
-      send.click()
-    }, 250)
-  })
   await browser.switchToWindow(mainHandle)
-  await browser.waitUntil(
-    async () => !(await browser.getWindowHandles()).includes(protectedHandle),
-    {
-      timeout: 15_000,
-      timeoutMsg: 'Protected prompt window did not close after sending',
-    },
-  )
+  const fixtureDir = currentProtectedOverlayFixture()
+  await waitForProtectedOverlay(fixtureDir, 'prompt', true)
+  assert.deepEqual(await browser.getWindowHandles(), handlesBefore)
+  await clickProtectedPrompt(fixtureDir, 'send')
+  await waitForProtectedOverlay(fixtureDir, 'prompt', false)
 }
 
 /** Submit a fixture prompt, accepting the real dirty-checkout warning if needed. */

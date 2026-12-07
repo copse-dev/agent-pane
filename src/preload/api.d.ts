@@ -1831,6 +1831,10 @@ export interface ApiClient {
 export type FilePathBridge = {
   /** The on-disk path of a dropped or picked `File`; '' when it has none. */
   pathForFile: (file: File) => string
+  /** Select a local file in Copse's in-window picker and receive its contents. */
+  pickAttachment?: () => Promise<
+    { name: string; path: string; bytes: Uint8Array } | { error: string } | null
+  >
 }
 
 declare global {

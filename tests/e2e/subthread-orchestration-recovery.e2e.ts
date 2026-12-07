@@ -14,6 +14,12 @@ import {
   seedStableWorkspace,
 } from './helpers/seed-config.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
+import {
+  clickProtectedPrompt,
+  currentProtectedOverlayFixture,
+  protectedPromptValue,
+  waitForProtectedOverlay,
+} from './helpers/protected-overlay.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { saveElementScreenshot } from './helpers/screenshot.ts'
 
@@ -162,15 +168,10 @@ async function reviewDelegatedPrompt(
   content: string,
   action: 'send' | 'cancel',
 ): Promise<string> {
-  await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 2, {
-    timeout: 15_000,
-    timeoutMsg: 'Delegated protected prompt window did not open',
-  })
-  const protectedHandle = (await browser.getWindowHandles()).find((handle) => handle !== mainHandle)
-  assert.ok(protectedHandle)
-  await browser.switchToWindow(protectedHandle)
-  await expect($('#protected-prompt-text')).toHaveValue(content)
-  await browser.switchToWindow(mainHandle)
+  const fixtureDir = currentProtectedOverlayFixture()
+  await waitForProtectedOverlay(fixtureDir, 'prompt', true)
+  assert.deepEqual(await browser.getWindowHandles(), [mainHandle])
+  assert.equal(await protectedPromptValue(fixtureDir), content)
   const messageId = await browser.execute(
     async ({ projectId, destination, expected }) => {
       const messages = await window.api.threads.loadMessages(projectId, destination)
@@ -180,13 +181,8 @@ async function reviewDelegatedPrompt(
     { projectId: PROJECT, destination: threadId, expected: content },
   )
   assert.ok(messageId, 'the reviewed continuation must retain its optimistic identity')
-  await browser.switchToWindow(protectedHandle)
-  await $(`#protected-prompt-${action}`).click()
-  await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 1, {
-    timeout: 15_000,
-    timeoutMsg: 'Delegated protected prompt window did not close',
-  })
-  await browser.switchToWindow(mainHandle)
+  await clickProtectedPrompt(fixtureDir, action)
+  await waitForProtectedOverlay(fixtureDir, 'prompt', false)
   return messageId
 }
 

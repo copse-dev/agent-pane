@@ -1,0 +1,160 @@
+import { BrowserWindow, ipcMain, WebContentsView, type Session, type WebContents } from 'electron'
+import { join } from 'node:path'
+import { nativeConfirmationPages } from './native-confirmation-pages.ts'
+import { claimProtectedOverlay } from './protected-overlay-lease.ts'
+
+interface ConfirmationRequest {
+  title: string
+  detail: string
+  approveLabel?: string
+}
+
+interface PendingConfirmation {
+  view: WebContentsView
+  owner: BrowserWindow
+  resolve: (approved: boolean) => void
+  page: number
+  pages: string[]
+  request: ConfirmationRequest
+  signal?: AbortSignal
+  cleanup: () => void
+}
+
+const pending = new Map<number, PendingConfirmation>()
+const lockedSessions = new WeakSet<Session>()
+let handlersRegistered = false
+
+function sendPage(confirmation: PendingConfirmation): void {
+  const { view, page, pages, request } = confirmation
+  if (view.webContents.isDestroyed()) return
+  view.webContents.send('protected-confirmation:page', {
+    title: request.title,
+    detail: pages[page],
+    page: page + 1,
+    pageCount: pages.length,
+    approveLabel: page === pages.length - 1 ? (request.approveLabel ?? 'Approve') : 'Next page',
+  })
+}
+
+function finish(confirmation: PendingConfirmation, approved: boolean): void {
+  const id = confirmation.view.webContents.id
+  if (pending.get(id) !== confirmation) return
+  pending.delete(id)
+  confirmation.cleanup()
+  if (!confirmation.owner.isDestroyed()) {
+    confirmation.owner.contentView.removeChildView(confirmation.view)
+    confirmation.owner.webContents.focus()
+  }
+  if (!confirmation.view.webContents.isDestroyed()) confirmation.view.webContents.close()
+  confirmation.resolve(approved)
+}
+
+function registerHandlers(): void {
+  if (handlersRegistered) return
+  handlersRegistered = true
+  ipcMain.handle('protected-confirmation:decide', (event, approved: unknown) => {
+    const confirmation = pending.get(event.sender.id)
+    if (!confirmation || event.sender !== confirmation.view.webContents) return
+    if (event.senderFrame !== event.sender.mainFrame || typeof approved !== 'boolean') return
+    if (!approved) {
+      finish(confirmation, false)
+      return
+    }
+    if (confirmation.page < confirmation.pages.length - 1) {
+      confirmation.page += 1
+      sendPage(confirmation)
+      return
+    }
+    finish(confirmation, true)
+  })
+}
+
+/** Main-owned decision in an isolated in-window surface. The app renderer cannot answer it. */
+export function showProtectedConfirmation(
+  sender: WebContents,
+  request: ConfirmationRequest,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
+  if (request.title.length > 512)
+    throw new Error('The requested action is too large to confirm safely')
+  const pages = nativeConfirmationPages(request.detail)
+  const owner = BrowserWindow.fromWebContents(sender)
+  if (!owner || owner.isDestroyed() || !owner.isVisible()) return Promise.resolve(false)
+  const releaseOverlay = claimProtectedOverlay(owner)
+  if (!releaseOverlay) return Promise.resolve(false)
+  registerHandlers()
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      devTools: false,
+      preload: join(__dirname, '../preload/protected-confirmation.js'),
+      partition: 'protected-confirmation',
+    },
+  })
+  const session = view.webContents.session
+  if (!lockedSessions.has(session)) {
+    lockedSessions.add(session)
+    session.webRequest.onBeforeRequest((request, callback) => {
+      callback({ cancel: !request.url.startsWith('file:') })
+    })
+  }
+  view.setBackgroundColor('#00000000')
+  const resize = (): void => {
+    if (!owner.isDestroyed()) {
+      const [width = 0, height = 0] = owner.getContentSize()
+      view.setBounds({ x: 0, y: 0, width, height })
+    }
+  }
+  resize()
+  owner.contentView.addChildView(view)
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  view.webContents.on('will-navigate', (event) => {
+    event.preventDefault()
+  })
+  return new Promise<boolean>((resolve) => {
+    const abort = (): void => {
+      finish(confirmation, false)
+    }
+    const closed = (): void => {
+      finish(confirmation, false)
+    }
+    const destroyed = (): void => {
+      finish(confirmation, false)
+    }
+    const cleanup = (): void => {
+      releaseOverlay()
+      owner.off('resize', resize)
+      owner.off('closed', closed)
+      view.webContents.off('destroyed', destroyed)
+      signal?.removeEventListener('abort', abort)
+    }
+    const confirmation: PendingConfirmation = {
+      view,
+      owner,
+      resolve,
+      page: 0,
+      pages,
+      request,
+      cleanup,
+      ...(signal ? { signal } : {}),
+    }
+    pending.set(view.webContents.id, confirmation)
+    owner.on('resize', resize)
+    owner.once('closed', closed)
+    view.webContents.once('destroyed', destroyed)
+    signal?.addEventListener('abort', abort, { once: true })
+    view.webContents.once('did-finish-load', () => {
+      if (pending.get(view.webContents.id) !== confirmation) return
+      sendPage(confirmation)
+      view.webContents.focus()
+    })
+    const path = join(__dirname, '../renderer/protected-confirmation.html')
+    void view.webContents.loadFile(path).catch(() => {
+      finish(confirmation, false)
+    })
+  })
+}

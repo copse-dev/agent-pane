@@ -8,7 +8,7 @@ import {
 import { settingsConsentDetail } from '../services/storage/settings-consent.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
-import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
+import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import {
   SCHEDULES_RUN_WHILE_CLOSED_SETTING,
   setSchedulesRunWhileClosed,
@@ -228,7 +228,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   })
   // "Keep running schedules after Copse closes" spends model calls and acts in
   // the user's repositories with nobody at the computer, so turning it on asks
-  // in a native dialog from main: the renderer alone cannot turn it on.
+  // in a protected in-window dialog from main: the renderer alone cannot turn it on.
   ipcMain.handle(
     'settings:set-schedules-run-while-closed',
     async (event, raw: unknown): Promise<'saved' | 'declined'> => {
@@ -237,8 +237,11 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       return setSchedulesRunWhileClosed(on, {
         current: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
         confirm: async () => {
-          const { response } = await dialog.showMessageBox(win, SCHEDULES_RUN_WHILE_CLOSED_DIALOG)
-          return response === 0
+          return confirmNativeAction(event.sender, {
+            title: SCHEDULES_RUN_WHILE_CLOSED_DIALOG.message,
+            detail: SCHEDULES_RUN_WHILE_CLOSED_DIALOG.detail,
+            approveLabel: SCHEDULES_RUN_WHILE_CLOSED_DIALOG.buttons[0],
+          })
         },
         save: (value) => setSetting(SCHEDULES_RUN_WHILE_CLOSED_SETTING, value),
       })
@@ -246,7 +249,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   )
   // "Keep the phone connected after Copse closes" lets paired phones start
   // turns and approve commands with nobody at the computer, so turning it on
-  // asks in a native dialog from main, as the schedules switch does.
+  // asks in the protected dialog from main, as the schedules switch does.
   ipcMain.handle(
     'settings:set-mobile-connected-while-closed',
     async (event, raw: unknown): Promise<'saved' | 'declined'> => {
@@ -255,11 +258,12 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       return setMobileConnectedWhileClosed(on, {
         current: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
         confirm: async () => {
-          const { response } = await dialog.showMessageBox(
-            win,
-            mobileConnectedWhileClosedDialog(process.platform),
-          )
-          return response === 0
+          const prompt = mobileConnectedWhileClosedDialog(process.platform)
+          return confirmNativeAction(event.sender, {
+            title: prompt.message,
+            detail: prompt.detail,
+            approveLabel: prompt.buttons[0],
+          })
         },
         save: (value) => setSetting(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, value),
       })

@@ -25,12 +25,16 @@ import {
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import {
-  parkPointer,
-  pinTextForCapture,
-  saveAppScreenshot,
-  E2E_SCREENSHOT_DIR,
-  withCaptureFrame,
-} from './helpers/screenshot.ts'
+  captureProtectedOverlay,
+  clickProtectedPrompt,
+  currentProtectedOverlayFixture,
+  evaluateProtectedOverlay,
+  protectedPromptText,
+  protectedPromptValue,
+  setProtectedPromptValue,
+  waitForProtectedOverlay,
+} from './helpers/protected-overlay.ts'
+import { parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 import { waitForAgentIdle } from './helpers.ts'
 
@@ -199,179 +203,111 @@ describe('native parent steering through the real provider and IPC', function ()
     steering = false,
     approved = text,
   ): Promise<void> {
-    const main = await browser.getWindowHandle()
+    const dir = currentProtectedOverlayFixture()
     const targetId = await $('.chat-row.selected').getAttribute('data-thread-id')
     assert.ok(targetId)
-    await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 2, {
-      timeout: 15_000,
-    })
-    const child = (await browser.getWindowHandles()).find((handle) => handle !== main)
-    assert.ok(child)
-    await browser.switchToWindow(child)
-    await expect($('#protected-prompt-text')).toHaveValue(text)
-    await expect($('#protected-prompt-project')).toHaveText(
-      expect.stringContaining('native-steering-workspace'),
+    await waitForProtectedOverlay(dir, 'prompt', true)
+    assert.equal(await protectedPromptValue(dir), text)
+    assert.match(
+      await protectedPromptText(dir, '#protected-prompt-project'),
+      /native-steering-workspace/,
     )
-    await expect($('#protected-prompt-thread')).toHaveText(
-      expect.stringContaining(` — ${targetId}`),
+    assert.match(
+      await protectedPromptText(dir, '#protected-prompt-thread'),
+      new RegExp(` — ${targetId}$`),
     )
-    await expect($('#protected-prompt-model')).toHaveText('steering-fixture:chat')
-    if (approved !== text) await $('#protected-prompt-text').setValue(approved)
+    assert.equal(await protectedPromptText(dir, '#protected-prompt-model'), 'steering-fixture:chat')
+    if (approved !== text) await setProtectedPromptValue(dir, approved)
     if (steering) {
-      await expect($('#protected-prompt-context')).toHaveText(
-        expect.stringContaining('Frozen revision'),
-      )
-      await expect($('#protected-prompt-context')).toHaveText(
-        expect.stringContaining('Steer the current native turn'),
-      )
+      const context = await protectedPromptText(dir, '#protected-prompt-context')
+      assert.match(context, /Frozen revision/)
+      assert.match(context, /Steer the current native turn/)
       if (action === 'send' && approved === NOTE) {
         const source = meta().pendingMessages?.[0]
         assert.ok(source?.steeringRequested)
-        await expect($('#protected-prompt-context-list > div:nth-child(2) dd')).toHaveText(
+        assert.equal(
+          await protectedPromptText(dir, '#protected-prompt-context-list > div:nth-child(2) dd'),
           source.steeringRequested,
         )
-        await expect($('#protected-prompt-context-list > div:nth-child(3) dd')).toHaveText(
+        assert.equal(
+          await protectedPromptText(dir, '#protected-prompt-context-list > div:nth-child(3) dd'),
           source.messageId,
         )
         assert.match(
-          await $('#protected-prompt-context-list > div:nth-child(4) dd').getText(),
+          await protectedPromptText(dir, '#protected-prompt-context-list > div:nth-child(4) dd'),
           /^[a-f0-9]{64}$/,
         )
-        const targetBefore = await $('#protected-prompt-thread').getText()
-        const contextBefore = await $('#protected-prompt-context-list').getText()
-        const restores: (() => Promise<void>)[] = []
+        const selectors = [
+          '#protected-prompt-thread',
+          '#protected-prompt-context-list > div:nth-child(2) dd',
+          '#protected-prompt-context-list > div:nth-child(3) dd',
+          '#protected-prompt-context-list > div:nth-child(4) dd',
+        ]
+        const originals = await evaluateProtectedOverlay(
+          dir,
+          'prompt',
+          `(() => {
+            const selectors = ${JSON.stringify(selectors)};
+            const elements = selectors.map((selector) => document.querySelector(selector));
+            if (elements.some((element) => !element)) throw new Error('Protected context is missing');
+            const originals = elements.map((element) => element.textContent ?? '');
+            elements.forEach((element, index) => {
+              element.textContent = index === 3
+                ? '4'.repeat(64)
+                : (element.textContent ?? '').replace(
+                    /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/gu,
+                    '1'.repeat(8) + '-1111-4111-8111-' + '1'.repeat(12),
+                  );
+            });
+            return originals;
+          })()`,
+          z.array(z.string()),
+        )
         try {
-          // Check actual target/run/message identity first. Pin only generated
-          // display values for repeatable references, then restore/recheck them
-          // before the real protected decision.
-          const uuid = /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/gu
-          restores.push(
-            await pinTextForCapture(
-              '#protected-prompt-thread',
-              uuid,
-              '11111111-1111-4111-8111-111111111111',
-            ),
+          const state = await captureProtectedOverlay(
+            dir,
+            'prompt',
+            'native-steering-protected-review.png',
           )
-          restores.push(
-            await pinTextForCapture(
-              '#protected-prompt-context-list > div:nth-child(2) dd',
-              uuid,
-              '22222222-2222-4222-8222-222222222222',
-            ),
+          assert.equal(state.title, 'Review the prompt Copse will send')
+          await evaluateProtectedOverlay(
+            dir,
+            'prompt',
+            `(() => {
+              const details = document.querySelector('.protected-details');
+              if (details) details.scrollTop = details.scrollHeight;
+              const context = document.querySelector('#protected-prompt-context');
+              if (context) context.scrollTop = context.scrollHeight;
+              return true;
+            })()`,
+            z.literal(true),
           )
-          restores.push(
-            await pinTextForCapture(
-              '#protected-prompt-context-list > div:nth-child(3) dd',
-              uuid,
-              '33333333-3333-4333-8333-333333333333',
-            ),
+          await captureProtectedOverlay(
+            dir,
+            'prompt',
+            'native-steering-protected-review-actions.png',
           )
-          restores.push(
-            await pinTextForCapture(
-              '#protected-prompt-context-list > div:nth-child(4) dd',
-              /^[a-f0-9]{64}$/u,
-              '4'.repeat(64),
-            ),
-          )
-          await browser.execute(() => {
-            if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-          })
-          await withCaptureFrame(async () => {
-            const top = await browser.execute(async () => {
-              window.scrollTo({ top: 0, behavior: 'instant' })
-              await new Promise<void>((resolve) =>
-                requestAnimationFrame(() => {
-                  resolve()
-                }),
-              )
-              const header = document
-                .querySelector('.protected-shell > header')
-                ?.getBoundingClientRect()
-              const target = document.querySelector('.protected-target')?.getBoundingClientRect()
-              if (!header || !target)
-                throw new Error('Protected prompt header or target is missing')
-              return {
-                viewport: { width: window.innerWidth, height: window.innerHeight },
-                scrollY: window.scrollY,
-                header: {
-                  top: header.top,
-                  right: header.right,
-                  bottom: header.bottom,
-                  left: header.left,
-                },
-                target: {
-                  top: target.top,
-                  right: target.right,
-                  bottom: target.bottom,
-                  left: target.left,
-                },
-              }
-            })
-            expect(top.viewport.width).toBeGreaterThanOrEqual(540)
-            expect(top.viewport.height).toBeGreaterThanOrEqual(450)
-            expect(top.scrollY).toBe(0)
-            expect(top.header.top).toBeGreaterThanOrEqual(0)
-            expect(top.header.left).toBeGreaterThanOrEqual(0)
-            expect(top.header.right).toBeLessThanOrEqual(top.viewport.width)
-            expect(top.header.bottom).toBeLessThanOrEqual(top.viewport.height)
-            expect(top.target.top).toBeGreaterThanOrEqual(top.header.bottom)
-            expect(top.target.left).toBeGreaterThanOrEqual(0)
-            expect(top.target.right).toBeLessThanOrEqual(top.viewport.width)
-            expect(top.target.bottom).toBeLessThanOrEqual(top.viewport.height)
-            await browser.saveScreenshot(
-              join(E2E_SCREENSHOT_DIR, 'native-steering-protected-review.png'),
-            )
-
-            // The window itself never scrolls: the header and the message with
-            // its buttons stay on screen, and only the details between them scroll.
-            const bottom = await browser.execute(async () => {
-              const details = document.querySelector<HTMLElement>('.protected-details')
-              if (details) details.scrollTop = details.scrollHeight
-              const context = document.getElementById('protected-prompt-context')
-              if (context) context.scrollTop = context.scrollHeight
-              await new Promise<void>((resolve) =>
-                requestAnimationFrame(() => {
-                  resolve()
-                }),
-              )
-              const actions = document.querySelector('.protected-actions')?.getBoundingClientRect()
-              if (!actions) throw new Error('Protected prompt actions are missing')
-              return {
-                viewport: { width: window.innerWidth, height: window.innerHeight },
-                pageScrollable:
-                  document.documentElement.scrollHeight > document.documentElement.clientHeight + 1,
-                scrollY: window.scrollY,
-                actions: {
-                  top: actions.top,
-                  right: actions.right,
-                  bottom: actions.bottom,
-                  left: actions.left,
-                },
-              }
-            })
-            expect(bottom.pageScrollable).toBe(false)
-            expect(bottom.scrollY).toBe(0)
-            expect(bottom.actions.top).toBeGreaterThanOrEqual(0)
-            expect(bottom.actions.left).toBeGreaterThanOrEqual(0)
-            expect(bottom.actions.right).toBeLessThanOrEqual(bottom.viewport.width)
-            expect(bottom.actions.bottom).toBeLessThanOrEqual(bottom.viewport.height)
-            await browser.saveScreenshot(
-              join(E2E_SCREENSHOT_DIR, 'native-steering-protected-review-actions.png'),
-            )
-          })
         } finally {
-          for (const restore of restores.reverse()) await restore()
+          await evaluateProtectedOverlay(
+            dir,
+            'prompt',
+            `(() => {
+              const selectors = ${JSON.stringify(selectors)};
+              const originals = ${JSON.stringify(originals)};
+              selectors.forEach((selector, index) => {
+                const element = document.querySelector(selector);
+                if (element) element.textContent = originals[index];
+              });
+              return true;
+            })()`,
+            z.literal(true),
+          )
         }
-        await expect($('#protected-prompt-thread')).toHaveText(targetBefore)
-        await expect($('#protected-prompt-context-list')).toHaveText(contextBefore)
-        await expect($('#protected-prompt-text')).toHaveValue(approved)
+        assert.equal(await protectedPromptValue(dir), approved)
       }
     }
-    await $(`#protected-prompt-${action}`).click()
-    await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 1, {
-      timeout: 10_000,
-    })
-    await browser.switchToWindow(main)
+    await clickProtectedPrompt(dir, action)
+    await waitForProtectedOverlay(dir, 'prompt', false)
   }
 
   async function queueNote(text: string, approved = text): Promise<void> {
@@ -552,21 +488,15 @@ describe('native parent steering through the real provider and IPC', function ()
     await browser.waitUntil(() => calls === 1, { timeout: 20_000 })
     await setComposerValue(STOP_NOTE)
     await submitComposer()
-    const main = await browser.getWindowHandle()
     const tid = await $('.chat-row.selected').getAttribute('data-thread-id')
     assert.ok(tid)
     await $('.conversation-queued .queued-steer').waitForDisplayed({ timeout: 10_000 })
     await $('.conversation-queued .queued-steer').click()
-    await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 2, {
-      timeout: 15_000,
-    })
+    await waitForProtectedOverlay(currentProtectedOverlayFixture(), 'prompt', true)
     // A real Stop IPC must close the main-owned pending review. No late response
     // can mint acceptance or enter a replacement run.
     await browser.execute((threadId) => window.api.agent.abort(threadId), tid)
-    await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 1, {
-      timeout: 10_000,
-    })
-    await browser.switchToWindow(main)
+    await waitForProtectedOverlay(currentProtectedOverlayFixture(), 'prompt', false)
     // waitForAgentIdle also requires an empty queue; this case must retain a held note.
     await expect($('.stop-btn')).not.toBeDisplayed({ wait: 30_000 })
     await expect($('.conversation-queued .queued-release')).toBeDisplayed()

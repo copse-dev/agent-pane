@@ -2078,6 +2078,7 @@ contextBridge.exposeInMainWorld('api', api)
 // `File.path` was removed in Electron 32; the renderer asks the preload instead.
 const filePathBridge: FilePathBridge = {
   pathForFile: (file: File) => webUtils.getPathForFile(file),
+  pickAttachment: () => ipcRenderer.invoke('files:pick-attachment'),
 }
 contextBridge.exposeInMainWorld('copseFiles', filePathBridge)
 

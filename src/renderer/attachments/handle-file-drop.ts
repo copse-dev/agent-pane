@@ -13,6 +13,7 @@ import {
 import { workspaceRelativePath } from '@shared/fs/workspace-path.ts'
 import { formatByteSize } from '@shared/file-bytes.ts'
 import { showToast } from '../views/toast.ts'
+import { protectedPickedPath } from './pick-attachment.ts'
 
 export const WORKSPACE_PATH_MIME = 'application/x-copse-panel-path'
 
@@ -122,7 +123,7 @@ function refuseOversizedPick(name: string, bytes: number): void {
 
 /** A dropped or picked file's on-disk path, or null for one with none (a pasted blob). */
 function diskPathOf(file: File): string | null {
-  const path = window.copseFiles?.pathForFile(file) ?? ''
+  const path = protectedPickedPath(file) ?? window.copseFiles?.pathForFile(file) ?? ''
   return path === '' ? null : path
 }
 
