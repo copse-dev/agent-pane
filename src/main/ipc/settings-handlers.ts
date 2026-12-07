@@ -105,6 +105,10 @@ import {
 } from '../services/providers/model-card-resolver.ts'
 import { invalidateCursorCloudModelsCache } from '../services/remote/cursor-cloud-models.ts'
 import { revokeProjectReadFolder } from '../services/security/project-read-grants.ts'
+import {
+  mobileConnectedWhileClosedDialog,
+  SCHEDULES_RUN_WHILE_CLOSED_DIALOG,
+} from '../native-dialog-options.ts'
 
 const SKILLS_RELOAD_KEYS = new Set([
   'skillsEnabled',
@@ -233,15 +237,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       return setSchedulesRunWhileClosed(on, {
         current: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
         confirm: async () => {
-          const { response } = await dialog.showMessageBox(win, {
-            type: 'warning',
-            buttons: ['Keep running', 'Cancel'],
-            defaultId: 1,
-            cancelId: 1,
-            message: 'Keep running schedules after Copse closes?',
-            detail:
-              'A background process stays on after you close Copse. Your enabled automations keep firing on time, using your API keys and changing your repositories while nobody is at this computer. Anything a run would ask you waits until you open Copse.',
-          })
+          const { response } = await dialog.showMessageBox(win, SCHEDULES_RUN_WHILE_CLOSED_DIALOG)
           return response === 0
         },
         save: (value) => setSetting(SCHEDULES_RUN_WHILE_CLOSED_SETTING, value),
@@ -259,14 +255,10 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       return setMobileConnectedWhileClosed(on, {
         current: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
         confirm: async () => {
-          const { response } = await dialog.showMessageBox(win, {
-            type: 'warning',
-            buttons: ['Keep connected', 'Cancel'],
-            defaultId: 1,
-            cancelId: 1,
-            message: 'Keep your phones connected after Copse closes?',
-            detail: `A background process stays on after you close Copse and keeps serving the phones and browsers you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns or start new threads with their own worktree and branch, and approve commands on this computer while nobody is at it.${process.platform === 'linux' ? ' Closing the window then quits Copse, unless something still needs it open.' : ''}`,
-          })
+          const { response } = await dialog.showMessageBox(
+            win,
+            mobileConnectedWhileClosedDialog(process.platform),
+          )
           return response === 0
         },
         save: (value) => setSetting(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, value),

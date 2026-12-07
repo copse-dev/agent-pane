@@ -157,6 +157,10 @@ async function serveProfile(
   // turn asks here, and the turn's handler puts the question to the window.
   initSshAskpassServer(join(userDataPath, 'turn-host'))
   const runtime = await bootWorkerRuntime(log)
+  // Its turns' background tasks are recorded here, apart from the app's
+  // (desktop-shell-client.md, step 2), before anything asks for the supervisor.
+  const { useTurnHostTaskStore } = await import('../supervisor/task-supervisor.ts')
+  useTurnHostTaskStore()
   const [
     { getWorkspaceRoot, rereadPersistedWorkspaceRoot },
     { initSkillsRegistry },
@@ -234,7 +238,14 @@ async function serveProfile(
     // signed in there, found or installed as the app finds it over SSH.
     capabilities: (): ReturnType<typeof turnHostCapabilities> =>
       turnHostCapabilities({ externalAgents: true }),
-    ...(relay === undefined ? {} : { inferenceRelay: relay }),
+    ...(relay === undefined
+      ? {}
+      : {
+          inferenceRelay: relay,
+          // An SSH host's turns keep their commands in the foreground for now.
+          backgroundCommandsRefused:
+            'Background commands do not run on an SSH host yet, so this one was stopped. Run it in the foreground instead.',
+        }),
     onIdle: (): void => {
       done.resolve(undefined)
     },
@@ -272,14 +283,23 @@ async function serveProfile(
   forward = (store, changes): void => {
     host.storeWrite(store, changes)
   }
-  // Background commands: their task records are the app's (H7); their
-  // completion wakes run here, where the command's turn ran.
-  const [{ installBackgroundProcessSupervisor }, { setBackgroundCompletionWakeHandler }] =
-    await Promise.all([
-      import('../exec/supervised-background-process.ts'),
-      import('../exec/background-completion-wake.ts'),
-    ])
-  installBackgroundProcessSupervisor(host.tasks)
+  // Background commands: their handles, task records and completion wakes
+  // are all here, where the command's turn ran (desktop-shell-client.md,
+  // step 2); the app reads and cancels the tasks over the line.
+  const [
+    { installBackgroundProcessSupervisor },
+    { setBackgroundCompletionWakeHandler },
+    { setDiffAcceptanceHandler },
+  ] = await Promise.all([
+    import('../exec/supervised-background-process.ts'),
+    import('../exec/background-completion-wake.ts'),
+    import('../diff-acceptance-wake.ts'),
+  ])
+  installBackgroundProcessSupervisor(host.tasks.background)
+  // Tasks a host before this one left running: their commands went with it.
+  void host.tasks.start().catch((error: unknown) => {
+    log(`could not load the background tasks: ${String(error)}`)
+  })
   const { setLateCommandPhaseRecorder } = await import('../exec/command-phase.ts')
   setLateCommandPhaseRecorder((owner, toolCallId, phase) =>
     host.updateCommandPhase(owner, toolCallId, phase).catch((error: unknown) => {
@@ -287,9 +307,17 @@ async function serveProfile(
     }),
   )
   setBackgroundCompletionWakeHandler((request) => host.runWake(request))
+  // An edit a host turn staged, accepted in the window: its turn goes on here.
+  setDiffAcceptanceHandler({
+    waitForIdle: (owner) => host.waitForThreadIdle(owner.projectId, owner.threadId),
+    wake: (acceptance) => host.runDiffAcceptance(acceptance),
+  })
   // Prompts to other threads (a subthread start), which the app's window submits.
   const { setThreadPromptSender } = await import('../thread-prompts.ts')
-  setThreadPromptSender((command, signal) => host.threadPrompt(command, signal))
+  setThreadPromptSender(
+    (command, signal) => host.threadPrompt(command, signal),
+    () => host.threadPromptRefusal(),
+  )
   // Nested instruction activations, which the app's Settings → Sources shows.
   const { setNestedActivationSink } = await import('../project-instructions.ts')
   setNestedActivationSink((projectKey, threadId, names) => {

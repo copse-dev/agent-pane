@@ -36,7 +36,7 @@ import {
  *
  * The first case runs turns in the host (`turnsRunInHost`), so the scripted
  * scenario installed before the quit is the host's to claim. The second runs
- * them in the app, as most users have it: the quit starts the host for the
+ * them in the app, with the switch off: the quit starts the host for the
  * phone, and the phone's turn and its approval run there, with its scenario
  * seeded through `COPSE_E2E_HOST_SCENARIOS`.
  *

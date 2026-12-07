@@ -3,11 +3,19 @@ import { randomUUID } from 'node:crypto'
 import { describe, it } from 'node:test'
 import type { Thread } from '@shared/types/thread.ts'
 import type { HostDispatchRecord } from './host-dispatch-record.ts'
-import type { AppToHost, HostToApp, TurnHostConnection } from './turn-host-protocol.ts'
+import {
+  TURN_HOST_PROTOCOL,
+  type AppToHost,
+  type HostToApp,
+  type TurnHostConnection,
+} from './turn-host-protocol.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
+import type { LocalLineFailure } from '../local-socket.ts'
 import { createAutomationBudget } from '../automations/automation-budget.ts'
 import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
+import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 
 /** What main's protected review decided, for a prompt with no history or plan. */
 const reviewed = (content: string): ReviewedTurn => ({ content, history: [], plan: null })
@@ -34,11 +42,14 @@ class FakeHost {
   connections = 0
   reachable = true
   pid = 4242
+  version = VERSION
+  protocol = TURN_HOST_PROTOCOL
   capabilities: WorkerCapabilities | undefined = {
     roles: ['turns'],
     models: { chatgptPlan: false, externalAgents: false, remoteAgents: false },
     pluginRuntimes: false,
     sandbox: true,
+    browserTools: false,
   }
   respond: (message: AppToHost, reply: (message: HostToApp) => void) => void = () => undefined
   /** Ends its answer to `attach` with `attached`, as a host does. */
@@ -46,8 +57,13 @@ class FakeHost {
   private current: { onClose: () => void; open: boolean } | null = null
   private listener: ((message: HostToApp) => void) | null = null
 
-  connect: TurnHostLinkDependencies['connect'] = (onMessage, onClose) => {
-    if (!this.reachable) return Promise.resolve(null)
+  /** Why a connect finds nothing while it is unreachable. */
+  failure: LocalLineFailure = 'nobody-listening'
+  connect: TurnHostLinkDependencies['connect'] = (onMessage, onClose, onFailed) => {
+    if (!this.reachable) {
+      onFailed?.(this.failure)
+      return Promise.resolve(null)
+    }
     this.connections += 1
     const line = { onClose, open: true }
     this.current = line
@@ -60,8 +76,8 @@ class FakeHost {
           queueMicrotask(() => {
             onMessage({
               t: 'hello',
-              version: VERSION,
-              protocol: 2,
+              version: this.version,
+              protocol: this.protocol,
               pid: this.pid,
               capabilities: this.capabilities,
             })
@@ -126,7 +142,12 @@ function link(
 }
 
 /** A turn on Copse's own loop that needs nothing beyond it. */
-const PLAIN: TurnNeeds = { model: 'claude-sonnet-4-6', pluginRuntimes: false, sandbox: false }
+const PLAIN: TurnNeeds = {
+  model: 'claude-sonnet-4-6',
+  pluginRuntimes: false,
+  sandbox: false,
+  browserTools: false,
+}
 
 const dispatched = (host: FakeHost): number => host.sent.filter((m) => m.t === 'dispatch').length
 
@@ -151,6 +172,7 @@ describe('TurnHostLink', () => {
       models: { chatgptPlan: false, externalAgents: true, remoteAgents: false },
       pluginRuntimes: false,
       sandbox: true,
+      browserTools: false,
     }
     host.respond = (message, reply): void => {
       if (message.t !== 'dispatch') return
@@ -165,7 +187,12 @@ describe('TurnHostLink', () => {
         return Promise.resolve(idleHere)
       },
     })
-    const acp: TurnNeeds = { model: 'acp:codex', pluginRuntimes: false, sandbox: false }
+    const acp: TurnNeeds = {
+      model: 'acp:codex',
+      pluginRuntimes: false,
+      sandbox: false,
+      browserTools: false,
+    }
     // Still at work here (a turn it started itself): the turn stays here too.
     assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), acp), 'app')
     assert.equal(dispatched(host), 0)
@@ -193,6 +220,7 @@ describe('TurnHostLink', () => {
       models: { chatgptPlan: false, externalAgents: true, remoteAgents: false },
       pluginRuntimes: false,
       sandbox: true,
+      browserTools: false,
     }
     let busy = false
     host.respond = (message, reply): void => {
@@ -255,7 +283,12 @@ describe('TurnHostLink', () => {
     }
     const logged: string[] = []
     const { link: line } = link(host, { log: (entry) => logged.push(entry) })
-    const plain: TurnNeeds = { model: 'claude-sonnet-4-6', pluginRuntimes: false, sandbox: true }
+    const plain: TurnNeeds = {
+      model: 'claude-sonnet-4-6',
+      pluginRuntimes: false,
+      sandbox: true,
+      browserTools: false,
+    }
     assert.equal(
       await line.run('p1', 't1', 'Hello', reviewed('Hello'), { ...plain, pluginRuntimes: true }),
       'app',
@@ -297,7 +330,12 @@ describe('TurnHostLink', () => {
     const host = new FakeHost()
     host.capabilities = undefined
     const { link: line } = link(host)
-    const needs: TurnNeeds = { model: undefined, pluginRuntimes: false, sandbox: false }
+    const needs: TurnNeeds = {
+      model: undefined,
+      pluginRuntimes: false,
+      sandbox: false,
+      browserTools: false,
+    }
     assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), needs), 'app')
     assert.equal(dispatched(host), 0)
   })
@@ -759,6 +797,46 @@ describe('TurnHostLink', () => {
     )
   })
 
+  it('asks a host of another version, still on the line, about its own commands', async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'process') reply({ t: 'process-result', id: message.id, ok: true })
+    }
+    // An update: the host still running is the old version, retiring.
+    const { link: line } = link(host, { version: '2.0.0' })
+    assert.equal(await line.ensureConnected(), false)
+    const owner = { projectId: 'p1', threadId: 't1' }
+    assert.equal((await line.process('alive', 'proc-1', owner))?.ok, true)
+  })
+
+  it('says when a host of another version has left the line, and only then', async () => {
+    const older = new FakeHost()
+    const { link: line } = link(older, { version: '2.0.0' })
+    let gone = 0
+    line.whenOlderHostGone(() => (gone += 1))
+    assert.equal(await line.ensureConnected(), false)
+    older.drop()
+    assert.equal(gone, 1, 'the retired host left: time to reach a host of this version')
+
+    const same = new FakeHost()
+    const { link: other } = link(same)
+    other.whenOlderHostGone(() => (gone += 1))
+    assert.ok(await other.ensureConnected())
+    same.drop()
+    assert.equal(gone, 1, 'a host of this version dropping is not that')
+  })
+
+  it('asks a host that speaks another line nothing', async () => {
+    const host = new FakeHost()
+    host.protocol = TURN_HOST_PROTOCOL - 1
+    host.respond = (message, reply): void => {
+      if (message.t === 'process') reply({ t: 'process-result', id: message.id, ok: true })
+    }
+    const { link: line } = link(host, { version: '2.0.0' })
+    assert.equal(await line.ensureConnected(), false)
+    assert.equal(await line.process('alive', 'proc-1', { projectId: 'p1', threadId: 't1' }), null)
+  })
+
   it("leaves a host turn's question with the host when no window can answer it", async () => {
     const host = new FakeHost()
     let asked = 0
@@ -904,6 +982,49 @@ describe('TurnHostLink', () => {
     assert.deepEqual(submitted, ['Check the build.'])
   })
 
+  it('puts a prompt to the window only once the writes the host made before it are saved', async () => {
+    const host = new FakeHost()
+    const order: string[] = []
+    let finishWrite: () => void = () => undefined
+    const { link: line } = link(host, {
+      applyStoreWrite: () =>
+        new Promise<void>((resolve) => {
+          order.push('write started')
+          finishWrite = (): void => {
+            order.push('write saved')
+            resolve()
+          }
+        }),
+      sendThreadPrompt: (command) => {
+        order.push(`asked ${command.text}`)
+        return Promise.resolve({ ok: true, queued: false })
+      },
+    })
+    assert.ok(await line.ensureConnected())
+    const prompt = (id: string, text: string) =>
+      ({
+        t: 'thread-prompt',
+        id,
+        projectId: 'p1',
+        threadId: 't1',
+        command: { sourceThreadId: 't1', projectId: 'p1', thread: childThread, text },
+      }) as const
+    // A subthread's owner record, then the prompt that the window checks against it.
+    host.say({ t: 'store-write', store: 'settings', changes: [{ key: 'k', value: 1 }] })
+    host.say(prompt('q1', 'first'))
+    // One the host takes down before it was asked is never asked.
+    host.say(prompt('q2', 'withdrawn'))
+    // A window that attached meanwhile has the host replay both: still one each.
+    host.say(prompt('q1', 'first'))
+    host.say(prompt('q2', 'withdrawn'))
+    host.say({ t: 'approval-cancel', id: 'q2' })
+    await settle()
+    assert.deepEqual(order, ['write started'])
+    finishWrite()
+    await settle()
+    assert.deepEqual(order, ['write started', 'write saved', 'asked first'])
+  })
+
   it("mirrors a host turn's live command output to the terminal pane", async () => {
     const host = new FakeHost()
     const output: Array<[string, string | null]> = []
@@ -991,6 +1112,441 @@ describe('TurnHostLink', () => {
     )
   })
 })
+
+/** The host's background tasks (`desktop-shell-client.md`, step 2), as the app reads them. */
+describe("TurnHostLink and the host's background tasks", () => {
+  const running = {
+    taskId: 'task-1',
+    projectId: 'p1',
+    threadId: 't1',
+    handler: 'shell_process',
+    provenance: 'agent',
+    state: 'running',
+    createdAt: 1,
+    updatedAt: 1,
+    trigger: { kind: 'immediate' },
+    permissionSnapshot: {
+      capturedAt: 1,
+      autoRunSandboxCommands: true,
+      projectSandboxEnabled: false,
+    },
+    reapproveOnWake: true,
+    concurrencyClass: 'shell_process',
+    attempt: 1,
+    maxAttempts: 1,
+  } as const
+
+  it("hands the host's tasks on, and cancels one over the line", async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'attach') reply({ t: 'tasks', tasks: [running] })
+      if (message.t === 'task-op')
+        reply({ t: 'task-op-answer', id: message.id, task: { ...running, state: 'cancelled' } })
+    }
+    const snapshots: string[][] = []
+    const changes: string[] = []
+    const lost: (number | null)[] = []
+    const { link: line } = link(host, {
+      onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
+      onHostTask: (task) => changes.push(`${task.taskId} ${task.state}`),
+      onHostTasksLost: (hostPid) => lost.push(hostPid),
+    })
+    assert.equal(await line.ensureConnected(), true)
+    assert.deepEqual(snapshots, [['task-1']])
+    host.say({ t: 'task', task: { ...running, state: 'completed' } })
+    assert.deepEqual(changes, ['task-1 completed'])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+    const asked = host.sent.find((message) => message.t === 'task-op')
+    assert.deepEqual(asked, {
+      t: 'task-op',
+      id: 'op-1',
+      op: 'cancel',
+      projectId: 'p1',
+      taskId: 'task-1',
+    })
+    // A line that drops says so, with the host that was on it, and leaves
+    // nothing the window could cancel.
+    assert.deepEqual(lost, [])
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(lost, [4242])
+    assert.deepEqual(snapshots, [['task-1']])
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null, 'no line')
+
+    // Reaching the host again, without starting one, brings its tasks back.
+    assert.equal(await line.reachTasks(), 'tasks')
+    assert.deepEqual(snapshots, [['task-1'], ['task-1']])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+  })
+
+  it('cancels through a retiring host of another version that sent its tasks', async () => {
+    const host = new FakeHost()
+    host.version = '0.0.1-older'
+    host.answersAttach = false
+    let sendsTasks = true
+    host.respond = (message, reply): void => {
+      if (message.t === 'attach') {
+        if (sendsTasks) reply({ t: 'tasks', tasks: [running] })
+        reply({ t: 'attached' })
+      }
+      if (message.t === 'task-op')
+        reply({ t: 'task-op-answer', id: message.id, task: { ...running, state: 'cancelled' } })
+    }
+    const snapshots: string[][] = []
+    const { link: line } = link(host, {
+      onHostTasks: (tasks) => snapshots.push(tasks.map((task) => task.taskId)),
+    })
+    assert.equal(await line.ensureConnected(), false, 'it takes no turns')
+    assert.equal(await line.reachTasks(), 'tasks')
+    assert.deepEqual(snapshots, [['task-1']])
+    assert.equal((await line.taskOp('cancel', 'p1', 'task-1'))?.state, 'cancelled')
+
+    // One that never sent tasks is asked nothing it may not know.
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    sendsTasks = false
+    assert.equal(await line.reachTasks(), 'no-tasks')
+    const asked = host.sent.filter((message) => message.t === 'task-op').length
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null)
+    assert.equal(host.sent.filter((message) => message.t === 'task-op').length, asked)
+
+    // Nothing listening at all: no host runs.
+    host.drop()
+    await new Promise((resolve) => setImmediate(resolve))
+    host.reachable = false
+    assert.equal(await line.reachTasks(), 'no-host')
+    // A connect that failed otherwise, as on a full backlog, says nothing of a host.
+    host.failure = 'error'
+    assert.equal(await line.reachTasks(), 'no-tasks')
+  })
+
+  it('answers null for a task op with no host, or when the line drops first', async () => {
+    const host = new FakeHost()
+    const { link: line } = link(host)
+    assert.equal(await line.taskOp('cancel', 'p1', 'task-1'), null, 'no host on the line')
+    assert.equal(await line.ensureConnected(), true)
+    const asked = line.taskOp('cancel', 'p1', 'task-1')
+    host.drop()
+    assert.equal(await asked, null)
+  })
+})
+
+/**
+ * A client-only app (`docs/plans/desktop-shell-client.md`, step 1) has no
+ * `app` placement: every way a turn would come back to main is a refusal the
+ * window shows, and nothing the host was sent is sent twice.
+ */
+describe('TurnHostLink in a client-only app', () => {
+  const clientLink = (
+    host: FakeHost,
+    overrides: Partial<TurnHostLinkDependencies> = {},
+  ): ReturnType<typeof link> => link(host, { clientOnly: true, ...overrides })
+
+  /** The run is refused in the window, with words that match `reason`. */
+  async function refused(placement: Promise<unknown>, reason: RegExp): Promise<void> {
+    await assert.rejects(placement, (error: unknown) => {
+      assert.ok(error instanceof TurnRefusedInWindow)
+      assert.match(error.message, reason)
+      assert.doesNotMatch(error.message, /harness|capabilit/i)
+      return true
+    })
+  }
+
+  /** Refused for what the window lacks: open it in the app. */
+  const CANNOT =
+    /^This chat can't run from this window yet.*Open it in the Copse app to continue\.$/
+
+  /** Refused because it never started: send it again. */
+  const SEND_AGAIN = /^This message didn't run: .*\. Send it again\.$/
+
+  const acceptsAndEnds = (host: FakeHost): void => {
+    host.respond = (message, reply): void => {
+      if (message.t !== 'dispatch') return
+      reply({ t: 'accepted', id: message.id, threadId: message.threadId })
+      reply({ t: 'ended', id: message.id, threadId: message.threadId })
+    }
+  }
+
+  it('runs a turn the host takes in the host', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const { link: line } = clientLink(host)
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
+  })
+
+  it('tells the host at every attach that it sends no prompt to another thread', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const { link: line } = clientLink(host)
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
+    line
+      .subscribe(
+        't1',
+        () => undefined,
+        () => undefined,
+      )
+      ?.send({ t: 'attach' })
+    const attaches = host.sent.filter((m) => m.t === 'attach')
+    assert.equal(attaches.length, 2)
+    for (const attach of attaches) assert.deepEqual(attach, { t: 'attach', threadPrompts: false })
+    // An app that runs turns itself leaves the field out, as an older app does.
+    const appHost = new FakeHost()
+    acceptsAndEnds(appHost)
+    const { link: appLine } = link(appHost)
+    assert.equal(await appLine.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
+    assert.deepEqual(
+      appHost.sent.filter((m) => m.t === 'attach'),
+      [{ t: 'attach' }],
+    )
+  })
+
+  it('waits for the launch to start the host rather than refusing a turn sent before', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const booted = Promise.withResolvers<undefined>()
+    let up = false
+    let askedWhileBooting = 0
+    const { link: line } = clientLink(host, {
+      connect: (onMessage, onClose) => {
+        if (!up) askedWhileBooting += 1
+        return host.connect(onMessage, onClose)
+      },
+    })
+    line.startingHost(booted.promise)
+    const placed = line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN)
+    await settle()
+    up = true
+    booted.resolve(undefined)
+    assert.equal(await placed, 'host')
+    assert.equal(askedWhileBooting, 0, 'the turn waited for the host to start')
+    assert.equal(dispatched(host), 1)
+  })
+
+  it('starts a host that went away for the next turn rather than refusing it', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const { link: line } = clientLink(host)
+    let starts = 0
+    line.restartHostWith(() => {
+      starts += 1
+      host.reachable = true
+      return line.ensureConnected()
+    })
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), 'host')
+    assert.equal(starts, 0, 'a host that answers is not started again')
+    host.reachable = false
+    host.drop()
+    assert.equal(line.ready, false)
+    assert.equal(await line.run('p1', 't2', 'Again', reviewed('Again'), PLAIN), 'host')
+    assert.equal(starts, 1)
+    assert.equal(dispatched(host), 2)
+  })
+
+  it('starts a gone host once for turns sent together', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    host.reachable = false
+    let ids = 0
+    const { link: line } = clientLink(host, { createId: () => `op-${String((ids += 1))}` })
+    let starts = 0
+    line.restartHostWith(() => {
+      starts += 1
+      host.reachable = true
+      return line.ensureConnected()
+    })
+    const placed = await Promise.all([
+      line.run('p1', 't1', 'One', reviewed('One'), PLAIN),
+      line.run('p1', 't2', 'Two', reviewed('Two'), PLAIN),
+    ])
+    assert.deepEqual(placed, ['host', 'host'])
+    assert.equal(starts, 1)
+  })
+
+  it('refuses a turn when the host it starts again does not answer', async () => {
+    const host = new FakeHost()
+    host.reachable = false
+    const { link: line } = clientLink(host)
+    let starts = 0
+    line.restartHostWith(() => {
+      starts += 1
+      return Promise.resolve(false)
+    })
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), CANNOT)
+    assert.equal(starts, 1)
+  })
+
+  it('refuses a turn the host refused', async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'dispatch')
+        reply({ t: 'refused', id: message.id, threadId: message.threadId, reason: 'no' })
+    }
+    const { link: line } = clientLink(host)
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), CANNOT)
+    assert.equal(dispatched(host), 1)
+    assert.deepEqual(line.runningThreadIds(), [])
+  })
+
+  it('says a thread another turn holds is busy, so the window queues the prompt', async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'dispatch')
+        reply({
+          t: 'refused',
+          id: message.id,
+          threadId: message.threadId,
+          reason: 'another process holds the thread',
+          code: 'thread-busy',
+        })
+    }
+    const { link: line } = clientLink(host)
+    await assert.rejects(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), (error) => {
+      assert.ok(error instanceof AgentTurnBusyError)
+      return true
+    })
+  })
+
+  it('asks to send again a turn whose answer was lost and the host then says it refused', async () => {
+    const host = new FakeHost()
+    host.respond = (message, reply): void => {
+      if (message.t === 'dispatch') {
+        // The line drops before the host's answer arrives.
+        queueMicrotask(() => {
+          host.drop()
+        })
+      }
+      if (message.t === 'status') reply({ t: 'status', id: message.id, state: 'refused' })
+    }
+    const { link: line } = clientLink(host)
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN), SEND_AGAIN)
+    assert.equal(dispatched(host), 1, 'asked again, not sent again')
+    assert.equal(host.connections, 2)
+  })
+
+  it('follows a turn whose answer was lost while the host still runs it', async () => {
+    const host = new FakeHost()
+    const asked = Promise.withResolvers<() => void>()
+    host.respond = (message, reply): void => {
+      if (message.t === 'dispatch') {
+        queueMicrotask(() => {
+          host.drop()
+        })
+      }
+      if (message.t === 'status') {
+        reply({ t: 'status', id: message.id, state: 'running' })
+        asked.resolve(() => {
+          reply({ t: 'ended', id: message.id, threadId: 't1' })
+        })
+      }
+    }
+    const followed = Promise.withResolvers<string>()
+    const { link: line } = clientLink(host, {
+      onThreadTaken: (_projectId, threadId) => {
+        followed.resolve(threadId)
+      },
+    })
+    const placed = line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN)
+    const endTurn = await asked.promise
+    assert.equal(await followed.promise, 't1')
+    endTurn()
+    assert.equal(await placed, 'host')
+  })
+
+  it('asks to send again a turn a dead host never claimed', async () => {
+    const host = new FakeHost()
+    host.respond = (message): void => {
+      if (message.t !== 'dispatch') return
+      queueMicrotask(() => {
+        host.reachable = false
+        host.drop()
+      })
+    }
+    const { link: line } = clientLink(host, { isAlive: () => false })
+    await refused(
+      line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN),
+      /background process that runs chats stopped before it started\. Send it again\.$/,
+    )
+  })
+
+  it('refuses a turn when no host answers', async () => {
+    const host = new FakeHost()
+    host.reachable = false
+    const { link: line } = clientLink(host)
+    await refused(
+      line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN),
+      /background process that runs chats is not answering/,
+    )
+    assert.equal(dispatched(host), 0)
+  })
+
+  it('refuses a turn when the host is of another version', async () => {
+    const host = new FakeHost()
+    const { link: line } = clientLink(host, { version: '2.0.0' })
+    await refused(
+      line.run('p1', 't1', 'Hello', reviewed('Hello'), PLAIN),
+      /from another version of Copse/,
+    )
+    assert.equal(dispatched(host), 0)
+  })
+
+  it('refuses a turn on a model the host cannot run, naming the model as the picker does', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const { link: line } = clientLink(host)
+    const chatgpt: TurnNeeds = { ...PLAIN, model: 'chatgpt-plan:gpt-5.5' }
+    await refused(line.run('p1', 't1', 'Hello', reviewed('Hello'), chatgpt), CANNOT)
+    await refused(
+      line.run('p1', 't1', 'Hello', reviewed('Hello'), chatgpt),
+      /its model, [^,]*ChatGPT plan, signs in with ChatGPT/,
+    )
+    await refused(
+      line.run('p1', 't1', 'Hello', reviewed('Hello'), { ...PLAIN, pluginRuntimes: true }),
+      /a plugin with its own tools is on/,
+    )
+    assert.equal(dispatched(host), 0)
+  })
+
+  it("refuses a turn that may use the agent's browser when the host has none", async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const browser: TurnNeeds = { ...PLAIN, browserTools: true }
+    const { link: line } = clientLink(host)
+    await refused(
+      line.run('p1', 't1', 'Hello', reviewed('Hello'), browser),
+      /the agent's browser is on/,
+    )
+    assert.equal(dispatched(host), 0)
+    // A host that says it has the browser takes it.
+    host.drop()
+    host.capabilities = { ...NO_BROWSER_HOST, browserTools: true }
+    assert.equal(await line.run('p1', 't1', 'Hello', reviewed('Hello'), browser), 'host')
+    // The app that can run the turn itself sends it as before.
+    const { link: app } = link(host)
+    host.capabilities = NO_BROWSER_HOST
+    assert.equal(await app.run('p1', 't2', 'Hello', reviewed('Hello'), browser), 'host')
+  })
+
+  it('refuses a thread with a model allowance rather than keeping it in the app', async () => {
+    const host = new FakeHost()
+    acceptsAndEnds(host)
+    const threadId = randomUUID()
+    await createAutomationBudget('turn-host-link-tests', threadId, 1)
+    const { link: line } = clientLink(host)
+    await refused(
+      line.run('turn-host-link-tests', threadId, 'Hello', reviewed('Hello'), PLAIN),
+      /it has a model allowance/,
+    )
+    assert.equal(dispatched(host), 0)
+  })
+})
+
+const NO_BROWSER_HOST: WorkerCapabilities = {
+  roles: ['turns'],
+  models: { chatgptPlan: false, externalAgents: false, remoteAgents: false },
+  pluginRuntimes: false,
+  sandbox: true,
+  browserTools: false,
+}
 
 /** Lets the link's saves and acknowledgements run to the end. */
 async function settle(): Promise<void> {

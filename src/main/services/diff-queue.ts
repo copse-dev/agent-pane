@@ -271,6 +271,41 @@ function activeStagedDiffResolver(): StagedDiffResolver | null {
 }
 
 /**
+ * A reviewer for staged entries that does not hold the turn: the tool reports
+ * the change as staged, as it does for the window's own diff panel, and the
+ * reviewer settles it later with `decide` (the turn host, whose window is in
+ * another process). `decide` applies or drops the entry, unless the agent has
+ * staged the path again since, and says what became of it.
+ */
+export type StagedDiffReviewer = (
+  entry: QueueEntry,
+  decide: (approved: boolean) => Promise<string>,
+) => void
+
+const scopedStagedDiffReviewer = new AsyncLocalStorage<StagedDiffReviewer>()
+
+export function runWithStagedDiffReviewer<T>(reviewer: StagedDiffReviewer, fn: () => T): T {
+  return scopedStagedDiffReviewer.run(reviewer, fn)
+}
+
+/**
+ * Settle a just-staged entry other than through the window's own diff panel:
+ * inline through a {@link StagedDiffResolver}, or later through a
+ * {@link StagedDiffReviewer}. Null when neither is set, and the panel decides.
+ */
+function settleStagedEntry(path: string): Promise<string> | null {
+  if (activeStagedDiffResolver()) return resolveStagedEntry(path)
+  const reviewer = scopedStagedDiffReviewer.getStore()
+  if (!reviewer) return null
+  const owner = requireThreadExecutionOwner()
+  const entry = stateFor(owner).queue.find((e) => e.path === path)
+  if (!entry) return null
+  const staged = cloneEntry(entry)
+  reviewer(cloneEntry(staged), (approved) => decideStagedEntry(owner, staged, approved))
+  return null
+}
+
+/**
  * Decide a just-staged entry through {@link stagedDiffResolver} and apply or drop
  * it immediately, returning the message the calling tool should report. Used in
  * headless mode where there is no renderer to approve via IPC.
@@ -288,6 +323,43 @@ async function resolveStagedEntry(path: string): Promise<string> {
   } catch {
     approved = false
   }
+  return applyStagedDecision(state, owner, entry, approved)
+}
+
+/** A reviewer's decision on the entry it was shown, if that is still the one staged. */
+async function decideStagedEntry(
+  owner: ThreadExecutionOwner,
+  staged: QueueEntry,
+  approved: boolean,
+): Promise<string> {
+  const state = stateFor(owner)
+  const entry = state.queue.find((e) => e.path === staged.path)
+  if (
+    !entry ||
+    entry.after !== staged.after ||
+    entry.op !== staged.op ||
+    entry.renameTo !== staged.renameTo
+  )
+    return `The change to ${staged.path} was staged again since; this decision is over.`
+  // As an approval in the app's own diff panel does: the turn that staged it
+  // is woken to go on from the accepted change.
+  const turnTreeId = acceptanceEpoch(state, entry)
+  const outcome = await applyStagedDecision(state, owner, entry, approved)
+  if (approved && state.recentDecisions[0]?.status === 'approved') {
+    const accepted = new Map<string, string[]>()
+    collectAcceptance(accepted, entry, turnTreeId)
+    notifyDiffAcceptance(owner, accepted)
+  }
+  return outcome
+}
+
+async function applyStagedDecision(
+  state: DiffQueueState,
+  owner: ThreadExecutionOwner,
+  entry: QueueEntry,
+  approved: boolean,
+): Promise<string> {
+  const path = entry.path
   if (!approved) {
     recordDecision(state, owner, { path, status: 'rejected' })
     removeEntry(state, owner, path)
@@ -1454,7 +1526,8 @@ export function stageDiff(
   broadcastQueue(state, owner)
   // Headless host (e.g. ACP): resolve the staged entry inline instead of waiting
   // for a renderer that will never answer.
-  if (activeStagedDiffResolver()) return resolveStagedEntry(path)
+  const settled = settleStagedEntry(path)
+  if (settled) return settled
   return Promise.resolve(
     `${hadPending ? 'Updated pending staged diff' : 'Diff staged'} for ${path}. The file on disk is NOT changed until the user approves it in the diff panel. Shell commands, git, and read_file still see the old on-disk content. Use staged_diffs/read_staged_diff to inspect pending proposed changes, or ask the user to approve before validating.`,
   )
@@ -1635,7 +1708,8 @@ function stageFileOp(request: FileOpRequest): Promise<string> {
     entry.language,
   )
   broadcastQueue(state, owner)
-  if (activeStagedDiffResolver()) return resolveStagedEntry(entry.path)
+  const settled = settleStagedEntry(entry.path)
+  if (settled) return settled
   return Promise.resolve(
     `${stagedFileOpVerb(entry)} staged. Approve or reject in the diff panel — nothing changes on disk until accepted.`,
   )

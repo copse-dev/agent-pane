@@ -14,6 +14,10 @@
 # needs a new shim, a dependency that arrives through the lockfile. src/main
 # is deliberately NOT in the filter; it is touched by most pull requests, and
 # a job that runs on most pull requests is the thing this is trying not to be.
+# The exceptions are main's entry, the profile lock, the turn host and what the
+# client-lock gate below imports: it runs the host the sidecar starts on plain
+# Node and the Electron app beside it, so a change to any of them can break the
+# shell without touching anything else listed.
 #
 # The Rust shell is not built here either. That compiles Servo and takes the
 # better part of an hour; what this covers is the JavaScript half — the
@@ -37,9 +41,21 @@ on:
       - scripts/main-bundles.mts
       - scripts/main-externals.mts
       - scripts/smoke-sidecar.mts
+      - src/main/index.ts
+      - src/main/profile-lock.ts
+      - src/main/services/exec/subprocess-kill.ts
+      - src/main/services/storage/copse-paths.ts
+      - src/main/services/turn-host/**
       - src/preload/**
       - src/shared/tauri/**
       - src/sidecar/**
+      - tests/e2e/helpers/e2e-env.ts
+      - tests/e2e/helpers/electron-executable.ts
+      - tests/e2e/helpers/headless-sidecar.ts
+      - tests/e2e/helpers/mock-scenario.ts
+      - tests/e2e/helpers/seed-config.ts
+      - tests/e2e/helpers/turn-host-processes.ts
+      - tests/e2e/sidecar-client-lock.e2e.ts
   pull_request:
     paths:
       - .github/workflows/servo-mode.yml
@@ -50,9 +66,21 @@ on:
       - scripts/main-bundles.mts
       - scripts/main-externals.mts
       - scripts/smoke-sidecar.mts
+      - src/main/index.ts
+      - src/main/profile-lock.ts
+      - src/main/services/exec/subprocess-kill.ts
+      - src/main/services/storage/copse-paths.ts
+      - src/main/services/turn-host/**
       - src/preload/**
       - src/shared/tauri/**
       - src/sidecar/**
+      - tests/e2e/helpers/e2e-env.ts
+      - tests/e2e/helpers/electron-executable.ts
+      - tests/e2e/helpers/headless-sidecar.ts
+      - tests/e2e/helpers/mock-scenario.ts
+      - tests/e2e/helpers/seed-config.ts
+      - tests/e2e/helpers/turn-host-processes.ts
+      - tests/e2e/sidecar-client-lock.e2e.ts
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -104,3 +132,42 @@ jobs:
       # drives real invokes — no display and no Servo build needed.
       - name: sidecar smoke test
         run: npm run smoke:tauri-sidecar
+
+  client-lock:
+    name: one client per profile, and a host without Electron
+    # The desktop shell's step 3 gate (docs/plans/desktop-shell-client.md):
+    # the headless sidecar starts the turn host on plain Node and runs a mock
+    # turn there, then the Electron app on the same profile is refused while
+    # the sidecar holds it, and attaches to the same host once it has gone.
+    # Kept out of the main e2e shards (wdio.ci.conf.ts), which run the default
+    # build: the sidecar is only in a servo build.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || vars.SELF_HOSTED_CHECKS || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Same provisioning as the e2e job: ASRT needs bubblewrap and socat, and
+      # Electron's sandbox needs unprivileged user namespaces.
+      - name: Install Linux sandbox dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap socat xvfb
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      # The Electron app and the sidecar, from the same tree.
+      - run: npm run build:servo
+      - name: the sidecar's host on plain Node, and one client per profile
+        run: npm run test:e2e -- --spec tests/e2e/sidecar-client-lock.e2e.ts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: sidecar-client-lock
+          path: |
+            e2e-failure-artifacts/
+            tests/e2e/screenshots/
+          retention-days: 7

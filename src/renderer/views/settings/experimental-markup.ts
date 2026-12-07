@@ -80,21 +80,6 @@ export const experimentalMarkup = `
               </p>
             </fieldset>
 
-            <fieldset data-testid="turns-run-in-host-settings">
-              <legend>Background turn host</legend>
-              <label class="checkbox-label">
-                <input type="checkbox" name="turnsRunInHost" />
-                Run each turn in a background process, so a crash of Copse does not stop it
-              </label>
-              <p class="field-hint">
-                Turns run in a separate Copse process that keeps going if this window or the app
-                quits or crashes, and Copse follows them when it opens again. Its approvals, staged
-                edits and SSH questions come to this window as usual. ChatGPT plan models, external
-                coding agents and automations still run in the app. Takes effect when Copse next
-                starts.
-              </p>
-            </fieldset>
-
             <fieldset>
               <legend>Brokered GitHub credentials</legend>
               <label class="checkbox-label">
@@ -121,6 +106,21 @@ export const experimentalMarkup = `
               <p class="field-hint">
                 Shows the message, target model and context in an isolated window. This does not change
                 confirmations for tools, settings, or other actions.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>SSH projects' turns</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="sshTurnsRunOnHost" />
+                Run an SSH project's turns on its host, so they keep going while this computer
+                sleeps
+              </label>
+              <p class="field-hint">
+                Copse installs a small helper on each SSH host and runs those projects' turns
+                there. Background commands started by those turns do not run yet. Needs "Run each
+                turn in a background process" in Settings → Agent. Takes effect when Copse next
+                starts.
               </p>
             </fieldset>
 
@@ -242,7 +242,7 @@ export const experimentalFields: readonly SettingField[] = [
   { name: 'deferredWorktreesEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'containerRunsEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'copseMachinesEnabled', kind: 'checkbox', default: false, save: true },
-  { name: 'turnsRunInHost', kind: 'checkbox', default: false, save: true },
+  { name: 'sshTurnsRunOnHost', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: false },
