@@ -746,6 +746,7 @@ const api: ApiClient = {
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
     ) => ipcRenderer.invoke('approval:respond', id, approved, remember, grantScope),
+    openProtected: (id: string) => ipcRenderer.invoke('approval:open-protected', id),
   },
   review: {
     run: (projectId: string, threadId: string, payload: string) =>

@@ -12,6 +12,7 @@ import {
 export { cancelApprovalsForAcpToolCall, trackAcpPermissionToolCall }
 import { randomUUID } from 'node:crypto'
 import {
+  approvalOpenProtectedSchema,
   approvalRespondSchema,
   assertMainFrameSender,
   IpcValidationError,
@@ -1333,6 +1334,49 @@ export function initApproval(
     entry.resolve(response)
   }
 
+  const openProtected = async (
+    id: string,
+    sender: WebContents,
+    leaveDeferredPending: boolean,
+  ): Promise<undefined | 'deferred'> => {
+    const entry = pending.get(id)
+    if (
+      !chooseDesktopApproval ||
+      !entry ||
+      entry.owner !== sender ||
+      !usesProtectedShellChoices(entry.request) ||
+      confirming.has(id)
+    ) {
+      return undefined
+    }
+    confirming.add(id)
+    let response: ApprovalResponse | 'deferred'
+    try {
+      const signal = entry.abort.signal
+      response = await confirmDesktopShellChoice(entry.request, signal, () =>
+        chooseDesktopApproval(sender, entry.request, signal),
+      )
+    } finally {
+      confirming.delete(id)
+    }
+    if (response === 'deferred' && leaveDeferredPending) return 'deferred'
+    if (pending.get(id) === entry) {
+      settle(id, response === 'deferred' ? DESKTOP_DENIED : response)
+    }
+    return undefined
+  }
+
+  ipcMain.handle('approval:open-protected', async (event, ...rawArgs) => {
+    try {
+      assertMainFrameSender(event, win)
+      const [id] = parseIpcArgs(approvalOpenProtectedSchema, rawArgs)
+      return await openProtected(id, event.sender, true)
+    } catch (err) {
+      if (err instanceof IpcValidationError) return undefined
+      throw err
+    }
+  })
+
   ipcMain.handle('approval:respond', async (event, ...rawArgs) => {
     try {
       // This only identifies an app-owned frame. It does not attest a user
@@ -1347,28 +1391,25 @@ export function initApproval(
         settle(id, DESKTOP_DENIED)
         return
       }
+      if (protectedChoice) {
+        // Old callers get the historical void response and fail-closed behavior.
+        // Only the isolated chooser, not the renderer's proposed scope, can grant.
+        await openProtected(id, event.sender, false)
+        return
+      }
       if (confirming.has(id)) return
       confirming.add(id)
-      let response: ApprovalResponse | 'deferred'
+      let response: ApprovalResponse
       try {
-        const signal = entry.abort.signal
-        // A positive renderer response opens the protected view; its scope
-        // proposal has no effect on the shell grant the user chooses there.
-        response = protectedChoice
-          ? await confirmDesktopShellChoice(entry.request, signal, () =>
-              chooseDesktopApproval(event.sender, entry.request, signal),
-            )
-          : await confirmDesktopProposal(
-              entry.request,
-              proposedDesktopApproval(entry.request, approved, remember, grantScope),
-              signal,
-              (request, answer, abort) =>
-                confirmDesktopApproval(event.sender, request, answer, abort),
-            )
+        response = await confirmDesktopProposal(
+          entry.request,
+          proposedDesktopApproval(entry.request, approved, remember, grantScope),
+          entry.abort.signal,
+          (request, answer, abort) => confirmDesktopApproval(event.sender, request, answer, abort),
+        )
       } finally {
         confirming.delete(id)
       }
-      if (response === 'deferred') return response
       if (pending.get(id) === entry) {
         settle(id, response)
       }

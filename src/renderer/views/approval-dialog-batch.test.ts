@@ -70,13 +70,17 @@ function makeApi(): {
       approved: boolean,
       remember: boolean,
       grantScope?: 'once' | 'turn-tree',
-    ): Promise<undefined | 'deferred'> => {
+    ): Promise<void> => {
       responses.push({
         id,
         approved,
         remember,
         ...(grantScope === 'turn-tree' ? { grantScope } : {}),
       })
+      return Promise.resolve()
+    },
+    'approval.openProtected': (id: string): Promise<undefined | 'deferred'> => {
+      responses.push({ id, approved: true, remember: false })
       const result = defer ? 'deferred' : undefined
       defer = false
       return Promise.resolve(result)

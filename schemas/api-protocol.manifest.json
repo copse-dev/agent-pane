@@ -374,6 +374,13 @@
           1
         ]
       },
+      "approval:open-protected": {
+        "api": "approval.openProtected",
+        "args": [
+          1,
+          1
+        ]
+      },
       "approval:respond": {
         "api": "approval.respond",
         "args": [

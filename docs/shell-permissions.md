@@ -26,9 +26,11 @@ neither supplies OS containment when the sandbox is absent.
 
 The renderer is not a trusted witness to a human click. Its `approval:respond` message is a
 proposal; main retains the original request and independently confirms a positive decision.
-An eligible shell request in a focused Electron window opens the isolated, main-owned
-approval view directly, without a duplicate preview. Only that view can answer for the
-displayed request and scope, after the presentation and focus checks. Other desktop approvals
+For an eligible shell request in a focused Electron window, `approval:open-protected`
+opens the isolated, main-owned approval view without a duplicate preview. It takes
+only the pending request ID and leaves the request pending if the view cannot open.
+Only that view can answer for the displayed request and scope, after the presentation
+and focus checks. Other desktop approvals
 that require independent confirmation still use the OS-owned dialog. Main also asks
 for OS confirmation before renderer-initiated changes to security settings, project roots,
 workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,

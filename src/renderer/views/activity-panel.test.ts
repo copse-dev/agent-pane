@@ -165,6 +165,7 @@ describe('activity panel', () => {
   let cancelApproval: (id: string) => void
   let emitAsk: (req: AskEvent) => void
   let responses: Responded[]
+  let protectedOpens: string[]
   let askResponses: Array<{ id: string; answers: string[] }>
   let renders: number
 
@@ -204,6 +205,10 @@ describe('activity panel', () => {
       ): Promise<void> => {
         responses.push({ id, approved, remember, grantScope })
         return Promise.resolve()
+      },
+      'approval.openProtected': (id: string): Promise<undefined> => {
+        protectedOpens.push(id)
+        return Promise.resolve(undefined)
       },
       'ask.respond': (id: string, answers: string[]): Promise<void> => {
         askResponses.push({ id, answers })
@@ -261,6 +266,7 @@ describe('activity panel', () => {
     resetAttention()
     time = manualTime()
     responses = []
+    protectedOpens = []
     askResponses = []
     renders = 0
   })
@@ -383,9 +389,8 @@ describe('activity panel', () => {
     const button = review('approval:req-protected')
     assert.equal(button.textContent, 'Review permission')
     button.click()
-    assert.deepEqual(responses, [
-      { id: 'req-protected', approved: true, remember: false, grantScope: 'once' },
-    ])
+    assert.deepEqual(protectedOpens, ['req-protected'])
+    assert.deepEqual(responses, [])
     assert.match(
       qsRequired(document, '.activity-panel-status').textContent,
       /Permission review requested/,

@@ -597,7 +597,9 @@ export interface ApiClient {
       approved: boolean,
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
-    ) => Promise<undefined | 'deferred'>
+    ) => Promise<void>
+    /** Open the isolated desktop shell chooser; this method cannot grant permission. */
+    openProtected: (id: string) => Promise<undefined | 'deferred'>
   }
   /** Copse Reviewer: the app shell of `@copse/review` (docs/plans/copse-reviewer.md). */
   review: {

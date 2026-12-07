@@ -801,7 +801,7 @@ export function mountApprovalDialog(
     if (openingProtected !== null) return
     openingProtected = req.id
     const openedAtFocus = focusEpoch
-    void api.approval.respond(req.id, true, false, 'once').then(
+    void api.approval.openProtected(req.id).then(
       (result) => {
         if (result !== 'deferred' || openingProtected !== req.id) return
         openingProtected = null

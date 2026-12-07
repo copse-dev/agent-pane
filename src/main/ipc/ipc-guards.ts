@@ -393,6 +393,8 @@ export function assertStorageKey(key: string): void {
   }
 }
 
+export const approvalOpenProtectedSchema = z.tuple([z.uuid()])
+
 export const approvalRespondSchema = z.tuple([
   z.uuid(),
   z.boolean(),
