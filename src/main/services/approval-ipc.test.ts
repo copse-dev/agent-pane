@@ -125,12 +125,12 @@ describe('protected desktop shell scope', () => {
       protectedShellChoices({ ...shell, scope }).find((choice) => choice.id === 'turn-tree')
     assert.deepEqual(option('sandbox'), {
       id: 'turn-tree',
-      label: 'Run and allow the same command again',
+      label: 'Allow for this task',
       description: shell.turnTreeLeaseLabel,
     })
     assert.deepEqual(option('external'), {
       id: 'turn-tree',
-      label: 'Run and allow repeats outside the sandbox',
+      label: 'Allow repeats outside sandbox',
       description: shell.turnTreeLeaseLabel,
     })
     assert.deepEqual(option('external-read'), {

@@ -286,9 +286,7 @@ export function protectedShellChoices(request: ApprovalRequest): ProtectedChoice
       choices.push({
         id: 'turn-tree',
         label:
-          request.scope === 'external'
-            ? 'Run and allow repeats outside the sandbox'
-            : 'Run and allow the same command again',
+          request.scope === 'external' ? 'Allow repeats outside sandbox' : 'Allow for this task',
         description: request.turnTreeLeaseLabel,
       })
     } else {
