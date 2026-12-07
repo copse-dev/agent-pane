@@ -26,7 +26,7 @@ import {
   seedEmptyProject,
   seedStableWorkspace,
 } from './helpers/seed-config.ts'
-import { turnHostPids } from './helpers/turn-host-processes.ts'
+import { alive, liveTurnHosts } from './helpers/turn-host-processes.ts'
 
 /**
  * Kill, relaunch, reattach, headless (`docs/plans/desktop-shell-client.md`,
@@ -51,21 +51,8 @@ const FIRST = 'Reading the release notes first.'
 const HOLD = 'after-kill'
 const REPLY = 'Only the changelog is left before the release.'
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-  } catch {
-    return false
-  }
-  try {
-    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${String(pid)}/stat`, 'utf8'))
-  } catch {
-    return true
-  }
-}
-
 function hostPids(): number[] {
-  return turnHostPids(copseUserDataDir()).filter(alive)
+  return liveTurnHosts(copseUserDataDir())
 }
 
 function hostLog(): string {
@@ -217,7 +204,8 @@ describe('the desktop shell killed mid-turn, headless', function () {
   after(async () => {
     for (const sidecar of sidecars) if (!sidecar.exited()) sidecar.process.kill('SIGKILL')
     writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: undefined, COPSE_E2E_HOST_SCENARIOS: undefined })
-    // Only this isolated profile's host, recorded by the host itself.
+    // Only this isolated profile's host: recorded by the host itself, and
+    // still carrying this profile in its environment.
     for (const pid of hostPids()) {
       try {
         process.kill(pid, 'SIGTERM')
@@ -266,17 +254,24 @@ describe('the desktop shell killed mid-turn, headless', function () {
 
     // 3. The host runs on and holds the lease; nothing has written the thread since.
     const before = threadWrites(threadId)
-    await new Promise((resolve) => setTimeout(resolve, 3_000))
+    // Watch the thread for three seconds after the kill; a write ends the watch early.
+    const writtenSince = (): string[] =>
+      [...threadWrites(threadId)]
+        .filter(([path, mtime]) => before.get(path) !== mtime || mtime > killedAt)
+        .map(([path]) => path)
+    const quietUntil = killedAt + 3_000
+    let written = writtenSince()
+    while (written.length === 0 && Date.now() < quietUntil) {
+      await browser.pause(100)
+      written = writtenSince()
+    }
     expect(alive(hostPid)).toBe(true)
     const lease = writerLease(threadId)
     assert.ok(lease, 'the thread has a writer lease')
     expect(lease['pid']).toBe(hostPid)
     expect(lease['releasedAt']).toBeUndefined()
     expect(threadStatus(threadId)).toBe('running')
-    const written = [...threadWrites(threadId)].filter(
-      ([path, mtime]) => before.get(path) !== mtime || mtime > killedAt,
-    )
-    expect(written.map(([path]) => path)).toEqual([])
+    expect(written).toEqual([])
 
     // 4. A relaunch follows the turn: running, with the output so far.
     const secondEndpoint = join(fixtureDir, 'endpoint-2.json')

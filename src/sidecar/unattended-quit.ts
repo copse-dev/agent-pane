@@ -12,8 +12,14 @@
  * has not finished within `graceMs` it exits then.
  */
 
-/** How long an unattended quit may take before the process exits anyway. */
-export const UNATTENDED_QUIT_EXIT_MS = 15_000
+import { QUIT_CLEANUP_DEADLINE_MS } from '../main/services/quit-cleanup.ts'
+
+/**
+ * How long an unattended quit may take before the process exits anyway: past
+ * main's own cleanup deadline, so this never cuts off a cleanup main would
+ * still let finish, including one a quit the user chose started first.
+ */
+export const UNATTENDED_QUIT_EXIT_MS = QUIT_CLEANUP_DEADLINE_MS + 5_000
 
 export function quitUnattended(
   host: {

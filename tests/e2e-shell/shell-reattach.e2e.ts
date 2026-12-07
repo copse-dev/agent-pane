@@ -10,8 +10,13 @@ import {
   seedEmptyProject,
   seedStableWorkspace,
 } from '../e2e/helpers/seed-config.ts'
-import { turnHostPids } from '../e2e/helpers/turn-host-processes.ts'
-import { alive, parentOf, sidecarsOfProfile } from './helpers/profile-processes.ts'
+import { liveTurnHosts } from '../e2e/helpers/turn-host-processes.ts'
+import {
+  alive,
+  parentOf,
+  processesOfProfile,
+  sidecarsOfProfile,
+} from './helpers/profile-processes.ts'
 import { sendPrompt, turnOffWhatTheShellLacks } from './helpers/send-prompt.ts'
 
 /**
@@ -106,7 +111,7 @@ function hostLog(): string {
 }
 
 function liveHosts(): number[] {
-  return turnHostPids(copseUserDataDir()).filter(alive)
+  return liveTurnHosts(copseUserDataDir())
 }
 
 describe('the desktop shell killed mid-turn', function () {
@@ -164,6 +169,8 @@ describe('the desktop shell killed mid-turn', function () {
     expect(sidecars).toHaveLength(1)
     const sidecarPid = sidecars[0] ?? 0
     const shellPid = parentOf(sidecarPid)
+    // The sidecar's parent is this profile's shell, not a subreaper it was left to.
+    expect(processesOfProfile(copseUserDataDir())).toContain(shellPid)
     process.kill(shellPid, 'SIGKILL')
     process.kill(sidecarPid, 'SIGKILL')
     await browser.waitUntil(() => !alive(shellPid) && !alive(sidecarPid), {
@@ -175,18 +182,24 @@ describe('the desktop shell killed mid-turn', function () {
     // 3. The host still runs and holds the thread's lease; nothing else has
     // written the thread since.
     const before = threadWrites(threadId)
-    await new Promise((resolve) => setTimeout(resolve, 3_000))
+    // Watch the thread for three seconds after the kill; a write ends the watch early.
+    const writtenSince = (): string[] =>
+      [...threadWrites(threadId)]
+        .filter(([path, mtime]) => before.get(path) !== mtime || mtime > killedAt)
+        .map(([path]) => path)
+    const quietUntil = killedAt + 3_000
+    let written = writtenSince()
+    while (written.length === 0 && Date.now() < quietUntil) {
+      await browser.pause(100)
+      written = writtenSince()
+    }
     expect(alive(hostPid)).toBe(true)
     const lease = writerLease(threadId)
     assert.ok(lease, 'the thread has a writer lease')
     expect(lease.pid).toBe(hostPid)
     expect(lease.releasedAt).toBeUndefined()
     expect(threadStatus(threadId)).toBe('running')
-    const after = threadWrites(threadId)
-    const written = [...after].filter(
-      ([path, mtime]) => before.get(path) !== mtime || mtime > killedAt,
-    )
-    expect(written.map(([path]) => path)).toEqual([])
+    expect(written).toEqual([])
 
     // 4. Relaunch. The window shows the turn running, with its output so far.
     await browser.reloadSession()

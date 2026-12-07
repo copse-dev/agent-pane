@@ -1,5 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { alive, inProfile } from '../../e2e/helpers/turn-host-processes.ts'
+
+export { alive }
 
 /**
  * The processes of one throwaway shell profile, found by what they carry, so
@@ -9,38 +12,17 @@ import { join } from 'node:path'
 /** The sidecar bundle the shell runs (`pnpm build:servo`). */
 export const SIDECAR_ENTRY = join(process.cwd(), 'dist/sidecar/index.js')
 
-/** Whether `pid` is running and not a zombie. */
-export function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-  } catch {
-    return false
-  }
-  try {
-    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${String(pid)}/stat`, 'utf8'))
-  } catch {
-    return false
-  }
-}
-
 /**
  * Every process whose environment names `dir` as its profile: tauri-driver and
  * WebKitWebDriver (which inherit the worker's), the shell, its sidecar and the
  * turn host.
  */
 export function processesOfProfile(dir: string): number[] {
-  // Whole entries only: `\0` on both sides, so `MY_COPSE_DIR=` never matches.
-  const marker = `\0COPSE_DIR=${dir}\0`
   const pids: number[] = []
   for (const entry of readdirSync('/proc')) {
     const pid = Number(entry)
     if (!Number.isInteger(pid) || pid === process.pid) continue
-    try {
-      if (`\0${readFileSync(`/proc/${entry}/environ`, 'latin1')}\0`.includes(marker) && alive(pid))
-        pids.push(pid)
-    } catch {
-      // Gone, or not ours to read.
-    }
+    if (inProfile(pid, dir) && alive(pid)) pids.push(pid)
   }
   return pids
 }
