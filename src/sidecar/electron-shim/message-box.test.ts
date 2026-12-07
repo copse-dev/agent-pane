@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { describe, it, mock } from 'node:test'
 import { showMessageBox, type MessageBoxWindow } from './message-box.ts'
 import { SHELL_HELLO_DEADLINE_MS, ShellCalls } from '../shell-calls.ts'
@@ -207,6 +208,31 @@ describe('the shim message box with a shell on the line', () => {
     assert.equal((await pending).response, 1)
     // A late answer settles nothing.
     aborted.calls.receive({ op: 'confirm-answer', id: abortedId, response: 0 })
+  })
+
+  it('leaves no abort listener on a signal reused across answered dialogs', async () => {
+    // confirmNativeAction asks each page with the same signal.
+    const controller = new AbortController()
+    const signal = controller.signal
+    const page = { ...SCHEDULES_RUN_WHILE_CLOSED_DIALOG, signal }
+    const awaitingHello = shellOnTheLine({ hello: false })
+    const first = showMessageBox([awaitingHello.window, page], awaitingHello.shell)
+    awaitingHello.calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+    awaitingHello.calls.receive({
+      op: 'confirm-answer',
+      id: await lastConfirmId(awaitingHello.sent),
+      response: 0,
+    })
+    assert.equal((await first).response, 0)
+    assert.equal(getEventListeners(signal, 'abort').length, 0)
+
+    const { calls, sent, shell, window } = shellOnTheLine()
+    for (let pageNumber = 0; pageNumber < 3; pageNumber += 1) {
+      const answer = showMessageBox([window, page], shell)
+      calls.receive({ op: 'confirm-answer', id: await lastConfirmId(sent), response: 0 })
+      assert.equal((await answer).response, 0)
+      assert.equal(getEventListeners(signal, 'abort').length, 0)
+    }
   })
 
   it('answers Cancel for a button the dialog does not have', async () => {

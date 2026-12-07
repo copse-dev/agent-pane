@@ -41,21 +41,31 @@ export interface MessageBoxWindow {
 const DECLINED = 'This window cannot show a native dialog, so the request was declined.'
 
 /** Whether the shell said hello, settling as false at once if `signal` aborts first. */
-async function helloOrAbort(host: ShellHost, signal: AbortSignal | undefined): Promise<boolean> {
-  if (signal === undefined) return await host.untilHello()
-  if (signal.aborted) return false
+/**
+ * `promise`, or `aborted` once `signal` aborts, whichever comes first. The
+ * abort listener goes when the race is settled, so a signal reused across
+ * many calls does not collect one per call.
+ */
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal, aborted: T): Promise<T> {
+  if (signal.aborted) return aborted
   let onAbort = (): void => undefined
-  const abort = new Promise<false>((resolve) => {
+  const abort = new Promise<T>((resolve) => {
     onAbort = (): void => {
-      resolve(false)
+      resolve(aborted)
     }
     signal.addEventListener('abort', onAbort, { once: true })
   })
   try {
-    return await Promise.race([host.untilHello(), abort])
+    return await Promise.race([promise, abort])
   } finally {
     signal.removeEventListener('abort', onAbort)
   }
+}
+
+/** Whether the shell said hello, or false once `signal` aborts. */
+async function helloOrAbort(host: ShellHost, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal === undefined) return await host.untilHello()
+  return await raceAbort(host.untilHello(), signal, false)
 }
 
 /** Electron's `showMessageBox([window, ]options)`: the options are the last argument. */
@@ -92,17 +102,7 @@ export async function showMessageBox(
     cancelId,
   })
   const signal = options.signal
-  const response =
-    signal === undefined
-      ? await asked
-      : await Promise.race([
-          asked,
-          new Promise<number>((resolve) => {
-            signal.addEventListener('abort', () => {
-              resolve(cancelId)
-            })
-          }),
-        ])
+  const response = signal === undefined ? await asked : await raceAbort(asked, signal, cancelId)
   // The window may have gone while the dialog was open.
   if (signal?.aborted === true || window.isDestroyed()) return cancel
   return { response, checkboxChecked: false }
