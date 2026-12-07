@@ -254,7 +254,6 @@ import {
   recordThreadHandOffNotice,
   setPlacedThreadsRelease,
   threadPlacementOf,
-  threadPlacements,
   sshTurnPlaceOf,
 } from './services/ssh-worker/thread-placements.ts'
 import { onMachineHistoryStripped } from './services/ssh-worker/machine-history.ts'
@@ -1534,7 +1533,7 @@ app
     })
     // A move out that stopped after parking a worktree's changes takes them
     // back. Only the parks a move noted are looked at.
-    void restoreOrphanedParks(storageGet('projects'), threadPlacements(), (line) => {
+    void restoreOrphanedParks(storageGet('projects'), (line) => {
       console.warn(line)
     }).catch((error: unknown) => {
       console.warn('[hand-off] could not look for parked changes:', error)

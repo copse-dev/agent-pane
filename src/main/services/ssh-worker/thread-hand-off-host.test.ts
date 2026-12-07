@@ -34,6 +34,7 @@ import {
   bringThreadBack,
   letThreadGo,
   moveThreadToHost,
+  oneHandAtATime,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
 import { restoreOrphanedParks, sshThreadHandOffDependencies } from './thread-hand-off-host.ts'
@@ -45,6 +46,7 @@ import {
   THREAD_PARKS_KEY,
   THREAD_PLACEMENTS_KEY,
   threadPlacements,
+  type ThreadPlacement,
 } from './thread-placements.ts'
 
 /**
@@ -465,13 +467,34 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
 })
 
 describe('parks a move left at launch', () => {
+  /** A worktree for `threadId` with its edit parked by a move that stopped before recording. */
+  async function parkedByStoppedMove(name: string, threadId: string): Promise<string> {
+    const here = worktree(name)
+    writeAll(threadDirectoryPath('p1', threadId), {
+      'meta.json': meta(threadId, { worktree: { path: here, branch: 'work' } }),
+    })
+    const { carried } = await packCheckout(here, threadId)
+    assert.ok((await handOff(node(`home-${name}`), here).park(carried, 'p1', threadId)) !== null)
+    assert.equal(git(here, 'status', '--porcelain'), '')
+    return here
+  }
+
+  const placementOf = (threadId: string): ThreadPlacement => ({
+    projectId: 'p1',
+    threadId,
+    hostId: 'machine-a',
+    root: '/r',
+    placedAt: 1,
+    phase: 'placed',
+  })
+
   it('runs no git when no move noted a park', async () => {
     storageSet(THREAD_PARKS_KEY, [])
     const here = worktree('no-park-worktree')
     git(here, 'update-ref', 'refs/copse/parked/t8', 'HEAD')
     const ran: string[][] = []
     const lines: string[] = []
-    await restoreOrphanedParks([{ id: 'p8', path: here }], [], (line) => lines.push(line), {
+    await restoreOrphanedParks([{ id: 'p8', path: here }], (line) => lines.push(line), {
       git: (_cwd, args) => {
         ran.push([...args])
         return Promise.reject(new Error('no git at launch'))
@@ -484,26 +507,13 @@ describe('parks a move left at launch', () => {
   it('takes back the changes a move parked before it could record where the thread went', async () => {
     storageSet(THREAD_PLACEMENTS_KEY, [])
     storageSet(THREAD_PARKS_KEY, [])
-    const here = worktree('crash-worktree')
-    writeAll(threadDirectoryPath('p1', 't7'), {
-      'meta.json': meta('t7', { worktree: { path: here, branch: 'work' } }),
-    })
-    const { carried } = await packCheckout(here, 't7')
-    // The move parks, then the app stops before the placement is recorded.
-    const parked = await handOff(node('home-crash'), here).park(carried, 'p1', 't7')
-    assert.ok(parked !== null)
-    assert.equal(git(here, 'status', '--porcelain'), '')
+    const here = await parkedByStoppedMove('crash-worktree', 't7')
     assert.deepEqual(pendingParks(), [{ projectId: 'p1', threadId: 't7' }])
 
     const lines: string[] = []
-    await restoreOrphanedParks(
-      [{ id: 'p1', path: here }],
-      threadPlacements(),
-      (line) => lines.push(line),
-      {
-        workspaceOf: () => Promise.resolve(here),
-      },
-    )
+    await restoreOrphanedParks([{ id: 'p1', path: here }], (line) => lines.push(line), {
+      workspaceOf: () => Promise.resolve(here),
+    })
     assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
     assert.equal(git(here, 'for-each-ref', 'refs/copse'), '')
     assert.deepEqual(pendingParks(), [])
@@ -511,32 +521,77 @@ describe('parks a move left at launch', () => {
   })
 
   it('forgets a noted park once it has a placement, or once nothing is left parked', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [placementOf('t9')])
     storageSet(THREAD_PARKS_KEY, [])
     const here = worktree('settled-worktree')
     await recordPendingPark('p1', 't9')
     await recordPendingPark('p1', 't10')
     const ran: string[][] = []
-    await restoreOrphanedParks(
-      [{ id: 'p1', path: here }],
-      [
-        {
-          projectId: 'p1',
-          threadId: 't9',
-          hostId: 'machine-a',
-          root: '/r',
-          placedAt: 1,
-          phase: 'placed',
-        },
-      ],
-      () => undefined,
-      {
-        git: (cwd, args) => {
-          ran.push([...args])
-          return internalGit(cwd, args)
-        },
+    await restoreOrphanedParks([{ id: 'p1', path: here }], () => undefined, {
+      git: (cwd, args) => {
+        ran.push([...args])
+        return internalGit(cwd, args)
       },
-    )
+    })
     assert.deepEqual(ran, [['rev-parse', '--verify', '--quiet', 'refs/copse/parked/t10']])
     assert.deepEqual(pendingParks(), [])
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+  })
+
+  it('keeps the note when git fails for any reason but a missing ref', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    storageSet(THREAD_PARKS_KEY, [])
+    const here = await parkedByStoppedMove('flaky-worktree', 't13')
+    const lines: string[] = []
+    await restoreOrphanedParks([{ id: 'p1', path: here }], (line) => lines.push(line), {
+      git: () => Promise.reject(Object.assign(new Error('index.lock exists'), { code: 128 })),
+      workspaceOf: () => Promise.resolve(here),
+    })
+    assert.deepEqual(pendingParks(), [{ projectId: 'p1', threadId: 't13' }])
+    assert.equal(lines.length, 1)
+    assert.match(lines[0] ?? '', /stay under refs\/copse\/parked\/t13: Error: index\.lock exists/)
+    // The next launch, with git answering, takes them back.
+    await restoreOrphanedParks([{ id: 'p1', path: here }], () => undefined, {
+      workspaceOf: () => Promise.resolve(here),
+    })
+    assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
+    assert.deepEqual(pendingParks(), [])
+  })
+
+  it('keeps the note of an earlier park when a later move is refused over it', async () => {
+    storageSet(THREAD_PARKS_KEY, [])
+    const here = await parkedByStoppedMove('orphan-worktree', 't12')
+    writeFileSync(join(here, 'a.txt'), 'one\nedited again\n')
+    const { carried } = await packCheckout(here, 't12')
+    await assert.rejects(handOff(node('home-orphan-again'), here).park(carried, 'p1', 't12'), {
+      message: /An earlier move left this thread’s changes under refs\/copse\/parked\/t12/,
+    })
+    assert.deepEqual(pendingParks(), [{ projectId: 'p1', threadId: 't12' }])
+    storageSet(THREAD_PARKS_KEY, [])
+  })
+
+  it('waits for a move under way, and leaves alone the park it records', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    storageSet(THREAD_PARKS_KEY, [])
+    const here = await parkedByStoppedMove('racing-worktree', 't11')
+    let finishMove = (): void => undefined
+    const finished = new Promise<void>((resolve) => {
+      finishMove = resolve
+    })
+    const moving = oneHandAtATime('p1', 't11', async () => {
+      await finished
+      // The move records where the thread went, as its own park.
+      storageSet(THREAD_PLACEMENTS_KEY, [placementOf('t11')])
+    })
+    const restoring = restoreOrphanedParks([{ id: 'p1', path: here }], () => undefined, {
+      workspaceOf: () => Promise.resolve(here),
+    })
+    finishMove()
+    await moving
+    await restoring
+    assert.equal(git(here, 'status', '--porcelain'), '', 'the move’s park stays parked')
+    assert.notEqual(git(here, 'for-each-ref', 'refs/copse/parked/t11'), '')
+    assert.deepEqual(pendingParks(), [])
+    storageSet(THREAD_PLACEMENTS_KEY, [])
   })
 })
