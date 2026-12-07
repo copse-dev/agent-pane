@@ -6,6 +6,7 @@ import {
   serveLocalLine,
   type LocalLineClient,
   type LocalLineConnection,
+  type LocalLineFailure,
   type LocalLineServer,
 } from '../local-socket.ts'
 import type { StreamChunk, TranscriptSnapshot, TranscriptStamp } from '@shared/types'
@@ -832,6 +833,7 @@ export function connectTurnHost(
   path: string,
   onMessage: (message: HostToApp) => void,
   onClose: () => void,
+  onFailed?: (failure: LocalLineFailure) => void,
 ): Promise<TurnHostConnection | null> {
-  return connectLocalLine<HostToApp, AppToHost>(path, hostToAppSchema, onMessage, onClose)
+  return connectLocalLine<HostToApp, AppToHost>(path, hostToAppSchema, onMessage, onClose, onFailed)
 }

@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { z } from 'zod'
-import { connectLocalLine, localSocketPath, serveLocalLine } from './local-socket.ts'
+import {
+  connectLocalLine,
+  localLineFailureFor,
+  localSocketPath,
+  serveLocalLine,
+} from './local-socket.ts'
 
 const ping = z.object({ t: z.literal('ping') })
 type Ping = z.infer<typeof ping>
@@ -122,6 +135,39 @@ describe('local socket long-profile fallback', { skip: process.platform === 'win
     } finally {
       await server.close()
     }
+  })
+
+  it('says why it connected to nothing', async () => {
+    const failures: string[] = []
+    const connect = (path: string): Promise<unknown> =>
+      connectLocalLine<Ping, Ping>(
+        path,
+        ping,
+        () => undefined,
+        () => undefined,
+        (failure) => failures.push(failure),
+      )
+    // No socket at all.
+    const path = localSocketPath(longProfile(), 'turn', 'absent')
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    chmodSync(dirname(path), 0o700)
+    assert.equal(await connect(path), null)
+    // A socket file nobody serves any more.
+    const server = await serveLocalLine<Ping, Ping>(path, ping, () => undefined)
+    const stale = `${path}.stale`
+    renameSync(path, stale)
+    await server.close()
+    renameSync(stale, path)
+    assert.equal(await connect(path), null)
+    // Not this user's own private socket.
+    chmodSync(dirname(path), 0o777)
+    assert.equal(await connect(path), null)
+    assert.deepEqual(failures, ['nobody-listening', 'nobody-listening', 'not-private'])
+    // Any other error says nothing of whether something listens.
+    assert.equal(localLineFailureFor('ECONNREFUSED'), 'nobody-listening')
+    assert.equal(localLineFailureFor('EAGAIN'), 'error')
+    assert.equal(localLineFailureFor('EMFILE'), 'error')
+    assert.equal(localLineFailureFor(undefined), 'error')
   })
 
   it('refuses a symlink in place of the directory', async () => {

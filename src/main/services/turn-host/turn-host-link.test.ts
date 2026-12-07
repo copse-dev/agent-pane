@@ -10,6 +10,7 @@ import {
   type TurnHostConnection,
 } from './turn-host-protocol.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
+import type { LocalLineFailure } from '../local-socket.ts'
 import { createAutomationBudget } from '../automations/automation-budget.ts'
 import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-capabilities.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
@@ -56,8 +57,13 @@ class FakeHost {
   private current: { onClose: () => void; open: boolean } | null = null
   private listener: ((message: HostToApp) => void) | null = null
 
-  connect: TurnHostLinkDependencies['connect'] = (onMessage, onClose) => {
-    if (!this.reachable) return Promise.resolve(null)
+  /** Why a connect finds nothing while it is unreachable. */
+  failure: LocalLineFailure = 'nobody-listening'
+  connect: TurnHostLinkDependencies['connect'] = (onMessage, onClose, onFailed) => {
+    if (!this.reachable) {
+      onFailed?.(this.failure)
+      return Promise.resolve(null)
+    }
     this.connections += 1
     const line = { onClose, open: true }
     this.current = line
@@ -1209,6 +1215,9 @@ describe("TurnHostLink and the host's background tasks", () => {
     await new Promise((resolve) => setImmediate(resolve))
     host.reachable = false
     assert.equal(await line.reachTasks(), 'no-host')
+    // A connect that failed otherwise, as on a full backlog, says nothing of a host.
+    host.failure = 'error'
+    assert.equal(await line.reachTasks(), 'no-tasks')
   })
 
   it('answers null for a task op with no host, or when the line drops first', async () => {

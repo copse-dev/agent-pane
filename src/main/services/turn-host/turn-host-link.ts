@@ -27,6 +27,7 @@ import {
   type TestScenarioResult,
   type TurnHostConnection,
 } from './turn-host-protocol.ts'
+import type { LocalLineFailure } from '../local-socket.ts'
 import {
   NO_CAPABILITIES,
   turnCannotRunOn,
@@ -74,6 +75,8 @@ export interface TurnHostLinkDependencies {
   connect: (
     onMessage: (message: HostToApp) => void,
     onClose: () => void,
+    /** Why it connected to nothing, when it says. */
+    onFailed?: (failure: LocalLineFailure) => void,
   ) => Promise<TurnHostConnection | null>
   /** The thread's dispatch record (`host-dispatch-record.ts`). */
   readRecord: (projectId: string, threadId: string) => Promise<HostDispatchRecord | null>
@@ -367,6 +370,7 @@ export class TurnHostLink {
 
   private async open(): Promise<boolean> {
     if (this.connection !== null) return this.ready
+    const failed: { why?: LocalLineFailure } = {}
     const connection = await this.deps.connect(
       (message) => {
         this.receive(message)
@@ -374,9 +378,13 @@ export class TurnHostLink {
       () => {
         if (this.connection === connection) this.lost()
       },
+      (why) => {
+        failed.why = why
+      },
     )
-    // Nothing listens on the host's socket: no host is running.
-    this.nobodyListened = connection === null
+    // Nothing listens on the host's socket: no host is running. Any other
+    // failure (a full backlog, no file descriptors left) says nothing of that.
+    this.nobodyListened = connection === null && failed.why === 'nobody-listening'
     if (connection === null) return false
     this.connection = connection
     const hello = new Promise<void>((resolve) => this.helloWaiters.push(resolve))

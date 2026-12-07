@@ -215,7 +215,8 @@ export function createTurnHostLink(
   const { admits, ...replaced } = elsewhere
   const linkDeps: TurnHostLinkDependencies = {
     version: deps.appVersion,
-    connect: (onMessage, onClose) => connectTurnHost(socketPath, onMessage, onClose),
+    connect: (onMessage, onClose, onFailed) =>
+      connectTurnHost(socketPath, onMessage, onClose, onFailed),
     readRecord: (projectId, threadId) =>
       readHostDispatchRecord(threadDirectoryPath(projectId, threadId)),
     isAlive: isPidAlive,
