@@ -808,6 +808,8 @@ const notificationOptionsSchema = z.object({
 
 export class Notification extends EventEmitter {
   options: unknown
+  /** The shell's hold on this notification's handlers, while it is shown. */
+  private shown: { forget(): void } | null = null
   constructor(options?: unknown) {
     super()
     this.options = options
@@ -818,12 +820,26 @@ export class Notification extends EventEmitter {
   show(): void {
     const parsed = notificationOptionsSchema.safeParse(this.options ?? {})
     if (!parsed.success) return
-    const shown = shellHost.notify(parsed.data.title, parsed.data.body, () => {
-      this.emit('click', new ShimEvent())
+    this.shown?.forget()
+    this.shown = shellHost.notify(parsed.data.title, parsed.data.body, {
+      click: () => {
+        this.shown = null
+        this.emit('click', new ShimEvent())
+      },
+      closed: () => {
+        this.shown = null
+        this.emit('close', new ShimEvent())
+      },
     })
-    if (shown) this.emit('show', new ShimEvent())
+    if (this.shown) this.emit('show', new ShimEvent())
   }
-  close(): void {}
+  /** Drops the click handler; the OS notification itself stays until it goes. */
+  close(): void {
+    if (this.shown === null) return
+    this.shown.forget()
+    this.shown = null
+    this.emit('close', new ShimEvent())
+  }
 }
 
 export const safeStorage = {

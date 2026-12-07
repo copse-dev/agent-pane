@@ -169,7 +169,7 @@ cancel or ignored, never guessed at.
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | sidecar → shell | `confirm` (id, window, title, text, buttons, cancel) | Native message box. Answered only by `confirm-answer`.                                   |
 | sidecar → shell | `open-dialog`, `save-dialog`                         | File and folder pickers; the answer is a path or a cancel.                               |
-| sidecar → shell | `notify`                                             | A notification; clicks come back as `notification-click`.                                |
+| sidecar → shell | `notify`                                             | A notification; a click comes back as `notification-click`, else `notification-closed`.  |
 | sidecar → shell | `menu`                                               | The app menu as ids, labels and OS roles; clicks come back as `menu-click`.              |
 | sidecar → shell | `trash`                                              | Move a path to the OS trash.                                                             |
 | sidecar → shell | `close-answer`                                       | Answers a `close-requested` window event; the shell holds the OS close until it arrives. |
@@ -459,7 +459,8 @@ released, and until it is, the sidecar treats the pinned shell as one that never
   both Electron and the shell (`client-server-split.md` step 2). As built, it is only the
   sidecar's interface: `src/sidecar/shell-host.ts`, with `confirm`, `openDialog`,
   `saveDialog`, `notify`, `setMenu`, `trash` and `answerClose`, plus the routing for
-  `theme`, `open-url`, `second-launch`, `menu-click` and `notification-click`. The shim's
+  `theme`, `open-url`, `second-launch`, `menu-click`, `notification-click` and
+  `notification-closed` (it keeps the newest 64 notifications' handlers). The shim's
   `dialog`, `Menu`, `Notification`, `shell.trashItem`, `nativeTheme`, `open-url`,
   `second-instance` and window close are built on it. Main still calls Electron's API, and
   under the sidecar that API is the shim, so main needs no second path. An Electron

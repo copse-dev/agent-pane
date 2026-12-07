@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { ShellCalls } from './shell-calls.ts'
-import { createShellHost, type ShellEvents } from './shell-host.ts'
+import {
+  createShellHost,
+  NOTIFICATIONS_KEPT,
+  type NotificationHandlers,
+  type ShellEvents,
+} from './shell-host.ts'
 import { SHELL_PROTOCOL_VERSION, type ShellOutMessage } from './shell-link.ts'
 
 function host(state: 'ready' | 'detached' | 'gone' = 'ready'): {
@@ -28,6 +33,8 @@ function lastId(sent: readonly ShellOutMessage[]): number {
   return message.id
 }
 
+const IGNORE_NOTIFICATION = { click: (): void => undefined, closed: (): void => undefined }
+
 const PICK = { directory: true, multiple: false, filters: [] }
 
 describe('the native pieces with no shell to do them', () => {
@@ -46,10 +53,7 @@ describe('the native pieces with no shell to do them', () => {
       assert.equal(await shell.openDialog(1, PICK), null)
       assert.equal(await shell.saveDialog(1, { filters: [] }), null)
       await assert.rejects(shell.trash('/home/me/old'), /Could not move/)
-      assert.equal(
-        shell.notify('Done', 'It finished', () => undefined),
-        false,
-      )
+      assert.equal(shell.notify('Done', 'It finished', IGNORE_NOTIFICATION), null)
       assert.equal(
         shell.setMenu([], () => undefined),
         false,
@@ -99,13 +103,15 @@ describe('the native pieces through the shell', () => {
       openUrl: () => undefined,
       secondLaunch: () => undefined,
     }
-    assert.equal(
-      shell.notify('Done', 'It finished', () => clicked.push('notification')),
-      true,
-    )
+    const shown = shell.notify('Done', 'It finished', {
+      click: () => clicked.push('notification'),
+      closed: () => clicked.push('closed'),
+    })
+    assert.notEqual(shown, null)
     const id = lastId(sent)
     shell.handle({ op: 'notification-click', id }, events)
     shell.handle({ op: 'notification-click', id }, events)
+    shell.handle({ op: 'notification-closed', id }, events)
     assert.equal(
       shell.setMenu([{ id: 'm.0', label: 'Quit', enabled: true }], (item) => clicked.push(item)),
       true,
@@ -116,6 +122,52 @@ describe('the native pieces through the shell', () => {
     })
     shell.handle({ op: 'menu-click', id: 'm.0' }, events)
     assert.deepEqual(clicked, ['notification', 'm.0'])
+  })
+
+  it('drops a notification the shell closes, or that is forgotten, without a click', () => {
+    const { shell, sent } = host()
+    const seen: string[] = []
+    const events: ShellEvents = {
+      theme: () => undefined,
+      openUrl: () => undefined,
+      secondLaunch: () => undefined,
+    }
+    const handlers = (name: string): NotificationHandlers => ({
+      click: () => seen.push(`${name} click`),
+      closed: () => seen.push(`${name} closed`),
+    })
+    shell.notify('A', 'a', handlers('a'))
+    const a = lastId(sent)
+    const b = shell.notify('B', 'b', handlers('b'))
+    const bId = lastId(sent)
+    shell.handle({ op: 'notification-closed', id: a }, events)
+    shell.handle({ op: 'notification-click', id: a }, events)
+    b?.forget()
+    shell.handle({ op: 'notification-click', id: bId }, events)
+    shell.handle({ op: 'notification-closed', id: bId }, events)
+    assert.deepEqual(seen, ['a closed'])
+  })
+
+  it(`keeps the newest ${String(NOTIFICATIONS_KEPT)} notifications, closing the oldest`, () => {
+    const { shell, sent } = host()
+    const closed: number[] = []
+    for (let index = 0; index <= NOTIFICATIONS_KEPT; index += 1) {
+      shell.notify('Done', String(index), {
+        click: () => undefined,
+        closed: () => closed.push(index),
+      })
+    }
+    assert.deepEqual(closed, [0])
+    const clicked: number[] = []
+    const events: ShellEvents = {
+      theme: () => undefined,
+      openUrl: () => undefined,
+      secondLaunch: () => undefined,
+    }
+    shell.notify('Last', 'x', { click: () => clicked.push(1), closed: () => undefined })
+    assert.deepEqual(closed, [0, 1])
+    shell.handle({ op: 'notification-click', id: lastId(sent) }, events)
+    assert.deepEqual(clicked, [1])
   })
 
   it('passes the OS theme and links on, and leaves answers to the calls', () => {

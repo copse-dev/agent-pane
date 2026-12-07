@@ -199,6 +199,8 @@ const inboundSchema = z.discriminatedUnion('op', [
   // The shell could not do what request `id` asked; it settles as a cancel.
   z.object({ op: z.literal('error'), id: requestId, message: z.string() }),
   z.object({ op: z.literal('notification-click'), id: requestId }),
+  // Notification `id` went away, or will never report a click.
+  z.object({ op: z.literal('notification-closed'), id: requestId }),
   z.object({ op: z.literal('menu-click'), id: z.string().min(1) }),
   z.object({ op: z.literal('theme'), dark: z.boolean() }),
   z.object({ op: z.literal('open-url'), url: z.string().min(1) }),

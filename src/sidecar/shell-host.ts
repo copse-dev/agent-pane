@@ -43,8 +43,13 @@ export interface ShellHost {
   openDialog(winId: number, options: OpenDialogOptions): Promise<string[] | null>
   /** The chosen path, or null for a cancel. */
   saveDialog(winId: number, options: SaveDialogOptions): Promise<string | null>
-  /** Show a notification; `onClick` runs if the user clicks it. Whether it was shown. */
-  notify(title: string, body: string, onClick: () => void): boolean
+  /**
+   * Show a notification. `click` runs if the user clicks it, and `closed`
+   * once the shell says no click will come, or when the notification is
+   * evicted (see `NOTIFICATIONS_KEPT`). Null when it was not shown; otherwise
+   * `forget` drops both without running either.
+   */
+  notify(title: string, body: string, handlers: NotificationHandlers): { forget(): void } | null
   /** Replace the app menu; `onClick` gets the id of the item clicked. Whether it was sent. */
   setMenu(items: MenuEntry[], onClick: (id: string) => void): boolean
   /** Move `path` to the OS trash; rejects when it could not. */
@@ -52,6 +57,19 @@ export interface ShellHost {
   /** Whether the OS close the shell holds for `winId` goes ahead. */
   answerClose(winId: number, close: boolean): boolean
 }
+
+export interface NotificationHandlers {
+  click(): void
+  closed(): void
+}
+
+/**
+ * How many shown notifications keep their handlers. A shell reports clicks
+ * for at most 8 at a time and says when the others are closed, but one that
+ * never says so cannot grow the map without bound: past this, the oldest is
+ * dropped as closed.
+ */
+export const NOTIFICATIONS_KEPT = 64
 
 /** What the shell tells the sidecar without being asked. */
 export interface ShellEvents {
@@ -64,7 +82,7 @@ export function createShellHost(calls: ShellCalls): ShellHost & {
   /** Route a message that is not an answer; whether it was one of the host's. */
   handle(message: ShellInMessage, events: ShellEvents): boolean
 } {
-  const notificationClicks = new Map<number, () => void>()
+  const notifications = new Map<number, NotificationHandlers>()
   let menuClick: ((id: string) => void) | null = null
   return {
     get available(): boolean {
@@ -96,11 +114,20 @@ export function createShellHost(calls: ShellCalls): ShellHost & {
       if (answer?.op !== 'dialog-answer' || answer.paths?.length !== 1) return null
       return answer.paths[0] ?? null
     },
-    notify(title, body, onClick): boolean {
+    notify(title, body, handlers): { forget(): void } | null {
       const id = calls.notify(title, body)
-      if (id === null) return false
-      notificationClicks.set(id, onClick)
-      return true
+      if (id === null) return null
+      notifications.set(id, handlers)
+      for (const [oldest, evicted] of notifications) {
+        if (notifications.size <= NOTIFICATIONS_KEPT) break
+        notifications.delete(oldest)
+        evicted.closed()
+      }
+      return {
+        forget: (): void => {
+          notifications.delete(id)
+        },
+      }
     },
     setMenu(items, onClick): boolean {
       if (!calls.notice({ op: 'menu', items })) return false
@@ -119,9 +146,15 @@ export function createShellHost(calls: ShellCalls): ShellHost & {
     handle(message, events): boolean {
       switch (message.op) {
         case 'notification-click': {
-          const click = notificationClicks.get(message.id)
-          notificationClicks.delete(message.id)
-          click?.()
+          const handlers = notifications.get(message.id)
+          notifications.delete(message.id)
+          handlers?.click()
+          return true
+        }
+        case 'notification-closed': {
+          const handlers = notifications.get(message.id)
+          notifications.delete(message.id)
+          handlers?.closed()
           return true
         }
         case 'menu-click':
