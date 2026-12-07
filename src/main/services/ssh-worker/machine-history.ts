@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { IMAGE_DETAILS } from '@copse/llm/wire-types.ts'
 import { memberOf } from '@shared/member-of.ts'
 import type { LLMMessage, ToolCallContent, ToolResult, UserContent } from '@shared/types'
+import { safeJsonParse } from '@shared/safe-json.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import {
   agentHistoryExists,
@@ -11,19 +12,23 @@ import {
 } from '../thread-store.ts'
 
 /**
- * A thread's provider history as it comes back from a Copse machine (R10):
- * only what the transcript shows (`docs/plans/harness-worker-roadmap.md`, R10,
+ * A thread's provider history as it comes back from a Copse machine (R10),
+ * without its hidden entries (`docs/plans/harness-worker-roadmap.md`, R10,
  * "What the laptop takes back").
  *
  * While a thread is on a machine, R3's mirror copies the machine's
- * `agent-history.json` here as it is. The machine wrote it, so anything in it
- * the transcript does not show would reach the next local turn unseen: opaque
+ * `agent-history.json` here as it is. The machine wrote it, so entries the
+ * transcript has no place for would reach the next local turn unseen: opaque
  * `provider_state` (an encrypted compaction item stands in for everything
  * before it), `system` and `developer` messages (this computer writes its own
  * at each turn), a role no version of Copse writes, or a field a message does
- * not have. What is kept is rebuilt from the fields each visible message has:
- * a user's prompt, the assistant's text and tool calls, and the tools' results.
+ * not have. Only user, assistant and tool messages are kept, each rebuilt from
+ * its own fields, and a tool result only for a tool call kept before it.
  * Anything else is dropped, so an unknown entry fails closed.
+ *
+ * This drops hidden kinds of entry, not hidden text: the text of the messages
+ * kept is the machine's own, which is no more checked against the transcript
+ * than the transcript the machine wrote is.
  *
  * SSH hosts keep R3's trust rule for now; only a machine's history is stripped.
  */
@@ -94,17 +99,39 @@ function visibleMessage(entry: unknown): LLMMessage | null {
   }
 }
 
-/** The messages of a machine's provider history that the transcript shows. */
+/**
+ * The user, assistant and tool messages of a machine's provider history, with
+ * nothing but their own fields; a tool result whose call was not kept before
+ * it is dropped too.
+ */
 export function visibleMachineHistory(messages: readonly unknown[]): LLMMessage[] {
-  return messages.flatMap((entry) => {
+  const calls = new Set<string>()
+  return messages.flatMap((entry): LLMMessage[] => {
     const visible = visibleMessage(entry)
-    return visible === null ? [] : [visible]
+    if (visible === null) return []
+    if (visible.role === 'assistant' && Array.isArray(visible.content))
+      for (const call of visible.content) calls.add(call.id)
+    if (visible.role !== 'tool') return [visible]
+    const toolResults = visible.toolResults.filter((result) => calls.has(result.toolCallId))
+    return toolResults.length === 0 ? [] : [{ role: 'tool', toolResults }]
   })
 }
 
 /**
- * Strip what the transcript does not show from a thread's provider history as
- * it came back from a machine; nothing for a thread with none. When it cannot
+ * `agent-history.json` as a machine wrote it, with only what
+ * {@link visibleMachineHistory} keeps, in the layout the store writes; null
+ * when it is not a history this build reads.
+ */
+export function visibleMachineHistoryFile(data: Buffer): Buffer | null {
+  const parsed = safeJsonParse(data.toString('utf8'))
+  if (!isRecord(parsed) || parsed['v'] !== 1 || !Array.isArray(parsed['messages'])) return null
+  const messages = visibleMachineHistory(parsed['messages'])
+  return Buffer.from(`${JSON.stringify({ v: 1, messages })}\n`)
+}
+
+/**
+ * Drop the hidden entries from a thread's provider history as it came back
+ * from a machine; nothing for a thread with none. When it cannot
  * be rewritten it is removed, and the next turn rebuilds it from the
  * transcript (`history-recovery.ts`); throws only when it can be neither.
  */

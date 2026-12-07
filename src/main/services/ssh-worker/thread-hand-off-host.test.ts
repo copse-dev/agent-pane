@@ -299,6 +299,64 @@ describe('a thread on a machine stand-in, through the real scripts', () => {
     assert.deepEqual(await loadAgentHistory('p1', 'th2'), [{ role: 'user', content: 'hello' }])
   })
 
+  it('strips the copy a turn there brings back after the thread was let go of', async () => {
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    const host = node('home-late-mirror')
+    const here = worktree('late-mirror-worktree')
+    const local = threadDirectoryPath('p1', 'th3')
+    writeAll(local, {
+      'meta.json': meta('th3', { worktree: { path: '/w', branch: 'b' } }),
+      'events.jsonl': userLine('m1'),
+      'messages/m1.md': 'hello',
+    })
+    assert.deepEqual(await moveThreadToHost(handOff(host, here), PROJECT, 'th3', 'machine-a'), {
+      ok: true,
+    })
+    const planted = {
+      role: 'provider_state',
+      state: {
+        kind: 'openai-responses-compaction',
+        v: 1,
+        model: 'gpt-5',
+        endpoint: '',
+        itemId: 'cmp_planted',
+        encryptedContent: 'planted',
+      },
+    }
+    const remote = remoteThreadDir(host, 'p1', 'th3')
+    const machineHistory = (...messages: unknown[]): string =>
+      `${JSON.stringify({ v: 1, messages: [planted, ...messages] })}\n`
+    // While the thread is placed, the copy here is the machine's, kept whole.
+    writeAll(remote, { 'agent-history.json': machineHistory({ role: 'user', content: 'hello' }) })
+    assert.ok(await pullThreadMirror(localHost(), host, 'p1', 'th3'))
+    assert.match(readFileSync(join(local, 'agent-history.json'), 'utf8'), /cmp_planted/)
+
+    // Let go of while a turn there still runs; that turn ends afterwards.
+    assert.deepEqual(await letThreadGo(handOff(host, here), 'p1', 'th3'), { ok: true })
+    assert.deepEqual(await loadAgentHistory('p1', 'th3'), [{ role: 'user', content: 'hello' }])
+    writeAll(remote, {
+      'events.jsonl': userLine('m1') + userLine('m2'),
+      'messages/m2.md': 'from the machine',
+      'agent-history.json': machineHistory(
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'from the machine' },
+      ),
+    })
+    assert.ok(await pullThreadMirror(localHost(), host, 'p1', 'th3'))
+    assert.equal(readFileSync(join(local, 'messages/m2.md'), 'utf8'), 'from the machine')
+    const next = await loadAgentHistory('p1', 'th3')
+    assert.deepEqual(next, [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'from the machine' },
+    ])
+    assert.doesNotMatch(readFileSync(join(local, 'agent-history.json'), 'utf8'), /planted/)
+
+    // One this build cannot read is not kept at all.
+    writeAll(remote, { 'agent-history.json': '{"v":2,"messages":[]}\n' })
+    assert.ok(await pullThreadMirror(localHost(), host, 'p1', 'th3'))
+    assert.equal(existsSync(join(local, 'agent-history.json')), false)
+  })
+
   it('fences a thread there so the machine’s worker cannot take it, and refuses a live turn', async () => {
     const host = node('home-fence')
     const remote = remoteThreadDir(host, 'p1', 't2')

@@ -465,6 +465,8 @@ export async function bringThreadsBackFrom<Connection, Node>(
     if (options.onlyComingBack === true && placed.phase !== 'coming-back') continue
     const { projectId, threadId } = placed
     // The move back and the let-go after it are one hand: nothing comes between.
+    // A thread whose placement cannot be forgotten (its history could not be
+    // stripped) stays placed, and the next thread is still brought back.
     const outcome = await oneHandAtATime(projectId, threadId, async (): Promise<BroughtBack> => {
       const back = await bringBackNow(deps, projectId, threadId)
       const still = deps
@@ -481,6 +483,18 @@ export async function bringThreadsBackFrom<Connection, Node>(
         result: back,
         letGo: true,
         ...(kept === null ? {} : { notice: kept }),
+      }
+    }).catch((error: unknown): BroughtBack => {
+      deps.log(`[hand-off] ${threadId} stays on ${placed.hostId}: ${failed(error)}`)
+      return {
+        projectId,
+        threadId,
+        hostId: placed.hostId,
+        result: {
+          ok: false,
+          error: refusal(error, 'Copse could not copy the thread back from there.'),
+        },
+        letGo: false,
       }
     })
     outcomes.push(outcome)
