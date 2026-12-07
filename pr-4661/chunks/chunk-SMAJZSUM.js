@@ -22510,22 +22510,22 @@ var init_model_catalog_generated = __esm({
         maxOutputTokens: 128e3
       },
       "gpt-5.6-sol": {
-        inputPricePerMTok: 4,
-        outputPricePerMTok: 20,
-        cacheReadPricePerMTok: 0.4,
-        cacheCreationPricePerMTok: 5,
+        inputPricePerMTok: 5,
+        outputPricePerMTok: 30,
+        cacheReadPricePerMTok: 0.5,
+        cacheCreationPricePerMTok: 6.25,
         serviceTierPricing: {
           flex: {
-            inputPricePerMTok: 2,
-            outputPricePerMTok: 10,
-            cacheReadPricePerMTok: 0.2,
-            cacheCreationPricePerMTok: 2.5
+            inputPricePerMTok: 2.5,
+            outputPricePerMTok: 15,
+            cacheReadPricePerMTok: 0.25,
+            cacheCreationPricePerMTok: 3.125
           },
           priority: {
-            inputPricePerMTok: 8,
-            outputPricePerMTok: 40,
-            cacheReadPricePerMTok: 0.8,
-            cacheCreationPricePerMTok: 10
+            inputPricePerMTok: 10,
+            outputPricePerMTok: 60,
+            cacheReadPricePerMTok: 1,
+            cacheCreationPricePerMTok: 12.5
           }
         },
         contextWindow: 922e3,
@@ -27625,6 +27625,22 @@ var init_ssh_thread_refused = __esm({
   }
 });
 
+// src/shared/turn-refused-in-window.ts
+function turnRefusedInWindow(reason) {
+  if (reason instanceof Error && reason.name === TURN_REFUSED_IN_WINDOW_ERROR_NAME)
+    return reason.message;
+  const text = errorMessage(reason);
+  const at3 = text.indexOf(`${TURN_REFUSED_IN_WINDOW_ERROR_NAME}: `);
+  return at3 < 0 ? null : text.slice(at3 + TURN_REFUSED_IN_WINDOW_ERROR_NAME.length + 2);
+}
+var TURN_REFUSED_IN_WINDOW_ERROR_NAME;
+var init_turn_refused_in_window = __esm({
+  "src/shared/turn-refused-in-window.ts"() {
+    init_errors4();
+    TURN_REFUSED_IN_WINDOW_ERROR_NAME = "TurnRefusedInWindow";
+  }
+});
+
 // src/shared/thread-prompt.ts
 function isSubthreadPromptHeldError(reason) {
   if (reason instanceof Error && reason.name === SUBTHREAD_PROMPT_HELD_ERROR_NAME) return true;
@@ -27837,7 +27853,7 @@ function dispatchAgentRunWithCharge(store, api, threadId, payload, queued, charg
     holdQueuedPrompt(store, threadId, queued, charge);
   });
   const refused = (err) => {
-    const reason = sshThreadRefusal(err);
+    const reason = sshThreadRefusal(err) ?? turnRefusedInWindow(err);
     if (reason === null) return false;
     setThreadStatus(store, threadId, "idle");
     syncAgentActivity(store, threadId, false);
@@ -28566,6 +28582,7 @@ var init_message_queue = __esm({
     init_perf();
     init_agent_turn_busy();
     init_ssh_thread_refused();
+    init_turn_refused_in_window();
     init_toast();
     init_thread_prompt();
     init_send_now_aborts();
@@ -71960,6 +71977,17 @@ var init_agent_markup = __esm({
                 closes.
               </p>
               <label class="checkbox-label">
+                <input type="checkbox" name="turnsRunInHost" />
+                Run each turn in a background process, so a crash of Copse does not stop it
+              </label>
+              <p class="field-hint">
+                Turns run in a separate Copse process that keeps going if this window or the app
+                quits or crashes, and Copse follows them when it opens again. Approvals, staged
+                edits and questions come to this window as usual. Browser and canvas tools and
+                steering a running turn are not available there yet. Off by default. Takes effect
+                when Copse next starts.
+              </p>
+              <label class="checkbox-label">
                 <input type="checkbox" name="schedulesRunWhileClosed" />
                 Keep running schedules after Copse closes
               </label>
@@ -72093,6 +72121,7 @@ var init_agent_markup = __esm({
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
       { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
+      { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
       { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
@@ -73121,21 +73150,6 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
 
-            <fieldset data-testid="turns-run-in-host-settings">
-              <legend>Background turn host</legend>
-              <label class="checkbox-label">
-                <input type="checkbox" name="turnsRunInHost" />
-                Run each turn in a background process, so a crash of Copse does not stop it
-              </label>
-              <p class="field-hint">
-                Turns run in a separate Copse process that keeps going if this window or the app
-                quits or crashes, and Copse follows them when it opens again. Its approvals, staged
-                edits and SSH questions come to this window as usual. ChatGPT plan models, external
-                coding agents and automations still run in the app. Takes effect when Copse next
-                starts.
-              </p>
-            </fieldset>
-
             <fieldset>
               <legend>Brokered GitHub credentials</legend>
               <label class="checkbox-label">
@@ -73162,6 +73176,21 @@ var init_experimental_markup = __esm({
               <p class="field-hint">
                 Shows the message, target model and context in an isolated window. This does not change
                 confirmations for tools, settings, or other actions.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>SSH projects' turns</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="sshTurnsRunOnHost" />
+                Run an SSH project's turns on its host, so they keep going while this computer
+                sleeps
+              </label>
+              <p class="field-hint">
+                Copse installs a small helper on each SSH host and runs those projects' turns
+                there. Background commands started by those turns do not run yet. Needs "Run each
+                turn in a background process" in Settings \u2192 Agent. Takes effect when Copse next
+                starts.
               </p>
             </fieldset>
 
@@ -73282,7 +73311,7 @@ var init_experimental_markup = __esm({
       { name: "deferredWorktreesEnabled", kind: "checkbox", default: false, save: true },
       { name: "containerRunsEnabled", kind: "checkbox", default: false, save: true },
       { name: "copseMachinesEnabled", kind: "checkbox", default: false, save: true },
-      { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
+      { name: "sshTurnsRunOnHost", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
       { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
