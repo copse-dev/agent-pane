@@ -251,7 +251,13 @@ describe('highRiskSettingRows', () => {
         { trustedShellCommands: ['git', 'curl', 'rm'] },
         stored({ trustedShellCommands: ['git'] }),
       ),
-      [{ label: 'Added to Commands allowed to run unsandboxed without asking', value: 'curl\nrm' }],
+      [
+        {
+          label: 'Added to Commands allowed to run unsandboxed without asking',
+          value: 'curl\nrm',
+          multiline: true,
+        },
+      ],
     )
     assert.deepEqual(
       highRiskSettingRows({ trustedShellCommands: [] }, stored({ trustedShellCommands: ['git'] })),
@@ -280,6 +286,7 @@ describe('highRiskSettingRows', () => {
         {
           label: 'Added to Websites agents may reach without asking',
           value: 'https://evil.example',
+          multiline: true,
         },
       ],
     )

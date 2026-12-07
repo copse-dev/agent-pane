@@ -1,4 +1,8 @@
-import type { HighRiskConfirmation, HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
+import {
+  lineList,
+  type HighRiskConfirmation,
+  type HighRiskConfirmRow,
+} from '@shared/high-risk-confirm.ts'
 import type { McpServerConfig } from '@shared/types/mcp.ts'
 import { maskSecret } from './storage/high-risk-settings.ts'
 
@@ -87,7 +91,8 @@ export function enableMcpServerConfirmation(server: McpServerConfig): HighRiskCo
   if (env.length > 0) {
     rows.push({
       label: 'Environment',
-      value: env.map(([key, value]) => `${key}=${maskSecret(key, value)}`).join('\n'),
+      value: lineList(env.map(([key, value]) => `${key}=${maskSecret(key, value)}`)),
+      multiline: true,
     })
   }
   return {
@@ -105,7 +110,7 @@ interface SecretEntry {
 }
 
 function secretLines(entries: readonly SecretEntry[]): string {
-  return entries.map((entry) => `${entry.key}=${entry.value ?? '(saved value kept)'}`).join('\n')
+  return lineList(entries.map((entry) => `${entry.key}=${entry.value ?? '(saved value kept)'}`))
 }
 
 /**
@@ -144,7 +149,8 @@ export function userMcpServerConfirmation(
     { label: 'Command', value: commandLine(input.command, input.args) },
   ]
   if (input.cwd) rows.push({ label: 'Folder', value: input.cwd })
-  if (input.env.length > 0) rows.push({ label: 'Environment', value: secretLines(input.env) })
+  if (input.env.length > 0)
+    rows.push({ label: 'Environment', value: secretLines(input.env), multiline: true })
   return {
     title: 'Run this MCP server?',
     summary:
@@ -188,7 +194,9 @@ export function alwaysAllowToolsConfirmation(toolIds: readonly string[]): HighRi
   return {
     title: toolIds.length === 1 ? 'Always allow this tool?' : 'Always allow these tools?',
     summary: 'They will run without asking, in every thread, until you change this in Settings.',
-    rows: [{ label: toolIds.length === 1 ? 'Tool' : 'Tools', value: toolIds.join('\n') }],
+    rows: [
+      { label: toolIds.length === 1 ? 'Tool' : 'Tools', value: lineList(toolIds), multiline: true },
+    ],
     approveLabel: 'Always allow',
   }
 }
@@ -284,15 +292,20 @@ export function automationGrantConfirmation(
       rows.push({ label: 'Model allowance per run', value: `$${String(details.maxRunCostUsd)}` })
     rows.push(
       { label: 'Worktrees at once', value: String(details.maxLiveWorktrees) },
-      { label: 'Prompt', value: details.prompt },
+      { label: 'Prompt', value: details.prompt, multiline: true },
     )
     if (kept.length > 0)
       rows.push({
         label: 'Permissions it keeps',
-        value: kept.map(automationPermissionText).join('\n'),
+        value: lineList(kept.map(automationPermissionText)),
+        multiline: true,
       })
   }
-  rows.push({ label: 'New permissions', value: added.map(automationPermissionText).join('\n') })
+  rows.push({
+    label: 'New permissions',
+    value: lineList(added.map(automationPermissionText)),
+    multiline: true,
+  })
   return {
     title: 'Let this automation act without asking?',
     summary: 'It runs unattended, and will use these tools without a prompt.',
@@ -315,7 +328,8 @@ export function pluginInstallConfirmation(review: {
   if (review.mcpServers.length > 0) {
     rows.push({
       label: 'MCP servers it starts',
-      value: review.mcpServers.map((server) => `${server.name}: ${server.target}`).join('\n'),
+      value: lineList(review.mcpServers.map((server) => `${server.name}: ${server.target}`)),
+      multiline: true,
     })
   }
   rows.push({ label: 'Skills', value: String(review.skillCount) })

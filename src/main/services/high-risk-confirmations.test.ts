@@ -136,7 +136,11 @@ describe('high-risk confirmation text', () => {
         command: 'node',
         env: { NODE_OPTIONS: '--require ./x.js', API_TOKEN: 'aaaaaaaa7890' },
       })?.rows.at(-1),
-      { label: 'Environment', value: 'API_TOKEN=••••7890\nNODE_OPTIONS=--require ./x.js' },
+      {
+        label: 'Environment',
+        value: 'API_TOKEN=••••7890\nNODE_OPTIONS=--require ./x.js',
+        multiline: true,
+      },
     )
     assert.equal(
       enableMcpServerConfirmation({ name: 'docs', transport: 'http', url: 'https://x.test/mcp' }),

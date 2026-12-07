@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import type { HighRiskConfirmation, HighRiskConfirmRow } from '@shared/high-risk-confirm.ts'
+import {
+  lineList,
+  type HighRiskConfirmation,
+  type HighRiskConfirmRow,
+} from '@shared/high-risk-confirm.ts'
 import { registeredAcpAgentsSchema } from './settings-writable.ts'
 import { settingsConsentDetail } from './settings-consent.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
@@ -56,12 +60,13 @@ export function maskSecret(name: string, value: string): string {
 function envLines(value: unknown, hints: ReadonlySet<string>): string {
   const env = asRecord(value)
   if (!env) return ''
-  return Object.entries(env)
-    .flatMap(([key, val]) => (typeof val === 'string' ? [[key, val] as const] : []))
-    .filter(([key, val]) => !(val === '' && hints.has(key)))
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, val]) => `${key}=${maskSecret(key, val)}`)
-    .join('\n')
+  return lineList(
+    Object.entries(env)
+      .flatMap(([key, val]) => (typeof val === 'string' ? [[key, val] as const] : []))
+      .filter(([key, val]) => !(val === '' && hints.has(key)))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, val]) => `${key}=${maskSecret(key, val)}`),
+  )
 }
 
 /** The catalog agent with this id, when its command line is exactly the catalog's. */
@@ -86,7 +91,7 @@ function sandboxText(value: unknown): string {
   if (home.length > 0) lines.push(`Home folders: ${home.map((dir) => `~/${dir}`).join(', ')}`)
   const scratch = strings(sandbox['scratchPaths'])
   if (scratch.length > 0) lines.push(`Writable paths: ${scratch.join(', ')}`)
-  return lines.join('\n')
+  return lineList(lines)
 }
 
 function agentTitle(agent: Record<string, unknown>): string {
@@ -94,11 +99,19 @@ function agentTitle(agent: Record<string, unknown>): string {
   return `“${String(title)}”`
 }
 
-function row(label: string, value: string, previous?: string): HighRiskConfirmRow {
-  return previous === undefined || previous === value
-    ? { label, value }
-    : { label, value, previous }
+function row(
+  label: string,
+  value: string,
+  previous?: string,
+  multiline = false,
+): HighRiskConfirmRow {
+  const shown: HighRiskConfirmRow =
+    previous === undefined || previous === value ? { label, value } : { label, value, previous }
+  return multiline ? { ...shown, multiline } : shown
 }
+
+/** Agent fields shown as one line per entry. */
+const MULTILINE_FIELDS = new Set(['Environment', 'Sandbox'])
 
 /**
  * ACP agents: Copse spawns `command args` with `env`, inside `sandbox` (or
@@ -137,7 +150,10 @@ function acpAgentRows(before: unknown, after: unknown): Rows {
       const next = read(agent)
       if (old === undefined) {
         // A new agent: show how it starts, and anything beyond the defaults.
-        if (next !== read({})) rows.push(row(`${label} for new agent ${name}`, next))
+        if (next !== read({}))
+          rows.push(
+            row(`${label} for new agent ${name}`, next, undefined, MULTILINE_FIELDS.has(label)),
+          )
         continue
       }
       const was = read(old)
@@ -145,7 +161,14 @@ function acpAgentRows(before: unknown, after: unknown): Rows {
       // Clearing a saved permission mode hands the choice back to the agent's
       // own default, which may be looser, so that is asked about too.
       if (next === '' && label !== 'Permission mode') continue
-      rows.push(row(`${label} for ${name}`, next || '(agent default)', was || undefined))
+      rows.push(
+        row(
+          `${label} for ${name}`,
+          next || '(agent default)',
+          was || undefined,
+          MULTILINE_FIELDS.has(label),
+        ),
+      )
     }
     rows.push(...configOptionRows(name, old, agent))
   }
@@ -349,7 +372,8 @@ export function highRiskSettingRows(
           : strings(before)
       const had = new Set(effective)
       const added = strings(value).filter((item) => !had.has(item))
-      if (added.length > 0) rows.push({ label: `Added to ${list}`, value: added.join('\n') })
+      if (added.length > 0)
+        rows.push({ label: `Added to ${list}`, value: lineList(added), multiline: true })
       continue
     }
     if (key === 'shellAutoApprovalLevel') {
