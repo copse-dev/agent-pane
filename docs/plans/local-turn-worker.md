@@ -274,17 +274,19 @@ in it, and folding container runs into it are separate steps, not part of this o
    the socket. The per-turn hand-off (W2) stays for turns that were running in main.
    Signals, faults and update installs stop the host's turns as they stop handed-off ones,
    and with `continueTurnsAfterQuit` off, quit stops them too.
-8. **On by default, with an off switch.** The setting `turnsRunInHost` routes turns to the
-   host. It started in Experimental, off; a crash mid-turn was shown not to interrupt the
+8. **Off by default until the relays land.** The setting `turnsRunInHost` routes turns to
+   the host. It started in Experimental; a crash mid-turn was shown not to interrupt the
    turn in an e2e that kills the app's main process (`tests/e2e/turn-host.e2e.ts`, H5), and
-   it is on by default since H6, in Settings → Agent ("When Copse closes", "Run each turn in
-   a background process"). Settings saves only the switches a user changed, so a profile
-   that never touched it gets the new default and one that saved it keeps its choice. An
-   SSH project's turns go to a worker on its host (`harness-worker-roadmap.md` R3) only
-   with a switch of their own, `sshTurnsRunOnHost` (Experimental), off unless turned on:
-   the default does not install a worker on every SSH host, where background commands do
-   not run yet, and turning the local switch off and on again never turns it on. Before
-   H6 the one switch, saved on, meant both, so at launch a profile without the new
+   since H6 its switch is in Settings → Agent ("When Copse closes", "Run each turn in a
+   background process"). It stays off by default until a host turn can use what only the
+   app has today (H6, below). Settings saves only the switches a user changed, so when the
+   default flips, a profile that never touched it gets the new default and one that saved
+   it keeps its choice. An SSH project's turns go to a worker on its host
+   (`harness-worker-roadmap.md` R3) only with a switch of their own, `sshTurnsRunOnHost`
+   (Experimental), off unless turned on: flipping the local default will not install a
+   worker on every SSH host, where background commands do not run yet, and turning the
+   local switch off and on again never turns it on. Before H6 the one switch, saved on,
+   meant both, so at launch a profile without the new
    setting gets it once, on only if it had saved the old switch on. With it off, those
    turns run in this computer's host, reaching the SSH host as an in-app turn does.
 
@@ -352,7 +354,7 @@ in it, and folding container runs into it are separate steps, not part of this o
   mid-turn, relaunches and sees the turn finish once with no Retry card, and answers a host
   turn's approval in the window. It found the follower missing a turn the host took before
   writing its running status; the link now hands the follower the taken thread directly.
-- **H6, on by default.** Built. Run with the setting on, a sample of e2e specs found these that pass
+- **H6, built, off by default until the relays land.** Run with the setting on, a sample of e2e specs found these that pass
   with it off and fail with it on. Fixed:
   - A host turn's tool card showed `done` while its command still ran (`tool-activity-icon`):
     a host left by an earlier spec served the next with its stale profile. The e2e launcher
@@ -412,10 +414,43 @@ in it, and folding container runs into it are separate steps, not part of this o
   app reaches or starts a host of its own version, rather than running turns in the app
   for the rest of the session.
 
-  So H6 is done and the switch is on by default. Specs that cover the app's own path pin it
-  off: `reopen-turn-recovery` (the restart continuation after a crash),
+  - Staged edits (`staged-diff-ui`, `git-changes-image`, `git-changes-popout-proposed`,
+    `activity-interrupted-run`, `agent-eval-maintenance`): a host turn staged its edits
+    with the inline resolver, which held the turn until each was decided. The host now
+    leaves them for review as the app does (`runWithStagedDiffReviewer`), applies a
+    thread's decisions one at a time, and runs the acceptance wake in the host once they
+    are done.
+
+  So H6 is built, and the switch stays off by default until three relays land. Each lets
+  a host turn reach something only the app's process has:
+
+  - **Browser tools.** The agent's browser opens an Electron window
+    (`browserPlatform.createWindow`), which the host cannot. Specs: `browser-form-entry`,
+    `browser-permissions`, `browser-preview-tool`, `browser-session-restore`.
+  - **Canvas sink and mirror.** Canvas and explainer artefacts reach the window through a
+    sink and mirror that only the app sets (`canvas-dispatch.ts`). Specs:
+    `canvas-artefact-refresh`, `canvas-background-parity`, `canvas-blocked-scripts`,
+    `mermaid-diagram`, `thread-explainer`, `thread-explainer-drawing`,
+    `thread-explainer-scenes`.
+  - **Native steering.** The host dispatcher runs with `nativeSteering: false`, so a
+    message sent to a running turn queues instead of steering it. Spec:
+    `native-parent-steering`.
+
+  These specs also fail with the switch on and are not classified yet:
+  `acp-edit-audit-git-state`, `acp-kindless-command-approval`, `apply-patch-card`,
+  `custom-agent-skills`, `footer-branch-status`, `guarded-yolo`, `mobile-controls`,
+  `native-isolated-workers`, `native-readonly-workers`, `plugin-client-approvals`,
+  `project-port-grant-revoke`, `send-now-preserves-shell`, `terminal-read-coverage`,
+  `thread-terminal-rename-archive`, `tool-argument-error`, and possibly
+  `light-contrast-controls`. The follow-up that flips the default lands the relays and
+  these fixes, with the whole suite passing with the switch on.
+
+  Specs that cover the app's own path pin the switch off, so they keep covering it after
+  the flip: `reopen-turn-recovery` (the restart continuation after a crash),
   `continue-after-quit-visuals` (the per-turn hand-off at quit), `turn-host-schedules`
-  (a host the quit starts) and the second and third cases of `turn-host-mobile`.
+  (a host the quit starts) and the second and third cases of `turn-host-mobile`. The
+  host's own specs (`turn-host`, `turn-host-acp`, the first case of `turn-host-mobile`)
+  turn it on.
 
   The e2e seed helpers stop the profile's host before they write a new profile, since the
   host outlives each spec's app and would serve the next one with what it read before.

@@ -63,9 +63,11 @@ shared-store writes and profile changes. Container slice C3 lands alongside.
 _Exit gate:_ an e2e kills the app's main process mid-turn, relaunches, and sees the turn
 finish once with no Retry card. Then the host is on by default.
 
-_As built:_ the gate is `tests/e2e/turn-host.e2e.ts` (H5). The host is on by default since
-H6, with its switch in Settings → Agent; a profile that saved it off keeps it off. H6
-closed the last gap the e2e suite found: a host turn's background commands keep their task
+_As built:_ the gate is `tests/e2e/turn-host.e2e.ts` (H5). Since H6 the switch is in
+Settings → Agent, off by default until three relays land: a host turn cannot yet use the
+agent's browser, the canvas sink and mirror, or native steering, which live in the app's
+process (`local-turn-worker.md` H6 lists them and the specs that still fail with the
+switch on). H6 also closed the background-task gap: a host turn's background commands keep their task
 records in the app's supervisor over the host line, replayed on attach, and the app's
 startup reconciliation leaves a task alone while a live host holds its command. With no app
 attached the host keeps the command and its calls wait for the next app. An SSH project's

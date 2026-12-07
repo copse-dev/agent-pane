@@ -65,11 +65,13 @@ import {
 /** Whether turns run in the profile's turn host rather than in the app's main process. */
 export const TURNS_RUN_IN_HOST_SETTING = 'turnsRunInHost'
 /**
- * On by default since H6. Only a profile that saved the switch has the
- * setting at all (Settings saves the fields a user changed), so one that never
- * touched it gets this default and one that did keeps its choice.
+ * Off by default until host turns can use the browser tools, canvas and
+ * native steering (`docs/plans/local-turn-worker.md`, H6). Only a profile that
+ * saved the switch has the setting at all (Settings saves the fields a user
+ * changed), so one that never touched it gets this default and one that did
+ * keeps its choice.
  */
-export const TURNS_RUN_IN_HOST_DEFAULT = true
+export const TURNS_RUN_IN_HOST_DEFAULT = false
 
 /** Whether this app sends its turns to the turn host. */
 export function turnsRunInHost(read: (key: string, fallback: boolean) => unknown): boolean {

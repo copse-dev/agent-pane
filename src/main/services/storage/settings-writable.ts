@@ -429,7 +429,8 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   copseMachinesEnabled: z.boolean(),
   // Run each turn in the resident turn host, outside the app's main process, so
   // a crash of the app does not interrupt it (docs/plans/local-turn-worker.md,
-  // "Every turn in a turn host"). On by default.
+  // "Every turn in a turn host"). Off by default until host turns can use the
+  // browser tools, canvas and native steering.
   turnsRunInHost: z.boolean(),
   // Send an SSH project's turns to a worker on its host (harness-worker-roadmap.md,
   // R3). Off unless turned on; needs turnsRunInHost.

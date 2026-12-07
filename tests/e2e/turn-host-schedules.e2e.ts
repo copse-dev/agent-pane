@@ -162,8 +162,8 @@ describe('schedules after Copse closes', function () {
     )
     writeE2eEnv({ COPSE_E2E_NATIVE_ALERTS: fixtureDir, COPSE_E2E_HOST_SCENARIOS: scenarios })
     resetUserData()
-    // The host log names every host the profile started, the default's at the
-    // suite's first launch too, which the fixture stopped: start it afresh.
+    // The host log names every host the profile started, earlier specs' too,
+    // which the fixture stopped: start it afresh.
     rmSync(join(copseUserDataDir(), 'logs', 'turn-host.log'), { force: true })
     // Scheduled runs take their own checkout, so the project is a standalone
     // repository (this source checkout is a linked worktree outside the sandbox).

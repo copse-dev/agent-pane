@@ -15,7 +15,7 @@ import {
 } from './helpers/seed-config.ts'
 
 /**
- * With "Run each turn in a background process" on (Settings → Agent, the default), every
+ * With "Run each turn in a background process" on (Settings → Agent; off by default), every
  * turn runs in the resident turn host rather than the app's main process
  * (`docs/plans/local-turn-worker.md`, "Every turn in a turn host"). The app is
  * a view of the host's turns: it can crash mid-turn and the turn still finishes,

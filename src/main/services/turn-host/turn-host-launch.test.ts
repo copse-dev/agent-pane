@@ -30,8 +30,8 @@ describe('turnsRunInHost', () => {
     (key: string, fallback: boolean): unknown =>
       key in saved ? saved[key] : fallback
 
-  it('runs turns in the host unless the switch was saved off', () => {
-    assert.equal(turnsRunInHost(profile({})), true, 'never touched: the default')
+  it('runs turns in the host only with the switch saved on', () => {
+    assert.equal(turnsRunInHost(profile({})), false, 'never touched: the default')
     assert.equal(turnsRunInHost(profile({ turnsRunInHost: false })), false)
     assert.equal(turnsRunInHost(profile({ turnsRunInHost: true })), true)
   })
