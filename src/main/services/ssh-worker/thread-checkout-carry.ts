@@ -422,13 +422,14 @@ function envrcPaths(envrc: string, roots: readonly string[]): string[] | null {
       const value = literalWord(assignment[2] ?? '')
       if (value === null) return null
       if (assignment[1] === 'PATH' || assignment[1] === 'MANPATH') {
-        for (const part of value.split(':')) if (part !== '' && !add(part)) return null
+        for (const part of value.split(/[:,]/)) if (part !== '' && !add(part)) return null
         continue
       }
       // A value with a path or an option in it (`--require=./x.js`) can make a
       // program load a file in ways no reading follows.
       if (/[/=]/.test(value)) return null
-      if (value !== '' && !add(value)) return null
+      // A list (`PYTHONPATH=lib:src`) names each of its parts.
+      for (const part of value.split(/[:,]/)) if (part !== '' && !add(part)) return null
       continue
     }
     const literal = rest.map(literalWord)

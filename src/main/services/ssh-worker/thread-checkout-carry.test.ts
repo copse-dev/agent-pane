@@ -437,6 +437,14 @@ describe('carrying a thread’s checkout to a machine and back', () => {
       /"tools\/git" is named in this checkout’s \.envrc/,
     ],
     [
+      'list-value',
+      (here): void => {
+        commit(here, { '.envrc': 'export PYTHONPATH=lib:src\n' })
+      },
+      'lib/sitecustomize.py',
+      /"lib\/sitecustomize\.py" is named in this checkout’s \.envrc/,
+    ],
+    [
       'whole-checkout',
       (here): void => {
         commit(here, { '.envrc': 'PATH_add .\n' })
