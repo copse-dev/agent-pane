@@ -1,7 +1,7 @@
 import { $, $$, browser, expect } from '@wdio/globals'
-import { composerText } from '../e2e/helpers/composer.ts'
 import { expectAssistantReply, prepareMockToolTurn } from '../e2e/helpers/mock-scenario.ts'
 import { seedEmptyProject, seedStableWorkspace } from '../e2e/helpers/seed-config.ts'
+import { sendPrompt, turnOffWhatTheShellLacks } from './helpers/send-prompt.ts'
 
 /**
  * Step 5's exit gate (`docs/plans/desktop-shell-client.md`): the Tauri shell's
@@ -14,29 +14,6 @@ const PROJECT_ID = 'e2e-shell-turn'
 const PROMPT = 'Show what changed in the working tree.'
 const COMMAND = 'git status --short'
 const REPLY = 'The working tree is clean.'
-
-/**
- * Send what the composer holds as the user sends it, through the branch
- * question a seeded checkout can raise first. Unlike the Electron suite's
- * `submitComposer`, no protected review window follows: it is off here.
- */
-async function sendPrompt(): Promise<void> {
-  await $('.submit-btn').click()
-  await browser.waitUntil(
-    async () => {
-      const continueHere = $('.composer-branch-continue-btn')
-      if (await continueHere.isDisplayed()) {
-        await continueHere.click()
-        await continueHere.waitForDisplayed({ reverse: true })
-        await $('.submit-btn').click()
-      }
-      const sendAnyway = $('.composer-dirty-send-btn')
-      if (await sendAnyway.isDisplayed()) await sendAnyway.click()
-      return (await composerText()).trim() === ''
-    },
-    { timeout: 30_000, interval: 200, timeoutMsg: 'the prompt was not sent' },
-  )
-}
 
 describe('the windowed desktop shell', function () {
   this.timeout(300_000)
@@ -54,10 +31,7 @@ describe('the windowed desktop shell', function () {
     // What the shell does not offer stays off: the host has no agent's
     // browser to give a turn, and protected prompt review's second window is
     // not the shell's to open (the app's defaults; the e2e seed turns them on).
-    await browser.execute(async () => {
-      await window.api.settings.set('browserToolsEnabled', false)
-      await window.api.settings.set('protectedConfirmationsEnabled', false)
-    })
+    await turnOffWhatTheShellLacks()
   })
 
   it('opens a seeded project, runs an approved command in a turn, and shows the reply', async () => {
