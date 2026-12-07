@@ -107,6 +107,15 @@ describe('the shim message box while the shell has yet to say hello', () => {
     assert.deepEqual(await answer, { response: 0, checkboxChecked: false })
   })
 
+  it('answers Cancel, asking nothing, for a window hidden while the hello was awaited', async () => {
+    const { calls, sent, shell, window } = shellOnTheLine({ hello: false })
+    const answer = showMessageBox([window, SCHEDULES_RUN_WHILE_CLOSED_DIALOG], shell)
+    window.visible = false
+    calls.receive({ op: 'hello', protocol: SHELL_PROTOCOL_VERSION })
+    assert.deepEqual(await answer, { response: 1, checkboxChecked: false })
+    assert.equal(sent.length, 0)
+  })
+
   it('answers Cancel when the hello deadline passes without one', async () => {
     mock.timers.enable({ apis: ['setTimeout'] })
     try {

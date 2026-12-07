@@ -96,6 +96,20 @@ export class ShellCalls {
     return this.state.kind === 'ready' || this.state.kind === 'waiting'
   }
 
+  /**
+   * Settles once the wait for the shell's hello is over: true when requests now
+   * reach a shell that can answer them, false otherwise.
+   */
+  untilHello(): Promise<boolean> {
+    if (this.state.kind !== 'waiting') return Promise.resolve(this.ready)
+    const { queued } = this.state
+    return new Promise((resolve) => {
+      queued.push(() => {
+        resolve(this.ready)
+      })
+    })
+  }
+
   /** Feed one decoded message from the shell. Returns whether it was an answer or hello. */
   receive(message: ShellInMessage): boolean {
     if (message.op === 'hello') {

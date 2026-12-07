@@ -35,6 +35,8 @@ export interface ShellHost {
   readonly available: boolean
   /** Whether a dialog asked for now may still be answered: the shell said hello, or may yet. */
   readonly mayAnswer: boolean
+  /** Settles when the wait for the shell's hello is over: whether the shell can answer. */
+  untilHello(): Promise<boolean>
   /** The button pressed in a native message box, or `cancelId` whenever none could be. */
   confirm(winId: number, options: ConfirmOptions): Promise<number>
   /** The chosen paths, or null for a cancel. */
@@ -70,6 +72,9 @@ export function createShellHost(calls: ShellCalls): ShellHost & {
     },
     get mayAnswer(): boolean {
       return calls.mayAnswer
+    },
+    untilHello(): Promise<boolean> {
+      return calls.untilHello()
     },
     async confirm(winId, options): Promise<number> {
       const answer = await calls.request({ op: 'confirm', winId, ...options })

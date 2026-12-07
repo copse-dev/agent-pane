@@ -54,7 +54,13 @@ export async function showMessageBox(
   const cancel = { response: cancelId, checkboxChecked: false }
   // A shell still due to say hello is waited for (up to the hello deadline), so a
   // dialog raised as the app starts is asked rather than declined.
-  if (shell === null || !shell.host.mayAnswer || options.signal?.aborted === true) return cancel
+  // Read each time: the signal can abort while the hello is awaited.
+  const aborted = (): boolean => options.signal?.aborted === true
+  if (shell === null || !shell.host.mayAnswer || aborted()) return cancel
+  // The window is judged when the dialog would be sent, after the hello, not
+  // when it was asked for: it may have been hidden or closed in between.
+  if (!shell.host.available && !(await shell.host.untilHello())) return cancel
+  if (aborted()) return cancel
   const window = args.length > 1 ? shell.windowOf(args[0]) : null
   // Only a dialog over a window the user can see: never one shown for a hidden window.
   if (window === null || window.isDestroyed() || !window.isVisible()) return cancel
