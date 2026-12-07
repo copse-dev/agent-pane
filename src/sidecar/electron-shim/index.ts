@@ -33,7 +33,11 @@ import {
 } from '../shell-link.ts'
 import { answerMessageBoxWithoutShell, type MessageBoxAnswer } from './message-box.ts'
 import { builtSidecarVersion, sidecarAppVersion } from './app-version.ts'
-import { notifyRunningInstance, takeSingleInstanceLock } from '../single-instance.ts'
+import {
+  leaveLostProfile,
+  notifyRunningInstance,
+  takeSingleInstanceLock,
+} from '../single-instance.ts'
 import { isPidAlive } from '../../main/services/exec/subprocess-kill.ts'
 
 class ShimEvent {
@@ -135,7 +139,7 @@ class AppShim extends EventEmitter {
         // not share its stores, so this one goes.
         onLost: () => {
           console.error('Another Copse has taken this profile over; this one is quitting.')
-          this.quit()
+          leaveLostProfile()
         },
       },
       ({ argv, cwd }) => {

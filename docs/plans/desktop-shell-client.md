@@ -378,16 +378,23 @@ _As built:_
   each other's. A lock from another machine is never taken: the sidecar says whose it is
   and exits non-zero before main says anything. The windowed shell must show that message
   itself (step 5), since a sidecar's stderr is not a window. On exit the sidecar removes
-  only the links that are still its own.
+  only the links that are still its own. One case is taken over that should not be: a live
+  Electron app whose socket directory a temp cleaner has removed refuses nothing, so the
+  sidecar finds the socket missing and takes the profile, and the two then share it until
+  one quits. Telling that app from a reused pid needs the holder's executable, which
+  Chromium checks and the sidecar does not yet.
 - **Keeping the socket.** Serving the socket is required, not a courtesy: an Electron launch
   that cannot reach it checks whether the lock's pid is a Chrome process, finds the
   sidecar's Node, and takes the profile as orphaned, running as a second client. So the
   sidecar listens before it writes the lock, and fails to take the lock if its socket is
   not there. Every ten seconds it checks that its socket and the profile's links are still
   there, and listens again or relinks when a temp cleaner has removed them; a check that
-  fails is logged and tried again at the next. A check that finds the lock is another
-  client's now (it relinked just as the lock changed hands, or another launch took the
-  lock over) lets the profile go and quits the sidecar, so two clients never share it. Two
+  fails is logged and tried again at the next. A lock that has gone is written again; a
+  lock that cannot be read just now is left for the next check. A check that finds the
+  lock is another client's now (it relinked just as the lock changed hands, or another
+  launch took the lock over) lets the profile go and quits the sidecar through main's
+  SIGTERM handler, the quit nobody is there to answer, so no "still running" prompt keeps
+  it open; if that quit has not finished in fifteen seconds, it exits. Two
   gaps remain: the moment at startup between the lock and the socket link (milliseconds),
   and up to ten seconds after a cleaner removes the socket. A launch in either is not
   refused.

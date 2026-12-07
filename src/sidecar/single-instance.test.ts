@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -16,6 +17,7 @@ import { afterEach, describe, it, mock } from 'node:test'
 import { SINGLETON_COOKIE, SINGLETON_LOCK, SINGLETON_SOCKET } from '../main/profile-lock.ts'
 import {
   launchMessage,
+  leaveLostProfile,
   notifyRunningInstance,
   parseLaunchMessage,
   takeSingleInstanceLock,
@@ -337,6 +339,36 @@ describe("the shell's single-instance lock", () => {
     }
   })
 
+  it('writes its lock again when something outside removes it, and keeps the profile', () => {
+    mock.timers.enable({ apis: ['setInterval'] })
+    try {
+      const dir = profile()
+      let lost = 0
+      take(dir, { ...machine(4242), onLost: (): void => void (lost += 1) })
+      rmSync(join(dir, SINGLETON_LOCK))
+      mock.timers.tick(50)
+      assert.equal(lost, 0)
+      assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-4242')
+    } finally {
+      mock.timers.reset()
+    }
+  })
+
+  it('takes over a live pid whose socket file is there but nobody listens, with the real probe', () => {
+    const dir = profile()
+    const socketDir = heldBy(dir, 77)
+    // A socket file its listener left behind: connecting is refused.
+    const made = spawnSync(process.execPath, [
+      '-e',
+      `require('node:net').createServer().listen(process.argv[1], () => process.exit(0))`,
+      join(socketDir, SINGLETON_SOCKET),
+    ])
+    assert.equal(made.status, 0)
+    assert.ok(lstatSync(join(socketDir, SINGLETON_SOCKET)).isSocket())
+    assert.equal(take(dir, machine(4242, [4242, 77])).taken, true)
+    assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-4242')
+  })
+
   it('keeps running when a check fails, and recovers on a later one', async () => {
     mock.timers.enable({ apis: ['setInterval'] })
     const logged = mock.method(console, 'error', () => undefined)
@@ -402,5 +434,40 @@ describe("the shell's single-instance lock", () => {
     symlinkSync('build-box.local-99', join(dir, SINGLETON_LOCK))
     again.release()
     assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-99')
+  })
+})
+
+describe('leaving a profile another client has taken', () => {
+  it("quits through main's unattended path, and exits anyway if the quit stalls", () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const exits: number[] = []
+      const signals: string[] = []
+      // Main's handler, with a confirmation that never comes back (or was cancelled).
+      leaveLostProfile(
+        {
+          emit: (signal): boolean => {
+            signals.push(signal)
+            return true
+          },
+          exit: (code): void => {
+            exits.push(code)
+          },
+        },
+        1_000,
+      )
+      assert.deepEqual(signals, ['SIGTERM'])
+      assert.deepEqual(exits, [])
+      mock.timers.tick(1_000)
+      assert.deepEqual(exits, [1])
+    } finally {
+      mock.timers.reset()
+    }
+  })
+
+  it('exits at once when main has no handler yet', () => {
+    const exits: number[] = []
+    leaveLostProfile({ emit: (): boolean => false, exit: (code): void => void exits.push(code) })
+    assert.deepEqual(exits, [1])
   })
 })
