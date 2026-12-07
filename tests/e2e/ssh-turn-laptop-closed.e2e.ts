@@ -124,7 +124,10 @@ describe('a turn on an SSH host with the laptop closed', function () {
       ...readSeededSettings(),
       model: 'claude-sonnet-4-6',
       subagentsEnabled: false,
-      // Only then do an SSH project's turns go to its host's worker.
+      // SSH workers are set up only when turns run in the background process,
+      // which is off by default; only then do an SSH project's turns go to
+      // its host's worker.
+      turnsRunInHost: true,
       sshTurnsRunOnHost: true,
     })
     await browser.reloadSession()

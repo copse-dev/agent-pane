@@ -449,7 +449,7 @@ in it, and folding container runs into it are separate steps, not part of this o
   the flip: `reopen-turn-recovery` (the restart continuation after a crash),
   `continue-after-quit-visuals` (the per-turn hand-off at quit), `turn-host-schedules`
   (a host the quit starts) and the second and third cases of `turn-host-mobile`. The
-  host's own specs (`turn-host`, `turn-host-acp`, the first case of `turn-host-mobile`)
+  host's own specs (`turn-host`, `turn-host-acp`, the first case of `turn-host-mobile`, and the SSH specs `ssh-turn-laptop-closed` and `ssh-turn-host-acp`)
   turn it on.
 
   The e2e seed helpers stop the profile's host before they write a new profile, since the
