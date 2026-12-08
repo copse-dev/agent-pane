@@ -115,6 +115,12 @@ export const MANAGED_LABEL = 'dev.copse.managed'
 /** Identifies which worker build an image was made from; see {@link workerImageFingerprint}. */
 export const FINGERPRINT_LABEL = 'dev.copse.worker-fingerprint'
 export const RUNTIME_LABEL = 'dev.copse.runtime'
+/**
+ * Runtime ids of code mode's containers (`../code-mode/`). They carry the
+ * managed label too, but the run sweep leaves them to code mode's own, which
+ * knows how long one may sit created before it starts.
+ */
+export const CODE_CELL_RUNTIME_PREFIX = 'cell-'
 export const SANDBOX_RUNTIME_PACKAGE = '@anthropic-ai/sandbox-runtime'
 
 /** What the CLI or a test asks for. */
@@ -1362,6 +1368,25 @@ export async function listManagedVolumes(
   return out.split('\n').filter((line) => line.trim().length > 0)
 }
 
+/**
+ * Which managed runtimes a run sweep removes: every container or volume not
+ * running, except code mode's ({@link CODE_CELL_RUNTIME_PREFIX}). `running`
+ * is what it leaves for a later sweep.
+ */
+export function orphanedRuntimes(
+  containers: readonly ManagedRuntime[],
+  volumes: readonly string[],
+): { running: string[]; candidates: string[] } {
+  const runs = containers.filter((c) => !c.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX))
+  const running = new Set(runs.filter((c) => c.running).map((c) => c.runtimeId))
+  const candidates = new Set(
+    [...runs.map((c) => c.runtimeId), ...volumes].filter(
+      (id) => id.length > 0 && !running.has(id) && !id.startsWith(CODE_CELL_RUNTIME_PREFIX),
+    ),
+  )
+  return { running: [...running], candidates: [...candidates] }
+}
+
 export interface OrphanSweep {
   /** Runtimes whose container and volume are gone now. */
   removed: string[]
@@ -1378,20 +1403,18 @@ export interface OrphanSweep {
  * the app sharing this daemon, and one this host abandoned stops on its own
  * once its link closed (decision A8) — and is swept on a later start.
  * Every engine that is up is swept: a run is on whichever engine it was
- * resolved to, and the previous session may have used the other one.
+ * resolved to, and the previous session may have used the other one. Code
+ * mode's containers are not runs: a sweep at start-up could otherwise remove
+ * the spare it is creating.
  */
 export async function sweepOrphanedRuntimes(
   engines?: readonly ThreadContainerEngine[],
 ): Promise<OrphanSweep> {
   const sweep: OrphanSweep = { removed: [], skipped: [], failed: [] }
   for (const engine of engines ?? (await reachableThreadContainerEngines())) {
-    const containers = await listManagedRuntimes(engine)
-    const volumes = await listManagedVolumes(engine)
-    const running = new Set(containers.filter((c) => c.running).map((c) => c.runtimeId))
-    const candidates = new Set(
-      [...containers.map((c) => c.runtimeId), ...volumes].filter(
-        (id) => id.length > 0 && !running.has(id),
-      ),
+    const { running, candidates } = orphanedRuntimes(
+      await listManagedRuntimes(engine),
+      await listManagedVolumes(engine),
     )
     sweep.skipped.push(...running)
     for (const runtimeId of candidates) {

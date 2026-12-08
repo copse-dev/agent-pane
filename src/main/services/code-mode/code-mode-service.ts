@@ -19,16 +19,12 @@ import {
 } from '../container-runtime/container-engine.ts'
 import { listManagedRuntimes, teardownRuntime } from '../container-runtime/thread-container.ts'
 import {
-  CODE_CELL_RUNTIME_PREFIX,
   CodeCellContainer,
   DEFAULT_CODE_CELL_LIMITS,
+  leftoverCodeCellRuntimes,
   newCodeCellRuntimeId,
 } from './code-cell-container.ts'
-import {
-  CODE_CELL_IMAGE,
-  defaultCodeCellRunnerPath,
-  ensureCodeCellImage,
-} from './code-cell-image.ts'
+import { defaultCodeCellRunnerPath, ensureCodeCellImage } from './code-cell-image.ts'
 import {
   CODE_CELL_IDLE_MS,
   CODE_CELL_MAX_LEASES,
@@ -56,10 +52,7 @@ function codeCellEngine(): Promise<ThreadContainerEngine> {
 
 async function startCodeCellContainer(): Promise<CodeCellContainer> {
   const resolved = await codeCellEngine()
-  const image = await ensureCodeCellImage(resolved, {
-    runner: defaultCodeCellRunnerPath(),
-    image: CODE_CELL_IMAGE,
-  })
+  const image = await ensureCodeCellImage(resolved, { runner: defaultCodeCellRunnerPath() })
   return await CodeCellContainer.start({
     engine: resolved,
     image,
@@ -70,16 +63,17 @@ async function startCodeCellContainer(): Promise<CodeCellContainer> {
 
 /**
  * Remove code-cell containers an earlier app session left stopped. Docker
- * removes its own (`--rm`); Apple container keeps a stopped one until it is
- * deleted. A running one is left alone: it may belong to another instance of
- * the app, and one this host lost exits once its link closes, unless a cell
- * that escaped `vm` holds its runner in a native call (`code-cell-worker.ts`).
+ * removes one that ran (`--rm`), not one created and never started; Apple
+ * container keeps a stopped one until it is deleted. A running one is left
+ * alone: it may belong to another instance of the app, and one this host lost
+ * exits once its link closes, unless a cell that escaped `vm` holds its runner
+ * in a native call (`code-cell-worker.ts`). So is a new one, which another
+ * process may be about to start (`leftoverCodeCellRuntimes`).
  */
 async function sweepCodeCellContainers(): Promise<void> {
   for (const each of await reachableThreadContainerEngines()) {
-    for (const runtime of await listManagedRuntimes(each)) {
-      if (runtime.running || !runtime.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX)) continue
-      await teardownRuntime(runtime.runtimeId, each)
+    for (const runtimeId of leftoverCodeCellRuntimes(await listManagedRuntimes(each), Date.now())) {
+      await teardownRuntime(runtimeId, each)
     }
   }
 }

@@ -15,7 +15,7 @@ import {
   type CellOutcome,
   type CellToolHandler,
 } from './code-cell-container.ts'
-import { buildCodeCellImage } from './code-cell-image.ts'
+import { buildCodeCellImage, CODE_CELL_IMAGE_TAG } from './code-cell-image.ts'
 
 /**
  * Code cells in a real engine: the bundled runner in the built image, the
@@ -29,7 +29,6 @@ import { buildCodeCellImage } from './code-cell-image.ts'
 const E2E = process.env['COPSE_CODE_CELL_E2E']
 const ENGINE: ThreadContainerEngine | null =
   E2E === '1' ? 'docker' : E2E === 'apple' ? 'apple' : null
-const IMAGE = 'copse-code-cell:e2e'
 
 function valueOf(outcome: CellOutcome): string {
   assert.equal(outcome.kind, 'result', JSON.stringify(outcome))
@@ -87,11 +86,13 @@ return {
 describe('code cells in a real container', { skip: ENGINE === null }, () => {
   const engine: ThreadContainerEngine = ENGINE ?? 'docker'
   let dir = ''
+  let image = ''
 
   before(async () => {
     dir = mkdtempSync(join(tmpdir(), 'copse-code-cell-e2e-'))
     const runner = await bundleCodeCellRunner(join(dir, 'runner.cjs'))
-    await buildCodeCellImage(engine, { runner, image: IMAGE })
+    image = await buildCodeCellImage(engine, { runner })
+    assert.match(image, CODE_CELL_IMAGE_TAG)
   })
 
   after(() => {
@@ -101,7 +102,7 @@ describe('code cells in a real container', { skip: ENGINE === null }, () => {
   async function start(): Promise<CodeCellContainer> {
     return await CodeCellContainer.start({
       engine,
-      image: IMAGE,
+      image,
       runtimeId: newCodeCellRuntimeId(),
       ...DEFAULT_CODE_CELL_LIMITS,
     })
@@ -177,7 +178,7 @@ return todos
       const attached: { child: ChildProcess | null } = { child: null }
       const name = newCodeCellRuntimeId()
       const container = await CodeCellContainer.start(
-        { engine, image: IMAGE, runtimeId: name, ...DEFAULT_CODE_CELL_LIMITS },
+        { engine, image, runtimeId: name, ...DEFAULT_CODE_CELL_LIMITS },
         {
           runEngine: (which, args) => runEngine(which, args),
           attach: (which, containerId) => {

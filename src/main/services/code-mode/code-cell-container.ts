@@ -28,6 +28,7 @@ import { errorMessage } from '@shared/errors.ts'
 import { engineCommand, type ThreadContainerEngine } from '../container-runtime/container-engine.ts'
 import { EgressLink, type MuxStream } from '../container-runtime/egress-link.ts'
 import {
+  CODE_CELL_RUNTIME_PREFIX,
   containerName,
   decodeAppleInspect,
   MANAGED_LABEL,
@@ -36,6 +37,7 @@ import {
   runEngine,
   STORE_ROLE_LABEL,
   teardownRuntime,
+  type ManagedRuntime,
 } from '../container-runtime/thread-container.ts'
 import { CODE_CELL_UID } from './code-cell-image.ts'
 import {
@@ -54,8 +56,6 @@ import {
 
 /** The role label every code-cell container carries, beside the managed-runtime labels. */
 export const CODE_CELL_ROLE = 'code-cell'
-/** Code-cell runtime ids start with this, so a sweep can tell them from run containers. */
-export const CODE_CELL_RUNTIME_PREFIX = 'cell-'
 
 /** How long a new container has to say it is ready. */
 const READY_TIMEOUT_MS = 30_000
@@ -93,8 +93,41 @@ export const DEFAULT_CODE_CELL_LIMITS = {
   pidsLimit: 64,
 } as const satisfies Pick<CodeCellContainerSpec, 'memoryLimit' | 'cpus' | 'pidsLimit'>
 
+/**
+ * How long a code-cell container may exist without running before a sweep
+ * takes it for left behind. Another process (the turn host, another app
+ * instance) may be between its `create` and its `start`, which takes at most
+ * two engine calls.
+ */
+export const CODE_CELL_SWEEP_GRACE_MS = 10 * 60_000
+
+/** A new code-cell runtime id; it carries its creation time, so a sweep can tell its age. */
 export function newCodeCellRuntimeId(): string {
   return `${CODE_CELL_RUNTIME_PREFIX}${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+}
+
+/** When a code-cell runtime id was made, or null for one {@link newCodeCellRuntimeId} did not make. */
+export function codeCellRuntimeCreatedAt(runtimeId: string): number | null {
+  const time = /^cell-([0-9a-z]{1,11})-[0-9a-f]{6}$/.exec(runtimeId)?.[1]
+  return time === undefined ? null : parseInt(time, 36)
+}
+
+/**
+ * The code-cell containers a sweep removes: not running, and made more than
+ * {@link CODE_CELL_SWEEP_GRACE_MS} ago. Run containers are not code mode's.
+ */
+export function leftoverCodeCellRuntimes(
+  runtimes: readonly ManagedRuntime[],
+  now: number,
+): string[] {
+  return runtimes
+    .filter((runtime) => {
+      if (runtime.running || !runtime.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX)) return false
+      // An id in no form this app makes is not one that is starting.
+      const createdAt = codeCellRuntimeCreatedAt(runtime.runtimeId)
+      return createdAt === null || now - createdAt >= CODE_CELL_SWEEP_GRACE_MS
+    })
+    .map((runtime) => runtime.runtimeId)
 }
 
 /**

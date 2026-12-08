@@ -27,6 +27,7 @@ import {
   containerCreateArgs,
   FINGERPRINT_LABEL,
   MANAGED_LABEL,
+  orphanedRuntimes,
   parseAppleManagedRuntimes,
   parseAppleManagedVolumes,
   RUNTIME_LABEL,
@@ -1163,6 +1164,22 @@ describe('Docker command deadlines', () => {
       }
     },
   )
+})
+
+describe('orphanedRuntimes', () => {
+  it("removes stopped runs and their volumes, and leaves running runs and code mode's containers", () => {
+    const swept = orphanedRuntimes(
+      [
+        { runtimeId: 'run-a', status: 'Exited (0) 1 hour ago', running: false },
+        { runtimeId: 'run-b', status: 'Up 2 minutes', running: true },
+        // Code mode's new spare, created and about to start: not a run.
+        { runtimeId: 'cell-mx0abc-0a1b2c', status: 'Created', running: false },
+        { runtimeId: 'cell-mx0abd-0a1b2c', status: 'Up 1 minute', running: true },
+      ],
+      ['run-a', 'run-b', 'run-c', ''],
+    )
+    assert.deepEqual(swept, { running: ['run-b'], candidates: ['run-a', 'run-c'] })
+  })
 })
 
 describe('teardownRuntime', () => {

@@ -31,8 +31,21 @@ import {
 } from '../container-runtime/thread-container.ts'
 import { WORKER_BASE_IMAGE } from '../container-runtime/worker-image-files.ts'
 
-export const CODE_CELL_IMAGE = 'copse-code-cell:local'
+/**
+ * The code-cell images' name. Each build is tagged with the start of its
+ * fingerprint ({@link codeCellImageTag}), so app versions that share an
+ * engine (an upgraded app beside the turn host it is retiring) each keep their
+ * own image instead of rebuilding one tag in turn.
+ */
+export const CODE_CELL_IMAGE_NAME = 'copse-code-cell'
+/** A code-cell image's tag: the first 16 hex digits of its fingerprint. */
+export const CODE_CELL_IMAGE_TAG = /^copse-code-cell:[0-9a-f]{16}$/
 export const CODE_CELL_UID = WORKER_UID
+
+/** The image a build with this fingerprint is tagged as. */
+export function codeCellImageTag(fingerprint: string): string {
+  return `${CODE_CELL_IMAGE_NAME}:${fingerprint.slice(0, 16)}`
+}
 
 /**
  * The base image override the container worker's tooling already honours, for
@@ -86,9 +99,8 @@ export function codeCellBaseImage(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 export interface CodeCellImageOptions {
+  /** The bundled guest runner to copy in; the app's own build by default. */
   runner?: string
-  baseImage?: string
-  image?: string
 }
 
 /**
@@ -103,7 +115,7 @@ export async function codeCellImageFingerprint(
   const hash = createHash('sha256')
   hash.update('copse-code-cell-image-v1\n')
   hash.update(`uid:${String(CODE_CELL_UID)}\n`)
-  hash.update(`base:${options.baseImage ?? codeCellBaseImage()}\n`)
+  hash.update(`base:${codeCellBaseImage()}\n`)
   hash.update(CODE_CELL_DOCKERFILE)
   hash.update(CODE_CELL_ENTRYPOINT_SH)
   hash.update(runner)
@@ -135,24 +147,46 @@ async function imageFingerprint(
 }
 
 /**
- * Build the code-cell image. The context holds the runner, the entrypoint and
- * the Dockerfile only. Apple container's builder drops nested files from a
- * context under `/private`, so Apple builds stage under the profile instead,
- * as the worker image does.
+ * Untag the other code-cell images on Docker, best effort, once a new one is
+ * built. Docker refuses to remove an image a container still uses, so an app
+ * version whose spare or thread containers are up keeps its image; one that
+ * loses its image while it holds no container builds it again on its next
+ * start. Apple images expire through Settings → Storage instead
+ * (`container-storage.ts`), which deletes only while no container exists.
+ */
+async function untagOtherDockerCodeCellImages(keep: string): Promise<void> {
+  const listed = await runEngine('docker', [
+    'image',
+    'ls',
+    CODE_CELL_IMAGE_NAME,
+    '--format',
+    '{{.Repository}}:{{.Tag}}',
+  ])
+  for (const tag of listed.split('\n')) {
+    if (tag === keep || !CODE_CELL_IMAGE_TAG.test(tag)) continue
+    await runEngine('docker', ['image', 'rm', tag]).catch(() => {})
+  }
+}
+
+/**
+ * Build the code-cell image and return its tag. The context holds the runner,
+ * the entrypoint and the Dockerfile only. Apple container's builder drops
+ * nested files from a context under `/private`, so Apple builds stage under
+ * the profile instead, as the worker image does.
  */
 export async function buildCodeCellImage(
   engine: ThreadContainerEngine,
   options: CodeCellImageOptions = {},
 ): Promise<string> {
-  const image = options.image ?? CODE_CELL_IMAGE
   const runner = options.runner ?? defaultCodeCellRunnerPath()
   if (!existsSync(runner)) {
     throw new Error(
       `Code-cell runner missing at ${runner}; run \`pnpm run build\` (it is a standalone main bundle)`,
     )
   }
-  const baseImage = options.baseImage ?? codeCellBaseImage()
-  const fingerprint = await codeCellImageFingerprint({ runner, baseImage })
+  const baseImage = codeCellBaseImage()
+  const fingerprint = await codeCellImageFingerprint({ runner })
+  const image = codeCellImageTag(fingerprint)
   const prefix =
     engine === 'apple'
       ? join(copseDataRoot(), 'cache', 'code-cell-context')
@@ -174,6 +208,11 @@ export async function buildCodeCellImage(
     await runContainerImageBuild(engine, () =>
       runEngine(engine, build.args, { timeoutMs: 15 * 60_000 }),
     )
+    if (engine === 'docker') {
+      await untagOtherDockerCodeCellImages(image).catch((error: unknown) => {
+        console.warn('[code-mode] could not list earlier code-cell images:', error)
+      })
+    }
     return image
   } finally {
     rmSync(context, { recursive: true, force: true })
@@ -183,27 +222,33 @@ export async function buildCodeCellImage(
 const preparing = new Map<string, Promise<string>>()
 
 /**
- * The code-cell image for `engine`, built when it is missing or stale. One
- * preparation per engine and image is shared by the callers that overlap it.
+ * The tag of this app's code-cell image for `engine`, built when it is
+ * missing. One preparation per engine and runner is shared by the callers
+ * that overlap it. On Apple container each use is recorded, so Settings →
+ * Storage expires only images no recent start has used.
  */
 export function ensureCodeCellImage(
   engine: ThreadContainerEngine,
   options: CodeCellImageOptions = {},
 ): Promise<string> {
-  const image = options.image ?? CODE_CELL_IMAGE
-  const key = `${engine}\u0000${image}`
+  const runner = options.runner ?? defaultCodeCellRunnerPath()
+  const key = `${engine}\u0000${runner}`
   const existing = preparing.get(key)
   if (existing !== undefined) return existing
   const preparation = (async (): Promise<string> => {
-    const runner = options.runner ?? defaultCodeCellRunnerPath()
     if (!existsSync(runner)) {
       throw new Error(
         `Code-cell runner missing at ${runner}; run \`pnpm run build\` (it is a standalone main bundle)`,
       )
     }
-    const wanted = await codeCellImageFingerprint(options)
-    if ((await imageFingerprint(engine, image)) === wanted) return image
-    return await buildCodeCellImage(engine, { ...options, image })
+    const wanted = await codeCellImageFingerprint({ runner })
+    const image = codeCellImageTag(wanted)
+    // The label is checked as well as the tag: a tag is only a name.
+    if ((await imageFingerprint(engine, image)) !== wanted) {
+      return await buildCodeCellImage(engine, { runner })
+    }
+    if (engine === 'apple') await markAppleImageUsed(image)
+    return image
   })()
   preparing.set(key, preparation)
   // Shared while in flight only: an image removed later (a prune) is noticed

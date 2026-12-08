@@ -99,6 +99,21 @@ test('automatic expiry preserves local, recent, recently used and unowned images
     assert.ok(!recentUse.calls.some((args) => args[1] === 'delete'))
   }))
 
+test("expires code mode's fingerprint-tagged images like extra worker images", async () =>
+  fixture(async (root) => {
+    const { storage, calls } = service(root, [
+      image('copse-code-cell:0123456789abcdef'),
+      image('copse-code-cell:fedcba9876543210', '2099-01-01T00:00:00Z'),
+      image('copse-code-cell:local'),
+      image('copse-code-cell:0011223344556677', undefined, false),
+    ])
+    await storage.expireWorkerImages(Date.parse('2025-01-01'))
+    assert.deepEqual(
+      calls.filter((args) => args[1] === 'delete'),
+      [['image', 'delete', 'copse-code-cell:0123456789abcdef']],
+    )
+  }))
+
 test('automatic expiry skips an unavailable service while explicit cleanup reports the failure', async () =>
   fixture(async (root) => {
     const calls: string[][] = []

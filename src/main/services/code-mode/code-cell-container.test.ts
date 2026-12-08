@@ -4,8 +4,12 @@ import { PassThrough } from 'node:stream'
 import { EventEmitter } from 'node:events'
 import {
   appleCodeCellConfigShortfall,
+  CODE_CELL_SWEEP_GRACE_MS,
   codeCellCreateArgs,
+  codeCellRuntimeCreatedAt,
   CodeCellContainer,
+  leftoverCodeCellRuntimes,
+  newCodeCellRuntimeId,
   type CellOutcome,
   type CellToolHandler,
   type CodeCellContainerDependencies,
@@ -538,5 +542,38 @@ describe('appleCodeCellConfigShortfall', () => {
       assert.match(appleCodeCellConfigShortfall(spec, appleInspect(override)) ?? '', message)
     }
     assert.match(appleCodeCellConfigShortfall(spec, 'not json') ?? '', /did not describe/)
+  })
+})
+
+describe('leftoverCodeCellRuntimes', () => {
+  const now = Date.parse('2026-12-08T02:00:00Z')
+  const made = (msAgo: number): string => `cell-${(now - msAgo).toString(36)}-0a1b2c`
+
+  it('reads back the time a new id was made', () => {
+    const before = Date.now()
+    const createdAt = codeCellRuntimeCreatedAt(newCodeCellRuntimeId())
+    assert.ok(createdAt !== null && createdAt >= before && createdAt <= Date.now())
+    assert.equal(codeCellRuntimeCreatedAt(made(5_000)), now - 5_000)
+    assert.equal(codeCellRuntimeCreatedAt('run-abc-0a1b2c'), null)
+    assert.equal(codeCellRuntimeCreatedAt('cell-abc'), null)
+  })
+
+  it('takes only stopped code-cell containers past the grace, which another process may still be starting before', () => {
+    const runtimes = [
+      // Created a moment ago and not started yet: perhaps the turn host's new spare.
+      { runtimeId: made(2_000), status: 'Created', running: false },
+      { runtimeId: made(CODE_CELL_SWEEP_GRACE_MS), status: 'Created', running: false },
+      { runtimeId: made(60 * 60_000), status: 'stopped', running: false },
+      { runtimeId: made(60 * 60_000 + 1), status: 'Up 1 hour', running: true },
+      // A future time (another clock) is new, not old.
+      { runtimeId: made(-60_000), status: 'Created', running: false },
+      { runtimeId: 'cell-not-an-id', status: 'Exited (0)', running: false },
+      { runtimeId: 'run-mx0abc-0a1b2c', status: 'Exited (0)', running: false },
+    ]
+    assert.deepEqual(leftoverCodeCellRuntimes(runtimes, now), [
+      made(CODE_CELL_SWEEP_GRACE_MS),
+      made(60 * 60_000),
+      'cell-not-an-id',
+    ])
   })
 })
