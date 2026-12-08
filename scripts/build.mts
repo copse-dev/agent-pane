@@ -231,7 +231,7 @@ async function bundle(options: esbuild.BuildOptions): Promise<void> {
 }
 
 if (!isDemo) {
-  await buildMobileAssets()
+  await buildMobileAssets('dist/mobile', { release: isRelease })
   const bundledCursorSkills = await assertBundledCursorSkillsSnapshot()
   console.log(
     `[build] bundled Cursor skills verified @ ${bundledCursorSkills.commit.slice(0, 12)} ` +
