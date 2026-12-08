@@ -44,6 +44,7 @@ import {
   type SeededThread,
 } from './ssh-worker-seed.ts'
 import { remoteThreadDir, type RemoteNode } from './ssh-worker-remote.ts'
+import { sshTurnPlaceOf, threadPlacements, type ThreadPlacement } from './thread-placements.ts'
 import {
   clearSshHostTurnNote,
   readSshHostTurnNote,
@@ -132,6 +133,12 @@ export async function observedHostKeyLease(
 export interface SshTurnHostDependencies {
   start: (hostId: string) => Promise<SshWorkerStart>
   connection: (hostId: string) => SshConnection | null
+  /**
+   * Connect to the host when nothing has yet. A turn's project is connected
+   * when it opens; a thread moving there (R10) belongs to a project on this
+   * computer, so nothing else connects first. Tests leave it out.
+   */
+  connect?: (hostId: string) => Promise<unknown>
   /** The app's settings now, which the worker is given the shareable part of. */
   settings: () => Promise<Record<string, unknown>>
   /** A link to the worker at the end of this forwarded socket. */
@@ -247,6 +254,16 @@ function noteOf(thread: RunningThread): SshHostTurnNote {
 export interface SshTurnRunOptions {
   continuation?: Partial<HostContinuationGrant>
   freezeAfterSeed?: () => Promise<Pick<ReviewedTurn, 'history' | 'plan'>>
+  /**
+   * The thread was moved to this host (R10): it runs nowhere else, so a turn
+   * the worker cannot run there is refused, with why, not run in the app.
+   */
+  placed?: boolean
+}
+
+/** What a thread on a Copse machine is told when its turn cannot run there. */
+export function placedTurnCannotRunText(why: string): string {
+  return `This thread cannot run on its Copse machine now, because ${why}. Pick another model or turn that plugin off, or bring the thread back to this computer.`
 }
 
 /**
@@ -558,6 +575,48 @@ export class SshTurnHosts {
     return this.broughtBack.has(threadId)
   }
 
+  /**
+   * The host with its worker started, for a thread's hand-off (R10): null
+   * when it cannot be reached or started.
+   */
+  async reach(hostId: string): Promise<{ connection: SshConnection; node: RemoteNode } | null> {
+    if (this.deps.connection(hostId) === null && this.deps.connect !== undefined)
+      try {
+        await this.deps.connect(hostId)
+      } catch (error) {
+        this.deps.log(`[ssh-worker] could not connect to ${hostId}: ${String(error)}`)
+        return null
+      }
+    const host = await this.host(hostId)
+    const connection = this.deps.connection(hostId)
+    return host === null || connection === null ? null : { connection, node: host.node }
+  }
+
+  /**
+   * Why a turn with these needs cannot run on the host's worker, in words for
+   * the log, or null when it can; asked of a reached host before a thread
+   * moves there (R10), as `run` asks before each turn.
+   */
+  async turnCannotRun(hostId: string, needs: TurnNeeds): Promise<string | null> {
+    const host = await this.host(hostId)
+    if (host === null) return 'Copse could not start its worker there'
+    return this.cannotRunThere(host.capabilities, needs)
+  }
+
+  private cannotRunThere(capabilities: WorkerCapabilities, needs: TurnNeeds): string | null {
+    const cannot = turnCannotRunOn(capabilities, needs)
+    if (cannot !== null) return cannot
+    // A coding agent's turn goes there only with what the agent may take there.
+    const agent =
+      needs.model !== undefined && this.deps.hostAgent ? this.deps.hostAgent(needs.model) : null
+    return agent !== null && 'cannot' in agent ? agent.cannot : null
+  }
+
+  /** The settings a worker is given, as a turn there would be. */
+  workerSettings(): Promise<Record<string, unknown>> {
+    return this.deps.settings()
+  }
+
   /** Threads whose turn runs on an SSH host now. */
   runningThreadIds(): string[] {
     return [...this.running.keys(), ...this.heldThere.keys()]
@@ -771,6 +830,7 @@ export class SshTurnHosts {
     // Before the thread goes there: a turn the worker cannot run stays here.
     const cannot = turnCannotRunOn(host.capabilities, needs)
     if (cannot !== null) {
+      if (options.placed === true) throw new Error(placedTurnCannotRunText(cannot))
       this.deps.log(`[ssh-worker] ${threadId} runs in the app: ${cannot}`)
       return 'app'
     }
@@ -778,6 +838,7 @@ export class SshTurnHosts {
     const agent =
       needs.model !== undefined && this.deps.hostAgent ? this.deps.hostAgent(needs.model) : null
     if (agent !== null && 'cannot' in agent) {
+      if (options.placed === true) throw new Error(placedTurnCannotRunText(agent.cannot))
       this.deps.log(`[ssh-worker] ${threadId} runs in the app: ${agent.cannot}`)
       return 'app'
     }
@@ -1038,6 +1099,7 @@ export function createSshTurnHosts(
   const turnHosts: SshTurnHosts = new SshTurnHosts({
     start: (hostId) => startSshWorker(hostId, workerDeps),
     connection: workerDeps.connection,
+    connect: (hostId) => getSshConnectionManager().connect(hostId),
     settings: async () => (await readProfileStores(launch.userDataPath)).get('settings') ?? {},
     hostAgent: (model) => sshHostAgentFor(model),
     link: (hostId, elsewhere) =>
@@ -1068,6 +1130,10 @@ export function createSshTurnHosts(
               'Background commands do not run on an SSH host yet, so this one was stopped. Run it in the foreground instead.',
           }),
         askSsh: () => Promise.resolve({ value: '' }),
+        // The profile's own host's tasks are the ones the window shows.
+        onHostTasks: (): void => undefined,
+        onHostTask: (): void => undefined,
+        onHostTasksLost: (): void => undefined,
         // A turn the worker starts itself is seen at the thread's next turn.
         onThreadTaken: (_projectId, threadId): void => {
           launch.log(`[ssh-worker] the host took ${threadId} on its own`)
@@ -1152,7 +1218,8 @@ export function sshHostAgentFor(model: string): HostAgentChoice | null {
 
 /**
  * Whether a host's worker may have this app let a thread's coding agent go
- * for a turn it started itself: only a thread of a project on that host.
+ * for a turn it started itself: only a thread of a project on that host, or
+ * a thread placed there (R10).
  */
 export async function hostMayReleaseAgent(
   hostId: string,
@@ -1161,9 +1228,14 @@ export async function hostMayReleaseAgent(
   read: {
     projects: () => unknown
     threads: (projectId: string) => Promise<readonly { id: string }[]>
+    placements?: () => readonly ThreadPlacement[]
   } = { projects: () => storageGet('projects'), threads: loadProjectThreadMetas },
 ): Promise<boolean> {
-  if (projectId === undefined || sshProjectOf(read.projects(), projectId)?.hostId !== hostId)
+  if (
+    projectId === undefined ||
+    sshTurnPlaceOf(read.projects(), projectId, threadId, read.placements?.() ?? threadPlacements())
+      ?.hostId !== hostId
+  )
     return false
   return (await read.threads(projectId)).some((thread) => thread.id === threadId)
 }
@@ -1177,18 +1249,24 @@ export async function hostMayReleaseAgent(
 export async function awaitSshHostTurnsAtLaunch(
   turnHosts: SshTurnHosts,
   projects: unknown,
+  placements: readonly ThreadPlacement[] = threadPlacements(),
 ): Promise<void> {
   if (!Array.isArray(projects)) return
   const hosts = new Set<string>()
+  /** Hosts only a placed thread uses: nothing else connects to them at launch. */
+  const placedOn = new Set<string>()
   for (const entry of projects) {
     const id = isRecord(entry) ? entry['id'] : undefined
     if (typeof id !== 'string') continue
-    const ssh = sshProjectOf(projects, id)
-    if (ssh === null) continue
+    // A project on this computer may still have threads placed on a machine.
+    if (sshProjectOf(projects, id) === null && !placements.some((p) => p.projectId === id)) continue
     const running = (await loadProjectThreadMetas(id).catch(() => [])).filter(
       (meta) => meta.status === 'running',
     )
     for (const meta of running) {
+      const ssh = sshTurnPlaceOf(projects, id, meta.id, placements)
+      // A move back a crash cut short finishes it, and settles the thread.
+      if (ssh === null || ssh.comingBack) continue
       const note = await readSshHostTurnNote(id, meta.id)
       if (note === null) continue
       // A note from before the project moved to another host is no turn of this one.
@@ -1198,9 +1276,16 @@ export async function awaitSshHostTurnsAtLaunch(
       }
       turnHosts.awaitHost(ssh.hostId, ssh.project, meta.id, note)
       hosts.add(ssh.hostId)
+      if (ssh.placed) placedOn.add(ssh.hostId)
     }
   }
   // A host already connected gets no change to say so.
   for (const hostId of hosts)
     if (getSshConnectionManager().getConnection(hostId) !== null) turnHosts.resumeWaiting(hostId)
+    else if (placedOn.has(hostId))
+      // No project opens a machine's connection: reach it, and the
+      // connection's change follows the turn there.
+      void turnHosts.reach(hostId).then((reached) => {
+        if (reached !== null) turnHosts.resumeWaiting(hostId)
+      })
 }

@@ -16,7 +16,7 @@ import {
 } from '../agent-dispatcher.ts'
 import { requestApproval } from '../approval.ts'
 import { storageSet } from '../storage/storage.ts'
-import { FileSupervisedTaskStore } from '../supervisor/task-store.ts'
+import { FileSupervisedTaskStore, TURN_HOST_TASK_STORE } from '../supervisor/task-store.ts'
 import { TaskSupervisor, type EnqueueSupervisedTaskInput } from '../supervisor/task-supervisor.ts'
 import { ToolRegistry } from '../tool-registry.ts'
 import {
@@ -30,13 +30,9 @@ import {
 import type { HostToApp, TurnHostClient } from './turn-host-protocol.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
-import {
-  AGENT_BUSY_LIMIT_MS,
-  RETIRING_COMMANDS_LIMIT_MS,
-  RETIRING_FAIL_WAIT_MS,
-  TurnHost,
-} from './turn-host.ts'
+import { AGENT_BUSY_LIMIT_MS, RETIRING_COMMANDS_LIMIT_MS, TurnHost } from './turn-host.ts'
 import { PendingStoreWrites } from './pending-store-writes.ts'
+import { CLIENT_ONLY_THREAD_PROMPT_REFUSAL } from '../../client-only.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
 
@@ -120,6 +116,7 @@ function host(overrides: Partial<ConstructorParameters<typeof TurnHost>[0]> = {}
     version: VERSION,
     onIdle: (): void => undefined,
     idleMs: 60_000,
+    tasks: hostSupervisor(),
     ...overrides,
   })
   turnHost.bindBroadcast((message) => {
@@ -127,6 +124,43 @@ function host(overrides: Partial<ConstructorParameters<typeof TurnHost>[0]> = {}
     changes.poke()
   })
   return { host: turnHost, broadcast }
+}
+
+let supervisors = 0
+
+/** Each host's own task supervisor, in its own store, as the host's entry makes one. */
+function hostSupervisor(): TaskSupervisor {
+  supervisors += 1
+  const supervisor = new TaskSupervisor({
+    store: new FileSupervisedTaskStore(
+      { COPSE_WORKSPACE_DIR: join(root, `host-tasks-${String(supervisors)}`) },
+      TURN_HOST_TASK_STORE,
+    ),
+  })
+  // As `installBackgroundProcessSupervisor` registers: a cancel stops the command.
+  supervisor.registerExternalCanceller('shell_process', () => undefined)
+  return supervisor
+}
+
+/** A background command a host turn of thread `threadId` leaves running. */
+function commandInput(threadId: string): EnqueueSupervisedTaskInput {
+  return {
+    projectId: 'p1',
+    threadId,
+    handler: 'shell_process',
+    provenance: 'agent',
+    trigger: { kind: 'immediate' },
+    permissionSnapshot: {
+      capturedAt: 1,
+      autoRunSandboxCommands: true,
+      projectSandboxEnabled: false,
+      executionRoot: root,
+      workspaceTargetKind: 'local',
+    },
+    reapproveOnWake: true,
+    concurrencyClass: 'shell_process',
+    maxAttempts: 1,
+  }
 }
 
 /** Wakes whoever waits on a condition each time something it reads changes. */
@@ -181,6 +215,37 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(silentApp.joined(), false)
     assert.equal(prober.joined(), false)
     assert.deepEqual(attached, [current.client])
+  })
+
+  it('refuses a prompt to another thread with no app, or with only apps that send none', async () => {
+    const { host: turnHost, broadcast } = host()
+    assert.equal(turnHost.threadPromptRefusal(), 'Open the desktop window to send a prompt.')
+    // A client-only app says so at attach: a host turn makes no child it would leave unrun.
+    const clientOnly = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4 }, clientOnly.client)
+    turnHost.handle({ t: 'attach', threadPrompts: false }, clientOnly.client)
+    assert.equal(turnHost.threadPromptRefusal(), CLIENT_ONLY_THREAD_PROMPT_REFUSAL)
+    const command = {
+      projectId: 'p1',
+      sourceThreadId: 'source',
+      thread: idleThread('destination'),
+      text: 'Check the tests',
+    }
+    assert.deepEqual(await turnHost.threadPrompt(command), {
+      ok: false,
+      error: CLIENT_ONLY_THREAD_PROMPT_REFUSAL,
+    })
+    assert.ok(!broadcast.some((message) => message.t === 'thread-prompt'))
+    // An app that leaves the field out, as an older one does, sends them.
+    const full = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 4 }, full.client)
+    turnHost.handle({ t: 'attach' }, full.client)
+    assert.equal(turnHost.threadPromptRefusal(), null)
+    turnHost.left(full.client)
+    assert.equal(turnHost.threadPromptRefusal(), CLIENT_ONLY_THREAD_PROMPT_REFUSAL)
+    turnHost.left(clientOnly.client)
+    assert.equal(turnHost.threadPromptRefusal(), 'Open the desktop window to send a prompt.')
+    turnHost.dispose()
   })
 
   it("gives a turn's leased keys to the relay, and takes them back when it ends", async () => {
@@ -804,6 +869,8 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     )
     await until(() => peer.sent.filter((m) => m.t === 'refused').length === 2, 'both refusals')
     const reasons = peer.sent.flatMap((m) => (m.t === 'refused' ? [m.reason] : []))
+    // Refused for good, not busy.
+    assert.ok(peer.sent.every((m) => m.t !== 'refused' || m.code === undefined))
     assert.match(reasons.join('\n'), /ChatGPT/)
     assert.match(reasons.join('\n'), /external coding agent/)
     for (const threadId of ['d', 'e']) {
@@ -838,6 +905,9 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     await until(() => peer.sent.some((m) => m.t === 'refused' || m.t === 'ended'), 'an answer')
     const kinds = peer.sent.filter((m) => 'id' in m && m.id === 'd6').map((m) => m.t)
     assert.deepEqual(kinds, ['refused'])
+    // Busy, said so a client that runs no turn itself queues the prompt.
+    const refusal = peer.sent.find((m) => m.t === 'refused' && m.id === 'd6')
+    assert.equal(refusal?.t === 'refused' ? refusal.code : undefined, 'thread-busy')
     assert.equal(
       await readHostDispatchRecord(threadDirectoryPath('p1', 'f')),
       null,
@@ -1061,102 +1131,27 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
-  it('retires only once an app took the task calls about its commands, or past the limit', async (context) => {
+  it('retires only once its background tasks are done, or past the limit', async (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
     let idle = 0
     let now = 0
-    const { host: turnHost, broadcast } = host({ onIdle: () => (idle += 1), now: () => now })
-    const input: EnqueueSupervisedTaskInput = {
-      projectId: 'p1',
-      threadId: 't1',
-      handler: 'shell_process',
-      provenance: 'agent',
-      trigger: { kind: 'immediate' },
-      permissionSnapshot: {
-        capturedAt: 1,
-        autoRunSandboxCommands: true,
-        projectSandboxEnabled: false,
-        executionRoot: root,
-        workspaceTargetKind: 'local',
-      },
-      reapproveOnWake: true,
-      concurrencyClass: 'shell_process',
-      maxAttempts: 1,
-    }
-    // A command's record waits for an app; an update retires this host.
-    const adopted = turnHost.tasks.adoptRunning(input, 'bg-retiring')
+    const { host: turnHost } = host({ onIdle: () => (idle += 1), now: () => now })
+    const task = await turnHost.tasks.background.adoptRunning(commandInput('t1'), 'bg-retiring')
+    // An update retires this host while the command runs.
     turnHost.retire()
     context.mock.timers.tick(60_000)
-    assert.equal(idle, 0, 'a task call no app took keeps a retiring host up')
+    assert.equal(idle, 0, 'a running background task keeps a retiring host up')
 
-    // The updated app, of another version, attaches and records it.
-    const peer = app()
-    turnHost.handle({ t: 'hello', version: '9.9.9', protocol: 2 }, peer.client)
-    turnHost.handle({ t: 'attach' }, peer.client)
-    await until(() => peer.sent.some((m) => m.t === 'task-call'), 'the adopt call')
-    const asked = peer.sent.find((m) => m.t === 'task-call')
-    assert.ok(asked?.t === 'task-call')
-    const task = {
-      taskId: 'task-1',
-      projectId: 'p1',
-      threadId: 't1',
-      handler: 'shell_process',
-      provenance: 'agent',
-      state: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-      trigger: { kind: 'immediate' },
-      permissionSnapshot: input.permissionSnapshot,
-      reapproveOnWake: true,
-      concurrencyClass: 'shell_process',
-      attempt: 1,
-      maxAttempts: 1,
-      processHandleId: 'bg-retiring',
-    } as const
-    turnHost.handle({ t: 'task-call-answer', id: asked.id, result: { task } }, peer.client)
-    await adopted
-    context.mock.timers.tick(5_000)
-    assert.equal(idle, 0, 'a command the app holds as running keeps it up')
-
-    // Past the limit it stops the command and tells the app its task failed.
+    // Past the limit it stops the command and fails the task itself.
     now = RETIRING_COMMANDS_LIMIT_MS
     context.mock.timers.tick(5_000)
     await until(
-      () => broadcast.some((m) => m.t === 'task-call' && m.call.op === 'fail'),
-      'the fail call',
+      () => turnHost.tasks.background.get('p1', task.taskId)?.state === 'failed',
+      'the failed task',
     )
-    const failed = broadcast.find((m) => m.t === 'task-call' && m.call.op === 'fail')
-    assert.ok(failed?.t === 'task-call' && failed.call.op === 'fail')
-    assert.equal(failed.call.taskId, 'task-1')
-    turnHost.handle(
-      {
-        t: 'task-call-answer',
-        id: failed.id,
-        result: { task: { ...task, state: 'failed' } },
-      },
-      peer.client,
-    )
-    // The answer settles the call a few promise turns later.
-    for (let turn = 0; turn < 20 && turnHost.tasks.unsettled; turn += 1) await Promise.resolve()
-    assert.equal(turnHost.tasks.unsettled, false)
     context.mock.timers.tick(5_000)
-    assert.equal(idle, 1, 'nothing left for an app: it retires')
-
-    // A call no app ever takes holds it up only so long.
-    let later = 0
-    const { host: second } = host({ onIdle: () => (idle += 1), now: () => later })
-    void second.tasks.adoptRunning(input, 'bg-unanswered').catch(() => undefined)
-    second.retire()
-    context.mock.timers.tick(5_000)
-    assert.equal(idle, 1)
-    later = RETIRING_COMMANDS_LIMIT_MS
-    context.mock.timers.tick(5_000)
-    assert.equal(idle, 1, 'a little longer for the app to take what it stopped')
-    later = RETIRING_COMMANDS_LIMIT_MS + RETIRING_FAIL_WAIT_MS
-    context.mock.timers.tick(5_000)
-    assert.equal(idle, 2, 'then it retires all the same')
+    assert.equal(idle, 1, 'nothing left running: it retires')
     turnHost.dispose()
-    second.dispose()
   })
 
   it('stops waiting on an agent that stays busy past the limit', (context) => {
@@ -1382,7 +1377,7 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
-  it("fails a scheduled run's background command at once while no app is attached", async () => {
+  it("refuses a scheduled run's background command while no app is attached", async () => {
     await saveProjectThread('p1', idleThread('sched-bg'))
     const { host: turnHost } = host({ dispatcher: inWorktree })
     const run = turnHost.runScheduledTurn(
@@ -1395,123 +1390,135 @@ describe('TurnHost', { timeout: 30_000 }, () => {
       () => Promise.resolve(true),
     )
     await assert.rejects(
-      turnHost.tasks.adoptRunning(
-        {
-          projectId: 'p1',
-          threadId: 'sched-bg',
-          handler: 'shell_process',
-          provenance: 'agent',
-          trigger: { kind: 'immediate' },
-          permissionSnapshot: {
-            capturedAt: 1,
-            autoRunSandboxCommands: true,
-            projectSandboxEnabled: false,
-            executionRoot: '/tmp',
-            workspaceTargetKind: 'local',
-          },
-          reapproveOnWake: true,
-          concurrencyClass: 'shell_process',
-          maxAttempts: 1,
-        },
-        'bg-1',
-      ),
+      turnHost.tasks.background.adoptRunning(commandInput('sched-bg'), 'bg-1'),
       /while Copse is closed/,
     )
+    assert.deepEqual(turnHost.tasks.background.list('p1'), [])
+    // Another thread's command, not a scheduled run's, is still recorded.
+    const other = await turnHost.tasks.background.adoptRunning(commandInput('t1'), 'bg-2')
+    assert.equal(other.state, 'running')
     await run
     turnHost.dispose()
   })
 
-  it("keeps a background command's task calls for the next app, and the command as its own", async (context) => {
-    context.mock.timers.enable({ apis: ['setTimeout'] })
-    // The app's supervisor, which keeps the task records.
-    const records = new TaskSupervisor({
-      store: new FileSupervisedTaskStore({ COPSE_WORKSPACE_DIR: join(root, 'task-records') }),
-    })
-    records.registerExternalCanceller('shell_process', () => undefined)
-    const answer = async (peer: ReturnType<typeof app>, op: string): Promise<void> => {
-      await until(
-        () => peer.sent.some((m) => m.t === 'task-call' && m.call.op === op),
-        `the ${op} call`,
-      )
-      const asked = peer.sent.find((m) => m.t === 'task-call' && m.call.op === op)
-      assert.ok(asked?.t === 'task-call')
-      const { call } = asked
-      const task =
-        call.op === 'adopt'
-          ? await records.adoptRunning(call.input, call.processHandle)
-          : call.op === 'complete'
-            ? await records.completeExternal(call.projectId, call.taskId, call.resultRef)
-            : null
-      turnHost.handle({ t: 'task-call-answer', id: asked.id, result: { task } }, peer.client)
-    }
-    let idle = 0
-    const { host: turnHost } = host({ idleMs: 1_000, onIdle: () => (idle += 1) })
-    const alive = (peer: ReturnType<typeof app>, id: string): boolean => {
-      turnHost.handle(
-        { t: 'process', id, op: 'alive', projectId: 'p1', threadId: 't1', processId: 'bg-1' },
-        peer.client,
-      )
-      const result = peer.sent.find((m) => m.t === 'process-result' && m.id === id)
-      return result?.t === 'process-result' && result.ok
-    }
-    const input: EnqueueSupervisedTaskInput = {
-      projectId: 'p1',
-      threadId: 't1',
-      handler: 'shell_process',
-      provenance: 'agent',
-      trigger: { kind: 'immediate' },
-      permissionSnapshot: {
-        capturedAt: 1,
-        autoRunSandboxCommands: true,
-        projectSandboxEnabled: false,
-        executionRoot: root,
-        workspaceTargetKind: 'local',
+  it("records a scheduled run's background command while an app is attached", async () => {
+    await saveProjectThread('p1', idleThread('sched-open'))
+    const { host: turnHost } = host({ dispatcher: inWorktree })
+    const open = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, open.client)
+    turnHost.handle({ t: 'attach' }, open.client)
+    const run = turnHost.runScheduledTurn(
+      {
+        projectId: 'p1',
+        threadId: 'sched-open',
+        payload: { userContent: 'Hello', invokedSkills: [], priorTodos: [] },
       },
-      reapproveOnWake: true,
-      concurrencyClass: 'shell_process',
-      maxAttempts: 1,
-    }
+      { emit: () => undefined },
+      () => Promise.resolve(true),
+    )
+    const task = await turnHost.tasks.background.adoptRunning(commandInput('sched-open'), 'bg-1')
+    assert.equal(task.state, 'running')
+    await run
+    turnHost.dispose()
+  })
 
-    // No app attached: the record waits for one, and the host stays up for it.
+  it('stops its background commands on a quit that keeps no turns', async () => {
+    const { host: turnHost } = host()
+    const task = await turnHost.tasks.background.adoptRunning(commandInput('t1'), 'bg-quit')
+    const quitting = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, quitting.client)
+    turnHost.handle({ t: 'attach' }, quitting.client)
+    turnHost.handle({ t: 'stop-all', reason: 'quit' }, quitting.client)
+    await until(() => quitting.sent.some((m) => m.t === 'stopped-all'), 'stopped-all')
+    assert.equal(turnHost.tasks.background.get('p1', task.taskId)?.state, 'cancelled')
+    turnHost.dispose()
+  })
+
+  it('refuses background commands on a host that may not keep them', async () => {
+    const { host: turnHost } = host({ backgroundCommandsRefused: 'Not on an SSH host yet.' })
+    await assert.rejects(
+      turnHost.tasks.background.adoptRunning(commandInput('t1'), 'bg-1'),
+      /Not on an SSH host yet/,
+    )
+    assert.deepEqual(turnHost.tasks.background.list('p1'), [])
+    turnHost.dispose()
+  })
+
+  it('records and settles its background tasks itself, and shows them to each app that attaches', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    let idle = 0
+    const { host: turnHost, broadcast } = host({ idleMs: 1_000, onIdle: () => (idle += 1) })
+    const background = turnHost.tasks.background
+
+    // No app attached: the host records the command, and stays up for it.
     turnHost.left()
-    const adopted = turnHost.tasks.adoptRunning(input, 'bg-1')
+    const task = await background.adoptRunning(commandInput('t1'), 'bg-1')
+    assert.equal(task.state, 'running')
     context.mock.timers.tick(5_000)
-    assert.equal(idle, 0, 'an unrecorded command keeps the host up')
+    assert.equal(idle, 0, 'a running background task keeps the host up')
 
-    // The next app is asked on attach, and records it.
+    // It ends with no app attached: settled here, with nothing left for an app.
+    assert.equal((await background.completeExternal('p1', task.taskId))?.state, 'completed')
+    // One that fails with no app attached stays to be shown.
+    const failing = await background.adoptRunning(commandInput('t1'), 'bg-fails')
+    assert.equal((await background.failExternal('p1', failing.taskId, 'exit 1'))?.state, 'failed')
+
+    // Another is still running when an app attaches.
+    const still = await background.adoptRunning(commandInput('t1'), 'bg-still')
+
+    // The app gets the unfinished and failed ones before it counts itself connected.
     const first = app()
     turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, first.client)
     turnHost.handle({ t: 'attach' }, first.client)
-    await answer(first, 'adopt')
-    const task = await adopted
-    assert.equal(records.get('p1', task.taskId)?.state, 'running')
-
-    // The command ends with no app attached: its outcome waits, and a
-    // relaunched app asking at startup is told the command is still the host's.
-    turnHost.left()
-    const completed = turnHost.tasks.completeExternal('p1', task.taskId)
-    const second = app()
-    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, second.client)
-    assert.equal(alive(second, 'a1'), true, 'held until the app has the outcome')
-    context.mock.timers.tick(5_000)
-    assert.equal(idle, 0, 'an unsettled outcome keeps the host up')
-
-    // Once it attaches it gets the outcome, and the command is no longer held.
-    turnHost.handle({ t: 'attach' }, second.client)
-    await answer(second, 'complete')
-    assert.equal((await completed)?.state, 'completed')
-    assert.equal(records.get('p1', task.taskId)?.state, 'completed')
-    assert.equal(alive(second, 'a2'), false)
-    assert.equal(
-      first.sent.filter((m) => m.t === 'task-call').length +
-        second.sent.filter((m) => m.t === 'task-call').length,
-      2,
-      'each call asked of the app that answered it, once',
+    await until(() => first.sent.some((m) => m.t === 'attached'), 'attached')
+    const tasksAt = first.sent.findIndex((m) => m.t === 'tasks')
+    const snapshot = first.sent[tasksAt]
+    assert.ok(snapshot?.t === 'tasks')
+    assert.ok(tasksAt < first.sent.findIndex((m) => m.t === 'attached'))
+    assert.deepEqual(
+      snapshot.tasks.map((t) => [t.taskId, t.state]),
+      [
+        [failing.taskId, 'failed'],
+        [still.taskId, 'running'],
+      ],
     )
+    assert.equal(first.sent.filter((m) => m.t === 'task-call').length, 0, 'nothing asked of it')
+
+    // A command started now reaches it as a change; the Background tasks
+    // control then cancels it.
+    const second = await background.adoptRunning(commandInput('t1'), 'bg-2')
+    // Every attached app hears of each change.
+    await until(
+      () => broadcast.some((m) => m.t === 'task' && m.task.taskId === second.taskId),
+      'the new task',
+    )
+    turnHost.handle(
+      { t: 'task-op', id: 'op-1', op: 'cancel', projectId: 'p1', taskId: second.taskId },
+      first.client,
+    )
+    await until(() => first.sent.some((m) => m.t === 'task-op-answer'), 'the cancel')
+    const answer = first.sent.find((m) => m.t === 'task-op-answer')
+    assert.ok(answer?.t === 'task-op-answer')
+    assert.equal(answer.task?.state, 'cancelled')
+    assert.equal(background.get('p1', second.taskId)?.state, 'cancelled')
+
+    // A task it does not hold answers null.
+    turnHost.handle(
+      { t: 'task-op', id: 'op-2', op: 'cancel', projectId: 'p1', taskId: 'unknown' },
+      first.client,
+    )
+    await until(
+      () => first.sent.some((m) => m.t === 'task-op-answer' && m.id === 'op-2'),
+      'the unknown cancel',
+    )
+    const unknown = first.sent.find((m) => m.t === 'task-op-answer' && m.id === 'op-2')
+    assert.ok(unknown?.t === 'task-op-answer')
+    assert.equal(unknown.task, null)
+
+    await background.completeExternal('p1', still.taskId)
     turnHost.left()
     context.mock.timers.tick(1_000)
-    assert.equal(idle, 1)
-    await records.shutdown()
+    assert.equal(idle, 1, 'nothing left running: it goes idle')
     turnHost.dispose()
   })
 

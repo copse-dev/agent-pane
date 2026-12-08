@@ -414,6 +414,11 @@ in it, and folding container runs into it are separate steps, not part of this o
   app reaches or starts a host of its own version, rather than running turns in the app
   for the rest of the session.
 
+  _Since `desktop-shell-client.md` step 2_ the host records its turns' tasks itself, in its
+  own part of each project store, and the app reads and cancels them over the line. The task
+  calls above remain only for a host of an earlier version. A host's native workers are
+  recorded the same way, which closes the "native worker tasks" gap the H6 relay notes list.
+
   - Staged edits (`staged-diff-ui`, `git-changes-image`, `git-changes-popout-proposed`,
     `activity-interrupted-run`, `agent-eval-maintenance`): a host turn staged its edits
     with the inline resolver, which held the turn until each was decided. The host now

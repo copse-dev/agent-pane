@@ -13,6 +13,8 @@ import {
   saveProjectThread,
 } from './thread-store.ts'
 import { forkThreadHistory, rebuildAgentHistory } from './thread-fork.ts'
+import { storageSet } from './storage/storage.ts'
+import { THREAD_PLACEMENTS_KEY } from './ssh-worker/thread-placements.ts'
 import { recoverAgentHistory } from './history-recovery.ts'
 
 function userMsg(
@@ -251,6 +253,20 @@ describe('forkThreadHistory', () => {
       { source: 'copied', messageCount: sourceHistory.length },
     )
     assert.deepEqual(await loadAgentHistory('proj', 'fork'), sourceHistory)
+  })
+
+  it('rebuilds, rather than copies, the history of a thread on a Copse machine', async () => {
+    // Here, a thread's history on a machine is the one the machine wrote.
+    storageSet(THREAD_PLACEMENTS_KEY, [
+      { projectId: 'proj', threadId: 'src', hostId: 'machine-a', root: '/m/src', placedAt: 1 },
+    ])
+    try {
+      const result = await forkThreadHistory('proj', 'src', forkTarget('fork', sourceMessages))
+      assert.equal(result.source, 'rebuilt')
+      assert.deepEqual(await loadAgentHistory('proj', 'fork'), [])
+    } finally {
+      storageSet(THREAD_PLACEMENTS_KEY, [])
+    }
   })
 
   it('treats a fork through the last message as a whole-thread fork', async () => {

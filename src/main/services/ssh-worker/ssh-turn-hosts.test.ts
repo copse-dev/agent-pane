@@ -31,7 +31,7 @@ const reviewed = (content: string): ReviewedTurn => ({ content, history: [], pla
 
 const NODE = { version: '24.1.0', execPath: '/usr/bin/node', home: '/home/me' }
 const PROJECT = { id: 'p1', name: 'Site', path: '/srv/site' }
-const NEEDS = { model: 'm', pluginRuntimes: false, sandbox: false }
+const NEEDS = { model: 'm', pluginRuntimes: false, sandbox: false, browserTools: false }
 
 /** The time the hosts see, which a test moves on. */
 const clock = { now: 1_000 }
@@ -185,6 +185,34 @@ describe("an SSH thread's turns on its host", () => {
     assert.deepEqual(ran, ['stores', 'state', 'state', 'state'])
   })
 
+  it('connects to a host nothing has connected yet before reaching it for a hand-off', async () => {
+    const { connection: conn } = connection()
+    const { deps } = hosts(conn, 'host')
+    let connected = false
+    const asked: string[] = []
+    const reaching = new SshTurnHosts({
+      ...deps,
+      connection: (): SshConnection | null => (connected ? conn : null),
+      connect: (hostId): Promise<void> => {
+        asked.push(hostId)
+        connected = true
+        return Promise.resolve()
+      },
+    })
+    const reached = await reaching.reach('dev')
+    assert.deepEqual(asked, ['dev'])
+    assert.equal(reached?.connection, conn)
+    assert.equal(await reaching.reach('dev').then((again) => again?.connection), conn)
+    assert.deepEqual(asked, ['dev'], 'a connected host is not connected again')
+
+    const failing = new SshTurnHosts({
+      ...deps,
+      connection: (): null => null,
+      connect: (): Promise<never> => Promise.reject(new Error('no route to host')),
+    })
+    assert.equal(await failing.reach('dev'), null)
+  })
+
   it('leases the turn the keys the user gave its host, for its models and time limit', async () => {
     const { deps, events } = hosts(connection().connection, 'host')
     const asked: string[] = []
@@ -315,6 +343,81 @@ describe("an SSH thread's turns on its host", () => {
     })
     assert.equal(await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), AGENT_NEEDS), 'host')
     assert.ok(events.includes('run'))
+  })
+
+  it("refuses, with why, a moved thread's turn the worker cannot run there", async () => {
+    const { connection: conn, ran } = connection()
+    const { hosts: turnHosts, events, deps } = hosts(conn, 'host')
+    const placed = { placed: true }
+    await assert.rejects(
+      turnHosts.run(
+        'dev',
+        PROJECT,
+        't1',
+        '{}',
+        reviewed(''),
+        { ...NEEDS, model: 'chatgpt-plan:acct#gpt' },
+        placed,
+      ),
+      /cannot run on its Copse machine now, because its model signs in with ChatGPT.*bring the thread back/,
+    )
+    await assert.rejects(
+      turnHosts.run(
+        'dev',
+        PROJECT,
+        't1',
+        '{}',
+        reviewed(''),
+        { ...NEEDS, pluginRuntimes: true },
+        placed,
+      ),
+      /cannot run on its Copse machine now, because a plugin/,
+    )
+    deps.hostAgent = (): HostAgentChoice => ({
+      cannot: 'coding agents on the remote machine are off',
+    })
+    await assert.rejects(
+      turnHosts.run(
+        'dev',
+        PROJECT,
+        't1',
+        '{}',
+        reviewed(''),
+        { ...NEEDS, model: 'acp:claude' },
+        placed,
+      ),
+      /cannot run on its Copse machine now/,
+    )
+    assert.deepEqual(ran, [])
+    assert.ok(!events.includes('run'))
+    // A refused turn holds nothing: the next one the worker can run goes there.
+    delete deps.hostAgent
+    assert.equal(
+      await turnHosts.run('dev', PROJECT, 't1', '{}', reviewed(''), NEEDS, placed),
+      'host',
+    )
+  })
+
+  it('says, before a thread moves there, why its turns could not run on the worker', async () => {
+    const { hosts: turnHosts, deps } = hosts(connection().connection, 'host')
+    assert.equal(await turnHosts.turnCannotRun('dev', NEEDS), null)
+    assert.match(
+      (await turnHosts.turnCannotRun('dev', { ...NEEDS, model: 'chatgpt-plan:acct#gpt' })) ?? '',
+      /ChatGPT/,
+    )
+    assert.match(
+      (await turnHosts.turnCannotRun('dev', { ...NEEDS, pluginRuntimes: true })) ?? '',
+      /plugin/,
+    )
+    deps.hostAgent = (): HostAgentChoice => ({
+      cannot: 'coding agents on the remote machine are off',
+    })
+    assert.match(
+      (await turnHosts.turnCannotRun('dev', { ...NEEDS, model: 'acp:claude' })) ?? '',
+      /coding agents on the remote machine are off|external coding agent/,
+    )
+    const unable = hosts(connection().connection, 'host', false)
+    assert.notEqual(await unable.hosts.turnCannotRun('dev', NEEDS), null)
   })
 
   it("stops an agent's own turn on each worker this app opened", async () => {

@@ -17,6 +17,12 @@ import type { Message, StreamChunk } from '@shared/types'
 import { AgentDispatcher, type AgentDispatcherDependencies } from './agent-dispatcher.ts'
 import { ToolRegistry } from './tool-registry.ts'
 import {
+  consumeProtectedPromptMessageAppend,
+  hasProtectedPromptMessageAppend,
+  optimisticReceipt,
+  recordProtectedPromptMessageAppend,
+} from './protected-prompt-receipts.ts'
+import {
   acceptAuthorizedReviewedUserMessage,
   acceptExactReviewedUserMessage,
   acceptReviewedUserMessage,
@@ -417,4 +423,38 @@ test('the queued acceptance snapshot is detached from later caller mutation', as
   message.content = 'Mutate caller object while acceptance is queued'
   assert.equal(await accepted, message.id)
   assert.equal((await loadThreadMessages('p', 't'))[0]?.content, 'Reviewed phone prompt')
+})
+
+test('a turn refused after the claim gives the receipt back, so the drain reuses the bubble', async () => {
+  const message = await persistedPrompt()
+  recordProtectedPromptMessageAppend(7, 'p', 't', message.id)
+
+  // The first send claims the receipt for the host, which refuses it busy.
+  const refused = optimisticReceipt(7, 'p', 't', message.id)
+  assert.equal(refused.claim(), true)
+  assert.equal(hasProtectedPromptMessageAppend(7, 'p', 't', message.id), false)
+  refused.release()
+
+  // The queue drains the same bubble once the thread is free.
+  const drained = optimisticReceipt(7, 'p', 't', message.id)
+  const accepted = await acceptReviewedUserMessage('p', 't', {
+    messageId: message.id,
+    claim: drained.claim,
+  })
+  assert.equal(accepted, message.id)
+  assert.deepEqual(acceptedIds(), [message.id])
+  const users = (await loadThreadMessages('p', 't')).filter((m) => m.role === 'user')
+  assert.deepEqual(
+    users.map((m) => m.id),
+    [message.id],
+  )
+})
+
+test('a receipt never claimed gives nothing back', () => {
+  recordProtectedPromptMessageAppend(8, 'p', 't', 'unclaimed')
+  const receipt = optimisticReceipt(8, 'p', 't', 'unclaimed')
+  receipt.release()
+  assert.equal(consumeProtectedPromptMessageAppend(8, 'p', 't', 'unclaimed'), true)
+  receipt.release()
+  assert.equal(hasProtectedPromptMessageAppend(8, 'p', 't', 'unclaimed'), false)
 })

@@ -27,6 +27,7 @@ import {
   createAutomationBudget,
   assertAutomationBudgetModel,
 } from './automations/automation-budget.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 
 const host: AgentHost<StreamChunk> = { emit: () => undefined }
 const registry = new ToolRegistry()
@@ -85,6 +86,77 @@ function dependencies(
 }
 
 describe('AgentDispatcher', () => {
+  it("runs no turn once it refuses every turn, as a client-only app's does", async () => {
+    let runs = 0
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        run: async () => {
+          runs += 1
+          return { usage: { inputTokens: 0, outputTokens: 0 }, messages: [] }
+        },
+      }),
+    )
+    dispatcher.refuseEveryTurn()
+    const refusal = (error: unknown): boolean => error instanceof TurnRefusedInWindow
+    await assert.rejects(dispatcher.dispatch(request()), refusal)
+    await assert.rejects(
+      dispatcher.dispatchMachine({
+        ...request(),
+        operationId: 'wake-1',
+        turnTreeId: 'tree-1',
+        display: 'hidden',
+      }),
+      refusal,
+    )
+    await assert.rejects(
+      dispatcher.dispatchScheduled(request(), async () => true),
+      refusal,
+    )
+    await assert.rejects(
+      dispatcher.dispatchProtectedWorktree('project-1', 'thread-1', async () => request()),
+      refusal,
+    )
+    assert.equal(runs, 0)
+    assert.deepEqual(dispatcher.activeTurns(), [])
+  })
+
+  it('runs no turn, wake or history edit for a thread placed on a Copse machine', async () => {
+    let ran = 0
+    const dispatcher = new AgentDispatcher(
+      host,
+      registry,
+      dependencies({
+        placedElsewhere: () => 'This thread is on a Copse machine.',
+        run: async (_id, content, messages) => {
+          ran++
+          return {
+            usage: { inputTokens: 0, outputTokens: 0 },
+            messages: [...messages, { role: 'user', content }],
+          }
+        },
+      }),
+    )
+    await assert.rejects(dispatcher.dispatch(request()), {
+      name: 'ThreadPlacedElsewhereError',
+    })
+    assert.equal(
+      await dispatcher.dispatchMachine({
+        ...request(),
+        operationId: 'wake',
+        turnTreeId: 'tree',
+        display: 'hidden',
+      }),
+      'cancelled',
+    )
+    await assert.rejects(
+      dispatcher.withExclusiveHistory(context.projectId, context.threadId, async () => undefined),
+      /Copse machine/,
+    )
+    assert.equal(ran, 0)
+  })
+
   it('orders an awaited steering checkpoint between earlier and later observational writes', async () => {
     const saved: string[] = []
     const dispatcher = new AgentDispatcher(

@@ -1,7 +1,20 @@
-import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
+import type { SupervisedTaskMeta, TaskResultRef } from '@shared/supervisor/task-schema.ts'
 import { BACKGROUND_PROCESS_HANDLER } from '../exec/supervised-background-process.ts'
 import type { EnqueueSupervisedTaskInput, TaskSupervisor } from '../supervisor/task-supervisor.ts'
-import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
+
+/**
+ * A call a turn host of an earlier version makes on the app's task
+ * supervisor, for a background command it runs. A host of this version
+ * records its own tasks (`host-tasks.ts`); the app still answers an older
+ * host's calls, as one retiring after an update hands its commands over.
+ */
+export type HostTaskCall =
+  | { op: 'adopt'; input: EnqueueSupervisedTaskInput; processHandle: string }
+  | { op: 'complete'; projectId: string; taskId: string; resultRef?: TaskResultRef | undefined }
+  | { op: 'fail'; projectId: string; taskId: string; reason: string }
+  | { op: 'cancel'; projectId: string; taskId: string }
+
+export type HostTaskCallResult = { task: SupervisedTaskMeta | null } | { error: string }
 
 type TaskRef = Pick<SupervisedTaskMeta, 'projectId' | 'taskId'>
 
@@ -29,9 +42,12 @@ const CHECK_TIMEOUT_MS = 5_000
 const NOT_A_HOST_TASK = 'The task is not one a turn host runs.'
 
 /**
- * The app's side of a turn host's background commands
+ * The app's side of an earlier turn host's background commands
  * (`docs/plans/local-turn-worker.md`, H6): the task records are the app's,
- * the commands the host's. It answers the host's task calls, and tells the
+ * the commands the host's. A host of this version keeps its own records
+ * (`desktop-shell-client.md`, step 2), so this serves only a host of an
+ * earlier version still on the line after an update, and the tasks it
+ * recorded before. It answers the host's task calls, and tells the
  * app's startup reconciliation which running tasks a live host still holds.
  *
  * Which tasks are a host's is kept in memory only. A relaunched app learns

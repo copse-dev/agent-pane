@@ -6,6 +6,8 @@ import type {
   CopseMachineResult,
   CopseMachinesView,
   CopseScalewaySettings,
+  CopseThreadNotice,
+  CopseThreadPlacement,
 } from '@shared/copse-machines.ts'
 import { assertMainFrameSender } from './ipc-guards.ts'
 import { parsePositionalIpcArgs } from './ipc-handler.ts'
@@ -24,6 +26,20 @@ import {
 } from '../services/copse-machines/scaleway-consent.ts'
 import { scalewayServerName } from '../services/copse-machines/scaleway-machines.ts'
 import { formatEgressRule, parseEgressRule } from '../services/container-runtime/egress-rules.ts'
+import { storageGet } from '../services/storage/storage.ts'
+import {
+  handOffInFlight,
+  letThreadGo,
+  type ThreadHandOffRunner,
+} from '../services/ssh-worker/thread-hand-off.ts'
+import {
+  forgetThreadPlacement,
+  takeThreadHandOffNotices,
+  threadPlacements,
+  type ThreadHandOffNotice,
+  type ThreadPlacement,
+} from '../services/ssh-worker/thread-placements.ts'
+import { getThreadMeta } from '../services/thread-store.ts'
 
 /**
  * Settings → Machines → Copse machines (R8 step 1). Every lifecycle change
@@ -44,6 +60,31 @@ const zScalewaySettings = z.tuple([
   z.string().max(64).optional(),
 ])
 const ENABLED_SETTING = 'copseMachinesEnabled'
+const threadId = z.string().regex(/^[\w-]{1,128}$/)
+const zMoveThread = z.tuple([threadId, threadId, z.string().min(1).max(256)])
+const zThread = z.tuple([threadId, threadId])
+
+const projectSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  sshHost: z.string().optional(),
+  missing: z.boolean().optional(),
+})
+
+/** A project on this computer, by id; an SSH project's threads already live on its host. */
+export function localProject(
+  projects: unknown,
+  projectId: string,
+): { id: string; name: string } | null {
+  if (!Array.isArray(projects)) return null
+  for (const entry of projects) {
+    const parsed = projectSchema.safeParse(entry)
+    if (!parsed.success || parsed.data.id !== projectId) continue
+    if (parsed.data.sshHost !== undefined || parsed.data.missing === true) return null
+    return { id: parsed.data.id, name: parsed.data.name }
+  }
+  return null
+}
 
 /**
  * Quitting with a machine running says so (R8 step 3): the machine is not
@@ -98,6 +139,27 @@ export interface CopseMachinesHandlerDependencies<Sender> {
   service: () => CopseMachinesService
   dockerReachable: () => Promise<boolean>
   confirm: (sender: Sender, options: CopseMachineConfirmation) => Promise<boolean>
+  /** Threads moved to a machine and back (R10); none move without it. */
+  threads?: CopseMachineThreadDependencies
+}
+
+/** What the thread hand-off handlers need (R10 step 1). */
+export interface CopseMachineThreadDependencies {
+  /** The hand-off over the SSH turn hosts; null while they are not running. */
+  handOff: () => ThreadHandOffRunner | null
+  /** Whether anything runs or is due to wake on the thread here. */
+  busyHere: (projectId: string, threadId: string) => boolean
+  projects: () => unknown
+  placements: () => readonly ThreadPlacement[]
+  /** Forget the placement; `leftOn` is the machine a let-go leaves the thread's copy on. */
+  forget: (projectId: string, threadId: string, leftOn?: string) => Promise<void>
+  /** Whether a move, move back or let-go of the thread runs or waits now. */
+  handing: (projectId: string, threadId: string) => boolean
+  /** The notices kept for threads while nobody watched; taking them clears them. */
+  takeNotices: () => Promise<ThreadHandOffNotice[]>
+  /** A thread's title here, or null. */
+  threadTitle: (projectId: string, threadId: string) => Promise<string | null>
+  log: (line: string) => void
 }
 
 /** The handler logic; sender authorization and argument parsing stay at the IPC boundary. */
@@ -118,6 +180,16 @@ export interface CopseMachinesHandlers<Sender> {
   disallow(id: string, rule: string): Promise<CopseMachineResult>
   teardown(sender: Sender, id: string): Promise<CopseMachineResult>
   forget(sender: Sender, id: string): Promise<CopseMachineResult>
+  /** Threads of projects on this computer that live on a machine now, with the switch off too. */
+  threadPlacements(): CopseThreadPlacement[]
+  /** Behind the switch. */
+  moveThread(projectId: string, threadId: string, hostId: string): Promise<CopseMachineResult>
+  /** With the switch off too: a thread is never stranded on a machine. */
+  bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
+  /** Forget where a thread was placed, without its machine; asks natively. */
+  letThreadGo(sender: Sender, projectId: string, threadId: string): Promise<CopseMachineResult>
+  /** With the switch off too: what happened to threads while nobody watched, once each. */
+  takeThreadNotices(): Promise<CopseThreadNotice[]>
 }
 
 async function settle(action: () => Promise<unknown>): Promise<CopseMachineResult> {
@@ -227,8 +299,14 @@ export function createCopseMachinesHandlers<Sender>(
     const service = deps.service()
     // With the switch off, a Scaleway machine left from before still bills: sweep what the
     // records name (power off a halted VM, delete a failed start), and search for nothing.
+    // A thread still on a machine comes back before its end time, on Docker too.
     const enabled = deps.enabled()
-    if (!enabled && !service.list().some((record) => record.provider === 'scaleway')) return
+    if (
+      !enabled &&
+      !service.list().some((record) => record.provider === 'scaleway') &&
+      (deps.threads?.placements().length ?? 0) === 0
+    )
+      return
     await service.sweepExpired({ recordsOnly: !enabled }).catch((error: unknown) => {
       console.warn('[copse-machines] sweep failed:', errorText(error))
     })
@@ -295,11 +373,95 @@ export function createCopseMachinesHandlers<Sender>(
         : `Docker containers copse-m-${id}-worker and copse-m-${id}-gateway`
     const confirmed = await deps.confirm(sender, {
       title: 'Tear down this Copse machine?',
-      detail: `Machine ${id} (${what}), its SSH host entry and everything on it are removed, including any turn running there. Threads keep the copy on this computer.`,
+      detail: `Machine ${id} (${what}), its SSH host entry and everything on it are removed, including any turn running there. Threads on it are brought back to this computer first; one that cannot be keeps the copy here from its last copy back.`,
       approveLabel: 'Tear down',
     })
     if (!confirmed) return { ok: false, error: 'declined' }
     return settle(() => deps.service().teardown(id))
+  }
+
+  const NOT_RUNNING =
+    'Turns on SSH hosts are not running in this Copse, so Copse cannot reach the machine. Let go of it to keep the copy on this computer.'
+
+  function threadPlacementsNow(): CopseThreadPlacement[] {
+    return (deps.threads?.placements() ?? []).map(
+      ({ projectId, threadId: thread, hostId, placedAt, phase }) => ({
+        projectId,
+        threadId: thread,
+        hostId,
+        placedAt,
+        comingBack: phase === 'coming-back',
+        handing: deps.threads?.handing(projectId, thread) ?? false,
+      }),
+    )
+  }
+
+  async function takeThreadNotices(): Promise<CopseThreadNotice[]> {
+    const threads = deps.threads
+    if (threads === undefined) return []
+    const taken = await threads.takeNotices().catch(() => [])
+    return Promise.all(
+      taken.map(async ({ projectId, threadId: thread, text }): Promise<CopseThreadNotice> => ({
+        projectId,
+        threadId: thread,
+        title: await threads.threadTitle(projectId, thread).catch(() => null),
+        text,
+      })),
+    )
+  }
+
+  async function moveThread(
+    projectId: string,
+    thread: string,
+    hostId: string,
+  ): Promise<CopseMachineResult> {
+    if (!deps.enabled())
+      return {
+        ok: false,
+        error: 'Copse machines are off. Turn them on in Settings → Experimental.',
+      }
+    const handOff = deps.threads?.handOff() ?? null
+    if (handOff === null)
+      return { ok: false, error: 'Turns on SSH hosts are not running in this Copse yet.' }
+    const project = localProject(deps.threads?.projects(), projectId)
+    if (project === null)
+      return { ok: false, error: 'Only a thread of a project on this computer can move.' }
+    return handOff.move(project, thread, hostId)
+  }
+
+  async function bringThreadBack(projectId: string, thread: string): Promise<CopseMachineResult> {
+    const handOff = deps.threads?.handOff() ?? null
+    if (handOff === null) {
+      const placed = deps.threads
+        ?.placements()
+        .some((entry) => entry.projectId === projectId && entry.threadId === thread)
+      return placed === true ? { ok: false, error: NOT_RUNNING } : { ok: true }
+    }
+    return handOff.bringBack(projectId, thread)
+  }
+
+  // Letting go loses what the machine did since its last copy back: asked natively.
+  async function letGo(
+    sender: Sender,
+    projectId: string,
+    thread: string,
+  ): Promise<CopseMachineResult> {
+    const threads = deps.threads
+    if (threads === undefined) return { ok: true }
+    if (
+      !threads
+        .placements()
+        .some((entry) => entry.projectId === projectId && entry.threadId === thread)
+    )
+      return { ok: true }
+    const confirmed = await deps.confirm(sender, {
+      title: 'Let go of the machine this thread is on?',
+      detail:
+        'The thread continues on this computer from its last copy back. Anything the machine did since then stays on the machine, and is not brought back.',
+      approveLabel: 'Let go',
+    })
+    if (!confirmed) return { ok: false, error: 'declined' }
+    return letThreadGo(threads, projectId, thread)
   }
 
   /**
@@ -338,15 +500,48 @@ export function createCopseMachinesHandlers<Sender>(
     allow,
     disallow: (id, rule) => settle(() => machines().disallow(id, rule)),
     teardown,
+    threadPlacements: threadPlacementsNow,
+    moveThread,
+    bringThreadBack,
+    letThreadGo: letGo,
+    takeThreadNotices,
   }
 }
 
-export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): void {
+/**
+ * How often the sweep runs while Copse is open: shorter than the margin
+ * before a machine's end time in which its threads are brought back.
+ */
+export const SWEEP_EVERY_MS = 15 * 60_000
+
+export function initCopseMachinesIpc(
+  win: BrowserWindow,
+  userDataPath: string,
+  /** Moving threads to a machine and back (R10): the hand-off and what is busy here. */
+  threads?: Pick<CopseMachineThreadDependencies, 'handOff' | 'busyHere'>,
+): void {
   const handlers = createCopseMachinesHandlers({
     enabled: () => getSetting<boolean>(ENABLED_SETTING, false),
     service: () => copseMachinesFor(userDataPath),
     dockerReachable: dockerDaemonReachable,
     confirm: confirmNativeAction,
+    ...(threads === undefined
+      ? {}
+      : {
+          threads: {
+            ...threads,
+            projects: (): unknown => storageGet('projects'),
+            placements: (): ThreadPlacement[] => threadPlacements(),
+            forget: forgetThreadPlacement,
+            handing: handOffInFlight,
+            takeNotices: takeThreadHandOffNotices,
+            threadTitle: async (projectId: string, thread: string): Promise<string | null> =>
+              (await getThreadMeta(projectId, thread))?.title ?? null,
+            log: (line: string): void => {
+              console.log(line)
+            },
+          },
+        }),
   })
 
   ipcMain.handle('copse-machines:view', async (event) => {
@@ -371,7 +566,7 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     void handlers.sweep()
   }
   runSweep()
-  const sweep = setInterval(runSweep, 15 * 60_000)
+  const sweep = setInterval(runSweep, SWEEP_EVERY_MS)
   sweep.unref()
 
   ipcMain.handle('copse-machines:stop', async (event, ...rawArgs) => {
@@ -414,5 +609,33 @@ export function initCopseMachinesIpc(win: BrowserWindow, userDataPath: string): 
     assertMainFrameSender(event, win)
     const [id] = parsePositionalIpcArgs(zMachineId, rawArgs)
     return handlers.teardown(event.sender, id)
+  })
+
+  ipcMain.handle('copse-machines:thread-placements', (event) => {
+    assertMainFrameSender(event, win)
+    return handlers.threadPlacements()
+  })
+
+  ipcMain.handle('copse-machines:move-thread', async (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [projectId, thread, hostId] = parsePositionalIpcArgs(zMoveThread, rawArgs)
+    return handlers.moveThread(projectId, thread, hostId)
+  })
+
+  ipcMain.handle('copse-machines:bring-thread-back', async (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [projectId, thread] = parsePositionalIpcArgs(zThread, rawArgs)
+    return handlers.bringThreadBack(projectId, thread)
+  })
+
+  ipcMain.handle('copse-machines:let-thread-go', async (event, ...rawArgs) => {
+    assertMainFrameSender(event, win)
+    const [projectId, thread] = parsePositionalIpcArgs(zThread, rawArgs)
+    return handlers.letThreadGo(event.sender, projectId, thread)
+  })
+
+  ipcMain.handle('copse-machines:take-thread-notices', (event) => {
+    assertMainFrameSender(event, win)
+    return handlers.takeThreadNotices()
   })
 }

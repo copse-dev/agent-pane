@@ -75,3 +75,20 @@ export function shellChannelsFrom(
 export function readShellChannels(): ShellChannels {
   return shellChannelsFrom(readFileSync(API_MANIFEST_PATH, 'utf8'))
 }
+
+export const PRELOAD_PATH = 'src/preload/index.ts'
+
+/**
+ * The e2e bridge's channels (`window.__copseE2e`, every one `test:`), from
+ * the preload's source. Only an e2e shell build (`COPSE_SHELL_E2E=1`) opens
+ * them, the build that also compiles the test scenarios in; a shell build for
+ * anything else compiles them out and keeps them closed.
+ */
+export function testBridgeChannelsFrom(preloadSource: string): string[] {
+  const channels = new Set<string>()
+  for (const [, channel] of preloadSource.matchAll(
+    /ipcRenderer\s*\.\s*invoke\(\s*'(test:[\w.:-]+)'/g,
+  ))
+    channels.add(channel ?? '')
+  return [...channels].sort()
+}

@@ -274,6 +274,8 @@ export interface TerminalPermissionOptions {
   sandboxPlatform?: boolean
   /** Recorded ASRT init failure, when there is one. Defaults to this session's. */
   sandboxFailure?: string
+  /** The desktop caller must supply a main-owned native confirmation. Its answer is the entire decision. */
+  confirmUnconfinedLocal?: (warning: string) => Promise<boolean>
 }
 
 /**
@@ -2341,13 +2343,16 @@ export async function ensureTerminalPermitted(opts: TerminalPermissionOptions): 
     return approved
   }
 
+  const warning = unsandboxedTerminalBody(
+    decision.reason,
+    opts.sandboxFailure ?? projectSandboxInitFailure(),
+  )
+  if (opts.confirmUnconfinedLocal) return opts.confirmUnconfinedLocal(warning)
+
   const { approved } = await requestApproval({
     title: 'Open unsandboxed terminal?',
     cause: 'terminal-unsandboxed',
-    body: unsandboxedTerminalBody(
-      decision.reason,
-      opts.sandboxFailure ?? projectSandboxInitFailure(),
-    ),
+    body: warning,
     type: 'shell',
     allowRemember: false,
   })

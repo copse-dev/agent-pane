@@ -78,7 +78,8 @@ export interface CopseScalewaySettings {
   commercialType: string
 }
 
-export type CopseMachineResult = { ok: true } | { ok: false; error: string }
+/** `notice`: something the user should know about a change that went through. */
+export type CopseMachineResult = { ok: true; notice?: string } | { ok: false; error: string }
 
 export interface CopseMachinesClient {
   view(): Promise<CopseMachinesView>
@@ -97,6 +98,45 @@ export interface CopseMachinesClient {
   refusals(id: string): Promise<CopseMachineRefusal[]>
   allow(id: string, rule: string): Promise<CopseMachineResult>
   disallow(id: string, rule: string): Promise<CopseMachineResult>
+  /** Threads of projects on this computer that live on a Copse machine now (R10). */
+  threadPlacements(): Promise<CopseThreadPlacement[]>
+  /** Move a thread to the machine behind this SSH host, at a turn boundary. */
+  moveThread(projectId: string, threadId: string, hostId: string): Promise<CopseMachineResult>
+  /** Bring a thread back to this computer; nothing to do for one that is here. */
+  bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
+  /**
+   * Forget where a thread was placed, without reaching its machine, keeping
+   * this computer's copy up to its last copy back. Asks natively.
+   */
+  letThreadGo(projectId: string, threadId: string): Promise<CopseMachineResult>
+  /**
+   * What happened to threads while nobody watched (a machine torn down,
+   * swept, or near its end time), each once: taking them clears them.
+   */
+  takeThreadNotices(): Promise<CopseThreadNotice[]>
+  /** Hear when a thread starts or stops moving: where threads are may have changed. */
+  onThreadsChanged(callback: () => void): () => void
+}
+
+/** Something that happened to a thread on a machine that the window has not shown yet. */
+export interface CopseThreadNotice {
+  projectId: string
+  threadId: string
+  /** The thread's title, or null when it has none here. */
+  title: string | null
+  text: string
+}
+
+export interface CopseThreadPlacement {
+  projectId: string
+  threadId: string
+  /** The machine's SSH host. */
+  hostId: string
+  placedAt: number
+  /** A move back started and has not finished; nothing runs the thread until it does. */
+  comingBack: boolean
+  /** A move, move back or let-go of the thread runs or waits in main now. */
+  handing: boolean
 }
 
 export interface CopseMachineRefusal {

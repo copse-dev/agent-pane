@@ -56,6 +56,13 @@ describe('audited IPC sender checks', () => {
             } else if (file === 'src/main/windows/protected-prompt-review.ts') {
               // Its sender is the review window it opened, not the app window.
               assert.equal(first, 'const pending = this.assertReviewSender(event)', name)
+            } else if (file === 'src/main/windows/protected-confirmation-overlay.ts') {
+              assert.equal(first, 'const confirmation = pendingForOverlaySender(event)', name)
+              assert.match(
+                callback.body.statements[1]?.getText(source) ?? '',
+                /^if \(!confirmation\b/,
+                name,
+              )
             } else if (file === 'src/main/services/clients/client-action-ipc.ts') {
               assert.equal(first, 'assertOwner(event)', name)
             } else {
@@ -71,6 +78,17 @@ describe('audited IPC sender checks', () => {
       if (file === 'src/main/index.ts') assert.ok(found.has('lm-studio:models'))
     })
   }
+
+  it('binds protected confirmation replies to the exact pending view and its main frame', () => {
+    const source = readFileSync('src/main/windows/protected-confirmation-overlay.ts', 'utf8')
+    const gate = source.slice(
+      source.indexOf('function pendingForOverlaySender('),
+      source.indexOf('function registerHandlers('),
+    )
+    assert.match(gate, /pending\.get\(event\.sender\.id\)/)
+    assert.match(gate, /event\.sender !== confirmation\.view\.webContents/)
+    assert.match(gate, /event\.senderFrame !== event\.sender\.mainFrame/)
+  })
 
   it('keeps the client action owner check rooted in the main frame', () => {
     const source = readFileSync('src/main/services/clients/client-action-ipc.ts', 'utf8')

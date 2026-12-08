@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach, mock } from 'node:test'
 import assert from 'node:assert/strict'
+import { isRecord } from '@copse/std/unknown-value.ts'
 import {
   mkdtempSync,
   rmSync,
@@ -202,6 +203,41 @@ describe('thread-store', () => {
     )
     assert.ok(deleted)
     assert.equal(deleted.raw.includes('delete this'), false)
+  })
+
+  it("keeps another process's status write while a metadata patch of its own is in flight", async () => {
+    // A turn host (or a turn worker) writes the thread's `meta.json` itself
+    // while this process patches other fields. A patch rewrites the whole
+    // file from the copy it read, so anything awaited between that read and
+    // the write would lose the other process's change: here the turn's
+    // settling status, which would leave the thread `running` for good.
+    const original = queuedThread()
+    await persistQueuedThread(original)
+    const metaPath = join(root, 'p', original.id, 'meta.json')
+    // A delivery receipt of its own: a patch that carries queued notes reads
+    // them, which is the one read a metadata write still makes.
+    writeFileSync(
+      join(root, 'p', original.id, 'user-steering.jsonl'),
+      `${JSON.stringify({ messageId: 'other', runId: 'r1', epoch: 'e1', at: 1, state: 'held' })}\n`,
+    )
+    assert.equal((await getThreadMeta('p', original.id))?.status, 'running')
+    assert.ok(original.pendingMessages)
+    const patched = updateMeta('p', original.id, {
+      title: 'Named by the window',
+      pendingMessages: original.pendingMessages,
+    })
+    // As the other process's write lands: after this patch began, before the
+    // file it rewrites is written.
+    setImmediate(() => {
+      const meta: unknown = JSON.parse(readFileSync(metaPath, 'utf8'))
+      assert.ok(isRecord(meta))
+      writeFileSync(metaPath, `${JSON.stringify({ ...meta, status: 'idle' })}\n`)
+    })
+    await patched
+    const settled = await getThreadMeta('p', original.id)
+    assert.ok(settled)
+    assert.equal(settled.status, 'idle', "the other process's status write survived")
+    assert.equal(settled.title, 'Named by the window')
   })
 
   it('blocks stale append, metadata and full saves from restoring a deleted queued ID', async () => {
