@@ -1,12 +1,10 @@
-import { isProjectSandboxEnabled, spawnRunsOnSshTarget } from '../project-sandbox/spawn.ts'
 import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
-import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
-import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
+import { getProjectRoot } from '../services/workspace.ts'
 import { z } from 'zod'
 import { homedir } from 'node:os'
 import {
@@ -97,28 +95,6 @@ function trackOwnerTeardown(sender: WebContents): void {
   })
 }
 
-const nativeTerminalIntent = new NativeTerminalIntent<WebContents>()
-
-/** Used only by the native application menu, never by a renderer IPC. */
-export async function openTerminalFromNativeMenu(
-  sender: WebContents,
-  navigation: { activeProjectId: string | null; activeThreadId: string | null },
-  isCurrent: () => boolean,
-): Promise<void> {
-  nativeTerminalIntent.clear(sender)
-  const { activeProjectId: projectId, activeThreadId: threadId } = navigation
-  if (projectId) {
-    const projectRoot = getProjectRoot(projectId)
-    if (projectRoot && !resolveSshHostForWorkspaceRoot(projectRoot)) {
-      const execution = await resolveTerminalRoot({ projectId, threadId }).catch(() => null)
-      if (execution && isCurrent()) {
-        nativeTerminalIntent.record(sender, { projectId, threadId, root: execution.root })
-      }
-    }
-  }
-  if (!sender.isDestroyed() && isCurrent()) sender.send('menu:show-terminal')
-}
-
 export function initTerminal(win: BrowserWindow): () => void {
   ipcMain.handle('terminal:create', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
@@ -140,39 +116,15 @@ export function initTerminal(win: BrowserWindow): () => void {
             : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
           approveLabel: 'Open terminal',
         })
-      const { execution, confined } = await authorizeTerminalOpening(
+      const { execution } = await authorizeTerminalOpening(
         { projectRoot, explicitLocalRoot },
         {
           checkGate: ensureTerminalPermitted,
           confirmFullAccountAccess,
           resolveExecution: () => resolveTerminalRoot(meta),
-          isConfined: (execution): boolean => {
-            // Renderer controls are not a trusted witness to a human gesture. A
-            // regular local pane gets a confined project shell; full account access
-            // still needs the existing native confirmation.
-            const fromNativeMenu =
-              meta.executionTarget !== 'local' &&
-              !!projectRoot &&
-              !resolveSshHostForWorkspaceRoot(projectRoot) &&
-              nativeTerminalIntent.consume(event.sender, {
-                projectId: meta.projectId,
-                threadId: meta.threadId,
-                root: execution.root,
-              })
-            // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
-            // PTY currently leaves write-deny mount points visible to Git on the
-            // host. Preserve Linux's existing confirmed terminal until its sandbox
-            // can keep those mounts out of the working tree.
-            return (
-              process.platform === 'darwin' &&
-              !fromNativeMenu &&
-              meta.executionTarget !== 'local' &&
-              !!projectRoot &&
-              !resolveSshHostForWorkspaceRoot(projectRoot) &&
-              !spawnRunsOnSshTarget(execution.root) &&
-              isProjectSandboxEnabled()
-            )
-          },
+          // User Shells tabs require full-account consent. Agent commands use
+          // run_shell / run_background and retain project sandbox confinement.
+          isConfined: () => false,
         },
       )
       const create = async (): Promise<{
@@ -190,7 +142,6 @@ export function initTerminal(win: BrowserWindow): () => void {
           rows,
           { ...normalizeMeta(meta), projectId: meta.projectId },
           execution.root,
-          confined ? 'project' : 'unconfined',
         )
         return { sessionId, checkoutMode: execution.checkoutMode }
       }

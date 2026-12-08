@@ -1,6 +1,4 @@
 import { app, Menu, dialog, shell, type BrowserWindow } from 'electron'
-import { openTerminalFromNativeMenu } from '../ipc/terminal.ts'
-import { getMainWindowNavigation } from './create-main-window.ts'
 import { registerAllowedWorkspaceRoot, setWorkspaceRoot } from '../services/workspace.ts'
 import { startWorkspaceIndexing } from '../services/search/workspace-indexing.ts'
 import { checkForUpdatesManually } from '../services/auto-update.ts'
@@ -140,18 +138,7 @@ export function buildAppMenu(windows: AppMenuWindowProvider, developerMode = fal
           label: 'Open Full-Access Terminal…',
           accelerator: 'CmdOrCtrl+`',
           click: (): void => {
-            const win = windows.getFocusedWindow()
-            if (!win) return
-            const sender = win.webContents
-            const navigation = getMainWindowNavigation(sender)
-            void openTerminalFromNativeMenu(sender, navigation, () => {
-              if (sender.isDestroyed() || windows.getFocusedWindow() !== win) return false
-              const current = getMainWindowNavigation(sender)
-              return (
-                current.activeProjectId === navigation.activeProjectId &&
-                current.activeThreadId === navigation.activeThreadId
-              )
-            })
+            sendToFocused('menu:show-terminal')
           },
         },
         {

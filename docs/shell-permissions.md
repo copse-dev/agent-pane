@@ -119,7 +119,7 @@ the environment.
 
 - **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
   Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
-  fs server), and the confined Terminal toolbar shell. It applies to the caller's env overlay too.
+  fs server). It applies to the caller's env overlay too.
 - **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
   outside the sandbox, a machine with no sandbox, and the user's full-access terminal. These keep the
   environment they had.
@@ -273,13 +273,14 @@ Ordinary desktop Send uses the composer. Settings → Experimental → **Review 
 can enable the isolated message and context review for ordinary Send. It does not switch off
 any native action approval, delegated or machine prompt review, or interrupted-turn review.
 
-On macOS, the Terminal toolbar opens a project-confined Bash when Seatbelt is active.
-It does not run host shell startup files or retain shared history, and does not fall back to
-full access if containment fails. The separate **View → Open Full-Access Terminal…** action
-uses the existing confirmation and the normal login shell on approval. Linux retains its
-existing confirmation: its current writable sandbox can leave temporary mount points in the
-checkout while a terminal stays open. The existing prompts also apply to remote and other
-full-access terminals. An explicit local-home console (for example, from Usage sign-in) asks
+User-opened Terminal tabs, including the toolbar and **View → Open Full-Access Terminal…**,
+use the native full-access confirmation on every platform. On approval they run the user's
+selected shell with account-level filesystem and network access and the ordinary shared-history
+settings. Renderer requests alone do not establish human consent. Agent `run_shell` and
+`run_background` commands retain their existing permission gates and project sandbox confinement.
+Existing sandboxed terminal processes must be closed and reopened to receive full access.
+
+An explicit local-home console (for example, from Usage sign-in) asks
 once through the OS confirmation even if the project sandbox is unavailable. When unavailable,
 the dialog explains why. The decision applies only to that launch and is never remembered.
 
