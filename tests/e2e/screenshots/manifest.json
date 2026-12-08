@@ -397,6 +397,10 @@
       "sha256": "a9943ff6447414cd4821c86ddda8260ab3a77ac6f569e604cfbd6c19f2143a67",
       "bytes": 316726
     },
+    "activity-protected-shell-queued.png": {
+      "sha256": "8e614036a0d53747374839ed9765dc269ac59476e0f7b1d196bcb3d3b321e7f3",
+      "bytes": 229229
+    },
     "activity-read-history-1600.png": {
       "sha256": "85af69d589987edfacdfce383f22185a38908fd58ddc80f2a3e292a9135dbedd",
       "bytes": 146015
@@ -1926,12 +1930,12 @@
       "bytes": 29689
     },
     "demo-agent-verification-failed.png": {
-      "sha256": "e64953054e6ad4c7c9cf0a5fb96475809fd5c95ddd78b811b7df36b6e949aa40",
-      "bytes": 15731
+      "sha256": "ab7351d42ad3eb670f46cf18a15394a6fa91e54abb5e93ebf88d30120e66da16",
+      "bytes": 15310
     },
     "demo-agent-verification-ready.png": {
-      "sha256": "b1873f86069a0c64b5ff4a85770ba5c7a2ac0051c0ad653958ffeddfd980a3bb",
-      "bytes": 8509
+      "sha256": "150ee6cec8087587462cd93db97e38e853d54bf19930e87fa8c467a8553fa631",
+      "bytes": 8383
     },
     "demo-models-agents-add.png": {
       "sha256": "a039c0175440cb4b43da4c2078d2a7e51471e2a572891ca34ca1bc1f57f0e733",
@@ -4537,6 +4541,10 @@
       "sha256": "8c64f12f656c53a79e9265763783d7079c40f9fe9dcd0995de421b5fece760a8",
       "bytes": 251927
     },
+    "settings-acp-agents-list-codex-check-failed.png": {
+      "sha256": "a5d34f9d8995fae688d7a91e060ad0ba16d3d14c3de3b955426186cb8086a30a",
+      "bytes": 285882
+    },
     "settings-acp-agents-list-codex-ready.png": {
       "sha256": "a97f23a051ed2f7ff387eeff7a54cb8e7715eb57fd7367988b7b323528cd017f",
       "bytes": 292873
@@ -6304,6 +6312,30 @@
     "thread-hydration-running-notice.png": {
       "sha256": "6ef18d273f0de95ae54203209710f85afa13372b5bf627f79d1b3dd3e421031f",
       "bytes": 109270
+    },
+    "thread-machine-placement-footer-compact.png": {
+      "sha256": "56cac57ef2465ea6c17c37d26aac652d56442ab11adc9e2fa8fa708f82b74508",
+      "bytes": 8989
+    },
+    "thread-machine-placement-footer.png": {
+      "sha256": "389909d379a8ad61e3ded69fe2f90b0f04ae6c6d8c8ec9ad839ec4640a32283c",
+      "bytes": 16080
+    },
+    "thread-machine-placement-menu-choose.png": {
+      "sha256": "a7b71e555c11a47dda0c1738c41b085574a2ec9aa75d1755807ce84adf3b3143",
+      "bytes": 30180
+    },
+    "thread-machine-placement-menu-placed.png": {
+      "sha256": "b331e8a9f21ec07e47a56decdb45344f66717644040e5c54dfe1b35529b5708c",
+      "bytes": 21564
+    },
+    "thread-machine-placement-menu-shared.png": {
+      "sha256": "dfcf08b93878da6d79e3c646f74c7d5c8839dd76a245303b93751e6896463661",
+      "bytes": 25163
+    },
+    "thread-machine-placement-sidebar.png": {
+      "sha256": "d5d2f2d38fd61db406edf2166a85fe18530d35852700fce06bff8fd391fdd411",
+      "bytes": 47009
     },
     "thread-manual-title-preserved.png": {
       "sha256": "04575c63d48f1055be113887c9d2c89a1a63c26ea07454b354c80300d541798d",

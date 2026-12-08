@@ -42,6 +42,12 @@ function sectionWith(view: CopseMachinesView): ReturnType<typeof createCopseMach
       refusals: () => Promise.resolve([]),
       allow: ok,
       disallow: ok,
+      threadPlacements: () => Promise.resolve([]),
+      moveThread: ok,
+      bringThreadBack: ok,
+      letThreadGo: ok,
+      takeThreadNotices: () => Promise.resolve([]),
+      onThreadsChanged: (): (() => void) => () => {},
     },
   })
 }
@@ -198,6 +204,12 @@ function egressSection(
         if (answer.ok) current.egressRules = current.egressRules.filter((entry) => entry !== rule)
         return Promise.resolve(answer)
       },
+      threadPlacements: () => Promise.resolve([]),
+      moveThread: ok,
+      bringThreadBack: ok,
+      letThreadGo: ok,
+      takeThreadNotices: () => Promise.resolve([]),
+      onThreadsChanged: (): (() => void) => () => {},
     },
   })
   return {
@@ -351,6 +363,12 @@ function recorded(
         refusals: () => Promise.resolve([]),
         allow: (id, rule) => answer(`allow:${id}:${rule}`),
         disallow: (id, rule) => answer(`disallow:${id}:${rule}`),
+        threadPlacements: () => Promise.resolve([]),
+        moveThread: () => answer('moveThread'),
+        bringThreadBack: () => answer('bringThreadBack'),
+        letThreadGo: () => answer('letThreadGo'),
+        takeThreadNotices: () => Promise.resolve([]),
+        onThreadsChanged: (): (() => void) => () => {},
       },
     },
     {

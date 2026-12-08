@@ -11,7 +11,9 @@
  * Without OS containment this keeps the overrides only, which is the same
  * stance the threat model takes for Windows and sandbox-initialization
  * failures. Content filters and merge drivers keep Git's normal semantics (see
- * `docs/threat-model.md`, "Internal Git execution").
+ * `docs/threat-model.md`, "Internal Git execution"), except where a caller
+ * turns the filters off (`filterOffArgs`), as bringing a thread's checkout
+ * back from a Copse machine does.
  *
  * Every operation here reads or writes local files (bundles, sibling
  * checkouts), so `file` is the only transport, `fetch` and `push` included.

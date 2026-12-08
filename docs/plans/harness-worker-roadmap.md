@@ -940,6 +940,357 @@ _Unlocks:_ hand a thread from the laptop to a cloud worker and back. _Owner:_
 A lease transition at a turn boundary, with the thread's files copied before the new holder
 takes the lease.
 
+Steps (planned 5 December 2026):
+
+The first hand-off is a thread of a project on this computer, moved to a Copse machine (R8)
+and back. Everything a placed thread does there is R3's SSH turn path; what is new is that
+one thread, not its whole project, lives on the other machine for a while, and that its
+transcript and its checkout both travel with it. Moving between two machines is a move back
+followed by a move out.
+
+Rules every step keeps:
+
+- **Which threads can move.** Only a thread of a local project that has its own worktree
+  (`meta.worktree`). A thread on the project's shared folder is refused, because other
+  threads and the user keep editing that folder while it is away. Also refused: a thread
+  bound to an external ACP session (`acp-session.json`, `acp-agent-config/`), to a cloud
+  agent (`remoteAgentLink`, `cursorAgentIds`) or to an imported session
+  (`importedSession`), since those sessions do not travel with the history; a thread with a
+  container run; a side chat; and an automation's thread.
+- **A placed thread never runs here.** While a thread is placed on a machine, nothing on this
+  computer starts a turn for it or appends to its history, as `cross-device-harness-offload.md`
+  decision 2 asks of a process that does not hold the thread. The placement is checked at
+  the one place every turn starts and at the history append, and each of these entry points
+  sends to the machine or refuses rather than running here: the restart resume of an
+  interrupted turn; background-completion, ACP and change-acceptance wakes; phone and
+  delegated prompts; automations; code-block runs; R3's launch wait for a turn left on the
+  host; and the queue's next prompt. A prompt typed here while the thread is placed is a
+  prompt for the machine, sent as an SSH turn, never run locally. "No turn running or
+  queued" at a boundary includes pending wakes and queued prompts.
+- **What the laptop keeps owning.** The machine's copy of meta never replaces R3's
+  laptop-owned fields (`LAPTOP_META_FIELDS` in `ssh-worker-seed.ts`), nor `status`, `todos`,
+  `workingBrief`, `gitBranch` and `videos` (the #4325 lesson: the laptop sets them from its
+  own turn state and checkout). Laptop paths in meta (`worktree.path`, `videos[].path`) mean
+  nothing on the machine: turns there are rooted at the checkout folder the placement
+  names, and those fields come back unchanged. Counts the machine reports may only raise
+  the laptop's, as R3's mirror already does.
+- **What the laptop takes back.** `events.jsonl`, `messages/`, `blobs/`, `subagents/` and
+  `plans/` come back through `catchUpFromHost`: only appends past the last sync, a fork
+  refused, under R3's size cap. `agent-history.json` comes back as model context, parsed
+  with its schema, with the same trust as the transcript that a turn on the machine wrote;
+  it is never a source of approvals. Remembered grants, auto-run sandbox commands and the
+  thread's execution mode come from this computer's settings and laptop-owned meta only,
+  so a returned thread's next local turn runs with the permissions it had before it left.
+  Nothing else in the machine's store is read. Decided in review: when a thread leaves a
+  machine (brought back, let go of, or its machine going away, and any copy back after that),
+  its history keeps only user, assistant and tool messages with their own fields;
+  `provider_state`, `system` and `developer` entries, unknown entries and unknown fields are
+  dropped (`machine-history.ts`). The text of the messages kept is the machine's own. SSH
+  hosts keep R3's trust rule for now.
+- **Consent.** The first move of a thread to a given machine asks natively, naming the
+  machine and saying that the thread's transcript and code, including uncommitted changes,
+  will be copied there. The answer is remembered for that machine until it is torn down.
+  Starting the machine is not that consent, and the renderer alone cannot give it.
+
+1. **Placement and the lease transition.** A thread gets a placement: this computer, or a
+   machine and the folder its checkout is in there, with a phase (`moving out`, `placed`,
+   `coming back`). Moving is allowed only at a turn boundary: no turn running or queued,
+   no pending wake, here or on the host, and no question or approval waiting. The move
+   takes the thread's writer lease here, copies the thread's files into the machine's store
+   (R3's seed, for one thread), and only then records the placement and lets the lease go;
+   the machine's worker takes the writer lease there and is the writer from then on, and
+   the laptop keeps R3's mirror. A move that fails part way leaves the thread where it was:
+   the placement is written last, and a partial copy on the machine is removed.
+
+   Moving back records `coming back`, waits for a boundary on the machine, then takes the
+   thread's writer lease on the machine with a higher epoch. That fence is how the machine
+   refuses a late write: a turn that outlived the move still holds the old epoch, and its
+   next append or turn advance is refused by the lease check, not merely by the copy being
+   gone. The laptop then takes the machine's copy if it is ahead (`catchUpFromHost`, under
+   the rules above), brings the checkout back (step 2), clears the placement, and only then
+   removes the machine's copy. A crash at any point before the placement is cleared leaves
+   the thread `coming back`; on restart the move back runs again from the start, and every
+   part of it is idempotent. Nothing here runs the thread until the placement is cleared.
+
+   _As built:_ `ssh-worker/thread-placements.ts` keeps placements in the profile's
+   `threadPlacements` store, each with a phase (`placed` or `coming-back`), and
+   `sshTurnPlaceOf` answers where a thread's turns run: its SSH project's host, or the
+   machine it was placed on, as a project rooted at the thread's folder there
+   (`profile/checkouts/<project>/<thread>`). `ssh-worker/thread-hand-off.ts` moves a thread
+   only to a Copse machine and only one thread of a project per machine, since the worker
+   there sees one folder per project.
+   - **Which threads move.** `whyThreadCannotMove` refuses a missing thread, one without its
+     own worktree, a side chat, an automation's thread, one with an ACP session
+     (`acp-session.json`, `acp-agent-config/`), `remoteAgentLink`, `cursorAgentIds` or
+     `importedSession`, one with a container run, and one with queued prompts.
+   - **Turn boundary.** "Busy" is a running or followed turn, a turn on an SSH host, a
+     container run, a background command armed to wake the thread, or accepted changes
+     waiting to wake it. The move holds the thread's writer lease here while it copies, and
+     something that became due during the copy wins.
+   - **Out.** A move out is not recorded as a phase: the placement is written last, so a
+     crash before it leaves the thread here. A partial copy is removed. A folder an earlier
+     placement left files in is moved aside (`<folder>.left-<time>`), never reused.
+   - **Never here.** `AgentDispatcher` refuses, through `placedElsewhere`, every turn
+     (`dispatch`, `dispatchScheduled`, `dispatchProtectedWorktree`), cancels every machine
+     wake or continuation (`dispatchMachine`), and refuses `withExclusiveHistory` edits for
+     a thread with a placement in either phase, whichever path asked and whether or not
+     `turnsRunInHost` is on. A prompt typed here goes to the machine as an SSH turn; the
+     restart resume sends a placed thread's continuation to its machine; R3's launch wait
+     and `hostMayReleaseAgent` use `sshTurnPlaceOf`, and the launch wait reaches a machine
+     no project connects to. A thread `coming-back` runs nowhere. Differs from the plan:
+     the store's own history append is not guarded, because R3's copy back writes through it.
+   - **What comes back.** R3's copy back keeps `LAPTOP_META_FIELDS`, and for a thread of a
+     local project also `interruptedTurnAt`, `updatedAt`, `todos`, `workingBrief`,
+     `gitBranch` and `videos`. `status` is this computer's: the machine may only end a turn
+     this computer started (`running` to `idle` or `error`), never start one. The spine
+     lands last, after `messages/`, `blobs/` and meta, so a copy back cut short is taken
+     again. A placed or returned thread is marked (`history-from-machine.json` beside it):
+     its provider history is not main's own, so the restart resume always asks a person
+     before continuing it, until a person has rechecked it once it is back.
+   - **Back.** Records `coming-back`, then fences the machine's copy with a higher
+     writer-lease epoch owned by `copse-hand-off:<thread>` (refused while a turn holds it,
+     which leaves the thread `placed`), copies back, settles a turn left `running`, then
+     removes the machine's copy only if its events are still those taken, gives up the
+     fence, and only then forgets the placement. Differs from the plan: the machine's copy
+     is removed before the placement is cleared, so the removal can check it is the copy
+     taken; a crash between the two re-runs as a no-op copy back. A crash anywhere before
+     the placement is cleared leaves `coming-back`, which the next launch runs again from
+     the start. Bringing back says when the machine's checkout folder still holds files.
+   - **One hand at a time.** Every move, move back and let-go of a thread, whoever starts
+     it (the menu, the launch's resume, Tear down, the sweep), runs through one queue per
+     thread (`oneHandAtATime`), and each reads the placement afresh when its turn comes; a
+     machine going away runs a thread's move back and the let-go after it as one hand. So a
+     second bring-back finds the thread here and does nothing. `handOffInFlight` tells the
+     placements list, which the menu greys by. Each hand's start and end is pushed to the
+     window (`copse-machines:threads-changed`), so one main starts on its own (the launch's
+     resume, the sweep) shows without the window having to look again.
+   - **What runs there.** Once the machine is reached, and before anything is copied, the
+     move asks the machine's worker whether it could run the thread's turns
+     (`SshTurnHosts.turnCannotRun`, the check each SSH turn makes): its model or the
+     default (a ChatGPT plan or a plugin's model), a coding agent the machine cannot host,
+     or a plugin runtime that is on each refuse the move, saying why. After the move,
+     the model or plugins can still change: each turn of a placed thread asks the same,
+     and one the machine's worker cannot run is refused, saying why and to pick another
+     model or bring the thread back, never told the machine could not be reached. The
+     input bar does not grey such a model for a placed thread yet. A stale copy a move
+     that did not finish left on the machine is removed before the seed.
+   - **Moving again after a let-go.** A let-go leaves the thread's copy on the machine,
+     with what it did since its last copy back (`threadsLeftOnMachines`), so a later move
+     of the thread to that same machine is refused, saying to move it to another machine;
+     moving it there would replace that copy. The record goes when the machine goes away.
+   - **A machine going away.** Tear down, and with it the sweep of a machine past its end
+     time, brings the machine's threads back first and lets go of any that cannot come back;
+     so does the sweep's delete of an unrecorded Scaleway server past its end time. "Let go"
+     (`copse-machines:let-thread-go`, asked natively) forgets a placement without reaching
+     the machine, keeping this computer's copy up to its last copy back. Deleting a thread
+     forgets its placement. Each thread is told what became of it: the notice is kept in
+     `threadHandOffNotices` until the window takes it (`copse-machines:take-thread-notices`)
+     and shows it, and shows as a system notification too.
+   - **Before the end time.** The sweep (at launch, when Settings looks, and every 15
+     minutes) brings a running machine's threads back once it is within
+     `BRING_BACK_BEFORE_END_MS` (30 minutes) of its end time, longer than the time between
+     sweeps, so one falls in it while Copse is open; each thread is told whether it came
+     back. One that cannot (a turn still holds it there) stays placed and is told to come
+     back before then, once for each machine and end time however many sweeps try again;
+     the same words not yet shown for a thread are not kept or told twice. Differs from the plan: the watchdog itself brings nothing back, and
+     nothing is brought back while Copse is closed. A Docker machine past its end time
+     keeps the thread placed, offering only let-go; an expired Scaleway machine is torn
+     down by the sweep, which lets the thread go and says so. With the Experimental switch
+     off, the sweep still runs over the records while any thread is placed, so a thread on
+     a Docker machine comes back before its end time too.
+   - **IPC.** In `createCopseMachinesHandlers`: `copse-machines:move-thread` (behind the
+     machines switch), `:bring-thread-back`, `:let-thread-go`, `:thread-placements` and
+     `:take-thread-notices` (all work with the switch off, so a thread is never stranded).
+     The per-machine consent to move is asked there too (step 3).
+
+2. **The checkout travels.** The machine has no clone, and its egress may not reach the
+   repository. Moving out carries the thread's worktree in as a git bundle, the container
+   run's carry-in: the branch, its commits, and a snapshot commit of uncommitted changes,
+   unpacked into a checkout of the thread's own on the machine. Here, the move parks the
+   worktree's uncommitted changes under `refs/copse/parked/<thread id>` and leaves the
+   worktree clean at the branch head, so the change lives in one place while the thread is
+   away and cannot arrive twice.
+
+   Moving back carries out the machine's commits as a bundle under `refs/copse/runs/<id>`
+   and adopts them onto the thread's branch (`adoptCarryOut`, which needs the clean
+   worktree the move left), then restores the machine's uncommitted state. That state
+   travels as a snapshot commit in the same bundle, never as loose files, and is applied
+   through git only after these checks: every path stays inside the checkout, nothing
+   under `.git/`, no symlink or submodule added or changed, and the snapshot's diff under a
+   size cap (the mirror's 256 MB). A snapshot that fails a check, or does not apply
+   cleanly, is left under its ref and the parked ref is kept; the thread says so. Once the
+   restore succeeds the parked ref is dropped. A carry-out that cannot be adopted (the
+   branch moved here meanwhile) keeps the ref and says so, rather than merging.
+
+   _As built:_ `ssh-worker/thread-checkout-carry.ts`, run from `thread-hand-off.ts`.
+   - **Out.** The folder is the thread's own worktree (its validated `meta.worktree`). The
+     move bundles the branch with a snapshot commit of what is uncommitted and unpacks it
+     there with the machine's git into `checkouts/<project>/<thread>`, branch at the base
+     and the snapshot's files uncommitted. Refused before anything changes: a detached
+     checkout, an untracked repository inside the worktree (a snapshot keeps only its
+     commit), and a bundle over 256 MB. The move then copies the history, checks nothing
+     became due here, and parks as its last step before recording the placement: it checks
+     the worktree is still what went (same branch, HEAD and snapshot tree), never parks
+     over an earlier park, and a park that fails part way puts the changes back. The
+     writer lease here is held throughout, so no turn here runs in the parked worktree. A
+     placement that cannot be recorded unparks; a failed move removes the history and
+     checkout there. The placement keeps what went (`checkout`).
+   - **Back.** After the history comes back, the machine bundles a snapshot commit of what
+     it left uncommitted on top of its HEAD, with only the history past the base. Here it
+     is always fetched first, under `refs/copse/runs/<thread>` and `-uncommitted`. It is
+     laid into the worktree only when the worktree is still parked (on its branch, at the
+     base, clean), the machine's branch follows on from the base, and the change from the
+     base passes the plan's checks plus three: no file on the workspace-integrity guard
+     list or the mandatory write denies (`.claude/settings.json`, `.copse/hooks.json`,
+     `.envrc`, mise, `.vscode/`, `.gitmodules` and the rest, case ignored), no
+     `.gitattributes`, and no added file over one git ignores here (a `.env`). Then the
+     worktree takes the machine's tree, the branch moves by compare-and-swap from the base,
+     the index follows, and the parked ref is dropped, all with every content filter in
+     this computer's Git configuration turned off (Git LFS's included), so no filter
+     program runs on the machine's files. Otherwise the machine's work goes on the branch
+     `copse-from-machine/<thread>` (its commits, then one commit of what it left
+     uncommitted), the parked changes go back into the worktree when it is still as
+     parked (else they stay under their ref), and the thread comes back anyway, saying
+     where each is; a move back run again reuses that branch when it already holds the
+     same work. A content filter whose name cannot be turned off on the command line (one
+     with a space) keeps the machine's work aside the same way. The branch's
+     compare-and-swap is rolled back only while the branch is still at the base: one
+     another move back moved is left alone (the per-thread queue in step 1 keeps two from
+     running at once in the first place). Bringing back reports the commits and changed
+     paths that came in, each path quoted with anything but plain text escaped. The
+     placement records that the checkout came back before the machine's copy is removed,
+     so a move back run again does not take it twice; a worktree that already holds
+     exactly the machine's work is also taken as adopted. Taking the thread back removes
+     its checkout there.
+   - **Let go.** Letting go of a machine, here or when it goes away, unparks the changes,
+     or says where they are kept. At launch, a park with no placement (the app stopped
+     between parking and recording) goes back into its worktree when that is still as
+     parked, else it is logged and kept. Deleting a placed thread logs where its parked
+     changes are kept.
+   - **Consent.** Built with this step as a native ask on every move; step 3 replaced it
+     with the plan's rule, asked the first time a thread moves to each machine and
+     remembered (see step 3's _As built_).
+   - **Not done.** Staged changes come back unstaged (the snapshot carries one tree). The
+     bundle travels as one base64 string, which the 256 MB cap keeps inside Node's
+     string limit; streaming it is left for later.
+
+3. **Turns follow the thread.** A placed thread's turns go to its machine as SSH turns
+   rooted at its checkout there, with R3's inference relay, the machine's key switch, and
+   approvals as for any SSH host. Behind Experimental, the thread's menu offers "Move to
+   machine…" (listing running machines with more than an hour left before their end time)
+   and "Bring back to this computer". The thread row and the composer say where the turn
+   will run.
+
+   A machine that is going away brings its threads back first, while Copse is open: Tear
+   down asks to bring them back, and the lifetime sweep (when Settings looks, and every 15
+   minutes) brings placed threads back as the machine nears its end time. The machine's
+   watchdog runs without the laptop, so its idle and lifetime stops bring nothing back: a
+   thread on a machine it stopped stays placed, with its history in the laptop's mirror up
+   to the last copy back. When the machine cannot be reached (stopped and `resume`
+   refused past its end time, a Scaleway VM deleted, a container removed outside Copse),
+   the thread offers "Let go of the machine": it forgets the placement, keeps the laptop's
+   mirror as the thread's history, takes the parked ref back into the worktree, and says
+   what stayed behind: the machine's turns since the last copy back, and its commits and
+   uncommitted changes since the move out. A thread whose machine is merely stopped stays
+   placed and offers resuming the machine as well as letting go.
+
+   _As built:_ `renderer/views/thread-machine-placement.ts` keeps the placements and the
+   machines switch for the sidebar and the composer, read again on focus, on a settings
+   change and after each move. Each placement says whether it is coming back and the
+   machine's recorded state (null once Copse has no such machine).
+   - **Consent.** `copse-machines:move-thread` asks natively the first time a thread moves
+     to each machine (`moveConsentPrompt`): it names the machine (a cloud server in the
+     user's Scaleway account and its zone, or a Docker container here) and says the
+     thread's branch, uncommitted changes and history are copied there. Yes is kept under
+     `copseMachineMoveConsents` by the machine's host and creation time; tearing it down
+     drops it, and a machine gone otherwise drops out at the next ask. Everything that can
+     refuse (switch, background turns, local project, machine running with more than an
+     hour left, `whyNotMoveThread`) is checked before the ask.
+   - **Menu.** "Move to machine…" is offered for a thread of the active local project with
+     machines on, greyed with the reason `whyThreadCannotMove` (now in
+     `shared/thread-movable.ts`, so main and the menu share it) gives from the window's copy
+     of the thread, or while its turn runs; main still checks agent sessions and container
+     runs the window cannot see. Its sub-menu lists running machines with more than an
+     hour left (one already holding a thread of the project greyed), and says so when there
+     are none, or when background turns are off (`threadsMove` in the view). A placed
+     thread, of any project and with machines off too, offers "Bring back to this
+     computer", "Start the machine" when its machine is stopped, and "Let go of the
+     machine…" when the machine is gone, not running, or a bring-back this session could
+     not reach it. A move or bring-back keeps its progress toast up to 15 minutes and
+     adds main's notice to the result. While a move, bring-back or let-go of the thread
+     runs, from this menu or in main (the placements' `handing`), its entries are greyed
+     "Moving…". A read of the placements asked for while one is under way (a hand that
+     ended meanwhile) runs once more after it, so the menu never stays "Moving…".
+   - **Models.** The move is greyed, and refused in main before the user is asked, for a
+     thread whose model (its own, or the default) only this computer runs: a ChatGPT
+     plan's, a plugin's, or a remote agent (`whyModelCannotMove`). Main asks the reached
+     machine's worker about the rest (a coding agent it cannot host, a plugin runtime that
+     is on) before anything is copied.
+   - **Notices.** The window takes the notices main kept for threads
+     (`copse-machines:take-thread-notices`) whenever it reads the placements (at start,
+     on focus, after each move) and after Tear down in Settings, and shows each once as a
+     toast naming the thread: where the machine's work went (`copse-from-machine/<t>`),
+     where parked changes are kept (`refs/copse/parked/<t>`), and what stayed in the
+     machine's folder. With the window in front, main tells it to look now instead of
+     raising a system notification, so a notice shows once.
+   - **Where it runs.** A placed thread's row has a "Machine" badge and the composer a "Runs
+     on a Copse machine" chip; a thread coming back shows "Coming back" in both. Both use
+     `.ui-badge`, with the explanation in `aria-label` and a tooltip; the chip gives way
+     with an ellipsis in a compact footer. `tests/e2e/thread-machine-placement.e2e.ts`
+     seeds placements and screenshots the badge, the chip (also compact) and the menus.
+   - Tear down no longer brings threads back from the renderer first: main does it after
+     the native ask (step 1).
+
+4. **Exit gate.** On a Docker machine (`COPSE_MACHINE_E2E`): a local thread with a commit
+   and an uncommitted change moves to the machine; a turn there makes a commit; the thread
+   comes back. Here, the transcript has every message once, the branch has the machine's
+   commit, and the uncommitted change is there once. A move while a turn runs is refused,
+   and moving back twice does nothing the second time. Also:
+   - the app killed during a turn on a placed thread restarts without running that turn
+     here, and the turn's result reaches the thread from the machine;
+   - tearing down a machine that holds a thread brings the thread back first, and a
+     container removed outside Copse leaves the thread offering "Let go", which restores
+     the parked change;
+   - the app killed part way through moving back finishes the move back on restart, with
+     the transcript and branch as in the main case.
+
+   _As built:_ `tests/e2e/thread-hand-off-exit-gate.e2e.ts`, the second step of the
+   copse-machines workflow's exit-gate job, with `COPSE_MACHINE_E2E` set so a runner without
+   Docker fails it rather than skipping (the machine and kill helpers it shares with R8's
+   gate are in `tests/e2e/helpers/copse-machine.ts`). One thread, in its own worktree, goes
+   through the cases in order:
+   - **Main case.** A move asked for while its first turn here waits on a command approval
+     is refused. It moves and comes back from its sidebar menu; a bring-back while the
+     machine's turn waits is refused too, and a second bring-back returns `ok`. Before the
+     bring-back the folder here is still as it was set aside; after it, the machine's copy
+     of the history and its checkout are gone. Each message once is checked after a
+     relaunch, in `events.jsonl` (no message id repeats) and in the painted transcript
+     (every prompt, reply and command card).
+   - **Killed during a turn there.** The app, its turn host and SSH masters are killed
+     while the machine's command runs; after the relaunch the command finishes there once,
+     its answer reaches the thread, and nothing of it ran here.
+   - **Move back cut short.** The machine's checkout is made unreadable, so the move back
+     stops after the history came back and before the checkout did, leaving the thread
+     `coming-back`; the app is killed there. The relaunch finishes the move back. Differs
+     from the plan: the stop is a failed step, not a kill at an arbitrary point, so it
+     exercises the state a crash there leaves rather than the crash itself.
+   - **Teardown.** Tearing the machine down in Settings brings the placed thread back,
+     and the window's note says where the machine's work went.
+   - **Removed outside Copse.** On a second machine whose containers are removed with
+     `docker rm`, bringing the thread back from its menu cannot reach the machine (an error
+     the window shows), so the menu offers "Let go of the machine…" (step 3), which asks
+     natively and puts back the change set aside here (step 2's unpark on letting go); the
+     next app run finds the thread here.
+
+   The cases share the machine in turn, so a case that fails removes the machines in its
+   `afterEach`: none outlives a run stopped before the `after` hook. A result read from the
+   window comes back as JSON, since WebDriver reads a returned object with an `error` key as
+   its own error. Getting the gate to pass found two faults outside the hand-off: an SSH
+   master outlives the app, and a relaunched app's socket forward to the worker was answered
+   "already there" without binding (now cancelled first, in `OpenSshTransport`); and a move
+   back main ran on its own did not reach the window until it was focused again (now the
+   `copse-machines:threads-changed` event).
+
 ### R11. A desktop shell as a client of the worker
 
 _Unlocks:_ a desktop window that is not Electron and never owns a turn: quitting or killing it

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { join, extname } from 'node:path'
+import { dirname, join, extname } from 'node:path'
 import { z } from 'zod'
 import { safeJsonParse, decodeWithSchema } from '@copse/std/safe-json.ts'
 import { isRecord } from '@copse/std/unknown-value.ts'
@@ -48,7 +48,10 @@ export async function loadRemoteAssets(root: string): Promise<Map<string, PageAs
   const result = new Map<string, PageAsset>()
   for (const path of paths) {
     if (path === 'index.html') continue
-    result.set('/remote/' + path, pageAsset(await readFile(join(root, path)), headersFor(path)))
+    // Only this exact, manifest-listed asset is shared with the companion.
+    // No manifest-provided path may traverse outside the remote asset root.
+    const file = path === 'mermaid-frame.html' ? join(dirname(root), path) : join(root, path)
+    result.set('/remote/' + path, pageAsset(await readFile(file), headersFor(path)))
   }
   if (paths.includes('index.html')) {
     const html = pinPageAssets(await readFile(join(root, 'index.html'), 'utf8'), '/remote/', result)

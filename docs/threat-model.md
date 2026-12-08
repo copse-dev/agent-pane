@@ -209,7 +209,8 @@ Git status/diff and worktree bookkeeping are automatic app operations.
 `services/security/git-invocation.ts` centralizes their execution policy, including
 binary image previews. Only enumerated built-in operations are accepted. Repository
 aliases, external `git-*` commands and executable config overrides are refused;
-the shared snapshot builder can supply only `user.name` and `user.email` overrides.
+the shared snapshot builder can supply only `user.name` and `user.email` overrides, and
+a caller can turn a named content filter off (an empty program, `required=false`).
 
 Execution-time overrides disable fsmonitor (GitSpawn), hooks, automatic maintenance,
 submodule recursion, signing, signature display and the alternate-refs command that
@@ -239,6 +240,20 @@ and `--` pathspecs, so no abbreviated or bundled spelling of `-O` names a pager
 program and textconv stays off. Guest-side Git
 (`worker-main.ts`, the hosted workers) runs on repositories the guest created, beside
 an agent that can already run any program there, so it keeps its own wrappers.
+
+Moving a thread to a Copse machine and back (R10, `ssh-worker/thread-checkout-carry.ts`)
+carries its worktree the same way, and brings back what the machine's unsandboxed
+commands wrote. Parking and unparking the worktree's own changes keep Git's filter
+semantics, as other carries do. What comes back from the machine is checked first: no
+path outside the checkout or under `.git`, no symlink or submodule added or changed, no
+file on the workspace-integrity guard list or the mandatory write denies, no
+`.gitattributes`, nothing over a file git ignores here, and under 256 MB. Its checkout
+then runs with every content filter the checkout's Git configuration defines turned off
+for that command (`filterOffArgs`: the only `-c` overrides besides identity that the
+policy admits, each an empty program or `required=false`), so no smudge, clean or
+process program, Git LFS's included, runs on the machine's files. A carry back that
+fails a check is fetched but never written to the worktree: it lands on a branch the
+user can inspect.
 
 Worktree bookkeeping uses the available project sandbox, with grants for Git
 administration, the selected destination and temporary indexes. Metadata and checkout

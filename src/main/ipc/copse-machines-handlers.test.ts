@@ -5,9 +5,18 @@ import type {
   ScalewayMachineSettings,
   ScalewayStartPin,
 } from '../services/copse-machines/machines.ts'
+import type { ThreadHandOffRunner } from '../services/ssh-worker/thread-hand-off.ts'
+import {
+  BRING_BACK_BEFORE_END_MS,
+  type ThreadHandOffNotice,
+  type ThreadPlacement,
+} from '../services/ssh-worker/thread-placements.ts'
 import {
   createCopseMachinesHandlers,
+  localProject,
+  SWEEP_EVERY_MS,
   type CopseMachineConfirmation,
+  type CopseMachineThreadDependencies,
   type CopseMachinesHandlers,
   type CopseMachinesService,
 } from './copse-machines-handlers.ts'
@@ -56,6 +65,10 @@ interface Setup {
   records?: MachineRecord[]
   sweepFails?: boolean
   orphansFail?: boolean
+  threads?: CopseMachineThreadDependencies
+  now?: number
+  /** Threads placed on machines, for handlers given the hand-off. */
+  placed?: ThreadPlacement[]
   /** Runs while the native dialog is open, as another window's IPC could. */
   whileAsked?: (scaleway: {
     settings: ScalewayMachineSettings | null
@@ -142,6 +155,24 @@ function setup(options: Setup = {}): {
         : Promise.resolve([])
     },
   }
+  const placed = options.placed
+  const threads: CopseMachineThreadDependencies | undefined =
+    placed === undefined
+      ? options.threads
+      : {
+          handOff: () => null,
+          busyHere: () => false,
+          projects: () => [],
+          placements: () => placed,
+          forget: () => Promise.resolve(),
+          unpark: () => Promise.resolve(null),
+          handing: () => false,
+          takeNotices: () => Promise.resolve([]),
+          threadTitle: () => Promise.resolve(null),
+          log: () => undefined,
+          moveConsents: () => [],
+          updateMoveConsents: () => Promise.resolve(),
+        }
   const handlers = createCopseMachinesHandlers<string>({
     enabled: () => enabled,
     service: () => service,
@@ -151,6 +182,8 @@ function setup(options: Setup = {}): {
       options.whileAsked?.(scaleway)
       return Promise.resolve(options.confirm ?? true)
     },
+    ...(threads === undefined ? {} : { threads }),
+    ...(options.now === undefined ? {} : { now: (): number => options.now ?? 0 }),
   })
   return {
     handlers,
@@ -484,7 +517,7 @@ describe('Copse machines IPC handlers', () => {
     )
   })
 
-  it('sweeps fully with the switch on, only recorded Scaleway machines with it off, and swallows a failure', async () => {
+  it('sweeps fully with the switch on, with it off only recorded Scaleway machines or placed threads, and swallows a failure', async () => {
     const off = setup({ enabled: false })
     await off.handlers.sweep()
     assert.deepEqual(off.calls, [])
@@ -492,6 +525,22 @@ describe('Copse machines IPC handlers', () => {
     const offWithVm = setup({ enabled: false, records: [SCALEWAY_RECORD] })
     await offWithVm.handlers.sweep()
     assert.deepEqual(offWithVm.calls, ['sweep:records'])
+    // A thread on a Docker machine still comes back before its end time.
+    const offWithThread = setup({
+      enabled: false,
+      placed: [
+        {
+          projectId: 'here',
+          threadId: 't1',
+          hostId: RECORD.hostId,
+          root: '/home/copse/checkouts/here/t1',
+          placedAt: 5,
+          phase: 'placed',
+        },
+      ],
+    })
+    await offWithThread.handlers.sweep()
+    assert.deepEqual(offWithThread.calls, ['sweep:records'])
 
     const on = setup({ sweepFails: true })
     await on.handlers.sweep()
@@ -528,5 +577,262 @@ describe('Copse machines IPC handlers', () => {
     assert.equal(result.ok, false)
     assert.deepEqual(calls, [])
     assert.deepEqual(asked, [])
+  })
+})
+
+describe('moving threads to a machine and back (R10)', () => {
+  const PLACED: ThreadPlacement = {
+    projectId: 'here',
+    threadId: 't1',
+    hostId: 'copse-machine-abcd1234',
+    root: '/home/copse/checkouts/here/t1',
+    placedAt: 5,
+    phase: 'coming-back',
+  }
+
+  function threadSetup(
+    options: {
+      enabled?: boolean
+      running?: boolean
+      confirm?: boolean
+      busy?: boolean
+      cannot?: string
+      records?: MachineRecord[]
+      now?: number
+    } = {},
+  ): {
+    handlers: CopseMachinesHandlers<string>
+    calls: string[]
+    asked: Array<{ sender: string; options: CopseMachineConfirmation }>
+    placements: ThreadPlacement[]
+    consents: string[]
+  } {
+    const placements: ThreadPlacement[] = [PLACED]
+    const consents: string[] = []
+    let calls: string[] = []
+    const notices: ThreadHandOffNotice[] = [
+      { projectId: 'here', threadId: 't1', text: 'Brought back.', at: 1 },
+      { projectId: 'here', threadId: 't9', text: 'Let go.', at: 2 },
+    ]
+    const runner: ThreadHandOffRunner = {
+      move: (project, threadId, hostId) => {
+        calls.push(`move:${project.id}:${threadId}:${hostId}`)
+        return Promise.resolve({ ok: true })
+      },
+      bringBack: (projectId, threadId) => {
+        calls.push(`back:${projectId}:${threadId}`)
+        return Promise.resolve({ ok: true })
+      },
+      whyNot: () => Promise.resolve(options.cannot ?? null),
+    }
+    const made = setup({
+      enabled: options.enabled ?? true,
+      confirm: options.confirm ?? true,
+      records: options.records ?? [RECORD],
+      now: options.now ?? 1_000_000,
+      threads: {
+        handOff: () => (options.running === false ? null : runner),
+        busyHere: () => options.busy === true,
+        projects: () => [
+          { id: 'here', name: 'Here', path: '/a' },
+          { id: 'ssh', name: 'SSH', path: '/b', sshHost: 'box' },
+        ],
+        placements: () => placements,
+        forget: (projectId, threadId): Promise<void> => {
+          calls.push(`forget:${projectId}:${threadId}`)
+          placements.splice(0, placements.length)
+          return Promise.resolve()
+        },
+        moveConsents: () => consents,
+        updateMoveConsents: (update): Promise<void> => {
+          consents.splice(0, consents.length, ...update(consents))
+          return Promise.resolve()
+        },
+        unpark: (placed): Promise<string | null> => {
+          calls.push(`unpark:${placed.threadId}`)
+          return Promise.resolve(null)
+        },
+        handing: (_projectId, threadId) => threadId === 't1',
+        takeNotices: () => {
+          const taken = notices.splice(0, notices.length)
+          return Promise.resolve(taken)
+        },
+        threadTitle: (_projectId, threadId) => Promise.resolve(threadId === 't1' ? 'Fix it' : null),
+        log: () => undefined,
+      },
+    })
+    calls = made.calls
+    return {
+      handlers: made.handlers,
+      calls,
+      asked: made.asked,
+      placements,
+      consents,
+    }
+  }
+
+  it('lists placed threads with the switch off, saying which are coming back', () => {
+    const { handlers } = threadSetup({ enabled: false })
+    assert.deepEqual(handlers.threadPlacements(), [
+      {
+        projectId: 'here',
+        threadId: 't1',
+        hostId: 'copse-machine-abcd1234',
+        placedAt: 5,
+        comingBack: true,
+        machine: { id: ID, state: 'running' },
+        handing: true,
+      },
+    ])
+    const gone = threadSetup({ records: [] })
+    assert.equal(gone.handlers.threadPlacements()[0]?.machine, null)
+  })
+
+  it('gives the window each notice kept for a thread once, with its title, with the switch off too', async () => {
+    const { handlers } = threadSetup({ enabled: false })
+    assert.deepEqual(await handlers.takeThreadNotices(), [
+      { projectId: 'here', threadId: 't1', title: 'Fix it', text: 'Brought back.' },
+      { projectId: 'here', threadId: 't9', title: null, text: 'Let go.' },
+    ])
+    assert.deepEqual(await handlers.takeThreadNotices(), [])
+  })
+
+  it('moves only a local project’s thread, and only with the switch on', async () => {
+    const { handlers, calls } = threadSetup()
+    assert.deepEqual(await handlers.moveThread('win', 'here', 't2', 'copse-machine-abcd1234'), {
+      ok: true,
+    })
+    assert.equal(
+      (await handlers.moveThread('win', 'ssh', 't2', 'copse-machine-abcd1234')).ok,
+      false,
+    )
+    assert.equal(
+      (await handlers.moveThread('win', 'gone', 't2', 'copse-machine-abcd1234')).ok,
+      false,
+    )
+    assert.deepEqual(calls, ['move:here:t2:copse-machine-abcd1234'])
+    const off = threadSetup({ enabled: false })
+    assert.equal(
+      (await off.handlers.moveThread('win', 'here', 't2', 'copse-machine-abcd1234')).ok,
+      false,
+    )
+    assert.deepEqual(off.calls, [])
+  })
+
+  it('asks natively before the first move to each machine, and again after its teardown', async () => {
+    const declined = threadSetup({ confirm: false })
+    assert.deepEqual(await declined.handlers.moveThread('win', 'here', 't2', RECORD.hostId), {
+      ok: false,
+      error: 'declined',
+    })
+    assert.deepEqual(declined.calls, [])
+    assert.deepEqual(declined.consents, [])
+
+    const { handlers, calls, asked, consents } = threadSetup()
+    assert.equal((await handlers.moveThread('win', 'here', 't2', RECORD.hostId)).ok, true)
+    assert.equal(asked.length, 1)
+    assert.match(
+      asked[0]?.options.detail ?? '',
+      /branch with all of its history, its uncommitted changes \(set aside/,
+    )
+    assert.deepEqual(consents, [`${RECORD.hostId}@${String(RECORD.createdAt)}`])
+    // Asked once per machine.
+    assert.equal((await handlers.moveThread('win', 'here', 't3', RECORD.hostId)).ok, true)
+    assert.equal(asked.length, 1)
+    // Torn down: the consent goes with it.
+    assert.equal((await handlers.teardown('win', ID)).ok, true)
+    assert.deepEqual(consents, [])
+    assert.deepEqual(calls, [
+      `move:here:t2:${RECORD.hostId}`,
+      `move:here:t3:${RECORD.hostId}`,
+      `teardown:${ID}`,
+    ])
+  })
+
+  it('names a Scaleway machine as a cloud server in the ask', async () => {
+    const cloud = threadSetup({ records: [{ ...SCALEWAY_RECORD, state: 'running' }] })
+    assert.equal(
+      (await cloud.handlers.moveThread('win', 'here', 't2', SCALEWAY_RECORD.hostId)).ok,
+      true,
+    )
+    assert.match(
+      cloud.asked[0]?.options.detail ?? '',
+      /cloud server in your Scaleway account \(fr-par-2\)/,
+    )
+  })
+
+  it('refuses before asking: a thread that cannot move, a stopped machine, one ending soon, hosts off', async () => {
+    const cases = [
+      threadSetup({ cannot: 'A side chat stays with its thread.' }),
+      threadSetup({ records: [{ ...RECORD, state: 'stopped' }] }),
+      threadSetup({ now: RECORD.endsAt - 30 * 60_000 }),
+      threadSetup({ running: false }),
+      threadSetup({ records: [] }),
+    ]
+    for (const each of cases) {
+      const result = await each.handlers.moveThread('win', 'here', 't2', RECORD.hostId)
+      assert.equal(result.ok, false)
+      assert.deepEqual(each.asked, [])
+      assert.deepEqual(each.calls, [])
+    }
+    const off = await threadSetup({ running: false }).handlers.moveThread(
+      'win',
+      'here',
+      't2',
+      RECORD.hostId,
+    )
+    assert.ok(!off.ok)
+    assert.match(
+      off.error,
+      /Run each turn in a background process.*Run an SSH project’s turns on its host.*relaunch/,
+    )
+  })
+
+  it('brings back with the switch off, and says how out when the hosts are not running', async () => {
+    const off = threadSetup({ enabled: false })
+    assert.deepEqual(await off.handlers.bringThreadBack('here', 't1'), { ok: true })
+    assert.deepEqual(off.calls, ['back:here:t1'])
+    const stopped = threadSetup({ running: false })
+    const back = await stopped.handlers.bringThreadBack('here', 't1')
+    assert.ok(!back.ok)
+    assert.match(back.error, /Let go/)
+    assert.deepEqual(await stopped.handlers.bringThreadBack('here', 'not-placed'), { ok: true })
+  })
+
+  it('lets go only after asking natively, and not while the thread is busy here', async () => {
+    const declined = threadSetup({ confirm: false })
+    assert.deepEqual(await declined.handlers.letThreadGo('win', 'here', 't1'), {
+      ok: false,
+      error: 'declined',
+    })
+    assert.equal(declined.placements.length, 1)
+    const busy = threadSetup({ busy: true })
+    assert.equal((await busy.handlers.letThreadGo('win', 'here', 't1')).ok, false)
+    assert.equal(busy.placements.length, 1)
+    const { handlers, calls, asked, placements } = threadSetup()
+    assert.deepEqual(await handlers.letThreadGo('win', 'here', 't1'), { ok: true })
+    assert.deepEqual(calls, ['unpark:t1', 'forget:here:t1'])
+    assert.equal(asked.length, 1)
+    assert.deepEqual(placements, [])
+    // Nothing placed: nothing to ask.
+    assert.deepEqual(await handlers.letThreadGo('win', 'here', 't1'), { ok: true })
+    assert.equal(asked.length, 1)
+  })
+
+  it('sweeps often enough that one sweep falls in the margin before a machine’s end time', () => {
+    assert.ok(SWEEP_EVERY_MS < BRING_BACK_BEFORE_END_MS)
+  })
+
+  it('takes only a project on this computer as one whose threads may move', () => {
+    const projects = [
+      { id: 'here', name: 'Here', path: '/a' },
+      { id: 'ssh', name: 'SSH', path: '/b', sshHost: 'box' },
+      { id: 'gone', name: 'Gone', path: '/c', missing: true },
+    ]
+    assert.deepEqual(localProject(projects, 'here'), { id: 'here', name: 'Here', path: '/a' })
+    assert.equal(localProject(projects, 'ssh'), null)
+    assert.equal(localProject(projects, 'gone'), null)
+    assert.equal(localProject(projects, 'other'), null)
+    assert.equal(localProject(undefined, 'here'), null)
   })
 })

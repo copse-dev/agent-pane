@@ -797,6 +797,17 @@
 .footer-branch-host .branch-picker {
   max-width: min(200px, 30vw);
 }
+/* Where a placed thread's turns run (R10); size, case and corners come from `.ui-badge`.
+   It gives way before the branch picker does, ending in an ellipsis. */
+.footer-placement {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.footer-placement[hidden] {
+  display: none;
+}
 .footer-checkout-host {
   position: relative;
   flex: 0 1 auto;

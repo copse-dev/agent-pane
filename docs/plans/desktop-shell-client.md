@@ -169,8 +169,8 @@ cancel or ignored, never guessed at.
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | sidecar → shell | `confirm` (id, window, title, text, buttons, cancel) | Native message box. Answered only by `confirm-answer`.                                   |
 | sidecar → shell | `open-dialog`, `save-dialog`                         | File and folder pickers; the answer is a path or a cancel.                               |
-| sidecar → shell | `notify`                                             | A notification; clicks come back as `notification-click`.                                |
-| sidecar → shell | `menu`                                               | The app menu as ids and labels; clicks come back as `menu-click`.                        |
+| sidecar → shell | `notify`                                             | A notification; a click comes back as `notification-click`, else `notification-closed`.  |
+| sidecar → shell | `menu`                                               | The app menu as ids, labels and OS roles; clicks come back as `menu-click`.              |
 | sidecar → shell | `trash`                                              | Move a path to the OS trash.                                                             |
 | sidecar → shell | `close-answer`                                       | Answers a `close-requested` window event; the shell holds the OS close until it arrives. |
 | shell → sidecar | `theme`                                              | The OS theme at start and on change.                                                     |
@@ -344,6 +344,81 @@ headless sidecar (no Rust, `TAURI_SHELL` unset), which starts the host on plain 
 a mock turn there; then an Electron e2e on the same profile attaches to that host, follows
 the thread, and is refused a second client while the sidecar holds the lock.
 
+_As built:_
+
+- **The lock.** `src/main/profile-lock.ts` reads the lock in Electron's POSIX form: a
+  `SingletonLock` symlink to `<hostname>-<pid>`, the pid after the last dash. A profile is
+  free with no link, held by a live process of this machine, stale when that process is gone
+  or the link names nobody, and another machine's when it names another host, which this one
+  cannot check and the sidecar does not take. `host-schedules.ts` asks it whether an app is
+  open (a live holder of this machine), so a host leaves schedules to the shell as it does to
+  the Electron app.
+- **The sidecar takes it** (`src/sidecar/single-instance.ts`), through the shim's
+  `requestSingleInstanceLock`, so main's own single-instance code runs unchanged. It listens
+  on Chromium's second-launch socket first, then writes the lock and reads it back, then
+  points `SingletonSocket` at its socket, in a private temporary directory that holds
+  `SingletonCookie`, the same cookie the profile links to. A second Electron launch connects
+  there and sends `START`, its directory and its arguments, then closes its side; the
+  sidecar reads to that end, answers `ACK` and raises `second-instance` in main, which
+  brings its window back (the shell's to do) and takes any thread link. A message too long
+  to be a launch is answered `ACK` and dropped, since a launch that hears nothing may kill
+  the holder for hung. A second sidecar does what a second Electron launch does: it sends
+  its launch to the holder and quits, printing "Copse is already open on this profile.", or
+  exits non-zero when the holder does not answer.
+- **Taking a lock over.** The sidecar takes over, once, a lock whose holder of this machine
+  is gone, and one that names a live process of this machine whose socket refuses the
+  connection or is not there: a pid a crash left and an unrelated process now has. That
+  check connects from a short child process, since the lock is taken synchronously, and
+  only an explicit refusal or a missing socket counts: a check that fails or times out, a
+  live holder whose socket links are still missing after a quarter of a second (one that
+  has just written its lock), or a socket that answers without the profile's cookie, all
+  count as held. Each decision and the removal it leads to come from one read of the lock;
+  a takeover removes only the lock it read, and the socket and cookie links only if they
+  still lead where they did, so two launches that find the same stale lock never remove
+  each other's. A lock from another machine is never taken: the sidecar says whose it is
+  and exits non-zero before main says anything. The windowed shell must show that message
+  itself (step 5), since a sidecar's stderr is not a window. On exit the sidecar removes
+  only the links that are still its own. One case is taken over that should not be: a live
+  Electron app whose socket directory a temp cleaner has removed refuses nothing, so the
+  sidecar finds the socket missing and takes the profile, and the two then share it until
+  one quits. Telling that app from a reused pid needs the holder's executable, which
+  Chromium checks and the sidecar does not yet.
+- **Keeping the socket.** Serving the socket is required, not a courtesy: an Electron launch
+  that cannot reach it checks whether the lock's pid is a Chrome process, finds the
+  sidecar's Node, and takes the profile as orphaned, running as a second client. So the
+  sidecar listens before it writes the lock, and fails to take the lock if its socket is
+  not there. Every ten seconds it checks that its socket and the profile's links are still
+  there, and listens again or relinks when a temp cleaner has removed them; a check that
+  fails is logged and tried again at the next. A lock that has gone is written again; a
+  lock that cannot be read just now is left for the next check. A check that finds the
+  lock is another client's now (it relinked just as the lock changed hands, or another
+  launch took the lock over) lets the profile go and quits the sidecar through main's
+  SIGTERM handler, the quit nobody is there to answer, so no "still running" prompt keeps
+  it open; if that quit has not finished in fifteen seconds, it exits. Two
+  gaps remain: the moment at startup between the lock and the socket link (milliseconds),
+  and up to ten seconds after a cleaner removes the socket. A launch in either is not
+  refused.
+- **Windows.** The sidecar refuses to start there (`supported-platform.ts`) and says to open
+  the Copse app instead.
+- **Version.** The sidecar reports the version of the tree it was built from
+  (`__COPSE_SIDECAR_VERSION__`), and an unpackaged Electron app now launches and greets the
+  host with Copse's version, not Electron's, so the two attach to each other's host rather
+  than retiring it.
+- **The host on plain Node.** `build:servo` bundles `dist/sidecar/turn-host.js` from the host
+  entry with only the native and optional modules external
+  (`SIDECAR_TURN_HOST_BUNDLE`), checks the bundle's imports from esbuild's metafile against
+  that list, and loads node-pty and the keyring under plain Node. Both are Node-API modules,
+  so the copies Electron uses load in Node unchanged; the sandbox runtime is JavaScript. The
+  sidecar starts the host with its own Node, the shell's.
+- **The gate.** `tests/e2e/sidecar-client-lock.e2e.ts` seeds a profile with the Electron app,
+  quits it, starts the headless sidecar and sends a scripted turn over its WebSocket as the
+  webview would. The host runs it on plain Node from the sidecar's bundle and holds it. An
+  Electron launch on the profile is refused and hands its launch to the sidecar; the sidecar
+  quits, and the Electron app attaches to the same host, which neither retires nor is
+  replaced, and shows the turn finish once. It needs a servo build, so it runs in the
+  servo-mode workflow's `client-lock` job rather than the main shards, and skips on Windows.
+  Protected prompt review is off in it: its window is the shell's to open (step 4).
+
 ### 4. Native pieces in the shell
 
 - The `ShellHost` interface (`client-server-split.md` step 2): window, dialogs, confirm,
@@ -361,6 +436,130 @@ the renderer's place: turning on "Keep running schedules after Copse closes" is 
 the stand-in answers Cancel or closes its stdio, saved when it answers the approve button,
 and never settled by any frame the WebSocket client sends.
 
+_As built:_ the sidecar's half. The shell's half is a tauri-shell change that is not yet
+released, and until it is, the sidecar treats the pinned shell as one that never says hello.
+
+- **The line, protocol 2.** `src/sidecar/shell-link.ts` sends `hello` with
+  `SHELL_PROTOCOL_VERSION` (`shell-protocol-version.mts`) when it starts. It parses each line
+  from the shell with zod, and passes a message it does not know to nobody. On the shell's
+  side, a line it does not know that carries an `id` is answered with `error`.
+  `src/sidecar/shell-calls.ts` keeps the requests that are waiting for an answer. Every way
+  a request can end other than the answer it asked for settles it as a cancel (`null`):
+  - no shell;
+  - no `hello` within five seconds;
+  - a `hello` of another version;
+  - an answer of the wrong kind, or for no request that is waiting;
+  - the shell closing its stdio while the request waits;
+  - an `error` for the request.
+
+  After any of these but the last, later requests are cancelled without being sent; a
+  wrong answer is logged as the shell breaking the protocol. An `error` is an ordinary
+  failure of that one request, such as a dialog that could not open, and the link stays
+  ready. There is one more exception: a shell that missed the deadline and then says
+  hello in this version is ready from then on, while the requests it missed stay
+  cancelled.
+
+- **ShellHost lives in the shim, and main is unchanged.** The plan put `ShellHost` behind
+  both Electron and the shell (`client-server-split.md` step 2). As built, it is only the
+  sidecar's interface: `src/sidecar/shell-host.ts`, with `confirm`, `openDialog`,
+  `saveDialog`, `notify`, `setMenu`, `trash` and `answerClose`, plus the routing for
+  `theme`, `open-url`, `second-launch`, `menu-click`, `notification-click` and
+  `notification-closed` (it keeps the newest 64 notifications' handlers). The shim's
+  `dialog`, `Menu`, `Notification`, `shell.trashItem`, `nativeTheme`, `open-url`,
+  `second-instance` and window close are built on it. Main still calls Electron's API, and
+  under the sidecar that API is the shim, so main needs no second path. An Electron
+  implementation of `ShellHost` would be code nothing calls until main is refactored to
+  call the interface, and that refactor is still `client-server-split.md` step 2.
+- **Message boxes fail closed** (`electron-shim/message-box.ts`). A message box is answered
+  with the button the shell reports, if that button exists. Otherwise it is answered with
+  its `cancelId`: with no shell, a hidden or missing window, an aborted signal, or any of
+  the cancels above. A box without a `cancelId` is rejected, never guessed. A box raised
+  before the shell's hello waits for the hello, up to its deadline, rather than declining.
+  Its window is then checked as the dialog is sent, not as it was asked for, and an abort
+  during the wait cancels it at once.
+- **Other calls with no shell.** File dialogs report canceled, and `trashItem` rejects.
+  Notifications report unsupported, and a menu is not shown.
+- **Window close.** When the shell reports `close-requested`, the window's close chain runs
+  and `close-answer` tells the shell whether main let it close. A shell that speaks
+  protocol 2 holds the OS close until that answer arrives. A close listener that throws
+  is logged. The shell still gets an answer, which says the window stays open unless it
+  was already destroyed.
+- **Test scenarios.** `build-tauri.mts` builds with `__COPSE_TEST_SCENARIOS__` off unless
+  `COPSE_SHELL_E2E=1`, and minifies syntax so the dead branches go. It then fails if the
+  sidecar or the renderer bridge still contains a scenario marker
+  (`scripts/lib/test-scenario-markers.mts`, shared with `build.mts`). One marker is the
+  log line of `confirmNativeAction`'s branch that lets `COPSE_E2E=1` approve every native
+  confirmation, so that branch's absence is checked by name. The worker bundles
+  keep the mock provider's code, as an Electron release build's do, because nothing in a
+  release build turns it on. The servo-mode `client-lock` job builds with
+  `COPSE_SHELL_E2E=1`, since its gate drives a scripted turn.
+- **The integration test** is `scripts/smoke-shell-confirm.mts`
+  (`npm run smoke:shell-confirm`), in the servo-mode `build` job after the sidecar smoke
+  test. It plays the shell on the sidecar's stdio and the renderer on its WebSocket, and
+  turns "Keep running schedules after Copse closes" on. Four frames are refused, the
+  setting is not written, and the dialog stays open:
+  - the shell's answer sent as a bare frame;
+  - the same answer as a shell line;
+  - an invoke on a confirm channel;
+  - a send on a confirm channel.
+
+  Writing the setting directly is refused too, and a well-formed `close-confirm:respond` on
+  a live channel settles nothing. Cancel declines the change, and the approve button saves
+  it. Turning the setting off asks nothing.
+
+  The sidecar runs with `COPSE_E2E=1`. Saving a model provider (`confirmNativeAction`)
+  still asks the stand-in: Deny refuses the provider and Save provider saves it. Run
+  against an e2e build, the test fails at that step, because the provider is approved
+  without asking.
+
+  Closing stdio while the dialog is open declines it, and with the shell gone, later
+  dialogs decline without being sent.
+
+- **In tauri-shell** (`claude/project-thread-8kc90l-shell-protocol`, not released):
+  - `protocol/` is a crate in its own workspace, so CI builds and tests it without Servo.
+    It holds:
+    - protocol 2's messages, codec and version check;
+    - the rule that a dialog is answered with the button pressed or its cancel button;
+    - the message-box layout. The `defaultId` button goes first, which is where Return
+      presses on macOS, Windows and GTK; the cancel button goes first when `defaultId` is
+      not a button. Only a press reported by its label counts, and Esc, closing the dialog
+      or a failure is answered with `cancelId`.
+
+    A request the shell cannot read is answered with `error` when it has an id, so it
+    never hangs.
+
+  - `src/native.rs` speaks protocol 2. The shell's `hello` is the first line on the
+    sidecar's stdin, written when the sidecar is spawned, after the plugins have started.
+    Message boxes use rfd directly, which reports a dismissal apart from a press.
+    File pickers come from the dialog plugin. Notifications use `notify-rust`. On Linux
+    they report clicks, for up to eight notifications at a time. The menu replaces Tauri's.
+    An entry's `role` (undo, copy, paste, minimize, hide and the like) becomes Tauri's
+    predefined item for it. The sidecar sends main's quit and close roles as labelled entries
+    whose clicks it runs itself, so Quit calls `app.quit()` rather than asking the shell,
+    which holds its exit while the sidecar runs. Trash uses the `trash` crate.
+
+    The shell reports the theme. Links come from the deep-link plugin, and second launches
+    from the single-instance plugin, keyed by `TAURI_SHELL_INSTANCE_ID` and off when that
+    is unset; like a link, a second launch waits for the sidecar's hello.
+
+    For a protocol 2 sidecar the shell holds an OS close, and every OS close is reported.
+    A close goes through without a `close-answer` only if the hold began at least ten
+    seconds ago and the sidecar has written no line since, so a slow but live sidecar
+    keeps its veto. Every confirm is answered exactly once, including when its dialog
+    never runs. While the sidecar
+    runs, the OS quit (Cmd-Q) does nothing, because protocol 2 has no message to ask the
+    sidecar.
+
+  - `capabilities/frontend.json` grants the webview nothing. `build.rs` passes the app's
+    command list (empty) to tauri-build's `AppManifest`.
+    `protocol/tests/frontend_capabilities.rs` fails in any of these cases:
+    - a capability grants a permission;
+    - `tauri.conf.json` enables `withGlobalTauri`;
+    - `src/` grants a capability in code;
+    - `src/` registers a command that list does not name.
+
+  Released as tauri-shell v0.2.0, which `SHELL_RELEASE` pins (step 5's pull request).
+
 ### 5. The windowed shell, driven
 
 - WebDriver for the shell's system webview through `tauri-driver` (WebKitGTK on Linux).
@@ -370,7 +569,53 @@ and never settled by any frame the WebSocket client sends.
 
 _Exit gate:_ a wdio spec in the shell opens a seeded project, sends a message, answers a
 command approval through the native dialog's test path, and sees the reply. The renderer is
-the same bundle the Electron e2e suite drives.
+the same bundle the Electron e2e suite drives. _Deferred:_ the native dialog's test path.
+The command approval is the window's own dialog, and the native confirmation that would
+follow it comes from protected prompt review, which the shell cannot offer yet (its second
+window opens the main page), so the spec turns it off. The gate's spec answers the window's
+approval instead; the native path waits on protected prompt review in the shell.
+
+**As built (step 5, in progress).**
+
+- **The engine for WebDriver.** The pinned shell renders with Servo, which `tauri-driver`
+  cannot drive. tauri-shell gains a `system-webview` build
+  (`cargo build --no-default-features --features system-webview`): the same shell on
+  Tauri's wry runtime, which is WebKitGTK on Linux. `scripts/tauri-shell.mts` takes an
+  engine. The `system-webview` engine comes from `COPSE_TAURI_SHELL_WEBVIEW_BIN`, or from
+  the pinned release's `tauri-shell-webview-linux-x86_64.tar.gz` once a release carries
+  one.
+- **The suite.** `wdio.shell.conf.ts` runs `tests/e2e-shell/` (`pnpm test:e2e:shell`, after
+  `COPSE_SHELL_E2E=1 pnpm build:servo`). Each worker gets a throwaway profile and a
+  throwaway HOME, so no agent configuration of the developer's is read. The worker starts
+  `tauri-driver` with that environment, and WebKitWebDriver launches the shell. A relaunch
+  first stops the profile's sidecar, as quitting the app would, because closing the shell's
+  window does not stop it. The end of a session stops the profile's sidecar and turn host,
+  and nothing else, before it removes the profile.
+- **The e2e bridge in an e2e shell build.** `window.__copseE2e` needs `COPSE_E2E=1` in the
+  webview, which inherits no environment. The sidecar puts `copseE2e=1` on the boot URL,
+  and `ws-bridge/e2e-env.ts` copies it into the bundle's stub `process.env`, as
+  `perf-env.ts` does for the perf tracer. That build also opens the bridge's `test:`
+  channels on the WebSocket. Both are compiled out unless `COPSE_SHELL_E2E=1`, and a plain
+  shell build still fails if a scenario marker is left in it.
+- **The gate.** `tests/e2e-shell/shell-turn.e2e.ts` opens a seeded project in the shell's
+  window, sends a message, and approves the `run_shell` approval it raises in the window.
+  The turn runs in the host, and the spec sees the reply. Protected prompt review and the
+  agent's browser are off, as the shell offers neither. The command approval is the
+  window's own dialog; with protected confirmations off, no native confirmation follows it.
+- **Found on the way.** The shim lacked `shell.beep`, `app.setBadgeCount`,
+  `app.getAppMetrics` and `app.setAsDefaultProtocolClient`. The alert that comes with every
+  approval called the first two, so it threw before the approval was registered, and an
+  answer from the window settled nothing. `electron-shim/shell-coverage.test.ts` now fails
+  when main calls a member of `shell` or `app` that the shim lacks.
+- **The launcher.** `pnpm servo` sets `TAURI_SHELL_INSTANCE_ID` to an id per profile
+  (`scripts/lib/tauri-shell-instance.mts`, a hash of the profile path). A second launch on
+  the profile is then handed to the first window, and launches on other profiles run
+  apart.
+- **Still to do:**
+  - The Linux CI job, which needs a tauri-shell release with the `system-webview` asset.
+  - Hiding, or explaining, what the shell does not offer. With protected confirmations on,
+    the protected prompt review window opens the main page instead of refusing (see
+    "Protected prompt review in the shell" under step 6).
 
 ### 6. Exit gate: kill, relaunch, reattach
 
@@ -389,6 +634,109 @@ scripted hold in the host (the `test-scenario` verb):
 
 The same steps run headless (sidecar only, a WebSocket client in the renderer's place) on
 every pull request; the windowed run is the gate.
+
+**As built (step 6).**
+
+- **The sidecar quits when its shell goes.** A shell that quit, crashed or was killed left its
+  sidecar running, with no window and still holding the profile, so the next launch was handed
+  to a client nobody could see. The sidecar now quits once the shell's end of stdin closes,
+  unattended, through main's SIGTERM path (`sidecar/unattended-quit.ts`, which it already took
+  on losing the profile). A turn in the host goes on. `smoke:shell-confirm` checks it exits 0,
+  unlocks the profile and leaves the host running.
+- **The windowed gate.** `tests/e2e-shell/shell-reattach.e2e.ts`. The mock turn answers once
+  (text and a `read_file`), then holds. The spec kills the shell and the sidecar with SIGKILL
+  (the sidecar found by its bundle path and the profile in its environment, the shell as its
+  parent). It then checks:
+  - the host is alive, and holds the thread's writer lease, unreleased;
+  - the thread is still `running`, and nothing but the lease has changed in the thread's
+    directory for three seconds after the kill.
+
+  `browser.reloadSession()` relaunches the shell. The relaunched window shows the first
+  answer, with Stop up. Releasing the hold finishes the turn there. The checks at the end:
+  - one prompt and one reply, with no Retry card;
+  - the dispatch record is `ended` under the same `operationId`;
+  - the host log shows one `turn starting` for the thread, from the same host pid.
+
+  A client-only sidecar runs no turn itself, so the turn ran in the host alone.
+
+- **Headless, on every pull request.** `tests/e2e/sidecar-reattach.e2e.ts` runs the same
+  steps with two headless sidecars in turn and a WebSocket client in the webview's place. It
+  runs in servo-mode's `client-lock` job, beside step 3's gate, and is kept out of the main
+  shards for the same reason.
+- **Still to do:** the windowed suite's CI job (step 5's, waiting on a release with the
+  `system-webview` asset).
+
+### Protected prompt review in the shell: what it would take
+
+Not built. Today, with `protectedConfirmationsEnabled` on, the review opens a second copy of
+the main page. The setting is not the only way in, either. These always go through review,
+whatever the setting says:
+
+- machine runs (`agent:run-machine`);
+- a delegated subthread's first prompt;
+- steering a native parent (`agent:steer`);
+- continuing an interrupted turn on an SSH host.
+
+In the shell each of these opens the main page and waits, and closing that window cancels
+the prompt.
+
+**Why it opens the main page.** The shim's `loadFile` maps every page but the video decoder
+to `tauri.html`, so `protected-prompt.html` never loads. Even if it did, the page could not
+answer: the WebSocket allowlist is generated from the main preload, which has no
+`protected-prompt:*` channel.
+
+**What the review guarantees under Electron, which the shell must keep.** A page the agent can
+influence, the main renderer included, cannot submit a prompt as reviewed. Only a person in
+the review window can. Electron gets this from:
+
+- a separate `protected-prompt` partition with its network locked;
+- a sandboxed page whose preload exposes four channels and nothing else;
+- main accepting an answer only from that window's own main frame (`isWindowMainFrameSender`
+  on the real `webContents`, which no page can forge).
+
+**What breaks that in the shell.** Every window authenticates with the same per-launch token,
+and a client names its own `winId` in its `hello`. The main page has the token in its boot URL,
+so it could connect a second socket as the review window's id and submit. Opening the
+channels alone would make the review worse than refusing it.
+
+**The work, roughly in order:**
+
+1. **Refuse it for now.** In client-only mode with a shell attached, every path that would
+   open the review should refuse, with a reason the window shows. The settings toggle should
+   be hidden, or say the shell lacks it, as the step 5 notes ask. This is small and sidecar
+   only. The table above says "refused in the shell, as now", and today that is not true.
+2. **A credential per window.** The sidecar mints a token for each window and puts it only in
+   that window's boot URL. A `hello` must present the token of the `winId` it names, so the
+   main page can bind only window 1. This is a `ws-server.ts` and shim change, with unit tests
+   and a smoke check that window 1's token cannot bind the review window.
+3. **An allowlist per window kind.**
+   - The review window may invoke only `protected-prompt:submit`, `:cancel` and
+     `:interrupted`, and receives only `:seed` and `:interrupt`. Generate the list from
+     `preload/protected-prompt.ts`, as `shell-channels.mts` does from the main preload.
+   - The main window may not invoke a `protected-prompt:*` channel at all.
+   - The shim's `makeIpcEvent` then gives a review answer the review window's `webContents`,
+     and `isWindowMainFrameSender` means what it says.
+4. **A shell page for the review.** `build-tauri.mts` emits a `protected-prompt` page with a
+   minimal bridge that exposes `window.protectedPrompt` over the socket and nothing else, under
+   a CSP that allows connecting only to the loopback socket. The shim's `loadFile` maps
+   `protected-prompt.html` to it.
+5. **Isolation in the shell** (a tauri-shell change, so a protocol bump and a release):
+   - `create-window` gains `parent` and `modal`, so the review sits over its window and blocks
+     it, as Electron's modal child does.
+   - The shell refuses navigation and new windows for that window.
+   - It gives that window its own storage, or none (wry's incognito, or a data directory per
+     window), since the main page shares its origin and so its storage.
+   - Developer tools stay off.
+6. **Tests.**
+   - Unit tests for the per-window tokens and allowlists.
+   - A headless smoke check: window 1 cannot bind as, or speak for, the review window; the
+     review window can submit only its own seed.
+   - A windowed spec: with review on, Send opens the review window (tauri-driver switches to
+     it), Submit sends the turn, and the reply arrives. Step 5's deferred native-dialog path
+     can then be gated too.
+
+Items 1 to 4 are sidecar and build work in this repository. Item 5 needs a tauri-shell release.
+Item 1 can ship alone, and should come first.
 
 ## Risks
 

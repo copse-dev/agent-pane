@@ -1,4 +1,5 @@
 import * as esbuild from 'esbuild'
+import { leakedTestScenarios } from './lib/test-scenario-markers.mts'
 import { execSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
@@ -227,10 +228,15 @@ const metafiles: esbuild.Metafile[] = []
 async function bundle(options: esbuild.BuildOptions): Promise<void> {
   const { metafile } = await esbuild.build({ ...options, metafile: true })
   metafiles.push(metafile)
+  if (isRelease) {
+    for (const [path, output] of Object.entries(metafile.outputs)) {
+      console.log(`[bundle-size] ${path}: ${String(output.bytes)} bytes`)
+    }
+  }
 }
 
 if (!isDemo) {
-  await buildMobileAssets()
+  await buildMobileAssets('dist/mobile', { release: isRelease })
   const bundledCursorSkills = await assertBundledCursorSkillsSnapshot()
   console.log(
     `[build] bundled Cursor skills verified @ ${bundledCursorSkills.commit.slice(0, 12)} ` +
@@ -272,6 +278,11 @@ if (!isDemo) {
     ...nodeOpts,
     entryPoints: ['src/preload/protected-prompt.ts'],
     outfile: 'dist/preload/protected-prompt.js',
+  })
+  await bundle({
+    ...nodeOpts,
+    entryPoints: ['src/preload/protected-confirmation.ts'],
+    outfile: 'dist/preload/protected-confirmation.js',
   })
 }
 const browserOpts = {
@@ -328,6 +339,15 @@ if (!isDemo) {
     outfile: `${rendererOutDir}/protected-prompt.js`,
   })
   copyFileSync('src/renderer/protected-prompt.html', `${rendererOutDir}/protected-prompt.html`)
+  await bundle({
+    ...browserOpts,
+    entryPoints: ['src/renderer/protected-confirmation.ts'],
+    outfile: `${rendererOutDir}/protected-confirmation.js`,
+  })
+  copyFileSync(
+    'src/renderer/protected-confirmation.html',
+    `${rendererOutDir}/protected-confirmation.html`,
+  )
   await bundle({
     ...browserOpts,
     entryPoints: ['src/renderer/video/decoder.ts'],
@@ -479,17 +499,8 @@ console.log(
 
 // Verify both sides of the test bridge are removed, along with the scenario runner.
 if (isRelease) {
-  const markers = [
-    'test:setMockScenario',
-    'test:releaseMockScenario',
-    'Mock scenario',
-    'No host-authorized coordination demo run',
-    'Run the scripted coordination demo as the license collector.',
-    'Scripted coordination demo — completed',
-  ]
   for (const file of ['dist/main/index.js', 'dist/preload/index.js']) {
-    const bundle = readFileSync(file, 'utf8')
-    const leaked = markers.filter((marker) => bundle.includes(marker))
+    const leaked = leakedTestScenarios(readFileSync(file, 'utf8'))
     if (leaked.length > 0) {
       throw new Error(`Release build leaked test-only scenarios in ${file}: ${leaked.join(', ')}`)
     }
