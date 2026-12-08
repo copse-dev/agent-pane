@@ -171,12 +171,19 @@ export function userMcpServerConfirmation(
 }
 
 /** A terminal PTY is outside the sandbox; asked once per folder until Copse quits. */
-export function unsandboxedTerminalConfirmation(root: string): HighRiskConfirmation {
+export function unsandboxedTerminalConfirmation(
+  root: string,
+  options: { warning?: string | undefined; remembered?: boolean } = {},
+): HighRiskConfirmation {
+  const rows: HighRiskConfirmRow[] = [{ label: 'Folder', value: root }]
+  if (options.warning) rows.push({ label: 'Warning', value: options.warning })
   return {
     title: 'Open a terminal outside the sandbox?',
     summary:
-      'Commands in this terminal run with your full account access. Copse asks once per folder until you quit.',
-    rows: [{ label: 'Folder', value: root }],
+      options.remembered === false
+        ? 'Commands in this terminal run with your full account access.'
+        : 'Commands in this terminal run with your full account access. Copse asks once per folder until you quit.',
+    rows,
     approveLabel: 'Open terminal',
   }
 }

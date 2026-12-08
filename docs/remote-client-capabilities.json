@@ -75,6 +75,7 @@
       "apple-development:state",
       "apple-development:stop-app",
       "apple-development:suggestion",
+      "approval:open-protected",
       "approval:respond",
       "archive:attach",
       "ask:respond",

@@ -24,9 +24,14 @@ neither supplies OS containment when the sandbox is absent.
 
 ## Renderer compromise boundary
 
-The renderer is not a trusted witness to a human click. For desktop approval prompts, its
-`approval:respond` message is a proposal; main retains the original request and requires a
-separate OS-owned confirmation before accepting an approval or remembered grant. Main also asks
+The renderer is not a trusted witness to a human click. Its `approval:respond` message is a
+proposal; main retains the original request and independently confirms a positive decision.
+For an eligible shell request in a focused Electron window, `approval:open-protected`
+opens the isolated, main-owned approval view without a duplicate preview. It takes
+only the pending request ID and leaves the request pending if the view cannot open.
+Only that view can answer for the displayed request and scope, after the presentation
+and focus checks. Other desktop approvals
+that require independent confirmation still use the OS-owned dialog. Main also asks
 for OS confirmation before renderer-initiated changes to security settings, project roots,
 workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,
 GitHub PR writes, and renderer-supplied system-browser links. Native denial, cancellation,
@@ -274,7 +279,9 @@ full access if containment fails. The separate **View → Open Full-Access Termi
 uses the existing confirmation and the normal login shell on approval. Linux retains its
 existing confirmation: its current writable sandbox can leave temporary mount points in the
 checkout while a terminal stays open. The existing prompts also apply to remote and other
-full-access terminals.
+full-access terminals. An explicit local-home console (for example, from Usage sign-in) asks
+once in Copse's own confirmation window even if the project sandbox is unavailable. When unavailable,
+the dialog explains why. The decision applies only to that launch and is never remembered.
 
 On Electron, eligible shell requests open **Review permission** in chat or Activity. Choose the
 grant only in the isolated decision view: deny, allow once, or the explicitly offered task or
@@ -287,7 +294,7 @@ A short list of renderer-requested actions is confirmed in Copse's own small win
 - **Loosened sandbox and approval settings**, only in the loosening direction from the effective value: shell auto-approval above the default, additions to unsandboxed commands, SSH hosts, package registries, web origins or provider hosts, read-only MCP tools without asking, project hooks, turning off the safety classifier or a chosen read-only default, the SSH agent for commits, and the GitHub credential broker.
 - **Where credentials go**: a new or changed custom provider endpoint (it receives prompts and the stored key), the cloud agent server URL, and an HTTP MCP server that keeps a saved header.
 - **Code from outside the app**: saving a stdio MCP server or turning a saved one back on, trusting a project or starting its MCP servers after their configuration changed, and installing or updating a plugin.
-- **Running outside the sandbox**: opening a terminal that is not project-confined, or app or Xcode tooling, asked once per folder until Copse quits (an open terminal already accepts typed input from the chat view, so asking again for a second tab would protect nothing). A confined macOS project terminal is not asked about.
+- **Running outside the sandbox**: opening a terminal that is not project-confined, or app or Xcode tooling, asked once per folder until Copse quits (an open terminal already accepts typed input from the chat view, so asking again for a second tab would protect nothing). A confined macOS project terminal is not asked about. An explicit local-home console, or a prompt that carries a sandbox warning, is asked for each launch.
 - **Standing permissions**: "Always allow" for tools, a remembered approval, environment permissions, an automation gaining a tool grant, and giving a phone control access.
 
 Everything else keeps the confirmation it had before: the native confirmations described above where they exist, otherwise the in-app question and the main-process checks.
