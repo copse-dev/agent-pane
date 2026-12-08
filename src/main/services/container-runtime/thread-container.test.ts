@@ -14,6 +14,7 @@ import {
 import os, { tmpdir } from 'node:os'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { containerAcpAgentSpecs } from '@shared/container-acp-agents.ts'
 import { WORKER_BASE_IMAGE, WORKER_DOCKERFILE, WORKER_ENTRYPOINT_SH } from './worker-image-files.ts'
 import {
@@ -1391,6 +1392,9 @@ describe('workerBuildFingerprint', () => {
       writeFileSync(bundle, 'console.log("v1")')
       const first = workerBuildFingerprint({ workerBundle: bundle })
       assert.equal(workerBuildFingerprint({ workerBundle: bundle }), first)
+      const compressed = `${bundle}.gz`
+      writeFileSync(compressed, gzipSync(readFileSync(bundle)))
+      assert.equal(workerBuildFingerprint({ workerBundle: compressed }), first)
       // An app upgrade ships a different guest: the image must not be reused.
       writeFileSync(bundle, 'console.log("v2")')
       assert.notEqual(workerBuildFingerprint({ workerBundle: bundle }), first)

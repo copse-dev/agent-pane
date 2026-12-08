@@ -22,6 +22,8 @@ export interface StandaloneMainBundle {
   entry: string
   /** Repo-relative output, next to `dist/main/index.js` where the runtime looks. */
   outfile: string
+  /** Distributed as data, never spawned from the desktop bundle itself. */
+  compressReleasePayload?: true
   /**
    * Emitted next to `outfile` so Node's CJS `getNearestParentPackageJSON` walk
    * terminates inside the sandbox allow-list. The sandbox-fs worker runs under
@@ -174,6 +176,7 @@ export const STANDALONE_MAIN_BUNDLES: StandaloneMainBundle[] = [
   {
     entry: 'src/main/services/container-runtime/worker-entry.ts',
     outfile: 'dist/main/thread-container-worker.cjs',
+    compressReleasePayload: true,
     // jsdom's own `require.resolve('./xhr-sync-worker.js')` is marked external
     // (rather than bundled or its warning downgraded) alongside the sandbox
     // runtime: jsdom (behind the fetch_url tool) is external to the main
@@ -193,6 +196,7 @@ export const STANDALONE_MAIN_BUNDLES: StandaloneMainBundle[] = [
   {
     entry: 'src/main/services/turn-host/turn-host-entry.ts',
     outfile: 'dist/main/ssh-worker.cjs',
+    compressReleasePayload: true,
     external: ['@anthropic-ai/sandbox-runtime', './xhr-sync-worker.js'],
     alias: {
       'node-pty': 'src/main/services/container-runtime/node-pty-stub.cjs',

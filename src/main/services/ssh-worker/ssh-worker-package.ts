@@ -5,6 +5,7 @@ import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { stageSandboxRuntime } from '../container-runtime/thread-container.ts'
+import { readWorkerPayload, workerPayloadPath } from '../worker-payload.ts'
 
 /**
  * What the app uploads to an SSH host to run its worker there
@@ -118,9 +119,9 @@ export function packageFromArchive(archive: Buffer): SshWorkerPackage {
 export async function buildSshWorkerPackage(
   fromDir: string = __dirname,
 ): Promise<SshWorkerPackage> {
-  const bundle = join(fromDir, SSH_WORKER_BUNDLE)
+  const bundle = workerPayloadPath(join(fromDir, SSH_WORKER_BUNDLE))
   const entries: ArchiveEntry[] = [
-    { path: SSH_WORKER_BUNDLE, mode: 0o644, data: await readFile(bundle) },
+    { path: SSH_WORKER_BUNDLE, mode: 0o644, data: await readWorkerPayload(bundle) },
   ]
   const staging = await mkdtemp(join(tmpdir(), 'copse-ssh-worker-'))
   try {
