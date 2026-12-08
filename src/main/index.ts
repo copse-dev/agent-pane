@@ -2677,13 +2677,16 @@ app
       if (foreignTurns.requestStop(threadId, reason) || sshTurnHosts?.stop(threadId) === true)
         return
       // Also one the thread's agent started on its own in the host, or in an
-      // SSH host's worker. Send-now keeps the host's approvals, so it reaches
-      // only a turn sent there.
+      // SSH host's worker. A scheduled run the host fired while the app was
+      // closed stops there too.
       if (reason !== 'send_now') {
-        // A scheduled run the host fired while the app was closed stops there too.
         attachedHostLink()?.stop(threadId)
         sshTurnHosts?.stopAgent(threadId)
-      } else if (turnHostLink?.runningThreadIds().includes(threadId)) turnHostLink.stop(threadId)
+      } else if (attachedHostLink()?.ready === true) {
+        // Send-now keeps the host's approvals and yields a running command, so
+        // it goes only to a host of this build, which knows it.
+        attachedHostLink()?.stop(threadId, 'send_now')
+      }
     })
 
     ipcMain.handle(

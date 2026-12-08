@@ -667,11 +667,15 @@ export class TurnHostLink {
    * Stop a thread's turn in the host, and a turn its agent there started on
    * its own. Whether a host was on the line to be told.
    */
-  stop(threadId: string): boolean {
+  stop(threadId: string, reason?: 'send_now'): boolean {
     // Any host on the line, whatever its version: a retiring one may still run
-    // a turn its agent started itself.
+    // a turn its agent started itself. Only a host of this build knows send-now.
     if (this.connection === null) return false
-    this.send({ t: 'stop', threadId })
+    this.send(
+      reason !== undefined && this.ready
+        ? { t: 'stop', threadId, reason }
+        : { t: 'stop', threadId },
+    )
     return true
   }
 
