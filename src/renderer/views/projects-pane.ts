@@ -60,6 +60,7 @@ import {
   removeProject,
   recoverOrphanProject,
   refreshProjectThreadWorktrees,
+  reloadThreadFromDisk,
   relocateProject,
   SIDEBAR_THREADS_PAGE_SIZE,
   switchProject,
@@ -75,6 +76,7 @@ import { showConfirmDialog } from './confirm-dialog.ts'
 import { showErrorToast, showToast } from './toast.ts'
 import {
   onThreadPlacementsChange,
+  onThreadReturned,
   placementLabels,
   refreshThreadPlacements,
   threadMachineMenuEntries,
@@ -3130,6 +3132,10 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     }),
     unsubWorkingTree,
     onThreadPlacementsChange(render),
+    // A bring-back copies the machine's turns into the history on disk.
+    onThreadReturned(({ projectId, threadId }) => {
+      reloadThreadFromDisk(store, api, projectId, threadId)
+    }),
     store.on('projects_changed', render),
     store.select(
       (s) => s.sidebarProjectFilterId,
