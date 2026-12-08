@@ -120,13 +120,14 @@ describe('model-id routing', () => {
   })
 
   it('keeps every exception pointing at a file that still exists', () => {
+    const files = Object.keys(ALLOWED)
     const tracked = new Set(
-      execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+      execFileSync('git', ['ls-files', '-z', '--cached', '--', ...files], {
         encoding: 'utf8',
       }).split('\0'),
     )
-    for (const file of Object.keys(ALLOWED)) {
-      assert.ok(tracked.has(file), `${file} is allow-listed but no longer tracked`)
+    for (const file of files) {
+      assert.ok(tracked.has(file) && existsSync(file), `${file} is not a tracked file on disk`)
     }
   })
 })
