@@ -23,6 +23,41 @@ export function isManagedAcpCatalogAgent(agent: AcpAgentConfig): boolean {
   )
 }
 
+// At most one observation per supported provider, scoped to the actual launch
+// configuration. A static model saved in settings does not prove an adapter
+// supports model selection (some don't report any model at all).
+const liveCatalogs = new Map<
+  string,
+  { agent: AcpAgentConfig; choices: readonly string[]; observedAt: number }
+>()
+
+function sameLaunch(candidate: AcpAgentConfig, agent: AcpAgentConfig): boolean {
+  return (
+    canonicalAcpAgentId(candidate.id) === canonicalAcpAgentId(agent.id) &&
+    candidate.enabled &&
+    candidate.command === agent.command &&
+    isDeepStrictEqual(candidate.args ?? [], agent.args ?? []) &&
+    isDeepStrictEqual(candidate.env ?? {}, agent.env ?? {}) &&
+    isDeepStrictEqual(candidate.sandbox, agent.sandbox)
+  )
+}
+
+export function recordAcpLiveCatalog(
+  agent: AcpAgentConfig,
+  choices: readonly string[],
+  observedAt: number,
+): void {
+  if (!isAcpCatalogAgent(agent) || !choices.length) return
+  const id = canonicalAcpAgentId(agent.id)
+  if ((liveCatalogs.get(id)?.observedAt ?? -1) >= observedAt) return
+  liveCatalogs.set(id, { agent, choices, observedAt })
+}
+
+export function hasAcpLiveCatalogModel(agent: AcpAgentConfig, model: string): boolean {
+  const saved = liveCatalogs.get(canonicalAcpAgentId(agent.id))
+  return !!saved && sameLaunch(saved.agent, agent) && saved.choices.includes(model)
+}
+
 /**
  * Update catalog evidence only, never an agent's chosen model or auth status.
  * The observation ordered by its source time (session opened / probe started)
@@ -41,15 +76,7 @@ export async function rememberAcpCatalog(
   let applied = false
   await updateSetting<AcpAgentConfig[]>('registeredAcpAgents', [], (current) =>
     current.map((candidate) => {
-      if (
-        canonicalAcpAgentId(candidate.id) !== canonicalAcpAgentId(agent.id) ||
-        !candidate.enabled ||
-        candidate.command !== agent.command ||
-        !isDeepStrictEqual(candidate.args ?? [], agent.args ?? []) ||
-        !isDeepStrictEqual(candidate.env ?? {}, agent.env ?? {}) ||
-        !isDeepStrictEqual(candidate.sandbox, agent.sandbox) ||
-        (candidate.modelsProbedAt ?? -1) >= observedAt
-      )
+      if (!sameLaunch(candidate, agent) || (candidate.modelsProbedAt ?? -1) >= observedAt)
         return candidate
       applied = true
       return {

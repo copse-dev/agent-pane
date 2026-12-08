@@ -1705,6 +1705,8 @@ export interface AcpSessionPromptOptions {
    * advice is a tool result) leaves this unset and the notice is never sent.
    */
   onStaleModel?: (notice: string) => void
+  /** The same configured adapter previously advertised this model in a live session. */
+  previouslyAdvertisedModel?: boolean
 }
 
 /**
@@ -1821,7 +1823,12 @@ export async function runAcpSessionPrompt(
         } else {
           open.lastStaleModelNotice = undefined
         }
-      } else if (!signal?.aborted && model && options.onStaleModel) {
+      } else if (
+        !signal?.aborted &&
+        model &&
+        options.onStaleModel &&
+        options.previouslyAdvertisedModel
+      ) {
         const notice =
           `_This agent did not report its model, so Copse could not confirm **${model}**. ` +
           'Continuing with the agent’s own model selection._\n\n'

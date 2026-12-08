@@ -61,7 +61,12 @@ import {
 } from './acp-agent-registry.ts'
 import { resolveAcpAgentTurnEnv } from './acp-agent-config-dir.ts'
 import { probeAcpAgentIsolated } from './acp-probe-host.ts'
-import { isAcpCatalogAgent, rememberAcpCatalog } from './acp-model-catalog.ts'
+import {
+  hasAcpLiveCatalogModel,
+  isAcpCatalogAgent,
+  recordAcpLiveCatalog,
+  rememberAcpCatalog,
+} from './acp-model-catalog.ts'
 import { acquireAcpSession, disposeAcpSession, type PooledAcpSession } from './acp-session-pool.ts'
 import { recordStoredSessionCheckpoint, threadAcpStoredSession } from './acp-stored-session.ts'
 import { releaseAcpSessionElsewhere } from './acp-session-owner.ts'
@@ -1137,7 +1142,11 @@ async function runAcpAgentTurn(
         model,
         options.signal,
         ACP_CANCEL_GRACE_MS,
-        { onStaleModel },
+        {
+          onStaleModel,
+          previouslyAdvertisedModel:
+            !remote && !contained && !!model && hasAcpLiveCatalogModel(agent, model),
+        },
       )
       // A successful ordinary local turn already has the adapter's model
       // catalog. Cache it without starting another agent or changing the
@@ -1151,6 +1160,12 @@ async function runAcpAgentTurn(
         isAcpCatalogAgent(agent)
       ) {
         const catalog = getAcpSessionModelCatalog(entry.open.session)
+        if (catalog)
+          recordAcpLiveCatalog(
+            agent,
+            catalog.models.choices.map(({ value }) => value),
+            catalog.observedAt,
+          )
         if (catalog && (agent.modelsProbedAt ?? -1) < catalog.observedAt) {
           void rememberAcpCatalog(
             agent,

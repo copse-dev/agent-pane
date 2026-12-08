@@ -22,7 +22,7 @@ describe('Coding agents list in Settings', () => {
   let adapterStatus = ''
   let probeStatus = ''
 
-  before(async function () {
+  beforeEach(async function () {
     this.timeout(90_000)
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
@@ -96,7 +96,7 @@ describe('Coding agents list in Settings', () => {
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
   })
 
-  after(() => {
+  afterEach(() => {
     writeE2eEnv({
       COPSE_PRESERVE_PATH: originalPreservePath,
       PATH: originalPath,
@@ -107,11 +107,26 @@ describe('Coding agents list in Settings', () => {
     if (fixtureBin) removeE2eTree(fixtureBin)
   })
 
+  async function openGeneralSettings(): Promise<void> {
+    const dialog = $('#settings-dialog')
+    if (!(await dialog.isDisplayed())) {
+      await $('[aria-label="Settings"]').click()
+      await dialog.waitForDisplayed({ timeout: 10_000 })
+    }
+    await $('.settings-nav-btn[data-section="general"]').click()
+    await $('[data-testid="models-agents-fieldset"]').waitForDisplayed()
+  }
+
+  async function prepareAdapterOnly(status: string): Promise<void> {
+    rmSync(statusExecutable, { force: true })
+    writeFileSync(adapterStatus, status)
+    await openGeneralSettings()
+    await $('[data-testid="connections-rescan"]').click()
+  }
+
   it('lists installed agents with the chip on the name row and buries the rest under Add', async function () {
     this.timeout(60_000)
-    await $('[aria-label="Settings"]').click()
-    await $('#settings-dialog').waitForDisplayed({ timeout: 10_000 })
-    await $('.settings-nav-btn[data-section="general"]').click()
+    await openGeneralSettings()
 
     const list = $('[data-testid="models-agents-list"]')
     await list.waitForExist({ timeout: 15_000 })
@@ -208,11 +223,8 @@ describe('Coding agents list in Settings', () => {
     this.timeout(60_000)
     // The npm adapter installs no `codex` on PATH; its bundled CLI is the one
     // the agent runs on, so its signed-in answer is the one that counts.
-    rmSync(statusExecutable)
-    writeFileSync(adapterStatus, 'Logged in using ChatGPT\n')
-
+    await prepareAdapterOnly('Logged in using ChatGPT\n')
     const fieldset = $('[data-testid="models-agents-fieldset"]')
-    await fieldset.$('button=Re-scan').click()
     const codex = $('[data-testid="models-agents-list"] .acp-row[data-agent="codex-acp"]')
     await expect(codex.$('.acp-row-chip')).toHaveText('Signed in', { wait: 15_000 })
     await expect(codex.$('button=Sign in')).not.toExist()
@@ -234,18 +246,18 @@ describe('Coding agents list in Settings', () => {
 
     await $('#settings-close').click()
     await $('#settings-dialog').waitForDisplayed({ reverse: true })
-    await $('[aria-label="Settings"]').click()
-    await $('#settings-dialog').waitForDisplayed()
-    await $('.settings-nav-btn[data-section="general"]').click()
+    await openGeneralSettings()
     await expect(codex.$('.acp-row-chip')).toHaveText('Ready', { wait: 15_000 })
     await expect(codex.$('button=Recheck connection')).toBeDisplayed()
   })
   it('offers reauthentication after an explicit check fails despite CLI sign-in', async function () {
     this.timeout(60_000)
+    await prepareAdapterOnly('Logged in using ChatGPT\n')
+    const codex = $('[data-testid="models-agents-list"] .acp-row[data-agent="codex-acp"]')
+    await expect(codex.$('.acp-row-chip')).toHaveText('Signed in', { wait: 15_000 })
     writeFileSync(probeStatus, 'failed')
     try {
-      const codex = $('[data-testid="models-agents-list"] .acp-row[data-agent="codex-acp"]')
-      await codex.$('button=Recheck connection').click()
+      await codex.$('button=Check connection').click()
       await expect(codex.$('[role="status"]')).toHaveText('Connection could not be verified.', {
         containing: true,
         wait: 20_000,
@@ -264,9 +276,7 @@ describe('Coding agents list in Settings', () => {
 
   it('offers the bundled sign-in command when the adapter alone reports signed out', async function () {
     this.timeout(60_000)
-    writeFileSync(adapterStatus, 'Not logged in\n')
-    const fieldset = $('[data-testid="models-agents-fieldset"]')
-    await fieldset.$('button=Re-scan').click()
+    await prepareAdapterOnly('Not logged in\n')
     const codex = $('[data-testid="models-agents-list"] .acp-row[data-agent="codex-acp"]')
     await expect(codex.$('.acp-row-chip')).toHaveText('Needs sign-in', { wait: 15_000 })
     await expect(codex.$('button=Sign in')).toHaveAttribute('title', 'codex-acp cli login')

@@ -136,7 +136,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['scroll-to-bottom-dark.png', 'scroll-to-bottom-light.png'],
   },
   'tests/e2e/settings-acp-agents-list.e2e.ts': {
-    sourceSha256: '8387ef78c1633d1e2c24a3e5900e29eac8c14800181155417992c23cbe05fdb5',
+    sourceSha256: '9b41be6b747f2b188cc411d87c42f8bdccd8c214ab97ca269fef9f7faab1db21',
     filenames: [
       'settings-acp-agents-list-codex-check-failed.png',
       'settings-acp-agents-list-codex-ready.png',

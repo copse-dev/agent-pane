@@ -17,7 +17,11 @@ import {
   openAcpSession,
   runAcpSessionPrompt,
 } from './acp-client.ts'
-import { rememberAcpCatalog } from './acp-model-catalog.ts'
+import {
+  hasAcpLiveCatalogModel,
+  recordAcpLiveCatalog,
+  rememberAcpCatalog,
+} from './acp-model-catalog.ts'
 import { listAcpAgents } from './acp-agent-registry.ts'
 import { setSetting } from '../storage/settings.ts'
 
@@ -519,33 +523,68 @@ describe('live ACP model evidence', () => {
   })
 
   it('makes an explicit choice unconfirmed when the replacement session omits the selector', async () => {
+    const config = {
+      id: 'claude-acp',
+      title: 'Claude',
+      command: 'fixture-live-catalog',
+      enabled: true,
+    }
     const earlier = await openWith(undefined)
     try {
       await runAcpSessionPrompt(earlier.open, 'verified', 'opus')
       assert.deepEqual(earlier.promptModels, ['opus'])
+      const catalog = getAcpSessionModelCatalog(earlier.open.session)
+      assert.ok(catalog)
+      recordAcpLiveCatalog(
+        config,
+        catalog.models.choices.map(({ value }) => value),
+        catalog.observedAt,
+      )
     } finally {
       await earlier.open.dispose()
     }
 
     const later = await openWith(undefined, [])
     const notices: string[] = []
+    const changed = {
+      ...config,
+      command: 'other-fixture',
+      availableModels: [{ value: 'opus', label: 'Opus' }],
+    }
+    assert.equal(hasAcpLiveCatalogModel(changed, 'opus'), false)
     const options = {
       onStaleModel: (notice: string): void => {
         notices.push(notice)
       },
     }
     try {
-      await runAcpSessionPrompt(later.open, 'unverified', 'opus', undefined, undefined, options)
+      await runAcpSessionPrompt(later.open, 'never advertised', 'opus', undefined, undefined, {
+        ...options,
+        previouslyAdvertisedModel: hasAcpLiveCatalogModel(changed, 'opus'),
+      })
+      assert.equal(notices.length, 0)
+      const withEvidence = {
+        ...options,
+        previouslyAdvertisedModel: hasAcpLiveCatalogModel(config, 'opus'),
+      }
+      await runAcpSessionPrompt(
+        later.open,
+        'unverified',
+        'opus',
+        undefined,
+        undefined,
+        withEvidence,
+      )
       await runAcpSessionPrompt(
         later.open,
         'still unverified',
         'opus',
         undefined,
         undefined,
-        options,
+        withEvidence,
       )
       assert.deepEqual(later.calls, [])
-      assert.deepEqual(later.promptModels, ['', ''])
+      assert.deepEqual(later.promptModels, ['', '', ''])
       assert.equal(notices.length, 1)
       assert.match(notices[0] ?? '', /could not confirm \*\*opus\*\*/)
       assert.doesNotMatch(notices[0] ?? '', /Sonnet|default model/i)
