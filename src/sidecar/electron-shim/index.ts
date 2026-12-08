@@ -40,11 +40,8 @@ import { createShellHost } from '../shell-host.ts'
 import { showMessageBox, type MessageBoxAnswer } from './message-box.ts'
 import { shellMenu as buildShellMenu, type MenuItemOptions } from './shell-menu.ts'
 import { builtSidecarVersion, sidecarAppVersion } from './app-version.ts'
-import {
-  leaveLostProfile,
-  notifyRunningInstance,
-  takeSingleInstanceLock,
-} from '../single-instance.ts'
+import { notifyRunningInstance, takeSingleInstanceLock } from '../single-instance.ts'
+import { quitUnattended } from '../unattended-quit.ts'
 import { isPidAlive } from '../../main/services/exec/subprocess-kill.ts'
 
 class ShimEvent {
@@ -146,7 +143,7 @@ class AppShim extends EventEmitter {
         // not share its stores, so this one goes.
         onLost: () => {
           console.error('Another Copse has taken this profile over; this one is quitting.')
-          leaveLostProfile()
+          quitUnattended()
         },
       },
       ({ argv, cwd }) => {
@@ -201,6 +198,33 @@ class AppShim extends EventEmitter {
   setAboutPanelOptions(): void {}
   setAppUserModelId(): void {}
   setLoginItemSettings(): void {}
+  /** No dock or taskbar badge in the shell yet. Electron returns whether it was set. */
+  setBadgeCount(): boolean {
+    return false
+  }
+  /** Links reach the shell through its deep-link plugin, which registers the scheme. */
+  setAsDefaultProtocolClient(): boolean {
+    return false
+  }
+  /** The process manager's view of "the app": this one process, the sidecar. */
+  getAppMetrics(): Array<{
+    pid: number
+    type: 'Browser'
+    creationTime: number
+    cpu: { percentCPUUsage: number; idleWakeupsPerSecond: number }
+    memory: { workingSetSize: number; peakWorkingSetSize: number }
+  }> {
+    const kib = Math.round(process.memoryUsage().rss / 1024)
+    return [
+      {
+        pid: process.pid,
+        type: 'Browser',
+        creationTime: Math.round(performance.timeOrigin),
+        cpu: { percentCPUUsage: 0, idleWakeupsPerSecond: 0 },
+        memory: { workingSetSize: kib, peakWorkingSetSize: kib },
+      },
+    ]
+  }
 }
 
 export const app = new AppShim()
@@ -387,6 +411,8 @@ export class BrowserWindow extends EventEmitter {
       if (process.env['COPSE_PERF_AUTOPILOT'] === '1') query.set('copseAutopilot', '1')
       if (process.env['COPSE_PERF_SWEEP'] === '1') query.set('copseSweep', '1')
     }
+    // Likewise the e2e bridge's switch, in an e2e build only (ws-bridge/e2e-env.ts).
+    if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') query.set('copseE2e', '1')
     const url = `${page}?${query.toString()}`
     this.webContents.setURLForShim(url)
     const message: CreateWindowMessage = {
@@ -623,6 +649,11 @@ const shellHost = createShellHost(shellCalls)
 startShellLink()
 onShellClosed(() => {
   shellCalls.closed()
+  // The shell has gone (quit, crashed or killed): no window is left, and
+  // nothing else would quit this process, which would hold the profile and
+  // refuse the next launch. A turn in the host goes on there.
+  console.error('[sidecar] the shell has gone; quitting')
+  quitUnattended()
 })
 onShellMessage((message) => {
   if (shellCalls.receive(message)) return
@@ -734,6 +765,10 @@ export const shell = {
   },
   // Never reports a trash that did not happen: a caller then deletes nothing.
   trashItem: (path: string): Promise<void> => shellHost.trash(path),
+  // The alert sound has no line to the shell yet, so it is silent. Without it
+  // the alert that comes with every approval threw before the approval was
+  // registered, and an answer in the window then found nothing to settle.
+  beep: (): void => undefined,
 }
 
 function menuItemOptions(value: unknown): MenuItemOptions | null {

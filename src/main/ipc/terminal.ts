@@ -28,6 +28,8 @@ import {
   type TerminalSessionMeta,
 } from '../services/exec/terminal-service.ts'
 
+import { authorizeTerminalOpening } from './terminal-consent.ts'
+
 const terminalCreateSchema = z.tuple([
   z.number().int().min(1).max(500),
   z.number().int().min(1).max(200),
@@ -129,43 +131,50 @@ export function initTerminal(win: BrowserWindow): () => void {
     // passphrase prompt until it timed out (#2507).
     return runWithRendererPromptTarget(event.sender, async () => {
       const projectRoot = getProjectRoot(meta.projectId)
-      const permitted = await ensureTerminalPermitted(
-        meta.executionTarget === 'local' ? { projectRoot, remoteTarget: false } : { projectRoot },
-      )
-      if (!permitted) throw new Error('Terminal access was not approved')
-      const execution = await resolveTerminalRoot(meta)
-      // Renderer controls are not a trusted witness to a human gesture. A
-      // regular local pane gets a confined project shell; full account access
-      // still needs the existing native confirmation.
-      const fromNativeMenu =
-        meta.executionTarget !== 'local' &&
-        !!projectRoot &&
-        !resolveSshHostForWorkspaceRoot(projectRoot) &&
-        nativeTerminalIntent.consume(event.sender, {
-          projectId: meta.projectId,
-          threadId: meta.threadId,
-          root: execution.root,
-        })
-      // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
-      // PTY currently leaves write-deny mount points visible to Git on the
-      // host. Preserve Linux's existing confirmed terminal until its sandbox
-      // can keep those mounts out of the working tree.
-      const confined =
-        process.platform === 'darwin' &&
-        !fromNativeMenu &&
-        meta.executionTarget !== 'local' &&
-        !!projectRoot &&
-        !resolveSshHostForWorkspaceRoot(projectRoot) &&
-        !spawnRunsOnSshTarget(execution.root) &&
-        isProjectSandboxEnabled()
-      if (!confined) {
-        const confirmed = await confirmNativeAction(event.sender, {
+      const explicitLocalRoot = meta.executionTarget === 'local' ? homedir() : null
+      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
+        confirmNativeAction(event.sender, {
           title: 'Open an unsandboxed terminal?',
-          detail: `Open a terminal in ${JSON.stringify(execution.root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
+          detail: warning
+            ? `Open a terminal in ${JSON.stringify(root)}? ${warning}`
+            : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
           approveLabel: 'Open terminal',
         })
-        if (!confirmed) throw new Error('Terminal access was not confirmed')
-      }
+      const { execution, confined } = await authorizeTerminalOpening(
+        { projectRoot, explicitLocalRoot },
+        {
+          checkGate: ensureTerminalPermitted,
+          confirmFullAccountAccess,
+          resolveExecution: () => resolveTerminalRoot(meta),
+          isConfined: (execution): boolean => {
+            // Renderer controls are not a trusted witness to a human gesture. A
+            // regular local pane gets a confined project shell; full account access
+            // still needs the existing native confirmation.
+            const fromNativeMenu =
+              meta.executionTarget !== 'local' &&
+              !!projectRoot &&
+              !resolveSshHostForWorkspaceRoot(projectRoot) &&
+              nativeTerminalIntent.consume(event.sender, {
+                projectId: meta.projectId,
+                threadId: meta.threadId,
+                root: execution.root,
+              })
+            // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
+            // PTY currently leaves write-deny mount points visible to Git on the
+            // host. Preserve Linux's existing confirmed terminal until its sandbox
+            // can keep those mounts out of the working tree.
+            return (
+              process.platform === 'darwin' &&
+              !fromNativeMenu &&
+              meta.executionTarget !== 'local' &&
+              !!projectRoot &&
+              !resolveSshHostForWorkspaceRoot(projectRoot) &&
+              !spawnRunsOnSshTarget(execution.root) &&
+              isProjectSandboxEnabled()
+            )
+          },
+        },
+      )
       const create = async (): Promise<{
         sessionId: string
         checkoutMode: Awaited<ReturnType<typeof resolveTerminalRoot>>['checkoutMode']

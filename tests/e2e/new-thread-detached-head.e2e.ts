@@ -111,6 +111,14 @@ describe('new thread on a detached project checkout', () => {
     assert.equal(git(project, ['rev-parse', 'HEAD']), reviewCommit)
     assert.equal(git(project, ['branch', '--show-current']), '', 'checkout must stay detached')
     assert.equal(git(holder, ['branch', '--show-current']), 'main')
+    // The Changes chip arrives via an asynchronous follow-up request after
+    // the reply is visible. Capture the reference only once the composer
+    // describes that completed state.
+    const changes = $('.follow-up-bubble-changes')
+    await expect(changes).toBeDisplayed({ wait: 15_000 })
+    await expect(changes.$('.follow-up-stat-add')).toHaveText('+1')
+    await expect(changes.$('.follow-up-stat-del')).toHaveText('-0')
+    await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
     await saveAppScreenshot('new-thread-detached-head-sent.png')
   })
 

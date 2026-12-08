@@ -24,6 +24,10 @@ function required<T extends Element>(element: T | null, selector: string): T {
   if (!element) throw new Error(`Protected confirmation markup is missing ${selector}`)
   return element
 }
+const dialog = required(
+  document.querySelector<HTMLElement>('main[role=dialog]'),
+  'main[role=dialog]',
+)
 const title = required(
   document.querySelector<HTMLElement>('#confirmation-title'),
   '#confirmation-title',
@@ -82,7 +86,8 @@ window.protectedConfirmation.onPage((page) => {
     })
     choices.append(button)
   }
-  deny.focus()
+  // Do not turn Space or Enter meant for the chat composer into a choice.
+  dialog.focus({ preventScroll: true })
   // Wait for the browser to present the populated page before requesting the
   // main-owned input guard. Deny stays available while the actions settle.
   requestAnimationFrame(() => {

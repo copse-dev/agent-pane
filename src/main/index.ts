@@ -162,6 +162,7 @@ import {
   setCloseConfirmStoppingThreads,
   initCloseConfirm,
 } from './services/close-confirm.ts'
+import { beforeQuitStep, QUIT_CLEANUP_DEADLINE_MS } from './services/quit-cleanup.ts'
 import {
   CLIENT_ONLY_THREAD_PROMPT_REFUSAL,
   clientOnlyMode,
@@ -3194,23 +3195,7 @@ app
 let quitCleanupStarted = false
 let quitCleanupFinished = false
 
-/**
- * Ceiling on quit cleanup, past which the app exits hard.
- *
- * Deliberately generous, because the hard exit is not free: `cleanupBeforeQuit`
- * awaits `drainWriteQueue` partway through, so exiting early can drop writes a
- * thread has not yet persisted. The steps that can realistically hang are the
- * ones that talk to other processes (ACP sessions, the task supervisor, the VNC
- * and preview servers, then MCP/sandbox/gortex), and 30s is well past their
- * honest worst case while still being an amount of time a person will wait.
- *
- * The trade this makes: data loss becomes possible in a case where it was not
- * before, in exchange for a wedged process becoming impossible. That is the
- * right way round — the old behaviour hung forever holding the same unwritten
- * data, and did so silently.
- */
-const QUIT_CLEANUP_DEADLINE_MS = 30_000
-/** How long a quit waits for stopped host turns to end, within the deadline above. */
+/** How long a quit waits for stopped host turns to end, within `QUIT_CLEANUP_DEADLINE_MS`. */
 const HOST_TURN_QUIT_DRAIN_MS = 10_000
 let disposeTerminal: (() => void) | undefined
 let disposeVnc: (() => Promise<void>) | undefined
@@ -3381,7 +3366,15 @@ async function cleanupBeforeQuit(): Promise<void> {
 }
 
 app.on('before-quit', (event) => {
-  if (quitCleanupFinished) return
+  const step = beforeQuitStep({ started: quitCleanupStarted, finished: quitCleanupFinished })
+  if (step === 'let-through') return
+  // A second quit during the cleanup (a signal, or the desktop shell going)
+  // waits for it. Recomputing below would turn a quit the user chose into an
+  // unattended one under a cleanup that reads those flags later.
+  if (step === 'hold') {
+    event.preventDefault()
+    return
+  }
   // Ask before anything below runs: the cleanup this handler starts is what
   // kills the in-flight turns the user is being warned about, so a prompt after
   // it would come too late to save them. Re-issues the quit once confirmed.
@@ -3402,7 +3395,6 @@ app.on('before-quit', (event) => {
   // closes it — left open it would keep the app alive past the last quit.
   closeVideoDecoder()
   event.preventDefault()
-  if (quitCleanupStarted) return
   quitCleanupStarted = true
   // Asks Docker whether a machine still runs, so it waits (a few seconds at most) with the cleanup.
   const machineNotice = quitAttended
