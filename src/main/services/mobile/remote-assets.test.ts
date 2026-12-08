@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadRemoteAssets, REMOTE_INTERFACE_CSP } from './remote-assets.ts'
@@ -26,8 +26,10 @@ describe('remote renderer assets', () => {
   })
 
   it('pins the document to the hash of each bundle it loads', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'copse-remote-assets-'))
+    const mobileRoot = mkdtempSync(join(tmpdir(), 'copse-remote-assets-'))
+    const root = join(mobileRoot, 'remote')
     try {
+      mkdirSync(root)
       writeFileSync(
         join(root, 'assets.json'),
         JSON.stringify(['index.html', 'chat.js', 'chat.css', 'mermaid-frame.html']),
@@ -38,7 +40,7 @@ describe('remote renderer assets', () => {
       )
       writeFileSync(join(root, 'chat.js'), 'document.title="Copse"')
       writeFileSync(join(root, 'chat.css'), 'body{margin:0}')
-      writeFileSync(join(root, 'mermaid-frame.html'), '<script>1</script>')
+      writeFileSync(join(mobileRoot, 'mermaid-frame.html'), '<script>1</script>')
       const assets = await loadRemoteAssets(root)
       const page = assets.get('/remote/')
       assert.ok(page)
@@ -58,8 +60,15 @@ describe('remote renderer assets', () => {
         '<script>1</script>',
         'the frame document is served exactly as built',
       )
+      assert.equal(assets.get('/remote/mermaid-frame.html')?.headers['X-Frame-Options'], 'SAMEORIGIN')
+      assert.equal(
+        assets.get('/remote/mermaid-frame.html')?.headers['Content-Security-Policy'],
+        "frame-ancestors 'self'",
+      )
+      rmSync(join(mobileRoot, 'mermaid-frame.html'))
+      await assert.rejects(loadRemoteAssets(root), { code: 'ENOENT' })
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(mobileRoot, { recursive: true, force: true })
     }
   })
 
