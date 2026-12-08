@@ -2,10 +2,8 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   maskSecret,
-  confirmHighRiskSettingChanges,
   confirmSettingsWrite,
   highRiskSettingRows,
-  settingsOutsideHighRisk,
   trustedAcpAgentsWrite,
   HIGH_RISK_SETTING_KEYS,
   recordProbedConfigCategories,
@@ -327,64 +325,6 @@ describe('highRiskSettingRows', () => {
   })
 })
 
-describe('confirmHighRiskSettingChanges', () => {
-  const loosen = { mcpAutoAllowReadOnly: true }
-
-  it('does not ask when nothing high-risk changes', async () => {
-    let asked = 0
-    const ok = await confirmHighRiskSettingChanges(
-      { uiFontScale: 1.1 },
-      () => undefined,
-      () => {
-        asked += 1
-        return Promise.resolve(true)
-      },
-    )
-    assert.equal(ok, true)
-    assert.equal(asked, 0)
-  })
-
-  it('applies only what was shown, and refuses when declined', async () => {
-    const titles: string[] = []
-    assert.equal(
-      await confirmHighRiskSettingChanges(
-        loosen,
-        () => undefined,
-        (confirmation) => {
-          titles.push(confirmation.title)
-          return Promise.resolve(true)
-        },
-      ),
-      true,
-    )
-    assert.deepEqual(titles, ['Allow this security change?'])
-    assert.equal(
-      await confirmHighRiskSettingChanges(
-        loosen,
-        () => undefined,
-        () => Promise.resolve(false),
-      ),
-      false,
-    )
-  })
-
-  it('asks again when the stored value moved while the window was open', async () => {
-    let stored: unknown = ['make']
-    let asked = 0
-    const ok = await confirmHighRiskSettingChanges(
-      { mcpAutoAllowReadOnly: true, trustedShellCommands: ['make'] },
-      (key) => (key === 'trustedShellCommands' ? stored : undefined),
-      () => {
-        asked += 1
-        stored = []
-        return Promise.resolve(true)
-      },
-    )
-    assert.equal(ok, true)
-    assert.equal(asked, 2)
-  })
-})
-
 describe('trustedAcpAgentsWrite', () => {
   it('validates the write and keeps stored option categories', () => {
     const option = {
@@ -406,17 +346,8 @@ describe('trustedAcpAgentsWrite', () => {
   })
 })
 
-describe('settingsOutsideHighRisk', () => {
-  it('leaves out only the keys the high-risk window asked about', () => {
-    assert.deepEqual(
-      settingsOutsideHighRisk({ mcpAutoAllowReadOnly: true, uiFontScale: 1.1 }, () => undefined),
-      { uiFontScale: 1.1 },
-    )
-  })
-})
-
 describe('confirmSettingsWrite', () => {
-  const changes = { mcpAutoAllowReadOnly: true, uiFontScale: 1.1 }
+  const changes = { mcpAutoAllowReadOnly: true, uiScale: 1.1 }
 
   it('asks the high-risk keys in the window and never again natively', async () => {
     const windows: string[][] = []
@@ -433,7 +364,64 @@ describe('confirmSettingsWrite', () => {
     })
     assert.equal(allowed, true)
     assert.equal(windows.length, 1)
-    assert.ok(details.every((detail) => !detail.includes('mcpAutoAllowReadOnly')))
+    assert.equal(details.length, 0)
+  })
+
+  it('never asks for presentation changes and keeps ordinary consent', async () => {
+    const details: string[] = []
+    const ask = {
+      window: (): Promise<boolean> => Promise.reject(new Error('unexpected high-risk prompt')),
+      native: (detail: string): Promise<boolean> => {
+        details.push(detail)
+        return Promise.resolve(true)
+      },
+    }
+    assert.equal(await confirmSettingsWrite({ uiScale: 1.1 }, stored({}), ask), true)
+    assert.equal(details.length, 0)
+    assert.equal(
+      await confirmSettingsWrite({ customInstructions: 'Review carefully' }, stored({}), ask),
+      true,
+    )
+    assert.equal(details.length, 1)
+    assert.match(details[0] ?? '', /customInstructions.*Review carefully/)
+  })
+
+  it('shows sensitive and ordinary consent-worthy changes in one window', async () => {
+    const shown: string[] = []
+    const allowed = await confirmSettingsWrite(
+      { mcpAutoAllowReadOnly: true, customInstructions: 'Review each change' },
+      stored({ customInstructions: 'Old instructions' }),
+      {
+        window: (confirmation) => {
+          shown.push(confirmation.rows.map((row) => row.value).join('\n'))
+          return Promise.resolve(true)
+        },
+        native: () => Promise.reject(new Error('unexpected second prompt')),
+      },
+    )
+    assert.equal(allowed, true)
+    assert.equal(shown.length, 1)
+    assert.match(shown[0] ?? '', /customInstructions: "Old instructions" → "Review each change"/)
+  })
+
+  it('rechecks ordinary changes if a mixed write becomes stale while open', async () => {
+    let instructions = 'Old instructions'
+    const shown: string[] = []
+    const allowed = await confirmSettingsWrite(
+      { mcpAutoAllowReadOnly: true, customInstructions: 'Review each change' },
+      (key) => (key === 'customInstructions' ? instructions : undefined),
+      {
+        window: (confirmation) => {
+          shown.push(confirmation.rows.map((row) => row.value).join('\n'))
+          instructions = 'Concurrent update'
+          return Promise.resolve(shown.length === 1)
+        },
+        native: () => Promise.reject(new Error('unexpected second prompt')),
+      },
+    )
+    assert.equal(allowed, false)
+    assert.equal(shown.length, 2)
+    assert.match(shown[1] ?? '', /customInstructions: "Concurrent update" → "Review each change"/)
   })
 
   it('stops at a declined window without the native question', async () => {

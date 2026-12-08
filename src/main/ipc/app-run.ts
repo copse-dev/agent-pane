@@ -12,10 +12,7 @@ import { assertMainFrameSender, parseIpcArgs } from './ipc-guards.ts'
 import { runAppProcess } from '../services/app-run/app-run-process.ts'
 import { homedir } from 'node:os'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import {
-  hostToolingConfirmation,
-  unsandboxedHostApprovals,
-} from '../services/high-risk-confirmations.ts'
+import { hostToolingConfirmation } from '../services/high-risk-confirmations.ts'
 import type { AppRunOwner } from '@shared/types/app-run.ts'
 
 export function initAppRun(win: BrowserWindow): () => void {
@@ -38,9 +35,7 @@ export function initAppRun(win: BrowserWindow): () => void {
     action: string,
   ): Promise<void> {
     const root = await service.confirmationRoot(owner)
-    const ask = (): Promise<boolean> =>
-      confirmHighRiskAction(sender, hostToolingConfirmation('app', action, root))
-    if (!(await unsandboxedHostApprovals.confirm('app-tooling', root, ask)))
+    if (!(await confirmHighRiskAction(sender, hostToolingConfirmation('app', action, root))))
       throw new Error('App operation was not confirmed')
     if ((await service.confirmationRoot(owner)) !== root) {
       throw new Error('The app checkout changed during confirmation')

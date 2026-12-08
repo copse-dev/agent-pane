@@ -421,22 +421,6 @@ export const HIGH_RISK_SETTING_KEYS: readonly string[] = [
   ...Object.keys(ENDPOINTS),
 ]
 
-/**
- * The part of a write the ordinary settings confirmation still asks about:
- * every key whose change produced no high-risk row. A key that did is
- * confirmed in Copse's own window instead, so it is not asked about twice.
- */
-export function settingsOutsideHighRisk(
-  changes: Record<string, unknown>,
-  current: (key: string) => unknown,
-): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(changes).filter(
-      ([key, value]) => highRiskSettingRows({ [key]: value }, current).length === 0,
-    ),
-  )
-}
-
 /** A renderer's `registeredAcpAgents` write, with categories only Copse may set. */
 export function trustedAcpAgentsWrite(
   value: unknown,
@@ -453,38 +437,30 @@ function highRiskSettingsTitle(rows: readonly { label: string }[]): string {
 }
 
 /**
- * Ask about the high-risk part of a settings write, whatever the experimental
- * switch says. Rows are re-read after each answer, so a value changed while
- * the window was open is asked about again; after three rounds the write is
- * allowed only if the last rows shown still stand.
- */
-/**
- * The high-risk rows, then every field the write changes in those same keys
- * when a key holds a list or record. Such a key is not asked about again
- * natively, so its other changes (such as enabling an agent in the same save)
- * are listed here. A plain value's high-risk row already says all it changes.
+ * Show the complete consent-worthy change when any part of a save is high-risk.
+ * The detailed summary includes ordinary keys and other fields of structured
+ * high-risk keys; simple high-risk values are already shown as their own rows.
  */
 function highRiskWindowRows(
   changes: Record<string, unknown>,
   current: (key: string) => unknown,
 ): { rows: HighRiskConfirmRow[]; highRisk: number; fingerprint: string } {
   const rows = highRiskSettingRows(changes, current)
-  const structured = Object.fromEntries(
+  const additionalChanges = Object.fromEntries(
     Object.entries(changes).filter(
       ([key, value]) =>
-        typeof value === 'object' &&
-        value !== null &&
-        highRiskSettingRows({ [key]: value }, current).length > 0,
+        (typeof value === 'object' && value !== null) ||
+        highRiskSettingRows({ [key]: value }, current).length === 0,
     ),
   )
   const all =
     rows.length === 0
       ? []
-      : settingsChangeLines(structured, current, { redactAcpEnvironment: true })
+      : settingsChangeLines(additionalChanges, current, { redactAcpEnvironment: true })
   // Never send the unmasked diff to the window. Bind the answer to it in main
   // so credential rotations with identical masked text still invalidate it.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([rows, settingsChangeLines(structured, current)]))
+    .update(JSON.stringify([rows, settingsChangeLines(additionalChanges, current)]))
     .digest('hex')
   return {
     rows:
@@ -496,35 +472,31 @@ function highRiskWindowRows(
   }
 }
 
-export async function confirmHighRiskSettingChanges(
+function settingsWriteReview(
   changes: Record<string, unknown>,
   current: (key: string) => unknown,
-  ask: (confirmation: HighRiskConfirmation) => Promise<boolean>,
-): Promise<boolean> {
-  let shown: string | null = null
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const { rows, highRisk, fingerprint } = highRiskWindowRows(changes, current)
-    if (highRisk === 0 || fingerprint === shown) return true
-    const confirmed = await ask({
-      title: highRiskSettingsTitle(rows.slice(0, highRisk)),
-      summary:
-        'This lets Copse run commands or send credentials in a new way. Only continue if you made this change.',
-      rows,
-      approveLabel: 'Apply change',
-    })
-    if (!confirmed) return false
-    shown = fingerprint
+):
+  | { fingerprint: string; window: HighRiskConfirmation }
+  | { fingerprint: string; native: string }
+  | null {
+  const { rows, highRisk, fingerprint } = highRiskWindowRows(changes, current)
+  if (highRisk > 0) {
+    return {
+      fingerprint: 'window:' + fingerprint,
+      window: {
+        title: highRiskSettingsTitle(rows.slice(0, highRisk)),
+        summary:
+          'This lets Copse run commands or send credentials in a new way. Only continue if you made this change.',
+        rows,
+        approveLabel: 'Apply change',
+      },
+    }
   }
-  return highRiskWindowRows(changes, current).fingerprint === shown
+  const detail = settingsConsentDetail(changes, current)
+  return detail === null ? null : { fingerprint: 'native:' + detail, native: detail }
 }
 
-/**
- * Ask about a renderer settings write: its high-risk part in Copse's own
- * window, then the rest with the ordinary native confirmation, so no key is
- * asked about twice. The native detail lists only what the write changes
- * against the stored values, so it is re-checked after each answer; after
- * three rounds the write is allowed only if the last detail shown still stands.
- */
+/** One decision per snapshot; if the stored state changes, review the new exact diff. */
 export async function confirmSettingsWrite(
   changes: Record<string, unknown>,
   current: (key: string) => unknown,
@@ -533,14 +505,15 @@ export async function confirmSettingsWrite(
     native: (detail: string) => Promise<boolean>
   },
 ): Promise<boolean> {
-  if (!(await confirmHighRiskSettingChanges(changes, current, ask.window))) return false
-  const rest = settingsOutsideHighRisk(changes, current)
   let shown: string | null = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const detail = settingsConsentDetail(rest, current)
-    if (detail === null || detail === shown) return true
-    if (!(await ask.native(detail))) return false
-    shown = detail
+    const review = settingsWriteReview(changes, current)
+    if (review === null || review.fingerprint === shown) return true
+    if (!(await ('window' in review ? ask.window(review.window) : ask.native(review.native)))) {
+      return false
+    }
+    shown = review.fingerprint
   }
-  return settingsConsentDetail(rest, current) === shown
+  const review = settingsWriteReview(changes, current)
+  return review === null || review.fingerprint === shown
 }

@@ -22,10 +22,7 @@ import { getProjectRoot } from '../services/workspace.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import { resolveThreadExecutionContext } from '../services/thread-execution-context.ts'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
-import {
-  hostToolingConfirmation,
-  unsandboxedHostApprovals,
-} from '../services/high-risk-confirmations.ts'
+import { hostToolingConfirmation } from '../services/high-risk-confirmations.ts'
 
 async function confirmAppleHostAction(
   sender: WebContents,
@@ -34,9 +31,7 @@ async function confirmAppleHostAction(
   action: string,
 ): Promise<void> {
   const root = await realpath((await resolveThreadExecutionContext(projectId, threadId)).root)
-  const ask = (): Promise<boolean> =>
-    confirmHighRiskAction(sender, hostToolingConfirmation('apple', action, root))
-  if (!(await unsandboxedHostApprovals.confirm('apple-tooling', root, ask)))
+  if (!(await confirmHighRiskAction(sender, hostToolingConfirmation('apple', action, root))))
     throw new Error('Apple Development operation was not confirmed')
   if ((await realpath((await resolveThreadExecutionContext(projectId, threadId)).root)) !== root) {
     throw new Error('The Apple Development checkout changed during confirmation')

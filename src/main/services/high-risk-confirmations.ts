@@ -170,25 +170,22 @@ export function userMcpServerConfirmation(
   }
 }
 
-/** A terminal PTY is outside the sandbox; asked once per folder until Copse quits. */
+/** Consent covers this terminal launch, not later requests. */
 export function unsandboxedTerminalConfirmation(
   root: string,
-  options: { warning?: string | undefined; remembered?: boolean } = {},
+  warning?: string,
 ): HighRiskConfirmation {
   const rows: HighRiskConfirmRow[] = [{ label: 'Folder', value: root }]
-  if (options.warning) rows.push({ label: 'Warning', value: options.warning })
+  if (warning) rows.push({ label: 'Warning', value: warning })
   return {
     title: 'Open a terminal outside the sandbox?',
-    summary:
-      options.remembered === false
-        ? 'Commands in this terminal run with your full account access.'
-        : 'Commands in this terminal run with your full account access. Copse asks once per folder until you quit.',
+    summary: 'Commands in this terminal run with your full account access.',
     rows,
     approveLabel: 'Open terminal',
   }
 }
 
-/** Build tooling runs project scripts outside the sandbox; asked once per checkout per run. */
+/** Build tooling runs project scripts outside the sandbox; asked for each operation. */
 export function hostToolingConfirmation(
   tool: 'app' | 'apple',
   action: string,
@@ -197,8 +194,7 @@ export function hostToolingConfirmation(
   return {
     title:
       tool === 'apple' ? 'Run Xcode outside the sandbox?' : 'Run app tooling outside the sandbox?',
-    summary:
-      'Project build scripts may run with your full account access. Copse asks once per checkout until you quit.',
+    summary: 'Project build scripts may run with your full account access.',
     rows: [
       { label: 'Action', value: action },
       { label: 'Checkout', value: root },
@@ -413,26 +409,3 @@ export function mobileControlConfirmation(
     approveLabel: 'Allow control',
   }
 }
-
-/** Remembers which once-per-run questions were already answered yes. */
-export class OncePerRun {
-  private readonly approved = new Set<string>()
-
-  has(scope: string, key: string): boolean {
-    return this.approved.has(`${scope}\0${key}`)
-  }
-
-  add(scope: string, key: string): void {
-    this.approved.add(`${scope}\0${key}`)
-  }
-
-  /** Ask unless already answered yes this run; a yes is remembered. */
-  async confirm(scope: string, key: string, ask: () => Promise<boolean>): Promise<boolean> {
-    if (this.has(scope, key)) return true
-    if (!(await ask())) return false
-    this.add(scope, key)
-    return true
-  }
-}
-
-export const unsandboxedHostApprovals = new OncePerRun()
