@@ -1,7 +1,7 @@
 import { after, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -36,6 +36,75 @@ import {
 
 const execFileAsync = promisify(execFile)
 const E2E = process.env['COPSE_MACHINE_E2E'] === '1'
+
+// The carry-in code creates a self-contained checkout on the worker. Also
+// exercise a linked checkout: R10 uses one at home, and a recovery importer
+// must distinguish a worktree copy from a complete Git repository.
+const recoveryRoot = '/home/copse/.copse/stopped-worker-fixture'
+const seedRecovery = `
+  set -eu
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  mkdir -p '${recoveryRoot}'
+  cd '${recoveryRoot}'
+  git init -q -b main repo
+  git -C repo config user.name 'Copse test'
+  git -C repo config user.email copse-test@example.invalid
+  git -C repo commit -qm base --allow-empty
+  git -C repo worktree add -qb linked ../linked
+  for checkout in repo linked; do
+    printf 'machine-only %s\\n' "$checkout" > "$checkout/committed.txt"
+    git -C "$checkout" add committed.txt
+    git -C "$checkout" commit -qm machine-only
+    git -C "$checkout" rev-parse HEAD
+    printf 'staged\\n' > "$checkout/edit.txt"
+    git -C "$checkout" add edit.txt
+    printf 'unstaged\\n' >> "$checkout/edit.txt"
+    printf 'untracked\\n' > "$checkout/untracked.txt"
+  done
+`
+
+async function gitEvidence(root: string, ...args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-C', root, ...args], {
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+  })
+  return stdout.trim()
+}
+
+async function verifyStoppedWorkerCopy(
+  worker: string,
+  scratch: string,
+  heads: string,
+): Promise<void> {
+  const destination = join(scratch, 'recovered')
+  const localEdit = join(scratch, 'local-edit.txt')
+  writeFileSync(localEdit, 'a local edit to keep\n')
+  await execFileAsync('docker', ['cp', `${worker}:${recoveryRoot}`, destination])
+
+  // With no shared object store, the linked worktree cannot even resolve HEAD.
+  const filesOnly = join(scratch, 'files-only')
+  cpSync(join(destination, 'linked'), filesOnly, { recursive: true })
+  await assert.rejects(gitEvidence(filesOnly, 'rev-parse', 'HEAD'), { code: 128 })
+
+  const root = join(destination, 'repo')
+  const linked = join(destination, 'linked')
+  await gitEvidence(root, 'worktree', 'repair', linked)
+  assert.equal(
+    await gitEvidence(linked, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
+    await gitEvidence(root, 'rev-parse', '--absolute-git-dir'),
+  )
+  const copiedHeads: string[] = []
+  for (const checkout of ['repo', 'linked']) {
+    const path = join(destination, checkout)
+    copiedHeads.push(await gitEvidence(path, 'rev-parse', 'HEAD'))
+    assert.equal(await gitEvidence(path, 'show', 'HEAD:committed.txt'), `machine-only ${checkout}`)
+    assert.equal(await gitEvidence(path, 'show', ':edit.txt'), 'staged')
+    assert.equal(readFileSync(join(path, 'edit.txt'), 'utf8'), 'staged\nunstaged\n')
+    assert.equal(readFileSync(join(path, 'untracked.txt'), 'utf8'), 'untracked\n')
+    assert.equal(await gitEvidence(path, 'status', '--porcelain'), 'AM edit.txt\n?? untracked.txt')
+  }
+  assert.equal(copiedHeads.join('\n'), heads)
+  assert.equal(readFileSync(localEdit, 'utf8'), 'a local edit to keep\n')
+}
 
 describe('a Copse machine on Docker', { skip: !E2E }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'copse-machine-e2e-'))
@@ -184,15 +253,23 @@ describe('a Copse machine on Docker', { skip: !E2E }, () => {
         worker,
       ])
       assert.ok(env.includes(`COPSE_ENDS_AT=${String(record.endsAt)}`), env)
+      const heads = await ssh(host, seedRecovery)
+      assert.match(heads, /^[0-9a-f]{40}\n[0-9a-f]{40}$/)
       await execFileAsync('docker', ['exec', worker, 'kill', '-TERM', '1'])
       await execFileAsync('docker', ['wait', worker])
-      const { stdout: after } = await execFileAsync('docker', [
-        'inspect',
-        '--format',
-        '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}',
-        worker,
-      ])
-      assert.equal(after.trim(), 'exited 0 0')
+      const workerState = async (): Promise<string> => {
+        const { stdout } = await execFileAsync('docker', [
+          'inspect',
+          '--format',
+          '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{.State.StartedAt}} {{.State.FinishedAt}}',
+          worker,
+        ])
+        return stdout.trim()
+      }
+      const stopped = await workerState()
+      assert.match(stopped, /^exited 0 0 /)
+      await verifyStoppedWorkerCopy(worker, dir, heads)
+      assert.equal(await workerState(), stopped, 'extracting the fixture never starts the worker')
       // The app sees that the machine stopped itself.
       const [shown] = await machines.status()
       assert.equal(shown?.state, 'stopped')
