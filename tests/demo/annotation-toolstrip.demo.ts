@@ -164,6 +164,9 @@ describe('annotation tool strip', () => {
         const strip = await readStrip(3)
         assert.equal(strip.rows, 1)
         assert.equal(await readActions(), true)
+        if (width === 239 && scale === '1.5') {
+          await saveElementScreenshot(selector, 'annotation-toolstrip-compact-fit.png')
+        }
       }
     }
   })
