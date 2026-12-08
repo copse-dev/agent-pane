@@ -180,6 +180,21 @@ describe('runTurnWorker', () => {
     assert.equal((await loadThreadMessages('p1', 't8')).length, 2, 'nothing was added')
   })
 
+  it('tells the running turn a send-now, unless a Stop came too', () => {
+    const control = new TurnControl()
+    const heard: Array<string | undefined> = []
+    control.bind({
+      onAttach: () => undefined,
+      onStop: (reason) => heard.push(reason),
+    })
+    control.handleStop('send_now')
+    assert.equal(control.stopReason, 'send_now')
+    control.handleStop()
+    control.handleStop('send_now')
+    assert.equal(control.stopReason, undefined)
+    assert.deepEqual(heard, ['send_now', undefined, undefined])
+  })
+
   it('does nothing for a thread that finished', async () => {
     await saveProjectThread('p1', cutOff('t4', { status: 'idle' }))
     const outcome = await runTurnWorker(

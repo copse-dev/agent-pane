@@ -66,7 +66,7 @@ export interface TurnWorkerServer {
 /** Serve `path` until closed. Each `attach` gets a reply through `onAttach`. */
 export async function serveTurnWorker(
   path: string,
-  handlers: { onAttach: () => void; onStop: () => void },
+  handlers: { onAttach: () => void; onStop: (reason?: 'send_now') => void },
 ): Promise<TurnWorkerServer> {
   const server = await serveLocalLine<AppToWorker, WorkerToApp>(
     path,
@@ -77,7 +77,7 @@ export async function serveTurnWorker(
         client.join()
         handlers.onAttach()
       } else {
-        handlers.onStop()
+        handlers.onStop(message.reason)
       }
     },
   )
