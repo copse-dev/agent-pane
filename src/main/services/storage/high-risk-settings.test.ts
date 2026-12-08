@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  maskSecret,
   confirmHighRiskSettingChanges,
   confirmSettingsWrite,
   highRiskSettingRows,
@@ -481,5 +482,20 @@ describe('a model-category ACP option', () => {
       ),
       [{ label: 'Model for “Claude”', value: 'b', previous: 'a' }],
     )
+  })
+})
+
+describe('maskSecret', () => {
+  it('hides credentials by name, by value, and inside a URL', () => {
+    assert.equal(maskSecret('API_KEY', 'sk-1234567890'), '••••7890')
+    assert.equal(maskSecret('DB_PASS', 'hunter2'), '••••')
+    assert.equal(maskSecret('AUTH', 'abcdefghijk'), '••••hijk')
+    assert.equal(maskSecret('HEADER', 'Bearer abcdefghijkl'), '••••ijkl')
+    assert.equal(
+      maskSecret('DATABASE_URL', 'postgres://alice:password123@db.example/app'),
+      'postgres://alice:••••@db.example/app',
+    )
+    assert.equal(maskSecret('DB_URL', 'https://db.example/app'), 'https://db.example/app')
+    assert.equal(maskSecret('PATH', '/usr/bin'), '/usr/bin')
   })
 })
