@@ -407,6 +407,32 @@ export function attachProjectThreadCache(store: AppStore): () => void {
   })
 }
 
+/**
+ * Main rewrote a thread's history on disk (a bring-back from a Copse machine
+ * copied its turns back): drop the transcript held here, so the open thread
+ * reads it again and any other project reloads its list when next shown.
+ */
+export function reloadThreadFromDisk(
+  store: AppStore,
+  api: ApiClient,
+  projectId: string,
+  threadId: string,
+): void {
+  invalidateProjectThreadLoads(api, projectId)
+  residentThreads.delete(projectId)
+  const { activeProjectId, threads } = store.getState()
+  if (activeProjectId !== projectId) return
+  const thread = threads.find((item) => item.id === threadId)
+  // A turn streaming into it holds what disk has and more.
+  if (!thread || thread.messagesLoaded === false || thread.status === 'running') return
+  store.setState({
+    threads: threads.map((item) =>
+      item.id === threadId ? { ...item, messages: [], messagesLoaded: false } : item,
+    ),
+  })
+  store.emit('threads_changed')
+}
+
 /** Refresh main-owned checkout state after cleanup without replacing local edits. */
 export async function refreshProjectThreadWorktrees(
   store: AppStore,

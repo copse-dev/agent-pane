@@ -60,6 +60,7 @@ import {
   removeProject,
   recoverOrphanProject,
   refreshProjectThreadWorktrees,
+  reloadThreadFromDisk,
   relocateProject,
   SIDEBAR_THREADS_PAGE_SIZE,
   switchProject,
@@ -73,6 +74,14 @@ import { hasAutomationDialog, openAutomationDialog } from './automation-dialog.t
 import { ipcErrorMessage } from '../ipc-error-message.ts'
 import { showConfirmDialog } from './confirm-dialog.ts'
 import { showErrorToast, showToast } from './toast.ts'
+import {
+  onThreadPlacementsChange,
+  onThreadReturned,
+  placementLabels,
+  refreshThreadPlacements,
+  threadMachineMenuEntries,
+  threadPlacementOf,
+} from './thread-machine-placement.ts'
 import {
   heldAutomationRuns,
   heldRunsLabel,
@@ -1840,12 +1849,30 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         },
         content,
       )
+      const placement = threadPlacementOf(project.id, thread.id)
+      if (placement !== null) {
+        const labels = placementLabels(placement)
+        chatRow.append(
+          el(
+            'span',
+            {
+              class: 'chat-placement-badge ui-badge',
+              role: 'img',
+              'aria-label': labels.explanation,
+              'data-tooltip': labels.explanation,
+            },
+            labels.badge,
+          ),
+        )
+      }
       chatRow.addEventListener('click', () => {
         if (renaming?.threadId === thread.id) return
         switchProjectThread(store, api, project.id, thread.id)
       })
       const openThreadMenu = (x: number, y: number): void => {
         showContextMenu(x, y, [
+          // A placed thread of another project can still come back from here.
+          ...(canMutate ? [] : threadMachineMenuEntries(api, project, thread, { x, y, canMutate })),
           ...(canMutate
             ? [
                 ...(allowRename
@@ -1887,6 +1914,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                     followUpProjectThread(project.id, thread.id)
                   },
                 },
+                ...threadMachineMenuEntries(api, project, thread, { x, y, canMutate }),
                 {
                   label: 'Archive',
                   onSelect: (): void => {
@@ -1964,7 +1992,8 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             : []),
         ])
       }
-      if (canMutate || scheduleId) {
+      // A placed thread of another project still offers coming back.
+      if (canMutate || scheduleId || placement !== null) {
         chatRow.addEventListener('contextmenu', (e) => {
           e.preventDefault()
           e.stopPropagation()
@@ -3067,8 +3096,15 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
   window.addEventListener('focus', recheckStaleThreadChanges)
   document.addEventListener('visibilitychange', recheckStaleThreadChanges)
+  const refreshPlacements = (): void => {
+    void refreshThreadPlacements(api)
+  }
+  refreshPlacements()
+  window.addEventListener('focus', refreshPlacements)
 
   const unsubs = [
+    // A move main ran on its own (at launch, the sweep) shows as it starts and ends.
+    api.copseMachines.onThreadsChanged(refreshPlacements),
     api.threads.onAutoArchived((event) => {
       archivedThreads.invalidate()
       invalidateProjectThreadLoads(api, event.projectId)
@@ -3095,6 +3131,11 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       void archiveProjectThread(projectId, threadId)
     }),
     unsubWorkingTree,
+    onThreadPlacementsChange(render),
+    // A bring-back copies the machine's turns into the history on disk.
+    onThreadReturned(({ projectId, threadId }) => {
+      reloadThreadFromDisk(store, api, projectId, threadId)
+    }),
     store.on('projects_changed', render),
     store.select(
       (s) => s.sidebarProjectFilterId,
@@ -3191,6 +3232,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     threadChangeTimer = null
     window.removeEventListener('focus', recheckStaleThreadChanges)
     document.removeEventListener('visibilitychange', recheckStaleThreadChanges)
+    window.removeEventListener('focus', refreshPlacements)
     threadChangeCache.clear()
     threadChangeInFlight.clear()
     orphanScanGeneration += 1

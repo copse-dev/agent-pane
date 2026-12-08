@@ -21,6 +21,7 @@ import { acquireWriterLease } from '@copse/thread-store/writer-lease.ts'
 import type { SshConnection } from '../ssh-workspace/connection-manager.ts'
 import { FakeSshTransport } from '../ssh-workspace/fake-ssh-transport.ts'
 import { internalGit } from '../security/internal-git-exec.ts'
+import { getSetting, setSetting } from '../storage/settings.ts'
 import { storageSet } from '../storage/storage.ts'
 import { loadAgentHistory, threadDirectoryPath } from '../thread-store.ts'
 import { pullThreadMirror } from './ssh-worker-seed.ts'
@@ -169,6 +170,37 @@ function readJson(path: string): Record<string, unknown> {
   assert.ok(isRecord(value))
   return value
 }
+
+describe('which models a thread moves with, as main reads them', () => {
+  it('refuses a thread on a model only this computer runs, its own or the default', async () => {
+    const deps = handOff(node('home-models'), join(scratch, 'unused'))
+    const dir = threadDirectoryPath('p1', 'models')
+    const withModel = (model?: string): void => {
+      writeAll(dir, {
+        'meta.json': meta('models', {
+          worktree: { path: '/w', branch: 'b' },
+          ...(model === undefined ? {} : { model }),
+        }),
+      })
+    }
+    const before = getSetting<string>('model', '')
+    try {
+      withModel('chatgpt-plan:acct#gpt')
+      assert.match((await deps.cannotMove('p1', 'models')) ?? '', /cannot move.*ChatGPT plan/)
+      withModel('plugin-model:acme:model')
+      assert.match((await deps.cannotMove('p1', 'models')) ?? '', /cannot move.*plugin/)
+      // A thread with no model of its own runs on the default.
+      withModel()
+      await setSetting('model', 'chatgpt-plan:acct#gpt')
+      assert.match((await deps.cannotMove('p1', 'models')) ?? '', /ChatGPT plan/)
+      await setSetting('model', 'claude-sonnet-4-6')
+      assert.equal(await deps.cannotMove('p1', 'models'), null)
+    } finally {
+      await setSetting('model', before)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('a thread on a machine stand-in, through the real scripts', () => {
   it('moves out and back; nothing the machine sets of the laptop’s state comes back', async () => {

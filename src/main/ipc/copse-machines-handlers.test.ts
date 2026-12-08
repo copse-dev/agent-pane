@@ -16,8 +16,8 @@ import {
   localProject,
   SWEEP_EVERY_MS,
   type CopseMachineConfirmation,
-  type CopseMachinesHandlers,
   type CopseMachineThreadDependencies,
+  type CopseMachinesHandlers,
   type CopseMachinesService,
 } from './copse-machines-handlers.ts'
 
@@ -65,6 +65,8 @@ interface Setup {
   records?: MachineRecord[]
   sweepFails?: boolean
   orphansFail?: boolean
+  threads?: CopseMachineThreadDependencies
+  now?: number
   /** Threads placed on machines, for handlers given the hand-off. */
   placed?: ThreadPlacement[]
   /** Runs while the native dialog is open, as another window's IPC could. */
@@ -156,7 +158,7 @@ function setup(options: Setup = {}): {
   const placed = options.placed
   const threads: CopseMachineThreadDependencies | undefined =
     placed === undefined
-      ? undefined
+      ? options.threads
       : {
           handOff: () => null,
           busyHere: () => false,
@@ -168,6 +170,8 @@ function setup(options: Setup = {}): {
           takeNotices: () => Promise.resolve([]),
           threadTitle: () => Promise.resolve(null),
           log: () => undefined,
+          moveConsents: () => [],
+          updateMoveConsents: () => Promise.resolve(),
         }
   const handlers = createCopseMachinesHandlers<string>({
     enabled: () => enabled,
@@ -179,6 +183,7 @@ function setup(options: Setup = {}): {
       return Promise.resolve(options.confirm ?? true)
     },
     ...(threads === undefined ? {} : { threads }),
+    ...(options.now === undefined ? {} : { now: (): number => options.now ?? 0 }),
   })
   return {
     handlers,
@@ -586,16 +591,25 @@ describe('moving threads to a machine and back (R10)', () => {
   }
 
   function threadSetup(
-    options: { enabled?: boolean; running?: boolean; confirm?: boolean; busy?: boolean } = {},
+    options: {
+      enabled?: boolean
+      running?: boolean
+      confirm?: boolean
+      busy?: boolean
+      cannot?: string
+      records?: MachineRecord[]
+      now?: number
+    } = {},
   ): {
     handlers: CopseMachinesHandlers<string>
     calls: string[]
-    asked: CopseMachineConfirmation[]
+    asked: Array<{ sender: string; options: CopseMachineConfirmation }>
     placements: ThreadPlacement[]
+    consents: string[]
   } {
-    const calls: string[] = []
-    const asked: CopseMachineConfirmation[] = []
     const placements: ThreadPlacement[] = [PLACED]
+    const consents: string[] = []
+    let calls: string[] = []
     const notices: ThreadHandOffNotice[] = [
       { projectId: 'here', threadId: 't1', text: 'Brought back.', at: 1 },
       { projectId: 'here', threadId: 't9', text: 'Let go.', at: 2 },
@@ -609,17 +623,13 @@ describe('moving threads to a machine and back (R10)', () => {
         calls.push(`back:${projectId}:${threadId}`)
         return Promise.resolve({ ok: true })
       },
+      whyNot: () => Promise.resolve(options.cannot ?? null),
     }
-    const handlers = createCopseMachinesHandlers<string>({
-      enabled: () => options.enabled ?? true,
-      service: () => {
-        throw new Error('not used')
-      },
-      dockerReachable: () => Promise.resolve(true),
-      confirm: (_sender, confirmation) => {
-        asked.push(confirmation)
-        return Promise.resolve(options.confirm ?? true)
-      },
+    const made = setup({
+      enabled: options.enabled ?? true,
+      confirm: options.confirm ?? true,
+      records: options.records ?? [RECORD],
+      now: options.now ?? 1_000_000,
       threads: {
         handOff: () => (options.running === false ? null : runner),
         busyHere: () => options.busy === true,
@@ -631,6 +641,11 @@ describe('moving threads to a machine and back (R10)', () => {
         forget: (projectId, threadId): Promise<void> => {
           calls.push(`forget:${projectId}:${threadId}`)
           placements.splice(0, placements.length)
+          return Promise.resolve()
+        },
+        moveConsents: () => consents,
+        updateMoveConsents: (update): Promise<void> => {
+          consents.splice(0, consents.length, ...update(consents))
           return Promise.resolve()
         },
         unpark: (placed): Promise<string | null> => {
@@ -646,7 +661,14 @@ describe('moving threads to a machine and back (R10)', () => {
         log: () => undefined,
       },
     })
-    return { handlers, calls, asked, placements }
+    calls = made.calls
+    return {
+      handlers: made.handlers,
+      calls,
+      asked: made.asked,
+      placements,
+      consents,
+    }
   }
 
   it('lists placed threads with the switch off, saying which are coming back', () => {
@@ -658,9 +680,12 @@ describe('moving threads to a machine and back (R10)', () => {
         hostId: 'copse-machine-abcd1234',
         placedAt: 5,
         comingBack: true,
+        machine: { id: ID, state: 'running' },
         handing: true,
       },
     ])
+    const gone = threadSetup({ records: [] })
+    assert.equal(gone.handlers.threadPlacements()[0]?.machine, null)
   })
 
   it('gives the window each notice kept for a thread once, with its title, with the switch off too', async () => {
@@ -694,17 +719,73 @@ describe('moving threads to a machine and back (R10)', () => {
     assert.deepEqual(off.calls, [])
   })
 
-  it('asks natively before a thread’s code goes to a machine', async () => {
+  it('asks natively before the first move to each machine, and again after its teardown', async () => {
     const declined = threadSetup({ confirm: false })
-    assert.deepEqual(
-      await declined.handlers.moveThread('win', 'here', 't2', 'copse-machine-abcd1234'),
-      {
-        ok: false,
-        error: 'declined',
-      },
-    )
+    assert.deepEqual(await declined.handlers.moveThread('win', 'here', 't2', RECORD.hostId), {
+      ok: false,
+      error: 'declined',
+    })
     assert.deepEqual(declined.calls, [])
-    assert.match(declined.asked[0]?.detail ?? '', /uncommitted changes/)
+    assert.deepEqual(declined.consents, [])
+
+    const { handlers, calls, asked, consents } = threadSetup()
+    assert.equal((await handlers.moveThread('win', 'here', 't2', RECORD.hostId)).ok, true)
+    assert.equal(asked.length, 1)
+    assert.match(
+      asked[0]?.options.detail ?? '',
+      /branch with all of its history, its uncommitted changes \(set aside/,
+    )
+    assert.deepEqual(consents, [`${RECORD.hostId}@${String(RECORD.createdAt)}`])
+    // Asked once per machine.
+    assert.equal((await handlers.moveThread('win', 'here', 't3', RECORD.hostId)).ok, true)
+    assert.equal(asked.length, 1)
+    // Torn down: the consent goes with it.
+    assert.equal((await handlers.teardown('win', ID)).ok, true)
+    assert.deepEqual(consents, [])
+    assert.deepEqual(calls, [
+      `move:here:t2:${RECORD.hostId}`,
+      `move:here:t3:${RECORD.hostId}`,
+      `teardown:${ID}`,
+    ])
+  })
+
+  it('names a Scaleway machine as a cloud server in the ask', async () => {
+    const cloud = threadSetup({ records: [{ ...SCALEWAY_RECORD, state: 'running' }] })
+    assert.equal(
+      (await cloud.handlers.moveThread('win', 'here', 't2', SCALEWAY_RECORD.hostId)).ok,
+      true,
+    )
+    assert.match(
+      cloud.asked[0]?.options.detail ?? '',
+      /cloud server in your Scaleway account \(fr-par-2\)/,
+    )
+  })
+
+  it('refuses before asking: a thread that cannot move, a stopped machine, one ending soon, hosts off', async () => {
+    const cases = [
+      threadSetup({ cannot: 'A side chat stays with its thread.' }),
+      threadSetup({ records: [{ ...RECORD, state: 'stopped' }] }),
+      threadSetup({ now: RECORD.endsAt - 30 * 60_000 }),
+      threadSetup({ running: false }),
+      threadSetup({ records: [] }),
+    ]
+    for (const each of cases) {
+      const result = await each.handlers.moveThread('win', 'here', 't2', RECORD.hostId)
+      assert.equal(result.ok, false)
+      assert.deepEqual(each.asked, [])
+      assert.deepEqual(each.calls, [])
+    }
+    const off = await threadSetup({ running: false }).handlers.moveThread(
+      'win',
+      'here',
+      't2',
+      RECORD.hostId,
+    )
+    assert.ok(!off.ok)
+    assert.match(
+      off.error,
+      /Run each turn in a background process.*Run an SSH project’s turns on its host.*relaunch/,
+    )
   })
 
   it('brings back with the switch off, and says how out when the hosts are not running', async () => {

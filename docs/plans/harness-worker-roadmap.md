@@ -1101,9 +1101,7 @@ Rules every step keeps:
    - **IPC.** In `createCopseMachinesHandlers`: `copse-machines:move-thread` (behind the
      machines switch), `:bring-thread-back`, `:let-thread-go`, `:thread-placements` and
      `:take-thread-notices` (all work with the switch off, so a thread is never stranded).
-     Each move asks natively (added with step 2, since code moves); remembering the answer
-     per machine waits for step 3's menu, and nothing in the window offers a move before
-     then.
+     The per-machine consent to move is asked there too (step 3).
 
 2. **The checkout travels.** The machine has no clone, and its egress may not reach the
    repository. Moving out carries the thread's worktree in as a git bundle, the container
@@ -1169,9 +1167,9 @@ Rules every step keeps:
      between parking and recording) goes back into its worktree when that is still as
      parked, else it is logged and kept. Deleting a placed thread logs where its parked
      changes are kept.
-   - **Consent.** Differs from the plan's rule: until step 3, every move asks natively,
-     naming the project and saying the branch's history and uncommitted changes go to
-     the machine; it is not remembered per machine yet.
+   - **Consent.** Built with this step as a native ask on every move; step 3 replaced it
+     with the plan's rule, asked the first time a thread moves to each machine and
+     remembered (see step 3's _As built_).
    - **Not done.** Staged changes come back unstaged (the snapshot carries one tree). The
      bundle travels as one base64 string, which the 256 MB cap keeps inside Node's
      string limit; streaming it is left for later.
@@ -1195,6 +1193,53 @@ Rules every step keeps:
    what stayed behind: the machine's turns since the last copy back, and its commits and
    uncommitted changes since the move out. A thread whose machine is merely stopped stays
    placed and offers resuming the machine as well as letting go.
+
+   _As built:_ `renderer/views/thread-machine-placement.ts` keeps the placements and the
+   machines switch for the sidebar and the composer, read again on focus, on a settings
+   change and after each move. Each placement says whether it is coming back and the
+   machine's recorded state (null once Copse has no such machine).
+   - **Consent.** `copse-machines:move-thread` asks natively the first time a thread moves
+     to each machine (`moveConsentPrompt`): it names the machine (a cloud server in the
+     user's Scaleway account and its zone, or a Docker container here) and says the
+     thread's branch, uncommitted changes and history are copied there. Yes is kept under
+     `copseMachineMoveConsents` by the machine's host and creation time; tearing it down
+     drops it, and a machine gone otherwise drops out at the next ask. Everything that can
+     refuse (switch, background turns, local project, machine running with more than an
+     hour left, `whyNotMoveThread`) is checked before the ask.
+   - **Menu.** "Move to machine…" is offered for a thread of the active local project with
+     machines on, greyed with the reason `whyThreadCannotMove` (now in
+     `shared/thread-movable.ts`, so main and the menu share it) gives from the window's copy
+     of the thread, or while its turn runs; main still checks agent sessions and container
+     runs the window cannot see. Its sub-menu lists running machines with more than an
+     hour left (one already holding a thread of the project greyed), and says so when there
+     are none, or when background turns are off (`threadsMove` in the view). A placed
+     thread, of any project and with machines off too, offers "Bring back to this
+     computer", "Start the machine" when its machine is stopped, and "Let go of the
+     machine…" when the machine is gone, not running, or a bring-back this session could
+     not reach it. A move or bring-back keeps its progress toast up to 15 minutes and
+     adds main's notice to the result. While a move, bring-back or let-go of the thread
+     runs, from this menu or in main (the placements' `handing`), its entries are greyed
+     "Moving…". A read of the placements asked for while one is under way (a hand that
+     ended meanwhile) runs once more after it, so the menu never stays "Moving…".
+   - **Models.** The move is greyed, and refused in main before the user is asked, for a
+     thread whose model (its own, or the default) only this computer runs: a ChatGPT
+     plan's, a plugin's, or a remote agent (`whyModelCannotMove`). Main asks the reached
+     machine's worker about the rest (a coding agent it cannot host, a plugin runtime that
+     is on) before anything is copied.
+   - **Notices.** The window takes the notices main kept for threads
+     (`copse-machines:take-thread-notices`) whenever it reads the placements (at start,
+     on focus, after each move) and after Tear down in Settings, and shows each once as a
+     toast naming the thread: where the machine's work went (`copse-from-machine/<t>`),
+     where parked changes are kept (`refs/copse/parked/<t>`), and what stayed in the
+     machine's folder. With the window in front, main tells it to look now instead of
+     raising a system notification, so a notice shows once.
+   - **Where it runs.** A placed thread's row has a "Machine" badge and the composer a "Runs
+     on a Copse machine" chip; a thread coming back shows "Coming back" in both. Both use
+     `.ui-badge`, with the explanation in `aria-label` and a tooltip; the chip gives way
+     with an ellipsis in a compact footer. `tests/e2e/thread-machine-placement.e2e.ts`
+     seeds placements and screenshots the badge, the chip (also compact) and the menus.
+   - Tear down no longer brings threads back from the renderer first: main does it after
+     the native ask (step 1).
 
 4. **Exit gate.** On a Docker machine (`COPSE_MACHINE_E2E`): a local thread with a commit
    and an uncommitted change moves to the machine; a turn there makes a commit; the thread

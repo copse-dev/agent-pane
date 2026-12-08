@@ -9,9 +9,9 @@ import {
   letThreadGo,
   moveThreadToHost,
   onThreadHandsChanged,
-  whyThreadCannotMove,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
+import { whyThreadCannotMove } from '@shared/thread-movable.ts'
 import { CheckoutCarryRefused } from './thread-checkout-carry.ts'
 import type { ThreadPlacement } from './thread-placements.ts'
 
