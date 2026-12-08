@@ -501,6 +501,14 @@ describe('carrying a thread’s checkout to a machine and back', () => {
       /"conv\/show" is a file this checkout’s configuration loads or runs/,
     ],
     [
+      'diff-command',
+      (here): void => {
+        git(here, 'config', 'diff.probe.command', './tools/diffdriver')
+      },
+      'tools/diffdriver',
+      /"tools\/diffdriver" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
       'linked-folder',
       (here): void => {
         write(here, 'real/.keep', '')

@@ -57,6 +57,7 @@ import {
   addedRemoteNames,
   changedExecutableGitConfigKeys,
   executableGitConfigEntries,
+  isInertGitConfigEntry,
   parseGitConfigList,
   remoteNames,
   type GitConfigEntry,
@@ -573,8 +574,9 @@ async function derivedGitTargets(
     if (state.kind !== 'file' || state.bytes === null) refuse('unreadable included configuration')
     bytes -= state.bytes.length
     if (bytes < 0) refuse('configuration byte limit exceeded')
-    const keys = programs ? GIT_KEYS_WITH_PROGRAMS : GIT_KEYS_WITH_PATHS
-    if (!keys.test(state.bytes.toString('latin1'))) return
+    // With programs, every file is read: which keys run a program is decided
+    // by the config policy's allowlist, which no quick text match can stand in for.
+    if (!programs && !GIT_KEYS_WITH_PATHS.test(state.bytes.toString('latin1'))) return
     const entries = await gitConfigOf(canonical, state)
     if (entries === null) refuse('unreadable included configuration')
     visiting.add(canonical)
@@ -601,7 +603,7 @@ async function derivedGitTargets(
           if (canonicalHooks !== hooks) {
             targets.push({ path: canonicalHooks, comparator: 'bytes', tree: true })
           }
-        } else if (programs && runsProgram(key)) {
+        } else if (programs && !isInertGitConfigEntry(entry)) {
           for (const path of programPaths(entry.value, checkout))
             targets.push({ path, comparator: 'bytes', tree: false })
         }
@@ -615,33 +617,6 @@ async function derivedGitTargets(
 }
 
 const GIT_KEYS_WITH_PATHS = /include|hookspath|worktree|bare/i
-const GIT_KEYS_WITH_PROGRAMS =
-  /include|hookspath|worktree|bare|fsmonitor|sshcommand|pager|editor|helper|alias|textconv|driver|program|askpass|external|cmd|gitproxy|uploadpack|receivepack/i
-
-/** Git keys whose value is a program, or a command line, Git runs. */
-function runsProgram(key: string): boolean {
-  return (
-    [
-      'core.fsmonitor',
-      'core.sshcommand',
-      'core.pager',
-      'core.editor',
-      'core.askpass',
-      'core.gitproxy',
-      'credential.helper',
-      'diff.external',
-      'sequence.editor',
-    ].includes(key) ||
-    (key.startsWith('gpg.') && key.endsWith('.program')) ||
-    ((key.startsWith('difftool.') || key.startsWith('mergetool.')) && key.endsWith('.cmd')) ||
-    (key.startsWith('remote.') && (key.endsWith('.uploadpack') || key.endsWith('.receivepack'))) ||
-    key.startsWith('alias.') ||
-    (key.startsWith('credential.') && key.endsWith('.helper')) ||
-    (key.startsWith('pager.') && key !== 'pager.') ||
-    (key.startsWith('diff.') && key.endsWith('.textconv')) ||
-    (key.startsWith('merge.') && key.endsWith('.driver'))
-  )
-}
 
 /**
  * The files a program-valued Git setting names by path: each word with a
@@ -861,9 +836,9 @@ async function candidateTargets(
  * The paths in `root` this checkout's own configuration loads or runs, as the
  * guard derives them for a run: the fixed agent and hook files and folders,
  * plus what its `.envrc` loads and what its Git config includes or names as
- * hooks. Beyond a run's, also the files program-valued Git settings
- * (`core.fsmonitor`, `alias.*`, `gpg.program`, `diff.*.textconv` …) name
- * by path. Each
+ * hooks. Beyond a run's, also the files named by path in any Git setting
+ * the config policy does not list as inert (`core.fsmonitor`, `alias.*`,
+ * `gpg.program`, `diff.*.textconv`, `diff.*.command` …). Each
  * also as it resolves through symlinks, a missing one through its nearest
  * existing folder. `tree` marks a folder whose whole contents count. Throws
  * when the Git configuration cannot be inventoried in full.
