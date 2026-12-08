@@ -115,9 +115,14 @@ export async function unparkPlacement(placed: ThreadPlacement): Promise<string |
   try {
     await unparkChanges(placed.checkout, placed.threadId)
   } catch (error) {
-    if (!(error instanceof CheckoutCarryRefused)) throw error
-    await settlePark(placed.projectId, placed.threadId)
-    return error.message
+    if (error instanceof CheckoutCarryRefused) {
+      await settlePark(placed.projectId, placed.threadId)
+      return error.message
+    }
+    // Git could not look: note the park again, so the next launch looks for
+    // the changes once the placement is gone.
+    await recordPendingPark(placed.projectId, placed.threadId)
+    return `Your uncommitted changes from before the move could not be looked for just now. They stay under ${parkedRef(placed.threadId)}, and Copse looks for them again when it next starts.`
   }
   await settlePark(placed.projectId, placed.threadId)
   return null

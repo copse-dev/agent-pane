@@ -37,7 +37,11 @@ import {
   oneHandAtATime,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
-import { restoreOrphanedParks, sshThreadHandOffDependencies } from './thread-hand-off-host.ts'
+import {
+  restoreOrphanedParks,
+  sshThreadHandOffDependencies,
+  unparkPlacement,
+} from './thread-hand-off-host.ts'
 import { packCheckout } from './thread-checkout-carry.ts'
 import {
   historyFromMachine,
@@ -518,6 +522,18 @@ describe('parks a move left at launch', () => {
     assert.equal(git(here, 'for-each-ref', 'refs/copse'), '')
     assert.deepEqual(pendingParks(), [])
     assert.deepEqual(lines, ['[hand-off] t7: took back the changes a move left parked'])
+  })
+
+  it('notes the park again when Git cannot look for it at let-go, so a launch looks again', async () => {
+    storageSet(THREAD_PARKS_KEY, [])
+    const here = worktree('let-go-unreadable')
+    const { carried } = await packCheckout(here, 't12')
+    const notice = await unparkPlacement({
+      ...placementOf('t12'),
+      checkout: { ...carried, workspace: join(here, 'gone'), parked: carried.base },
+    })
+    assert.match(notice ?? '', /refs\/copse\/parked\/t12/)
+    assert.deepEqual(pendingParks(), [{ projectId: 'p1', threadId: 't12' }])
   })
 
   it('forgets a noted park once it has a placement, or once nothing is left parked', async () => {
