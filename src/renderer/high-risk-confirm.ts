@@ -1,5 +1,8 @@
 import './styles/high-risk-confirm.css'
-import type { HighRiskConfirmation } from '@shared/high-risk-confirm.ts'
+import {
+  HIGH_RISK_CONFIRM_SETTLE_MS,
+  type HighRiskConfirmation,
+} from '@shared/high-risk-confirm.ts'
 
 declare global {
   interface Window {
@@ -26,7 +29,7 @@ const shell = document.querySelector<HTMLElement>('.hrc')
 
 let answered = false
 function answer(approved: boolean): void {
-  if (answered) return
+  if (answered || (approved && approve.disabled)) return
   answered = true
   approve.disabled = true
   deny.disabled = true
@@ -60,20 +63,33 @@ function render(confirmation: HighRiskConfirmation): void {
   }
   // Size the window to the content, so a one-line question stays small.
   requestAnimationFrame(() => {
-    void window.highRiskConfirm.resize(Math.ceil(shell?.scrollHeight ?? document.body.scrollHeight))
-    // Cancel is the default: Enter does not approve until the user picks it.
+    // Cancel is the default. Enable approval only after the populated layout
+    // has reached main and had time to settle on screen.
     deny.focus()
+    void window.highRiskConfirm
+      .resize(Math.ceil(shell?.scrollHeight ?? document.body.scrollHeight))
+      .then(() => {
+        window.setTimeout(() => {
+          if (!answered) approve.disabled = false
+        }, HIGH_RISK_CONFIRM_SETTLE_MS)
+      })
+      .catch(() => {
+        answer(false)
+      })
   })
 }
 
-approve.addEventListener('click', () => {
-  answer(true)
+approve.addEventListener('click', (event) => {
+  if (event.isTrusted) answer(true)
 })
 deny.addEventListener('click', () => {
   answer(false)
 })
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') answer(false)
+  if ((event.repeat || event.isComposing) && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault()
+  }
 })
 
 window.highRiskConfirm.onSeed(render)

@@ -88,6 +88,17 @@ describe('highRiskSettingRows', () => {
     )
   })
 
+  it('explains that an omitted sandbox is unconfined for a custom agent', () => {
+    for (const before of [[], [{ ...claude, sandbox: { allowedDomains: ['example.invalid'] } }]]) {
+      const rows = highRiskSettingRows(
+        { registeredAcpAgents: [claude] },
+        stored({ registeredAcpAgents: before }),
+      )
+      const change = rows.find((row) => row.label.startsWith('Sandbox for'))
+      assert.equal(change?.value, 'No sandbox: runs with your full account access')
+    }
+  })
+
   it('asks when a mode config option changes, not a model or reasoning pick', () => {
     const options = [
       { configId: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', choices: [] },
@@ -164,7 +175,13 @@ describe('highRiskSettingRows', () => {
 
   it('shows how a new agent starts', () => {
     const rows = highRiskSettingRows({ registeredAcpAgents: [claude] }, stored({}))
-    assert.deepEqual(rows, [{ label: 'Command for new agent “Claude”', value: 'claude-agent-acp' }])
+    assert.deepEqual(rows, [
+      { label: 'Command for new agent “Claude”', value: 'claude-agent-acp' },
+      {
+        label: 'Sandbox for new agent “Claude”',
+        value: 'No sandbox: runs with your full account access',
+      },
+    ])
   })
 
   it('does not ask when onboarding adds a catalog agent exactly as Copse writes it', () => {

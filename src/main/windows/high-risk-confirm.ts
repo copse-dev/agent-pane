@@ -5,7 +5,9 @@ import { THEME_BACKGROUND } from '@shared/theme.ts'
 import {
   HIGH_RISK_CONFIRM_MAX_ROWS,
   HIGH_RISK_CONFIRM_MAX_VALUE_CHARS,
+  HIGH_RISK_CONFIRM_SETTLE_MS,
   type HighRiskConfirmation,
+  highRiskApprovalReady,
   revealedConfirmation,
 } from '@shared/high-risk-confirm.ts'
 import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
@@ -30,6 +32,7 @@ const MAX_HEIGHT = 560
 
 interface Pending {
   window: BrowserWindow
+  approveAfter: number
   resolve: (approved: boolean) => void
 }
 
@@ -51,13 +54,23 @@ function registerIpc(): void {
   ipcRegistered = true
   ipcMain.handle('high-risk-confirm:answer', (event, approved: unknown) => {
     const pending = pendingFor(event)
-    pending.resolve(z.boolean().parse(approved))
+    const decision = z.boolean().parse(approved)
+    if (
+      decision &&
+      !highRiskApprovalReady(pending.window.isVisible(), pending.approveAfter, performance.now())
+    ) {
+      pending.resolve(false)
+      return
+    }
+    pending.resolve(decision)
   })
   ipcMain.handle('high-risk-confirm:resize', (event, height: unknown) => {
     const pending = pendingFor(event)
     const wanted = z.number().parse(height)
     const clamped = Math.round(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, wanted)))
-    if (!pending.window.isDestroyed()) pending.window.setContentSize(WIDTH, clamped)
+    if (pending.window.isDestroyed()) return
+    pending.window.setContentSize(WIDTH, clamped)
+    pending.approveAfter = performance.now() + HIGH_RISK_CONFIRM_SETTLE_MS
   })
 }
 
@@ -138,7 +151,7 @@ async function showWindow(
       settle(false)
     }
     signal?.addEventListener('abort', onAbort, { once: true })
-    pendingByWindow.set(id, { window, resolve: settle })
+    pendingByWindow.set(id, { window, approveAfter: Infinity, resolve: settle })
     window.once('closed', () => {
       settle(false)
     })

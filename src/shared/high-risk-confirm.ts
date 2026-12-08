@@ -28,6 +28,17 @@ export interface HighRiskConfirmation {
   approveLabel: string
 }
 
+// Ignore affirmative input until the populated dialog has settled.
+export const HIGH_RISK_CONFIRM_SETTLE_MS = 200
+
+export function highRiskApprovalReady(
+  visible: boolean,
+  approveAfter: number,
+  now: number,
+): boolean {
+  return visible && now >= approveAfter
+}
+
 /**
  * Values are never truncated, since the hidden tail of a command is exactly
  * what an attacker would use. Anything past these bounds is refused instead.

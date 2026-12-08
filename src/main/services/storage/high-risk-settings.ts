@@ -9,7 +9,11 @@ import { registeredAcpAgentsSchema } from './settings-writable.ts'
 import { settingsChangeLines, settingsConsentDetail } from './settings-consent.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
 import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
-import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
+import {
+  findAcpCatalogEntry,
+  KNOWN_ACP_AGENTS,
+  type KnownAcpAgent,
+} from '@shared/acp-known-agents.ts'
 import { isAcpTuningCategory } from '@shared/acp.ts'
 
 /**
@@ -96,10 +100,10 @@ function catalogAgent(agent: Record<string, unknown>): KnownAcpAgent | undefined
 }
 
 function sandboxText(value: unknown): string {
-  if (value === undefined) return 'Copse default sandbox'
+  if (value === undefined) return '(no sandbox override)'
   if (value === false) return 'No sandbox: runs with your full account access'
   const sandbox = asRecord(value)
-  if (!sandbox) return 'Copse default sandbox'
+  if (!sandbox) return '(no sandbox override)'
   const lines = [`Network: ${strings(sandbox['allowedDomains']).join(', ') || 'none'}`]
   if (sandbox['allowMacOsKeychain'] === true) lines.push('Keychain: allowed')
   if (sandbox['allowMacOsTrustd'] === true) lines.push('Certificate service: allowed')
@@ -108,6 +112,16 @@ function sandboxText(value: unknown): string {
   const scratch = strings(sandbox['scratchPaths'])
   if (scratch.length > 0) lines.push(`Writable paths: ${scratch.join(', ')}`)
   return lineList(lines)
+}
+
+/** Inheritance means a preset if one exists, not guaranteed confinement. */
+function displayedSandbox(agent: Record<string, unknown>): string {
+  const override = agent['sandbox']
+  if (override !== undefined) return sandboxText(override)
+  const id = agent['id']
+  return typeof id === 'string' && findAcpCatalogEntry(id)?.sandbox
+    ? 'Catalog sandbox when supported and enabled'
+    : 'No sandbox: runs with your full account access'
 }
 
 function agentTitle(agent: Record<string, unknown>): string {
@@ -146,6 +160,7 @@ function acpAgentRows(before: unknown, after: unknown): Rows {
     const agent = asRecord(item)
     if (!agent || typeof agent['id'] !== 'string') continue
     const old = prev.get(agent['id'])
+    const start = rows.length
     const name = agentTitle(agent)
     // A catalog agent's own command line (as onboarding and "Add agent" write
     // it) is Copse's choice, not the renderer's, so it is not asked about.
@@ -164,11 +179,17 @@ function acpAgentRows(before: unknown, after: unknown): Rows {
     ]
     for (const [label, read] of fields) {
       const next = read(agent)
+      const displayed = label === 'Sandbox' ? displayedSandbox(agent) : next
       if (old === undefined) {
         // A new agent: show how it starts, and anything beyond the defaults.
         if (next !== read({}))
           rows.push(
-            row(`${label} for new agent ${name}`, next, undefined, MULTILINE_FIELDS.has(label)),
+            row(
+              `${label} for new agent ${name}`,
+              displayed,
+              undefined,
+              MULTILINE_FIELDS.has(label),
+            ),
           )
         continue
       }
@@ -180,13 +201,16 @@ function acpAgentRows(before: unknown, after: unknown): Rows {
       rows.push(
         row(
           `${label} for ${name}`,
-          next || '(agent default)',
-          was || undefined,
+          displayed || '(agent default)',
+          (label === 'Sandbox' ? displayedSandbox(old) : was) || undefined,
           MULTILINE_FIELDS.has(label),
         ),
       )
     }
     rows.push(...configOptionRows(name, old, agent))
+    if (old === undefined && agent['sandbox'] === undefined && rows.length > start) {
+      rows.push(row(`Sandbox for new agent ${name}`, displayedSandbox(agent)))
+    }
   }
   return rows
 }

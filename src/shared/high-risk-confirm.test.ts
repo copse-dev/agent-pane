@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { lineList, oneLine, revealedConfirmation, revealInvisible } from './high-risk-confirm.ts'
+import {
+  highRiskApprovalReady,
+  lineList,
+  oneLine,
+  revealedConfirmation,
+  revealInvisible,
+} from './high-risk-confirm.ts'
 
 describe('revealInvisible', () => {
   it('shows bidi, zero-width and separator characters, keeping newlines and tabs', () => {
@@ -41,4 +47,11 @@ describe('line breaks', () => {
     assert.equal(shown.rows[1]?.value, 'A=1\nB=two\\nlines')
     assert.equal(oneLine('a\tb'), 'a\\tb')
   })
+})
+
+it('keeps approval unavailable before the populated window settles or when hidden', () => {
+  assert.equal(highRiskApprovalReady(true, Infinity, 10_000), false)
+  assert.equal(highRiskApprovalReady(true, 220, 219), false)
+  assert.equal(highRiskApprovalReady(false, 220, 221), false)
+  assert.equal(highRiskApprovalReady(true, 220, 220), true)
 })
