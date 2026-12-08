@@ -229,10 +229,10 @@
       "ownerRole": "Copse machines and SSH worker maintainer (person assignment pending in #2719)",
       "recordedOn": "2026-12-06",
       "coverage": "The copse-machines workflow's exit-gate job runs it on Linux with Docker (COPSE_MACHINE_E2E=1) after the R8 gate, on every pull request that touches Copse machines, the SSH worker, the hand-off IPC or the thread placement menu, and nightly. thread-hand-off.test.ts, thread-hand-off-host.test.ts, thread-checkout-carry.test.ts and copse-machines-handlers.test.ts cover the hand-off, the checkout carry and the IPC without Docker.",
-        "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
-        "lastVerified": null
-      },
-      {
+      "markers": ["this.skip", "wdio.ci.conf.ts: exclude"],
+      "lastVerified": null
+    },
+    {
       "spec": "tests/e2e/sidecar-reattach.e2e.ts",
       "category": "environment",
       "reason": "The desktop shell's step 6 gate, headless: it starts the sidecar twice, which only `npm run build:servo` emits; the main e2e shards run on the default build, which is asserted to carry no servo artifacts. It runs in the servo-mode workflow instead. It skips itself on any platform but Linux: it finds and checks the profile's processes (turn host, sidecar) through /proc, which macOS lacks, and the shell does not start on Windows.",
