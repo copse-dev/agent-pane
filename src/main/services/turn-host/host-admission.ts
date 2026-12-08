@@ -38,10 +38,11 @@ export function admitted(
       askUser: (prompt, signal): Promise<HostApprovalAnswer> => {
         if (!admits(prompt.threadId, prompt.projectId)) return Promise.reject(refused())
         // What the dialog only shows, not what it acts on here: trusting a
-        // folder, or bookkeeping for this computer's own tool calls, is never
-        // the other machine's to name.
+        // folder, a grant this computer would save, or bookkeeping for this
+        // computer's own tool calls, is never the other machine's to name.
         const request = { ...prompt.request }
         delete request.workspaceTrustOffer
+        delete request.savedGrant
         delete request.toolCallId
         delete request.bridgeExecutionId
         return askUser({ ...prompt, request }, signal)
