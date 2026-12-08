@@ -1602,6 +1602,9 @@ copse-ui-field input[type=password],
 .chat-thread-age {
   flex: none;
 }
+.chat-placement-badge {
+  margin-left: auto;
+}
 .chats-list .chat-thread-details .chat-thread-owner {
   display: block;
   flex: 1 1 auto;
@@ -8587,6 +8590,15 @@ html.mark-external-links .browser-links-scope a[href^=http]:not([data-file-refer
 }
 .footer-branch-host .branch-picker {
   max-width: min(200px, 30vw);
+}
+.footer-placement {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.footer-placement[hidden] {
+  display: none;
 }
 .footer-checkout-host {
   position: relative;

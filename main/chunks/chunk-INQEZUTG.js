@@ -29106,6 +29106,20 @@ function attachProjectThreadCache(store) {
     }
   });
 }
+function reloadThreadFromDisk(store, api, projectId, threadId) {
+  invalidateProjectThreadLoads(api, projectId);
+  residentThreads.delete(projectId);
+  const { activeProjectId, threads } = store.getState();
+  if (activeProjectId !== projectId) return;
+  const thread = threads.find((item) => item.id === threadId);
+  if (!thread || thread.messagesLoaded === false || thread.status === "running") return;
+  store.setState({
+    threads: threads.map(
+      (item) => item.id === threadId ? { ...item, messages: [], messagesLoaded: false } : item
+    )
+  });
+  store.emit("threads_changed");
+}
 async function refreshProjectThreadWorktrees(store, api, projectId) {
   invalidateProjectThreadLoads(api, projectId);
   let revision;
@@ -32373,6 +32387,9 @@ function parseChatGptPlanModel(value) {
   if (selection2.namespace !== "chatgpt-plan") return null;
   if (!selection2.agent || !selection2.id) throw new Error("Choose a ChatGPT account and model.");
   return { clientId: selection2.agent, model: selection2.id };
+}
+function isChatGptPlanModel(value) {
+  return parseModelSelection(value).namespace === "chatgpt-plan";
 }
 var init_chatgpt_plan = __esm({
   "packages/llm/src/chatgpt-plan.ts"() {
@@ -44425,6 +44442,9 @@ function parseRemoteAgentModelSelection(model) {
   if (!isRemoteAgentProvider(provider)) return null;
   return selection2.id ? { provider, model: selection2.id } : { provider };
 }
+function isRemoteAgentModel(model) {
+  return parseRemoteAgentModelSelection(model) !== null;
+}
 function parseRemoteAgentModel(model) {
   return parseRemoteAgentModelSelection(model)?.provider ?? null;
 }
@@ -47778,6 +47798,9 @@ var init_ssh_workspace_section = __esm({
 });
 
 // src/shared/copse-machines.ts
+function threadNoticeText(notice) {
+  return notice.title === null || notice.title === "" ? notice.text : `\u201C${notice.title}\u201D: ${notice.text}`;
+}
 var SCALEWAY_MACHINE_ZONES;
 var init_copse_machines = __esm({
   "src/shared/copse-machines.ts"() {
@@ -48031,6 +48054,9 @@ function createCopseMachinesSection(api, opts = {}) {
         const result = await api.copseMachines.teardown(machine.id);
         if (!result.ok && result.error !== "declined" && machine.provider === "scaleway")
           unreachable.add(machine.id);
+        const notices = await api.copseMachines.takeThreadNotices().catch(() => []);
+        for (const notice of notices)
+          showToast(threadNoticeText(notice), { durationMs: TEARDOWN_NOTICE_MS });
         return result;
       });
     });
@@ -48194,12 +48220,14 @@ function createCopseMachinesSection(api, opts = {}) {
   });
   return { root, refresh };
 }
-var STATE_TEXT;
+var TEARDOWN_NOTICE_MS, STATE_TEXT;
 var init_copse_machines_section = __esm({
   "src/renderer/views/setup/copse-machines-section.ts"() {
     init_copse_machines();
+    init_toast();
     init_helpers();
     init_inline_status();
+    TEARDOWN_NOTICE_MS = 6e4;
     STATE_TEXT = {
       starting: "Starting",
       running: "Running",
@@ -76941,6 +76969,8 @@ export {
   agentProfilesSchema,
   findAgentProfile,
   init_agent_profiles,
+  isChatGptPlanModel,
+  init_chatgpt_plan,
   getIntellectScore,
   init_model_intellect,
   getLocalModelCapability,
@@ -76950,6 +76980,7 @@ export {
   init_composite_intellect,
   DEFAULT_CURSOR_AGENT_BASE_URL,
   parseRemoteAgentModelSelection,
+  isRemoteAgentModel,
   parseRemoteAgentModel,
   remoteAgentGroupLabel,
   init_remote_agent,
@@ -76963,6 +76994,8 @@ export {
   parseAcpModelSelection,
   isAcpModel,
   init_acp,
+  parsePluginModelSelection,
+  init_plugin_model,
   MATCH_PROMPT_MODEL_SELECTOR,
   BEST_INTELLECT_MODEL_SELECTOR,
   BEST_LOCAL_MODEL_SELECTOR,
@@ -76988,6 +77021,10 @@ export {
   mountModelPicker,
   mountModelSelectPicker,
   init_model_picker,
+  threadNoticeText,
+  init_copse_machines,
+  machineTitle,
+  init_copse_machines_section,
   formatUsd,
   formatTokenCount,
   init_format_usage_summary,
@@ -77304,6 +77341,7 @@ export {
   isProjectSwitchInFlight,
   preloadSidebarThreads,
   attachProjectThreadCache,
+  reloadThreadFromDisk,
   refreshProjectThreadWorktrees,
   removeProject,
   openNewProjectThread,
