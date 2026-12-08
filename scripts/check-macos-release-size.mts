@@ -46,7 +46,8 @@ export function installedSizeReport(files: InstalledFile[]): string {
   }
   const rows = (entries: InstalledFile[]): string[] =>
     entries.map(
-      ({ path, bytes }) => `| ${path} | ${bytes} | ${(bytes / 1024 / 1024).toFixed(2)} MiB |`,
+      ({ path, bytes }) =>
+        `| ${path} | ${String(bytes)} | ${(bytes / 1024 / 1024).toFixed(2)} MiB |`,
     )
   const header = ['| Path | Bytes | Size |', '| --- | ---: | ---: |']
   return [

@@ -230,7 +230,7 @@ async function bundle(options: esbuild.BuildOptions): Promise<void> {
   metafiles.push(metafile)
   if (isRelease) {
     for (const [path, output] of Object.entries(metafile.outputs)) {
-      console.log(`[bundle-size] ${path}: ${output.bytes} bytes`)
+      console.log(`[bundle-size] ${path}: ${String(output.bytes)} bytes`)
     }
   }
 }
