@@ -196,6 +196,7 @@ export interface PendingApprovalSummary {
   bodyAdvice: string | undefined
   bodyFooter: string | undefined
   type: string
+  protectedGrantReview?: boolean
   /** Renderer clock when the request arrived — how long it has been waiting. */
   receivedAt: number
 }
@@ -210,7 +211,7 @@ export interface ApprovalRequests {
   pending(): PendingApprovalSummary[]
   /**
    * Answer one request with the narrowest decision the prompt offers: approve
-   * this request once (no remembered grant, no task lease), or reject it.
+   * this request once, open protected scope review when available, or reject it.
    *
    * Returns false, and sends nothing, when the request is no longer pending —
    * it was answered here or on the prompt already, or main cancelled it. That is
@@ -348,6 +349,7 @@ export function mountApprovalDialog(
     approveLabel: string | undefined
     collapseDetails: boolean | undefined
     approveOnceLabel: string | undefined
+    protectedGrantReview: boolean | undefined
     showWhileSettingsOpen: boolean | undefined
     standalone: boolean | undefined
     allowTurnTreeLease: boolean | undefined
@@ -369,6 +371,8 @@ export function mountApprovalDialog(
   const queue: PendingApproval[] = []
   let batch: PendingApproval[] = []
   let active = false
+  let openingProtected: string | null = null
+  let focusEpoch = 0
   // True between scheduling the opening delay and its callback firing, so a burst
   // of arrivals shares one timer (the delay counts from the *first* request, not
   // the last) and other surfacing paths don't double-open.
@@ -401,7 +405,7 @@ export function mountApprovalDialog(
   // queued and is surfaced as a sidebar attention indicator until the user
   // switches to that thread or restores the window.
   function isShowable(req: PendingApproval): boolean {
-    if (isWindowHidden()) return false
+    if (isWindowHidden() || (req.protectedGrantReview && !document.hasFocus())) return false
     if (isSettingsDialogOpen() && !req.showWhileSettingsOpen) return false
     if (!req.threadId) return true
     const activeThreadId = store.getState().activeThreadId
@@ -441,12 +445,18 @@ export function mountApprovalDialog(
   function syncAttention(): void {
     const activeThreadId = store.getState().activeThreadId
     const hidden = isWindowHidden()
+    const focused = document.hasFocus()
     // A side chat's request flags its parent: the side chat has no sidebar row.
-    const waiting = queue
-      .map((req) => (req.threadId ? attentionThreadId(store, req.threadId) : undefined))
-      .filter(
-        (id): id is string => !!id && (hidden || isSettingsDialogOpen() || id !== activeThreadId),
-      )
+    const waiting = queue.flatMap((req) => {
+      const id = req.threadId ? attentionThreadId(store, req.threadId) : undefined
+      return id &&
+        (hidden ||
+          isSettingsDialogOpen() ||
+          id !== activeThreadId ||
+          (req.protectedGrantReview && !focused))
+        ? [id]
+        : []
+    })
     setAttentionThreads(store, 'approval', waiting)
     // Requests that would surface over the thread on screen (see isShowable),
     // including those from a thread it proposed, but Settings is holding back.
@@ -471,7 +481,9 @@ export function mountApprovalDialog(
     // A consent with its own scope and controls must never inherit a batch's
     // answer. Give it priority, one at a time, while preserving ordinary work.
     if (batch.some((req) => req.standalone)) return 0
-    const standaloneIndex = queue.findIndex((req) => req.standalone && isShowable(req))
+    const standaloneIndex = queue.findIndex(
+      (req) => req.standalone && !req.protectedGrantReview && isShowable(req),
+    )
     if (batch.length === 0 && standaloneIndex >= 0) {
       const [request] = queue.splice(standaloneIndex, 1)
       if (request) batch.push(request)
@@ -480,7 +492,7 @@ export function mountApprovalDialog(
     let moved = 0
     for (let i = 0; i < queue.length;) {
       const req = queue[i]
-      if (req && !req.standalone && isShowable(req)) {
+      if (req && !req.standalone && !req.protectedGrantReview && isShowable(req)) {
         queue.splice(i, 1)
         batch.push(req)
         moved++
@@ -523,7 +535,9 @@ export function mountApprovalDialog(
 
   /** Label for the secondary approve button, or '' when this prompt has none. */
   function approveOnceGrant(): string {
-    return soloRequest()?.approveOnceLabel ?? ''
+    return batch.some((req) => req.protectedGrantReview)
+      ? ''
+      : (soloRequest()?.approveOnceLabel ?? '')
   }
 
   /** Disclosure control for a collapsed body; re-renders so the buttons follow it. */
@@ -636,8 +650,14 @@ export function mountApprovalDialog(
       }),
     )
 
-    approveButton.textContent =
-      count > 1 ? `Approve all (${String(count)})` : (soloRequest()?.approveLabel ?? 'Approve')
+    const protectedReview = batch.some((req) => req.protectedGrantReview)
+    approveButton.textContent = protectedReview
+      ? count > 1
+        ? `Review permissions (${String(count)})`
+        : 'Review permission'
+      : count > 1
+        ? `Approve all (${String(count)})`
+        : (soloRequest()?.approveLabel ?? 'Approve')
     rejectButton.textContent = count > 1 ? `Reject all (${String(count)})` : 'Reject'
 
     // The narrower answer is offered alongside the details it refers to: with the
@@ -659,7 +679,7 @@ export function mountApprovalDialog(
     // A two-tier prompt owns the remember channel through its buttons, so the
     // checkbox stays out of the way rather than offering a second, conflicting
     // way to answer the same question.
-    const grant = onceLabel !== '' ? null : rememberGrant()
+    const grant = protectedReview || onceLabel !== '' ? null : rememberGrant()
     rememberLabel.hidden = grant === null
     if (grant === null) rememberInput.checked = false
     else rememberLabelText.textContent = grant
@@ -673,6 +693,7 @@ export function mountApprovalDialog(
     const leaseLabel = batch[0]?.turnTreeLeaseLabel
     const leaseSubject = batch[0]?.turnTreeLeaseSubject
     const offersTurnTreeLease =
+      !protectedReview &&
       batch.length > 0 &&
       leaseLabel !== undefined &&
       leaseSubject !== undefined &&
@@ -775,17 +796,49 @@ export function mountApprovalDialog(
     }, settleMs)
   }
 
+  /** This proposal opens the main-owned chooser; it cannot grant shell access. */
+  function openProtected(req: PendingApproval): void {
+    if (openingProtected !== null) return
+    openingProtected = req.id
+    const openedAtFocus = focusEpoch
+    void api.approval.openProtected(req.id).then(
+      (result) => {
+        if (result !== 'deferred' || openingProtected !== req.id) return
+        openingProtected = null
+        syncAttention()
+        // A focus event can arrive while the main process is still replying.
+        // Retry only on a new event, not on every refusal to open.
+        if (focusEpoch !== openedAtFocus) scheduleShow()
+      },
+      (error: unknown) => {
+        if (openingProtected === req.id) {
+          openingProtected = null
+          syncAttention()
+        }
+        console.error('Could not open protected shell approval', error)
+      },
+    )
+  }
+
   /** Pop the dialog with whatever is showable now (no-op if nothing/blocked). */
   function show(): void {
     // isShowable() keeps ordinary requests queued behind Settings (issue #501),
     // while Settings-owned provider-host approvals may intentionally stack above
     // it so the save flow can finish without first closing Settings.
-    if (active) return
+    if (active || openingProtected !== null) return
     if (cancelCoalesce) {
       cancelCoalesce()
       cancelCoalesce = null
     }
     coalesceScheduled = false
+    const next = queue.find((req) => req.standalone && isShowable(req)) ?? queue.find(isShowable)
+    if (next?.protectedGrantReview) {
+      // The isolated view is the only dialog for eligible shell requests. Keep
+      // the request queued until main settles it; never mix it into a batch.
+      openProtected(next)
+      syncAttention()
+      return
+    }
     if (drainShowableIntoBatch() === 0) {
       syncAttention()
       return
@@ -825,7 +878,7 @@ export function mountApprovalDialog(
 
   /** First request of a burst: wait a beat for siblings, then pop once. */
   function scheduleShow(): void {
-    if (active || coalesceScheduled) return
+    if (active || openingProtected !== null || coalesceScheduled) return
     if (!queue.some(isShowable)) {
       syncAttention()
       return
@@ -894,6 +947,10 @@ export function mountApprovalDialog(
   function removeCancelled(id: string): void {
     const queueIdx = queue.findIndex((req) => req.id === id)
     if (queueIdx >= 0) queue.splice(queueIdx, 1)
+    if (openingProtected === id) {
+      openingProtected = null
+      show()
+    }
     const wasStandalone = batch.some((req) => req.id === id && req.standalone)
     const wasInBatch = batch.some((req) => req.id === id)
     batch = batch.filter((req) => req.id !== id)
@@ -957,6 +1014,7 @@ export function mountApprovalDialog(
       approveLabel,
       collapseDetails,
       approveOnceLabel,
+      protectedGrantReview,
       showWhileSettingsOpen,
       standalone,
       allowTurnTreeLease,
@@ -983,6 +1041,7 @@ export function mountApprovalDialog(
         approveLabel,
         collapseDetails,
         approveOnceLabel,
+        protectedGrantReview,
         showWhileSettingsOpen,
         standalone,
         allowTurnTreeLease,
@@ -1065,6 +1124,11 @@ export function mountApprovalDialog(
     } else show()
   })
 
+  window.addEventListener('focus', () => {
+    focusEpoch += 1
+    show()
+  })
+
   settingsDialog?.addEventListener('settings-open', () => {
     withdrawUnshowable()
     syncAttention()
@@ -1109,9 +1173,16 @@ export function mountApprovalDialog(
           bodyFooter: req.bodyFooter,
           type: req.type,
           receivedAt: req.receivedAt,
+          ...(req.protectedGrantReview ? { protectedGrantReview: true } : {}),
         })),
     answerOnce: (id, approved): boolean => {
-      if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false
+      const request = [...batch, ...queue].find((req) => req.id === id)
+      if (!request) return false
+      if (approved && request.protectedGrantReview) {
+        if (openingProtected !== null && openingProtected !== id) return false
+        openProtected(request)
+        return true
+      }
       // Taken off the dialog first, exactly as a cancellation would be: an open
       // prompt that still holds siblings re-renders and re-arms its settle
       // guard, and an emptied one closes and surfaces whatever waited behind it.

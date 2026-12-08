@@ -15,6 +15,7 @@ import {
   paginateSidebarThreads,
   preloadSidebarThreads,
   refreshProjectThreadWorktrees,
+  reloadThreadFromDisk,
   dismissOrphanProject,
   listOrphanProjects,
   parseDismissedOrphanStores,
@@ -38,6 +39,7 @@ import {
   __resetPersistenceForTest,
   invalidateProjectThreadLoads,
   markNavigationRestored,
+  projectThreadLoadRevision,
   saveNavigation,
 } from './persistence.ts'
 
@@ -229,6 +231,40 @@ test('switchProject uses cached threads in sidebar while activation is in flight
   releaseWorkspace()
   await new Promise((r) => setTimeout(r, 0))
   await new Promise((r) => setTimeout(r, 0))
+})
+
+test('a thread main rewrote on disk drops its transcript and reads it again, unless a turn streams into it', () => {
+  const read = thread('t-read')
+  read.messages = [{ id: 'old', role: 'assistant', content: 'old', toolCalls: [], createdAt: 1 }]
+  read.messagesLoaded = true
+  const running = { ...thread('t-run'), status: 'running' as const, messagesLoaded: true }
+  running.messages = read.messages
+  const store = createStore({
+    projects: [{ id: 'a', path: '/a', name: 'A' }],
+    activeProjectId: 'a',
+    activeThreadId: 't-read',
+    workspaceRoot: '/a',
+    threads: [read, running],
+  })
+  let changed = 0
+  store.on('threads_changed', () => {
+    changed += 1
+  })
+  const api = makeApi({})
+  const before = projectThreadLoadRevision(api, 'a')
+  reloadThreadFromDisk(store, api, 'a', 't-read')
+  reloadThreadFromDisk(store, api, 'a', 't-run')
+  const [again, stillRunning] = store.getState().threads
+  assert.ok(again && stillRunning)
+  assert.equal(again.messagesLoaded, false)
+  assert.deepEqual(again.messages, [])
+  assert.equal(stillRunning.messages.length, 1)
+  assert.equal(changed, 1)
+  assert.equal(projectThreadLoadRevision(api, 'a'), before + 2)
+  // Another project's thread only invalidates that project's resident copy.
+  reloadThreadFromDisk(store, api, 'b', 't-read')
+  assert.equal(store.getState().threads[0]?.messagesLoaded, false)
+  assert.equal(changed, 1)
 })
 
 test('switching away compacts the outgoing project, keeping its rows but not its transcripts', async () => {

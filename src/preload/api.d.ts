@@ -526,6 +526,7 @@ export interface ApiClient {
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean
@@ -597,6 +598,8 @@ export interface ApiClient {
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
     ) => Promise<void>
+    /** Open the isolated desktop shell chooser; this method cannot grant permission. */
+    openProtected: (id: string) => Promise<undefined | 'deferred'>
   }
   /** Copse Reviewer: the app shell of `@copse/review` (docs/plans/copse-reviewer.md). */
   review: {

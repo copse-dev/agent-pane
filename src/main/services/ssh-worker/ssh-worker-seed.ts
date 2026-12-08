@@ -23,7 +23,7 @@ import {
   walk,
   type ArchiveEntry,
 } from './ssh-worker-package.ts'
-import { visibleMachineHistoryFile } from './machine-history.ts'
+import { machineHistoryStripped, visibleMachineHistoryFile } from './machine-history.ts'
 import { historyFromMachine, threadPlacementOf } from './thread-placements.ts'
 import {
   packThreadArgv,
@@ -615,6 +615,7 @@ export async function pullThreadMirror(
         if (history === null) {
           // Not a history this build reads: none is kept rather than this one.
           await rm(file, { force: true })
+          machineHistoryStripped(projectId, threadId)
           continue
         }
       }
@@ -629,6 +630,7 @@ export async function pullThreadMirror(
       const part = `${file}.mirror-${String(process.pid)}`
       await writeFile(part, data)
       await rename(part, file)
+      if (history !== null) machineHistoryStripped(projectId, threadId)
     }
     // The host's events are what both copies now share; prompts kept here
     // are this copy's to send.

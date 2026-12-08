@@ -1,14 +1,16 @@
-import { lstat, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix, resolve, sep } from 'node:path'
 import {
   internalGit,
   internalGitBundleCreate,
   internalGitRaw,
 } from '../security/internal-git-exec.ts'
 import { filterOffArgs } from '../security/git-invocation.ts'
+import { isRecord } from '@shared/unknown-value.ts'
 import { createSnapshotCommit } from '../container-runtime/thread-container.ts'
 import {
+  configuredWorkspacePaths,
   GUARDED_AGENT_CONFIG_DIRS,
   GUARDED_AGENT_CONFIG_FILES,
 } from '../../project-sandbox/workspace-integrity.ts'
@@ -200,6 +202,20 @@ export async function parkChanges(
 }
 
 /**
+ * What a parked ref points at, or '' when it does not exist; any other
+ * failure throws, since it says nothing about the ref.
+ */
+export async function parkedAt(run: typeof internalGit, cwd: string, ref: string): Promise<string> {
+  try {
+    return await run(cwd, ['rev-parse', '--verify', '--quiet', ref])
+  } catch (error) {
+    // `--verify --quiet` says a ref is missing with exit 1 and nothing written.
+    if (isRecord(error) && error['code'] === 1 && (error['stdout'] ?? '') === '') return ''
+    throw error
+  }
+}
+
+/**
  * Take the parked changes back into the worktree, and drop their ref. Only
  * over a worktree that is still as parking left it: on its branch at the
  * base, with nothing uncommitted. Otherwise, or when the restore fails, the
@@ -212,7 +228,7 @@ export async function unparkChanges(
   const { workspace, parked } = checkout
   if (parked === null) return
   const ref = parkedRef(threadId)
-  const at = await git(workspace, ['rev-parse', '--verify', '--quiet', ref]).catch(() => '')
+  const at = await parkedAt(internalGit, workspace, ref)
   if (at === '') return
   if (
     at !== parked ||
@@ -333,6 +349,8 @@ async function whyNotApplied(
     if ([change.oldMode, change.newMode].includes(GITLINK))
       return `it adds or changes a submodule (${shownPath(change.path)})`
   }
+  const loaded = (await namedByEnvrc(workspace, changes)) ?? (await loadedHere(workspace, changes))
+  if (loaded !== null) return loaded
   const written = changes.filter((change) => change.newMode !== DELETED).map((c) => c.path)
   if ((await writtenBytes(workspace, to, written)) > MAX_CHECKOUT_BYTES)
     return 'its changes are over 256 MB'
@@ -348,6 +366,159 @@ async function whyNotApplied(
         return `it would replace ${parts.slice(0, length).join('/')}, which git ignores here`
     }
   }
+  return null
+}
+
+/** direnv commands whose arguments are paths it loads, runs, adds to a search path or watches. */
+const ENVRC_PATH_COMMANDS = new Set([
+  'dotenv',
+  'dotenv_if_exists',
+  'source_env',
+  'source_env_if_exists',
+  'source_up',
+  'source_up_if_exists',
+  'source',
+  '.',
+  'PATH_add',
+  'MANPATH_add',
+  'load_prefix',
+  'watch_file',
+  'watch_dir',
+])
+/**
+ * direnv commands whose arguments are names, not paths. `use` and `layout`
+ * are not: they load workspace files (`flake.nix`, `node_modules/.bin`) and
+ * run the user's own `use_*` functions, so an `.envrc` with them is not simple.
+ */
+const ENVRC_NAME_COMMANDS = new Set(['env_vars_required', 'log_status', 'log_error'])
+
+const ENVRC_TOO_COMPLEX = 'this checkout’s .envrc is too complex to check safely'
+const ENVRC_WHOLE = 'this checkout’s .envrc names the whole checkout'
+
+/**
+ * One word of a simple `.envrc` line, unquoted, with a leading `$PWD/` as
+ * the checkout's root; null when it is not a literal.
+ */
+function literalWord(word: string): string | null {
+  const unquoted = /^"[^"]*"$|^'[^']*'$/.test(word) ? word.slice(1, -1) : word
+  const rooted = unquoted.replace(/^\$(?:PWD|\{PWD\})(?=\/|$)/, '.')
+  return /[;&|`$*?[\]<>(){}\\~'"\s]/.test(rooted) ? null : rooted
+}
+
+/**
+ * The paths a simple `.envrc` names, relative to the checkout ('' for the
+ * checkout itself), or null when it is not simple. Simple is, line by line
+ * after joining continuations and dropping comments, a literal assignment
+ * (`NAME=value`, `export NAME=value`; only PATH and MANPATH may hold a
+ * path) or one known direnv command with literal arguments: anything else
+ * is shell no parse can follow.
+ */
+function envrcPaths(envrc: string, roots: readonly string[]): string[] | null {
+  const paths: string[] = []
+  function add(argument: string): boolean {
+    let path = argument
+    for (const root of roots)
+      if (path === root || path.startsWith(`${root}/`)) path = `.${path.slice(root.length)}`
+    if (posix.isAbsolute(path)) return true
+    const normalized = posix.normalize(path).replace(/\/+$/, '')
+    if (normalized === '..' || normalized.startsWith('../')) return false
+    paths.push(normalized === '.' ? '' : normalized)
+    return true
+  }
+  for (const raw of envrc.replace(/\\\r?\n/g, ' ').split('\n')) {
+    const line = raw.replace(/(^|\s)#.*$/, '').trim()
+    if (line === '') continue
+    const words = line.split(/\s+/)
+    const [first = '', ...rest] = words
+    const assignment = /^([A-Za-z_]\w*)=(.*)$/.exec(first === 'export' ? (rest[0] ?? '') : first)
+    if (first === 'export' && rest.length === 1 && /^[A-Za-z_]\w*$/.test(rest[0] ?? '')) continue
+    if (assignment !== null && words.length === (first === 'export' ? 2 : 1)) {
+      const value = literalWord(assignment[2] ?? '')
+      if (value === null) return null
+      if (assignment[1] === 'PATH' || assignment[1] === 'MANPATH') {
+        for (const part of value.split(/[:,]/)) if (part !== '' && !add(part)) return null
+        continue
+      }
+      // A value with a path or an option in it (`--require=./x.js`) can make a
+      // program load a file in ways no reading follows.
+      if (/[/=]/.test(value)) return null
+      // A list (`PYTHONPATH=lib:src`) names each of its parts.
+      for (const part of value.split(/[:,]/)) if (part !== '' && !add(part)) return null
+      continue
+    }
+    const literal = rest.map(literalWord)
+    if (literal.some((word) => word === null)) return null
+    const args = literal.filter((word) => word !== null)
+    if (ENVRC_NAME_COMMANDS.has(first)) continue
+    if (first === 'path_add') {
+      // `path_add VAR path…`: the first is a variable's name.
+      if (args.slice(1).some((arg) => !add(arg))) return null
+      continue
+    }
+    if (!ENVRC_PATH_COMMANDS.has(first)) return null
+    if (args.some((arg) => !add(arg))) return null
+  }
+  return paths
+}
+
+/**
+ * Why a change touches a path this checkout's `.envrc` names, or null. The
+ * `.envrc` is a shell script run on `cd`: only one simple enough to read
+ * line by line is followed, and with any other every change is kept aside.
+ */
+async function namedByEnvrc(
+  workspace: string,
+  changes: readonly ChangedPath[],
+): Promise<string | null> {
+  if (changes.length === 0) return null
+  let envrc: string
+  try {
+    envrc = await readFile(join(workspace, '.envrc'), 'utf8')
+  } catch (error) {
+    if (isRecord(error) && error['code'] === 'ENOENT') return null
+    return 'this checkout’s .envrc could not be read'
+  }
+  const roots = [resolve(workspace), await realpath(workspace).catch(() => workspace)]
+  const named = envrcPaths(envrc, roots)
+  if (named === null) return ENVRC_TOO_COMPLEX
+  if (named.includes('')) return ENVRC_WHOLE
+  const lowered = new Set(named.map((path) => path.toLowerCase()))
+  for (const change of changes) {
+    const parts = change.path.toLowerCase().split('/')
+    for (let length = 1; length <= parts.length; length += 1)
+      if (lowered.has(parts.slice(0, length).join('/')))
+        return `${shownPath(change.path)} is named in this checkout’s .envrc`
+  }
+  return null
+}
+
+/**
+ * Why a change touches a file this checkout's own `.envrc` or Git config
+ * loads or runs (a `dotenv` file, an included config, the hooks folder),
+ * or null. The workspace guard derives them, as it does for a run.
+ */
+async function loadedHere(
+  workspace: string,
+  changes: readonly ChangedPath[],
+): Promise<string | null> {
+  let configured: { path: string; tree: boolean }[]
+  try {
+    configured = await configuredWorkspacePaths(workspace)
+  } catch {
+    return 'this checkout’s Git configuration could not be read in full'
+  }
+  const guarded = configured.map(({ path, tree }) => ({ path: path.toLowerCase(), tree }))
+  const roots = new Set([resolve(workspace), await realpath(workspace).catch(() => workspace)])
+  for (const change of changes)
+    for (const root of roots) {
+      const path = join(root, change.path).toLowerCase()
+      if (
+        guarded.some(
+          (target) => target.path === path || (target.tree && path.startsWith(target.path + sep)),
+        )
+      )
+        return `${shownPath(change.path)} is a file this checkout’s configuration loads or runs`
+    }
   return null
 }
 

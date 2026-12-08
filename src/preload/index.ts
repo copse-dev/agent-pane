@@ -543,6 +543,7 @@ const api: ApiClient = {
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean
@@ -569,6 +570,7 @@ const api: ApiClient = {
           approveLabel?: string
           collapseDetails?: boolean
           approveOnceLabel?: string
+          protectedGrantReview?: boolean
           showWhileSettingsOpen?: boolean
           standalone?: boolean
           allowTurnTreeLease?: boolean
@@ -744,6 +746,7 @@ const api: ApiClient = {
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
     ) => ipcRenderer.invoke('approval:respond', id, approved, remember, grantScope),
+    openProtected: (id: string) => ipcRenderer.invoke('approval:open-protected', id),
   },
   review: {
     run: (projectId: string, threadId: string, payload: string) =>

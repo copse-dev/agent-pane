@@ -32,9 +32,12 @@ import {
 } from './ssh-worker-remote.ts'
 import { whyModelCannotMove, whyThreadCannotMove } from '@shared/thread-movable.ts'
 import { getSetting } from '../storage/settings.ts'
-import type { ThreadHandOffDependencies } from './thread-hand-off.ts'
+import { oneHandAtATime, type ThreadHandOffDependencies } from './thread-hand-off.ts'
 import {
+  clearPendingPark,
   forgetThreadPlacement,
+  pendingParks,
+  recordPendingPark,
   threadLeftOn,
   markHistoryFromMachine,
   recordThreadPlacement,
@@ -51,6 +54,8 @@ import {
   packCheckout,
   packCheckoutArgv,
   parkChanges,
+  parkedAt,
+  parkedRef,
   readPackedCheckout,
   unpackCheckoutArgv,
   unparkChanges,
@@ -107,11 +112,57 @@ export async function unparkPlacement(placed: ThreadPlacement): Promise<string |
   if (placed.checkout === undefined) return null
   try {
     await unparkChanges(placed.checkout, placed.threadId)
-    return null
   } catch (error) {
-    if (error instanceof CheckoutCarryRefused) return error.message
+    if (error instanceof CheckoutCarryRefused) {
+      await settlePark(placed.projectId, placed.threadId)
+      return error.message
+    }
+    // Git could not look: note the park again, so the next launch looks for
+    // the changes once the placement is gone.
+    await recordPendingPark(placed.projectId, placed.threadId)
+    return `Your uncommitted changes from before the move could not be looked for just now. They stay under ${parkedRef(placed.threadId)}, and Copse looks for them again when it next starts.`
+  }
+  await settlePark(placed.projectId, placed.threadId)
+  return null
+}
+
+/**
+ * Park the worktree's changes for a move, noting it first so a launch after
+ * a crash before the placement is recorded knows where to look.
+ */
+async function parkForMove(
+  carried: CarriedIn,
+  projectId: string,
+  threadId: string,
+): Promise<string | null> {
+  await recordPendingPark(projectId, threadId)
+  let parked: string | null
+  try {
+    parked = await parkChanges(carried, threadId)
+  } catch (error) {
+    await settleUnlessParked(carried.workspace, projectId, threadId)
     throw error
   }
+  if (parked === null) await settleUnlessParked(carried.workspace, projectId, threadId)
+  return parked
+}
+
+/**
+ * Drop the note of a park that left nothing parked. Changes still parked,
+ * an earlier move's or ones that could not go back, keep it.
+ */
+async function settleUnlessParked(
+  workspace: string,
+  projectId: string,
+  threadId: string,
+): Promise<void> {
+  const at = await parkedAt(internalGit, workspace, parkedRef(threadId)).catch(() => null)
+  if (at === '') await settlePark(projectId, threadId)
+}
+
+/** Drop a park's note. One left behind only costs a launch a look. */
+async function settlePark(projectId: string, threadId: string): Promise<void> {
+  await clearPendingPark(projectId, threadId).catch(() => undefined)
 }
 
 const parkedProjectSchema = z.looseObject({
@@ -125,46 +176,74 @@ const parkedProjectSchema = z.looseObject({
  * At launch: a move that stopped between parking a worktree's changes and
  * recording its placement (the app quit or crashed) leaves them parked with
  * no placement. Take each such park back into its thread's worktree, or log
- * where it is kept.
+ * where it is kept. Only the parks a move noted are looked at, so a launch
+ * with none runs no git. Each runs as the thread's hand, so a move started
+ * meanwhile goes first or after, never between.
  */
 export async function restoreOrphanedParks(
   projects: unknown,
-  placements: readonly ThreadPlacement[],
   log: (line: string) => void,
+  {
+    git = internalGit,
+    workspaceOf = threadWorkspace,
+  }: {
+    git?: typeof internalGit
+    workspaceOf?: (project: SeededProject, threadId: string) => Promise<string>
+  } = {},
 ): Promise<void> {
-  if (!Array.isArray(projects)) return
-  for (const entry of projects) {
-    const parsed = parkedProjectSchema.safeParse(entry)
-    if (!parsed.success || parsed.data.sshHost !== undefined || parsed.data.missing === true)
-      continue
-    const project = parsed.data
-    const listed = await internalGit(project.path, [
-      'for-each-ref',
-      '--format=%(refname) %(objectname)',
-      'refs/copse/parked/',
-    ]).catch(() => '')
-    for (const line of listed.split('\n')) {
-      const [ref = '', parked = ''] = line.split(' ')
-      const threadId = ref.slice('refs/copse/parked/'.length)
-      if (threadId === '' || !/^[\w-]{1,128}$/.test(threadId)) continue
-      if (placements.some((p) => p.projectId === project.id && p.threadId === threadId)) continue
-      const meta = await getThreadMeta(project.id, threadId).catch(() => null)
-      if (meta?.worktree === undefined) continue
+  const noted = pendingParks()
+  if (noted.length === 0) return
+  const listed = Array.isArray(projects) ? projects : []
+  for (const { projectId, threadId } of noted) {
+    await oneHandAtATime(projectId, threadId, async (): Promise<void> => {
+      const named = (entry: { projectId: string; threadId: string }): boolean =>
+        entry.projectId === projectId && entry.threadId === threadId
+      // A move may have settled it while this waited.
+      if (!pendingParks().some(named)) return
+      if (threadPlacements().some(named)) {
+        await settlePark(projectId, threadId)
+        return
+      }
+      const project = listed
+        .map((entry) => parkedProjectSchema.safeParse(entry))
+        .find((parsed) => parsed.success && parsed.data.id === projectId)?.data
+      // A project that is gone has nothing to put back into; one whose folder
+      // is missing for now is looked at again next launch.
+      if (project === undefined || project.sshHost !== undefined) {
+        await settlePark(projectId, threadId)
+        return
+      }
+      if (project.missing === true) return
+      const ref = parkedRef(threadId)
       try {
-        const workspace = await threadWorkspace(
-          { id: project.id, name: '', path: project.path },
+        const parked = await parkedAt(git, project.path, ref)
+        // Never parked, or already put back.
+        if (parked === '') {
+          await settlePark(projectId, threadId)
+          return
+        }
+        const meta = await getThreadMeta(projectId, threadId)
+        if (meta === null || meta.worktree === undefined) {
+          log(`[hand-off] ${threadId}: changes a move left parked stay under ${ref}`)
+          await settlePark(projectId, threadId)
+          return
+        }
+        const workspace = await workspaceOf(
+          { id: projectId, name: '', path: project.path },
           threadId,
         )
-        const branch = await internalGit(workspace, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
-        const base = await internalGit(workspace, ['rev-parse', '--verify', `${parked}^1`])
+        const branch = await git(workspace, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+        const base = await git(workspace, ['rev-parse', '--verify', `${parked}^1`])
         await unparkChanges({ workspace, branch, base, parked }, threadId)
+        await settlePark(projectId, threadId)
         log(`[hand-off] ${threadId}: took back the changes a move left parked`)
       } catch (error) {
+        // Kept noted, so the next launch tries again.
         log(
           `[hand-off] ${threadId}: changes a move left parked stay under ${ref}: ${String(error)}`,
         )
       }
-    }
+    })
   }
 }
 
@@ -225,6 +304,7 @@ export function sshThreadHandOffDependencies(input: {
       // From here on the thread's provider history is written there.
       await markHistoryFromMachine(placement.projectId, placement.threadId)
       await recordThreadPlacement(placement)
+      await settlePark(placement.projectId, placement.threadId)
     },
     setPhase: setThreadPlacementPhase,
     forget: forgetThreadPlacement,
@@ -251,7 +331,7 @@ export function sshThreadHandOffDependencies(input: {
         throw new Error(`could not make the checkout there: ${lastLine(made.stderr)}`)
       return carried
     },
-    park: parkChanges,
+    park: parkForMove,
     unpark: unparkPlacement,
     carryOut: async ({ connection, node }, placed): Promise<string> => {
       const packed = await connection.execArgv(

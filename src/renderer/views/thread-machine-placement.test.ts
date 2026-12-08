@@ -10,6 +10,7 @@ import {
   handingThread,
   machineChoices,
   onThreadPlacementsChange,
+  onThreadReturned,
   placementLabels,
   refreshThreadPlacements,
   threadMachineMenuEntries,
@@ -196,6 +197,20 @@ describe('moving a thread to a Copse machine from its menu', () => {
     for (const toast of shown) toast.click()
     await refreshThreadPlacements(fakeApi([], true, { notices }))
     assert.equal(document.querySelectorAll('.toast').length, 0)
+  })
+
+  it('tells of each thread that stops being placed, so its history is read again', async () => {
+    await refreshThreadPlacements(fakeApi([], true))
+    const returned: string[] = []
+    const off = onThreadReturned(({ projectId, threadId }) => {
+      returned.push(`${projectId}/${threadId}`)
+    })
+    await refreshThreadPlacements(fakeApi([placed(), placed({ threadId: 't2' })], true))
+    await refreshThreadPlacements(fakeApi([placed({ threadId: 't2', comingBack: true })], true))
+    assert.deepEqual(returned, ['p1/t1'])
+    await refreshThreadPlacements(fakeApi([], true))
+    off()
+    assert.deepEqual(returned, ['p1/t1', 'p1/t2'])
   })
 
   it('says when a thread is coming back', () => {

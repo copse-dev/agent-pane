@@ -5,6 +5,15 @@ import { confirmationPageDialog } from '../native-dialog-options.ts'
 const MAX_PENDING_CONFIRMATIONS = 32
 const confirmationQueues = new WeakMap<WebContents, { tail: Promise<void>; pending: number }>()
 
+/**
+ * Existing WDIO renderer scenarios simulate native decisions. The real
+ * protected chooser is tested separately in an isolated Electron fixture.
+ * This is compiled out of release builds and cannot be set over IPC.
+ */
+export function usesNativeConfirmationTestStub(): boolean {
+  return __COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1'
+}
+
 /** A renderer request is not proof of a human decision. The OS owns this final step. */
 export async function confirmNativeAction(
   sender: WebContents,
@@ -16,24 +25,14 @@ export async function confirmNativeAction(
     throw new Error('The requested action is too large to confirm safely')
   }
   const pages = nativeConfirmationPages(options.detail)
-  // Existing WDIO renderer-dialog specs supply decisions at this boundary. This
-  // branch is compiled out of release builds and never exposed over IPC.
-  if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') return true
-  let queue = confirmationQueues.get(sender)
-  if (!queue) {
-    queue = { tail: Promise.resolve(), pending: 0 }
-    confirmationQueues.set(sender, queue)
+  // Spelled out rather than calling usesNativeConfirmationTestStub() so that
+  // release and shell builds drop the branch and its log line, which is the
+  // marker they check for (`scripts/lib/test-scenario-markers.mts`).
+  if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
+    console.info('[e2e] native confirmation approved by the test scenario runner')
+    return true
   }
-  if (queue.pending >= MAX_PENDING_CONFIRMATIONS) return false
-  const previous = queue.tail
-  let release = (): void => undefined
-  queue.tail = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  queue.pending += 1
-  try {
-    await previous
-    if (signal?.aborted) return false
+  return withNativeConfirmationQueue(sender, signal, false, async () => {
     const owner = BrowserWindow.fromWebContents(sender)
     if (!owner || owner.isDestroyed() || !owner.isVisible()) return false
     for (const [index, page] of pages.entries()) {
@@ -51,6 +50,33 @@ export async function confirmNativeAction(
       if (answer.response !== 1) return false
     }
     return !signal?.aborted && !owner.isDestroyed()
+  })
+}
+
+/** Share serialization with the isolated Electron shell chooser. */
+export async function withNativeConfirmationQueue<T>(
+  sender: WebContents,
+  signal: AbortSignal | undefined,
+  refusal: T,
+  show: () => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) return refusal
+  let queue = confirmationQueues.get(sender)
+  if (!queue) {
+    queue = { tail: Promise.resolve(), pending: 0 }
+    confirmationQueues.set(sender, queue)
+  }
+  if (queue.pending >= MAX_PENDING_CONFIRMATIONS) return refusal
+  const previous = queue.tail
+  let release = (): void => undefined
+  queue.tail = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  queue.pending += 1
+  try {
+    await previous
+    if (signal?.aborted) return refusal
+    return await show()
   } finally {
     queue.pending -= 1
     release()

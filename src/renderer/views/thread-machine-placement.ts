@@ -54,6 +54,7 @@ let again: Promise<void> | null = null
 /** Machines a bring-back could not reach this session: their threads offer letting go. */
 const unreachable = new Set<string>()
 const listeners = new Set<() => void>()
+const returnListeners = new Set<(thread: { projectId: string; threadId: string }) => void>()
 
 function keyOf(list: readonly CopseThreadPlacement[]): string {
   return list
@@ -99,10 +100,19 @@ function readPlacements(api: PlacementApi): Promise<void> {
   ])
     .then(([next, enabled, model]) => {
       const changed = keyOf(placements) !== keyOf(next) || machinesOn !== (enabled === true)
+      const gone = placements.filter(
+        (entry) =>
+          !next.some(
+            (other) => other.projectId === entry.projectId && other.threadId === entry.threadId,
+          ),
+      )
       placements = next
       machinesOn = enabled === true
       defaultModel = typeof model === 'string' ? model : undefined
       if (changed) for (const listener of listeners) listener()
+      for (const entry of gone)
+        for (const listener of returnListeners)
+          listener({ projectId: entry.projectId, threadId: entry.threadId })
     })
     .finally(() => {
       pending = null
@@ -114,6 +124,19 @@ export function onThreadPlacementsChange(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
+  }
+}
+
+/**
+ * Hear of each thread that stopped being placed (brought back or let go): its
+ * history on this computer may have gained the machine's turns.
+ */
+export function onThreadReturned(
+  listener: (thread: { projectId: string; threadId: string }) => void,
+): () => void {
+  returnListeners.add(listener)
+  return () => {
+    returnListeners.delete(listener)
   }
 }
 
