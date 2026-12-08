@@ -405,6 +405,7 @@ import {
   refreshProjectThreadWorktrees,
   registerPromptAttachments,
   releaseHeldMessage,
+  reloadThreadFromDisk,
   relocateProject,
   remoteAgentGroupLabel,
   removeProject,
@@ -505,7 +506,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-QVUTYPWP.js";
+} from "./chunk-INQEZUTG.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -4127,10 +4128,18 @@ function readPlacements(api2) {
     showThreadNotices(api2.copseMachines)
   ]).then(([next, enabled, model]) => {
     const changed = keyOf(placements) !== keyOf(next) || machinesOn !== (enabled === true);
+    const gone = placements.filter(
+      (entry) => !next.some(
+        (other) => other.projectId === entry.projectId && other.threadId === entry.threadId
+      )
+    );
     placements = next;
     machinesOn = enabled === true;
     defaultModel = typeof model === "string" ? model : void 0;
     if (changed) for (const listener of listeners) listener();
+    for (const entry of gone)
+      for (const listener of returnListeners)
+        listener({ projectId: entry.projectId, threadId: entry.threadId });
   }).finally(() => {
     pending = null;
   });
@@ -4140,6 +4149,12 @@ function onThreadPlacementsChange(listener) {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+function onThreadReturned(listener) {
+  returnListeners.add(listener);
+  return () => {
+    returnListeners.delete(listener);
   };
 }
 function threadPlacementOf(projectId, threadId) {
@@ -4310,7 +4325,7 @@ function threadMachineMenuEntries(api2, project, thread, at2) {
     }
   ];
 }
-var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, again, unreachable, listeners, TURN_RUNS, HANDING;
+var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, again, unreachable, listeners, returnListeners, TURN_RUNS, HANDING;
 var init_thread_machine_placement = __esm({
   "src/renderer/views/thread-machine-placement.ts"() {
     init_copse_machines();
@@ -4328,6 +4343,7 @@ var init_thread_machine_placement = __esm({
     again = null;
     unreachable = /* @__PURE__ */ new Set();
     listeners = /* @__PURE__ */ new Set();
+    returnListeners = /* @__PURE__ */ new Set();
     TURN_RUNS = "Wait for this thread\u2019s turn to finish.";
     HANDING = "Moving\u2026";
   }
@@ -5502,6 +5518,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
   const queue = [];
   let batch = [];
   let active2 = false;
+  let openingProtected = null;
+  let focusEpoch = 0;
   let coalesceScheduled = false;
   let cancelCoalesce = null;
   let cancelSettle = null;
@@ -5516,7 +5534,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     return typeof document !== "undefined" && document.visibilityState === "hidden";
   }
   function isShowable(req) {
-    if (isWindowHidden()) return false;
+    if (isWindowHidden() || req.protectedGrantReview && !document.hasFocus()) return false;
     if (isSettingsDialogOpen() && !req.showWhileSettingsOpen) return false;
     if (!req.threadId) return true;
     const activeThreadId = store2.getState().activeThreadId;
@@ -5538,9 +5556,11 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function syncAttention() {
     const activeThreadId = store2.getState().activeThreadId;
     const hidden = isWindowHidden();
-    const waiting2 = queue.map((req) => req.threadId ? attentionThreadId(store2, req.threadId) : void 0).filter(
-      (id) => !!id && (hidden || isSettingsDialogOpen() || id !== activeThreadId)
-    );
+    const focused = document.hasFocus();
+    const waiting2 = queue.flatMap((req) => {
+      const id = req.threadId ? attentionThreadId(store2, req.threadId) : void 0;
+      return id && (hidden || isSettingsDialogOpen() || id !== activeThreadId || req.protectedGrantReview && !focused) ? [id] : [];
+    });
     setAttentionThreads(store2, "approval", waiting2);
     const hiddenBySettings = queue.filter(
       (req) => !req.showWhileSettingsOpen && (!req.threadId || attentionThreadId(store2, req.threadId) === activeThreadId || activeThreadId !== null && proposingThreadId(store2, req.threadId) === activeThreadId)
@@ -5551,7 +5571,9 @@ function mountApprovalDialog(api2, store2, options = {}) {
   }
   function drainShowableIntoBatch() {
     if (batch.some((req) => req.standalone)) return 0;
-    const standaloneIndex = queue.findIndex((req) => req.standalone && isShowable(req));
+    const standaloneIndex = queue.findIndex(
+      (req) => req.standalone && !req.protectedGrantReview && isShowable(req)
+    );
     if (batch.length === 0 && standaloneIndex >= 0) {
       const [request] = queue.splice(standaloneIndex, 1);
       if (request) batch.push(request);
@@ -5560,7 +5582,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     let moved = 0;
     for (let i2 = 0; i2 < queue.length; ) {
       const req = queue[i2];
-      if (req && !req.standalone && isShowable(req)) {
+      if (req && !req.standalone && !req.protectedGrantReview && isShowable(req)) {
         queue.splice(i2, 1);
         batch.push(req);
         moved++;
@@ -5583,7 +5605,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     return batch.length === 1 ? batch[0] ?? null : null;
   }
   function approveOnceGrant() {
-    return soloRequest()?.approveOnceLabel ?? "";
+    return batch.some((req) => req.protectedGrantReview) ? "" : soloRequest()?.approveOnceLabel ?? "";
   }
   function detailsToggle() {
     const toggle = el(
@@ -5670,7 +5692,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
         return el("div", { class: "approval-item" }, ...rowChildren);
       })
     );
-    approveButton.textContent = count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
+    const protectedReview = batch.some((req) => req.protectedGrantReview);
+    approveButton.textContent = protectedReview ? count > 1 ? `Review permissions (${String(count)})` : "Review permission" : count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
     rejectButton.textContent = count > 1 ? `Reject all (${String(count)})` : "Reject";
     const onceLabel = approveOnceGrant();
     const showOnce = onceLabel !== "" && (!collapseDetails || detailsExpanded);
@@ -5681,13 +5704,13 @@ function mountApprovalDialog(api2, store2, options = {}) {
     approveButton.classList.toggle("ui-btn-primary", !showOnce);
     approveButton.classList.toggle("ui-btn-secondary", showOnce);
     renderTrustOffer();
-    const grant = onceLabel !== "" ? null : rememberGrant();
+    const grant = protectedReview || onceLabel !== "" ? null : rememberGrant();
     rememberLabel.hidden = grant === null;
     if (grant === null) rememberInput.checked = false;
     else rememberLabelText.textContent = grant;
     const leaseLabel = batch[0]?.turnTreeLeaseLabel;
     const leaseSubject = batch[0]?.turnTreeLeaseSubject;
-    const offersTurnTreeLease = batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
+    const offersTurnTreeLease = !protectedReview && batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
       (request) => request.allowTurnTreeLease === true && request.turnTreeLeaseLabel === leaseLabel && request.turnTreeLeaseSubject === leaseSubject
     );
     turnTreeLeaseLabel.hidden = !offersTurnTreeLease;
@@ -5753,13 +5776,39 @@ function mountApprovalDialog(api2, store2, options = {}) {
       approveOnceButton.disabled = false;
     }, settleMs);
   }
+  function openProtected(req) {
+    if (openingProtected !== null) return;
+    openingProtected = req.id;
+    const openedAtFocus = focusEpoch;
+    void api2.approval.openProtected(req.id).then(
+      (result) => {
+        if (result !== "deferred" || openingProtected !== req.id) return;
+        openingProtected = null;
+        syncAttention();
+        if (focusEpoch !== openedAtFocus) scheduleShow2();
+      },
+      (error) => {
+        if (openingProtected === req.id) {
+          openingProtected = null;
+          syncAttention();
+        }
+        console.error("Could not open protected shell approval", error);
+      }
+    );
+  }
   function show2() {
-    if (active2) return;
+    if (active2 || openingProtected !== null) return;
     if (cancelCoalesce) {
       cancelCoalesce();
       cancelCoalesce = null;
     }
     coalesceScheduled = false;
+    const next = queue.find((req) => req.standalone && isShowable(req)) ?? queue.find(isShowable);
+    if (next?.protectedGrantReview) {
+      openProtected(next);
+      syncAttention();
+      return;
+    }
     if (drainShowableIntoBatch() === 0) {
       syncAttention();
       return;
@@ -5785,7 +5834,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     syncAttention();
   }
   function scheduleShow2() {
-    if (active2 || coalesceScheduled) return;
+    if (active2 || openingProtected !== null || coalesceScheduled) return;
     if (!queue.some(isShowable)) {
       syncAttention();
       return;
@@ -5824,6 +5873,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function removeCancelled(id) {
     const queueIdx = queue.findIndex((req) => req.id === id);
     if (queueIdx >= 0) queue.splice(queueIdx, 1);
+    if (openingProtected === id) {
+      openingProtected = null;
+      show2();
+    }
     const wasStandalone = batch.some((req) => req.id === id && req.standalone);
     const wasInBatch = batch.some((req) => req.id === id);
     batch = batch.filter((req) => req.id !== id);
@@ -5874,6 +5927,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
       approveLabel,
       collapseDetails,
       approveOnceLabel,
+      protectedGrantReview,
       showWhileSettingsOpen,
       standalone,
       allowTurnTreeLease,
@@ -5900,6 +5954,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
         approveLabel,
         collapseDetails,
         approveOnceLabel,
+        protectedGrantReview,
         showWhileSettingsOpen,
         standalone,
         allowTurnTreeLease,
@@ -5949,6 +6004,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
       syncAttention();
     } else show2();
   });
+  window.addEventListener("focus", () => {
+    focusEpoch += 1;
+    show2();
+  });
   settingsDialog?.addEventListener("settings-open", () => {
     withdrawUnshowable();
     syncAttention();
@@ -5980,10 +6039,17 @@ function mountApprovalDialog(api2, store2, options = {}) {
       bodyAdvice: req.bodyAdvice,
       bodyFooter: req.bodyFooter,
       type: req.type,
-      receivedAt: req.receivedAt
+      receivedAt: req.receivedAt,
+      ...req.protectedGrantReview ? { protectedGrantReview: true } : {}
     })),
     answerOnce: (id, approved) => {
-      if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false;
+      const request = [...batch, ...queue].find((req) => req.id === id);
+      if (!request) return false;
+      if (approved && request.protectedGrantReview) {
+        if (openingProtected !== null && openingProtected !== id) return false;
+        openProtected(request);
+        return true;
+      }
       removeCancelled(id);
       void api2.approval.respond(id, approved, false, "once");
       return true;
@@ -6139,8 +6205,9 @@ function createActivityView(api2, store2, sources3, deps, host) {
       button2.disabled = true;
       button2.dataset["answered"] = "true";
     }
+    const protectedReview = row2.approval?.protectedGrantReview === true;
     const sent = sources3.approvals.answerOnce(row2.requestId, approved);
-    status.textContent = !sent ? "That request was already answered." : approved ? `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
+    status.textContent = !sent ? "That request was already answered." : approved ? protectedReview ? `Permission review requested for ${row2.threadTitle}.` : `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
     scheduleRender();
   }
   function hasAnswer(requestId) {
@@ -6358,6 +6425,7 @@ function createActivityView(api2, store2, sources3, deps, host) {
     const decide = [];
     if (row2.state === "needs-approval" && row2.approval) {
       const title = row2.approval.title;
+      const approveLabel = row2.approval.protectedGrantReview === true ? "Review permission" : "Approve";
       decide.push(
         button(
           "ui-btn-secondary activity-reject",
@@ -6372,11 +6440,11 @@ function createActivityView(api2, store2, sources3, deps, host) {
       const approve = button(
         "ui-btn-primary activity-approve",
         "approve",
-        "Approve",
+        approveLabel,
         () => {
           answerApproval(row2, true);
         },
-        `Approve: ${title} (${row2.threadTitle})`
+        `${approveLabel}: ${title} (${row2.threadTitle})`
       );
       approve.disabled = settling;
       decide.push(approve);
@@ -10535,6 +10603,10 @@ function mountProjectsPane(root, store2, api2) {
     }),
     unsubWorkingTree,
     onThreadPlacementsChange(render2),
+    // A bring-back copies the machine's turns into the history on disk.
+    onThreadReturned(({ projectId, threadId }) => {
+      reloadThreadFromDisk(store2, api2, projectId, threadId);
+    }),
     store2.on("projects_changed", render2),
     store2.select(
       (s) => s.sidebarProjectFilterId,

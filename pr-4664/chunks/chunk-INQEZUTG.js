@@ -29106,6 +29106,20 @@ function attachProjectThreadCache(store) {
     }
   });
 }
+function reloadThreadFromDisk(store, api, projectId, threadId) {
+  invalidateProjectThreadLoads(api, projectId);
+  residentThreads.delete(projectId);
+  const { activeProjectId, threads } = store.getState();
+  if (activeProjectId !== projectId) return;
+  const thread = threads.find((item) => item.id === threadId);
+  if (!thread || thread.messagesLoaded === false || thread.status === "running") return;
+  store.setState({
+    threads: threads.map(
+      (item) => item.id === threadId ? { ...item, messages: [], messagesLoaded: false } : item
+    )
+  });
+  store.emit("threads_changed");
+}
 async function refreshProjectThreadWorktrees(store, api, projectId) {
   invalidateProjectThreadLoads(api, projectId);
   let revision;
@@ -53427,6 +53441,7 @@ var init_agent_logos = __esm({
 function agentChip(auth, verified = false) {
   if (verified) return "ready";
   if (auth === "signed-out") return "needs-sign-in";
+  if (auth === "signed-in") return "signed-in";
   return "unverified";
 }
 function listedAgents(known, detected, configured, auth, verified = /* @__PURE__ */ new Set()) {
@@ -53439,7 +53454,7 @@ function listedAgents(known, detected, configured, auth, verified = /* @__PURE__
       id: k2.id,
       title: k2.title,
       chip,
-      signInCommand: chip !== "ready" ? acpReauthCommand(k2) : null
+      signInCommand: chip === "needs-sign-in" || chip === "unverified" ? acpReauthCommand(k2) : null
     });
   }
   const knownIds = new Set(known.map((k2) => k2.id));
@@ -55886,13 +55901,38 @@ function createModelsAgentsList(api, opts = {}) {
   const repaint = () => {
     if (loaded && !activeSignal?.aborted) render();
   };
+  function connectionFingerprint(id) {
+    const saved = configured.find((agent) => agent.id === id);
+    const device = detected.get(id);
+    return JSON.stringify([
+      saved?.enabled,
+      saved?.command,
+      saved?.args ?? [],
+      Object.entries(saved?.env ?? {}).sort(([a4], [b2]) => a4.localeCompare(b2)),
+      saved?.sandbox,
+      device?.installed,
+      device?.path,
+      auth.get(id)
+    ]);
+  }
+  function forgetChangedVerifications() {
+    for (const [id, fingerprint] of verified) {
+      if (fingerprint !== connectionFingerprint(id)) verified.delete(id);
+    }
+    for (const [id, request] of verifying) {
+      if (request.fingerprint !== connectionFingerprint(id)) verifying.delete(id);
+    }
+  }
   const agentsPanel = createAcpAgentsSection(api, {
     embedded: true,
     hideRescanAction: true,
     onChanged: () => {
+      const mine = generation;
       void api.settings.get("registeredAcpAgents").then((value) => {
+        if (mine !== generation || activeSignal?.aborted) return;
         const previousIds = new Set(configured.map((agent) => agent.id));
         configured = parseAcpAgentConfigs(value);
+        forgetChangedVerifications();
         const added = configured.find((agent) => !previousIds.has(agent.id));
         if (added && menuOpen) {
           openId = `agent:${added.id}`;
@@ -56005,7 +56045,7 @@ function createModelsAgentsList(api, opts = {}) {
     rescan.disabled = true;
     scanStatus.textContent = "Scanning\u2026";
     try {
-      const pending = refresh(void 0, activeSignal);
+      const pending = refresh(void 0, activeSignal, true);
       const mine = generation;
       await pending;
       if (mine !== generation || activeSignal?.aborted || !loaded) return;
@@ -56069,14 +56109,14 @@ function createModelsAgentsList(api, opts = {}) {
     if (openId === rowId) r2.append(el("div", { class: "acp-row-options" }, ...options()));
     return r2;
   }
-  function commandButton(label, pendingLabel, command, cls) {
+  function commandButton(label, pendingLabel, command, cls, agentId) {
     const b2 = el("button", { type: "button", class: cls, title: command }, label);
     if (launched.has(command)) b2.textContent = opts.runInTerminal ? pendingLabel : "Copied";
     b2.addEventListener("click", () => {
       launched.add(command);
       if (opts.runInTerminal) {
-        verified.clear();
-        verifying.clear();
+        verified.delete(agentId);
+        verifying.delete(agentId);
         b2.textContent = pendingLabel;
         opts.runInTerminal(command);
       } else {
@@ -56101,14 +56141,14 @@ function createModelsAgentsList(api, opts = {}) {
       "button",
       {
         type: "button",
-        class: "ui-btn",
+        class: model.chip === "ready" || model.chip === "signed-in" ? "acp-link" : "ui-btn",
         title: "Open a temporary agent session without sending a prompt."
       },
-      verifying.has(model.id) ? "Verifying\u2026" : "Verify connection"
+      verifying.has(model.id) ? "Verifying\u2026" : verified.has(model.id) ? "Recheck connection" : model.chip === "signed-in" ? "Check connection" : "Verify connection"
     );
     verify.disabled = verifying.has(model.id);
     verify.addEventListener("click", () => {
-      const request = /* @__PURE__ */ Symbol();
+      const request = { fingerprint: connectionFingerprint(model.id) };
       verifying.set(model.id, request);
       verified.delete(model.id);
       verificationErrors.delete(model.id);
@@ -56116,7 +56156,7 @@ function createModelsAgentsList(api, opts = {}) {
       void api.acp.probeAgent(model.id).then(
         () => {
           if (verifying.get(model.id) !== request || activeSignal?.aborted) return;
-          verified.set(model.id, auth.get(model.id));
+          verified.set(model.id, request.fingerprint);
           verifying.delete(model.id);
           repaint();
         },
@@ -56129,19 +56169,23 @@ function createModelsAgentsList(api, opts = {}) {
       );
     });
     actions.push(verify);
-    if (model.signInCommand) {
+    const known = KNOWN_ACP_AGENTS.find((k2) => k2.id === model.id);
+    const checkFailed = verificationErrors.has(model.id);
+    const reauth = checkFailed && model.chip === "signed-in" ? acpReauthCommand(known) : null;
+    const signIn = model.signInCommand ?? reauth;
+    if (signIn) {
       actions.push(
         commandButton(
-          opts.runInTerminal ? "Sign in" : "Copy sign-in command",
+          opts.runInTerminal ? reauth ? "Sign in again" : "Sign in" : "Copy sign-in command",
           "Opened in a terminal\u2026",
-          model.signInCommand,
-          "ui-btn ui-btn-primary"
+          signIn,
+          reauth ? "ui-btn" : "ui-btn ui-btn-primary",
+          model.id
         )
       );
     }
     actions.push(options);
-    const known = KNOWN_ACP_AGENTS.find((k2) => k2.id === model.id);
-    const chips = model.chip === "ready" ? [chip("Ready", "ok")] : model.chip === "needs-sign-in" ? [chip("Needs sign-in", "warn")] : [chip("Not verified", "warn")];
+    const chips = model.chip === "ready" ? [chip("Ready", "ok")] : model.chip === "signed-in" ? [chip("Signed in", "")] : model.chip === "needs-sign-in" ? [chip("Needs sign-in", "warn")] : [chip("Not verified", "warn")];
     const r2 = row(
       rowId,
       logoTile(model.id, model.title),
@@ -56155,7 +56199,7 @@ function createModelsAgentsList(api, opts = {}) {
       }
     );
     r2.dataset["agent"] = model.id;
-    if (verificationErrors.has(model.id)) {
+    if (checkFailed) {
       r2.append(
         el(
           "p",
@@ -56335,7 +56379,8 @@ function createModelsAgentsList(api, opts = {}) {
           opts.runInTerminal ? "Install" : "Copy install command",
           "Installing in a terminal\u2026",
           known.install,
-          "ui-btn ui-btn-secondary"
+          "ui-btn ui-btn-secondary",
+          known.id
         )
       );
     }
@@ -56475,35 +56520,24 @@ function createModelsAgentsList(api, opts = {}) {
     }
     renderMenu(new Set(servers));
   }
-  async function scanDevice() {
+  async function scanDevice(mine) {
+    let nextDetected = detected;
     try {
-      const found = await api.acp.detectAgents();
-      for (const id of /* @__PURE__ */ new Set([...verified.keys(), ...verifying.keys()])) {
-        const next = found.find((agent) => agent.id === id);
-        const prev = detected.get(id);
-        if (next?.installed !== prev?.installed || next?.path !== prev?.path) {
-          verified.delete(id);
-          verifying.delete(id);
-        }
-      }
-      detected = new Map(found.map((d2) => [d2.id, d2]));
+      nextDetected = new Map((await api.acp.detectAgents()).map((agent) => [agent.id, agent]));
     } catch {
-      detected = /* @__PURE__ */ new Map();
-      verified.clear();
-      verifying.clear();
     }
-    const ids = KNOWN_ACP_AGENTS.filter((k2) => detected.get(k2.id)?.installed).map((k2) => k2.id);
+    if (mine !== generation || activeSignal?.aborted) return;
+    const ids = KNOWN_ACP_AGENTS.filter((k2) => nextDetected.get(k2.id)?.installed).map((k2) => k2.id);
+    let nextAuth = auth;
     try {
       const statuses = ids.length ? await api.acp.authStatus(ids) : [];
-      const next = new Map(statuses.map((s2) => [s2.id, s2.state]));
-      for (const [id, seen] of verified) {
-        if (next.get(id) !== seen) verified.delete(id);
-      }
-      auth = next;
+      nextAuth = new Map(statuses.map((status) => [status.id, status.state]));
     } catch {
-      auth = /* @__PURE__ */ new Map();
-      verified.clear();
     }
+    if (mine !== generation || activeSignal?.aborted) return;
+    detected = nextDetected;
+    auth = nextAuth;
+    forgetChangedVerifications();
   }
   async function readKeyStatus() {
     const ids = [...keysPanel.providerIds(), ...OTHER_KEY_PROVIDERS.map((entry) => entry.id)];
@@ -56561,20 +56595,23 @@ function createModelsAgentsList(api, opts = {}) {
     running = next;
     if (changed && !openId && !addForm) repaint();
   }
-  async function refresh(snapshot, signal) {
-    verified.clear();
+  async function refresh(snapshot, signal, waitForDevice = false) {
     verifying.clear();
     verificationErrors.clear();
     activeSignal = signal;
     const mine = ++generation;
     if (signal?.aborted) return;
     try {
-      configured = parseAcpAgentConfigs(await api.settings.get("registeredAcpAgents"));
+      const saved = await api.settings.get("registeredAcpAgents");
+      if (signal?.aborted || mine !== generation) return;
+      configured = parseAcpAgentConfigs(saved);
+      forgetChangedVerifications();
     } catch {
-      configured = [];
     }
+    if (signal?.aborted || mine !== generation) return;
+    const checkingDevice = quietRescan(mine);
     await Promise.all([
-      scanDevice(),
+      ...waitForDevice ? [checkingDevice] : [],
       keysPanel.refresh(snapshot, signal),
       serversPanel.refresh(snapshot, signal),
       tier.refresh(snapshot, signal),
@@ -56597,18 +56634,17 @@ function createModelsAgentsList(api, opts = {}) {
       [...verified]
     ]);
   }
-  let quietScanRunning = false;
-  async function quietRescan() {
-    if (activeSignal?.aborted || !loaded || quietScanRunning) return;
-    quietScanRunning = true;
+  let quietScanGeneration;
+  async function quietRescan(mine = generation) {
+    if (activeSignal?.aborted || quietScanGeneration === mine) return;
+    quietScanGeneration = mine;
     try {
-      const mine = generation;
       const before = signature();
-      await scanDevice();
-      if (!activeSignal?.aborted && mine === generation && signature() !== before && !openId && !menuOpen)
+      await scanDevice(mine);
+      if (loaded && !activeSignal?.aborted && mine === generation && signature() !== before && !openId && !menuOpen)
         render();
     } finally {
-      quietScanRunning = false;
+      if (quietScanGeneration === mine) quietScanGeneration = void 0;
     }
   }
   let watchTimer;
@@ -56634,7 +56670,6 @@ function createModelsAgentsList(api, opts = {}) {
   };
   window.addEventListener("focus", onFocus);
   function reset() {
-    verified.clear();
     verifying.clear();
     verificationErrors.clear();
     generation += 1;
@@ -77306,6 +77341,7 @@ export {
   isProjectSwitchInFlight,
   preloadSidebarThreads,
   attachProjectThreadCache,
+  reloadThreadFromDisk,
   refreshProjectThreadWorktrees,
   removeProject,
   openNewProjectThread,

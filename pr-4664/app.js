@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-QVUTYPWP.js";
+} from "./chunks/chunk-INQEZUTG.js";
 import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -6318,7 +6318,7 @@ function createDemoApi(scenario2, options = {}) {
       },
       onConflict: subscribe
     },
-    approval: { respond: resolvedVoid },
+    approval: { respond: resolvedVoid, openProtected: () => Promise.resolve(void 0) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },
@@ -7709,7 +7709,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-5KIN3OHZ.js").then(async (main) => {
+    void import("./chunks/main-LZXWJJ5Q.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
