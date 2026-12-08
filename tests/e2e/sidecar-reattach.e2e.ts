@@ -248,10 +248,11 @@ describe('the desktop shell killed mid-turn, headless', function () {
     expect(hosts).toHaveLength(1)
     const hostPid = hosts[0] ?? 0
 
-    // 2. A crash, not a quit.
+    // 2. A crash, not a quit. The time is taken before the kill, so a write in
+    // the moments the process takes to die still counts as a write after it.
+    const killedAt = Date.now()
     first.process.kill('SIGKILL')
     await first.exit
-    const killedAt = Date.now()
 
     // 3. The host runs on and holds the lease; nothing has written the thread since.
     const before = threadWrites(threadId)

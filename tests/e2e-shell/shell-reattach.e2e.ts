@@ -174,13 +174,15 @@ describe('the desktop shell killed mid-turn', function () {
     const shellPid = parentOf(sidecarPid)
     // The sidecar's parent is this profile's shell, not a subreaper it was left to.
     expect(processesOfProfile(copseUserDataDir())).toContain(shellPid)
+    // Taken before the kill, so a write in the moments the processes take to
+    // die still counts as a write after the kill.
+    const killedAt = Date.now()
     process.kill(shellPid, 'SIGKILL')
     process.kill(sidecarPid, 'SIGKILL')
     await browser.waitUntil(() => !alive(shellPid) && !alive(sidecarPid), {
       timeout: 10_000,
       timeoutMsg: 'the shell or its sidecar outlived SIGKILL',
     })
-    const killedAt = Date.now()
 
     // 3. The host still runs and holds the thread's lease; nothing else has
     // written the thread since.
