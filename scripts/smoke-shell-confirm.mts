@@ -12,7 +12,9 @@
  * - nothing the WebSocket client sends settles the dialog, and the setting
  *   cannot be written around it;
  * - the stand-in pressing Cancel declines it, and the approve button saves it;
- * - the stand-in closing its stdio with the dialog open declines it;
+ * - the stand-in closing its stdio with the dialog open declines it, and
+ *   the sidecar then quits on its own, unlocking the profile and leaving
+ *   the turn host it started running;
  * - with `COPSE_E2E=1` set, a `confirmNativeAction` confirmation (saving a
  *   model provider) still asks the stand-in shell. That variable approves
  *   every native confirmation in an e2e build, and a shell build that is not
@@ -60,12 +62,30 @@ sidecar.stderr.on('data', (chunk: Buffer) => {
 function stopTurnHosts(): void {
   const log = join(userData, 'logs', 'turn-host.log')
   if (!existsSync(log)) return
-  for (const match of readFileSync(log, 'utf8').matchAll(/\(version .+, pid (\d+)\)/g)) {
+  for (const pid of turnHostPids()) {
     try {
-      process.kill(Number(match[1]), 'SIGTERM')
+      process.kill(pid, 'SIGTERM')
     } catch {
       // Already gone.
     }
+  }
+}
+
+/** The turn hosts the sidecar started, by the pids their log names. */
+function turnHostPids(): number[] {
+  const log = join(userData, 'logs', 'turn-host.log')
+  if (!existsSync(log)) return []
+  return [...readFileSync(log, 'utf8').matchAll(/\(version .+, pid (\d+)\)/g)].map((match) =>
+    Number(match[1]),
+  )
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -431,21 +451,34 @@ check(outcome === 'declined', `closing the shell's stdio answered ${String(outco
 check((await setting()) !== true, "closing the shell's stdio left the setting on")
 console.log('the stand-in shell closed its stdio: declined, setting off')
 
-// With the shell gone, a later dialog is declined without asking anyone.
-const asksAfter = confirms.length
-check((await renderer.invoke(SET_CHANNEL, true)) === 'declined', 'no shell, but not declined')
-check(confirms.length === asksAfter, 'a dialog was sent with the shell gone')
-console.log('no shell: declined without a dialog')
-
 check(
   fromSidecar.some((message) => message['op'] === 'hello'),
   'the sidecar never said hello on the line',
 )
 
+// With the shell gone the sidecar quits on its own, unattended: nothing else
+// would, and left running it would hold the profile against the next launch.
+// The turn host it started is not its to stop.
+const hostsBefore = turnHostPids()
+const exitCode = await Promise.race([
+  new Promise<number | null>((resolve) => {
+    if (sidecar.exitCode !== null) resolve(sidecar.exitCode)
+    else
+      sidecar.once('exit', (code) => {
+        resolve(code)
+      })
+  }),
+  sleep(30_000).then(() => 'still running' as const),
+])
+check(exitCode === 0, `with the shell gone the sidecar ended with ${String(exitCode)}, not exit 0`)
+check(!existsSync(join(userData, 'SingletonLock')), 'the sidecar left the profile locked')
+check(
+  hostsBefore.length > 0 && hostsBefore.every(alive),
+  'the turn host did not outlive the sidecar',
+)
+console.log('the shell gone: the sidecar quit (exit 0), the profile unlocked, the host still up')
+
 renderer.socket.close()
-const sidecarExited = new Promise((resolve) => sidecar.once('exit', resolve))
-sidecar.kill('SIGKILL')
-await Promise.race([sidecarExited, sleep(5_000)])
 cleanUp()
 console.log('SHELL CONFIRM PASS')
 process.exit(0)

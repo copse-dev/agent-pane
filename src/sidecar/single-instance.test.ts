@@ -17,7 +17,6 @@ import { afterEach, describe, it, mock } from 'node:test'
 import { SINGLETON_COOKIE, SINGLETON_LOCK, SINGLETON_SOCKET } from '../main/profile-lock.ts'
 import {
   launchMessage,
-  leaveLostProfile,
   notifyRunningInstance,
   parseLaunchMessage,
   takeSingleInstanceLock,
@@ -434,40 +433,5 @@ describe("the shell's single-instance lock", () => {
     symlinkSync('build-box.local-99', join(dir, SINGLETON_LOCK))
     again.release()
     assert.equal(readlinkSync(join(dir, SINGLETON_LOCK)), 'build-box.local-99')
-  })
-})
-
-describe('leaving a profile another client has taken', () => {
-  it("quits through main's unattended path, and exits anyway if the quit stalls", () => {
-    mock.timers.enable({ apis: ['setTimeout'] })
-    try {
-      const exits: number[] = []
-      const signals: string[] = []
-      // Main's handler, with a confirmation that never comes back (or was cancelled).
-      leaveLostProfile(
-        {
-          emit: (signal): boolean => {
-            signals.push(signal)
-            return true
-          },
-          exit: (code): void => {
-            exits.push(code)
-          },
-        },
-        1_000,
-      )
-      assert.deepEqual(signals, ['SIGTERM'])
-      assert.deepEqual(exits, [])
-      mock.timers.tick(1_000)
-      assert.deepEqual(exits, [1])
-    } finally {
-      mock.timers.reset()
-    }
-  })
-
-  it('exits at once when main has no handler yet', () => {
-    const exits: number[] = []
-    leaveLostProfile({ emit: (): boolean => false, exit: (code): void => void exits.push(code) })
-    assert.deepEqual(exits, [1])
   })
 })

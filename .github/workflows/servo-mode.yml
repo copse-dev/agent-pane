@@ -57,6 +57,7 @@ on:
       - tests/e2e/helpers/seed-config.ts
       - tests/e2e/helpers/turn-host-processes.ts
       - tests/e2e/sidecar-client-lock.e2e.ts
+      - tests/e2e/sidecar-reattach.e2e.ts
   pull_request:
     paths:
       - .github/workflows/servo-mode.yml
@@ -83,6 +84,7 @@ on:
       - tests/e2e/helpers/seed-config.ts
       - tests/e2e/helpers/turn-host-processes.ts
       - tests/e2e/sidecar-client-lock.e2e.ts
+      - tests/e2e/sidecar-reattach.e2e.ts
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -176,6 +178,10 @@ jobs:
           COPSE_SHELL_E2E: '1'
       - name: the sidecar's host on plain Node, and one client per profile
         run: npm run test:e2e -- --spec tests/e2e/sidecar-client-lock.e2e.ts
+      # Step 6's gate, headless: the sidecar killed mid-turn, the turn kept by
+      # the host, and a relaunched sidecar following it to the end, once.
+      - name: kill, relaunch and reattach, headless
+        run: npm run test:e2e -- --spec tests/e2e/sidecar-reattach.e2e.ts
       - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true

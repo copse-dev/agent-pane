@@ -22,17 +22,15 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { browser } from '@wdio/globals'
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { shellInstanceId } from './scripts/lib/tauri-shell-instance.mts'
 import { ensureTauriShell } from './scripts/tauri-shell.mts'
+import {
+  processesOfProfile,
+  SIDECAR_ENTRY,
+  sidecarsOfProfile,
+} from './tests/e2e-shell/helpers/profile-processes.ts'
 import { installE2eProfileCleanup } from './tests/e2e/helpers/profile-cleanup.ts'
 import { makeE2eScratchDir } from './tests/e2e/helpers/scratch-dir.ts'
 
@@ -49,7 +47,6 @@ declare global {
 const DRIVER_PORT = Number(process.env['COPSE_TAURI_DRIVER_PORT'] ?? '4444')
 const NATIVE_PORT = DRIVER_PORT + 1
 const RENDERER_DIR = join(process.cwd(), 'dist/renderer')
-const SIDECAR_ENTRY = join(process.cwd(), 'dist/sidecar/index.js')
 
 let driver: ChildProcess | null = null
 let profile: string | null = null
@@ -69,23 +66,6 @@ function onPath(name: string): string {
   )
 }
 
-/** Every process whose environment names `profile`: the shell's sidecar and its turn host. */
-function processesOfProfile(dir: string): number[] {
-  // Whole entries only: `\0` on both sides, so `MY_COPSE_DIR=` never matches.
-  const marker = `\0COPSE_DIR=${dir}\0`
-  const pids: number[] = []
-  for (const entry of readdirSync('/proc')) {
-    const pid = Number(entry)
-    if (!Number.isInteger(pid) || pid === process.pid) continue
-    try {
-      if (`\0${readFileSync(`/proc/${entry}/environ`, 'latin1')}\0`.includes(marker)) pids.push(pid)
-    } catch {
-      // Gone, or not ours to read.
-    }
-  }
-  return pids
-}
-
 async function driverReady(): Promise<void> {
   const until = Date.now() + 30_000
   while (Date.now() < until) {
@@ -103,18 +83,11 @@ async function driverReady(): Promise<void> {
   throw new Error('tauri-driver did not start listening')
 }
 
-/** This profile's sidecars: the shell's child, which outlives a shell WebDriver closes. */
-function sidecarsOfProfile(dir: string): number[] {
-  return processesOfProfile(dir).filter((pid) => {
-    try {
-      return readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').includes(SIDECAR_ENTRY)
-    } catch {
-      return false
-    }
-  })
-}
-
-/** Stop this profile's sidecar and wait for it to go, so the next launch can take the profile. */
+/**
+ * Wait for this profile's sidecar to go, so the next launch can take the
+ * profile. It quits once its shell has gone; the SIGTERM is for a shell that
+ * has not.
+ */
 async function stopSidecars(dir: string): Promise<void> {
   const pids = sidecarsOfProfile(dir)
   for (const pid of pids) {
@@ -135,8 +108,8 @@ async function stopSidecars(dir: string): Promise<void> {
 async function stopSession(): Promise<void> {
   if (driver !== null && driver.exitCode === null) driver.kill('SIGTERM')
   driver = null
-  // The sidecar outlives a shell WebDriver closes, and the turn host is meant
-  // to outlive both: stop this profile's, and nothing else.
+  // The turn host is meant to outlive the shell, and a sidecar can be caught
+  // mid-quit: stop this profile's, and nothing else.
   if (profile !== null) {
     const dir = profile
     for (const pid of processesOfProfile(dir)) {
@@ -276,9 +249,9 @@ export const config: WebdriverIO.Config = {
   },
 
   // A relaunch (browser.reloadSession, after a spec seeds the profile) is
-  // a second client of the profile unless the first one's sidecar has gone:
-  // closing the shell's window does not stop it. Stop it first, as quitting
-  // the app would; the turn host stays, as it does across a real relaunch.
+  // a second client of the profile unless the first one's sidecar has gone.
+  // It quits once WebDriver closes its shell; make sure it has, as quitting
+  // the app would. The turn host stays, as it does across a real relaunch.
   async beforeCommand(commandName) {
     if (commandName !== 'reloadSession' || profile === null) return
     await stopSidecars(profile)
