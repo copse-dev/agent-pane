@@ -5220,6 +5220,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
   const queue = [];
   let batch = [];
   let active2 = false;
+  let openingProtected = null;
+  let focusEpoch = 0;
   let coalesceScheduled = false;
   let cancelCoalesce = null;
   let cancelSettle = null;
@@ -5234,7 +5236,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     return typeof document !== "undefined" && document.visibilityState === "hidden";
   }
   function isShowable(req) {
-    if (isWindowHidden()) return false;
+    if (isWindowHidden() || req.protectedGrantReview && !document.hasFocus()) return false;
     if (isSettingsDialogOpen() && !req.showWhileSettingsOpen) return false;
     if (!req.threadId) return true;
     const activeThreadId = store2.getState().activeThreadId;
@@ -5256,9 +5258,11 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function syncAttention() {
     const activeThreadId = store2.getState().activeThreadId;
     const hidden = isWindowHidden();
-    const waiting2 = queue.map((req) => req.threadId ? attentionThreadId(store2, req.threadId) : void 0).filter(
-      (id) => !!id && (hidden || isSettingsDialogOpen() || id !== activeThreadId)
-    );
+    const focused = document.hasFocus();
+    const waiting2 = queue.flatMap((req) => {
+      const id = req.threadId ? attentionThreadId(store2, req.threadId) : void 0;
+      return id && (hidden || isSettingsDialogOpen() || id !== activeThreadId || req.protectedGrantReview && !focused) ? [id] : [];
+    });
     setAttentionThreads(store2, "approval", waiting2);
     const hiddenBySettings = queue.filter(
       (req) => !req.showWhileSettingsOpen && (!req.threadId || attentionThreadId(store2, req.threadId) === activeThreadId || activeThreadId !== null && proposingThreadId(store2, req.threadId) === activeThreadId)
@@ -5269,7 +5273,9 @@ function mountApprovalDialog(api2, store2, options = {}) {
   }
   function drainShowableIntoBatch() {
     if (batch.some((req) => req.standalone)) return 0;
-    const standaloneIndex = queue.findIndex((req) => req.standalone && isShowable(req));
+    const standaloneIndex = queue.findIndex(
+      (req) => req.standalone && !req.protectedGrantReview && isShowable(req)
+    );
     if (batch.length === 0 && standaloneIndex >= 0) {
       const [request] = queue.splice(standaloneIndex, 1);
       if (request) batch.push(request);
@@ -5278,7 +5284,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     let moved = 0;
     for (let i2 = 0; i2 < queue.length; ) {
       const req = queue[i2];
-      if (req && !req.standalone && isShowable(req)) {
+      if (req && !req.standalone && !req.protectedGrantReview && isShowable(req)) {
         queue.splice(i2, 1);
         batch.push(req);
         moved++;
@@ -5472,13 +5478,39 @@ function mountApprovalDialog(api2, store2, options = {}) {
       approveOnceButton.disabled = false;
     }, settleMs);
   }
+  function openProtected(req) {
+    if (openingProtected !== null) return;
+    openingProtected = req.id;
+    const openedAtFocus = focusEpoch;
+    void api2.approval.openProtected(req.id).then(
+      (result) => {
+        if (result !== "deferred" || openingProtected !== req.id) return;
+        openingProtected = null;
+        syncAttention();
+        if (focusEpoch !== openedAtFocus) scheduleShow2();
+      },
+      (error) => {
+        if (openingProtected === req.id) {
+          openingProtected = null;
+          syncAttention();
+        }
+        console.error("Could not open protected shell approval", error);
+      }
+    );
+  }
   function show2() {
-    if (active2) return;
+    if (active2 || openingProtected !== null) return;
     if (cancelCoalesce) {
       cancelCoalesce();
       cancelCoalesce = null;
     }
     coalesceScheduled = false;
+    const next = queue.find((req) => req.standalone && isShowable(req)) ?? queue.find(isShowable);
+    if (next?.protectedGrantReview) {
+      openProtected(next);
+      syncAttention();
+      return;
+    }
     if (drainShowableIntoBatch() === 0) {
       syncAttention();
       return;
@@ -5504,7 +5536,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     syncAttention();
   }
   function scheduleShow2() {
-    if (active2 || coalesceScheduled) return;
+    if (active2 || openingProtected !== null || coalesceScheduled) return;
     if (!queue.some(isShowable)) {
       syncAttention();
       return;
@@ -5543,6 +5575,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function removeCancelled(id) {
     const queueIdx = queue.findIndex((req) => req.id === id);
     if (queueIdx >= 0) queue.splice(queueIdx, 1);
+    if (openingProtected === id) {
+      openingProtected = null;
+      show2();
+    }
     const wasStandalone = batch.some((req) => req.id === id && req.standalone);
     const wasInBatch = batch.some((req) => req.id === id);
     batch = batch.filter((req) => req.id !== id);
@@ -5670,6 +5706,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
       syncAttention();
     } else show2();
   });
+  window.addEventListener("focus", () => {
+    focusEpoch += 1;
+    show2();
+  });
   settingsDialog?.addEventListener("settings-open", () => {
     withdrawUnshowable();
     syncAttention();
@@ -5705,7 +5745,13 @@ function mountApprovalDialog(api2, store2, options = {}) {
       ...req.protectedGrantReview ? { protectedGrantReview: true } : {}
     })),
     answerOnce: (id, approved) => {
-      if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false;
+      const request = [...batch, ...queue].find((req) => req.id === id);
+      if (!request) return false;
+      if (approved && request.protectedGrantReview) {
+        if (openingProtected !== null && openingProtected !== id) return false;
+        openProtected(request);
+        return true;
+      }
       removeCancelled(id);
       void api2.approval.respond(id, approved, false, "once");
       return true;
