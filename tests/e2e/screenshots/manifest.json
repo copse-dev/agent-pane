@@ -1902,12 +1902,12 @@
       "bytes": 29689
     },
     "demo-agent-verification-failed.png": {
-      "sha256": "e64953054e6ad4c7c9cf0a5fb96475809fd5c95ddd78b811b7df36b6e949aa40",
-      "bytes": 15731
+      "sha256": "ab7351d42ad3eb670f46cf18a15394a6fa91e54abb5e93ebf88d30120e66da16",
+      "bytes": 15310
     },
     "demo-agent-verification-ready.png": {
-      "sha256": "b1873f86069a0c64b5ff4a85770ba5c7a2ac0051c0ad653958ffeddfd980a3bb",
-      "bytes": 8509
+      "sha256": "150ee6cec8087587462cd93db97e38e853d54bf19930e87fa8c467a8553fa631",
+      "bytes": 8383
     },
     "demo-models-agents-add.png": {
       "sha256": "a039c0175440cb4b43da4c2078d2a7e51471e2a572891ca34ca1bc1f57f0e733",
@@ -4488,6 +4488,10 @@
     "settings-about.png": {
       "sha256": "8c64f12f656c53a79e9265763783d7079c40f9fe9dcd0995de421b5fece760a8",
       "bytes": 251927
+    },
+    "settings-acp-agents-list-codex-check-failed.png": {
+      "sha256": "a5d34f9d8995fae688d7a91e060ad0ba16d3d14c3de3b955426186cb8086a30a",
+      "bytes": 285882
     },
     "settings-acp-agents-list-codex-ready.png": {
       "sha256": "a97f23a051ed2f7ff387eeff7a54cb8e7715eb57fd7367988b7b323528cd017f",
