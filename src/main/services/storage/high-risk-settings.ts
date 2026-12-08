@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import {
   lineList,
@@ -466,7 +467,7 @@ function highRiskSettingsTitle(rows: readonly { label: string }[]): string {
 function highRiskWindowRows(
   changes: Record<string, unknown>,
   current: (key: string) => unknown,
-): { rows: HighRiskConfirmRow[]; highRisk: number } {
+): { rows: HighRiskConfirmRow[]; highRisk: number; fingerprint: string } {
   const rows = highRiskSettingRows(changes, current)
   const structured = Object.fromEntries(
     Object.entries(changes).filter(
@@ -476,13 +477,22 @@ function highRiskWindowRows(
         highRiskSettingRows({ [key]: value }, current).length > 0,
     ),
   )
-  const all = rows.length === 0 ? [] : settingsChangeLines(structured, current)
+  const all =
+    rows.length === 0
+      ? []
+      : settingsChangeLines(structured, current, { redactAcpEnvironment: true })
+  // Never send the unmasked diff to the window. Bind the answer to it in main
+  // so credential rotations with identical masked text still invalidate it.
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([rows, settingsChangeLines(structured, current)]))
+    .digest('hex')
   return {
     rows:
       all.length === 0
         ? rows
         : [...rows, { label: 'Every change in this save', value: lineList(all), multiline: true }],
     highRisk: rows.length,
+    fingerprint,
   }
 }
 
@@ -493,9 +503,8 @@ export async function confirmHighRiskSettingChanges(
 ): Promise<boolean> {
   let shown: string | null = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const { rows, highRisk } = highRiskWindowRows(changes, current)
-    const key = JSON.stringify(rows)
-    if (highRisk === 0 || key === shown) return true
+    const { rows, highRisk, fingerprint } = highRiskWindowRows(changes, current)
+    if (highRisk === 0 || fingerprint === shown) return true
     const confirmed = await ask({
       title: highRiskSettingsTitle(rows.slice(0, highRisk)),
       summary:
@@ -504,9 +513,9 @@ export async function confirmHighRiskSettingChanges(
       approveLabel: 'Apply change',
     })
     if (!confirmed) return false
-    shown = key
+    shown = fingerprint
   }
-  return JSON.stringify(highRiskWindowRows(changes, current).rows) === shown
+  return highRiskWindowRows(changes, current).fingerprint === shown
 }
 
 /**
