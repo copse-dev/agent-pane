@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { cp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
@@ -11,7 +21,15 @@ import type { ProviderDescription } from '../providers/provider-description.ts'
 import type { HostKeyLease } from '../turn-host/turn-host-protocol.ts'
 import { sshHostKeyLease } from '../ssh-worker/ssh-host-keys.ts'
 import { observedHostKeyLease } from '../ssh-worker/ssh-turn-hosts.ts'
-import { BRING_BACK_BEFORE_END_MS } from '../ssh-worker/thread-placements.ts'
+import {
+  BRING_BACK_BEFORE_END_MS,
+  setPlacedThreadsRelease,
+  THREAD_HAND_OFF_NOTICES_KEY,
+  THREAD_PLACEMENTS_KEY,
+  threadPlacements,
+} from '../ssh-worker/thread-placements.ts'
+import { storageSet } from '../storage/storage.ts'
+import type { BroughtBack } from '../ssh-worker/thread-hand-off.ts'
 import {
   admitLeasedProviders,
   CopseMachines,
@@ -1054,6 +1072,118 @@ describe('Copse machines on Scaleway', () => {
     assert.equal(status.at(0)?.id, record.id)
     assert.equal(status.at(0)?.worker, null)
   })
+
+  for (const layout of ['recorded VM', 'tagged VM', 'detached disk'] as const) {
+    it(`keeps a ${layout} with machine-only work after a late reopen, until hand-back succeeds`, async () => {
+      const scw = fakeScaleway()
+      const original = machines(scw).service
+      original.setScalewaySettings(settings, KEY)
+      const record = await approvedStart(original)
+      const server = scw.servers.get(record.scaleway?.serverId ?? '')
+      assert.ok(server)
+      server.state = 'stopped in place'
+      if (layout !== 'recorded VM') records.set('machines', [])
+      if (layout === 'detached disk') {
+        scw.servers.delete(server.id)
+        for (const volume of scw.volumes.values()) volume.serverId = ''
+      }
+      const remote = join(dir, 'remote-only')
+      const recovered = join(dir, 'recovered')
+      mkdirSync(remote)
+      const git = (cwd: string, ...args: string[]): string =>
+        execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+      git(remote, 'init', '-q')
+      writeFileSync(join(remote, 'committed.txt'), 'only on the machine\n')
+      git(remote, 'add', 'committed.txt')
+      git(
+        remote,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-qm',
+        'machine-only change',
+      )
+      const remoteHead = git(remote, 'rev-parse', 'HEAD')
+      writeFileSync(join(remote, 'dirty.txt'), 'uncommitted machine work\n')
+      const placement = {
+        projectId: 'p1',
+        threadId: 't1',
+        hostId: record.hostId,
+        root: '/test/remote',
+        placedAt: 1000,
+      }
+      storageSet(THREAD_PLACEMENTS_KEY, [placement])
+      storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+      assert.equal(threadPlacements().length, 1)
+      let canRecover = false
+      let attempts = 0
+      const fetch = scw.fetch
+      scw.fetch = (url, init): Promise<Response> => {
+        if (init.method === 'DELETE') {
+          assert.equal(git(recovered, 'rev-parse', 'HEAD'), remoteHead)
+          assert.equal(git(recovered, 'status', '--porcelain'), '?? dirty.txt')
+          assert.equal(
+            readFileSync(join(recovered, 'dirty.txt'), 'utf8'),
+            'uncommitted machine work\n',
+          )
+        }
+        return fetch(url, init)
+      }
+      setPlacedThreadsRelease(async (hostId, options): Promise<BroughtBack[]> => {
+        attempts++
+        assert.equal(hostId, record.hostId)
+        assert.equal(options.letGo, false)
+        if (!canRecover) {
+          if (layout === 'tagged VM') throw new Error('hand-back connection failed')
+          return [
+            {
+              ...placement,
+              result: { ok: false, error: 'Cannot reach the machine.' },
+              letGo: false,
+            },
+          ]
+        }
+        await cp(remote, recovered, { recursive: true })
+        storageSet(THREAD_PLACEMENTS_KEY, [])
+        return [{ ...placement, result: { ok: true }, letGo: false }]
+      })
+      try {
+        // No running app observed the pre-expiry window.
+        clock = record.endsAt + BRING_BACK_BEFORE_END_MS
+        const reopened = machines(scw).service
+        const callsBefore = scw.calls.length
+        assert.deepEqual(await reopened.sweepExpired(), [])
+        assert.equal(attempts, 1, 'an orphan scan cannot retry around a refusal')
+        assert.ok(!scw.calls.slice(callsBefore).some((call) => call.startsWith('DELETE ')))
+        assert.equal(scw.servers.size, layout === 'detached disk' ? 0 : 1)
+        assert.equal(scw.volumes.size, 1)
+        assert.equal(scw.ips.size, 1)
+        if (layout !== 'detached disk')
+          assert.equal(server.state, 'stopped', 'power off the halted VM without deleting anything')
+        if (layout === 'recorded VM') assert.equal(reopened.list()[0]?.id, record.id)
+        assert.equal(threadPlacements()[0]?.hostId, record.hostId)
+        assert.equal(git(remote, 'rev-parse', 'HEAD'), remoteHead)
+        assert.equal(readFileSync(join(remote, 'dirty.txt'), 'utf8'), 'uncommitted machine work\n')
+
+        canRecover = true
+        await reopened.sweepExpired()
+        assert.equal(attempts, 2)
+        assert.equal(scw.servers.size, 0)
+        assert.equal(scw.volumes.size, 0)
+        assert.equal(scw.ips.size, 0)
+        assert.equal(reopened.list().length, 0)
+        assert.equal(threadPlacements().length, 0)
+      } finally {
+        setPlacedThreadsRelease(null)
+        storageSet(THREAD_PLACEMENTS_KEY, [])
+        storageSet(THREAD_HAND_OFF_NOTICES_KEY, [])
+      }
+    })
+  }
 
   it('deletes a VM this profile tagged once past its end time, even with no record of it', async () => {
     const { service, scw } = machines()
