@@ -93,7 +93,11 @@ export async function runReleaseAssetSmoke(): Promise<void> {
   if (!entries.some((entry) => entry.path === SSH_WORKER_BUNDLE && entry.data.length > 0)) {
     throw new Error('Packaged SSH archive has no executable worker')
   }
-  if (!entries.some((entry) => entry.path === 'node_modules/@anthropic-ai/sandbox-runtime/package.json')) {
+  if (
+    !entries.some(
+      (entry) => entry.path === 'node_modules/@anthropic-ai/sandbox-runtime/package.json',
+    )
+  ) {
     throw new Error('Packaged SSH archive has no sandbox runtime')
   }
   // Resolves and reads the shipped container payload and includes it in the
