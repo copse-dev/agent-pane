@@ -60,7 +60,10 @@ describe('remote renderer assets', () => {
         '<script>1</script>',
         'the frame document is served exactly as built',
       )
-      assert.equal(assets.get('/remote/mermaid-frame.html')?.headers['X-Frame-Options'], 'SAMEORIGIN')
+      assert.equal(
+        assets.get('/remote/mermaid-frame.html')?.headers['X-Frame-Options'],
+        'SAMEORIGIN',
+      )
       assert.equal(
         assets.get('/remote/mermaid-frame.html')?.headers['Content-Security-Policy'],
         "frame-ancestors 'self'",
