@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-QPTY3IDZ.js";
+} from "./chunks/chunk-NLREA3XU.js";
 import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -6318,7 +6318,7 @@ function createDemoApi(scenario2, options = {}) {
       },
       onConflict: subscribe
     },
-    approval: { respond: resolvedVoid },
+    approval: { respond: resolvedVoid, openProtected: () => Promise.resolve(void 0) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },
@@ -6699,7 +6699,14 @@ function createDemoApi(scenario2, options = {}) {
       forget: () => resolved({ ok: false, error: "Not available in the demo" }),
       refusals: () => resolved([]),
       allow: () => resolved({ ok: false, error: "Not available in the demo" }),
-      disallow: () => resolved({ ok: false, error: "Not available in the demo" })
+      disallow: () => resolved({ ok: false, error: "Not available in the demo" }),
+      threadPlacements: () => resolved([]),
+      moveThread: () => resolved({ ok: false, error: "Not available in the demo" }),
+      bringThreadBack: () => resolved({ ok: true }),
+      letThreadGo: () => resolved({ ok: true }),
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {
+      }
     },
     machines: {
       state: () => resolved({
@@ -7702,7 +7709,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-437UHFUP.js").then(async (main) => {
+    void import("./chunks/main-RPQOANO3.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
