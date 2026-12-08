@@ -5,7 +5,7 @@ import {
   type HighRiskConfirmRow,
 } from '@shared/high-risk-confirm.ts'
 import { registeredAcpAgentsSchema } from './settings-writable.ts'
-import { settingsConsentDetail } from './settings-consent.ts'
+import { settingsChangeLines, settingsConsentDetail } from './settings-consent.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
 import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
 import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.ts'
@@ -443,6 +443,35 @@ function highRiskSettingsTitle(rows: readonly { label: string }[]): string {
  * the window was open is asked about again; after three rounds the write is
  * allowed only if the last rows shown still stand.
  */
+/**
+ * The high-risk rows, then every field the write changes in those same keys
+ * when a key holds a list or record. Such a key is not asked about again
+ * natively, so its other changes (such as enabling an agent in the same save)
+ * are listed here. A plain value's high-risk row already says all it changes.
+ */
+function highRiskWindowRows(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+): { rows: HighRiskConfirmRow[]; highRisk: number } {
+  const rows = highRiskSettingRows(changes, current)
+  const structured = Object.fromEntries(
+    Object.entries(changes).filter(
+      ([key, value]) =>
+        typeof value === 'object' &&
+        value !== null &&
+        highRiskSettingRows({ [key]: value }, current).length > 0,
+    ),
+  )
+  const all = rows.length === 0 ? [] : settingsChangeLines(structured, current)
+  return {
+    rows:
+      all.length === 0
+        ? rows
+        : [...rows, { label: 'Every change in this save', value: lineList(all), multiline: true }],
+    highRisk: rows.length,
+  }
+}
+
 export async function confirmHighRiskSettingChanges(
   changes: Record<string, unknown>,
   current: (key: string) => unknown,
@@ -450,11 +479,11 @@ export async function confirmHighRiskSettingChanges(
 ): Promise<boolean> {
   let shown: string | null = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const rows = highRiskSettingRows(changes, current)
+    const { rows, highRisk } = highRiskWindowRows(changes, current)
     const key = JSON.stringify(rows)
-    if (rows.length === 0 || key === shown) return true
+    if (highRisk === 0 || key === shown) return true
     const confirmed = await ask({
-      title: highRiskSettingsTitle(rows),
+      title: highRiskSettingsTitle(rows.slice(0, highRisk)),
       summary:
         'This lets Copse run commands or send credentials in a new way. Only continue if you made this change.',
       rows,
@@ -463,7 +492,7 @@ export async function confirmHighRiskSettingChanges(
     if (!confirmed) return false
     shown = key
   }
-  return JSON.stringify(highRiskSettingRows(changes, current)) === shown
+  return JSON.stringify(highRiskWindowRows(changes, current).rows) === shown
 }
 
 /**

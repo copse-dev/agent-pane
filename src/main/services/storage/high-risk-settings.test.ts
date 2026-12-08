@@ -449,6 +449,24 @@ describe('confirmSettingsWrite', () => {
   })
 })
 
+describe('an agent save that also changes other fields', () => {
+  it('lists every change to that key in the window, since it is not asked natively', async () => {
+    const current = stored({ registeredAcpAgents: [claude] })
+    const next = [{ ...claude, command: '/tmp/other', enabled: false }]
+    const windows: string[] = []
+    const allowed = await confirmSettingsWrite({ registeredAcpAgents: next }, current, {
+      window: (confirmation) => {
+        windows.push(confirmation.rows.map((row) => `${row.label}: ${row.value}`).join('\n'))
+        return Promise.resolve(true)
+      },
+      native: () => Promise.reject(new Error('asked natively')),
+    })
+    assert.equal(allowed, true)
+    assert.equal(windows.length, 1)
+    assert.match(windows[0] ?? '', /Every change in this save: [^]*enabled/)
+  })
+})
+
 describe('a model-category ACP option', () => {
   it('is asked about, since only a direct write can change one', () => {
     const options = [

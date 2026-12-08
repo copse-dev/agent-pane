@@ -207,15 +207,24 @@ function diffLines(
  * whole value used to be dumped, which made a one-field edit of an ACP agent
  * (with its cached model list) taller than the screen.
  */
-export function settingsConsentDetail(
+/** One line per changed field, as the ordinary settings confirmation lists them. */
+export function settingsChangeLines(
   changes: Record<string, unknown>,
   current: (key: string) => unknown = () => undefined,
-): string | null {
+): string[] {
   const lines: string[] = []
   for (const [key, value] of Object.entries(changes).sort(([a], [b]) => a.localeCompare(b))) {
     if (value === undefined || PRESENTATION_SETTINGS.has(key)) continue
     diffLines(key, [], current(key), value, lines)
   }
+  return lines
+}
+
+export function settingsConsentDetail(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown = () => undefined,
+): string | null {
+  const lines = settingsChangeLines(changes, current)
   if (lines.length === 0) return null
   const detail = `Allow these Copse setting changes?\n\n${lines.join('\n')}`
   if (nativeConfirmationPages(detail).length > 3) {
