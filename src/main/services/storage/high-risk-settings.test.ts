@@ -468,6 +468,67 @@ describe('an agent save that also changes other fields', () => {
   })
 })
 
+describe('ACP environment changes in an in-app settings confirmation', () => {
+  const before = {
+    ...claude,
+    env: {
+      DATABASE_URL: 'postgres://fixture:old-password@db.invalid/fixture',
+      SESSION_TOKEN: 'fixture-old-token-1234',
+    },
+  }
+  const after = {
+    ...before,
+    command: '/tmp/other-agent',
+    enabled: false,
+    env: {
+      DATABASE_URL: 'postgres://fixture:new-password@db.invalid/fixture',
+      SESSION_TOKEN: 'fixture-new-token-1234',
+    },
+  }
+
+  it('shows the change without putting credentials in the aggregate row', async () => {
+    const captured: string[] = []
+    const ok = await confirmSettingsWrite(
+      { registeredAcpAgents: [after] },
+      stored({ registeredAcpAgents: [before] }),
+      {
+        window: (prompt) => {
+          captured.push(prompt.rows.map((row) => `${row.label}: ${row.value}`).join('\n'))
+          return Promise.resolve(true)
+        },
+        native: () => Promise.reject(new Error('asked natively')),
+      },
+    )
+    assert.equal(ok, true)
+    assert.equal(captured.length, 1)
+    const details = captured[0] ?? ''
+    assert.match(details, /Every change in this save:/)
+    assert.match(details, /enabled: true → false/)
+    assert.match(details, /DATABASE_URL/)
+    assert.match(details, /SESSION_TOKEN/)
+    assert.doesNotMatch(details, /old-password|new-password|fixture-(old|new)-token/)
+  })
+
+  it('asks again when a hidden previous credential changes while the window is open', async () => {
+    let live = before
+    let asks = 0
+    const ok = await confirmSettingsWrite(
+      { registeredAcpAgents: [after] },
+      (key) => (key === 'registeredAcpAgents' ? [live] : undefined),
+      {
+        window: () => {
+          asks += 1
+          live = { ...live, env: { ...live.env, SESSION_TOKEN: 'concurrent-token-1234' } }
+          return Promise.resolve(true)
+        },
+        native: () => Promise.reject(new Error('asked natively')),
+      },
+    )
+    assert.equal(ok, true)
+    assert.equal(asks, 2)
+  })
+})
+
 describe('a model-category ACP option', () => {
   it('is asked about, since only a direct write can change one', () => {
     const options = [
