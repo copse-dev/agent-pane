@@ -26,6 +26,7 @@ import {
 } from '@shared/supervisor/task-schema.ts'
 import type { HostTaskCall, HostTaskCallResult } from './host-task-records.ts'
 import type { HostTaskOp } from './host-tasks.ts'
+import type { GuardedYoloPhase } from '@shared/types/guarded-yolo.ts'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 import type { QueueEntry } from '../diff-queue.ts'
 import type {
@@ -93,6 +94,14 @@ import {
  *   earlier version, which kept its tasks in the app. An app that does not
  *   know these messages drops them, so the protocol version is unchanged.
  *
+ * - `guarded-yolo` (both ways) keeps a thread's Guarded YOLO phase the same in
+ *   the app, where the user arms and disables it, and in the host, where the
+ *   turn that activates it runs (`security/guarded-yolo.ts`). The app sends
+ *   each change, and every armed or active thread after `attached`; the host
+ *   forgets its own on `attach`, as a restart of the app ends the mode. The
+ *   host sends each change its turns make; the app takes only the activation
+ *   of a grant it armed.
+ *
  * - `test-scenario` (e2e builds only) sets, releases, clears or reads a scripted
  *   model scenario in the host, where host turns claim their responses; the
  *   host answers `test-scenario-result`. A release build's host refuses it.
@@ -148,6 +157,8 @@ export type AppToHost =
   | { t: 'review-diff-answer'; id: string; approved: boolean }
   | { t: 'ssh-prompt-answer'; id: string; response: SshPromptResponse }
   | { t: 'profile-changed' }
+  /** The thread's Guarded YOLO phase in the app: the host takes it as its own. */
+  | { t: 'guarded-yolo'; threadId: string; phase: GuardedYoloPhase }
   /** Every kept write up to `seq` is saved (or refused); the host may forget them. */
   | { t: 'store-write-saved'; seq: number }
   | { t: 'test-scenario'; id: string; op: TestScenarioOp }
@@ -362,11 +373,14 @@ export type HostToApp =
       seq?: number | undefined
     }
   | { t: 'attached' }
+  /** A host turn changed the thread's Guarded YOLO phase (it activated an armed grant). */
+  | { t: 'guarded-yolo'; threadId: string; phase: GuardedYoloPhase }
   | { t: 'shell-output'; chunk: string; taskId: string | null }
   | { t: 'instruction-activation'; projectKey: string; threadId: string; names: string[] }
   | ({ t: 'test-scenario-result'; id: string } & TestScenarioResult)
 
 const id = z.string().min(1).max(256)
+const guardedYoloPhaseSchema = z.enum(['off', 'armed', 'active'])
 const storePriorSchema = z
   .object({ value: z.unknown() })
   .partial()
@@ -429,6 +443,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       ),
   }),
   z.object({ t: z.literal('profile-changed') }),
+  z.object({ t: z.literal('guarded-yolo'), threadId: id, phase: guardedYoloPhaseSchema }),
   z.object({ t: z.literal('store-write-saved'), seq: z.number().int().nonnegative() }),
   z.object({
     t: z.literal('task-call-answer'),
@@ -779,6 +794,7 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
       ...(error === undefined ? {} : { error }),
     })),
   z.object({ t: z.literal('attached') }),
+  z.object({ t: z.literal('guarded-yolo'), threadId: id, phase: guardedYoloPhaseSchema }),
   z.object({
     t: z.literal('store-write'),
     store: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),

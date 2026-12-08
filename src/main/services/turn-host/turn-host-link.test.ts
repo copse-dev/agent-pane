@@ -16,6 +16,7 @@ import type { TurnNeeds, WorkerCapabilities } from '../worker-protocol/worker-ca
 import type { ReviewedTurn } from './reviewed-turn.ts'
 import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { GuardedYoloRegistry } from '../security/guarded-yolo.ts'
 
 /** What main's protected review decided, for a prompt with no history or plan. */
 const reviewed = (content: string): ReviewedTurn => ({ content, history: [], plan: null })
@@ -1051,6 +1052,31 @@ describe('TurnHostLink', () => {
     line.profileChanged()
     assert.deepEqual(saved, [['config', [{ key: 'k', deleted: true }]]])
     assert.ok(host.sent.some((m) => m.t === 'profile-changed'))
+  })
+
+  it('keeps the host on the Guarded YOLO grants armed here, and takes only its activations', async () => {
+    const host = new FakeHost()
+    const guardedYolo = new GuardedYoloRegistry()
+    const { link: line } = link(host, { guardedYolo })
+    const phases = (): AppToHost[] => host.sent.filter((m) => m.t === 'guarded-yolo')
+    // Armed before the line was up: sent once the host has attached.
+    guardedYolo.arm('armed-early')
+    assert.ok(await line.ensureConnected())
+    assert.deepEqual(phases(), [{ t: 'guarded-yolo', threadId: 'armed-early', phase: 'armed' }])
+    guardedYolo.arm('t1')
+    guardedYolo.disable('armed-early')
+    assert.deepEqual(phases().slice(1), [
+      { t: 'guarded-yolo', threadId: 't1', phase: 'armed' },
+      { t: 'guarded-yolo', threadId: 'armed-early', phase: 'off' },
+    ])
+
+    // A host turn activated the grant: the banner here says so.
+    host.say({ t: 'guarded-yolo', threadId: 't1', phase: 'active' })
+    assert.equal(guardedYolo.phase('t1'), 'active')
+    // Nothing the host says arms a thread, or activates one never armed.
+    host.say({ t: 'guarded-yolo', threadId: 'never-armed', phase: 'active' })
+    host.say({ t: 'guarded-yolo', threadId: 'never-armed-2', phase: 'armed' })
+    assert.deepEqual(guardedYolo.phases(), [{ threadId: 't1', phase: 'active' }])
   })
 
   it('tells the host it saved a write the host kept, so the host can forget it', async () => {

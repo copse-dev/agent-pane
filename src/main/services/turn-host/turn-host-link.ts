@@ -38,6 +38,7 @@ import {
 import { isAcpModel } from '@shared/acp.ts'
 import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import type { GuardedYoloRegistry } from '../security/guarded-yolo.ts'
 
 /**
  * The app's end of the line to the resident turn host
@@ -162,6 +163,12 @@ export interface TurnHostLinkDependencies {
   releaseLocalAgent?: (threadId: string, projectId?: string) => Promise<boolean>
   /** How long the host may take to say it let a thread's agent go (tests shorten it). */
   releaseTimeoutMs?: number
+  /**
+   * This app's Guarded YOLO grants, which the host follows: each change goes
+   * to it, and an armed grant a host turn activated is activated here. Left
+   * out (an SSH host), none cross.
+   */
+  guardedYolo?: GuardedYoloRegistry
 }
 
 type PromptKinds = {
@@ -296,6 +303,11 @@ export class TurnHostLink {
 
   constructor(deps: TurnHostLinkDependencies) {
     this.deps = deps
+    const guardedYolo = deps.guardedYolo
+    // Not ready yet: every grant goes once the host says `attached`.
+    guardedYolo?.onChanged((threadId) => {
+      if (this.ready) this.send({ t: 'guarded-yolo', threadId, phase: guardedYolo.phase(threadId) })
+    })
   }
 
   /**
@@ -415,6 +427,10 @@ export class TurnHostLink {
     // The app may have written the profile after the host read it and before
     // this line was up, when no notice could reach it.
     if (this.ready) this.send({ t: 'profile-changed' })
+    // The host forgot its Guarded YOLO grants on `attach`: these are the ones.
+    if (this.ready)
+      for (const { threadId, phase } of this.deps.guardedYolo?.phases() ?? [])
+        this.send({ t: 'guarded-yolo', threadId, phase })
     return this.ready
   }
 
@@ -930,6 +946,11 @@ export class TurnHostLink {
         })
         return
       }
+      case 'guarded-yolo':
+        // A host turn started with the grant armed. Only that activation is
+        // taken: nothing the host says arms or widens a grant here.
+        if (message.phase === 'active') this.deps.guardedYolo?.activateForRun(message.threadId)
+        return
       case 'approval-cancel':
         if (this.promptsAfterWrites.has(message.id)) this.withdrawnBeforeAsked.add(message.id)
         this.prompts.get(message.id)?.abort()

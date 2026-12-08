@@ -1,4 +1,8 @@
-import type { GuardedYoloContainment, GuardedYoloState } from '@shared/types/guarded-yolo.ts'
+import type {
+  GuardedYoloContainment,
+  GuardedYoloPhase,
+  GuardedYoloState,
+} from '@shared/types/guarded-yolo.ts'
 import { isProjectSandboxEnabled } from '../../project-sandbox/index.ts'
 
 interface GuardedYoloEntry {
@@ -48,6 +52,34 @@ export class GuardedYoloRegistry {
     this.emit(threadId)
   }
 
+  /**
+   * Take a phase another process decided: the app's arm or disable for a
+   * thread whose turns run in the turn host. The app already checked arming
+   * against its guard, so this does not again.
+   */
+  adopt(threadId: string, phase: GuardedYoloPhase): void {
+    if ((this.entries.get(threadId)?.phase ?? 'off') === phase) return
+    if (phase === 'off') this.entries.delete(threadId)
+    else this.entries.set(threadId, { phase })
+    this.emit(threadId)
+  }
+
+  /** Forget every thread's grant, as a restart of the app does. */
+  reset(): void {
+    const threads = [...this.entries.keys()]
+    this.entries.clear()
+    for (const threadId of threads) this.emit(threadId)
+  }
+
+  phase(threadId: string): GuardedYoloPhase {
+    return this.entries.get(threadId)?.phase ?? 'off'
+  }
+
+  /** Every thread with Guarded YOLO armed or active. */
+  phases(): { threadId: string; phase: GuardedYoloPhase }[] {
+    return [...this.entries].map(([threadId, entry]) => ({ threadId, phase: entry.phase }))
+  }
+
   isActive(threadId: string): boolean {
     return this.entries.get(threadId)?.phase === 'active'
   }
@@ -76,6 +108,11 @@ export class GuardedYoloRegistry {
 }
 
 const guardedYoloRegistry = new GuardedYoloRegistry()
+
+/** This process's registry, for the turn host's relay of it (`turn-host.ts`). */
+export function processGuardedYoloRegistry(): GuardedYoloRegistry {
+  return guardedYoloRegistry
+}
 
 export function armGuardedYolo(threadId: string): void {
   guardedYoloRegistry.arm(threadId)

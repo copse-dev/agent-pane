@@ -2306,6 +2306,7 @@ async function checkBackgroundProcessPermission(
       type: 'shell',
       cause: 'shell-port-binding',
       ...projectPortBindingApproval(root, backgroundCommandFromArgs(args)),
+      savedGrant: { kind: 'project-port-binding', root },
     },
     signal,
   )
