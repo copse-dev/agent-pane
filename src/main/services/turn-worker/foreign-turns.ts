@@ -14,6 +14,7 @@ import {
 } from '../thread-store.ts'
 import {
   connectTurnWorker,
+  type AppToWorker,
   turnWorkerSocketPath,
   type TurnWorkerConnection,
   type WorkerToApp,
@@ -71,6 +72,8 @@ interface Followed extends ForeignTurn {
   connection: TurnWorkerConnection | null
   /** Stop was pressed before the worker answered; sent as soon as it does. */
   stopPending: boolean
+  /** Why the pending stop was asked for: send-now yields a running command. */
+  stopReason?: 'send_now' | undefined
 }
 
 export class ForeignTurnFollower {
@@ -156,11 +159,15 @@ export class ForeignTurnFollower {
    * yet (it is still starting) gets the stop as soon as it does. False when the
    * thread is not followed.
    */
-  requestStop(threadId: string): boolean {
+  requestStop(threadId: string, reason?: 'send_now'): boolean {
     const turn = this.following.get(threadId)
     if (!turn) return false
-    if (turn.connection) turn.connection.send({ t: 'stop' })
-    else turn.stopPending = true
+    if (turn.connection) turn.connection.send(stopMessage(reason))
+    else {
+      // A Stop outranks a send-now asked for before it.
+      turn.stopReason = turn.stopPending && turn.stopReason === undefined ? undefined : reason
+      turn.stopPending = true
+    }
     return true
   }
 
@@ -237,7 +244,8 @@ export class ForeignTurnFollower {
     connection.send({ t: 'attach' })
     if (turn.stopPending) {
       turn.stopPending = false
-      connection.send({ t: 'stop' })
+      connection.send(stopMessage(turn.stopReason))
+      turn.stopReason = undefined
     }
   }
 
@@ -295,4 +303,8 @@ export function defaultForeignTurnDependencies(
       console.error('[turn-worker] could not follow a handed-off turn:', error)
     },
   }
+}
+
+function stopMessage(reason: 'send_now' | undefined): AppToWorker {
+  return reason === undefined ? { t: 'stop' } : { t: 'stop', reason }
 }

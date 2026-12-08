@@ -723,7 +723,12 @@ export class TurnHostLink {
         // `attach` asks for the snapshots again; the host sends them for every
         // thread it runs, and the follower keeps only its own.
         if (message.t === 'attach') this.send(this.attachMessage())
-        else this.send({ t: 'stop', threadId })
+        else
+          this.send(
+            message.reason === undefined
+              ? { t: 'stop', threadId }
+              : { t: 'stop', threadId, reason: message.reason },
+          )
       },
       close: (): void => {
         set.delete(subscriber)

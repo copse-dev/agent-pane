@@ -2674,7 +2674,8 @@ app
       transcriptWriter.noteUserAbort(threadId, reason ?? 'stop')
       abortAgent(threadId, reason)
       // A turn a worker or the turn host runs stops there.
-      if (foreignTurns.requestStop(threadId) || sshTurnHosts?.stop(threadId) === true) return
+      if (foreignTurns.requestStop(threadId, reason) || sshTurnHosts?.stop(threadId) === true)
+        return
       // Also one the thread's agent started on its own in the host, or in an
       // SSH host's worker. Send-now keeps the host's approvals, so it reaches
       // only a turn sent there.

@@ -1088,18 +1088,19 @@ export class TurnHost {
     return false
   }
 
-  private stop(threadId: string, reason: 'quit' | undefined): void {
+  private stop(threadId: string, reason: 'quit' | 'send_now' | undefined): void {
     let found = false
     for (const turn of [...this.running.values(), ...this.starting.values()]) {
       if (turn.threadId !== threadId) continue
       found = true
       this.deps.log(`stop requested for thread ${threadId}${reason ? ` (${reason})` : ''}`)
       if (reason === 'quit') this.transcripts.interruptThreadForShutdown(threadId)
-      else this.transcripts.noteUserAbort(threadId, 'stop')
+      else this.transcripts.noteUserAbort(threadId, reason === 'send_now' ? 'send_now' : 'stop')
       // Seen by a turn still starting, and by its wait for the thread's agent.
       turn.stopped.abort()
-      // The run may not have started yet: it is aborted when it does.
-      abortAgent(threadId)
+      // The run may not have started yet: it is aborted when it does. Send-now
+      // keeps the thread's approvals and yields a foreground command, as in the app.
+      abortAgent(threadId, reason === 'send_now' ? 'send_now' : undefined)
     }
     // No turn of ours: a turn the thread's agent started on its own, if any.
     if (!found && reason === undefined) (this.deps.stopAgent ?? abortAgent)(threadId)
