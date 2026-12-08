@@ -24,7 +24,8 @@ export function installedFiles(root: string): InstalledFile[] {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const child = join(dir, entry.name)
       if (entry.isDirectory()) visit(child)
-      else if (entry.isFile()) files.push({ path: relative(root, child), bytes: statSync(child).size })
+      else if (entry.isFile())
+        files.push({ path: relative(root, child), bytes: statSync(child).size })
     }
   }
   visit(root)
@@ -44,7 +45,9 @@ export function installedSizeReport(files: InstalledFile[]): string {
     groups.set(group, (groups.get(group) ?? 0) + file.bytes)
   }
   const rows = (entries: InstalledFile[]): string[] =>
-    entries.map(({ path, bytes }) => `| ${path} | ${bytes} | ${(bytes / 1024 / 1024).toFixed(2)} MiB |`)
+    entries.map(
+      ({ path, bytes }) => `| ${path} | ${bytes} | ${(bytes / 1024 / 1024).toFixed(2)} MiB |`,
+    )
   const header = ['| Path | Bytes | Size |', '| --- | ---: | ---: |']
   return [
     '### Installed payload breakdown',

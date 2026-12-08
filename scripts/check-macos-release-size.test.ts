@@ -51,7 +51,10 @@ it('reports installed regular files without following symlinks and reconciles wi
       { path: 'Contents/Resources/app.asar', bytes: 100 },
       { path: 'Contents/Resources/other', bytes: 20 },
     ])
-    assert.equal(measureRelease(root, 'arm64').find((m) => m.name.includes('installed'))?.bytes, 120)
+    assert.equal(
+      measureRelease(root, 'arm64').find((m) => m.name.includes('installed'))?.bytes,
+      120,
+    )
     const report = installedSizeReport(files)
     assert.match(report, /Contents\/Resources\/app\.asar \| 100 \|/)
     assert.doesNotMatch(report, /alias/)
