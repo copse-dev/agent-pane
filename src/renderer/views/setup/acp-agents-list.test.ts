@@ -24,7 +24,7 @@ const mine: AcpAgentConfig = { id: 'mine', title: 'Mine', command: 'mine', enabl
 
 describe('agentChip', () => {
   it('maps sign-in state and never claims a state it could not read', () => {
-    assert.equal(agentChip('signed-in'), 'unverified')
+    assert.equal(agentChip('signed-in'), 'signed-in')
     assert.equal(agentChip('signed-in', true), 'ready')
     // An API key can work while the CLI reports signed out, so a verified session wins.
     assert.equal(agentChip('signed-out', true), 'ready')
