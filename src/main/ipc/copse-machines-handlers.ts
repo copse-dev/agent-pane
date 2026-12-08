@@ -32,6 +32,7 @@ import {
   letThreadGo,
   type ThreadHandOffRunner,
 } from '../services/ssh-worker/thread-hand-off.ts'
+import type { SeededProject } from '../services/ssh-worker/ssh-worker-seed.ts'
 import {
   forgetThreadPlacement,
   takeThreadHandOffNotices,
@@ -67,21 +68,19 @@ const zThread = z.tuple([threadId, threadId])
 const projectSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
+  path: z.string().startsWith('/'),
   sshHost: z.string().optional(),
   missing: z.boolean().optional(),
 })
 
 /** A project on this computer, by id; an SSH project's threads already live on its host. */
-export function localProject(
-  projects: unknown,
-  projectId: string,
-): { id: string; name: string } | null {
+export function localProject(projects: unknown, projectId: string): SeededProject | null {
   if (!Array.isArray(projects)) return null
   for (const entry of projects) {
     const parsed = projectSchema.safeParse(entry)
     if (!parsed.success || parsed.data.id !== projectId) continue
     if (parsed.data.sshHost !== undefined || parsed.data.missing === true) return null
-    return { id: parsed.data.id, name: parsed.data.name }
+    return { id: parsed.data.id, name: parsed.data.name, path: parsed.data.path }
   }
   return null
 }
@@ -153,6 +152,11 @@ export interface CopseMachineThreadDependencies {
   placements: () => readonly ThreadPlacement[]
   /** Forget the placement; `leftOn` is the machine a let-go leaves the thread's copy on. */
   forget: (projectId: string, threadId: string, leftOn?: string) => Promise<void>
+  /**
+   * Take a let-go thread's parked changes back into its worktree; resolves
+   * where they are kept when they could not go back.
+   */
+  unpark: (placed: ThreadPlacement) => Promise<string | null>
   /** Whether a move, move back or let-go of the thread runs or waits now. */
   handing: (projectId: string, threadId: string) => boolean
   /** The notices kept for threads while nobody watched; taking them clears them. */
@@ -182,8 +186,13 @@ export interface CopseMachinesHandlers<Sender> {
   forget(sender: Sender, id: string): Promise<CopseMachineResult>
   /** Threads of projects on this computer that live on a machine now, with the switch off too. */
   threadPlacements(): CopseThreadPlacement[]
-  /** Behind the switch. */
-  moveThread(projectId: string, threadId: string, hostId: string): Promise<CopseMachineResult>
+  /** Behind the switch; asks natively, since the thread's code goes to the machine. */
+  moveThread(
+    sender: Sender,
+    projectId: string,
+    threadId: string,
+    hostId: string,
+  ): Promise<CopseMachineResult>
   /** With the switch off too: a thread is never stranded on a machine. */
   bringThreadBack(projectId: string, threadId: string): Promise<CopseMachineResult>
   /** Forget where a thread was placed, without its machine; asks natively. */
@@ -411,6 +420,7 @@ export function createCopseMachinesHandlers<Sender>(
   }
 
   async function moveThread(
+    sender: Sender,
     projectId: string,
     thread: string,
     hostId: string,
@@ -426,6 +436,13 @@ export function createCopseMachinesHandlers<Sender>(
     const project = localProject(deps.threads?.projects(), projectId)
     if (project === null)
       return { ok: false, error: 'Only a thread of a project on this computer can move.' }
+    // The renderer alone cannot send a project's code to a machine.
+    const confirmed = await deps.confirm(sender, {
+      title: 'Move this thread to the Copse machine?',
+      detail: `Copse copies the thread’s transcript and its code from ${project.name} to the machine: its branch with all of that branch’s history, and its uncommitted changes, which are set aside on this computer until the thread comes back. Commands the agent runs there are not contained by this computer’s sandbox.`,
+      approveLabel: 'Move',
+    })
+    if (!confirmed) return { ok: false, error: 'declined' }
     return handOff.move(project, thread, hostId)
   }
 
@@ -518,7 +535,7 @@ export function initCopseMachinesIpc(
   win: BrowserWindow,
   userDataPath: string,
   /** Moving threads to a machine and back (R10): the hand-off and what is busy here. */
-  threads?: Pick<CopseMachineThreadDependencies, 'handOff' | 'busyHere'>,
+  threads?: Pick<CopseMachineThreadDependencies, 'handOff' | 'busyHere' | 'unpark'>,
 ): void {
   const handlers = createCopseMachinesHandlers({
     enabled: () => getSetting<boolean>(ENABLED_SETTING, false),
@@ -619,7 +636,7 @@ export function initCopseMachinesIpc(
   ipcMain.handle('copse-machines:move-thread', async (event, ...rawArgs) => {
     assertMainFrameSender(event, win)
     const [projectId, thread, hostId] = parsePositionalIpcArgs(zMoveThread, rawArgs)
-    return handlers.moveThread(projectId, thread, hostId)
+    return handlers.moveThread(event.sender, projectId, thread, hostId)
   })
 
   ipcMain.handle('copse-machines:bring-thread-back', async (event, ...rawArgs) => {
