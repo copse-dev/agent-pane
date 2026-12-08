@@ -53,12 +53,13 @@ export async function confirmNativeAction(
   })
 }
 
-/** Share serialization with the isolated Electron shell chooser. */
+/** Serialize all owner-bound app and native confirmation windows together. */
 export async function withNativeConfirmationQueue<T>(
   sender: WebContents,
   signal: AbortSignal | undefined,
   refusal: T,
   show: () => Promise<T>,
+  maxPending = MAX_PENDING_CONFIRMATIONS,
 ): Promise<T> {
   if (signal?.aborted) return refusal
   let queue = confirmationQueues.get(sender)
@@ -66,7 +67,7 @@ export async function withNativeConfirmationQueue<T>(
     queue = { tail: Promise.resolve(), pending: 0 }
     confirmationQueues.set(sender, queue)
   }
-  if (queue.pending >= MAX_PENDING_CONFIRMATIONS) return refusal
+  if (queue.pending >= maxPending) return refusal
   const previous = queue.tail
   let release = (): void => undefined
   queue.tail = new Promise<void>((resolve) => {

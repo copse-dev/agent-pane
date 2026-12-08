@@ -11,7 +11,10 @@ import {
   revealedConfirmation,
 } from '@shared/high-risk-confirm.ts'
 import { isWindowMainFrameSender } from '../ipc/ipc-guards.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import {
+  confirmNativeAction,
+  withNativeConfirmationQueue,
+} from '../services/native-human-confirmation.ts'
 import type { ConfirmStep } from '../services/high-risk-steps.ts'
 
 /**
@@ -37,7 +40,6 @@ interface Pending {
 }
 
 const pendingByWindow = new Map<number, Pending>()
-const queues = new WeakMap<WebContents, { tail: Promise<void>; pending: number }>()
 const MAX_PENDING = 8
 let ipcRegistered = false
 
@@ -164,7 +166,13 @@ async function showWindow(
         contents.send('high-risk-confirm:seed', revealedConfirmation(confirmation))
     })
   })
-  await window.loadFile(join(__dirname, '../renderer/high-risk-confirm.html'))
+  try {
+    await window.loadFile(join(__dirname, '../renderer/high-risk-confirm.html'))
+  } catch {
+    // A missing or failed page never implies consent and must not strand the
+    // modal or its owner listener before the next queued request.
+    pendingByWindow.get(id)?.resolve(false)
+  }
   return answer
 }
 
@@ -183,29 +191,17 @@ export async function confirmHighRiskAction(
   // WDIO specs answer at this boundary, as they do for confirmNativeAction.
   // Compiled out of release builds and never reachable over IPC.
   if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') return true
-  let queue = queues.get(sender)
-  if (!queue) {
-    queue = { tail: Promise.resolve(), pending: 0 }
-    queues.set(sender, queue)
-  }
-  if (queue.pending >= MAX_PENDING) return false
-  const previous = queue.tail
-  let release = (): void => undefined
-  queue.tail = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  queue.pending += 1
-  try {
-    await previous
-    if (signal?.aborted) return false
-    const owner = BrowserWindow.fromWebContents(sender)
-    if (!owner || owner.isDestroyed() || !owner.isVisible()) return false
-    return await showWindow(owner, confirmation, signal)
-  } finally {
-    queue.pending -= 1
-    release()
-    if (queue.pending === 0) queues.delete(sender)
-  }
+  return withNativeConfirmationQueue(
+    sender,
+    signal,
+    false,
+    async () => {
+      const owner = BrowserWindow.fromWebContents(sender)
+      if (!owner || owner.isDestroyed() || !owner.isVisible()) return false
+      return showWindow(owner, confirmation, signal)
+    },
+    MAX_PENDING,
+  )
 }
 
 /** Ask a step's one question; a step that asks nothing is allowed. */
