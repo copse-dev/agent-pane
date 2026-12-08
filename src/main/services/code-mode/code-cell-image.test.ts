@@ -94,7 +94,7 @@ describe('the code-cell image', { skip: process.platform === 'win32' }, () => {
     )
     assert.equal(result.image, codeCellImageTag(result.fingerprint))
     const build = calls.find((call) => call.startsWith('build '))
-    assert.ok(build?.includes(`--tag ${result.image}`), build)
+    assert.ok(build?.includes(`--tag ${result.image}`), String(build))
     // Every other fingerprint tag is asked for, the one a container holds stays,
     // and names this app never makes are left alone.
     assert.deepEqual(
