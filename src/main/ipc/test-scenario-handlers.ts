@@ -58,12 +58,14 @@ export function registerTestScenarioHandlers(win: BrowserWindow): void {
     ])
     const testApprovalRequestSchema = z.object({
       id: z.string().min(1).max(256),
+      threadId: z.string().min(1).max(256).optional(),
       title: z.string().min(1).max(2_000),
       body: z.string().max(20_000),
       bodyAdvice: z.string().max(20_000).optional(),
       bodyFooter: z.string().max(20_000).optional(),
       type: z.string().min(1).max(128),
       collapseDetails: z.boolean().optional(),
+      protectedGrantReview: z.boolean().optional(),
       approveOnceLabel: z.string().max(500).optional(),
       approveLabel: z.string().max(500).optional(),
     })
