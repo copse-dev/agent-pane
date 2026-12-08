@@ -40,6 +40,7 @@ on:
       - scripts/build.mts
       - scripts/main-bundles.mts
       - scripts/main-externals.mts
+      - scripts/smoke-shell-confirm.mts
       - scripts/smoke-sidecar.mts
       - src/main/index.ts
       - src/main/profile-lock.ts
@@ -56,6 +57,7 @@ on:
       - tests/e2e/helpers/seed-config.ts
       - tests/e2e/helpers/turn-host-processes.ts
       - tests/e2e/sidecar-client-lock.e2e.ts
+      - tests/e2e/sidecar-reattach.e2e.ts
   pull_request:
     paths:
       - .github/workflows/servo-mode.yml
@@ -65,6 +67,7 @@ on:
       - scripts/build.mts
       - scripts/main-bundles.mts
       - scripts/main-externals.mts
+      - scripts/smoke-shell-confirm.mts
       - scripts/smoke-sidecar.mts
       - src/main/index.ts
       - src/main/profile-lock.ts
@@ -81,6 +84,7 @@ on:
       - tests/e2e/helpers/seed-config.ts
       - tests/e2e/helpers/turn-host-processes.ts
       - tests/e2e/sidecar-client-lock.e2e.ts
+      - tests/e2e/sidecar-reattach.e2e.ts
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -133,6 +137,14 @@ jobs:
       - name: sidecar smoke test
         run: npm run smoke:tauri-sidecar
 
+      # Native confirmations stay native (docs/plans/desktop-shell-client.md,
+      # step 4): the sidecar under a scripted stand-in for the shell on its
+      # stdio, with a WebSocket client in the renderer's place. A dialog is
+      # settled only by the stand-in's answer, never by a frame the client
+      # sends, and the stand-in's Cancel or closed stdio declines it.
+      - name: native confirmations answered only by the shell
+        run: npm run smoke:shell-confirm
+
   client-lock:
     name: one client per profile, and a host without Electron
     # The desktop shell's step 3 gate (docs/plans/desktop-shell-client.md):
@@ -158,10 +170,18 @@ jobs:
           if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      # The Electron app and the sidecar, from the same tree.
+      # The Electron app and the sidecar, from the same tree. An e2e shell
+      # build: the gate's scripted turn needs the test scenarios, which a
+      # plain shell build compiles out.
       - run: npm run build:servo
+        env:
+          COPSE_SHELL_E2E: '1'
       - name: the sidecar's host on plain Node, and one client per profile
         run: npm run test:e2e -- --spec tests/e2e/sidecar-client-lock.e2e.ts
+      # Step 6's gate, headless: the sidecar killed mid-turn, the turn kept by
+      # the host, and a relaunched sidecar following it to the end, once.
+      - name: kill, relaunch and reattach, headless
+        run: npm run test:e2e -- --spec tests/e2e/sidecar-reattach.e2e.ts
       - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true

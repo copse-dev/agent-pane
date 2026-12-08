@@ -5,6 +5,7 @@ import { registerTrustedAppFrame, unregisterTrustedAppFrame } from '../windows/a
 import {
   INDEX_QUERY_PATTERN,
   IpcValidationError,
+  approvalOpenProtectedSchema,
   assertMainFrameSender,
   estimateContextPayloadSchema,
   followUpContextSchema,
@@ -17,6 +18,7 @@ import {
   lmStudioTestSchema,
   machineAgentRunSchema,
   parsePortKillArgs,
+  parseIpcArgs,
   parseAcpAuthStatusArgs,
   projectIsActiveForSender,
   protectedHumanTurnDisplaySchema,
@@ -85,6 +87,16 @@ describe('ipc-guards assertMainFrameSender', () => {
       },
       (err: unknown) => err instanceof IpcValidationError,
     )
+  })
+})
+
+describe('protected shell chooser IPC arguments', () => {
+  it('accepts one pending request ID and no permission options', () => {
+    const id = '8b10b148-57c3-4823-86f2-3960bf108887'
+    assert.equal(parseIpcArgs(approvalOpenProtectedSchema, [id]), id)
+    for (const args of [[], ['not-an-id'], [[id]], [id, 'turn-tree']]) {
+      assert.throws(() => parseIpcArgs(approvalOpenProtectedSchema, args), IpcValidationError)
+    }
   })
 })
 

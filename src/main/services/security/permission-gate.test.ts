@@ -2568,6 +2568,63 @@ describe('ensureTerminalPermitted', () => {
     }
   })
 
+  it('uses a single protected local decision and preserves denial and the sandbox warning', async () => {
+    const restore = setWorkspaceRootForTest('/tmp/project')
+    let legacyCalls = 0
+    setApprovalHandler(async () => {
+      legacyCalls += 1
+      return { approved: true, remember: false }
+    })
+    try {
+      for (const answer of [false, true]) {
+        const warnings: string[] = []
+        const allowed = await ensureTerminalPermitted({
+          projectRoot: '/tmp/project',
+          sandboxEnabled: false,
+          sandboxPlatform: true,
+          sandboxFailure: 'sandbox is unavailable',
+          remoteTarget: false,
+          confirmUnconfinedLocal: async (warning) => {
+            warnings.push(warning)
+            return answer
+          },
+        })
+        assert.equal(allowed, answer)
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0] ?? '', /sandbox is unavailable/)
+        assert.match(warnings[0] ?? '', /full user account, filesystem, and network/)
+      }
+      assert.equal(legacyCalls, 0)
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
+  it('does not reuse a local decision for a remote terminal', async () => {
+    const restore = setWorkspaceRootForTest('/tmp/project')
+    const prompts: string[] = []
+    setApprovalHandler(async (request) => {
+      prompts.push(request.title)
+      return { approved: false, remember: false }
+    })
+    try {
+      const allowed = await ensureTerminalPermitted({
+        projectRoot: '/tmp/project',
+        sandboxEnabled: false,
+        remoteTarget: true,
+        confirmUnconfinedLocal: async () => {
+          assert.fail('the SSH terminal must not ask for a local grant')
+        },
+      })
+      assert.equal(allowed, false)
+      assert.deepEqual(prompts, ['Open remote terminal?'])
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
   it('throws when the requesting project does not resolve, whatever the window workspace', async () => {
     const restore = setWorkspaceRootForTest('/tmp/project')
     try {

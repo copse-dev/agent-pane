@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import {
   adoptMachineCheckout,
@@ -329,6 +329,268 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     }
   })
 
+  const loadedHere: [string, (here: string) => void, string, RegExp][] = [
+    [
+      'dotenv',
+      (here): void => {
+        write(here, '.envrc', 'dotenv .envrc-vars\n')
+        git(here, 'add', '.envrc')
+        git(here, 'commit', '-q', '-m', 'direnv')
+      },
+      '.envrc-vars',
+      /"\.envrc-vars" is (?:named in this checkout’s \.envrc|a file this checkout’s configuration)/,
+    ],
+    [
+      'include',
+      (here): void => {
+        git(here, 'config', 'include.path', '../extra.gitconfig')
+      },
+      'extra.gitconfig',
+      /"extra\.gitconfig" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'hooks-path',
+      (here): void => {
+        git(here, 'config', 'core.hooksPath', 'tools/hooks')
+      },
+      'tools/hooks/post-checkout',
+      /"tools\/hooks\/post-checkout" is a file this checkout’s configuration/,
+    ],
+    [
+      'source',
+      (here): void => {
+        commit(here, { '.envrc': 'source scripts/env.sh\n', 'scripts/env.sh': 'export A=1\n' })
+      },
+      'scripts/env.sh',
+      /"scripts\/env\.sh" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'path-add',
+      (here): void => {
+        commit(here, { '.envrc': 'PATH_add ./bin/\n' })
+      },
+      'bin/git',
+      /"bin\/git" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'variable',
+      (here): void => {
+        commit(here, { '.envrc': 'source_env "$HOME/conf/env"\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'glob-loop',
+      (here): void => {
+        commit(here, { '.envrc': 'for f in .envrc.d/*.sh; do\n  source "$f"\ndone\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'and-list',
+      (here): void => {
+        commit(here, { '.envrc': 'f=x\n[ -f x ] && . "$f"\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'use-flake',
+      (here): void => {
+        commit(here, { '.envrc': 'use flake\n', 'flake.nix': '{ }\n' })
+      },
+      'flake.nix',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'layout',
+      (here): void => {
+        commit(here, { '.envrc': 'layout python\n' })
+      },
+      'python/x.py',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'option-value',
+      (here): void => {
+        commit(here, { '.envrc': 'export NODE_OPTIONS=--require=./x.js\n' })
+      },
+      'x.js',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'path-variable',
+      (here): void => {
+        commit(here, { '.envrc': 'export PATH=bin:$PATH\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'path-literal',
+      (here): void => {
+        commit(here, { '.envrc': 'export PATH=tools:/usr/bin\n' })
+      },
+      'tools/git',
+      /"tools\/git" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'list-value',
+      (here): void => {
+        commit(here, { '.envrc': 'export PYTHONPATH=lib:src\n' })
+      },
+      'lib/sitecustomize.py',
+      /"lib\/sitecustomize\.py" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'whole-checkout',
+      (here): void => {
+        commit(here, { '.envrc': 'PATH_add .\n' })
+      },
+      'src/anything.ts',
+      /this checkout’s \.envrc names the whole checkout/,
+    ],
+    [
+      'pwd-bin',
+      (here): void => {
+        commit(here, { '.envrc': 'PATH_add "$PWD/bin"\n' })
+      },
+      'bin/git',
+      /"bin\/git" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'parent',
+      (here): void => {
+        commit(here, { '.envrc': `source ../${basename(here)}/env.sh\n` })
+      },
+      'env.sh',
+      /this checkout’s \.envrc is too complex to check safely/,
+    ],
+    [
+      'continued',
+      (here): void => {
+        commit(here, { '.envrc': 'watch_file \\\n  conf/settings.sh\n' })
+      },
+      'conf/settings.sh',
+      /"conf\/settings\.sh" is named in this checkout’s \.envrc/,
+    ],
+    [
+      'gpg',
+      (here): void => {
+        git(here, 'config', 'gpg.program', './tools/sign')
+      },
+      'tools/sign',
+      /"tools\/sign" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'alias',
+      (here): void => {
+        git(here, 'config', 'alias.t', '!sh ./tools/t.sh --fast')
+      },
+      'tools/t.sh',
+      /"tools\/t\.sh" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'textconv',
+      (here): void => {
+        git(here, 'config', 'diff.bin.textconv', 'conv/show')
+      },
+      'conv/show',
+      /"conv\/show" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'diff-command',
+      (here): void => {
+        git(here, 'config', 'diff.probe.command', './tools/diffdriver')
+      },
+      'tools/diffdriver',
+      /"tools\/diffdriver" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'quoted-path',
+      (here): void => {
+        git(here, 'config', 'diff.probe.command', '"./tools/diff driver" --fast')
+      },
+      'tools/diff driver',
+      /"tools\/diff driver" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'glob',
+      (here): void => {
+        git(here, 'config', 'alias.t', '!sh ./scripts/*.sh')
+      },
+      'scripts/added.sh',
+      /"scripts\/added\.sh" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'git-variable',
+      (here): void => {
+        git(here, 'config', 'alias.r', '!sh ${PWD}/tools/run')
+      },
+      'tools/run',
+      /"tools\/run" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'linked-folder',
+      (here): void => {
+        write(here, 'real/.keep', '')
+        symlinkSync('real', join(here, 'linked'))
+        git(here, 'add', 'real/.keep', 'linked')
+        git(here, 'commit', '-q', '-m', 'linked folder')
+        git(here, 'config', 'include.path', '../linked/extra.gitconfig')
+      },
+      'real/extra.gitconfig',
+      /"real\/extra\.gitconfig" is a file this checkout’s configuration loads or runs/,
+    ],
+  ]
+  /** Commit just these files, leaving the workspace's own edits uncommitted. */
+  function commit(here: string, files: Record<string, string>): void {
+    for (const [path, text] of Object.entries(files)) write(here, path, text)
+    git(here, 'add', ...Object.keys(files))
+    git(here, 'commit', '-q', '-m', 'configure')
+  }
+
+  it('still brings back what an .envrc does not name', async () => {
+    const here = workspace()
+    commit(here, {
+      '.envrc': '# tools\nPATH_add "$PWD/bin"\nexport LEVEL=debug # quiet\nlog_status ready\n',
+    })
+    const { carried, root } = await moveOut(here, 'envrc-other')
+    write(root, 'src/binary.ts', 'from the machine\n')
+    write(root, 'python/x.py', 'from the machine\n')
+    const { notice } = await adoptMachineCheckout(carried, 'envrc-other', packBack(root, carried))
+    assert.doesNotMatch(notice, /did not come into/)
+    assert.equal(readFileSync(join(here, 'src/binary.ts'), 'utf8'), 'from the machine\n')
+    assert.equal(readFileSync(join(here, 'python/x.py'), 'utf8'), 'from the machine\n')
+  })
+
+  it('reads a glob in a setting Git takes literally as text, not as the whole checkout', async () => {
+    const here = workspace()
+    git(here, 'config', 'safe.directory', '*')
+    git(here, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+    const { carried, root } = await moveOut(here, 'literal-glob')
+    write(root, 'src/binary.ts', 'from the machine\n')
+    const { notice } = await adoptMachineCheckout(carried, 'literal-glob', packBack(root, carried))
+    assert.doesNotMatch(notice, /did not come into/)
+    assert.equal(readFileSync(join(here, 'src/binary.ts'), 'utf8'), 'from the machine\n')
+  })
+
+  for (const [name, configure, added, why] of loadedHere)
+    it(`writes no file this checkout’s own config loads or runs (${name})`, async () => {
+      const here = workspace()
+      configure(here)
+      const { carried, root } = await moveOut(here, name)
+      write(root, added, '[user]\n\tname = from the machine\n')
+      const { notice } = await adoptMachineCheckout(carried, name, packBack(root, carried))
+      assert.match(notice, why, name)
+      assert.match(notice, /did not come into/, name)
+      assert.equal(git(here, 'rev-parse', 'HEAD'), carried.base, name)
+      const landed = existsSync(join(here, added)) ? readFileSync(join(here, added), 'utf8') : ''
+      assert.doesNotMatch(landed, /from the machine/, name)
+    })
+
   it('runs none of this computer’s content filters on what comes back', async () => {
     const here = workspace()
     write(here, '.gitattributes', '*.txt filter=probe\n')
@@ -366,6 +628,9 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     await unparkChanges({ ...packed, parked }, 't8')
     assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
     assert.equal(git(here, 'status', '--porcelain'), before)
+    // A folder Git cannot read is not a ref that is gone: this rejects, so a
+    // let-go keeps its note to look for the changes again.
+    await assert.rejects(unparkChanges({ ...packed, workspace: join(here, 'gone'), parked }, 't8'))
   })
 
   it('never parks over an earlier park, or a repository git does not track', async () => {

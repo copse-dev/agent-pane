@@ -28,7 +28,8 @@ import {
   type StandaloneMainBundle,
 } from './main-bundles.mts'
 import { MAIN_EXTERNALS } from './main-externals.mts'
-import { readShellChannels } from './lib/shell-channels.mts'
+import { PRELOAD_PATH, readShellChannels, testBridgeChannelsFrom } from './lib/shell-channels.mts'
+import { leakedTestScenarios } from './lib/test-scenario-markers.mts'
 
 const sharedAlias = {
   '@shared': resolve('./src/shared'),
@@ -45,9 +46,16 @@ const buildVersion = z
   .object({ version: z.string().min(1) })
   .parse(JSON.parse(readFileSync('package.json', 'utf8'))).version
 
+// The test scenarios, and with them `COPSE_E2E=1` approving every native
+// confirmation (`native-human-confirmation.ts`), are compiled out of a shell
+// build unless it is for e2e (`COPSE_SHELL_E2E=1`), as a release Electron build
+// compiles them out (`docs/plans/desktop-shell-client.md`, "Native
+// confirmations stay native", rule 4). `minifySyntax` is what removes the
+// dead branches the define leaves.
+const shellE2e = process.env['COPSE_SHELL_E2E'] === '1'
 const define = {
   __COPSE_SIDECAR_VERSION__: JSON.stringify(buildVersion),
-  __COPSE_TEST_SCENARIOS__: 'true',
+  __COPSE_TEST_SCENARIOS__: String(shellE2e),
   __COPSE_BUILD_COMMIT__: JSON.stringify(null),
   __COPSE_BUILD_DIRTY__: JSON.stringify(null),
 }
@@ -55,7 +63,18 @@ const define = {
 // The sidecar's inbound channel allowlist: the published API manifest plus
 // the reviewed preload plumbing channels (`scripts/lib/shell-channels.mts`).
 // `scripts/lib/shell-channels.test.ts` checks it against the preload sources.
-const preloadChannels = readShellChannels()
+const shippedChannels = readShellChannels()
+// An e2e build also opens the e2e bridge's `test:` channels, which the
+// release build has compiled out of both ends.
+const preloadChannels = shellE2e
+  ? {
+      ...shippedChannels,
+      invoke: [
+        ...shippedChannels.invoke,
+        ...testBridgeChannelsFrom(readFileSync(PRELOAD_PATH, 'utf8')),
+      ].sort(),
+    }
+  : shippedChannels
 console.log(
   `preload contract: ${String(preloadChannels.invoke.length)} invoke + ${String(
     preloadChannels.send.length,
@@ -72,6 +91,7 @@ const nodeOpts = {
   sourcemap: true,
   target: 'node24',
   define,
+  minifySyntax: !shellE2e,
 }
 
 // 1. The sidecar: the whole main process with the electron shim.
@@ -177,6 +197,7 @@ await esbuild.build({
     electron: resolve('./src/sidecar/ws-bridge/electron.ts'),
   },
   define,
+  minifySyntax: !shellE2e,
   // The preload gates test/perf bridges on process.env; give the browser
   // bundle an inert `process` so those guards evaluate to off.
   banner: { js: 'var process = { env: {} };' },
@@ -235,6 +256,23 @@ for (const file of emitted) {
 }
 
 console.log('electron is types-only in the tauri bundles ✓')
+
+// 6. A shell build that is not an e2e build carries no test scenarios in the
+// sidecar or the bridge, the two bundles a release Electron build checks as
+// main and preload (`scripts/build.mts`). The worker bundles keep the mock
+// provider's code in both builds; what reaches it from a test is compiled out.
+if (!shellE2e) {
+  for (const file of ['dist/sidecar/index.js', 'dist/renderer/ws-bridge.js']) {
+    const leaked = leakedTestScenarios(readFileSync(file, 'utf8'))
+    if (leaked.length > 0) {
+      console.error(
+        `${file} carries test-only scenarios (${leaked.join(', ')}) in a shell build that is not for e2e.`,
+      )
+      process.exit(1)
+    }
+  }
+  console.log('no test scenarios in the shell bundles ✓ (COPSE_SHELL_E2E=1 keeps them)')
+}
 
 console.log(
   'tauri prototype artifacts built: dist/sidecar/, dist/renderer/ws-bridge.js, dist/renderer/tauri.html',
