@@ -566,6 +566,17 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     assert.equal(readFileSync(join(here, 'python/x.py'), 'utf8'), 'from the machine\n')
   })
 
+  it('reads a glob in a setting Git takes literally as text, not as the whole checkout', async () => {
+    const here = workspace()
+    git(here, 'config', 'safe.directory', '*')
+    git(here, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+    const { carried, root } = await moveOut(here, 'literal-glob')
+    write(root, 'src/binary.ts', 'from the machine\n')
+    const { notice } = await adoptMachineCheckout(carried, 'literal-glob', packBack(root, carried))
+    assert.doesNotMatch(notice, /did not come into/)
+    assert.equal(readFileSync(join(here, 'src/binary.ts'), 'utf8'), 'from the machine\n')
+  })
+
   for (const [name, configure, added, why] of loadedHere)
     it(`writes no file this checkout’s own config loads or runs (${name})`, async () => {
       const here = workspace()

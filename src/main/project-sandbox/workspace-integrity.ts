@@ -604,7 +604,7 @@ async function derivedGitTargets(
             targets.push({ path: canonicalHooks, comparator: 'bytes', tree: true })
           }
         } else if (programs && !isInertGitConfigEntry(entry)) {
-          for (const { path, tree } of programPaths(entry.value, checkout))
+          for (const { path, tree } of programPaths(entry.value, checkout, !takenLiterally(key)))
             targets.push({ path, comparator: 'bytes', tree })
         }
       }
@@ -617,6 +617,21 @@ async function derivedGitTargets(
 }
 
 const GIT_KEYS_WITH_PATHS = /include|hookspath|worktree|bare/i
+
+/**
+ * Git settings whose value Git reads as data and never hands to a shell, so a
+ * glob or `$` in it is literal (`safe.directory = *`, refspecs, URLs, names).
+ * Their paths with slashes still count; only globs and variables don't.
+ */
+function takenLiterally(key: string): boolean {
+  return (
+    key === 'safe.directory' ||
+    /^(user|author|committer)\.[^.]+$/.test(key) ||
+    /^remote\..+\.(url|pushurl|fetch|push)$/.test(key) ||
+    /^submodule\..+\.(url|path|branch)$/.test(key) ||
+    /^url\..+\.(insteadof|pushinsteadof)$/.test(key)
+  )
+}
 
 /**
  * The words of a Git setting's value as a POSIX shell would split them:
@@ -667,7 +682,11 @@ function shellWords(value: string): string[] {
  * word after a variable (`$PWD/tools/run`) also counts as relative to the
  * checkout. A bare name is looked up on `PATH`.
  */
-function programPaths(value: string, checkout: string | null): { path: string; tree: boolean }[] {
+function programPaths(
+  value: string,
+  checkout: string | null,
+  expands: boolean,
+): { path: string; tree: boolean }[] {
   const paths: { path: string; tree: boolean }[] = []
   /** `folder` is a path even without a slash: the folder a glob starts in. */
   const add = (word: string, tree: boolean, folder = false): void => {
@@ -679,9 +698,10 @@ function programPaths(value: string, checkout: string | null): { path: string; t
   }
   const bare = value.replace(/^!/, '')
   for (const word of [...shellWords(bare), ...bare.split(/[\s;&|()<>`'"=]+/)]) {
-    const glob = word.search(/[*?[]/)
+    const glob = expands ? word.search(/[*?[]/) : -1
     if (glob < 0) add(word, false)
     else add(word.slice(0, word.lastIndexOf('/', glob) + 1) || '.', true, true)
+    if (!expands) continue
     for (const variable of word.matchAll(/\$(?:\{[^}]*\}|\w+)\/?/g)) {
       const rest = word.slice(variable.index + variable[0].length)
       const restGlob = rest.search(/[*?[]/)
