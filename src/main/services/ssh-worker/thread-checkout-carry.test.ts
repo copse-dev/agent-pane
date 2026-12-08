@@ -509,6 +509,30 @@ describe('carrying a thread’s checkout to a machine and back', () => {
       /"tools\/diffdriver" is a file this checkout’s configuration loads or runs/,
     ],
     [
+      'quoted-path',
+      (here): void => {
+        git(here, 'config', 'diff.probe.command', '"./tools/diff driver" --fast')
+      },
+      'tools/diff driver',
+      /"tools\/diff driver" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'glob',
+      (here): void => {
+        git(here, 'config', 'alias.t', '!sh ./scripts/*.sh')
+      },
+      'scripts/added.sh',
+      /"scripts\/added\.sh" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
+      'git-variable',
+      (here): void => {
+        git(here, 'config', 'alias.r', '!sh ${PWD}/tools/run')
+      },
+      'tools/run',
+      /"tools\/run" is a file this checkout’s configuration loads or runs/,
+    ],
+    [
       'linked-folder',
       (here): void => {
         write(here, 'real/.keep', '')

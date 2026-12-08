@@ -604,8 +604,8 @@ async function derivedGitTargets(
             targets.push({ path: canonicalHooks, comparator: 'bytes', tree: true })
           }
         } else if (programs && !isInertGitConfigEntry(entry)) {
-          for (const path of programPaths(entry.value, checkout))
-            targets.push({ path, comparator: 'bytes', tree: false })
+          for (const { path, tree } of programPaths(entry.value, checkout))
+            targets.push({ path, comparator: 'bytes', tree })
         }
       }
     } finally {
@@ -619,17 +619,78 @@ async function derivedGitTargets(
 const GIT_KEYS_WITH_PATHS = /include|hookspath|worktree|bare/i
 
 /**
- * The files a program-valued Git setting names by path: each word with a
- * slash, as the shell would split it. A bare name is looked up on `PATH`.
+ * The words of a Git setting's value as a POSIX shell would split them:
+ * quotes and backslashes join and escape, and unquoted blanks, `=` and the
+ * shell's operators split. Expansions and globs are left in the words.
  */
-function programPaths(value: string, checkout: string | null): string[] {
-  const paths: string[] = []
-  for (const word of value.replace(/^!/, '').split(/[\s;&|()<>`'"=]+/)) {
-    if (!word.includes('/') && !word.startsWith('~')) continue
-    if (word.startsWith('~') && word !== '~' && !word.startsWith('~/')) continue
+function shellWords(value: string): string[] {
+  const words: string[] = []
+  let word = ''
+  let started = false
+  let quote: "'" | '"' | null = null
+  const end = (): void => {
+    if (started) words.push(word)
+    word = ''
+    started = false
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value.charAt(index)
+    if (quote === "'") {
+      if (char === "'") quote = null
+      else word += char
+    } else if (char === '\\') {
+      index += 1
+      word += value.charAt(index)
+      started = true
+    } else if (quote === '"') {
+      if (char === '"') quote = null
+      else word += char
+    } else if (char === "'" || char === '"') {
+      quote = char
+      started = true
+    } else if (/[\s;&|()<>`=]/.test(char)) {
+      end()
+    } else {
+      word += char
+      started = true
+    }
+  }
+  end()
+  return words
+}
+
+/**
+ * The files a program-valued Git setting names by path, generously: each word
+ * with a slash, both as a shell would split the value and as plain blanks
+ * would, so a quoted path with spaces and each of its pieces both count. A
+ * word with a glob counts as the whole folder its pattern starts in, and a
+ * word after a variable (`$PWD/tools/run`) also counts as relative to the
+ * checkout. A bare name is looked up on `PATH`.
+ */
+function programPaths(
+  value: string,
+  checkout: string | null,
+): { path: string; tree: boolean }[] {
+  const paths: { path: string; tree: boolean }[] = []
+  /** `folder` is a path even without a slash: the folder a glob starts in. */
+  const add = (word: string, tree: boolean, folder = false): void => {
+    if (!folder && !word.includes('/') && !word.startsWith('~')) return
+    if (word.startsWith('~') && word !== '~' && !word.startsWith('~/')) return
     const expanded = expandHome(word)
-    if (!isAbsolute(expanded) && checkout === null) continue
-    paths.push(resolve(checkout ?? '/', expanded))
+    if (!isAbsolute(expanded) && checkout === null) return
+    paths.push({ path: resolve(checkout ?? '/', expanded), tree })
+  }
+  const bare = value.replace(/^!/, '')
+  for (const word of [...shellWords(bare), ...bare.split(/[\s;&|()<>`'"=]+/)]) {
+    const glob = word.search(/[*?[]/)
+    if (glob < 0) add(word, false)
+    else add(word.slice(0, word.lastIndexOf('/', glob) + 1) || '.', true, true)
+    for (const variable of word.matchAll(/\$(?:\{[^}]*\}|\w+)\/?/g)) {
+      const rest = word.slice(variable.index + variable[0].length)
+      const restGlob = rest.search(/[*?[]/)
+      if (restGlob < 0) add(rest, false, rest !== '')
+      else add(rest.slice(0, rest.lastIndexOf('/', restGlob) + 1) || '.', true, true)
+    }
   }
   return paths
 }
