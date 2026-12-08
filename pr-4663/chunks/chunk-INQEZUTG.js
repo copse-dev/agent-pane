@@ -29106,6 +29106,20 @@ function attachProjectThreadCache(store) {
     }
   });
 }
+function reloadThreadFromDisk(store, api, projectId, threadId) {
+  invalidateProjectThreadLoads(api, projectId);
+  residentThreads.delete(projectId);
+  const { activeProjectId, threads } = store.getState();
+  if (activeProjectId !== projectId) return;
+  const thread = threads.find((item) => item.id === threadId);
+  if (!thread || thread.messagesLoaded === false || thread.status === "running") return;
+  store.setState({
+    threads: threads.map(
+      (item) => item.id === threadId ? { ...item, messages: [], messagesLoaded: false } : item
+    )
+  });
+  store.emit("threads_changed");
+}
 async function refreshProjectThreadWorktrees(store, api, projectId) {
   invalidateProjectThreadLoads(api, projectId);
   let revision;
@@ -77327,6 +77341,7 @@ export {
   isProjectSwitchInFlight,
   preloadSidebarThreads,
   attachProjectThreadCache,
+  reloadThreadFromDisk,
   refreshProjectThreadWorktrees,
   removeProject,
   openNewProjectThread,

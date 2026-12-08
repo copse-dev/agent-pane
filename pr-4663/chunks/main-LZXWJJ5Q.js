@@ -405,6 +405,7 @@ import {
   refreshProjectThreadWorktrees,
   registerPromptAttachments,
   releaseHeldMessage,
+  reloadThreadFromDisk,
   relocateProject,
   remoteAgentGroupLabel,
   removeProject,
@@ -505,7 +506,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-24OENRYU.js";
+} from "./chunk-INQEZUTG.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -4127,10 +4128,18 @@ function readPlacements(api2) {
     showThreadNotices(api2.copseMachines)
   ]).then(([next, enabled, model]) => {
     const changed = keyOf(placements) !== keyOf(next) || machinesOn !== (enabled === true);
+    const gone = placements.filter(
+      (entry) => !next.some(
+        (other) => other.projectId === entry.projectId && other.threadId === entry.threadId
+      )
+    );
     placements = next;
     machinesOn = enabled === true;
     defaultModel = typeof model === "string" ? model : void 0;
     if (changed) for (const listener of listeners) listener();
+    for (const entry of gone)
+      for (const listener of returnListeners)
+        listener({ projectId: entry.projectId, threadId: entry.threadId });
   }).finally(() => {
     pending = null;
   });
@@ -4140,6 +4149,12 @@ function onThreadPlacementsChange(listener) {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+function onThreadReturned(listener) {
+  returnListeners.add(listener);
+  return () => {
+    returnListeners.delete(listener);
   };
 }
 function threadPlacementOf(projectId, threadId) {
@@ -4310,7 +4325,7 @@ function threadMachineMenuEntries(api2, project, thread, at2) {
     }
   ];
 }
-var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, again, unreachable, listeners, TURN_RUNS, HANDING;
+var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, again, unreachable, listeners, returnListeners, TURN_RUNS, HANDING;
 var init_thread_machine_placement = __esm({
   "src/renderer/views/thread-machine-placement.ts"() {
     init_copse_machines();
@@ -4328,6 +4343,7 @@ var init_thread_machine_placement = __esm({
     again = null;
     unreachable = /* @__PURE__ */ new Set();
     listeners = /* @__PURE__ */ new Set();
+    returnListeners = /* @__PURE__ */ new Set();
     TURN_RUNS = "Wait for this thread\u2019s turn to finish.";
     HANDING = "Moving\u2026";
   }
@@ -10587,6 +10603,10 @@ function mountProjectsPane(root, store2, api2) {
     }),
     unsubWorkingTree,
     onThreadPlacementsChange(render2),
+    // A bring-back copies the machine's turns into the history on disk.
+    onThreadReturned(({ projectId, threadId }) => {
+      reloadThreadFromDisk(store2, api2, projectId, threadId);
+    }),
     store2.on("projects_changed", render2),
     store2.select(
       (s) => s.sidebarProjectFilterId,
