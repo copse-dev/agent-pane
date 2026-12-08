@@ -6313,6 +6313,30 @@
       "sha256": "6ef18d273f0de95ae54203209710f85afa13372b5bf627f79d1b3dd3e421031f",
       "bytes": 109270
     },
+    "thread-machine-placement-footer-compact.png": {
+      "sha256": "56cac57ef2465ea6c17c37d26aac652d56442ab11adc9e2fa8fa708f82b74508",
+      "bytes": 8989
+    },
+    "thread-machine-placement-footer.png": {
+      "sha256": "389909d379a8ad61e3ded69fe2f90b0f04ae6c6d8c8ec9ad839ec4640a32283c",
+      "bytes": 16080
+    },
+    "thread-machine-placement-menu-choose.png": {
+      "sha256": "a7b71e555c11a47dda0c1738c41b085574a2ec9aa75d1755807ce84adf3b3143",
+      "bytes": 30180
+    },
+    "thread-machine-placement-menu-placed.png": {
+      "sha256": "b331e8a9f21ec07e47a56decdb45344f66717644040e5c54dfe1b35529b5708c",
+      "bytes": 21564
+    },
+    "thread-machine-placement-menu-shared.png": {
+      "sha256": "dfcf08b93878da6d79e3c646f74c7d5c8839dd76a245303b93751e6896463661",
+      "bytes": 25163
+    },
+    "thread-machine-placement-sidebar.png": {
+      "sha256": "d5d2f2d38fd61db406edf2166a85fe18530d35852700fce06bff8fd391fdd411",
+      "bytes": 47009
+    },
     "thread-manual-title-preserved.png": {
       "sha256": "04575c63d48f1055be113887c9d2c89a1a63c26ea07454b354c80300d541798d",
       "bytes": 27260
