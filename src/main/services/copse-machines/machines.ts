@@ -942,16 +942,21 @@ export class CopseMachines {
       deferred.add(id)
       return false
     }
-    const powerOffHalted = async (api: ScalewayApi, serverId: string): Promise<boolean> => {
-      if ((await api.server(serverId))?.state !== HALTED_STATE) return false
+    const powerOff = async (
+      api: ScalewayApi,
+      serverId: string,
+      expired = false,
+    ): Promise<boolean> => {
+      const state = (await api.server(serverId))?.state
+      if (state !== HALTED_STATE && !(expired && state === 'running')) return false
       await api.action(serverId, 'poweroff')
       return true
     }
-    const powerOffRecorded = async (record: MachineRecord): Promise<void> => {
+    const powerOffRecorded = async (record: MachineRecord, expired = false): Promise<void> => {
       const serverId = record.scaleway?.serverId
       if (
         serverId !== undefined &&
-        (await powerOffHalted(await this.scalewayFor(record), serverId))
+        (await powerOff(await this.scalewayFor(record), serverId, expired))
       )
         this.update(record.id, { state: 'stopped' })
     }
@@ -1006,9 +1011,12 @@ export class CopseMachines {
             if (current?.provider !== 'scaleway' || current.endsAt <= 0 || now < current.endsAt)
               return
             if (!(await readyToDelete(record.id))) {
-              // Guest halt still bills for compute. Power off a halted server
-              // without deleting its data or starting it again.
-              await powerOffRecorded(current)
+              const error =
+                'Copse could not bring back all thread work and kept this machine. Its disk and IP may still incur charges. Do not tear it down before recovering the work.'
+              if (current.error !== error) this.update(current.id, { error })
+              // This VM is past its approved runtime. Power it off without
+              // deleting its disk, even if the guest watchdog never halted it.
+              await powerOffRecorded(current, true)
               return
             }
             if (current.scaleway?.cleaned !== true)
@@ -1041,7 +1049,7 @@ export class CopseMachines {
             // A recorded machine uses its own validated project and zone, above.
             if (this.list().some((record) => record.id === read.id)) return
             if (!(await readyToDelete(read.id))) {
-              await powerOffHalted(api, server.id)
+              await powerOff(api, server.id, true)
               return
             }
             await deleteScalewayServer(

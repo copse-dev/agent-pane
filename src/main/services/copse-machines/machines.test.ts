@@ -824,6 +824,11 @@ describe('Copse machines on Scaleway', () => {
     assert.match(prompts[0] ?? '', /Start a PLAY2-MICRO in fr-par-2\?/)
     assert.match(prompts[0] ?? '', /project 66666666-7777-4888-9999-000000000000/)
     assert.match(prompts[0] ?? '', /only while Copse is open/)
+    assert.match(
+      prompts[0] ?? '',
+      /If Copse cannot bring back all thread work, it keeps the machine/,
+    )
+    assert.match(prompts[0] ?? '', /disk and IP can still incur charges/)
   })
 
   it('asks before a save changes the project or key, and refuses one changed meanwhile', async () => {
@@ -1073,15 +1078,21 @@ describe('Copse machines on Scaleway', () => {
     assert.equal(status.at(0)?.worker, null)
   })
 
-  for (const layout of ['recorded VM', 'tagged VM', 'detached disk'] as const) {
-    it(`keeps a ${layout} with machine-only work after a late reopen, until hand-back succeeds`, async () => {
+  for (const [layout, running] of [
+    ['recorded VM', false],
+    ['recorded VM', true],
+    ['tagged VM', false],
+    ['tagged VM', true],
+    ['detached disk', false],
+  ] as const) {
+    it(`keeps a ${running ? 'running ' : ''}${layout} with machine-only work after a late reopen, until hand-back succeeds`, async () => {
       const scw = fakeScaleway()
       const original = machines(scw).service
       original.setScalewaySettings(settings, KEY)
       const record = await approvedStart(original)
       const server = scw.servers.get(record.scaleway?.serverId ?? '')
       assert.ok(server)
-      server.state = 'stopped in place'
+      server.state = running ? 'running' : 'stopped in place'
       if (layout !== 'recorded VM') records.set('machines', [])
       if (layout === 'detached disk') {
         scw.servers.delete(server.id)
@@ -1122,8 +1133,12 @@ describe('Copse machines on Scaleway', () => {
       let canRecover = false
       let attempts = 0
       const fetch = scw.fetch
+      const deleteAttempts: string[] = []
       scw.fetch = (url, init): Promise<Response> => {
         if (init.method === 'DELETE') {
+          // A provider assertion can throw and be caught by the sweep. Record
+          // the request first so the test itself sees a premature deletion.
+          deleteAttempts.push(url)
           assert.equal(git(recovered, 'rev-parse', 'HEAD'), remoteHead)
           assert.equal(git(recovered, 'status', '--porcelain'), '?? dirty.txt')
           assert.equal(
@@ -1155,16 +1170,22 @@ describe('Copse machines on Scaleway', () => {
         // No running app observed the pre-expiry window.
         clock = record.endsAt + BRING_BACK_BEFORE_END_MS
         const reopened = machines(scw).service
-        const callsBefore = scw.calls.length
         assert.deepEqual(await reopened.sweepExpired(), [])
+        assert.deepEqual(deleteAttempts, [], 'the sweep must not even attempt a DELETE')
         assert.equal(attempts, 1, 'an orphan scan cannot retry around a refusal')
-        assert.ok(!scw.calls.slice(callsBefore).some((call) => call.startsWith('DELETE ')))
         assert.equal(scw.servers.size, layout === 'detached disk' ? 0 : 1)
         assert.equal(scw.volumes.size, 1)
         assert.equal(scw.ips.size, 1)
         if (layout !== 'detached disk')
-          assert.equal(server.state, 'stopped', 'power off the halted VM without deleting anything')
-        if (layout === 'recorded VM') assert.equal(reopened.list()[0]?.id, record.id)
+          assert.equal(
+            server.state,
+            'stopped',
+            'power off the expired VM without deleting anything',
+          )
+        if (layout === 'recorded VM') {
+          assert.equal(reopened.list()[0]?.id, record.id)
+          assert.match(reopened.list()[0]?.error ?? '', /kept this machine/)
+        }
         assert.equal(threadPlacements()[0]?.hostId, record.hostId)
         assert.equal(git(remote, 'rev-parse', 'HEAD'), remoteHead)
         assert.equal(readFileSync(join(remote, 'dirty.txt'), 'utf8'), 'uncommitted machine work\n')
