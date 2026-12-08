@@ -667,10 +667,7 @@ function shellWords(value: string): string[] {
  * word after a variable (`$PWD/tools/run`) also counts as relative to the
  * checkout. A bare name is looked up on `PATH`.
  */
-function programPaths(
-  value: string,
-  checkout: string | null,
-): { path: string; tree: boolean }[] {
+function programPaths(value: string, checkout: string | null): { path: string; tree: boolean }[] {
   const paths: { path: string; tree: boolean }[] = []
   /** `folder` is a path even without a slash: the folder a glob starts in. */
   const add = (word: string, tree: boolean, folder = false): void => {
