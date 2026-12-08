@@ -56,6 +56,7 @@ import {
   packCheckout,
   packCheckoutArgv,
   parkChanges,
+  parkedAt,
   parkedRef,
   readPackedCheckout,
   unpackCheckoutArgv,
@@ -159,20 +160,6 @@ async function settleUnlessParked(
 /** Drop a park's note. One left behind only costs a launch a look. */
 async function settlePark(projectId: string, threadId: string): Promise<void> {
   await clearPendingPark(projectId, threadId).catch(() => undefined)
-}
-
-/**
- * What a parked ref points at, or '' when it does not exist; any other
- * failure throws, since it says nothing about the ref.
- */
-async function parkedAt(git: typeof internalGit, cwd: string, ref: string): Promise<string> {
-  try {
-    return await git(cwd, ['rev-parse', '--verify', '--quiet', ref])
-  } catch (error) {
-    // `--verify --quiet` says a ref is missing with exit 1 and nothing written.
-    if (isRecord(error) && error['code'] === 1 && (error['stdout'] ?? '') === '') return ''
-    throw error
-  }
 }
 
 const parkedProjectSchema = z.looseObject({

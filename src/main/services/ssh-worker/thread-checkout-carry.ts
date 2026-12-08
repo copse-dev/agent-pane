@@ -202,6 +202,20 @@ export async function parkChanges(
 }
 
 /**
+ * What a parked ref points at, or '' when it does not exist; any other
+ * failure throws, since it says nothing about the ref.
+ */
+export async function parkedAt(run: typeof internalGit, cwd: string, ref: string): Promise<string> {
+  try {
+    return await run(cwd, ['rev-parse', '--verify', '--quiet', ref])
+  } catch (error) {
+    // `--verify --quiet` says a ref is missing with exit 1 and nothing written.
+    if (isRecord(error) && error['code'] === 1 && (error['stdout'] ?? '') === '') return ''
+    throw error
+  }
+}
+
+/**
  * Take the parked changes back into the worktree, and drop their ref. Only
  * over a worktree that is still as parking left it: on its branch at the
  * base, with nothing uncommitted. Otherwise, or when the restore fails, the
@@ -214,7 +228,7 @@ export async function unparkChanges(
   const { workspace, parked } = checkout
   if (parked === null) return
   const ref = parkedRef(threadId)
-  const at = await git(workspace, ['rev-parse', '--verify', '--quiet', ref]).catch(() => '')
+  const at = await parkedAt(internalGit, workspace, ref)
   if (at === '') return
   if (
     at !== parked ||

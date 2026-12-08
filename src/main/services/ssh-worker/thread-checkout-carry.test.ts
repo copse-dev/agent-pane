@@ -628,6 +628,9 @@ describe('carrying a thread’s checkout to a machine and back', () => {
     await unparkChanges({ ...packed, parked }, 't8')
     assert.equal(readFileSync(join(here, 'a.txt'), 'utf8'), 'one\nedited here\n')
     assert.equal(git(here, 'status', '--porcelain'), before)
+    // A folder Git cannot read is not a ref that is gone: this rejects, so a
+    // let-go keeps its note to look for the changes again.
+    await assert.rejects(unparkChanges({ ...packed, workspace: join(here, 'gone'), parked }, 't8'))
   })
 
   it('never parks over an earlier park, or a repository git does not track', async () => {
