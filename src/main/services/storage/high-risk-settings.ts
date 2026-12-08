@@ -46,12 +46,26 @@ function commandLine(agent: Record<string, unknown>): string {
   return [command, ...strings(agent['args'])].map(shellWord).join(' ')
 }
 
-const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|AUTH|PRIVATE|SESSION|COOKIE|DSN/i
 
-/** Show a secret's shape, not the secret: the window must not become a way to read one. */
+/** An `Authorization`-style value: a scheme word, then the credential. */
+const AUTH_VALUE = /^(Bearer|Basic|Token|Digest)\s+\S/i
+
+/** The password in a URL's `user:password@` part. */
+const URL_PASSWORD = /(\b[a-z][\w+.-]*:\/\/[^\s:@/]*:)[^\s@/]+@/gi
+
+/**
+ * Show a secret's shape, not the secret: the window must not become a way to
+ * read one. A value is masked when its name suggests a credential or the value
+ * reads as one, and a password inside a URL (such as `DATABASE_URL`) is hidden
+ * whatever the name.
+ */
 export function maskSecret(name: string, value: string): string {
-  if (!SECRET_NAME.test(name) || value.length === 0) return value
-  return value.length <= 8 ? '••••' : `••••${value.slice(-4)}`
+  if (value.length === 0) return value
+  if (SECRET_NAME.test(name) || AUTH_VALUE.test(value)) {
+    return value.length <= 8 ? '••••' : `••••${value.slice(-4)}`
+  }
+  return value.replace(URL_PASSWORD, '$1••••@')
 }
 
 /**
