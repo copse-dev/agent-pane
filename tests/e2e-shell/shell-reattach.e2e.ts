@@ -118,7 +118,10 @@ describe('the desktop shell killed mid-turn', function () {
   this.timeout(300_000)
   let threadId = ''
 
-  before(async () => {
+  before(async function () {
+    // Linux only: it finds and checks this profile's processes through /proc.
+    // The suite refuses other platforms too (wdio.shell.conf.ts).
+    if (process.platform !== 'linux') this.skip()
     seedEmptyProject(
       seedStableWorkspace({ files: { [NOTES]: '# Release\n\n- [ ] changelog\n- [x] tag\n' } }),
       PROJECT_ID,

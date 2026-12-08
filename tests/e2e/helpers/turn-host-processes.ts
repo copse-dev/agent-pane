@@ -17,13 +17,17 @@ export function turnHostPids(userDataDir: string): number[] {
   )
 }
 
-/** Whether `pid` is running and not a zombie. */
+/**
+ * Whether `pid` is running and not a zombie. Without `/proc` (macOS) it can
+ * only say the pid answers a signal; with it, an unreadable stat means gone.
+ */
 export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0)
   } catch {
     return false
   }
+  if (!existsSync('/proc/self/stat')) return true
   try {
     return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${String(pid)}/stat`, 'utf8'))
   } catch {
@@ -32,8 +36,10 @@ export function alive(pid: number): boolean {
 }
 
 /**
- * Whether `pid`'s environment names `dir` as its profile (Linux: `/proc`). A
- * pid from an old log may since belong to some other process: this tells.
+ * Whether `pid`'s environment names `dir` as its profile. A pid from an old
+ * log may since belong to some other process: this tells. Linux only: it reads
+ * `/proc`, and is false for every pid where there is none, so a spec that
+ * relies on it skips elsewhere.
  */
 export function inProfile(pid: number, dir: string): boolean {
   // Whole entries only: `\0` on both sides, so `MY_COPSE_DIR=` never matches.

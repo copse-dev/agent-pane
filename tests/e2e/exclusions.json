@@ -224,7 +224,7 @@
     {
       "spec": "tests/e2e/sidecar-reattach.e2e.ts",
       "category": "environment",
-      "reason": "The desktop shell's step 6 gate, headless: it starts the sidecar twice, which only `npm run build:servo` emits; the main e2e shards run on the default build, which is asserted to carry no servo artifacts. It runs in the servo-mode workflow instead. It skips itself on Windows, where the shell does not start.",
+      "reason": "The desktop shell's step 6 gate, headless: it starts the sidecar twice, which only `npm run build:servo` emits; the main e2e shards run on the default build, which is asserted to carry no servo artifacts. It runs in the servo-mode workflow instead. It skips itself on any platform but Linux: it finds and checks the profile's processes (turn host, sidecar) through /proc, which macOS lacks, and the shell does not start on Windows.",
       "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
       "ownerRole": "Desktop shell maintainer (person assignment pending in #2719)",
       "recordedOn": "2026-12-07",

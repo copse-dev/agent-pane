@@ -143,8 +143,9 @@ describe('the desktop shell killed mid-turn, headless', function () {
   const sidecars: HeadlessSidecar[] = []
 
   before(async function () {
-    // POSIX only, as the shell is (tests/e2e/exclusions.json).
-    if (process.platform === 'win32') this.skip()
+    // Linux only (tests/e2e/exclusions.json): it finds and checks this
+    // profile's processes through /proc, which macOS does not have.
+    if (process.platform !== 'linux') this.skip()
     fixtureDir = mkdtempSync(join(tmpdir(), 'copse-e2e-sidecar-reattach-'))
     const scenarios = join(fixtureDir, 'host-scenarios.json')
     // The host the sidecar starts takes its scripted turn from here.
