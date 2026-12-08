@@ -141,6 +141,19 @@ void test('leaves missing objects unavailable in a partial clone without fetchin
 })
 
 function seedSenderFixture(f: Fixture): void {
+  // The installed audit also checks the isolated overlay's owner binding directly.
+  f.write(
+    'src/main/windows/protected-confirmation-overlay.ts',
+    [
+      'function pendingForOverlaySender(event) {',
+      '  const confirmation = pending.get(event.sender.id)',
+      '  if (!confirmation || event.sender !== confirmation.view.webContents) return',
+      '  if (event.senderFrame !== event.sender.mainFrame) return',
+      '  return confirmation',
+      '}',
+      'function registerHandlers() {}',
+    ].join('\n'),
+  )
   f.write(
     'src/main/services/clients/client-action-ipc.ts',
     'const assertOwner = (event) => { assertMainFrameSender(event, win) }',
