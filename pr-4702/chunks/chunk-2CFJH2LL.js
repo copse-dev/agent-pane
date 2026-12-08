@@ -47926,10 +47926,12 @@ function mayStillBillText(machine) {
   if (machine.scaleway?.cleaned === true) return null;
   return "Its server may still bill: Copse could not delete it yet, and tries again while open.";
 }
-function consoleText(machine) {
+function consoleText(machine, expired = false) {
   if (machine.provider !== "scaleway") return null;
   const zone = machine.scaleway?.zone;
-  return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server copse-m-${machine.id}${zone ? ` in ${zone}` : ""}, with its IP and volume, in Scaleway's console.`;
+  const server = `copse-m-${machine.id}${zone ? ` in ${zone}` : ""}`;
+  if (expired) return `Server in Scaleway's console: ${server}.`;
+  return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server ${server}, with its IP and volume, in Scaleway's console.`;
 }
 function machineTitle(machine) {
   if (machine.provider === "docker") return `Copse machine ${machine.id} (Docker)`;
@@ -48016,7 +48018,8 @@ function limitsText(machine, now) {
     return `Made before machines stopped on their own: it runs until you stop it. Start a new one to get the limits \xB7 ${cost}`;
   }
   if (ended(machine, now)) {
-    if (cloud) return `Reached its end time. Copse deletes it while Copse is open \xB7 ${cost}`;
+    if (cloud)
+      return "Expired. Copse keeps this machine if it can\u2019t recover its thread work. Retained disks and IPs can still incur charges.";
     return `Reached its end time and stopped. Its files stay on it until you tear it down \xB7 ${cost}`;
   }
   const idleMinutes = machine.idleMinutes ?? 240;
@@ -48079,7 +48082,7 @@ function createCopseMachinesSection(api, opts = {}) {
   };
   const row = (machine, view, now) => {
     const state = machineStateText(machine, view.docker);
-    const where = consoleText(machine);
+    const where = consoleText(machine, ended(machine, now));
     const actions = el("div", { class: "provider-actions" });
     if (!view.enabled) {
     } else if (machine.state === "running") {
