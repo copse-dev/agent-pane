@@ -82,6 +82,10 @@ import {
  *   (settings, config) to the app, which owns those files and applies it.
  *   `profile-changed` tells the host the app wrote the profile, so it reads it
  *   again before its next turn starts.
+ * - `discard-code-cells` and `stop-code-cells` reach the code-cell containers
+ *   the host's own `run_code` calls started (`code-mode-service.ts`): a
+ *   thread's, when it is archived or deleted, or all of them, when code mode
+ *   is turned off. Neither has an answer.
  * - `attached` ends the host's answer to `attach`: every write the host kept for
  *   an app while none was attached came before it (R6 step 1), so an app that
  *   has it holds the profile as the host left it.
@@ -108,7 +112,7 @@ import {
  * beyond the profile path (`harness-worker-roadmap.md` R2).
  */
 
-export const TURN_HOST_PROTOCOL = 5
+export const TURN_HOST_PROTOCOL = 6
 
 export type AppToHost =
   | {
@@ -148,6 +152,10 @@ export type AppToHost =
   | { t: 'review-diff-answer'; id: string; approved: boolean }
   | { t: 'ssh-prompt-answer'; id: string; response: SshPromptResponse }
   | { t: 'profile-changed' }
+  /** A thread was archived or deleted: remove its code-cell container, if this host holds one. */
+  | { t: 'discard-code-cells'; projectId: string; threadId: string }
+  /** Code mode was turned off: remove every code-cell container this host holds. */
+  | { t: 'stop-code-cells' }
   /** Every kept write up to `seq` is saved (or refused); the host may forget them. */
   | { t: 'store-write-saved'; seq: number }
   | { t: 'test-scenario'; id: string; op: TestScenarioOp }
@@ -429,6 +437,8 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       ),
   }),
   z.object({ t: z.literal('profile-changed') }),
+  z.object({ t: z.literal('discard-code-cells'), projectId: id, threadId: id }),
+  z.object({ t: z.literal('stop-code-cells') }),
   z.object({ t: z.literal('store-write-saved'), seq: z.number().int().nonnegative() }),
   z.object({
     t: z.literal('task-call-answer'),

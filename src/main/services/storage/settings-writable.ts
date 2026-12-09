@@ -435,6 +435,10 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // Send an SSH project's turns to a worker on its host (harness-worker-roadmap.md,
   // R3). Off unless turned on; needs turnsRunInHost.
   sshTurnsRunOnHost: z.boolean(),
+  // Experimental code mode: the agent's run_code tool runs TypeScript cells in
+  // a container kept per thread. Off by default; needs Docker or Apple
+  // container. See src/main/services/code-mode/.
+  codeModeEnabled: z.boolean(),
   // Experimental living-plan workflow: the composer's "Start planning" button
   // and dialog. Off by default — container, ACP, remote, and plugin-hosted
   // executors still fail closed while a plan is active, and completion is

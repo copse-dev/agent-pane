@@ -4493,6 +4493,10 @@
       "sha256": "4b68ff49d43985800746430f6bf0c5202ffd731134e1a7f04d3f1192a83a01b2",
       "bytes": 371556
     },
+    "run-code-card.png": {
+      "sha256": "25c29b964aff3d3da314f72488a6931960e296265192273f4e53c7f09f340a4d",
+      "bytes": 195120
+    },
     "screenshot-motion-frame.png": {
       "sha256": "57cf6a15625e12c6105aaa94f80f6e7b67003353e40b5753df921947f67f4608",
       "bytes": 4566
@@ -4936,6 +4940,10 @@
     "settings-environment-setup-review.png": {
       "sha256": "982ebb395c07386c880a7ee8170447a1201b5ff5ffe7cc93909a5fa9632bea64",
       "bytes": 21450
+    },
+    "settings-experimental-code-mode.png": {
+      "sha256": "90a5907d77bd8fd202b21b763d32aa99cc17ec861147839d2be65d80a5592e08",
+      "bytes": 53616
     },
     "settings-experimental-desktop-copy.png": {
       "sha256": "516612d537685a9189144d5a159951631096602578825cbd2c9bf79617e61839",

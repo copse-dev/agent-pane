@@ -11,7 +11,7 @@
   ],
   "roles": {
     "turns": {
-      "protocol": 5,
+      "protocol": 6,
       "clientToWorker": {
         "agent-released": [
           "id",
@@ -27,6 +27,10 @@
         ],
         "attach": [
           "threadPrompts?"
+        ],
+        "discard-code-cells": [
+          "projectId",
+          "threadId"
         ],
         "dispatch": [
           "id",
@@ -88,6 +92,7 @@
         "stop-all": [
           "reason"
         ],
+        "stop-code-cells": [],
         "store-write-saved": [
           "seq"
         ],

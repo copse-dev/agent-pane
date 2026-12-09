@@ -182,6 +182,15 @@ export interface TurnHostDependencies {
    * have stopped (or a bound passed): a quit's `stop-all` takes them too.
    */
   stopAgentTurns?: () => Promise<void>
+  /**
+   * The code-cell containers this host's `run_code` calls started: a thread's
+   * goes when it is archived or deleted, and all of them when code mode is
+   * turned off or a quit stops every turn.
+   */
+  codeCells?: {
+    discard: (owner: { projectId: string; threadId: string }) => Promise<void>
+    stopAll: () => Promise<void>
+  }
   /** Stop a thread's work here that no turn of ours runs: a turn its agent started itself. */
   stopAgent?: (threadId: string) => void
   /** How long the host waits for an attached app to let a thread's agent go. */
@@ -442,6 +451,8 @@ export class TurnHost {
         })
         void Promise.all([this.whenNothingRuns(), agents, commands]).then(() => {
           client.send({ t: 'stopped-all' })
+          // After the turns, whose cells end with them; the quit need not wait.
+          this.stopCodeCells()
         })
         return
       }
@@ -501,6 +512,16 @@ export class TurnHost {
         return
       case 'profile-changed':
         this.profileStale = true
+        return
+      case 'discard-code-cells':
+        this.deps.codeCells
+          ?.discard({ projectId: message.projectId, threadId: message.threadId })
+          .catch((error: unknown) => {
+            this.deps.log(`could not remove a thread's code container: ${String(error)}`)
+          })
+        return
+      case 'stop-code-cells':
+        this.stopCodeCells()
         return
       case 'store-write-saved': {
         // Only an app this host hands its kept writes to can say it saved them.
@@ -588,6 +609,12 @@ export class TurnHost {
   runsThread(projectId: string, threadId: string): boolean {
     const turnKey = key(projectId, threadId)
     return this.running.has(turnKey) || this.claimed.has(turnKey)
+  }
+
+  private stopCodeCells(): void {
+    this.deps.codeCells?.stopAll().catch((error: unknown) => {
+      this.deps.log(`could not remove the code containers: ${String(error)}`)
+    })
   }
 
   /**
