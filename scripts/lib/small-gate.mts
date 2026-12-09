@@ -1,22 +1,7 @@
-import { z } from 'zod'
-import { decodeWithSchema, safeJsonParse } from './safe-json.mts'
+import { parseSmokeInventory } from './smoke-inventory.mts'
 import { computeSelection, listSourceFiles, type Selection, type CiPlan } from '../test-oracle.mts'
 
-const inventorySchema = z.object({
-  version: z.literal(1),
-  areas: z.array(
-    z.object({
-      prefix: z.string().min(1),
-      smoke: z.array(z.string()).nullable(),
-      evidence: z.record(z.string(), z.string()).optional(),
-    }),
-  ),
-})
-export function parseSmokeInventory(text: string): z.infer<typeof inventorySchema> {
-  const inventory = safeJsonParse(text, decodeWithSchema(inventorySchema))
-  if (!inventory) throw new Error('Invalid smoke inventory')
-  return inventory
-}
+export { parseSmokeInventory } from './smoke-inventory.mts'
 type Inventory = ReturnType<typeof parseSmokeInventory>
 
 export function computeSmallGate(
