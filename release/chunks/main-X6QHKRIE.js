@@ -204,12 +204,15 @@ import {
   init_automations,
   init_automations_plugin,
   init_background_threads,
+  init_chatgpt_plan,
   init_chatgpt_plan_section,
   init_clamp,
   init_composite_intellect,
   init_confirmation_declined,
   init_context_menu,
   init_context_window_advice,
+  init_copse_machines,
+  init_copse_machines_section,
   init_copse_tool_call,
   init_custom_providers_section,
   init_developer_mode,
@@ -249,6 +252,7 @@ import {
   init_perf,
   init_persistence,
   init_plugin_manifest,
+  init_plugin_model,
   init_product_announcement_dialog,
   init_projects,
   init_prompt_attachments,
@@ -295,6 +299,7 @@ import {
   isAutomationPendingStart,
   isBestValueChatModel,
   isBlankThread,
+  isChatGptPlanModel,
   isConfirmationDeclined,
   isCopseServerName,
   isCopseToolCall,
@@ -306,6 +311,7 @@ import {
   isProjectSwitchInFlight,
   isRasterImagePath,
   isReasoningLevel,
+  isRemoteAgentModel,
   isReviewerInputCall,
   isRightPanelMaximized,
   isRightPanelPosition,
@@ -330,6 +336,7 @@ import {
   loadThreads,
   localBenchmarkScore,
   locateMessage,
+  machineTitle,
   mark,
   markAutomationRunFailed,
   markNavigationRestored,
@@ -375,6 +382,7 @@ import {
   parseAcpModel,
   parseAcpModelSelection,
   parseGithubPrUrl,
+  parsePluginModelSelection,
   parseRemoteAgentModel,
   parseRemoteAgentModelSelection,
   parseThreadProposal,
@@ -397,6 +405,7 @@ import {
   refreshProjectThreadWorktrees,
   registerPromptAttachments,
   releaseHeldMessage,
+  reloadThreadFromDisk,
   relocateProject,
   remoteAgentGroupLabel,
   removeProject,
@@ -479,6 +488,7 @@ import {
   syncAgentActivity,
   syncFilesPaneDom,
   takeSendNowAbort,
+  threadNoticeText,
   threadPrRelationships,
   threadProposalFileSummary,
   threadProposalStatus,
@@ -496,7 +506,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-SMAJZSUM.js";
+} from "./chunk-6SGKJI4I.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -2375,10 +2385,10 @@ function mountPanelModeControls(store2, api2, opts = {}) {
       );
     }, syncOverflowBadge = function(overflowed) {
       const changesOverflowed = overflowed.some((btn) => btn.dataset["panelControl"] === "changes");
-      const pending = store2.getState().stagedDiffs.length;
-      const show2 = changesOverflowed && pending > 0;
+      const pending2 = store2.getState().stagedDiffs.length;
+      const show2 = changesOverflowed && pending2 > 0;
       overflowBadge.hidden = !show2;
-      overflowBadge.textContent = show2 ? String(pending) : "";
+      overflowBadge.textContent = show2 ? String(pending2) : "";
       overflowTrigger.classList.toggle("has-pending", show2);
     };
     const overflowBadge = el("span", {
@@ -2510,13 +2520,13 @@ function mountPanelModeControls(store2, api2, opts = {}) {
     else btn.removeAttribute("data-experimental-hidden");
   }
   function syncExperimentalBtns() {
-    const pending = [];
+    const pending2 = [];
     for (const def of PANEL_CONTROL_DEFS) {
       const btn = buttons.get(def.id);
       if (!btn) continue;
       if (def.experimentalPlugin) {
         const pluginId = def.experimentalPlugin;
-        pending.push(
+        pending2.push(
           api2.plugins.list().then((res) => {
             applyGate(
               btn,
@@ -2527,7 +2537,7 @@ function mountPanelModeControls(store2, api2, opts = {}) {
           })
         );
       } else if (def.enabledSetting) {
-        pending.push(
+        pending2.push(
           api2.settings.get(def.enabledSetting).then((enabled) => {
             applyGate(btn, enabled === true);
           }).catch(() => {
@@ -2536,21 +2546,21 @@ function mountPanelModeControls(store2, api2, opts = {}) {
         );
       }
     }
-    void Promise.all(pending).then(() => {
+    void Promise.all(pending2).then(() => {
       syncOverflow?.();
     });
   }
   function syncChangesBadge() {
     if (!changesBadge) return;
-    const pending = store2.getState().stagedDiffs.length;
+    const pending2 = store2.getState().stagedDiffs.length;
     const changesBtn = buttons.get("changes");
-    changesBadge.hidden = pending === 0;
-    changesBadge.textContent = String(pending);
-    changesBtn?.classList.toggle("has-pending", pending > 0);
+    changesBadge.hidden = pending2 === 0;
+    changesBadge.textContent = String(pending2);
+    changesBtn?.classList.toggle("has-pending", pending2 > 0);
     if (changesBtn) {
       setTooltip(
         changesBtn,
-        pending > 0 ? `Open review \u2014 ${String(pending)} pending ${pending === 1 ? "diff" : "diffs"}` : "Open review"
+        pending2 > 0 ? `Open review \u2014 ${String(pending2)} pending ${pending2 === 1 ? "diff" : "diffs"}` : "Open review"
       );
     }
     syncOverflow?.();
@@ -4051,6 +4061,294 @@ var init_automation_dialog = __esm({
   }
 });
 
+// src/shared/thread-movable.ts
+function hasValue(meta, field) {
+  const value = Reflect.get(meta, field);
+  if (value === void 0 || value === null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return true;
+}
+function whyThreadCannotMove(facts) {
+  const { meta } = facts;
+  if (meta === null) return "There is no such thread.";
+  if (hasValue(meta, "sideChat")) return "A side chat stays with its thread.";
+  if (hasValue(meta, "automation")) return "An automation\u2019s thread stays on this computer.";
+  if (facts.agentSession || hasValue(meta, "remoteAgentLink") || hasValue(meta, "cursorAgentIds") || hasValue(meta, "importedSession"))
+    return "This thread is tied to an agent session that cannot move with it.";
+  if (facts.containerRun) return "Wait for this thread\u2019s container run to finish.";
+  if (!hasValue(meta, "worktree"))
+    return "Only a thread with its own worktree can move. Give it one first.";
+  if (hasValue(meta, "pendingMessages"))
+    return "This thread has queued prompts. Send or remove them first.";
+  return null;
+}
+function whyModelCannotMove(model) {
+  if (model === void 0 || model === "") return null;
+  if (isChatGptPlanModel(model))
+    return "Its model signs in with a ChatGPT plan, which runs only on this computer. Pick another model first.";
+  if (parsePluginModelSelection(model) !== null)
+    return "Its model comes from a plugin, which runs only on this computer. Pick another model first.";
+  if (isRemoteAgentModel(model))
+    return "It runs on a remote agent, which a Copse machine does not connect to.";
+  return null;
+}
+var init_thread_movable = __esm({
+  "src/shared/thread-movable.ts"() {
+    init_chatgpt_plan();
+    init_plugin_model();
+    init_remote_agent();
+  }
+});
+
+// src/renderer/views/thread-machine-placement.ts
+function keyOf(list) {
+  return list.map(
+    (entry) => `${entry.projectId}/${entry.threadId}@${entry.hostId}:${String(entry.comingBack)}:${String(entry.handing)}:${entry.machine?.state ?? "gone"}`
+  ).join("\n");
+}
+async function showThreadNotices(api2) {
+  const notices = await api2.takeThreadNotices().catch(() => []);
+  for (const notice of notices) showToast(threadNoticeText(notice), { durationMs: NOTICE_TOAST_MS });
+}
+function refreshThreadPlacements(api2) {
+  if (pending === null) return readPlacements(api2);
+  const readAgain = () => {
+    again = null;
+    return refreshThreadPlacements(api2);
+  };
+  again ??= pending.then(readAgain, readAgain);
+  return again;
+}
+function readPlacements(api2) {
+  pending = Promise.all([
+    api2.copseMachines.threadPlacements().catch(() => placements),
+    api2.settings.get("copseMachinesEnabled").catch(() => false),
+    api2.settings.get("model").catch(() => void 0),
+    showThreadNotices(api2.copseMachines)
+  ]).then(([next, enabled, model]) => {
+    const changed = keyOf(placements) !== keyOf(next) || machinesOn !== (enabled === true);
+    const gone = placements.filter(
+      (entry) => !next.some(
+        (other) => other.projectId === entry.projectId && other.threadId === entry.threadId
+      )
+    );
+    placements = next;
+    machinesOn = enabled === true;
+    defaultModel = typeof model === "string" ? model : void 0;
+    if (changed) for (const listener of listeners) listener();
+    for (const entry of gone)
+      for (const listener of returnListeners)
+        listener({ projectId: entry.projectId, threadId: entry.threadId });
+  }).finally(() => {
+    pending = null;
+  });
+  return pending;
+}
+function onThreadPlacementsChange(listener) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function onThreadReturned(listener) {
+  returnListeners.add(listener);
+  return () => {
+    returnListeners.delete(listener);
+  };
+}
+function threadPlacementOf(projectId, threadId) {
+  return placements.find((entry) => entry.projectId === projectId && entry.threadId === threadId) ?? null;
+}
+function placementLabels(placement) {
+  return placement.comingBack ? {
+    badge: "Coming back",
+    chip: "Coming back from a Copse machine",
+    explanation: "This thread is on its way back from a Copse machine and runs nowhere until it arrives. Bring it back again, or let go of the machine, from its menu in the sidebar."
+  } : {
+    badge: "Machine",
+    chip: "Runs on a Copse machine",
+    explanation: "This thread\u2019s turns run on a Copse machine. Bring it back from its menu in the sidebar."
+  };
+}
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function handKey(projectId, threadId) {
+  return `${projectId}/${threadId}`;
+}
+function handingThread(projectId, threadId) {
+  return handingHere.has(handKey(projectId, threadId)) || threadPlacementOf(projectId, threadId)?.handing === true;
+}
+async function hand(api2, thread, doing, done, run4) {
+  const key = handKey(thread.projectId, thread.threadId);
+  handingHere.add(key);
+  for (const listener of listeners) listener();
+  const dismiss = showToast(doing, { durationMs: HAND_TOAST_MS });
+  const result = await run4().catch((error) => ({
+    ok: false,
+    error: errorText(error)
+  }));
+  handingHere.delete(key);
+  dismiss();
+  await refreshThreadPlacements(api2);
+  for (const listener of listeners) listener();
+  if (result.ok) showToast(result.notice === void 0 ? done : `${done} ${result.notice}`);
+  else if (result.error !== "declined") showToast(result.error, { variant: "error" });
+  return result;
+}
+function machinesToMoveTo(machines, now) {
+  return machines.filter(
+    (machine) => machine.state === "running" && (machine.endsAt === void 0 || machine.endsAt === 0 || machine.endsAt - now > MIN_LEFT_MS)
+  );
+}
+function unavailable(label, detail) {
+  return {
+    label,
+    disabled: true,
+    ...detail === void 0 ? {} : { detail },
+    onSelect: () => {
+    }
+  };
+}
+function machineChoices(view, taken, now, move) {
+  if (view.threadsMove === false)
+    return [
+      unavailable(
+        "Threads move only with turns in the background and on hosts",
+        "Turn on \u201CRun each turn in a background process\u201D (Settings \u2192 Agent) and \u201CRun an SSH project\u2019s turns on its host\u201D (Settings \u2192 Experimental), then relaunch Copse"
+      )
+    ];
+  const open = machinesToMoveTo(view.machines, now);
+  if (open.length === 0)
+    return [
+      unavailable(
+        view.machines.some((machine) => machine.state === "running") ? "No Copse machine has an hour left" : "No Copse machine is running"
+      )
+    ];
+  return open.map((machine) => ({
+    label: machineTitle(machine),
+    ...taken.has(machine.hostId) ? { disabled: true, detail: "has a thread of this project" } : {},
+    onSelect: () => {
+      move(machine.hostId);
+    }
+  }));
+}
+async function chooseMachine(api2, projectId, threadId, x2, y2) {
+  const view = await api2.copseMachines.view();
+  const taken = new Set(
+    placements.filter((entry) => entry.projectId === projectId).map((entry) => entry.hostId)
+  );
+  showContextMenu(x2, y2, [
+    { heading: "Move to machine" },
+    ...machineChoices(view, taken, Date.now(), (hostId) => {
+      void hand(
+        api2,
+        { projectId, threadId },
+        "Moving the thread to the machine\u2026",
+        "The thread is on the machine now.",
+        () => api2.copseMachines.moveThread(projectId, threadId, hostId)
+      );
+    })
+  ]);
+}
+function placedEntries(api2, placement, running) {
+  const { projectId, threadId, machine, hostId } = placement;
+  const busy = handingThread(projectId, threadId) ? { disabled: true, detail: HANDING } : running ? { disabled: true, detail: TURN_RUNS } : {};
+  const thread = { projectId, threadId };
+  const entries = [
+    {
+      label: "Bring back to this computer",
+      ...busy,
+      onSelect: () => {
+        void hand(
+          api2,
+          thread,
+          "Bringing the thread back\u2026",
+          "The thread is back on this computer.",
+          () => api2.copseMachines.bringThreadBack(projectId, threadId)
+        ).then((result) => {
+          if (result.ok) unreachable.delete(hostId);
+          else unreachable.add(hostId);
+          for (const listener of listeners) listener();
+        });
+      }
+    }
+  ];
+  if (machine?.state === "stopped")
+    entries.push({
+      label: "Start the machine",
+      onSelect: () => {
+        void hand(
+          api2,
+          thread,
+          "Starting the machine\u2026",
+          "The machine is running again.",
+          () => api2.copseMachines.resume(machine.id)
+        ).then((result) => {
+          if (result.ok) unreachable.delete(hostId);
+        });
+      }
+    });
+  if (machine === null || machine !== void 0 && machine.state !== "running" || unreachable.has(hostId))
+    entries.push({
+      label: "Let go of the machine\u2026",
+      ...busy,
+      onSelect: () => {
+        void hand(
+          api2,
+          thread,
+          "Letting go of the machine\u2026",
+          "The thread continues on this computer.",
+          () => api2.copseMachines.letThreadGo(projectId, threadId)
+        );
+      }
+    });
+  return entries;
+}
+function threadMachineMenuEntries(api2, project, thread, at2) {
+  const running = thread.status === "running";
+  const placement = threadPlacementOf(project.id, thread.id);
+  if (placement !== null) return placedEntries(api2, placement, running);
+  if (!at2.canMutate || !machinesOn || project.sshHost !== void 0 || project.missing === true)
+    return [];
+  const cannot = whyThreadCannotMove({ meta: thread, agentSession: false, containerRun: false }) ?? whyModelCannotMove(thread.model ?? defaultModel) ?? (handingThread(project.id, thread.id) ? HANDING : running ? TURN_RUNS : null);
+  return [
+    {
+      label: "Move to machine\u2026",
+      ...cannot === null ? {} : { disabled: true, detail: cannot },
+      onSelect: () => {
+        void chooseMachine(api2, project.id, thread.id, at2.x, at2.y).catch((error) => {
+          showToast(errorText(error), { variant: "error" });
+        });
+      }
+    }
+  ];
+}
+var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, again, unreachable, listeners, returnListeners, TURN_RUNS, HANDING;
+var init_thread_machine_placement = __esm({
+  "src/renderer/views/thread-machine-placement.ts"() {
+    init_copse_machines();
+    init_thread_movable();
+    init_context_menu();
+    init_copse_machines_section();
+    init_toast();
+    MIN_LEFT_MS = 60 * 6e4;
+    HAND_TOAST_MS = 15 * 6e4;
+    NOTICE_TOAST_MS = 6e4;
+    placements = [];
+    machinesOn = false;
+    handingHere = /* @__PURE__ */ new Set();
+    pending = null;
+    again = null;
+    unreachable = /* @__PURE__ */ new Set();
+    listeners = /* @__PURE__ */ new Set();
+    returnListeners = /* @__PURE__ */ new Set();
+    TURN_RUNS = "Wait for this thread\u2019s turn to finish.";
+    HANDING = "Moving\u2026";
+  }
+});
+
 // src/renderer/controller/automation-held-runs.ts
 function heldAutomationRuns(runs) {
   return runs.filter(
@@ -4323,7 +4621,7 @@ function createThreadFilter(store2, api2, changed) {
   const matches3 = /* @__PURE__ */ new Set();
   let generation = 0;
   let timer;
-  let pending = false;
+  let pending2 = false;
   let waiting2 = false;
   let failed = false;
   const notify = () => {
@@ -4337,7 +4635,7 @@ function createThreadFilter(store2, api2, changed) {
     generation += 1;
     clearTimeout(timer);
     matches3.clear();
-    pending = false;
+    pending2 = false;
     waiting2 = false;
     failed = false;
     void api2.threads.cancelRequestSearch().catch(() => {
@@ -4357,7 +4655,7 @@ function createThreadFilter(store2, api2, changed) {
     waiting2 = true;
     timer = setTimeout(() => {
       waiting2 = false;
-      pending = true;
+      pending2 = true;
       notify();
       const run4 = async () => {
         try {
@@ -4378,7 +4676,7 @@ function createThreadFilter(store2, api2, changed) {
           failed = true;
         }
         if (!isCurrent()) return;
-        pending = false;
+        pending2 = false;
         notify();
       };
       void run4();
@@ -4389,7 +4687,7 @@ function createThreadFilter(store2, api2, changed) {
     cancel,
     matches: matches3,
     get pending() {
-      return pending;
+      return pending2;
     },
     get waiting() {
       return waiting2;
@@ -4558,13 +4856,13 @@ function deriveActivity(input) {
 }
 function foldScheduleRuns(recent, scheduleOf) {
   const buckets = /* @__PURE__ */ new Map();
-  const keyOf = (row2) => {
+  const keyOf2 = (row2) => {
     const schedule = row2.threadId === null ? void 0 : scheduleOf.get(row2.threadId);
     if (!schedule || row2.projectId === null) return null;
     return `${row2.state}:${row2.projectId}:${schedule.id}`;
   };
   for (const row2 of recent) {
-    const key = keyOf(row2);
+    const key = keyOf2(row2);
     if (key === null) continue;
     buckets.set(key, [...buckets.get(key) ?? [], row2]);
   }
@@ -5640,7 +5938,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     }) => {
       if (queue.some((request) => request.id === id) || batch.some((request) => request.id === id))
         return;
-      const pending = {
+      const pending2 = {
         id,
         threadId,
         title,
@@ -5667,8 +5965,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
         receivedAt: Date.now(),
         arrival: arrivals++
       };
-      queue.push(pending);
-      if (active2 && pending.standalone && isShowable(pending) && !batch.some((req) => req.standalone)) {
+      queue.push(pending2);
+      if (active2 && pending2.standalone && isShowable(pending2) && !batch.some((req) => req.standalone)) {
         queue.unshift(...batch);
         batch = [];
         closeDialog();
@@ -5676,7 +5974,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
         clearSettle();
         show2();
         if (dialog.open) startSettle();
-      } else if (active2 && !batch.some((req) => req.standalone) && isSettingsDialogOpen() && pending.showWhileSettingsOpen) {
+      } else if (active2 && !batch.some((req) => req.standalone) && isSettingsDialogOpen() && pending2.showWhileSettingsOpen) {
         queue.unshift(...batch);
         batch = [];
         closeDialog();
@@ -7254,12 +7552,12 @@ var init_thread_history_editor = __esm({
 
 // src/renderer/controller/automation-fold.ts
 function foldAutomationRuns(runs, needsYou) {
-  const pending = runs.filter((run4) => needsYou(run4.id));
+  const pending2 = runs.filter((run4) => needsYou(run4.id));
   const rest = runs.filter((run4) => !needsYou(run4.id));
   const working = rest.filter((run4) => run4.status === "running" || isAutomationPendingStart(run4));
   const failed = rest.filter((run4) => run4.status === "error");
   return [
-    ...pending.length > PENDING_COLLAPSE_ABOVE ? [{ kind: "pending", runs: pending }] : pending.map((run4) => ({ kind: "run", run: run4 })),
+    ...pending2.length > PENDING_COLLAPSE_ABOVE ? [{ kind: "pending", runs: pending2 }] : pending2.map((run4) => ({ kind: "run", run: run4 })),
     ...working.map((run4) => ({ kind: "run", run: run4 })),
     ...failed.length >= FAILED_COLLATE_AT ? [{ kind: "failed", runs: failed }] : failed.map((run4) => ({ kind: "run", run: run4 }))
   ];
@@ -8466,10 +8764,10 @@ function mountProjectsPane(root, store2, api2) {
   const threadChangeKey = (projectId, threadId) => `${projectId}\0${threadId}`;
   let threadChangeRendered = [];
   function refreshThreadChanges(refs, opts = {}) {
-    const pending = refs.filter(
+    const pending2 = refs.filter(
       (ref) => !threadChangeInFlight.has(threadChangeKey(ref.projectId, ref.threadId))
     );
-    const batch = pending.slice(0, THREAD_CHANGE_MAX_PER_PASS);
+    const batch = pending2.slice(0, THREAD_CHANGE_MAX_PER_PASS);
     if (batch.length === 0) return;
     const generation = threadChangeGeneration;
     for (const ref of batch) threadChangeInFlight.add(threadChangeKey(ref.projectId, ref.threadId));
@@ -8489,7 +8787,7 @@ function mountProjectsPane(root, store2, api2) {
       if (generation !== threadChangeGeneration) return;
       if (changed) render2();
       const now = Date.now();
-      const rest = pending.slice(batch.length).filter(({ projectId, threadId }) => {
+      const rest = pending2.slice(batch.length).filter(({ projectId, threadId }) => {
         const cached = threadChangeCache.get(threadChangeKey(projectId, threadId));
         return !cached || now - cached.at > THREAD_CHANGE_TTL_MS;
       });
@@ -9248,12 +9546,30 @@ function mountProjectsPane(root, store2, api2) {
         },
         content
       );
+      const placement = threadPlacementOf(project.id, thread.id);
+      if (placement !== null) {
+        const labels = placementLabels(placement);
+        chatRow.append(
+          el(
+            "span",
+            {
+              class: "chat-placement-badge ui-badge",
+              role: "img",
+              "aria-label": labels.explanation,
+              "data-tooltip": labels.explanation
+            },
+            labels.badge
+          )
+        );
+      }
       chatRow.addEventListener("click", () => {
         if (renaming?.threadId === thread.id) return;
         switchProjectThread(store2, api2, project.id, thread.id);
       });
       const openThreadMenu = (x2, y2) => {
         showContextMenu(x2, y2, [
+          // A placed thread of another project can still come back from here.
+          ...canMutate ? [] : threadMachineMenuEntries(api2, project, thread, { x: x2, y: y2, canMutate }),
           ...canMutate ? [
             ...allowRename ? [
               {
@@ -9292,6 +9608,7 @@ function mountProjectsPane(root, store2, api2) {
                 followUpProjectThread(project.id, thread.id);
               }
             },
+            ...threadMachineMenuEntries(api2, project, thread, { x: x2, y: y2, canMutate }),
             {
               label: "Archive",
               onSelect: () => {
@@ -9355,7 +9672,7 @@ function mountProjectsPane(root, store2, api2) {
           ] : []
         ]);
       };
-      if (canMutate || scheduleId) {
+      if (canMutate || scheduleId || placement !== null) {
         chatRow.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -10179,7 +10496,7 @@ function mountProjectsPane(root, store2, api2) {
       );
       const observer2 = new IntersectionObserver((entries) => {
         if (prBackfillObserver !== observer2) return;
-        const pending = /* @__PURE__ */ new Map();
+        const pending2 = /* @__PURE__ */ new Map();
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           observer2.unobserve(entry.target);
@@ -10189,11 +10506,11 @@ function mountProjectsPane(root, store2, api2) {
           prBackfillRequested.set(thread.projectId, requested);
           if (requested.has(thread.threadId)) continue;
           requested.add(thread.threadId);
-          const rows = pending.get(thread.projectId) ?? [];
+          const rows = pending2.get(thread.projectId) ?? [];
           rows.push({ threadId: thread.threadId, row: entry.target });
-          pending.set(thread.projectId, rows);
+          pending2.set(thread.projectId, rows);
         }
-        for (const [projectId, rows] of pending) {
+        for (const [projectId, rows] of pending2) {
           const requested = prBackfillRequested.get(projectId);
           for (let i2 = 0; i2 < rows.length; i2 += 10) {
             const batch = rows.slice(i2, i2 + 10);
@@ -10251,7 +10568,14 @@ function mountProjectsPane(root, store2, api2) {
   });
   window.addEventListener("focus", recheckStaleThreadChanges);
   document.addEventListener("visibilitychange", recheckStaleThreadChanges);
+  const refreshPlacements = () => {
+    void refreshThreadPlacements(api2);
+  };
+  refreshPlacements();
+  window.addEventListener("focus", refreshPlacements);
   const unsubs = [
+    // A move main ran on its own (at launch, the sweep) shows as it starts and ends.
+    api2.copseMachines.onThreadsChanged(refreshPlacements),
     api2.threads.onAutoArchived((event) => {
       archivedThreads.invalidate();
       invalidateProjectThreadLoads(api2, event.projectId);
@@ -10278,6 +10602,11 @@ function mountProjectsPane(root, store2, api2) {
       void archiveProjectThread(projectId, threadId);
     }),
     unsubWorkingTree,
+    onThreadPlacementsChange(render2),
+    // A bring-back copies the machine's turns into the history on disk.
+    onThreadReturned(({ projectId, threadId }) => {
+      reloadThreadFromDisk(store2, api2, projectId, threadId);
+    }),
     store2.on("projects_changed", render2),
     store2.select(
       (s) => s.sidebarProjectFilterId,
@@ -10359,6 +10688,7 @@ function mountProjectsPane(root, store2, api2) {
     threadChangeTimer = null;
     window.removeEventListener("focus", recheckStaleThreadChanges);
     document.removeEventListener("visibilitychange", recheckStaleThreadChanges);
+    window.removeEventListener("focus", refreshPlacements);
     threadChangeCache.clear();
     threadChangeInFlight.clear();
     orphanScanGeneration += 1;
@@ -10395,6 +10725,7 @@ var init_projects_pane = __esm({
     init_ipc_error_message();
     init_confirm_dialog();
     init_toast();
+    init_thread_machine_placement();
     init_automation_held_runs();
     init_automation_retained_worktrees();
     init_fork_thread3();
@@ -16591,8 +16922,8 @@ function loadPrTitle(ref, gh) {
   const cached = cachedPrTitle(ref);
   if (cached?.conflicts !== void 0) return Promise.resolve(cached);
   const key = githubPrKey(ref);
-  const pending = inFlight2.get(key);
-  if (pending) return pending;
+  const pending2 = inFlight2.get(key);
+  if (pending2) return pending2;
   const request = gh.prDetails(ref.owner, ref.repo, ref.number).then((details) => {
     if (!details) return null;
     rememberPrTitle(
@@ -17263,45 +17594,45 @@ function decodeVisualizationReference(payload) {
   return safeJsonParse(payload, decodeWithSchema(visualizationReferenceSchema));
 }
 function createInlineVisualizationStreamFilter(onReference) {
-  let pending = "";
+  let pending2 = "";
   const drain = (final) => {
     let visible = "";
     for (; ; ) {
-      const start = pending.indexOf(FRAME_START);
+      const start = pending2.indexOf(FRAME_START);
       if (start < 0) {
-        if (!final && pending.endsWith(FRAME_START)) {
-          visible += pending.slice(0, -FRAME_START.length);
-          pending = FRAME_START;
+        if (!final && pending2.endsWith(FRAME_START)) {
+          visible += pending2.slice(0, -FRAME_START.length);
+          pending2 = FRAME_START;
         } else {
-          visible += pending;
-          pending = "";
+          visible += pending2;
+          pending2 = "";
         }
         return visible;
       }
-      visible += pending.slice(0, start);
-      pending = pending.slice(start);
-      const separator = pending.indexOf(FRAME_SEPARATOR, FRAME_START.length);
+      visible += pending2.slice(0, start);
+      pending2 = pending2.slice(start);
+      const separator = pending2.indexOf(FRAME_SEPARATOR, FRAME_START.length);
       if (separator < 0) {
-        if (!final && pending.length <= FRAME_START.length + MAX_OPERATOR_CHARS) return visible;
+        if (!final && pending2.length <= FRAME_START.length + MAX_OPERATOR_CHARS) return visible;
         if (final) {
-          if (VISUALIZE_OPERATOR.startsWith(pending.slice(FRAME_START.length))) {
-            pending = "";
+          if (VISUALIZE_OPERATOR.startsWith(pending2.slice(FRAME_START.length))) {
+            pending2 = "";
             return visible;
           }
         }
         visible += FRAME_START;
-        pending = pending.slice(FRAME_START.length);
+        pending2 = pending2.slice(FRAME_START.length);
         continue;
       }
-      const end = pending.indexOf(FRAME_END, separator + FRAME_SEPARATOR.length);
+      const end = pending2.indexOf(FRAME_END, separator + FRAME_SEPARATOR.length);
       if (end < 0) {
         if (!final) return visible;
-        pending = "";
+        pending2 = "";
         return visible;
       }
-      const operator = pending.slice(FRAME_START.length, separator);
-      const payload = pending.slice(separator + FRAME_SEPARATOR.length, end);
-      pending = pending.slice(end + FRAME_END.length);
+      const operator = pending2.slice(FRAME_START.length, separator);
+      const payload = pending2.slice(separator + FRAME_SEPARATOR.length, end);
+      pending2 = pending2.slice(end + FRAME_END.length);
       if (operator === VISUALIZE_OPERATOR) {
         const reference = decodeVisualizationReference(payload);
         if (reference) onReference(reference);
@@ -17310,7 +17641,7 @@ function createInlineVisualizationStreamFilter(onReference) {
   };
   return {
     push(text) {
-      pending += text;
+      pending2 += text;
       return drain(false);
     },
     finish() {
@@ -19880,7 +20211,7 @@ function mountReviewerInput(store2, api2) {
     }
     const requests = thread ? reviewerInputRequests(thread) : [];
     const answers = thread?.reviewerInputAnswers;
-    const pending = requests.filter((request) => !reviewerInputAnswer(answers, request.id));
+    const pending2 = requests.filter((request) => !reviewerInputAnswer(answers, request.id));
     const nextSignature = JSON.stringify({
       threadId,
       requests,
@@ -19890,12 +20221,12 @@ function mountReviewerInput(store2, api2) {
     });
     if (nextSignature === signature) return;
     signature = nextSignature;
-    toggle.hidden = pending.length === 0;
-    toggle.textContent = `${String(pending.length)} ${pending.length === 1 ? "question" : "questions"}`;
-    panel.hidden = !thread || pending.length === 0 || closedThreads.has(thread.id);
+    toggle.hidden = pending2.length === 0;
+    toggle.textContent = `${String(pending2.length)} ${pending2.length === 1 ? "question" : "questions"}`;
+    panel.hidden = !thread || pending2.length === 0 || closedThreads.has(thread.id);
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     items.replaceChildren(
-      ...thread ? pending.map((request) => renderRow2(request, thread.id)) : []
+      ...thread ? pending2.map((request) => renderRow2(request, thread.id)) : []
     );
   }
   toggle.addEventListener("click", () => {
@@ -20959,13 +21290,13 @@ function ensureToolCardBodyRendered(card) {
   build();
 }
 function onToolCardBodyBuilt(card, cb) {
-  const pending = lazyToolCardBodies.get(card);
-  if (!pending) {
+  const pending2 = lazyToolCardBodies.get(card);
+  if (!pending2) {
     cb();
     return;
   }
   lazyToolCardBodies.set(card, () => {
-    pending();
+    pending2();
     cb();
   });
 }
@@ -21227,9 +21558,9 @@ function syncAcpTransportNoiseDisclosure(messageTextEl, noise) {
   if (body) body.textContent = visibleNoise;
 }
 function flushPendingAcpTransportNoise(messageTextEl) {
-  const pending = messageTextEl.dataset["pendingAcpTransportNoise"];
-  if (pending === void 0) return;
-  syncAcpTransportNoiseDisclosure(messageTextEl, pending);
+  const pending2 = messageTextEl.dataset["pendingAcpTransportNoise"];
+  if (pending2 === void 0) return;
+  syncAcpTransportNoiseDisclosure(messageTextEl, pending2);
 }
 function setAssistantMarkdown(el2, content, streaming, api2) {
   const { body: display, transportNoise } = assistantDisplayParts(content);
@@ -22942,17 +23273,17 @@ function mountConversation(root, store2, api2, options = {}) {
   function renderQueuedPanel(threadId) {
     if (threadId !== store2.getState().activeThreadId) return;
     const thread = store2.getState().threads.find((t) => t.id === threadId);
-    const pending = thread?.pendingMessages ?? [];
-    if (editingMessageId && !pending.some((p) => p.messageId === editingMessageId)) {
+    const pending2 = thread?.pendingMessages ?? [];
+    if (editingMessageId && !pending2.some((p) => p.messageId === editingMessageId)) {
       stopEditing();
     }
     queuedHost.replaceChildren();
-    if (!thread || pending.length === 0) {
+    if (!thread || pending2.length === 0) {
       queuedHost.hidden = true;
       return;
     }
     const messagesById = new Map(thread.messages.map((m2) => [m2.id, m2]));
-    for (const item of pending) {
+    for (const item of pending2) {
       const msg = messagesById.get(item.messageId);
       if (!msg || msg.role !== "user") continue;
       queuedHost.append(createQueuedItem(msg, item));
@@ -23650,8 +23981,8 @@ function mountConversation(root, store2, api2, options = {}) {
       avatarMotion.setActive(null);
       return;
     }
-    const pending = queuedMessageIds(thread);
-    const latest = [...thread.messages].reverse().find((msg) => !pending.has(msg.id));
+    const pending2 = queuedMessageIds(thread);
+    const latest = [...thread.messages].reverse().find((msg) => !pending2.has(msg.id));
     const identity = latest?.role === "assistant" ? chatAgentIdentity(thread.id, latest, agentNames) : null;
     const header = identity ? [...list.querySelectorAll(".message-agent")].reverse().find((element) => element.dataset["agentKey"] === identity.key) : void 0;
     avatarMotion.setActive(header?.querySelector(".agent-avatar") ?? null);
@@ -23888,10 +24219,10 @@ function mountConversation(root, store2, api2, options = {}) {
   function reconcileTranscriptRows(thread, inputs, previous) {
     if (!sameRowEnvironment(inputs, previous)) return false;
     if (inputs.needsHydration || inputs.hydrationFailed) return false;
-    const pending = backfillPending ? backfillPrefix : [];
-    if (pending.some((id, i2) => thread.messages[i2]?.id !== id)) return false;
+    const pending2 = backfillPending ? backfillPrefix : [];
+    if (pending2.some((id, i2) => thread.messages[i2]?.id !== id)) return false;
     const hidden = queuedMessageIds(thread);
-    for (const id of pending) hidden.add(id);
+    for (const id of pending2) hidden.add(id);
     const elements = Array.from(list.querySelectorAll(":scope > [data-message-id]"));
     const wanted = wantedTranscriptRows(store2, thread, hidden);
     const messages = new Map(thread.messages.map((message2) => [message2.id, message2]));
@@ -55781,16 +56112,16 @@ function mountFooterBranchStatus(host, store2, api2) {
     return thread ? isWorktreeDeferralPending(thread) : false;
   }
   function getDisplayBranch() {
-    const pending = activeBaseBranch();
-    if (pending) return pending;
+    const pending2 = activeBaseBranch();
+    if (pending2) return pending2;
     if (readsCheckout() && status) return status.currentBranch;
     return getActiveThreadBranch() ?? getActiveThread2()?.worktree?.branch ?? status?.currentBranch ?? null;
   }
   function getVisiblePr() {
     const pr = status?.pr;
     if (!pr) return null;
-    const pending = activeBaseBranch();
-    if (pending && pending !== status?.currentBranch) return null;
+    const pending2 = activeBaseBranch();
+    if (pending2 && pending2 !== status?.currentBranch) return null;
     return isTrunkBranch(getDisplayBranch(), defaultBranch) ? null : pr;
   }
   function setOpen(next) {
@@ -58881,19 +59212,19 @@ function mountContainerRunControl(api2, context, onStateChanged) {
       actions.push(apply2);
     }
     if (!isLive2(run4)) {
-      const again = el(
+      const again2 = el(
         "button",
         { type: "button", class: "ui-btn ui-btn-primary container-run-again" },
         "Start another run"
       );
-      again.addEventListener("click", () => {
+      again2.addEventListener("click", () => {
         lastPrompt = run4.prompt;
         const threadId = context.getActiveThreadId();
         if (threadId) runs.delete(threadId);
         renderBanner();
         renderDialog();
       });
-      actions.push(again);
+      actions.push(again2);
     }
     sections.push(uiActions(...actions, { className: "container-run-actions" }));
     const view = el("div", { class: "container-run-status" }, ...sections);
@@ -59141,7 +59472,7 @@ var init_container_run_control = __esm({
 // src/renderer/recording/active-recordings.ts
 function emit() {
   const snapshot = [...active.values()];
-  for (const listener of listeners) listener(snapshot);
+  for (const listener of listeners2) listener(snapshot);
 }
 function addActiveRecording(recording) {
   active.set(recording.id, recording);
@@ -59153,21 +59484,21 @@ function addActiveRecording(recording) {
   };
 }
 function subscribeActiveRecordings(listener) {
-  listeners.add(listener);
+  listeners2.add(listener);
   listener([...active.values()]);
   return () => {
-    listeners.delete(listener);
+    listeners2.delete(listener);
   };
 }
 function formatRecordingClock(ms) {
   const total2 = Math.max(0, Math.floor(ms / 1e3));
   return `${String(Math.floor(total2 / 60))}:${String(total2 % 60).padStart(2, "0")}`;
 }
-var active, listeners;
+var active, listeners2;
 var init_active_recordings = __esm({
   "src/renderer/recording/active-recordings.ts"() {
     active = /* @__PURE__ */ new Map();
-    listeners = /* @__PURE__ */ new Set();
+    listeners2 = /* @__PURE__ */ new Set();
   }
 });
 
@@ -59506,12 +59837,39 @@ ${context}` : text;
   checkoutMenu.append(sharedCheckoutBtn, isolatedCheckoutBtn);
   checkoutHost.append(checkoutBtn, checkoutMenu);
   const branchHost = el("div", { class: "footer-branch-host" });
+  const placementChip = el("span", {
+    class: "footer-placement ui-badge",
+    "data-testid": "footer-placement",
+    role: "note",
+    hidden: ""
+  });
+  const updatePlacementChip = () => {
+    const { activeProjectId, activeThreadId } = store2.getState();
+    const placement = activeProjectId === null || activeThreadId === null ? null : threadPlacementOf(activeProjectId, activeThreadId);
+    placementChip.hidden = placement === null;
+    if (placement === null) return;
+    const labels = placementLabels(placement);
+    placementChip.textContent = labels.chip;
+    placementChip.classList.toggle("is-coming-back", placement.comingBack);
+    placementChip.setAttribute("aria-label", `${labels.chip}. ${labels.explanation}`);
+    placementChip.setAttribute("data-tooltip", labels.explanation);
+    placementChip.setAttribute("data-tooltip-placement", "top");
+    placementChip.tabIndex = 0;
+  };
+  updatePlacementChip();
   const usageGroup = el("div", { class: "footer-usage-group" });
   const queueIndicator = el("span", { class: "footer-queue", hidden: "", "aria-live": "polite" });
   const contextWheel = createContextWheel();
   const indexStatusChip = mountFooterIndexStatus(usageGroup, api2);
   usageGroup.append(contextWheel.root, queueIndicator);
-  footer.append(modelHost, executionMode.element, checkoutHost, branchHost, planControl.button);
+  footer.append(
+    modelHost,
+    executionMode.element,
+    checkoutHost,
+    branchHost,
+    placementChip,
+    planControl.button
+  );
   footerOverflow = mountFooterOverflow(footer, [
     {
       label: executionMode.menuLabel,
@@ -61610,7 +61968,10 @@ ${reply}`);
     store2.on("context_updated", (tid) => {
       if (tid === getActiveThreadId()) updateFooter();
     }),
+    store2.select(activeProjectThreadOf, updatePlacementChip),
+    onThreadPlacementsChange(updatePlacementChip),
     store2.on("settings_changed", () => {
+      void refreshThreadPlacements(api2);
       void refreshContainerRunsSetting();
       void refreshPlanModeSetting();
       modelPicker.refresh();
@@ -61716,6 +62077,7 @@ ${reply}`);
 var IMAGE_DETAIL_LABELS, STOP_PENDING_TIMEOUT_MS, STOP_SHORTCUT_PASSTHROUGH_KEYS;
 var init_input_bar = __esm({
   "src/renderer/views/input-bar.ts"() {
+    init_thread_machine_placement();
     init_client_action_offers();
     init_last_exchange();
     init_thread_plan_dialog();
@@ -74383,14 +74745,14 @@ ${output}` : "Terminal output: (none)"
   }
   function ensureScopeTab(options) {
     const scopeId = currentThreadId();
-    let pending = pendingScopeTabs.get(scopeId);
-    if (!pending) {
-      pending = addTab(options).finally(() => {
+    let pending2 = pendingScopeTabs.get(scopeId);
+    if (!pending2) {
+      pending2 = addTab(options).finally(() => {
         pendingScopeTabs.delete(scopeId);
       });
-      pendingScopeTabs.set(scopeId, pending);
+      pendingScopeTabs.set(scopeId, pending2);
     }
-    return pending;
+    return pending2;
   }
   function setTabVisible(tab, visible) {
     tab.tabBtn.hidden = !visible;
@@ -77361,11 +77723,11 @@ function renderThreadControls(thread, actions) {
     if (input) input.disabled = busy;
     if (!busy && replyButton && input) replyButton.disabled = !input.value.trim();
   };
-  const run4 = async (work, pending) => {
+  const run4 = async (work, pending2) => {
     setBusy(true);
     status.hidden = false;
     status.removeAttribute("data-ok");
-    status.textContent = pending;
+    status.textContent = pending2;
     let result;
     try {
       result = await work();
@@ -80575,14 +80937,14 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
     );
     const agentQuestions = liveQuestions?.pending().filter((request) => request.threadId === thread.id) ?? [];
     const approvalsLoaded = approvalsKey === activeStorageKey();
-    const pending = approvalsLoaded ? approvals : [];
+    const pending2 = approvalsLoaded ? approvals : [];
     const key = JSON.stringify([
       state.activeProjectId,
       model,
       thread.archivedAt,
       questions,
       agentQuestions,
-      pending,
+      pending2,
       approvalsLoaded,
       approvalsError,
       accessFor,
@@ -80612,7 +80974,7 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
       return button;
     });
     requestRows.push(
-      ...pending.map(
+      ...pending2.map(
         (request) => el(
           "div",
           { class: "thread-context-row", "data-deferred-approval-id": request.id },
@@ -82528,7 +82890,7 @@ function mountRoadmapPane(listRoot, viewerRoot, store2, api2) {
       issue: issueInput.value,
       status: toRoadmapStatus(statusSelect.value),
       category: isRoadmapCategory(categorySelect.value) ? categorySelect.value : "",
-      pendingAttachments: pendingAttachments.map((pending) => ({ ...pending })),
+      pendingAttachments: pendingAttachments.map((pending2) => ({ ...pending2 })),
       removedAttachmentIds: [...removedAttachmentIds]
     };
     editorDrafts.set(key, draft);
@@ -82540,14 +82902,14 @@ function mountRoadmapPane(listRoot, viewerRoot, store2, api2) {
     issueInput.value = draft.issue;
     statusSelect.value = draft.status;
     categorySelect.value = draft.category;
-    pendingAttachments = draft.pendingAttachments.map((pending) => ({ ...pending }));
+    pendingAttachments = draft.pendingAttachments.map((pending2) => ({ ...pending2 }));
     removedAttachmentIds.clear();
     for (const id of draft.removedAttachmentIds) removedAttachmentIds.add(id);
   }
   function draftsMatch(a, b2) {
-    return a.prompt === b2.prompt && a.notes === b2.notes && a.issue === b2.issue && a.status === b2.status && a.category === b2.category && a.pendingAttachments.length === b2.pendingAttachments.length && a.pendingAttachments.every((pending, index) => {
+    return a.prompt === b2.prompt && a.notes === b2.notes && a.issue === b2.issue && a.status === b2.status && a.category === b2.category && a.pendingAttachments.length === b2.pendingAttachments.length && a.pendingAttachments.every((pending2, index) => {
       const other = b2.pendingAttachments[index];
-      return other !== void 0 && pending.name === other.name && pending.mimeType === other.mimeType && pending.dataUrl === other.dataUrl;
+      return other !== void 0 && pending2.name === other.name && pending2.mimeType === other.mimeType && pending2.dataUrl === other.dataUrl;
     }) && a.removedAttachmentIds.length === b2.removedAttachmentIds.length && a.removedAttachmentIds.every((id) => b2.removedAttachmentIds.includes(id));
   }
   async function autoSaveDraft(id, draft) {
@@ -82641,10 +83003,10 @@ function mountRoadmapPane(listRoot, viewerRoot, store2, api2) {
       }
       attachmentList.append(chip2);
     }
-    for (const pending of pendingAttachments) {
+    for (const pending2 of pendingAttachments) {
       attachmentList.append(
-        attachmentChip(pending, pending.dataUrl, () => {
-          pendingAttachments = pendingAttachments.filter((p) => p !== pending);
+        attachmentChip(pending2, pending2.dataUrl, () => {
+          pendingAttachments = pendingAttachments.filter((p) => p !== pending2);
           renderAttachments();
         })
       );
@@ -85138,8 +85500,8 @@ function mountBrowserPane(listRoot, viewerRoot, store2, api2) {
   function reopenStoredArtefact(title, threadId, projectId) {
     if (!api2) return Promise.resolve(false);
     const key = JSON.stringify([projectId, threadId, title]);
-    const pending = pendingArtefactReopens.get(key);
-    if (pending) return pending;
+    const pending2 = pendingArtefactReopens.get(key);
+    if (pending2) return pending2;
     const request = api2.canvas.reopenArtefact(projectId, threadId, title).catch(() => false);
     pendingArtefactReopens.set(key, request);
     void request.finally(() => {
@@ -87791,9 +88153,9 @@ function mountVncSession(controlsRoot, viewerRoot, store2, api2, options) {
       });
       nextRfb.addEventListener("disconnect", (event) => {
         if (rfb !== nextRfb) return;
-        const pending = pendingDisconnectStatus;
-        if (pending) {
-          clearViewer(pending.title, pending.kind === "error" ? "error" : "idle", pending.detail);
+        const pending2 = pendingDisconnectStatus;
+        if (pending2) {
+          clearViewer(pending2.title, pending2.kind === "error" ? "error" : "idle", pending2.detail);
           return;
         }
         if (event.detail.clean) {
@@ -92744,16 +93106,16 @@ async function checkProviderInvalidation(store2, api2, ui, acknowledged = /* @__
     if ((evaluatedSaved || evaluatedThread) && (!selected.has(key) || verified.has(key)))
       acknowledged.delete(key);
   }
-  const pending = invalid.filter((entry) => !acknowledged.has(acknowledgement(store2, entry)));
-  if (!pending.length) return [];
-  const keys2 = pending.map((entry) => acknowledgement(store2, entry));
-  const first2 = pending[0];
+  const pending2 = invalid.filter((entry) => !acknowledged.has(acknowledgement(store2, entry)));
+  if (!pending2.length) return [];
+  const keys2 = pending2.map((entry) => acknowledgement(store2, entry));
+  const first2 = pending2[0];
   if (!first2) return [];
-  const hasFallback = pending.some((entry) => entry.fallback);
+  const hasFallback = pending2.some((entry) => entry.fallback);
   const threadOverride = first2.target === "thread" && !isInheritedDefaultThreadModel(store2, first2);
   const open = await ui.warn({
     message: threadOverride ? "This thread\u2019s model needs attention" : "Model settings need attention",
-    detail: pending.map(
+    detail: pending2.map(
       (entry) => `${entry.label}: ${entry.model}. ${entry.reason} ${entry.fallback ? `Dismiss to use ${entry.fallback.replace(/^lmstudio:/, "")} on this device.` : "No suitable on-device model is available; this choice will be preserved."}`
     ).join("\n\n"),
     confirmLabel: threadOverride ? "Change Model" : "Open Settings",
@@ -92769,7 +93131,7 @@ async function checkProviderInvalidation(store2, api2, ui, acknowledged = /* @__
     }
     return keys2;
   }
-  for (const entry of pending) {
+  for (const entry of pending2) {
     if (!alive() || !entry.fallback) continue;
     if (entry.target === "thread") {
       if (!thread || !stillSelected()) continue;
@@ -92793,12 +93155,12 @@ async function checkProviderInvalidation(store2, api2, ui, acknowledged = /* @__
 function attachProviderInvalidationWarning(store2, api2, ui) {
   const acknowledged = /* @__PURE__ */ new Set();
   let checking = false;
-  let pending = false;
+  let pending2 = false;
   let disposed = false;
   const check = () => {
     if (disposed) return;
     if (checking) {
-      pending = true;
+      pending2 = true;
       return;
     }
     checking = true;
@@ -92808,8 +93170,8 @@ function attachProviderInvalidationWarning(store2, api2, ui) {
       console.error("[models] could not check provider configuration", error);
     }).finally(() => {
       checking = false;
-      if (pending) {
-        pending = false;
+      if (pending2) {
+        pending2 = false;
         check();
       }
     });

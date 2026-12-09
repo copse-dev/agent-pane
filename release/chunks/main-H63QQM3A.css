@@ -1540,6 +1540,9 @@ copse-ui-field input[type=password],
 .chat-thread-age {
   flex: none;
 }
+.chat-placement-badge {
+  margin-left: auto;
+}
 .chats-list .chat-thread-details .chat-thread-owner {
   display: block;
   flex: 1 1 auto;
@@ -8525,6 +8528,15 @@ html.mark-external-links .browser-links-scope a[href^=http]:not([data-file-refer
 }
 .footer-branch-host .branch-picker {
   max-width: min(200px, 30vw);
+}
+.footer-placement {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.footer-placement[hidden] {
+  display: none;
 }
 .footer-checkout-host {
   position: relative;
@@ -20257,6 +20269,14 @@ h3 {
   background: var(--bg-elevated);
   box-shadow: var(--shadow-md);
   -webkit-app-region: no-drag;
+}
+.annotation-toolstrip[data-compact-fit=true] {
+  gap: 0;
+  max-width: calc(100% - 4px);
+  padding-inline: 2px;
+}
+.annotation-toolstrip[data-compact-fit=true] .annotation-send {
+  padding-inline: 4px;
 }
 .annotation-tool {
   flex-shrink: 0;
