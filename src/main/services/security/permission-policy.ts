@@ -1,5 +1,10 @@
 import { ellipsize } from '@copse/std/one-line-text.ts'
 import type { McpToolAnnotations } from '@shared/types/mcp.ts'
+import {
+  runtimeLeadLine,
+  sandboxEscapeChangeSection,
+  type PromptRuntime,
+} from './runtime-prompt.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { gitPushApproval, UNSANDBOXED_ACCESS_WARNING } from '@shared/approval-copy.ts'
 import { githubShellActionAdvice } from './github-approval-copy.ts'
@@ -490,14 +495,14 @@ export function formatShellPromptParts(
   command: string,
   reasons: string[],
   sandboxed = true,
+  /** Where the command will run; an SSH target is named in the prompt. */
+  runtime: PromptRuntime = { kind: 'local', containment: sandboxed ? 'contained' : 'host' },
 ): ShellPromptParts {
   const action = githubShellActionAdvice(command)
   return {
     command,
     bodyAdvice: [
-      sandboxed
-        ? 'This runs inside the project sandbox. It can still change or delete project files.'
-        : `The project sandbox is unavailable for this command. ${UNSANDBOXED_ACCESS_WARNING}`,
+      runtimeLeadLine(runtime, UNSANDBOXED_ACCESS_WARNING),
       action,
       reasons.length ? `Why this needs approval:\n${reasonList(reasons)}` : null,
     ]
@@ -570,7 +575,9 @@ function buildOutsideSandboxAdvice(options: {
     `${options.leadIn}\n${reasonList(scopeReasons.length ? scopeReasons : NEEDS_OUTSIDE_ACCESS)}`,
   )
   if (options.trailing) sections.push(options.trailing)
-  sections.push(UNSANDBOXED_ACCESS_WARNING)
+  // The per-property list is the escape warning: it names what widens, where
+  // the general "your account's access" sentence only summarised it.
+  sections.push(sandboxEscapeChangeSection())
   return sections.join('\n\n')
 }
 
@@ -659,6 +666,17 @@ export function formatGuardedYoloHarmPromptAdvice(reasons: string[]): string {
 }
 
 /**
+ * The closing section of an install or package-runner prompt that runs
+ * unsandboxed. Leaving an active project sandbox lists what widens, as the other
+ * escape prompts do; with no sandbox to leave, the general account-access
+ * sentence is the accurate one.
+ */
+function outsideSandboxWarning(opts: { outsideSandbox: boolean; leavesSandbox: boolean }): string {
+  if (opts.leavesSandbox) return `\n\n${sandboxEscapeChangeSection()}`
+  return opts.outsideSandbox ? `\n\n${UNSANDBOXED_ACCESS_WARNING}` : ''
+}
+
+/**
  * Approval body for a detected package install. Installs always need the network,
  * so the generic "external command" reason list (and its nested parentheticals)
  * just adds noise — this states plainly that it's an install, where it runs, and
@@ -667,7 +685,13 @@ export function formatGuardedYoloHarmPromptAdvice(reasons: string[]): string {
  */
 export function formatInstallPromptParts(
   command: string,
-  opts: { outsideSandbox: boolean; safeInstall: boolean; jsManager: boolean },
+  opts: {
+    outsideSandbox: boolean
+    /** True when the project sandbox is on and this command leaves it (not merely absent). */
+    leavesSandbox: boolean
+    safeInstall: boolean
+    jsManager: boolean
+  },
 ): ShellPromptParts {
   const access = opts.outsideSandbox
     ? 'It runs once outside the project sandbox with network access.'
@@ -676,9 +700,7 @@ export function formatInstallPromptParts(
     opts.safeInstall && opts.jsManager ? '\n\nInstall lifecycle scripts are disabled.' : ''
   return {
     command: command.trim(),
-    bodyAdvice:
-      `This installs packages. ${access}${scripts}` +
-      (opts.outsideSandbox ? `\n\n${UNSANDBOXED_ACCESS_WARNING}` : ''),
+    bodyAdvice: `This installs packages. ${access}${scripts}${outsideSandboxWarning(opts)}`,
     bodyFooter: 'Allow this install?',
   }
 }
@@ -690,16 +712,18 @@ export function formatInstallPromptParts(
  */
 export function formatEphemeralRunnerPromptParts(
   command: string,
-  opts: { outsideSandbox: boolean },
+  opts: {
+    outsideSandbox: boolean
+    /** True when the project sandbox is on and this command leaves it (not merely absent). */
+    leavesSandbox: boolean
+  },
 ): ShellPromptParts {
   const access = opts.outsideSandbox
     ? 'It runs once outside the project sandbox with network access.'
     : 'It may reach the network.'
   return {
     command: command.trim(),
-    bodyAdvice:
-      `This may download and run code from the network. ${access}` +
-      (opts.outsideSandbox ? `\n\n${UNSANDBOXED_ACCESS_WARNING}` : ''),
+    bodyAdvice: `This may download and run code from the network. ${access}${outsideSandboxWarning(opts)}`,
     bodyFooter: 'Allow this command?',
   }
 }
