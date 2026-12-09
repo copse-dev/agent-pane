@@ -972,10 +972,11 @@ app
     }
 
     if (releaseSmokeTest) {
-      const { runReleaseSmokeTest } = await import('./release-smoke.ts')
+      const { runReleaseAssetSmoke, runReleaseSmokeTest } = await import('./release-smoke.ts')
       try {
         await initProjectSandbox()
         await runReleaseSmokeTest()
+        if (app.isPackaged) await runReleaseAssetSmoke()
         console.log('[release-smoke] packaged app checks passed')
         app.exit(0)
       } catch (err) {

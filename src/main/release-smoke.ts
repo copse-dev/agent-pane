@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { join } from 'node:path'
 import { spawnPtyInProjectSandbox } from './project-sandbox/index.ts'
 import { loadProjectThreads, saveProjectThread } from './services/thread-store.ts'
 import { nonEmptyStringOr } from '@shared/unknown-value.ts'
@@ -55,6 +57,70 @@ export function decidePtySmokeAfterExit(opts: {
 export async function runReleaseSmokeTest(): Promise<void> {
   await smokeTestPty()
   await smokeTestThreadPersistence()
+}
+
+/**
+ * Exercise the assets from the signed/installed app, not from a source tree.
+ * In particular a missing standalone worker is invisible to a main-process
+ * parse check. This is a startup/staging smoke, not a complete agent turn.
+ */
+export async function runReleaseAssetSmoke(): Promise<void> {
+  const [
+    { loadPageAssets },
+    { loadRemoteAssets },
+    { buildSshWorkerPackage, readArchive, SSH_WORKER_BUNDLE },
+    { workerBuildFingerprint },
+  ] = await Promise.all([
+    import('./services/mobile/page-assets.ts'),
+    import('./services/mobile/remote-assets.ts'),
+    import('./services/ssh-worker/ssh-worker-package.ts'),
+    import('./services/container-runtime/thread-container.ts'),
+  ])
+  const mobileRoot = join(__dirname, '../mobile')
+  const mobile = await loadPageAssets(mobileRoot)
+  const remote = await loadRemoteAssets(join(mobileRoot, 'remote'))
+  for (const [assets, prefix] of [
+    [mobile, '/'],
+    [remote, '/remote/'],
+  ] as const) {
+    const frame = assets.get(`${prefix}mermaid-frame.html`)
+    if (!assets.get(prefix) || !frame?.body.includes(Buffer.from("script-src 'sha256-"))) {
+      throw new Error(`Packaged mobile document or isolated diagram missing: ${prefix}`)
+    }
+  }
+  const ssh = await buildSshWorkerPackage()
+  const entries = readArchive(ssh.archive)
+  if (!entries.some((entry) => entry.path === SSH_WORKER_BUNDLE && entry.data.length > 0)) {
+    throw new Error('Packaged SSH archive has no executable worker')
+  }
+  if (
+    !entries.some(
+      (entry) => entry.path === 'node_modules/@anthropic-ai/sandbox-runtime/package.json',
+    )
+  ) {
+    throw new Error('Packaged SSH archive has no sandbox runtime')
+  }
+  // Resolves and reads the shipped container payload and includes it in the
+  // image identity; does not require a container engine or pull an image.
+  workerBuildFingerprint()
+
+  for (const [file, usage] of [
+    ['turn-host.js', 'usage: turn-host'],
+    ['turn-worker.js', 'usage: turn-worker'],
+  ] as const) {
+    const child = spawnSync(process.execPath, [join(__dirname, file)], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    if (child.error) throw child.error
+    // No args intentionally: the process must load under the actual packaged
+    // Node runtime and reach argument validation without opening a profile.
+    if (child.status !== 1 || !child.stderr.includes(usage)) {
+      throw new Error(`Packaged ${file} failed startup: ${child.stderr.slice(-1000)}`)
+    }
+  }
+  console.log('[release-smoke] mobile assets and standalone worker staging/startup passed')
 }
 
 async function smokeTestPty(): Promise<void> {
