@@ -76064,13 +76064,15 @@ function mountAnnotationLayer(host, options) {
   };
   const fitStrip = () => {
     if (!strip || !sendBtn || !active2) return;
+    delete strip.dataset["compactFit"];
     for (const layout of STRIP_LAYOUTS) {
       strip.dataset["send"] = layout.send;
       strip.dataset["shapes"] = layout.shapes;
       strip.dataset["spacing"] = layout.spacing;
       sendBtn.textContent = layout.send === "long" ? sendLabel : compactSendLabel;
-      if (strip.scrollWidth <= strip.clientWidth) break;
+      if (strip.scrollWidth <= strip.clientWidth) return;
     }
+    strip.dataset["compactFit"] = "true";
   };
   const currentToolButton = () => {
     if (foldBtn && isShape(tool) && strip?.dataset["shapes"] === "folded") return foldBtn;
