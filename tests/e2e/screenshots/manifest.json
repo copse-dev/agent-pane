@@ -541,6 +541,10 @@
       "sha256": "96ea0e750ecc130db3e6a2c07443291c1fdae208414beace8c91bffa557b4d92",
       "bytes": 360251
     },
+    "annotation-toolstrip-compact-fit.png": {
+      "sha256": "1908ebfaec9dde28d29ff0469eec90d49f73aa9f6b7ea4144d81aed7df89295e",
+      "bytes": 5054
+    },
     "annotation-toolstrip-ink-menu.png": {
       "sha256": "a9dc6ac4bbe588ec7bee194647c6c50b1f1d0460028b1db53c1de8e9303f8e1c",
       "bytes": 40827
@@ -1058,8 +1062,8 @@
       "bytes": 332910
     },
     "balanced-acp-default-menu.png": {
-      "sha256": "74de805bf9ca78628a7a2d221b395bd5f13346d1ed3d74ec7015ea3366fb613f",
-      "bytes": 70571
+      "sha256": "b869349d75c5598dbbb4f0215045060d22b5ba4d3223d22b3ea956b9e8d0576a",
+      "bytes": 70250
     },
     "balanced-model-label.png": {
       "sha256": "97115a77582ef104dd83a9d3400b377f66fccddfaa994cf1d8566fa5f9dc7886",
