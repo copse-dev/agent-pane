@@ -78,7 +78,7 @@ import { advisorTool } from '../tools/advisor-tool.ts'
 import { ORCHESTRATION_STRATEGY_ENABLED_SETTING } from './orchestration-strategy.ts'
 import { delegateStepTool } from '../tools/delegate-step-tool.ts'
 import { createRunCodeTool, RUN_CODE_TOOL_NAME } from '../tools/run-code-tool.ts'
-import { CODE_MODE_ENABLED_SETTING } from './code-mode/code-mode-service.ts'
+import { CODE_MODE_ENABLED_SETTING, stopCodeCellsIfOff } from './code-mode/code-mode-service.ts'
 import { reviewChangesTool } from '../tools/review-changes-tool.ts'
 import { getDefaultPluginRegistry } from '@copse/agent/plugins/default-plugin-registry.ts'
 import { REVIEW_PLUGIN_ID } from '@copse/agent/plugins/review-plugin.ts'
@@ -598,6 +598,18 @@ export function syncCodeModeTools(registry: ToolRegistry): void {
   } else {
     registry.unregister(RUN_CODE_TOOL_NAME)
   }
+}
+
+/**
+ * Follow the code-mode setting in the turn host, which reads the profile again
+ * before its next turn instead of getting `settings:set`. `run_code` is
+ * registered or unregistered before this returns its promise, so that turn
+ * sees it; when code mode is off the host's containers then go, since a turn
+ * that ran on the earlier profile may have started cells.
+ */
+export async function followCodeModeSettingInHost(registry: ToolRegistry): Promise<void> {
+  syncCodeModeTools(registry)
+  await stopCodeCellsIfOff()
 }
 
 /** Register skill tools after the skills registry has been populated. */

@@ -165,7 +165,7 @@ async function serveProfile(
     { getWorkspaceRoot, rereadPersistedWorkspaceRoot },
     { initSkillsRegistry },
     { initAgentsRegistry },
-    { registerSkillTools },
+    { followCodeModeSettingInHost, registerSkillTools },
     { reloadMcpServers },
     { getPluginService },
     { turnHostCapabilities },
@@ -173,7 +173,7 @@ async function serveProfile(
     { setAgentInitiatedTurnAuthority },
     { setAcpSessionElsewhere },
     { setAcpToolCompletionHandler },
-    { discardCodeCellContainer, stopAllCodeCellContainers, stopCodeCellsIfOff },
+    { discardCodeCellContainer, stopAllCodeCellContainers },
   ] = await Promise.all([
     import('../workspace.ts'),
     import('../skills/skills-registry.ts'),
@@ -256,7 +256,9 @@ async function serveProfile(
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()
-      void stopCodeCellsIfOff().catch((error: unknown) => {
+      // The app follows code mode in its own registry on `settings:set`; this
+      // host follows it here, so turning it on needs no restart.
+      void followCodeModeSettingInHost(runtime.registry).catch((error: unknown) => {
         log(`could not remove the code containers: ${String(error)}`)
       })
       // The app switched projects: what the turns see comes from the new root.
