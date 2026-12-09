@@ -27,7 +27,7 @@ const MACHINE_ID = 'abcdef123456'
 describe('Copse machines on Scaleway in Settings', function () {
   this.timeout(90_000)
 
-  before(async () => {
+  async function openWithMachine(expired: boolean): Promise<void> {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
     seedEmptyProject(seedStableWorkspace(), 'e2e-copse-machines-scaleway')
@@ -55,17 +55,17 @@ describe('Copse machines on Scaleway in Settings', function () {
             createdAt: now - 60 * 60_000,
             sshPort: 2222,
             hostId: `copse-machine-${MACHINE_ID}`,
-            state: 'running',
+            state: expired ? 'stopped' : 'running',
             egressRules: ['github.com:443'],
             idleMinutes: 240,
-            endsAt: now + 23 * 60 * 60_000,
+            endsAt: expired ? now - 60_000 : now + 23 * 60 * 60_000,
           },
         ],
       }),
       'utf8',
     )
     await browser.reloadSession()
-  })
+  }
 
   after(() => {
     rmSync(MACHINES_STORE, { force: true })
@@ -73,6 +73,7 @@ describe('Copse machines on Scaleway in Settings', function () {
   })
 
   it('shows the Scaleway form and a row that says what bills and where to delete it', async () => {
+    await openWithMachine(false)
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     await $('[aria-label="Settings"]').click()
     await $('#settings-dialog button[data-section="ssh"]').click()
@@ -120,6 +121,33 @@ describe('Copse machines on Scaleway in Settings', function () {
       'settings-copse-machines-scaleway.png',
     )
     await restoreLimits()
+    await restoreUp()
+  })
+
+  it('explains possible retention and costs on an expired Scaleway row', async () => {
+    await openWithMachine(true)
+    await $('.prompt-input').waitForExist({ timeout: 30_000 })
+    await $('[aria-label="Settings"]').click()
+    await $('#settings-dialog button[data-section="ssh"]').click()
+    const row = $(`.copse-machine-row[data-machine-id="${MACHINE_ID}"]`)
+    await row.waitForDisplayed({ timeout: 15_000 })
+    await expect(row.$('.copse-machine-limits')).toHaveText(
+      'Expired. Copse keeps this machine if it can’t recover its thread work. Retained disks and IPs can still incur charges.',
+    )
+    await expect(row.$('.copse-machine-console')).toHaveText(
+      `Server in Scaleway's console: copse-m-${MACHINE_ID} in fr-par-2.`,
+    )
+    await expect(row.$('.copse-machine-resume')).not.toExist()
+    await row.scrollIntoView({ block: 'center' })
+    const restoreUp = await pinTextForCapture(
+      '.copse-machine-row .field-hint',
+      /up \d+ h \d+ min|up \d+ min/,
+      'up 1 h 0 min',
+    )
+    await saveElementScreenshot(
+      '.copse-machine-row',
+      'settings-copse-machines-scaleway-expired.png',
+    )
     await restoreUp()
   })
 })
