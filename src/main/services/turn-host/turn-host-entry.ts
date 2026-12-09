@@ -259,7 +259,7 @@ async function serveProfile(
       // The app follows code mode in its own registry on `settings:set`; this
       // host follows it here, so turning it on needs no restart.
       void followCodeModeSettingInHost(runtime.registry).catch((error: unknown) => {
-        log(`could not remove the code containers: ${String(error)}`)
+        log(`could not follow the code-mode setting: ${String(error)}`)
       })
       // The app switched projects: what the turns see comes from the new root.
       const pluginsChanged = await getPluginService().applyPersistedEnablement()
