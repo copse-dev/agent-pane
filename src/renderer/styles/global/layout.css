@@ -761,6 +761,10 @@
 .chat-thread-age {
   flex: none;
 }
+/* A thread living on a Copse machine for now (R10); the label itself is `.ui-badge`. */
+.chat-placement-badge {
+  margin-left: auto;
+}
 .chats-list .chat-thread-details .chat-thread-owner {
   display: block;
   flex: 1 1 auto;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -415,6 +415,8 @@ describe('default-branch HTTP authentication interaction', () => {
       await withAuthFixture(async ({ root, prompts }) => {
         const key = join(root, 'owned-ed25519')
         execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', 'owned-passphrase', '-f', key])
+        // The runner's fixture filesystem can give newly created files a different mode.
+        await chmod(key, 0o600)
         setSshPromptHandler(async (request) => {
           prompts.push(request.prompt)
           return { value: 'owned-passphrase', remember: true }

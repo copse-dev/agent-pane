@@ -2,8 +2,13 @@ import type { ApiClient } from '../../../preload/api.d.ts'
 import {
   SCALEWAY_MACHINE_ZONES,
   type CopseMachineView,
+  threadNoticeText,
   type CopseMachinesView,
 } from '@shared/copse-machines.ts'
+import { showToast } from '../toast.ts'
+
+/** How long what became of a torn-down machine's threads stays shown. */
+const TEARDOWN_NOTICE_MS = 60_000
 import { el } from '../../dom/helpers.ts'
 import { setInlineStatus } from '../../dom/inline-status.ts'
 
@@ -83,7 +88,7 @@ export function consoleText(
   return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server copse-m-${machine.id}${zone ? ` in ${zone}` : ''}, with its IP and volume, in Scaleway's console.`
 }
 
-function machineTitle(machine: CopseMachineView): string {
+export function machineTitle(machine: CopseMachineView): string {
   if (machine.provider === 'docker') return `Copse machine ${machine.id} (Docker)`
   const where = [machine.scaleway?.commercialType, machine.scaleway?.zone].filter(Boolean)
   return `Copse machine ${machine.id} (Scaleway${where.length > 0 ? `, ${where.join(' in ')}` : ''})`
@@ -322,6 +327,10 @@ export function createCopseMachinesSection(
         // Offer the way out only once deleting it has failed.
         if (!result.ok && result.error !== 'declined' && machine.provider === 'scaleway')
           unreachable.add(machine.id)
+        // Each thread the machine had is told what became of its work.
+        const notices = await api.copseMachines.takeThreadNotices().catch(() => [])
+        for (const notice of notices)
+          showToast(threadNoticeText(notice), { durationMs: TEARDOWN_NOTICE_MS })
         return result
       })
     })

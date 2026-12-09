@@ -213,7 +213,11 @@ import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
-import { sshThreadHandOffDependencies } from './services/ssh-worker/thread-hand-off-host.ts'
+import {
+  restoreOrphanedParks,
+  sshThreadHandOffDependencies,
+  unparkPlacement,
+} from './services/ssh-worker/thread-hand-off-host.ts'
 import {
   bringThreadsBackFrom,
   onThreadHandsChanged,
@@ -250,6 +254,7 @@ import {
   onThreadHandOffNotice,
   recordThreadHandOffNotice,
   setPlacedThreadsRelease,
+  threadPlacementOf,
   sshTurnPlaceOf,
 } from './services/ssh-worker/thread-placements.ts'
 import { onMachineHistoryStripped } from './services/ssh-worker/machine-history.ts'
@@ -1509,15 +1514,21 @@ app
         foreignTurns.isFollowing(threadId) ||
         sshTurnHosts?.runningThreadIds().includes(threadId) === true ||
         hasBackgroundCompletionWake({ projectId, threadId }),
+      unpark: unparkPlacement,
     })
     // A machine going away brings its threads back first, while it can.
     setPlacedThreadsRelease(async (hostId, options) => {
       const deps = threadHandOff()
       return deps === null ? [] : bringThreadsBackFrom(deps, hostId, options)
-    })
-    // What happened to a thread while nobody watched shows natively too; the
-    // window shows it once it looks.
+    }, unparkPlacement)
+    // What happened to a thread while nobody watched shows natively, and the
+    // window shows it once it looks. A window in front shows it only as its
+    // toast, once: it is told to look now.
     onThreadHandOffNotice((notice) => {
+      if (!win.isDestroyed() && win.isFocused()) {
+        win.webContents.send('copse-machines:threads-changed')
+        return
+      }
       if (!Notification.isSupported()) return
       new Notification({ title: 'Copse machine', body: notice.text, silent: true }).show()
     })
@@ -1525,6 +1536,13 @@ app
     // main's own (at launch, the sweep) as much as its.
     onThreadHandsChanged(() => {
       if (!win.isDestroyed()) win.webContents.send('copse-machines:threads-changed')
+    })
+    // A move out that stopped after parking a worktree's changes takes them
+    // back. Only the parks a move noted are looked at.
+    void restoreOrphanedParks(storageGet('projects'), (line) => {
+      console.warn(line)
+    }).catch((error: unknown) => {
+      console.warn('[hand-off] could not look for parked changes:', error)
     })
     // A move back a crash cut short runs again from the start.
     const resumedHandOff = threadHandOff()
@@ -1650,6 +1668,12 @@ app
         forgetAgentHistory: (projectId, threadId) => {
           agentDispatcher.forgetHistory(projectId, threadId)
           // A deleted thread no longer takes its project's place on a machine.
+          // What it parked here stays under its ref, which the log names.
+          const parked = threadPlacementOf(projectId, threadId)?.checkout
+          if (typeof parked?.parked === 'string')
+            console.warn(
+              `[hand-off] deleted thread ${threadId} was on a machine; its uncommitted changes from before the move stay under refs/copse/parked/${threadId} in ${parked.workspace}`,
+            )
           void forgetThreadPlacement(projectId, threadId).catch((error: unknown) => {
             console.warn('[hand-off] could not forget a deleted thread on its machine:', error)
           })

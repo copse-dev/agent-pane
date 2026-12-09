@@ -9,9 +9,10 @@ import {
   letThreadGo,
   moveThreadToHost,
   onThreadHandsChanged,
-  whyThreadCannotMove,
   type ThreadHandOffDependencies,
 } from './thread-hand-off.ts'
+import { whyThreadCannotMove } from '@shared/thread-movable.ts'
+import { CheckoutCarryRefused } from './thread-checkout-carry.ts'
 import type { ThreadPlacement } from './thread-placements.ts'
 
 interface World {
@@ -34,11 +35,26 @@ interface World {
   steps: string[]
   /** Set busy as the copy lands, as a wake due meanwhile would. */
   busyAfterSeed?: boolean
+  carryInFails?: Error
+  parkFails?: Error
+  recordFails?: Error
+  /** What bringing the checkout back tells the user. */
+  carriedBack?: string
+  carryOutFails?: Error
+  /** Where the parked changes stay when they cannot go back. */
+  unparkKept?: string
   /** Threads a let-go left on a machine, as `thread@host`. */
   leftOn?: string[]
 }
 
-const PROJECT = { id: 'p1', name: 'Project' }
+const PROJECT = { id: 'p1', name: 'Project', path: '/projects/p1' }
+const CARRIED = {
+  workspace: '/w/t1',
+  branch: 'work',
+  base: 'a'.repeat(40),
+  snapshot: 'b'.repeat(40),
+}
+const CHECKOUT = { ...CARRIED, parked: 'b'.repeat(40) }
 
 function deps(world: World): ThreadHandOffDependencies<string, string> {
   return {
@@ -58,6 +74,7 @@ function deps(world: World): ThreadHandOffDependencies<string, string> {
       Promise.resolve(world.reachable ? { connection: hostId, node: 'node' } : null),
     placements: () => world.placements,
     record: (placement): Promise<void> => {
+      if (world.recordFails) return Promise.reject(world.recordFails)
       world.placements = [...world.placements, placement]
       world.steps.push(`record ${placement.threadId} ${placement.root}`)
       return Promise.resolve()
@@ -109,6 +126,38 @@ function deps(world: World): ThreadHandOffDependencies<string, string> {
       return Promise.resolve()
     },
     leftBehind: () => Promise.resolve(world.leftFiles === true),
+    carryIn: (_host, _project, threadId): Promise<typeof CARRIED> => {
+      if (world.carryInFails) return Promise.reject(world.carryInFails)
+      world.steps.push(`carry in ${threadId}`)
+      return Promise.resolve(CARRIED)
+    },
+    park: (carried, _projectId, threadId): Promise<string | null> => {
+      if (world.parkFails) return Promise.reject(world.parkFails)
+      world.steps.push(`park ${threadId}`)
+      return Promise.resolve(carried.snapshot)
+    },
+    unpark: (placed): Promise<string | null> => {
+      world.steps.push(`unpark ${placed.threadId}`)
+      return Promise.resolve(world.unparkKept ?? null)
+    },
+    carryOut: (_host, placed): Promise<string> => {
+      if (world.carryOutFails) return Promise.reject(world.carryOutFails)
+      world.steps.push(`carry out ${placed.threadId}`)
+      return Promise.resolve(world.carriedBack ?? '')
+    },
+    recordCheckout: (projectId, threadId, checkout): Promise<void> => {
+      world.placements = world.placements.map((entry) =>
+        entry.projectId === projectId && entry.threadId === threadId
+          ? { ...entry, checkout }
+          : entry,
+      )
+      world.steps.push(`checkout back ${threadId}`)
+      return Promise.resolve()
+    },
+    clearRoot: (_host, _projectId, threadId): Promise<void> => {
+      world.steps.push(`clear ${threadId}`)
+      return Promise.resolve()
+    },
     now: () => 42,
     log: () => undefined,
   }
@@ -131,7 +180,9 @@ describe('moving a thread to a machine', () => {
       'hold t1',
       // A stale copy an earlier let-go left there goes first.
       'retire t1',
+      'carry in t1',
       'seed t1 at /home/copse/checkouts/p1/t1',
+      'park t1',
       'record t1 /home/copse/checkouts/p1/t1',
       'release t1',
     ])
@@ -143,6 +194,7 @@ describe('moving a thread to a machine', () => {
         root: '/home/copse/checkouts/p1/t1',
         placedAt: 42,
         phase: 'placed',
+        checkout: CHECKOUT,
       },
     ])
   })
@@ -187,8 +239,48 @@ describe('moving a thread to a machine', () => {
     const w = world({ seedFails: new Error('disk full') })
     const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
     assert.deepEqual(moved, { ok: false, error: 'Copse could not copy the thread there.' })
-    assert.deepEqual(w.steps, ['hold t1', 'retire t1', 'retire t1', 'release t1'])
+    assert.deepEqual(w.steps, [
+      'hold t1',
+      'retire t1',
+      'carry in t1',
+      'retire t1',
+      'clear t1',
+      'release t1',
+    ])
     assert.deepEqual(w.placements, [])
+  })
+
+  it('says why the checkout could not go, changing nothing here', async () => {
+    const w = world({ carryInFails: new CheckoutCarryRefused('Too large to move.') })
+    const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
+    assert.deepEqual(moved, { ok: false, error: 'Too large to move.' })
+    assert.deepEqual(w.steps, ['hold t1', 'retire t1', 'retire t1', 'clear t1', 'release t1'])
+  })
+
+  it('stays here when parking fails, removing the copy there', async () => {
+    const w = world({ parkFails: new CheckoutCarryRefused('The folder changed. Try again.') })
+    const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
+    assert.deepEqual(moved, { ok: false, error: 'The folder changed. Try again.' })
+    assert.deepEqual(w.placements, [])
+    assert.deepEqual(w.steps.slice(-3), ['retire t1', 'clear t1', 'release t1'])
+  })
+
+  it('takes the parked changes back when the placement cannot be recorded', async () => {
+    const w = world({ recordFails: new Error('disk full') })
+    const moved = await moveThreadToHost(deps(w), PROJECT, 't1', 'machine-a')
+    assert.equal(moved.ok, false)
+    assert.deepEqual(w.steps.slice(-5), [
+      'park t1',
+      'unpark t1',
+      'retire t1',
+      'clear t1',
+      'release t1',
+    ])
+    const kept = world({ recordFails: new Error('disk full'), unparkKept: 'Kept under refs/x.' })
+    assert.deepEqual(await moveThreadToHost(deps(kept), PROJECT, 't1', 'machine-a'), {
+      ok: false,
+      error: 'Kept under refs/x.',
+    })
   })
 
   it('says a forked thread is forked, not busy', async () => {
@@ -205,8 +297,10 @@ describe('moving a thread to a machine', () => {
     assert.deepEqual(w.steps, [
       'hold t1',
       'retire t1',
+      'carry in t1',
       'seed t1 at /home/copse/checkouts/p1/t1',
       'retire t1',
+      'clear t1',
       'release t1',
     ])
     assert.deepEqual(w.placements, [])
@@ -239,7 +333,15 @@ describe('bringing a thread back', () => {
   const placed = (phase: ThreadPlacement['phase'] = 'placed'): World =>
     world({
       placements: [
-        { projectId: 'p1', threadId: 't1', hostId: 'machine-a', root: '/r', placedAt: 1, phase },
+        {
+          projectId: 'p1',
+          threadId: 't1',
+          hostId: 'machine-a',
+          root: '/r',
+          placedAt: 1,
+          phase,
+          checkout: CHECKOUT,
+        },
       ],
     })
 
@@ -251,10 +353,39 @@ describe('bringing a thread back', () => {
       'fence t1',
       'catch up t1',
       'settle t1',
+      'carry out t1',
+      'checkout back t1',
       'retire t1 at h',
+      'clear t1',
       'forget t1',
     ])
     assert.deepEqual(w.placements, [])
+  })
+
+  it('says what came back, and does not bring the checkout back twice when run again', async () => {
+    const w = { ...placed(), carriedBack: 'From the machine: 1 commit on work.', held: false }
+    // The machine's copy cannot be removed this time.
+    w.movedOn = true
+    assert.equal((await bringThreadBack(deps(w), 'p1', 't1')).ok, false)
+    assert.deepEqual(w.placements[0]?.checkout?.back, {
+      notice: 'From the machine: 1 commit on work.',
+    })
+    w.movedOn = false
+    w.steps = []
+    assert.deepEqual(await bringThreadBack(deps(w), 'p1', 't1'), {
+      ok: true,
+      notice: 'From the machine: 1 commit on work.',
+    })
+    assert.ok(!w.steps.includes('carry out t1'))
+    assert.deepEqual(w.placements, [])
+  })
+
+  it('stays coming back when the checkout cannot be brought back', async () => {
+    const w = { ...placed(), carryOutFails: new Error('connection lost') }
+    assert.equal((await bringThreadBack(deps(w), 'p1', 't1')).ok, false)
+    assert.equal(w.placements[0]?.phase, 'coming-back')
+    assert.equal(w.placements.at(0)?.checkout?.back, undefined, 'not recorded as back')
+    assert.ok(!w.steps.some((step) => step.startsWith('retire')))
   })
 
   it('does nothing the second time', async () => {
@@ -308,7 +439,7 @@ describe('bringing a thread back', () => {
     assert.equal(outcome?.letGo, true)
     assert.equal(outcome.result.ok, false)
     assert.deepEqual(w.placements, [])
-    assert.deepEqual(w.steps, ['forget t1'])
+    assert.deepEqual(w.steps, ['unpark t1', 'forget t1'])
   })
 
   it('goes on to the next thread when one cannot be forgotten', async () => {
@@ -485,13 +616,37 @@ describe('letting go of a machine', () => {
           root: '/r',
           placedAt: 1,
           phase: 'coming-back',
+          checkout: CHECKOUT,
         },
       ],
     })
     assert.equal((await letThreadGo(deps({ ...w, busy: true }), 'p1', 't1')).ok, false)
     assert.deepEqual(await letThreadGo(deps(w), 'p1', 't1'), { ok: true })
+    assert.deepEqual(w.steps, ['unpark t1', 'forget t1'])
     assert.deepEqual(w.placements, [])
     assert.deepEqual(await letThreadGo(deps(w), 'p1', 't1'), { ok: true })
+  })
+
+  it('says where the parked changes stay when they cannot go back', async () => {
+    const w = world({
+      unparkKept: 'Kept under refs/copse/parked/t1.',
+      placements: [
+        {
+          projectId: 'p1',
+          threadId: 't1',
+          hostId: 'machine-a',
+          root: '/r',
+          placedAt: 1,
+          phase: 'placed',
+          checkout: CHECKOUT,
+        },
+      ],
+    })
+    assert.deepEqual(await letThreadGo(deps(w), 'p1', 't1'), {
+      ok: true,
+      notice: 'Kept under refs/copse/parked/t1.',
+    })
+    assert.deepEqual(w.placements, [])
   })
 
   it('moves the thread again to another machine, never over what the let-go left there', async () => {
@@ -504,6 +659,7 @@ describe('letting go of a machine', () => {
           root: '/r',
           placedAt: 1,
           phase: 'placed',
+          checkout: CHECKOUT,
         },
       ],
     })

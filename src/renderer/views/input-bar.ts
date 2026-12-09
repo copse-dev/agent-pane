@@ -1,3 +1,9 @@
+import {
+  onThreadPlacementsChange,
+  placementLabels,
+  refreshThreadPlacements,
+  threadPlacementOf,
+} from './thread-machine-placement.ts'
 import { mountClientActionOffers, type OfferedClientAction } from './client-action-offers.ts'
 import { lastExchange } from './last-exchange.ts'
 import { mountThreadPlanControl } from './thread-plan-dialog.ts'
@@ -470,13 +476,45 @@ export function mountInputBar(
   checkoutMenu.append(sharedCheckoutBtn, isolatedCheckoutBtn)
   checkoutHost.append(checkoutBtn, checkoutMenu)
   const branchHost = el('div', { class: 'footer-branch-host' })
+  // Where a placed thread's turns run (R10): on its Copse machine, not here.
+  const placementChip = el('span', {
+    class: 'footer-placement ui-badge',
+    'data-testid': 'footer-placement',
+    role: 'note',
+    hidden: '',
+  })
+  const updatePlacementChip = (): void => {
+    const { activeProjectId, activeThreadId } = store.getState()
+    const placement =
+      activeProjectId === null || activeThreadId === null
+        ? null
+        : threadPlacementOf(activeProjectId, activeThreadId)
+    placementChip.hidden = placement === null
+    if (placement === null) return
+    const labels = placementLabels(placement)
+    placementChip.textContent = labels.chip
+    placementChip.classList.toggle('is-coming-back', placement.comingBack)
+    // The explanation is read out and shown on hover and focus, not in a title alone.
+    placementChip.setAttribute('aria-label', `${labels.chip}. ${labels.explanation}`)
+    placementChip.setAttribute('data-tooltip', labels.explanation)
+    placementChip.setAttribute('data-tooltip-placement', 'top')
+    placementChip.tabIndex = 0
+  }
+  updatePlacementChip()
   const usageGroup = el('div', { class: 'footer-usage-group' })
   const queueIndicator = el('span', { class: 'footer-queue', hidden: '', 'aria-live': 'polite' })
   const contextWheel = createContextWheel()
   // Appends its chip first, so it sits left of the wheel/queue/usage widgets.
   const indexStatusChip = mountFooterIndexStatus(usageGroup, api)
   usageGroup.append(contextWheel.root, queueIndicator)
-  footer.append(modelHost, executionMode.element, checkoutHost, branchHost, planControl.button)
+  footer.append(
+    modelHost,
+    executionMode.element,
+    checkoutHost,
+    branchHost,
+    placementChip,
+    planControl.button,
+  )
   footerOverflow = mountFooterOverflow(footer, [
     {
       label: executionMode.menuLabel,
@@ -3228,7 +3266,10 @@ export function mountInputBar(
     store.on('context_updated', (tid) => {
       if (tid === getActiveThreadId()) updateFooter()
     }),
+    store.select(activeProjectThreadOf, updatePlacementChip),
+    onThreadPlacementsChange(updatePlacementChip),
     store.on('settings_changed', () => {
+      void refreshThreadPlacements(api)
       void refreshContainerRunsSetting()
       void refreshPlanModeSetting()
       modelPicker.refresh()
