@@ -3,6 +3,7 @@ import { REMOTE_SYSTEM_ONE_MODELS_SETTING } from '@shared/machines.ts'
 import {
   getSettingsSnapshot,
   settingsUpdateSchema,
+  saveSettingsPreferences,
   updateSettings,
 } from '../services/storage/settings-transaction.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
@@ -192,6 +193,30 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   ipcMain.handle('settings:get-snapshot', (event) => {
     assertMainFrameSender(event, win)
     return getSettingsSnapshot()
+  })
+  ipcMain.handle('settings:save-preferences', async (event, raw: unknown) => {
+    assertMainFrameSender(event, win)
+    const changed = await saveSettingsPreferences(
+      raw,
+      {
+        window: (confirmation) => confirmHighRiskAction(event.sender, confirmation),
+        native: (detail) =>
+          confirmNativeAction(event.sender, { title: 'Change Copse settings?', detail }),
+      },
+      async (keys) => {
+        try {
+          await syncChangedSettings(keys)
+        } catch (error: unknown) {
+          throw new Error(
+            'Preferences were saved, but could not be applied. Save again to retry.',
+            {
+              cause: error,
+            },
+          )
+        }
+      },
+    )
+    if (!changed) throw new IpcValidationError('Setting change was not confirmed')
   })
   ipcMain.handle('settings:update', async (event, raw: unknown) => {
     assertMainFrameSender(event, win)
