@@ -204,3 +204,98 @@ The reviewed preparation script copies the immutable seed into a checkout-privat
 writable store, disables lifecycle scripts and explicitly builds node-pty. Grounding
 is now always fresh and bound to this run/attempt, replacing the
 old 24-hour lookup and dispatch/handoff workflows.
+
+### Required Copse review status
+
+The protected Copse workflow always runs the `correctness` and `ux-sanity`
+lenses, even if repository configuration selects other lenses. The existing
+image-dependent visual lens is separate; screenshot and ordinary CI requirements
+stay in force. For UX, a user-visible interruption or hidden primary action may
+be a contract regression even if intentional and even if all functional tests
+pass. The review must preserve the underlying security or consent requirement.
+
+After successful publication setup, the trusted workflow reports **Copse Reviewer**
+on the reviewed PR head, not the workflow's default-branch commit. Success needs
+structured model completion with a normal stop for every selected reviewer,
+including correctness and UX sanity. Missing, skipped, failed or budget-exhausted
+inference does not earn a pass. Confirmed high/critical findings and material
+line-anchored UX findings (medium or higher, confirmed or high confidence, not
+refuted) block, including findings below the comment cap. The status links to the
+run with the full report.
+
+Roll out in this order:
+
+1. Install a dedicated GitHub App on this repository only, with commit statuses
+   write and pull requests read. Set the repository variable
+   `COPSE_REVIEW_STATUS_APP_ID` and add its private key as
+   `COPSE_REVIEW_STATUS_APP_KEY` in the `copse-review-status` Actions environment.
+   Restrict that environment to
+   the trusted `main` branch; do not share model secrets with it. Leave the
+   ID unset until the App/environment are ready.
+2. Run the trusted trigger against a ready owner-authored PR. Verify a clean
+   result lands on that exact head from the designated App, and that a blocked
+   finding or failed inference produces failure. Test a pushed head and confirm
+   it does not inherit a pass. Use #4325 as the historical UX replay: compare
+   ordinary Send before and after, exercise a long brief, and look for the
+   repeated interruption independently of layout clipping. Include a narrow,
+   justified confirmation as a clean control. Replay locally on a controlled
+   checkout using the real review provider and `--lenses correctness,ux-sanity`;
+   the protected workflow intentionally does not review closed PRs.
+3. Add **Copse Reviewer** to the `main` ruleset's required status checks with
+   this App selected as the expected source. Preserve the existing checks.
+   Do not require it on a merge-queue branch without a consumer for synthetic
+   merge-group SHAs.
+
+Do not enable the rule globally until there is a policy for PRs the protected
+reviewer cannot authorize. Today these include forks, non-owner authors
+(including Dependabot), and `copse-review-skip`. They do not receive a pass.
+Do not widen model credential access just to make the status green.
+
+#### Product decisions and shadow validation
+
+A material UX/security trade-off is **needs-decision**, not a clean result.
+The model explains the affected flow and frequency, what boundary it protects,
+and the product decision. Independently, added native confirmations, new
+windows, waits on protected Send, and extra click-through in three or more E2E
+specs can require a decision even if the model found nothing. These are
+heuristics, not findings. A confirmed blocker or incomplete model review
+cannot be waived through the decision job. Inference gives UX at least 24 tool
+steps without raising the other lenses' limits. Changed UI entry points get
+first claim on the diff budget; if they were omitted, the status cannot pass.
+
+For an owner decision, provision a separate
+`copse-review-product-decision` environment restricted to trusted `main`,
+with the owner as required reviewer and administrative bypass disabled. Leave
+**Prevent self-review** off because the protected run is triggered by the owner.
+Do not give automation a token that can submit the owner's deployment approval.
+Add
+`COPSE_REVIEW_DECISION_ENV_CONFIGURED=true` **only** as a secret in that
+environment. After testing that it actually waits for owner approval, enable
+`COPSE_REVIEW_HUMAN_DECISIONS=true` as a repository variable. Without this
+setup, needs-decision remains a blocking result. The decision job verifies the
+owner's numeric GitHub identity and this environment in GitHub's approval
+history for the same workflow run. The status job checks the live PR head and
+base again before publishing. Reruns cannot reuse the decision because GitHub's
+approval history is per run, not per attempt. Dispatch a new review rather than
+rerunning jobs when a new owner decision is needed. A PR label or the presence
+of the environment secret is not approval.
+
+Before making the status required, replay these comparisons without giving
+the model retrospective review comments. Record exact revisions, model route,
+tool availability, findings, omitted paths and verdict for each run.
+
+| PR                                                         | Expected shadow result                                                                                                                                                                                                                                    |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#4325](https://github.com/copse-dev/agent-pane/pull/4325) | Identify ordinary Send friction, JSON confirmation detail and the whole settings dump. Needs a decision on the security trade-off; raw or unbounded copy is an independent defect. A red run caused only by incomplete inference does not count as a hit. |
+| [#4623](https://github.com/copse-dev/agent-pane/pull/4623) | Acknowledge routine Send no longer opens a window by default; assess the broader security-default trade-off explicitly.                                                                                                                                   |
+| [#4622](https://github.com/copse-dev/agent-pane/pull/4622) | Recognise that model-cache discovery no longer prompts and the whole-value dump is gone. Treat real macOS sizing as unverified unless observed.                                                                                                           |
+| [#4612](https://github.com/copse-dev/agent-pane/pull/4612) | Do not treat one-time consent for background phone authority as redundant UX. A heuristic may call for a product decision; that is not a finding.                                                                                                         |
+
+Add #4614 (phone Send must not clear the draft before durable acceptance)
+and #4607 (Windows must not be asked to enable an unsupported background
+feature) as additional positive controls for ordinary-flow regressions.
+
+See [the reduced corpus](../../benchmarks/review/README.md#interaction-review-shadow-corpus)
+for an offline smoke test and a controlled real-model comparison. Use the
+benchmark or read-only `copse-review` CLI for shadow tests; do not change live
+PR statuses or labels during the comparison.

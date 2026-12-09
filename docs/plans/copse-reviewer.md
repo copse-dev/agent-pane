@@ -450,6 +450,12 @@ Changing one of these requires updating this document in the same change — the
    _Amended 2026-09-26:_ a description summary (a risk level and a short overview, §PR
    description summary) is allowed. It is not a finding: it never enters the findings list,
    the ranking, SARIF or B8's precision measurement, and no lens produces it.
+   _Amended 2026-12-02:_ an evidenced interaction regression is a contract finding, even
+   if the UI works as coded and the change intended the interaction. The UX sanity lens
+   checks avoidable repeated interruption, loss of action discoverability, and departures
+   from established interaction patterns with concrete user cost. Subjective taste remains
+   outside B4. Required Copse PR inference and the App-backed gate are documented in
+   [ACTIONS.md](../../packages/review/ACTIONS.md#required-copse-review-status).
 5. **B5 — TypeScript with pnpm or locked npm.** Stage 0's build and test
    detection targets TypeScript/pnpm and TypeScript/npm repositories; npm requires
    `package-lock.json` and installs offline with lifecycle scripts disabled. The reusable
