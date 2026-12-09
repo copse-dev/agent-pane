@@ -39,7 +39,7 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-ZUW3TQI4.js";
+} from "./chunks/chunk-OZGPE6X5.js";
 import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
@@ -5860,6 +5860,19 @@ function unsupported() {
 }
 function createDemoApi(scenario2, options = {}) {
   const settings = new Map(Object.entries(scenario2.settings));
+  const savePreferences = ({ ordinary, security }) => {
+    const { roleAssignments, ...values } = ordinary;
+    const next = new Map(settings);
+    for (const [key, value] of Object.entries({ ...values, ...security })) next.set(key, value);
+    if (roleAssignments)
+      next.set("roleModels", {
+        ...stringRecordOrEmpty(settings.get("roleModels")),
+        ...roleAssignments
+      });
+    settings.clear();
+    for (const [key, value] of next) settings.set(key, value);
+    return resolvedVoid();
+  };
   let chatGptPlan = scenario2.chatGptPlan ?? {
     accounts: [],
     activeClientId: null
@@ -6779,19 +6792,8 @@ function createDemoApi(scenario2, options = {}) {
         const snapshot = values;
         return resolved(snapshot);
       },
-      update: (changes) => {
-        const { roleAssignments, ...ordinary } = changes;
-        const next = new Map(settings);
-        for (const [key, value] of Object.entries(ordinary)) next.set(key, value);
-        if (roleAssignments)
-          next.set("roleModels", {
-            ...stringRecordOrEmpty(settings.get("roleModels")),
-            ...roleAssignments
-          });
-        settings.clear();
-        for (const [key, value] of next) settings.set(key, value);
-        return resolvedVoid();
-      },
+      update: (ordinary) => savePreferences({ ordinary, security: {} }),
+      savePreferences,
       get: (key) => resolved(settings.get(key)),
       set: (key, value) => {
         settings.set(key, value);
@@ -7709,7 +7711,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-RN75A77S.js").then(async (main) => {
+    void import("./chunks/main-G5KFU47F.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(

@@ -58133,23 +58133,6 @@ function createSecuritySection(form, api, readModels, getLocalUrl) {
       void refreshSuggestedSettings();
     });
   });
-  const names = [
-    "localServerUrl",
-    "safetyModel",
-    "reviewModel",
-    "safetyClassifierEnabled",
-    "safetyExternalDenyThreshold",
-    "autoRunSandboxCommands",
-    "cursorHooksEnabled",
-    "mcpAutoAllowReadOnly",
-    "defaultReadonlyMode",
-    "webAllowedOrigins",
-    "webAllowUserApproval",
-    "approvedProviderHosts",
-    "providerAllowUserApproval",
-    "trustedShellCommands",
-    "shellAutoApprovalLevel"
-  ];
   return {
     load(snapshot) {
       textareaControl(form, "webAllowedOrigins").value = (snapshot.webAllowedOrigins?.length ? snapshot.webAllowedOrigins : DEFAULT_WEB_ALLOWED_ORIGINS).join("\n");
@@ -58177,43 +58160,40 @@ function createSecuritySection(form, api, readModels, getLocalUrl) {
           inputControl(form, "safetyExternalDenyThreshold").value
         ).toFixed(2);
     },
-    async save(data, dirty) {
-      if (names.some((name) => dirty.has(name))) {
-        const latest = await api.settings.getSnapshot(), routing = readModels();
-        const checked = (name, fallback) => dirty.has(name) ? data.get(name) === "on" : fallback;
-        await api.settings.setSecurity({
-          localServerUrl: dirty.has("localServerUrl") ? getLocalUrl() : latest.localServerUrl ?? "",
-          safetyModel: dirty.has("safetyModel") ? routing.safetyModel : latest.safetyModel ?? DEFAULT_SAFETY_MODEL,
-          reviewModel: dirty.has("reviewModel") ? routing.reviewModel : latest.reviewModel ?? "",
-          safetyClassifierEnabled: checked(
-            "safetyClassifierEnabled",
-            latest.safetyClassifierEnabled ?? true
-          ),
-          safetyExternalDenyThreshold: dirty.has("safetyExternalDenyThreshold") ? Number(formDataString(data, "safetyExternalDenyThreshold")) : latest.safetyExternalDenyThreshold ?? 1,
-          autoRunSandboxCommands: checked(
-            "autoRunSandboxCommands",
-            latest.autoRunSandboxCommands ?? true
-          ),
-          cursorHooksEnabled: checked("cursorHooksEnabled", latest.cursorHooksEnabled ?? false),
-          mcpAutoAllowReadOnly: checked(
-            "mcpAutoAllowReadOnly",
-            latest.mcpAutoAllowReadOnly ?? false
-          ),
-          defaultReadonlyMode: checked("defaultReadonlyMode", latest.defaultReadonlyMode ?? false),
-          webAllowedOrigins: dirty.has("webAllowedOrigins") ? parseWebAllowedOrigins(data.get("webAllowedOrigins")) : latest.webAllowedOrigins ?? [...DEFAULT_WEB_ALLOWED_ORIGINS],
-          webAllowUserApproval: checked(
-            "webAllowUserApproval",
-            latest.webAllowUserApproval ?? true
-          ),
-          approvedProviderHosts: dirty.has("approvedProviderHosts") ? parseApprovedProviderHosts(data.get("approvedProviderHosts")) : latest.approvedProviderHosts ?? [],
-          providerAllowUserApproval: checked(
-            "providerAllowUserApproval",
-            latest.providerAllowUserApproval ?? true
-          ),
-          trustedShellCommands: dirty.has("trustedShellCommands") ? parseTrustedCommands(formDataString(data, "trustedShellCommands")) : latest.trustedShellCommands ?? [],
-          shellAutoApprovalLevel: dirty.has("shellAutoApprovalLevel") ? sanitizeAutoApprovalLevel(data.get("shellAutoApprovalLevel")) : sanitizeAutoApprovalLevel(latest.shellAutoApprovalLevel)
-        });
+    collect(data, dirty) {
+      const patch = {};
+      const routing = readModels();
+      for (const key of [
+        "safetyClassifierEnabled",
+        "autoRunSandboxCommands",
+        "cursorHooksEnabled",
+        "mcpAutoAllowReadOnly",
+        "defaultReadonlyMode",
+        "webAllowUserApproval",
+        "providerAllowUserApproval"
+      ]) {
+        if (dirty.has(key)) patch[key] = data.get(key) === "on";
       }
+      if (dirty.has("localServerUrl")) patch.localServerUrl = getLocalUrl();
+      if (dirty.has("safetyModel")) patch.safetyModel = routing.safetyModel;
+      if (dirty.has("reviewModel")) patch.reviewModel = routing.reviewModel;
+      if (dirty.has("safetyExternalDenyThreshold"))
+        patch.safetyExternalDenyThreshold = Number(
+          formDataString(data, "safetyExternalDenyThreshold")
+        );
+      if (dirty.has("webAllowedOrigins"))
+        patch.webAllowedOrigins = parseWebAllowedOrigins(data.get("webAllowedOrigins"));
+      if (dirty.has("approvedProviderHosts"))
+        patch.approvedProviderHosts = parseApprovedProviderHosts(data.get("approvedProviderHosts"));
+      if (dirty.has("trustedShellCommands"))
+        patch.trustedShellCommands = parseTrustedCommands(
+          formDataString(data, "trustedShellCommands")
+        );
+      if (dirty.has("shellAutoApprovalLevel"))
+        patch.shellAutoApprovalLevel = sanitizeAutoApprovalLevel(data.get("shellAutoApprovalLevel"));
+      return patch;
+    },
+    async save(data, dirty) {
       if (dirty.has("trustedSshHosts"))
         await api.settings.set(
           "trustedSshHosts",
@@ -58241,7 +58221,6 @@ var init_security_section = __esm({
     init_trusted_ssh_hosts2();
     init_trusted_package_registries2();
     init_production_targets2();
-    init_lm_studio_defaults();
     init_environment_setup();
   }
 });
@@ -74103,7 +74082,10 @@ function mountSettingsDialog(store, api) {
       };
       for (const section of SETTINGS_SECTIONS)
         Object.assign(changes, collectSimpleFields(section.fields, data, savedDirty));
-      await api.settings.update(changes);
+      await api.settings.savePreferences({
+        ordinary: changes,
+        security: security.collect(data, savedDirty)
+      });
       appearance.commit(changes);
       const state = store.getState();
       store.setState({
