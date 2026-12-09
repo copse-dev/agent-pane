@@ -9,6 +9,8 @@ import {
   waitForSettledLayout,
   saveAppViewportScreenshot,
   savePreparedElementScreenshot,
+  saveFramedElementScreenshot,
+  withCaptureFrame,
 } from './helpers/screenshot.ts'
 import { assertNoErrorToasts } from './helpers/assert-no-error-toasts.ts'
 import { selectAnnotationShape } from './helpers/annotation-tool.ts'
@@ -474,6 +476,165 @@ describe('ACP inline visualization reference', () => {
     expect(afterParts[1]).toBeGreaterThanOrEqual(240)
     expect(afterParts.slice(2)).toEqual(beforeParts.slice(2))
     await saveAppViewportScreenshot('browser-canvas-annotation-scrolled.png')
+
+    // A resize can change the annotation viewport without changing guest scroll.
+    // This exercises the real guest, browser-pane resize relay and drawing layer;
+    // the reduced resize-without-scroll review fixture alone cannot prove this flow.
+    const surfaceSelector = '.browser-tab-panel.is-active .annotation-layer-svg'
+    const readGeometry = (): Promise<{
+      host: { width: number; height: number }
+      view: { x: number; y: number; width: number; height: number }
+      mark: { x: number; y: number; width: number; height: number; svg: string }
+    }> =>
+      browser.execute((selector) => {
+        const svg = document.querySelector<SVGSVGElement>(selector)
+        const host = svg?.parentElement?.parentElement
+        const mark = svg?.lastElementChild
+        if (!svg || !host || !mark) throw new Error('Missing browser annotation geometry')
+        const hostBox = host.getBoundingClientRect()
+        const markBox = mark.getBoundingClientRect()
+        const view = svg.viewBox.baseVal
+        return {
+          host: { width: hostBox.width, height: hostBox.height },
+          view: { x: view.x, y: view.y, width: view.width, height: view.height },
+          mark: {
+            x: markBox.left - hostBox.left,
+            y: markBox.top - hostBox.top,
+            width: markBox.width,
+            height: markBox.height,
+            svg: mark.outerHTML,
+          },
+        }
+      }, surfaceSelector)
+    const waitForResize = async (): Promise<void> => {
+      let previous = ''
+      let stable = 0
+      await browser.waitUntil(
+        async () => {
+          const geometry = await readGeometry()
+          const snapshot = JSON.stringify(geometry)
+          stable = snapshot === previous ? stable + 1 : 0
+          previous = snapshot
+          return (
+            stable >= 3 &&
+            Math.abs(geometry.view.width - geometry.host.width) < 0.02 &&
+            Math.abs(geometry.view.height - geometry.host.height) < 0.02
+          )
+        },
+        {
+          timeout: 5_000,
+          interval: 75,
+          timeoutMsg: 'annotation viewport must match the resized host without a scroll change',
+        },
+      )
+    }
+    const readGuestScroll = (): Promise<unknown> =>
+      browser.execute(async () => {
+        const guest = document.querySelector<WebviewTag>('.browser-tab-panel.is-active webview')
+        if (!guest) throw new Error('Missing browser guest')
+        const position: unknown = await guest.executeJavaScript('({ x: scrollX, y: scrollY })')
+        return position
+      })
+    await browser.execute(async () => {
+      const guest = document.querySelector<WebviewTag>('.browser-tab-panel.is-active webview')
+      // Keep the fixture's scroll fixed when its responsive text reflows. This
+      // changes only fixture-page anchoring, not Copse's resize or scroll code.
+      await guest?.executeJavaScript(
+        'document.documentElement.style.overflowAnchor = "none"; document.body.style.overflowAnchor = "none"',
+      )
+    })
+    const fixedScroll = await readGuestScroll()
+    expect(fixedScroll).toEqual({ x: afterParts[0], y: afterParts[1] })
+    const resizePane = async (deltaX: number, height: number): Promise<void> => {
+      // Headless Electron has no OS window-resize command. Constrain the app
+      // shell with the existing fixture helper, and drag the real pane divider.
+      await prepareE2eScreenshot({ width: 1280, height })
+      const divider = await $('#resizer-files').getLocation()
+      await browser.performActions([
+        {
+          type: 'pointer',
+          id: 'annotation-pane-resize',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            { type: 'pointerMove', duration: 0, x: divider.x + 2, y: divider.y + 40 },
+            { type: 'pointerDown', button: 0 },
+            {
+              type: 'pointerMove',
+              duration: 150,
+              x: divider.x + 2 + deltaX,
+              y: divider.y + 40,
+            },
+            { type: 'pointerUp', button: 0 },
+          ],
+        },
+      ])
+      await browser.releaseActions()
+      await waitForResize()
+    }
+    await resizePane(-80, 1000)
+    await $('.browser-tab-panel.is-active .browser-annotate-btn').click()
+    const origin = await $(surfaceSelector).getLocation()
+    await browser.performActions([
+      {
+        type: 'pointer',
+        id: 'annotation-resize-arrow',
+        parameters: { pointerType: 'mouse' },
+        actions: [
+          { type: 'pointerMove', duration: 0, x: origin.x + 40, y: origin.y + 120 },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pointerMove', duration: 100, x: origin.x + 160, y: origin.y + 200 },
+          { type: 'pointerUp', button: 0 },
+        ],
+      },
+    ])
+    await browser.releaseActions()
+    await expect($(surfaceSelector).$$(':scope > *')).toBeElementsArrayOfSize(2)
+    await waitForResize()
+    const initial = await readGeometry()
+    expect(initial.mark.width).toBeGreaterThan(100)
+    expect(initial.mark.height).toBeGreaterThan(60)
+
+    for (const size of [
+      {
+        deltaX: 120,
+        height: 800,
+        capture: (): Promise<void> =>
+          saveFramedElementScreenshot(
+            '.browser-tab-panel.is-active',
+            'browser-canvas-annotation-resized-narrow.png',
+          ),
+      },
+      {
+        deltaX: -60,
+        height: 900,
+        capture: (): Promise<void> =>
+          saveFramedElementScreenshot(
+            '.browser-tab-panel.is-active',
+            'browser-canvas-annotation-resized-expanded.png',
+          ),
+      },
+    ]) {
+      await resizePane(size.deltaX, size.height)
+      const resized = await readGeometry()
+      expect(resized.host.width).not.toEqual(initial.host.width)
+      expect(resized.host.height).not.toEqual(initial.host.height)
+      expect(await readGuestScroll()).toEqual(fixedScroll)
+      expect({ x: resized.view.x, y: resized.view.y }).toEqual(fixedScroll)
+      expect(resized.mark.svg).toEqual(initial.mark.svg)
+      for (const axis of ['x', 'y', 'width', 'height'] as const) {
+        expect(Math.abs(resized.mark[axis] - initial.mark[axis])).toBeLessThan(1)
+      }
+      await expect($('.browser-tab-panel.is-active .annotation-send')).toBeClickable()
+      await expect($('.browser-tab-panel.is-active [aria-label="Done"]')).toBeClickable()
+      await withCaptureFrame(size.capture)
+      expect(await readGeometry()).toEqual(resized)
+    }
+    await $('.browser-tab-panel.is-active [aria-label="Done"]').click()
+    await expect($('.browser-tab-panel.is-active .browser-annotate-btn')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+
     await assertNoErrorToasts('canvas annotation')
   })
 })
