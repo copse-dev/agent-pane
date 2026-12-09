@@ -1,5 +1,6 @@
 import { appleContainerActivity, markAppleImageUsed } from './apple-container-activity.ts'
 import { storageCleanup } from '../storage-cleanup.ts'
+import { readWorkerPayloadSync, workerPayloadPath } from '../worker-payload.ts'
 import type { ThreadContainerRunSpec } from './run-spec.ts'
 import {
   containerBuildCommand,
@@ -852,7 +853,7 @@ export function workerBuildFingerprint(options: BuildImageOptions = {}): string 
   hash.update(`pnpm:${options.pnpmVersion ?? WORKER_PNPM_VERSION}\n`)
   hash.update(WORKER_DOCKERFILE)
   hash.update(WORKER_ENTRYPOINT_SH)
-  hash.update(readFileSync(bundle))
+  hash.update(readWorkerPayloadSync(bundle))
   try {
     const runtimeDir = installedPackageDir(dirname(bundle), SANDBOX_RUNTIME_PACKAGE)
     const manifest: unknown = JSON.parse(readFileSync(join(runtimeDir, 'package.json'), 'utf8'))
@@ -951,7 +952,7 @@ export interface BuildImageOptions {
 
 /** Where the build leaves the guest bundle; see `scripts/main-bundles.mts`. */
 export function defaultWorkerBundlePath(): string {
-  return join(__dirname, 'thread-container-worker.cjs')
+  return workerPayloadPath(join(__dirname, 'thread-container-worker.cjs'))
 }
 
 /**
@@ -1056,7 +1057,7 @@ export async function buildWorkerImage(options: BuildImageOptions = {}): Promise
     mkdirSync(contextDir, { recursive: true })
   }
   try {
-    cpSync(workerBundle, join(contextDir, 'worker.cjs'))
+    writeFileSync(join(contextDir, 'worker.cjs'), readWorkerPayloadSync(workerBundle))
     writeFileSync(join(contextDir, 'entrypoint.sh'), WORKER_ENTRYPOINT_SH, { mode: 0o755 })
     writeFileSync(join(contextDir, 'Dockerfile'), WORKER_DOCKERFILE)
     writeFileSync(

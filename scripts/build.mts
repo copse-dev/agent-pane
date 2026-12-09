@@ -16,6 +16,7 @@ import {
 import { cp } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { copyMonacoWorkers, pointHtmlAtMonacoBase } from './copy-monaco-workers.mts'
 import { API_PROTOCOL_VERSION } from '../src/shared/api-protocol.mts'
 import {
@@ -262,6 +263,21 @@ if (!isDemo) {
         join(dirname(outfile), 'package.json'),
         `${JSON.stringify(manifest, null, 2)}\n`,
       )
+    }
+  }
+  // Only the two remote deployment payloads are compressed. Their source was
+  // syntax-checked above and their metafiles still feed the licence report.
+  for (const { outfile, compressReleasePayload } of STANDALONE_MAIN_BUNDLES) {
+    if (!compressReleasePayload) continue
+    const compressedPath = `${outfile}.gz`
+    if (isRelease) {
+      const raw = readFileSync(outfile)
+      const compressed = gzipSync(raw, { level: 9 })
+      writeFileSync(compressedPath, compressed)
+      rmSync(outfile)
+      console.log(`[worker-payload] ${outfile}: ${raw.length} -> ${compressed.length} bytes`)
+    } else {
+      rmSync(compressedPath, { force: true })
     }
   }
   await bundle({
