@@ -38,6 +38,12 @@ import {
   spendHostStartedRuns,
 } from './host-store-write-policy.ts'
 import { admitted, type HostAdmission } from './host-admission.ts'
+import {
+  saveGrant,
+  savedGrantOf,
+  savedGrantOffer,
+  type SavedGrantOffer,
+} from './host-saved-grants.ts'
 import { readHostDispatchRecord } from './host-dispatch-record.ts'
 import { TurnHostLink, type TurnHostLinkDependencies } from './turn-host-link.ts'
 import {
@@ -202,6 +208,7 @@ export function createTurnHostLink(
       | 'onHostTasksLost'
       | 'askSsh'
       | 'clientOnly'
+      | 'guardedYolo'
     >
   > & {
     /**
@@ -305,20 +312,25 @@ export function hostApprovalAnswerHere(response: ApprovalResponse | null): HostA
 /**
  * A host turn's approval as the window asks it. Whatever a host saves for a
  * remembered answer reaches the profile as a host write, which the app
- * refuses, so remembering is not offered (as remembering an SSH secret is
- * not), and neither is keeping a folder readable for the project. A grant the
- * host keeps in its own memory stays: a read outside the project, approved
- * for the chat, and a command's turn-tree lease.
+ * refuses, so the host's own offer to remember is not shown (as remembering
+ * an SSH secret is not), and neither is keeping a folder readable for the
+ * project. A grant the prompt names is offered in this app's words instead
+ * and saved here (`host-saved-grants.ts`). A grant the host keeps in its own
+ * memory stays: a read outside the project, approved for the chat, and a
+ * command's turn-tree lease.
  */
-function asHostTurnAsks(request: ApprovalRequest): ApprovalRequest {
+function asHostTurnAsks(request: ApprovalRequest, offer: SavedGrantOffer | null): ApprovalRequest {
   const {
     allowRemember: _allowRemember,
     rememberLabel: _rememberLabel,
     rememberDefault: _rememberDefault,
     rememberSubject: _rememberSubject,
+    savedGrant: _savedGrant,
     approveOnceLabel,
     ...once
   } = request
+  // "Allow for this project" beside "Allow once", or a remember checkbox.
+  if (offer !== null) return { ...once, ...offer }
   if (!keepsChatGrant(request)) return once
   // "Allow reads for this chat" or "Approve this command".
   const asked: ApprovalRequest =
@@ -356,11 +368,27 @@ export async function askHostTurnApproval(
 ): Promise<HostApprovalAnswer> {
   const access = threadAccessFromCause(request.cause)
   if (access !== null) return askHostThreadAccess(owner, access, request, signal)
-  const answer = await askForHost(owner, asHostTurnAsks(request), signal)
-  return hostApprovalAnswerHere({
-    ...answer,
-    remember: keepsChatGrant(request) && answer.remember,
-  })
+  const grant = savedGrantOf(request)
+  const offer = grant === null ? null : savedGrantOffer(grant)
+  const answer = await askForHost(owner, asHostTurnAsks(request, offer), signal)
+  // The host keeps a remembered grant in its memory once the app saved it,
+  // so it also asks no more in the rest of this turn.
+  const remembered =
+    keepsChatGrant(request) ||
+    (grant !== null &&
+      offer !== null &&
+      answer.approved &&
+      answer.remember &&
+      (answer.resolution ?? 'user') === 'user' &&
+      !signal.aborted &&
+      (await saveGrant(grant).then(
+        () => true,
+        (error: unknown) => {
+          console.warn('[turn-host] could not save a remembered grant:', error)
+          return false
+        },
+      )))
+  return hostApprovalAnswerHere({ ...answer, remember: remembered && answer.remember })
 }
 
 /**

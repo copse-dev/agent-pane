@@ -454,6 +454,7 @@ import {
 } from './project-sandbox/workspace-integrity.ts'
 import { sandboxedRestore } from './project-sandbox/sandbox-fs-client.ts'
 import { recordWorkspaceIntegrityReport } from './services/security/workspace-integrity-recorder.ts'
+import { processGuardedYoloRegistry } from './services/security/guarded-yolo.ts'
 import { getBranchCiAutomationService } from './services/automations/branch-ci-automation-service.ts'
 import { getTaskSupervisor } from './services/supervisor/task-supervisor.ts'
 import { installLongTaskWakeConsumer } from './services/supervisor/long-task-wake.ts'
@@ -1286,7 +1287,11 @@ app
         },
       }
       scheduleHostLaunch = hostedLaunch
-      const link = createTurnHostLink(hostedLaunch, clientOnlyMode() ? { clientOnly: true } : {})
+      const link = createTurnHostLink(hostedLaunch, {
+        ...(clientOnlyMode() ? { clientOnly: true } : {}),
+        // The profile's host follows the Guarded YOLO grants armed here.
+        guardedYolo: processGuardedYoloRegistry(),
+      })
       turnHostLink = link
       // A turn of a thread that runs here has the host let the thread's agent go first.
       setAcpSessionElsewhere(async (threadId) => {

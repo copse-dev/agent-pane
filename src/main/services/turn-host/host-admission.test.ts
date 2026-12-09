@@ -13,6 +13,7 @@ const REQUEST: ApprovalRequest = {
   workspaceTrustOffer: { root: '/Users/me/secrets' },
   toolCallId: 'tool-1',
   bridgeExecutionId: 'bridge-1',
+  savedGrant: { kind: 'project-port-binding', root: '/Users/me/project' },
 }
 
 function approval(threadId: string, projectId = 'p1'): Extract<HostToApp, { t: 'approval' }> {

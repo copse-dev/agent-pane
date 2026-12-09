@@ -18,6 +18,7 @@ import {
 } from './turn-host-launch.ts'
 import type { HostApprovalAnswer } from './turn-host-protocol.ts'
 import { runPromptDigest } from '../automations/run-prompt-digest.ts'
+import { isAcpPermissionRemembered } from '../acp/acp-permission-grants.ts'
 
 const probe = (at: number): Record<string, { ok: boolean; at: number }> => ({
   'https://cards.example/m': { ok: true, at },
@@ -589,6 +590,85 @@ describe("the window's answer to a host turn's approval", () => {
     assert.equal(asked['bodyFooter'], READ_OUTSIDE_THREAD_FOOTER)
     assert.equal(asked['approveOnceLabel'], 'Approve this command')
     assert.equal(answer.remember, true)
+  })
+
+  describe('a grant the host turn names', () => {
+    const portRoot = '/projects/saved-port-grant'
+    const portRequest = {
+      type: 'shell',
+      title: 'Allow this project to bind a local port?',
+      body: 'npm run dev',
+      cause: 'shell-port-binding',
+      allowRemember: true,
+      rememberLabel: 'Always allow everything',
+      approveLabel: 'Allow for this project',
+      approveOnceLabel: 'Allow once',
+      savedGrant: { kind: 'project-port-binding', root: portRoot },
+    } as const
+    const portRoots = (): string[] => getSetting<string[]>('portBindingAllowedRoots', [])
+
+    it("offers it in the app's own words, and saves it here once the user kept it", async () => {
+      const once = await askedAndAnswer(portRequest, false)
+      assert.equal(once.asked['approveOnceLabel'], 'Allow once')
+      assert.equal(once.asked['approveLabel'], 'Allow for this project')
+      assert.equal(
+        once.asked['rememberLabel'],
+        `Always allow local port binding in this project: ${portRoot}`,
+      )
+      assert.ok(!('savedGrant' in once.asked))
+      assert.equal(once.answer.remember, false)
+      assert.ok(!portRoots().includes(portRoot))
+
+      const kept = await askedAndAnswer(portRequest, true)
+      assert.equal(kept.answer.remember, true)
+      assert.ok(portRoots().includes(portRoot))
+    })
+
+    it('saves nothing the user did not answer', async () => {
+      const root = '/projects/saved-port-timeout'
+      const answer = await runWithApprovalHandler(
+        () => Promise.resolve({ approved: true, remember: true, resolution: 'timeout' as const }),
+        () =>
+          askHostTurnApproval(
+            { projectId: 'p1', threadId: 't1' },
+            { ...portRequest, savedGrant: { kind: 'project-port-binding', root } },
+            new AbortController().signal,
+          ),
+      )
+      assert.equal(answer.remember, false)
+      assert.ok(!portRoots().includes(root))
+    })
+
+    it("names an agent's grant as this app knows the agent", async () => {
+      await setSetting('registeredAcpAgents', [
+        { id: 'saved-grant-agent', title: 'Fixture agent', command: 'fixture', enabled: true },
+      ])
+      const acpRequest = {
+        type: 'mcp',
+        title: 'Run a tool?',
+        body: '',
+        cause: 'acp-permission',
+        allowRemember: true,
+        rememberLabel: 'Always allow anything',
+        savedGrant: { kind: 'acp-permission', agentId: 'saved-grant-agent', toolKind: 'other' },
+      } as const
+      const { asked, answer } = await askedAndAnswer(acpRequest, true)
+      assert.equal(asked['rememberLabel'], 'Always allow Fixture agent "other" tool calls')
+      assert.equal(asked['allowRemember'], true)
+      assert.equal(answer.remember, true)
+      assert.ok(isAcpPermissionRemembered('saved-grant-agent', 'other'))
+
+      // A command is never remembered, nor a grant for an agent this app lacks.
+      for (const savedGrant of [
+        { kind: 'acp-permission', agentId: 'saved-grant-agent', toolKind: 'execute' },
+        { kind: 'acp-permission', agentId: 'unknown-agent', toolKind: 'read' },
+      ] as const) {
+        const refused = await askedAndAnswer({ ...acpRequest, savedGrant }, true)
+        assert.ok(!('allowRemember' in refused.asked))
+        assert.equal(refused.answer.remember, false)
+      }
+      assert.ok(!isAcpPermissionRemembered('unknown-agent', 'read'))
+    })
   })
 
   it('goes back with how it settled and which device answered', () => {
