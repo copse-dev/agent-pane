@@ -857,6 +857,18 @@ otherwise remember an answer the user gave once and stop asking Copse. Agent man
 shows the agent's own request without Copse's shell classifier or remembered grants. Only its
 `allow_always` rule applies there: the dialog's box selects the agent's own option.
 
+### Claude sign-in renewal outside the sandbox
+
+A sandboxed Claude agent can read its Keychain login but cannot save a renewed
+one. On macOS Copse itself runs the agent's bundled Claude CLI once, outside the
+sandbox, so Claude renews the token (`acp/claude-login-renewal.ts`; details and
+conditions in [acp-agents.md](acp-agents.md)). The agent never asks for this run
+and cannot choose what it executes: it runs only an adapter, and in only a
+working directory, that no root the agent can write contains, with no agent
+args, no user settings, hooks, tools or MCP servers, and with no inherited
+`CLAUDE_CODE_EXECUTABLE`, `CLAUDE_CONFIG_DIR` or credential variable. If Copse's
+or the agent's env sets one of those, there is no renewal.
+
 ### An agent's own sandbox escape
 
 Copse's sandbox wraps the whole agent process, so a per-command escape the agent
