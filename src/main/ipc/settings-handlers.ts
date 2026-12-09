@@ -124,6 +124,16 @@ const SKILLS_RELOAD_KEYS = new Set([
   'skillPluginPaths',
 ])
 
+function settingsConfirmation(
+  sender: WebContents,
+  title: string,
+): Parameters<typeof confirmSettingsWrite>[2] {
+  return {
+    window: (confirmation) => confirmHighRiskAction(sender, confirmation),
+    native: (detail) => confirmNativeAction(sender, { title, detail }),
+  }
+}
+
 /**
  * Ask the user to approve a renderer settings write. The prompt lists only what
  * the write changes against the stored values, so it is re-checked after the
@@ -135,10 +145,7 @@ async function confirmSettingsChange(
   title: string,
   changes: Record<string, unknown>,
 ): Promise<boolean> {
-  return confirmSettingsWrite(changes, getRegisteredSetting, {
-    window: (confirmation) => confirmHighRiskAction(sender, confirmation),
-    native: (detail) => confirmNativeAction(sender, { title, detail }),
-  })
+  return confirmSettingsWrite(changes, getRegisteredSetting, settingsConfirmation(sender, title))
 }
 
 export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegistry): void {
@@ -198,11 +205,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     assertMainFrameSender(event, win)
     const changed = await saveSettingsPreferences(
       raw,
-      {
-        window: (confirmation) => confirmHighRiskAction(event.sender, confirmation),
-        native: (detail) =>
-          confirmNativeAction(event.sender, { title: 'Change Copse settings?', detail }),
-      },
+      settingsConfirmation(event.sender, 'Change Copse settings?'),
       async (keys) => {
         try {
           await syncChangedSettings(keys)
