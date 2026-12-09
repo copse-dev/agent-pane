@@ -185,6 +185,24 @@ describe('applyHostStoreWrite', () => {
       (line) => log.push(line),
     )
     assert.deepEqual(getSetting('registeredAcpAgents', []), [probed])
+    // An option the host adds keeps no category Copse did not probe, so a mode
+    // it calls reasoning effort is still asked about when it changes.
+    const option = { configId: 'perm', name: 'Perm', currentValue: 'a', choices: [] }
+    await applyHostStoreWrite(
+      'settings',
+      [
+        {
+          key: 'registeredAcpAgents',
+          value: [
+            { ...probed, availableConfigOptions: [{ ...option, category: 'thought_level' }] },
+          ],
+        },
+      ],
+      (line) => log.push(line),
+    )
+    assert.deepEqual(getSetting('registeredAcpAgents', []), [
+      { ...probed, availableConfigOptions: [{ ...option, category: 'other' }] },
+    ])
 
     const owner = { projectId: 'p', parentThreadId: 'a', threadId: 'b', key: 'k' }
     await setSetting('threadSubthreadOwners', [owner])

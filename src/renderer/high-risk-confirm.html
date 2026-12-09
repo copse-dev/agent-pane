@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; connect-src 'none'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Copse</title>
+    <link rel="stylesheet" href="./high-risk-confirm.css" />
+  </head>
+  <body>
+    <main class="hrc" aria-labelledby="hrc-title">
+      <header class="hrc-header">
+        <span class="hrc-icon" aria-hidden="true"></span>
+        <div>
+          <h1 id="hrc-title"></h1>
+          <p id="hrc-summary" class="hrc-summary"></p>
+        </div>
+      </header>
+      <dl id="hrc-rows" class="hrc-rows"></dl>
+      <footer class="hrc-footer">
+        <p class="hrc-note">
+          Copse asks here, outside the chat, before anything can run with your access.
+        </p>
+        <div class="hrc-buttons">
+          <button id="hrc-deny" type="button">Cancel</button>
+          <button id="hrc-approve" type="button" class="hrc-primary" disabled></button>
+        </div>
+      </footer>
+    </main>
+    <script src="./high-risk-confirm.js"></script>
+  </body>
+</html>

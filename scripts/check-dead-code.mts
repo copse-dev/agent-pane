@@ -34,6 +34,10 @@ const ALLOWED_UNLINKED: Record<string, string> = {
     'benchmark-only esbuild entry that scripts/build-harbor-container.mts bundles by path into dist-test/ (never dist/)',
   'src/preload/protected-prompt.ts':
     'standalone protected-prompt BrowserWindow preload entry bundled by scripts/build.mts and loaded by path',
+  'src/preload/high-risk-confirm.ts':
+    'standalone high-risk confirmation BrowserWindow preload entry bundled by scripts/build.mts and loaded by path',
+  'src/renderer/high-risk-confirm.ts':
+    'standalone high-risk confirmation BrowserWindow renderer entry bundled by scripts/build.mts and loaded from its HTML page',
   'src/renderer/protected-prompt.ts':
     'standalone protected-prompt BrowserWindow renderer entry bundled by scripts/build.mts and loaded from its HTML page',
 }

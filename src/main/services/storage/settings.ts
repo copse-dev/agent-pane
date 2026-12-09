@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { isDeepStrictEqual } from 'node:util'
 import { getSecretCipher, isSecretEncryptionAvailable, type SecretCipher } from './secret-cipher.ts'
 import { clearKeyReadability, resolveKeyReadability } from './api-key-readability.ts'
 import { registerSecretSweep, requestSecretSweep } from './secret-migration.ts'
@@ -439,5 +440,29 @@ export function setSettings(
       })
     }
     cached.setMany(parsed)
+  })
+}
+
+/** Commit only while the reviewed relevant preferences still match. */
+export function commitSettingsIfCurrent(
+  values: Readonly<Record<string, unknown>>,
+  expected: ReadonlyMap<string, unknown>,
+): Promise<boolean> {
+  if (getExplicitSettingsProfile()) {
+    return Promise.reject(new Error('Cannot mutate settings inside an explicit settings profile.'))
+  }
+  const parsed: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(values)) {
+    const schema = getSettingSchema(key)
+    if (!schema || !expected.has(key)) throw new Error(`Unreviewed setting: ${key}`)
+    parsed[key] = schema.parse(value)
+  }
+  return runSerialized(SETTINGS_WRITE_QUEUE, () => {
+    if (
+      [...expected].some(([key, before]) => !isDeepStrictEqual(getRegisteredSetting(key), before))
+    )
+      return false
+    if (Object.keys(parsed).length > 0) cached.setMany(parsed)
+    return true
   })
 }

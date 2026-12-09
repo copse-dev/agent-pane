@@ -424,6 +424,20 @@ function unsupported(): Promise<never> {
 
 export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = {}): ApiClient {
   const settings = new Map(Object.entries(scenario.settings))
+  const savePreferences: ApiClient['settings']['savePreferences'] = ({ ordinary, security }) => {
+    const { roleAssignments, ...values } = ordinary
+    const next = new Map(settings)
+    for (const [key, value] of Object.entries({ ...values, ...security })) next.set(key, value)
+    if (roleAssignments)
+      next.set('roleModels', {
+        ...stringRecordOrEmpty(settings.get('roleModels')),
+        ...roleAssignments,
+      })
+    settings.clear()
+    for (const [key, value] of next) settings.set(key, value)
+    return resolvedVoid()
+  }
+
   let chatGptPlan: ChatGptPlanStatus = scenario.chatGptPlan ?? {
     accounts: [],
     activeClientId: null,
@@ -1458,19 +1472,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         const snapshot: SettingsSnapshot = values
         return resolved(snapshot)
       },
-      update: (changes) => {
-        const { roleAssignments, ...ordinary } = changes
-        const next = new Map(settings)
-        for (const [key, value] of Object.entries(ordinary)) next.set(key, value)
-        if (roleAssignments)
-          next.set('roleModels', {
-            ...stringRecordOrEmpty(settings.get('roleModels')),
-            ...roleAssignments,
-          })
-        settings.clear()
-        for (const [key, value] of next) settings.set(key, value)
-        return resolvedVoid()
-      },
+      update: (ordinary) => savePreferences({ ordinary, security: {} }),
+      savePreferences,
       get: (key: string) => resolved(settings.get(key)),
       set: (key: string, value: unknown) => {
         settings.set(key, value)

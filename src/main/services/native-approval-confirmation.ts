@@ -1,6 +1,8 @@
 import type { WebContents } from 'electron'
 import type { ApprovalRequest, ApprovalResponse } from './approval.ts'
 import { confirmNativeAction } from './native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import { rememberedApprovalConfirmation } from './high-risk-confirmations.ts'
 
 /** The app renderer proposes an answer; only this main-owned dialog can approve it. */
 export async function confirmNativeApproval(
@@ -33,5 +35,11 @@ export async function confirmNativeApproval(
     .filter((part) => part !== undefined)
     .join('\n\n')
 
+  // Remembering a grant changes permissions beyond this request, so it is
+  // asked in Copse's own window whatever the experimental switch says. A
+  // one-off answer trusts the in-app question unless that switch is on.
+  if (proposed.remember) {
+    return confirmHighRiskAction(sender, rememberedApprovalConfirmation(request), signal)
+  }
   return confirmNativeAction(sender, { title: request.title, detail }, signal)
 }

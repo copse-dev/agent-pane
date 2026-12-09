@@ -54,6 +54,8 @@ import {
 import { reloadMcpServers, reloadMcpServersForPluginToggle } from '../services/mcp/mcp-registry.ts'
 import { syncDevtoolsShortcut } from '../windows/create-main-window.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import { pluginInstallConfirmation } from '../services/high-risk-confirmations.ts'
 
 /**
  * Stop Apple work once the Apple Development plugin is turned off. The plugin
@@ -97,22 +99,9 @@ export function registerPluginHandlers(win: BrowserWindow, registry: ToolRegistr
     const installService = getPluginInstallService()
     const review = installService.preparedReview(token)
     if (!review) throw new Error('Install review expired; review the package again.')
-    const detail = [
-      `${review.operation === 'install' ? 'Install' : 'Update'} ${JSON.stringify(review.name)} from ${JSON.stringify(review.publisher)}?`,
-      `Plugin ID: ${review.pluginId}`,
-      `Revision: ${review.revision}`,
-      `Content hash: ${review.contentHash}`,
-      `Skills (${String(review.skillCount)}): ${review.skills.join(', ') || 'none'}`,
-      `MCP servers (${String(review.mcpServerCount)}): ${review.mcpServers.map((server) => `${server.name} (${server.transport}: ${server.target})`).join(', ') || 'none'}`,
-      ...review.warnings.map((warning) => `Warning: ${warning}`),
-    ].join('\n')
-    if (
-      !(await confirmNativeAction(event.sender, {
-        title: `${review.operation === 'install' ? 'Install' : 'Update'} plugin?`,
-        detail,
-        approveLabel: review.operation === 'install' ? 'Install plugin' : 'Update plugin',
-      }))
-    )
+    // The renderer's review card is not consent: a plugin's MCP servers run
+    // with the user's access, so Copse's own window asks.
+    if (!(await confirmHighRiskAction(event.sender, pluginInstallConfirmation(review))))
       throw new Error('Plugin install was not confirmed')
     const result = await installService.commit(token)
     const service = getPluginService()

@@ -320,6 +320,31 @@ export const DEDICATED_SETTING_KEYS = [
 
 type DedicatedSettingKey = (typeof DEDICATED_SETTING_KEYS)[number]
 
+/** Dirty security preferences covered by the settings form's local transaction. */
+export type SettingsSecurityPatch = Pick<
+  SettingsSnapshot,
+  | 'localServerUrl'
+  | 'safetyModel'
+  | 'reviewModel'
+  | 'safetyClassifierEnabled'
+  | 'safetyExternalDenyThreshold'
+  | 'autoRunSandboxCommands'
+  | 'cursorHooksEnabled'
+  | 'mcpAutoAllowReadOnly'
+  | 'defaultReadonlyMode'
+  | 'webAllowedOrigins'
+  | 'webAllowUserApproval'
+  | 'approvedProviderHosts'
+  | 'providerAllowUserApproval'
+  | 'trustedShellCommands'
+  | 'shellAutoApprovalLevel'
+>
+
+export type SettingsPreferencesIntent = {
+  ordinary: SettingsUpdate
+  security: SettingsSecurityPatch
+}
+
 /** Ordinary preferences only. Role assignments merge with the latest saved role map. */
 export type SettingsUpdate = {
   [K in Exclude<keyof SettingsValues, DedicatedSettingKey>]?: SettingsValues[K] | undefined

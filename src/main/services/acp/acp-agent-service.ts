@@ -174,6 +174,7 @@ import {
   AcpReadonlyCheckoutUnavailableError,
   acpWriteAccessContinuationPrompt,
 } from './acp-write-access.ts'
+import { recordProbedConfigCategories } from '../storage/high-risk-settings.ts'
 
 /**
  * Run a turn against an external ACP agent selected as `acp:<id>` in the model
@@ -1335,13 +1336,16 @@ export async function probeAcpAgentForSettings(agentId: string): Promise<AcpAgen
   // remote host for a probe (and a settings-triggered consent dialog would be
   // noise). Local probes keep it: same-machine, nothing crosses a wire.
   const forwardEnv = agent.env && !acpSshTarget(cwd) ? agent.env : undefined
-  return probeAcpAgentIsolated({
+  const probe = await probeAcpAgentIsolated({
     command: agent.command,
     cwd,
     ...(agent.args ? { args: agent.args } : {}),
     ...(forwardEnv ? { env: forwardEnv } : {}),
     ...(sandbox ? { sandbox } : {}),
   })
+  // Settings caches these categories next; only Copse's probe may set them.
+  recordProbedConfigCategories(agentId, probe.configOptions)
+  return probe
 }
 
 /**
