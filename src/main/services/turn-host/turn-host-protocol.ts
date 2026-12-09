@@ -136,7 +136,12 @@ export type AppToHost =
        */
       threadPrompts?: boolean | undefined
     }
-  | { t: 'stop'; threadId: string; reason?: 'quit' | undefined }
+  /**
+   * `quit`: the app quits keeping no turns. `send_now`: a queued message
+   * interrupts the turn, so a foreground command moves to the background
+   * rather than being killed.
+   */
+  | { t: 'stop'; threadId: string; reason?: 'quit' | 'send_now' | undefined }
   /** A quit that keeps no turns: stop every turn the host runs, then say `stopped-all`. */
   | { t: 'stop-all'; reason: 'quit' }
   /** A turn of the thread runs in the app: let its external agent go, if idle. */
@@ -396,7 +401,11 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       .optional(),
   }),
   z.object({ t: z.literal('attach'), threadPrompts: z.boolean().optional() }),
-  z.object({ t: z.literal('stop'), threadId: id, reason: z.literal('quit').optional() }),
+  z.object({
+    t: z.literal('stop'),
+    threadId: id,
+    reason: z.enum(['quit', 'send_now']).optional(),
+  }),
   z.object({ t: z.literal('release-agent'), id, threadId: id }),
   z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
   z.object({ t: z.literal('stop-all'), reason: z.literal('quit') }),

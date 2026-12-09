@@ -667,11 +667,15 @@ export class TurnHostLink {
    * Stop a thread's turn in the host, and a turn its agent there started on
    * its own. Whether a host was on the line to be told.
    */
-  stop(threadId: string): boolean {
+  stop(threadId: string, reason?: 'send_now'): boolean {
     // Any host on the line, whatever its version: a retiring one may still run
-    // a turn its agent started itself.
+    // a turn its agent started itself. Only a host of this build knows send-now.
     if (this.connection === null) return false
-    this.send({ t: 'stop', threadId })
+    this.send(
+      reason !== undefined && this.ready
+        ? { t: 'stop', threadId, reason }
+        : { t: 'stop', threadId },
+    )
     return true
   }
 
@@ -723,7 +727,12 @@ export class TurnHostLink {
         // `attach` asks for the snapshots again; the host sends them for every
         // thread it runs, and the follower keeps only its own.
         if (message.t === 'attach') this.send(this.attachMessage())
-        else this.send({ t: 'stop', threadId })
+        else
+          this.send(
+            message.reason === undefined
+              ? { t: 'stop', threadId }
+              : { t: 'stop', threadId, reason: message.reason },
+          )
       },
       close: (): void => {
         set.delete(subscriber)
