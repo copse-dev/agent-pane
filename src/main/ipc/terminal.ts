@@ -3,7 +3,11 @@ import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import {
+  unsandboxedHostApprovals,
+  unsandboxedTerminalConfirmation,
+} from '../services/high-risk-confirmations.ts'
 import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
 import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
 import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
@@ -132,14 +136,24 @@ export function initTerminal(win: BrowserWindow): () => void {
     return runWithRendererPromptTarget(event.sender, async () => {
       const projectRoot = getProjectRoot(meta.projectId)
       const explicitLocalRoot = meta.executionTarget === 'local' ? homedir() : null
-      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
-        confirmNativeAction(event.sender, {
-          title: 'Open an unsandboxed terminal?',
-          detail: warning
-            ? `Open a terminal in ${JSON.stringify(root)}? ${warning}`
-            : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
-          approveLabel: 'Open terminal',
-        })
+      // Asked in Copse's own window. A project terminal is asked once per
+      // folder per run, because an open terminal already takes typed input. An
+      // explicit local-home console, or any ask carrying a gate warning (such
+      // as a sandbox that failed to start), is asked for each launch and never
+      // answered from an earlier yes.
+      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> => {
+        const ask = (): Promise<boolean> =>
+          confirmHighRiskAction(
+            event.sender,
+            unsandboxedTerminalConfirmation(root, {
+              warning,
+              remembered: explicitLocalRoot === null && !warning,
+            }),
+          )
+        return explicitLocalRoot !== null || warning
+          ? ask()
+          : unsandboxedHostApprovals.confirm('terminal', root, ask)
+      }
       const { execution, confined } = await authorizeTerminalOpening(
         { projectRoot, explicitLocalRoot },
         {

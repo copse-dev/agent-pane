@@ -123,15 +123,36 @@ function diffLines(
   before: unknown,
   after: unknown,
   out: string[],
+  redactAcpEnvironment: boolean,
 ): void {
   if (sameValue(before, after) || isProbeCachePath(key, path)) return
   const label = formatPath(key, path)
   const afterRecord = asRecord(after)
   const beforeRecord = before === undefined ? {} : asRecord(before)
+  // The separate high-risk confirmation already shows a masked environment
+  // preview. The aggregate row names the changed entries, never their values.
+  if (
+    redactAcpEnvironment &&
+    key === 'registeredAcpAgents' &&
+    typeof path[0] === 'object' &&
+    path[1] === 'env' &&
+    (path.length > 2 || !afterRecord || !beforeRecord)
+  ) {
+    const hidden = (value: unknown): string => (value === undefined ? '(unset)' : '(hidden)')
+    out.push(`${label}: ${hidden(before)} → ${hidden(after)}`)
+    return
+  }
   if (afterRecord && beforeRecord) {
     const fields = new Set([...Object.keys(beforeRecord), ...Object.keys(afterRecord)])
     for (const field of [...fields].sort()) {
-      diffLines(key, [...path, field], beforeRecord[field], afterRecord[field], out)
+      diffLines(
+        key,
+        [...path, field],
+        beforeRecord[field],
+        afterRecord[field],
+        out,
+        redactAcpEnvironment,
+      )
     }
     return
   }
@@ -142,12 +163,12 @@ function diffLines(
     const next = new Map(afterList.map((item) => [item.id, item]))
     for (const [id, item] of prev) {
       if (!next.has(id)) out.push(`${label}: removed ${show(id)}`)
-      else diffLines(key, [...path, { id }], item, next.get(id), out)
+      else diffLines(key, [...path, { id }], item, next.get(id), out, redactAcpEnvironment)
     }
     for (const [id, item] of next) {
       if (prev.has(id)) continue
       out.push(`${label}: added ${show(id)}`)
-      diffLines(key, [...path, { id }], {}, item, out)
+      diffLines(key, [...path, { id }], {}, item, out, redactAcpEnvironment)
     }
     const prevOrder = [...prev.keys()].filter((id) => next.has(id))
     const nextOrder = [...next.keys()].filter((id) => prev.has(id))
@@ -207,15 +228,25 @@ function diffLines(
  * whole value used to be dumped, which made a one-field edit of an ACP agent
  * (with its cached model list) taller than the screen.
  */
+/** One line per changed field, as the ordinary settings confirmation lists them. */
+export function settingsChangeLines(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown = () => undefined,
+  options: { redactAcpEnvironment?: boolean } = {},
+): string[] {
+  const lines: string[] = []
+  for (const [key, value] of Object.entries(changes).sort(([a], [b]) => a.localeCompare(b))) {
+    if (value === undefined || PRESENTATION_SETTINGS.has(key)) continue
+    diffLines(key, [], current(key), value, lines, options.redactAcpEnvironment === true)
+  }
+  return lines
+}
+
 export function settingsConsentDetail(
   changes: Record<string, unknown>,
   current: (key: string) => unknown = () => undefined,
 ): string | null {
-  const lines: string[] = []
-  for (const [key, value] of Object.entries(changes).sort(([a], [b]) => a.localeCompare(b))) {
-    if (value === undefined || PRESENTATION_SETTINGS.has(key)) continue
-    diffLines(key, [], current(key), value, lines)
-  }
+  const lines = settingsChangeLines(changes, current)
   if (lines.length === 0) return null
   const detail = `Allow these Copse setting changes?\n\n${lines.join('\n')}`
   if (nativeConfirmationPages(detail).length > 3) {
