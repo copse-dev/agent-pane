@@ -441,6 +441,32 @@ describe('confirmSettingsWrite', () => {
     assert.match(shown[1] ?? '', /customInstructions: "Concurrent update" → "Review each change"/)
   })
 
+  for (const settles of [true, false]) {
+    it(`after the third Settings decision, ${settles ? 'allows the reviewed snapshot' : 'denies a newer snapshot'}`, async () => {
+      let instructions = 'Stored revision 0'
+      const reviewed: string[] = []
+      const allowed = await confirmSettingsWrite(
+        { mcpAutoAllowReadOnly: true, customInstructions: 'Proposed instructions' },
+        (key) => (key === 'customInstructions' ? instructions : undefined),
+        {
+          window: (confirmation) => {
+            reviewed.push(confirmation.rows.map((row) => row.value).join('\n'))
+            if (reviewed.length < 3 || !settles) {
+              instructions = `Stored revision ${String(reviewed.length)}`
+            }
+            return Promise.resolve(true)
+          },
+          native: () => Promise.reject(new Error('unexpected second prompt')),
+        },
+      )
+      assert.equal(allowed, settles)
+      assert.equal(reviewed.length, 3)
+      for (const [index, snapshot] of reviewed.entries()) {
+        assert.ok(snapshot.includes(`"Stored revision ${String(index)}" → "Proposed instructions"`))
+      }
+    })
+  }
+
   it('stops at a declined window without the native question', async () => {
     let nativeAsked = false
     const allowed = await confirmSettingsWrite(changes, () => undefined, {

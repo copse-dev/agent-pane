@@ -13,7 +13,7 @@ const exec = promisify(execFile)
 const electron = `
   import { EventEmitter } from 'node:events'
   let id = 0
-  export const fixture = { children: [], native: [], failLoad: false }
+  export const fixture = { children: [], native: [], failLoad: false, handlers: new Map() }
   export class BrowserWindow extends EventEmitter {
     static fromWebContents(sender) { return sender.owner }
     constructor(options = {}) {
@@ -21,7 +21,7 @@ const electron = `
       this.visible = options.show !== false
       this.destroyed = false
       this.webContents = Object.assign(new EventEmitter(), {
-        id: ++id, owner: this,
+        id: ++id, owner: this, mainFrame: {},
         session: { webRequest: { onBeforeRequest() {} } },
         setWindowOpenHandler() {}, send() {},
       })
@@ -30,6 +30,7 @@ const electron = `
     isDestroyed() { return this.destroyed }
     isVisible() { return this.visible }
     show() { this.visible = true }
+    setContentSize() {}
     loadFile() {
       if (fixture.failLoad) {
         fixture.failLoad = false
@@ -48,7 +49,7 @@ const electron = `
   export const dialog = {
     showMessageBox() { return new Promise(resolve => fixture.native.push(resolve)) }
   }
-  export const ipcMain = { handle() {} }
+  export const ipcMain = { handle(channel, handler) { fixture.handlers.set(channel, handler) } }
 `
 
 const preamble = `
@@ -57,6 +58,7 @@ const preamble = `
   import { confirmHighRiskAction } from './src/main/windows/high-risk-confirm.ts'
   import { confirmNativeAction } from './src/main/services/native-human-confirmation.ts'
   import { setImmediate } from 'node:timers/promises'
+  import { HIGH_RISK_CONFIRM_SETTLE_MS } from './src/shared/high-risk-confirm.ts'
   const owner = new BrowserWindow()
   const sender = owner.webContents
   const compact = { title: 'Test review?', summary: 'Fixture', rows: [], approveLabel: 'Apply' }
@@ -127,6 +129,30 @@ it('denies and disposes a compact window when its page cannot load', async () =>
       fixture.children[1].destroy()
       assert.equal(await next, false)
       assert.equal(owner.listenerCount('closed'), 0)
+    })().catch(error => { console.error(error); process.exitCode = 1 })
+  `)
+})
+
+it('only honours a visible compact window after its layout has settled', async () => {
+  await probe(`
+    void (async () => {
+      let now = 10
+      Object.defineProperty(globalThis, 'performance', { value: { now: () => now } })
+      for (const phase of ['not laid out', 'not settled', 'hidden', 'ready']) {
+        const answer = confirmHighRiskAction(sender, compact)
+        await setImmediate()
+        const child = fixture.children.at(-1)
+        assert.ok(child.isVisible(), phase)
+        const event = { sender: child.webContents, senderFrame: child.webContents.mainFrame }
+        if (phase !== 'not laid out') {
+          fixture.handlers.get('high-risk-confirm:resize')(event, 240)
+          now += HIGH_RISK_CONFIRM_SETTLE_MS - (phase === 'not settled' ? 1 : 0)
+        }
+        if (phase === 'hidden') child.visible = false
+        fixture.handlers.get('high-risk-confirm:answer')(event, true)
+        assert.equal(await answer, phase === 'ready', phase)
+        assert.ok(child.isDestroyed(), phase)
+      }
     })().catch(error => { console.error(error); process.exitCode = 1 })
   `)
 })
