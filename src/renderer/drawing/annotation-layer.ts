@@ -423,13 +423,15 @@ export function mountAnnotationLayer(
    */
   const fitStrip = (): void => {
     if (!strip || !sendBtn || !active) return
+    delete strip.dataset['compactFit']
     for (const layout of STRIP_LAYOUTS) {
       strip.dataset['send'] = layout.send
       strip.dataset['shapes'] = layout.shapes
       strip.dataset['spacing'] = layout.spacing
       sendBtn.textContent = layout.send === 'long' ? sendLabel : compactSendLabel
-      if (strip.scrollWidth <= strip.clientWidth) break
+      if (strip.scrollWidth <= strip.clientWidth) return
     }
+    strip.dataset['compactFit'] = 'true'
   }
 
   /** The button that stands for the current tool in the layout on screen. */

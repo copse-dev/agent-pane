@@ -1,6 +1,6 @@
 {
   "name": "copse-panel",
-  "version": "0.1.0-beta.17",
+  "version": "0.1.0-beta.19",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "Jonathan Kingston",
@@ -26,6 +26,7 @@
     "build:servo": "node scripts/build.mts --servo",
     "servo": "node scripts/run-servo.mts",
     "smoke:tauri-sidecar": "node scripts/smoke-sidecar.mts",
+    "smoke:shell-confirm": "node scripts/smoke-shell-confirm.mts",
     "perf:compare": "node scripts/perf-compare.mts",
     "build:release": "COPSE_RELEASE=1 node scripts/build.mts",
     "generate:icon": "node scripts/generate-icon.mts",
@@ -104,6 +105,7 @@
     "test:e2e:coordination": "node scripts/run-e2e.mts wdio.conf.ts --spec tests/e2e/agent-coordination.e2e.ts",
     "test:demo": "node scripts/run-demo.mts",
     "test:e2e:ci": "node scripts/run-e2e.mts wdio.ci.conf.ts",
+    "test:e2e:shell": "node scripts/run-e2e.mts wdio.shell.conf.ts",
     "test:e2e:agent-eval": "node scripts/run-e2e.mts wdio.eval.conf.ts",
     "test:e2e:quarantine": "node scripts/run-e2e.mts wdio.quarantine.conf.ts",
     "eval:autonomy": "node scripts/run-autonomy-container.mts",

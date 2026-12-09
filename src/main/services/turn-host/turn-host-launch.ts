@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
+  canRequestApproval,
   requestApproval,
   runWithApprovalOwner,
   type ApprovalRequest,
@@ -23,6 +24,13 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
 import { releaseIdleAcpSession } from '../acp/acp-session-pool.ts'
 import { appInference } from './app-inference.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
+import {
+  grantThreadAccess,
+  threadAccessFromCause,
+  threadAccessRequest,
+  threadAccessRevision,
+  type ThreadAccess,
+} from '../security/thread-access.ts'
 import {
   namesOwners,
   refusesHostChange,
@@ -54,6 +62,50 @@ import {
  * until the link reports ready.
  */
 
+/** Whether turns run in the profile's turn host rather than in the app's main process. */
+export const TURNS_RUN_IN_HOST_SETTING = 'turnsRunInHost'
+/**
+ * Off by default until host turns can use the browser tools, canvas and
+ * native steering (`docs/plans/local-turn-worker.md`, H6). Only a profile that
+ * saved the switch has the setting at all (Settings saves the fields a user
+ * changed), so one that never touched it gets this default and one that did
+ * keeps its choice.
+ */
+export const TURNS_RUN_IN_HOST_DEFAULT = false
+
+/** Whether this app sends its turns to the turn host. */
+export function turnsRunInHost(read: (key: string, fallback: boolean) => unknown): boolean {
+  return read(TURNS_RUN_IN_HOST_SETTING, TURNS_RUN_IN_HOST_DEFAULT) === true
+}
+
+/**
+ * Whether an SSH project's turns go to a worker on its host
+ * (`harness-worker-roadmap.md`, R3): a switch of its own, off unless turned
+ * on, so the default for this computer's host never installs a worker on
+ * every SSH host, where background commands do not run yet.
+ */
+export const SSH_TURNS_RUN_ON_HOST_SETTING = 'sshTurnsRunOnHost'
+
+/**
+ * Give SSH workers their own switch once, at launch, and say whether it is
+ * on, without waiting for the write. Before, one switch, saved on, also sent
+ * SSH projects' turns to their hosts: a profile that saved it on keeps that,
+ * any other starts with it off. A profile without the setting gets it saved
+ * either way: left unsaved, a later save of the local switch would read as
+ * that old meaning at the next launch.
+ */
+export function settleSshTurnsSetting(
+  read: (key: string, fallback: null) => unknown,
+  write: (key: string, value: boolean) => Promise<void>,
+  onError: (error: unknown) => void,
+): boolean {
+  const saved = read(SSH_TURNS_RUN_ON_HOST_SETTING, null)
+  if (typeof saved === 'boolean') return saved
+  const on = read(TURNS_RUN_IN_HOST_SETTING, null) === true
+  write(SSH_TURNS_RUN_ON_HOST_SETTING, on).catch(onError)
+  return on
+}
+
 type Spawn = (
   command: string,
   args: readonly string[],
@@ -74,6 +126,10 @@ export interface TurnHostLaunchDependencies {
   onThreadTaken: (projectId: string, threadId: string) => void
   /** Paint a host turn's live command output into the window's terminal pane. */
   onShellOutput?: (chunk: string, taskId: string | null) => void
+  /** The host's background tasks, for the Background tasks control (`host-task-mirror.ts`). */
+  onHostTasks?: TurnHostLinkDependencies['onHostTasks']
+  onHostTask?: TurnHostLinkDependencies['onHostTask']
+  onHostTasksLost?: TurnHostLinkDependencies['onHostTasksLost']
   onInstructionActivation?: (projectKey: string, threadId: string, names: string[]) => void
   sendThreadPrompt?: TurnHostLinkDependencies['sendThreadPrompt']
   callTaskSupervisor?: TurnHostLinkDependencies['callTaskSupervisor']
@@ -127,7 +183,10 @@ export async function settleInterrupted(projectId: string, threadId: string): Pr
 /** The link to the profile's host, wired to its stores. */
 export function createTurnHostLink(
   deps: TurnHostLaunchDependencies,
-  /** A host elsewhere (an SSH host's worker) replaces how it is reached. */
+  /**
+   * A host elsewhere (an SSH host's worker) replaces how it is reached; a
+   * client-only app's link never places a turn in the app.
+   */
   elsewhere: Partial<
     Pick<
       TurnHostLinkDependencies,
@@ -138,7 +197,11 @@ export function createTurnHostLink(
       | 'applyStoreWrite'
       | 'sendThreadPrompt'
       | 'callTaskSupervisor'
+      | 'onHostTasks'
+      | 'onHostTask'
+      | 'onHostTasksLost'
       | 'askSsh'
+      | 'clientOnly'
     >
   > & {
     /**
@@ -152,16 +215,18 @@ export function createTurnHostLink(
   const { admits, ...replaced } = elsewhere
   const linkDeps: TurnHostLinkDependencies = {
     version: deps.appVersion,
-    connect: (onMessage, onClose) => connectTurnHost(socketPath, onMessage, onClose),
+    connect: (onMessage, onClose, onFailed) =>
+      connectTurnHost(socketPath, onMessage, onClose, onFailed),
     readRecord: (projectId, threadId) =>
       readHostDispatchRecord(threadDirectoryPath(projectId, threadId)),
     isAlive: isPidAlive,
     settleUncertain: settleInterrupted,
     // Filed under the host turn's thread, so it shows on that thread and on
     // the user's other devices as an in-process turn's prompt does.
-    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> => {
-      return askHostTurnApproval({ projectId, threadId }, request, signal)
-    },
+    askUser: async ({ projectId, threadId, request }, signal): Promise<HostApprovalAnswer> =>
+      canRequestApproval()
+        ? askHostTurnApproval({ projectId, threadId }, request, signal)
+        : hostApprovalAnswerHere(null),
     // The window's question dialog, filed under the host turn's thread.
     // With no window to ask, or one that closed before an answer, the host
     // keeps the question for the next window rather than taking blanks.
@@ -186,6 +251,9 @@ export function createTurnHostLink(
     infer: appInference,
     redact: (text) => redactSecrets(text, knownSecrets()),
     ...(deps.onShellOutput ? { onShellOutput: deps.onShellOutput } : {}),
+    ...(deps.onHostTasks ? { onHostTasks: deps.onHostTasks } : {}),
+    ...(deps.onHostTask ? { onHostTask: deps.onHostTask } : {}),
+    ...(deps.onHostTasksLost ? { onHostTasksLost: deps.onHostTasksLost } : {}),
     ...(deps.onInstructionActivation
       ? { onInstructionActivation: deps.onInstructionActivation }
       : {}),
@@ -219,6 +287,19 @@ export async function connectOrStartTurnHost(
   }
   deps.log('[turn-host] the host did not answer; turns run in the app')
   return false
+}
+
+/**
+ * The host's answer from this app: null when no window could ask. Nobody here
+ * answered then, nor when the prompt settled with no one to answer it (as a
+ * quit tears the dialog down, a repeat of the prompt can settle that way): the
+ * approval stays with the host, for a phone or the next app, rather than being
+ * denied for want of a dialog.
+ */
+export function hostApprovalAnswerHere(response: ApprovalResponse | null): HostApprovalAnswer {
+  if (response === null || response.resolution === 'unavailable')
+    return { approved: false, remember: false, resolution: 'window-closed' }
+  return hostApprovalAnswer(response)
 }
 
 /**
@@ -261,14 +342,50 @@ function keepsChatGrant(request: ApprovalRequest): boolean {
   return request.cause === 'shell-read-outside-project'
 }
 
-/** Ask the window a host turn's approval, as the host gets it back. */
+/**
+ * Ask the window a host turn's approval, as the host gets it back. Access to
+ * other threads is granted here, where the user answered: the host's own
+ * write of the grant is refused like any other. The dialog then shows this
+ * app's wording for that access, not the host's, so the grant saved is the
+ * one the user read.
+ */
 export async function askHostTurnApproval(
   owner: { projectId: string; threadId: string },
   request: ApprovalRequest,
   signal: AbortSignal,
 ): Promise<HostApprovalAnswer> {
+  const access = threadAccessFromCause(request.cause)
+  if (access !== null) return askHostThreadAccess(owner, access, request, signal)
   const answer = await askForHost(owner, asHostTurnAsks(request), signal)
-  return hostApprovalAnswer({ ...answer, remember: keepsChatGrant(request) && answer.remember })
+  return hostApprovalAnswerHere({
+    ...answer,
+    remember: keepsChatGrant(request) && answer.remember,
+  })
+}
+
+/**
+ * A host turn asks for another thread's access. The dialog is the app's own,
+ * built as {@link ensureThreadAccess} builds it, with nothing of the host's
+ * text, and the grant is saved here only for the user's own Allow.
+ */
+async function askHostThreadAccess(
+  owner: { projectId: string; threadId: string },
+  access: ThreadAccess,
+  request: ApprovalRequest,
+  signal: AbortSignal,
+): Promise<HostApprovalAnswer> {
+  const revision = threadAccessRevision(owner.threadId, access)
+  const asked: ApprovalRequest = {
+    ...threadAccessRequest(access),
+    ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
+  }
+  const answer = await askForHost(owner, asked, signal)
+  const allowed =
+    answer.approved &&
+    (answer.resolution ?? 'user') === 'user' &&
+    !signal.aborted &&
+    (await grantThreadAccess(owner.threadId, access, revision))
+  return hostApprovalAnswerHere({ ...answer, approved: allowed, remember: false })
 }
 
 /** What of the window's answer goes back to the host, which logs it. */

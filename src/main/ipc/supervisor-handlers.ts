@@ -8,7 +8,27 @@ import {
   supervisorTaskArgs,
 } from './supervisor-handler-args.ts'
 import { getTaskSupervisor } from '../services/supervisor/task-supervisor.ts'
-import { createSupervisedTaskClient } from '../services/supervisor/task-client.ts'
+import { createSupervisedTaskClient, taskSummary } from '../services/supervisor/task-client.ts'
+import { hostTaskMirror } from '../services/supervisor/host-task-mirror.ts'
+import type { SupervisedTaskSummary } from '@shared/types/supervised-task.ts'
+
+/**
+ * One of the turn host's tasks, for the thread that asks: the host records
+ * them (`host-task-mirror.ts`), and the window shows them beside the app's.
+ */
+function hostTask(projectId: string, threadId: string, taskId: string): boolean {
+  return hostTaskMirror()?.get(projectId, taskId)?.threadId === threadId
+}
+
+/** Cancel or retry a task of the host's, as the summary the window reads. */
+async function hostTaskOp(
+  op: 'cancel' | 'retry',
+  projectId: string,
+  taskId: string,
+): Promise<{ task: SupervisedTaskSummary | null }> {
+  const task = (await hostTaskMirror()?.op(op, projectId, taskId)) ?? null
+  return { task: task ? taskSummary(task) : null }
+}
 
 export function registerSupervisorHandlers(win: BrowserWindow): void {
   defineHandler(win, 'supervisor:list', supervisorListArgs, async (projectId) => {
@@ -22,9 +42,10 @@ export function registerSupervisorHandlers(win: BrowserWindow): void {
         createSupervisedTaskClient(supervisor, { projectId, threadId }).list(),
       ),
     )
-    const tasks = results
-      .flatMap((result) => result.tasks)
-      .filter((task) => task.state !== 'completed' && task.state !== 'cancelled')
+    const tasks = [
+      ...results.flatMap((result) => result.tasks),
+      ...(hostTaskMirror()?.list(projectId).map(taskSummary) ?? []),
+    ].filter((task) => task.state !== 'completed' && task.state !== 'cancelled')
     return { tasks }
   })
   defineHandler(
@@ -35,7 +56,7 @@ export function registerSupervisorHandlers(win: BrowserWindow): void {
       const supervisor = getTaskSupervisor()
       await supervisor.start()
       const task = supervisor.get(projectId, taskId)
-      if (!task) return { task: null }
+      if (!task) return hostTaskOp('cancel', projectId, taskId)
       return createSupervisedTaskClient(supervisor, task).cancel(taskId)
     },
     { errors: 'per-argument' },
@@ -44,8 +65,13 @@ export function registerSupervisorHandlers(win: BrowserWindow): void {
     win,
     'supervisor:get',
     supervisorTaskArgs,
-    (projectId, threadId, taskId) =>
-      createSupervisedTaskClient(getTaskSupervisor(), { projectId, threadId }).get(taskId),
+    async (projectId, threadId, taskId) => {
+      if (hostTask(projectId, threadId, taskId)) {
+        const task = hostTaskMirror()?.get(projectId, taskId)
+        return { task: task ? taskSummary(task) : null }
+      }
+      return createSupervisedTaskClient(getTaskSupervisor(), { projectId, threadId }).get(taskId)
+    },
     { errors: 'per-argument' },
   )
   // A command card's "Logs" (#3956): one task's retained output, scoped to the
@@ -61,7 +87,9 @@ export function registerSupervisorHandlers(win: BrowserWindow): void {
     'supervisor:resume',
     supervisorTaskArgs,
     (projectId, threadId, taskId) =>
-      createSupervisedTaskClient(getTaskSupervisor(), { projectId, threadId }).resume(taskId),
+      hostTask(projectId, threadId, taskId)
+        ? hostTaskOp('retry', projectId, taskId)
+        : createSupervisedTaskClient(getTaskSupervisor(), { projectId, threadId }).resume(taskId),
     { errors: 'per-argument' },
   )
 }

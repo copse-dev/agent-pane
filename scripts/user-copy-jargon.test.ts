@@ -336,7 +336,19 @@ const ALLOWED: readonly Allowance[] = [
     reason: REASON.mcpTransport,
   },
   {
+    file: 'src/main/services/copse-machines/machine-watchdog-script.ts',
+    term: 'stdio',
+    count: 1,
+    reason: REASON.embeddedLauncher,
+  },
+  {
     file: 'src/main/services/mcp/project-mcp-launcher.ts',
+    term: 'stdio',
+    count: 1,
+    reason: REASON.embeddedLauncher,
+  },
+  {
+    file: 'src/main/services/ssh-worker/thread-checkout-carry.ts',
     term: 'stdio',
     count: 1,
     reason: REASON.embeddedLauncher,

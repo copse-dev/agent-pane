@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import { createStore } from '@shared/store/store.ts'
 import type { SettingsUpdate } from '@shared/settings-contract.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
+import { KNOWN_ACP_AGENTS } from '@shared/acp-known-agents.ts'
 import type { CursorRuleSummary } from '@shared/types/cursor-rules.ts'
 import {
   mountSettingsDialog,
@@ -239,6 +240,65 @@ it('refreshes machines only while their settings section remains open and mounte
   dialog.remove()
   t.mock.timers.tick(6000)
   assert.equal(calls, 4)
+})
+
+it('reopens Settings with the last live connection check and does not reopen agents', async () => {
+  document.body.innerHTML = ''
+  const base = createFakeApi()
+  const agent = KNOWN_ACP_AGENTS.find((candidate) => candidate.id === 'codex-acp')
+  assert.ok(agent)
+  let checks = 0
+  mountSettingsDialog(createStore(), {
+    ...base,
+    settings: {
+      ...base.settings,
+      get: async (key) =>
+        key === 'registeredAcpAgents'
+          ? [{ id: agent.id, title: agent.title, command: agent.command, enabled: true }]
+          : await base.settings.get(key),
+    },
+    acp: {
+      ...base.acp,
+      detectAgents: async () => [
+        { ...agent, installed: true, running: false, path: '/fake/bin/codex-acp' },
+      ],
+      authStatus: async () => [{ id: agent.id, state: 'signed-in' }],
+      probeAgent: async () => {
+        checks += 1
+        return { models: null, modes: null }
+      },
+    },
+  })
+  const dialog = qsRequired<HTMLDialogElement>(document, '#settings-dialog')
+  shimModal(dialog)
+  const settled = async (): Promise<void> => {
+    for (let i = 0; i < 5; i += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+  }
+  const row = (): HTMLElement => qsRequired(dialog, '.acp-row[data-agent="codex-acp"]')
+  const chip = (): string | null => qsRequired(row(), '.acp-row-chip').textContent
+
+  openSettingsDialog('general')
+  await settled()
+  assert.equal(chip(), 'Signed in')
+  assert.equal(checks, 0)
+  const action = [...row().querySelectorAll('button')].find(
+    (b) => b.textContent === 'Check connection',
+  )
+  assert.ok(action)
+  action.click()
+  await settled()
+  assert.equal(chip(), 'Ready')
+
+  closeSettingsDialog()
+  dialog.dispatchEvent(new Event('close'))
+  openSettingsDialog('general')
+  await settled()
+  assert.equal(chip(), 'Ready')
+  assert.equal(checks, 1, 'reopening Settings does not prompt or start another agent session')
+  closeSettingsDialog()
+  dialog.dispatchEvent(new Event('close'))
 })
 
 describe('accent colour', () => {

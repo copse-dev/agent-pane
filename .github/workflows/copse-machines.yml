@@ -1,0 +1,104 @@
+name: Copse machines (Docker)
+
+# A Copse machine (docs/plans/harness-worker-roadmap.md, R8) needs a real Docker daemon and
+# OpenSSH, so its integration test is opt-in (`COPSE_MACHINE_E2E`) and the main `CI` workflow's
+# unit tier skips it. This workflow runs it on a hosted runner, where both are preinstalled and
+# the image build can reach Debian's mirrors.
+#
+# ADVISORY, not part of the `CI Passed` aggregate, like the thread-container workflow.
+on:
+  pull_request:
+    paths:
+      - 'src/main/services/copse-machines/**'
+      - 'src/main/services/ssh-workspace/openssh-transport.ts'
+      - 'src/main/services/ssh-worker/**'
+      - 'src/main/services/turn-host/**'
+      - 'src/main/services/interrupted-turn-resume.ts'
+      # The exit gate's continuation is wired here.
+      - 'src/main/index.ts'
+      - 'tests/e2e/copse-machine-exit-gate.e2e.ts'
+      - 'tests/e2e/thread-hand-off-exit-gate.e2e.ts'
+      - 'tests/e2e/helpers/copse-machine.ts'
+      - 'src/main/ipc/copse-machines-handlers.ts'
+      # The hand-off exit gate drives the thread menu, the footer chip and its toasts.
+      - 'src/renderer/views/input-bar.ts'
+      - 'src/renderer/views/projects-pane.ts'
+      - 'src/preload/index.ts'
+      - 'src/renderer/views/thread-machine-placement.ts'
+      - 'src/main/services/agent-dispatcher.ts'
+      - 'src/main/services/security/git-invocation.ts'
+      - 'src/main/services/worktree-manager.ts'
+      - 'src/shared/thread-movable.ts'
+      - 'src/shared/copse-machines.ts'
+      - 'src/renderer/views/setup/copse-machines-section.ts'
+      - '.github/workflows/copse-machines.yml'
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copse-machines-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker:
+    name: Copse machine on Docker
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    # A cold run builds the machine image (15 minute cap inside the test).
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Run the Copse machine integration test
+        env:
+          COPSE_MACHINE_E2E: '1'
+        run: npm test -- src/main/services/copse-machines/docker-machines.integration.test.ts
+
+  exit-gate:
+    name: Copse machine exit gate
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    # A cold run builds the machine image, then launches the app three times;
+    # the hand-off gate reuses the image, starts two machines and relaunches
+    # the app five times.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Same provisioning as the e2e job: ASRT needs bubblewrap and socat, and
+      # Electron's sandbox needs unprivileged user namespaces.
+      - name: Install Linux sandbox dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap socat xvfb
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: npm run build
+      # Kept out of the main e2e shards (wdio.ci.conf.ts) for its length.
+      - name: A turn on a Copse machine through kills and a worker restart
+        run: npm run test:e2e -- --spec tests/e2e/copse-machine-exit-gate.e2e.ts
+      - name: A thread moved to a Copse machine and back
+        if: success() || failure()
+        # Docker is expected here: the gate fails rather than skips without it.
+        env:
+          COPSE_MACHINE_E2E: '1'
+        run: npm run test:e2e -- --spec tests/e2e/thread-hand-off-exit-gate.e2e.ts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: copse-machine-exit-gate
+          path: |
+            e2e-failure-artifacts/
+            tests/e2e/screenshots/
+          retention-days: 7

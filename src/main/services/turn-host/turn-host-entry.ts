@@ -24,6 +24,7 @@
  * profile; 1 it could not start.
  */
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
+import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { hostname } from 'node:os'
@@ -34,6 +35,8 @@ import { installReadOnlyProfile } from '../turn-worker/worker-profile.ts'
 import { quietWorkerEnvironment } from '../turn-worker/worker-environment.ts'
 import { connectTurnHost, turnHostSocketPath } from './turn-host-protocol.ts'
 import type { TurnHost, TurnHostDependencies } from './turn-host.ts'
+import type { HostPhoneDecisions } from './host-approvals.ts'
+import type { MobilePlanReview } from '../../../shared/mobile-chat.ts'
 import {
   copseAppOpen,
   HostSchedules,
@@ -45,6 +48,8 @@ import {
   MOBILE_CONNECTED_WHILE_CLOSED_SETTING,
   mobileServedAfterQuit,
 } from './host-mobile.ts'
+import { HostPhoneMessages, NewThreadRefused, type ThreadRefusal } from './host-phone-messages.ts'
+import { fallbackThreadTitle } from '../../../shared/thread-title.ts'
 import { HostInferenceRelay } from './host-inference-relay.ts'
 import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
 import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
@@ -152,6 +157,10 @@ async function serveProfile(
   // turn asks here, and the turn's handler puts the question to the window.
   initSshAskpassServer(join(userDataPath, 'turn-host'))
   const runtime = await bootWorkerRuntime(log)
+  // Its turns' background tasks are recorded here, apart from the app's
+  // (desktop-shell-client.md, step 2), before anything asks for the supervisor.
+  const { useTurnHostTaskStore } = await import('../supervisor/task-supervisor.ts')
+  useTurnHostTaskStore()
   const [
     { getWorkspaceRoot, rereadPersistedWorkspaceRoot },
     { initSkillsRegistry },
@@ -229,11 +238,19 @@ async function serveProfile(
     // signed in there, found or installed as the app finds it over SSH.
     capabilities: (): ReturnType<typeof turnHostCapabilities> =>
       turnHostCapabilities({ externalAgents: true }),
-    ...(relay === undefined ? {} : { inferenceRelay: relay }),
+    ...(relay === undefined
+      ? {}
+      : {
+          inferenceRelay: relay,
+          // An SSH host's turns keep their commands in the foreground for now.
+          backgroundCommandsRefused:
+            'Background commands do not run on an SSH host yet, so this one was stopped. Run it in the foreground instead.',
+        }),
     onIdle: (): void => {
       done.resolve(undefined)
     },
     pendingStoreWrites: pending,
+    phoneDecisions: await phoneDecisions(),
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()
@@ -245,6 +262,7 @@ async function serveProfile(
     releaseAgent: releaseIdleAcpSession,
     agentsBusy: anyActiveAcpTurn,
     holdsUp: (): boolean => schedules?.holdsUp() === true || mobile?.holdsUp() === true,
+    pendingWork: (): boolean => phoneMessages?.pending === true,
     handedBack: async (): Promise<void> => {
       await Promise.all([schedules?.settled(), mobile?.handBack()])
     },
@@ -265,14 +283,23 @@ async function serveProfile(
   forward = (store, changes): void => {
     host.storeWrite(store, changes)
   }
-  // Background commands: their task records are the app's (H7); their
-  // completion wakes run here, where the command's turn ran.
-  const [{ installBackgroundProcessSupervisor }, { setBackgroundCompletionWakeHandler }] =
-    await Promise.all([
-      import('../exec/supervised-background-process.ts'),
-      import('../exec/background-completion-wake.ts'),
-    ])
-  installBackgroundProcessSupervisor(host.tasks)
+  // Background commands: their handles, task records and completion wakes
+  // are all here, where the command's turn ran (desktop-shell-client.md,
+  // step 2); the app reads and cancels the tasks over the line.
+  const [
+    { installBackgroundProcessSupervisor },
+    { setBackgroundCompletionWakeHandler },
+    { setDiffAcceptanceHandler },
+  ] = await Promise.all([
+    import('../exec/supervised-background-process.ts'),
+    import('../exec/background-completion-wake.ts'),
+    import('../diff-acceptance-wake.ts'),
+  ])
+  installBackgroundProcessSupervisor(host.tasks.background)
+  // Tasks a host before this one left running: their commands went with it.
+  void host.tasks.start().catch((error: unknown) => {
+    log(`could not load the background tasks: ${String(error)}`)
+  })
   const { setLateCommandPhaseRecorder } = await import('../exec/command-phase.ts')
   setLateCommandPhaseRecorder((owner, toolCallId, phase) =>
     host.updateCommandPhase(owner, toolCallId, phase).catch((error: unknown) => {
@@ -280,9 +307,17 @@ async function serveProfile(
     }),
   )
   setBackgroundCompletionWakeHandler((request) => host.runWake(request))
+  // An edit a host turn staged, accepted in the window: its turn goes on here.
+  setDiffAcceptanceHandler({
+    waitForIdle: (owner) => host.waitForThreadIdle(owner.projectId, owner.threadId),
+    wake: (acceptance) => host.runDiffAcceptance(acceptance),
+  })
   // Prompts to other threads (a subthread start), which the app's window submits.
   const { setThreadPromptSender } = await import('../thread-prompts.ts')
-  setThreadPromptSender((command, signal) => host.threadPrompt(command, signal))
+  setThreadPromptSender(
+    (command, signal) => host.threadPrompt(command, signal),
+    () => host.threadPromptRefusal(),
+  )
   // Nested instruction activations, which the app's Settings → Sources shows.
   const { setNestedActivationSink } = await import('../project-instructions.ts')
   setNestedActivationSink((projectKey, threadId, names) => {
@@ -377,15 +412,218 @@ async function startSchedules(host: TurnHost, userDataPath: string): Promise<Hos
   return schedules
 }
 
+/** The registry the phone's Mobile Companion reads, served from here while no app is open (R7). */
+async function phoneDecisions(): Promise<HostPhoneDecisions> {
+  const [
+    { humanDecisions, humanDecisionActor, humanDecisionSource },
+    { trackPendingQuestions },
+    { recordDecision },
+  ] = await Promise.all([
+    import('../human-decisions.ts'),
+    import('../ask-user.ts'),
+    import('../security/decision-log-store.ts'),
+  ])
+  return {
+    decisions: humanDecisions,
+    trackQuestions: trackPendingQuestions,
+    // As the app's prompt logs a phone's answers (ask-user.ts).
+    questionsAnswered: (projectId, threadId, device): void => {
+      recordDecision({
+        projectId,
+        threadId,
+        kind: 'ask-user',
+        actor: humanDecisionActor(device),
+        verdict: 'approved',
+        subject: 'Answered agent questions',
+        source: humanDecisionSource(device),
+      })
+    },
+  }
+}
+
+/** Messages paired phones sent while the app is closed (R7 step 3), once Mobile Companion starts. */
+let phoneMessages: HostPhoneMessages | null = null
+
 /**
  * Serve the paired phones from here while no app is open and the user asked
  * for it (R7 step 1). The app's own listener takes over when it attaches.
  */
 async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMobile> {
-  const [{ getSetting }, { mobileCompanionEnabled, startHostMobileServer }] = await Promise.all([
+  const [
+    { getSetting },
+    { mobileCompanionEnabled, startHostMobileServer },
+    { defaultHostRemoteChatDependencies },
+    { admitReviewedMobilePlan, setMobileChatSubmitter },
+    {
+      createThreadWithResult,
+      deleteProjectThread,
+      getLatestThreadPlan,
+      getProjectThread,
+      getThreadMeta,
+      threadDirectoryPath,
+      updateMetaOrThrow,
+    },
+    { createHeadlessAutomationRun },
+    { loadThreadSelection },
+    { currentWriterLeaseOwner, readWriterLease },
+    { prepareThreadCheckout },
+  ] = await Promise.all([
     import('../storage/settings.ts'),
     import('../mobile/host-mobile-server.ts'),
+    import('../mobile/host-remote-chat.ts'),
+    import('../mobile/mobile-chat.ts'),
+    import('../thread-store.ts'),
+    import('../automations/headless-message-assembler.ts'),
+    import('../agent-dispatcher.ts'),
+    import('@copse/thread-store/writer-lease.ts'),
+    import('../thread-checkout-transaction.ts'),
   ])
+  // A message from the phone runs here as a turn the host holds, as a
+  // schedule's does; its approvals and questions go to the phone.
+  const refusal = async (
+    projectId: string,
+    threadId: string,
+    planReview: MobilePlanReview | undefined,
+  ): Promise<ThreadRefusal> => {
+    const meta = await getThreadMeta(projectId, threadId)
+    if (meta === null) return 'missing'
+    if (meta.archivedAt !== undefined) return 'archived'
+    // The plan the sender reviewed must still be the thread's, as the app checks it.
+    if (!admitReviewedMobilePlan(await getLatestThreadPlan(projectId, threadId), planReview).ok)
+      return 'plan-changed'
+    // A model this host can't run (a ChatGPT plan, a remote agent) waits for the desktop.
+    const chosen = (await loadThreadSelection(projectId, threadId))?.model
+    const model = chosen ?? defaultModel()
+    if (model !== undefined && host.cannotRunModel(model) !== null) return 'model-elsewhere'
+    return null
+  }
+  const defaultModel = (): string | undefined => {
+    const model = getSetting<unknown>('model', undefined)
+    return typeof model === 'string' ? model : undefined
+  }
+  // A blank thread gets its checkout before its first message, as the app's does.
+  const prepareBlankThread = async (
+    projectId: string,
+    threadId: string,
+    prompt: string,
+  ): Promise<void> => {
+    const thread = await getProjectThread(projectId, threadId)
+    if (thread?.worktreeChoice !== undefined || thread?.messages.length !== 0) return
+    await prepareThreadCheckout({
+      projectId,
+      threadId,
+      prompt,
+      choice: 'automatic',
+      ...(thread.model !== undefined ? { model: thread.model } : {}),
+    })
+  }
+  const messages = new HostPhoneMessages({
+    busy: (projectId, threadId): boolean => host.runsThread(projectId, threadId),
+    accepting: (): boolean => !host.isRetiring,
+    refusal,
+    startRefusal: (): ThreadRefusal => {
+      const model = defaultModel()
+      return model !== undefined && host.cannotRunModel(model) !== null ? 'model-elsewhere' : null
+    },
+    // A new chat from the phone, as the app's phone path makes one: its checkout
+    // is ready before the sender hears it was sent.
+    create: async (projectId, prompt): Promise<string> => {
+      const threadId = randomUUID()
+      const model = defaultModel()
+      const now = Date.now()
+      const created = await createThreadWithResult(projectId, {
+        id: threadId,
+        title: fallbackThreadTitle(prompt),
+        status: 'idle',
+        messages: [],
+        usage: { inputTokens: 0, outputTokens: 0 },
+        ...(model !== undefined ? { model } : {}),
+        createdAt: now,
+        updatedAt: now,
+      })
+      if (!created) throw new Error('the new thread already exists')
+      try {
+        await prepareBlankThread(projectId, threadId, prompt)
+      } catch (error) {
+        // The sender keeps the draft to send again: leave no empty thread behind.
+        await deleteProjectThread(projectId, threadId).catch(() => undefined)
+        throw new NewThreadRefused(error instanceof Error ? error.message : String(error))
+      }
+      return threadId
+    },
+    run: async (projectId, threadId, { text, image, planReview }): Promise<'ran' | 'busy'> => {
+      const run = createHeadlessAutomationRun(projectId, threadId)
+      // The chat's model and reasoning, as the renderer would send them. No
+      // execution mode: the chat's mode lives in the window, so a turn sent
+      // without it runs Copse managed, with Copse's approvals.
+      const selection = await loadThreadSelection(projectId, threadId)
+      const written = { started: false }
+      try {
+        const result = await host.runPhoneTurn(
+          {
+            projectId,
+            threadId,
+            payload: {
+              userContent:
+                image === undefined
+                  ? text
+                  : [
+                      { type: 'image', dataUrl: image },
+                      { type: 'text', text },
+                    ],
+              invokedSkills: [],
+              priorTodos: [],
+              ...selection,
+            },
+          },
+          run.host,
+          async (): Promise<boolean> => {
+            // A turn in another process (a turn worker after a quit, an app)
+            // holds the thread's writer lease: write nothing, and wait.
+            const lease = await readWriterLease(threadDirectoryPath(projectId, threadId), threadId)
+            if (lease !== null && lease.owner !== currentWriterLeaseOwner().id) return false
+            // Checked again now the thread is held: it may have changed while the message waited.
+            const refused = await refusal(projectId, threadId, planReview)
+            if (refused !== null) throw new Error(`the thread is ${refused}`)
+            // A blank thread gets its checkout first. The sender heard it was
+            // sent, so a failed checkout keeps the message and fails the turn.
+            try {
+              await prepareBlankThread(projectId, threadId, text)
+            } catch (error) {
+              written.started = true
+              await run.appendUserMessage(text, image === undefined ? undefined : [image])
+              throw error
+            }
+            written.started = true
+            await run.appendUserMessage(text, image === undefined ? undefined : [image])
+            await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
+            return true
+          },
+        )
+        if (result === 'busy') return 'busy'
+        await run.flush()
+        // A turn that failed without throwing still shows as failed.
+        await updateMetaOrThrow(projectId, threadId, {
+          status: run.failure() === null ? 'idle' : 'error',
+        })
+        return 'ran'
+      } catch (error) {
+        if (written.started) {
+          await run.flush().catch(() => undefined)
+          await updateMetaOrThrow(projectId, threadId, { status: 'error' }).catch(() => undefined)
+        }
+        throw error
+      }
+    },
+    log,
+  })
+  phoneMessages = messages
+  setMobileChatSubmitter((message) => messages.submit(message))
+  // The phone's Stop ends a turn here as an app's Stop does.
+  const { setMobileRunStopper } = await import('../agent-service.ts')
+  setMobileRunStopper((threadId) => {
+    host.stopThread(threadId)
+  })
   const mobile = new HostMobile({
     // A retiring host serves no phone: the newer app it makes way for does.
     wanted: (): boolean =>
@@ -396,7 +634,10 @@ async function startMobile(host: TurnHost, userDataPath: string): Promise<HostMo
       }),
     appOpen: copseAppOpen(userDataPath, (): boolean => host.appAttached),
     refreshProfile: (): Promise<void> => host.refreshProfile(true),
-    serve: (): ReturnType<typeof startHostMobileServer> => startHostMobileServer(),
+    serve: (): ReturnType<typeof startHostMobileServer> =>
+      startHostMobileServer({
+        remoteChat: defaultHostRemoteChatDependencies(() => host.activeThreadIds()),
+      }),
     log,
   })
   mobile.start()
