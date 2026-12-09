@@ -1602,6 +1602,9 @@ copse-ui-field input[type=password],
 .chat-thread-age {
   flex: none;
 }
+.chat-placement-badge {
+  margin-left: auto;
+}
 .chats-list .chat-thread-details .chat-thread-owner {
   display: block;
   flex: 1 1 auto;
@@ -8587,6 +8590,15 @@ html.mark-external-links .browser-links-scope a[href^=http]:not([data-file-refer
 }
 .footer-branch-host .branch-picker {
   max-width: min(200px, 30vw);
+}
+.footer-placement {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.footer-placement[hidden] {
+  display: none;
 }
 .footer-checkout-host {
   position: relative;
@@ -18395,6 +18407,14 @@ dialog.activity-panel-overlay {
   display: grid;
   gap: var(--spacing-sm);
 }
+.ssh-host-machine-note {
+  flex: 1 0 100%;
+  margin: 0;
+}
+.ssh-host-machine-badge {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
 .ssh-host-keys-summary {
   width: fit-content;
   color: var(--text-secondary);
@@ -18503,6 +18523,28 @@ dialog.activity-panel-overlay {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+.copse-machine-allowed,
+.copse-machine-refused {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.copse-machine-allowed li,
+.copse-machine-refused li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary, var(--text-primary));
+}
+.copse-machine-allowed code,
+.copse-machine-refused code {
+  color: var(--text-primary);
 }
 
 /* src/renderer/styles/global/mobile-companion.css */
@@ -20289,6 +20331,14 @@ h3 {
   background: var(--bg-elevated);
   box-shadow: var(--shadow-md);
   -webkit-app-region: no-drag;
+}
+.annotation-toolstrip[data-compact-fit=true] {
+  gap: 0;
+  max-width: calc(100% - 4px);
+  padding-inline: 2px;
+}
+.annotation-toolstrip[data-compact-fit=true] .annotation-send {
+  padding-inline: 4px;
 }
 .annotation-tool {
   flex-shrink: 0;
