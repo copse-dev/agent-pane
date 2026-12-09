@@ -17,13 +17,13 @@ import {
   resolveThreadContainerEngine,
   type ThreadContainerEngine,
 } from '../container-runtime/container-engine.ts'
-import { listManagedRuntimes, teardownRuntime } from '../container-runtime/thread-container.ts'
 import {
-  CodeCellContainer,
-  DEFAULT_CODE_CELL_LIMITS,
   leftoverCodeCellRuntimes,
+  listManagedRuntimes,
   newCodeCellRuntimeId,
-} from './code-cell-container.ts'
+  teardownRuntime,
+} from '../container-runtime/thread-container.ts'
+import { CodeCellContainer, DEFAULT_CODE_CELL_LIMITS } from './code-cell-container.ts'
 import { defaultCodeCellRunnerPath, ensureCodeCellImage } from './code-cell-image.ts'
 import {
   CODE_CELL_IDLE_MS,

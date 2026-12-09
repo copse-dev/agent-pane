@@ -7,11 +7,14 @@ import { bundleCodeCellRunner } from '../../../../scripts/lib/thread-container-w
 import type { ThreadContainerEngine } from '../container-runtime/container-engine.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { engineCommand } from '../container-runtime/container-engine.ts'
-import { listManagedRuntimes, runEngine } from '../container-runtime/thread-container.ts'
+import {
+  listManagedRuntimes,
+  newCodeCellRuntimeId,
+  runEngine,
+} from '../container-runtime/thread-container.ts'
 import {
   CodeCellContainer,
   DEFAULT_CODE_CELL_LIMITS,
-  newCodeCellRuntimeId,
   type CellOutcome,
   type CellToolHandler,
 } from './code-cell-container.ts'

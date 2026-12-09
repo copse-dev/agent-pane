@@ -151,7 +151,9 @@ async function imageFingerprint(
  * built. Docker refuses to remove an image a container still uses, so an app
  * version whose spare or thread containers are up keeps its image; one that
  * loses its image while it holds no container builds it again on its next
- * start. Apple images expire through Settings → Storage instead
+ * start. One that has its tag in hand but has not yet run `create` can lose
+ * the image in between: that one start fails, and the next builds it again.
+ * Apple images expire through Settings → Storage instead
  * (`container-storage.ts`), which deletes only while no container exists.
  */
 async function untagOtherDockerCodeCellImages(keep: string): Promise<void> {

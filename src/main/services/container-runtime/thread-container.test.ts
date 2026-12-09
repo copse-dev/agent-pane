@@ -27,6 +27,10 @@ import {
   containerCreateArgs,
   FINGERPRINT_LABEL,
   MANAGED_LABEL,
+  CODE_CELL_SWEEP_GRACE_MS,
+  codeCellRuntimeCreatedAt,
+  leftoverCodeCellRuntimes,
+  newCodeCellRuntimeId,
   orphanedRuntimes,
   parseAppleManagedRuntimes,
   parseAppleManagedVolumes,
@@ -1167,18 +1171,59 @@ describe('Docker command deadlines', () => {
 })
 
 describe('orphanedRuntimes', () => {
-  it("removes stopped runs and their volumes, and leaves running runs and code mode's containers", () => {
+  it("removes stopped runs and their volumes, and only code mode's containers that are left over", () => {
+    const now = Date.parse('2026-12-09T02:00:00Z')
+    const cell = (msAgo: number): string => `cell-${(now - msAgo).toString(36)}-0a1b2c`
     const swept = orphanedRuntimes(
       [
         { runtimeId: 'run-a', status: 'Exited (0) 1 hour ago', running: false },
         { runtimeId: 'run-b', status: 'Up 2 minutes', running: true },
-        // Code mode's new spare, created and about to start: not a run.
-        { runtimeId: 'cell-mx0abc-0a1b2c', status: 'Created', running: false },
-        { runtimeId: 'cell-mx0abd-0a1b2c', status: 'Up 1 minute', running: true },
+        // Code mode's new spare, created and about to start.
+        { runtimeId: cell(2_000), status: 'Created', running: false },
+        { runtimeId: cell(60_000), status: 'Up 1 minute', running: true },
+        // One a crash left stopped an hour ago.
+        { runtimeId: cell(60 * 60_000), status: 'stopped', running: false },
       ],
       ['run-a', 'run-b', 'run-c', ''],
+      now,
     )
-    assert.deepEqual(swept, { running: ['run-b'], candidates: ['run-a', 'run-c'] })
+    assert.deepEqual(swept, {
+      running: ['run-b'],
+      candidates: ['run-a', 'run-c', cell(60 * 60_000)],
+    })
+  })
+})
+
+describe('leftoverCodeCellRuntimes', () => {
+  const now = Date.parse('2026-12-08T02:00:00Z')
+  const made = (msAgo: number): string => `cell-${(now - msAgo).toString(36)}-0a1b2c`
+
+  it('reads back the time a new id was made', () => {
+    const before = Date.now()
+    const createdAt = codeCellRuntimeCreatedAt(newCodeCellRuntimeId())
+    assert.ok(createdAt !== null && createdAt >= before && createdAt <= Date.now())
+    assert.equal(codeCellRuntimeCreatedAt(made(5_000)), now - 5_000)
+    assert.equal(codeCellRuntimeCreatedAt('run-abc-0a1b2c'), null)
+    assert.equal(codeCellRuntimeCreatedAt('cell-abc'), null)
+  })
+
+  it('takes only stopped code-cell containers past the grace, which another process may still be starting before', () => {
+    const runtimes = [
+      // Created a moment ago and not started yet: perhaps the turn host's new spare.
+      { runtimeId: made(2_000), status: 'Created', running: false },
+      { runtimeId: made(CODE_CELL_SWEEP_GRACE_MS), status: 'Created', running: false },
+      { runtimeId: made(60 * 60_000), status: 'stopped', running: false },
+      { runtimeId: made(60 * 60_000 + 1), status: 'Up 1 hour', running: true },
+      // A future time (another clock) is new, not old.
+      { runtimeId: made(-60_000), status: 'Created', running: false },
+      { runtimeId: 'cell-not-an-id', status: 'Exited (0)', running: false },
+      { runtimeId: 'run-mx0abc-0a1b2c', status: 'Exited (0)', running: false },
+    ]
+    assert.deepEqual(leftoverCodeCellRuntimes(runtimes, now), [
+      made(CODE_CELL_SWEEP_GRACE_MS),
+      made(60 * 60_000),
+      'cell-not-an-id',
+    ])
   })
 })
 

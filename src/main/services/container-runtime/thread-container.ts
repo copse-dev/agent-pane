@@ -117,8 +117,8 @@ export const FINGERPRINT_LABEL = 'dev.copse.worker-fingerprint'
 export const RUNTIME_LABEL = 'dev.copse.runtime'
 /**
  * Runtime ids of code mode's containers (`../code-mode/`). They carry the
- * managed label too, but the run sweep leaves them to code mode's own, which
- * knows how long one may sit created before it starts.
+ * managed label too; a sweep takes one only once it is stopped and past its
+ * grace ({@link leftoverCodeCellRuntimes}).
  */
 export const CODE_CELL_RUNTIME_PREFIX = 'cell-'
 export const SANDBOX_RUNTIME_PACKAGE = '@anthropic-ai/sandbox-runtime'
@@ -1369,21 +1369,60 @@ export async function listManagedVolumes(
 }
 
 /**
- * Which managed runtimes a run sweep removes: every container or volume not
- * running, except code mode's ({@link CODE_CELL_RUNTIME_PREFIX}). `running`
- * is what it leaves for a later sweep.
+ * How long a code-cell container may exist without running before a sweep
+ * takes it for left behind. Another process (the turn host, another app
+ * instance) may be between its `create` and its `start`, which takes at most
+ * two engine calls.
+ */
+export const CODE_CELL_SWEEP_GRACE_MS = 10 * 60_000
+
+/** A new code-cell runtime id; it carries its creation time, so a sweep can tell its age. */
+export function newCodeCellRuntimeId(): string {
+  return `${CODE_CELL_RUNTIME_PREFIX}${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+}
+
+/** When a code-cell runtime id was made, or null for one {@link newCodeCellRuntimeId} did not make. */
+export function codeCellRuntimeCreatedAt(runtimeId: string): number | null {
+  const time = /^cell-([0-9a-z]{1,11})-[0-9a-f]{6}$/.exec(runtimeId)?.[1]
+  return time === undefined ? null : parseInt(time, 36)
+}
+
+/**
+ * The code-cell containers a sweep removes: not running, and made more than
+ * {@link CODE_CELL_SWEEP_GRACE_MS} ago. Run containers are not code mode's.
+ */
+export function leftoverCodeCellRuntimes(
+  runtimes: readonly ManagedRuntime[],
+  now: number,
+): string[] {
+  return runtimes
+    .filter((runtime) => {
+      if (runtime.running || !runtime.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX)) return false
+      // An id in no form this app makes is not one that is starting.
+      const createdAt = codeCellRuntimeCreatedAt(runtime.runtimeId)
+      return createdAt === null || now - createdAt >= CODE_CELL_SWEEP_GRACE_MS
+    })
+    .map((runtime) => runtime.runtimeId)
+}
+
+/**
+ * Which managed runtimes a sweep removes: every run container or volume not
+ * running, and the code-cell containers {@link leftoverCodeCellRuntimes}
+ * takes. `running` is the runs it leaves for a later sweep.
  */
 export function orphanedRuntimes(
   containers: readonly ManagedRuntime[],
   volumes: readonly string[],
+  now: number,
 ): { running: string[]; candidates: string[] } {
   const runs = containers.filter((c) => !c.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX))
   const running = new Set(runs.filter((c) => c.running).map((c) => c.runtimeId))
-  const candidates = new Set(
-    [...runs.map((c) => c.runtimeId), ...volumes].filter(
+  const candidates = new Set([
+    ...[...runs.map((c) => c.runtimeId), ...volumes].filter(
       (id) => id.length > 0 && !running.has(id) && !id.startsWith(CODE_CELL_RUNTIME_PREFIX),
     ),
-  )
+    ...leftoverCodeCellRuntimes(containers, now),
+  ])
   return { running: [...running], candidates: [...candidates] }
 }
 
@@ -1404,8 +1443,8 @@ export interface OrphanSweep {
  * once its link closed (decision A8) — and is swept on a later start.
  * Every engine that is up is swept: a run is on whichever engine it was
  * resolved to, and the previous session may have used the other one. Code
- * mode's containers are not runs: a sweep at start-up could otherwise remove
- * the spare it is creating.
+ * mode's containers go too, but only once stopped and past their grace: a
+ * sweep at start-up could otherwise remove the spare code mode is creating.
  */
 export async function sweepOrphanedRuntimes(
   engines?: readonly ThreadContainerEngine[],
@@ -1415,6 +1454,7 @@ export async function sweepOrphanedRuntimes(
     const { running, candidates } = orphanedRuntimes(
       await listManagedRuntimes(engine),
       await listManagedVolumes(engine),
+      Date.now(),
     )
     sweep.skipped.push(...running)
     for (const runtimeId of candidates) {

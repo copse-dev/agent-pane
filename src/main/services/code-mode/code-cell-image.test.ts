@@ -76,30 +76,40 @@ describe('the code-cell image', { skip: process.platform === 'win32' }, () => {
   })
 
   it("builds a missing one and untags other versions' images that no container holds", async () => {
+    const { result: wanted } = await withFakeDocker({ label: null, listed: [] }, (runner) =>
+      codeCellImageFingerprint({ runner }),
+    )
     const { result, calls } = await withFakeDocker(
       {
         label: null,
+        // `image ls` lists the image just built too, which no container holds yet.
         listed: [
           'copse-code-cell:1111111111111111',
+          codeCellImageTag(wanted),
           'copse-code-cell:2222222222222222',
           'copse-code-cell:local',
           'copse-code-cell:<none>',
         ],
         inUse: 'copse-code-cell:2222222222222222',
       },
-      async (runner) => ({
-        image: await ensureCodeCellImage('docker', { runner }),
-        fingerprint: await codeCellImageFingerprint({ runner }),
-      }),
+      (runner) => ensureCodeCellImage('docker', { runner }),
     )
-    assert.equal(result.image, codeCellImageTag(result.fingerprint))
+    assert.equal(result, codeCellImageTag(wanted))
     const build = calls.find((call) => call.startsWith('build '))
-    assert.ok(build?.includes(`--tag ${result.image}`), String(build))
+    assert.ok(build?.includes(`--tag ${result}`), String(build))
     // Every other fingerprint tag is asked for, the one a container holds stays,
-    // and names this app never makes are left alone.
+    // and the new image and names this app never makes are left alone.
     assert.deepEqual(
       calls.filter((call) => call.startsWith('image rm')),
       ['image rm copse-code-cell:1111111111111111', 'image rm copse-code-cell:2222222222222222'],
     )
+  })
+
+  it('is rebuilt when its tag carries another runner’s fingerprint', async () => {
+    const { result, calls } = await withFakeDocker({ label: 'other', listed: [] }, (runner) =>
+      ensureCodeCellImage('docker', { runner }),
+    )
+    const build = calls.find((call) => call.startsWith('build '))
+    assert.ok(build?.includes(`--tag ${result}`), String(build))
   })
 })
