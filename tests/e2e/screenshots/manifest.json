@@ -1062,8 +1062,8 @@
       "bytes": 332910
     },
     "balanced-acp-default-menu.png": {
-      "sha256": "74de805bf9ca78628a7a2d221b395bd5f13346d1ed3d74ec7015ea3366fb613f",
-      "bytes": 70571
+      "sha256": "b869349d75c5598dbbb4f0215045060d22b5ba4d3223d22b3ea956b9e8d0576a",
+      "bytes": 70250
     },
     "balanced-model-label.png": {
       "sha256": "97115a77582ef104dd83a9d3400b377f66fccddfaa994cf1d8566fa5f9dc7886",
@@ -1140,6 +1140,14 @@
     "browser-canvas-annotation-after-send.png": {
       "sha256": "5737ad4aaa2d2e2cb026b4eb2659f614da06c7e92f29fd4185ced6b4c6f7a95e",
       "bytes": 975187
+    },
+    "browser-canvas-annotation-resized-expanded.png": {
+      "sha256": "fd10e2b81316741d3e7f87b2ae1dd94da8a642e2cbbb4f5cb50d0f80d8314585",
+      "bytes": 35627
+    },
+    "browser-canvas-annotation-resized-narrow.png": {
+      "sha256": "3d1d74e0d7550ace0ca9dbe68188458fc31ddaa65d12bf582a766573729435ea",
+      "bytes": 30085
     },
     "browser-canvas-annotation-scrolled.png": {
       "sha256": "66327a303f695ce991c677da52dc2649c0e32f603ed85ecdd6a4135eb56f9570",
