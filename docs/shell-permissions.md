@@ -34,8 +34,9 @@ and focus checks. Other desktop approvals
 that require independent confirmation still use the OS-owned dialog. Main also asks
 for OS confirmation before renderer-initiated changes to security settings, project roots,
 workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,
-GitHub PR writes, and renderer-supplied system-browser links. Native denial, cancellation,
-missing windows, and dialog errors fail closed.
+and GitHub PR writes. Renderer-supplied system-browser links use the isolated Copse view in
+Electron; the non-Electron shell retains the native confirmation until it has an equivalent
+trusted surface. Denial, cancellation, missing windows, and dialog errors fail closed.
 Project MCP server definitions are pinned to the exact configuration the user reviewed;
 changes leave those servers inert until a new OS confirmation.
 Project stdio servers start inside the enforcing project sandbox and fail closed if it is
