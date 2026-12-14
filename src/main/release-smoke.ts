@@ -121,7 +121,7 @@ export async function runReleaseAssetSmoke(): Promise<void> {
   // Exercise the real context contents and fingerprint without an engine or image pull.
   const context = await mkdtemp(join(tmpdir(), 'copse-container-release-smoke-'))
   try {
-    stageWorkerBuildContext(context)
+    await stageWorkerBuildContext(context)
     const [worker, sandbox] = await Promise.all([
       stat(join(context, 'worker.cjs')),
       stat(join(context, 'node_modules', '@anthropic-ai', 'sandbox-runtime', 'package.json')),

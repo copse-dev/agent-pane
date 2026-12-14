@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1387,7 +1388,7 @@ describe('waitForContainer', () => {
 })
 
 describe('stageSandboxRuntime', () => {
-  it('copies package-visible bytes, flattens declared dependencies and preserves helper mode', () => {
+  it('copies package-visible bytes and flattens declared dependencies after pruning', async () => {
     const root = mkdtempSync(join(tmpdir(), 'copse-sandbox-runtime-stage-'))
     try {
       const app = join(root, 'app.asar')
@@ -1415,8 +1416,6 @@ describe('stageSandboxRuntime', () => {
       writeFileSync(join(sandbox, 'index.js'), 'sandbox')
       writeFileSync(join(sandbox, 'helper'), 'the original bytes')
       writeFileSync(join(offArchive, 'helper'), 'not the archive route')
-      chmodSync(join(offArchive, 'helper'), 0o751)
-      if (process.platform !== 'win32') symlinkSync('helper', join(sandbox, 'helper-link'))
       writeFileSync(
         join(declared, 'package.json'),
         JSON.stringify({
@@ -1429,7 +1428,7 @@ describe('stageSandboxRuntime', () => {
       writeFileSync(join(offArchive, 'not-in-archive'), 'must not be visited')
 
       const staged = join(root, 'context')
-      assert.deepEqual(stageSandboxRuntime(staged, app), [
+      assert.deepEqual(await stageSandboxRuntime(staged, app), [
         '@anthropic-ai/sandbox-runtime',
         'fixture-dependency',
       ])
@@ -1441,17 +1440,12 @@ describe('stageSandboxRuntime', () => {
         readFileSync(join(staged, 'node_modules', 'fixture-dependency', 'index.js'), 'utf8'),
         'declared',
       )
-      if (process.platform !== 'win32') {
-        assert.equal(statSync(join(target, 'helper')).mode & 0o777, 0o751)
-        assert.equal(readFileSync(join(target, 'helper-link'), 'utf8'), 'the original bytes')
-        assert.equal(statSync(join(target, 'helper-link')).isFile(), true)
-      }
       const manifest = readFileSync(join(sandbox, 'package.json'))
       writeFileSync(join(offArchive, 'package.json'), manifest)
       mkdirSync(join(sandbox, 'vendor', 'srt-win'), { recursive: true })
       writeFileSync(join(sandbox, 'vendor', 'srt-win', 'stale'), 'removed during packaging')
       const pruned = join(root, 'pruned-context')
-      assert.deepEqual(stageSandboxRuntime(pruned, app), [
+      assert.deepEqual(await stageSandboxRuntime(pruned, app), [
         '@anthropic-ai/sandbox-runtime',
         'fixture-dependency',
       ])
@@ -1466,6 +1460,38 @@ describe('stageSandboxRuntime', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+  it(
+    'retains POSIX helper executability and dereferences package symlinks',
+    { skip: process.platform === 'win32' ? 'POSIX modes and unprivileged symlinks' : false },
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'copse-sandbox-runtime-posix-'))
+      try {
+        const app = join(root, 'app.asar')
+        const parts = ['node_modules', '@anthropic-ai', 'sandbox-runtime']
+        const sandbox = join(app, ...parts)
+        const offArchive = join(root, 'app.asar.unpacked', ...parts)
+        for (const dir of [sandbox, offArchive]) mkdirSync(dir, { recursive: true })
+        writeFileSync(
+          join(sandbox, 'package.json'),
+          JSON.stringify({ name: '@anthropic-ai/sandbox-runtime', main: 'index.js' }),
+        )
+        writeFileSync(join(sandbox, 'index.js'), 'sandbox')
+        writeFileSync(join(sandbox, 'helper'), 'original helper')
+        writeFileSync(join(offArchive, 'helper'), 'mode source')
+        chmodSync(join(offArchive, 'helper'), 0o751)
+        symlinkSync('helper', join(sandbox, 'helper-link'))
+        const staged = join(root, 'context')
+        await stageSandboxRuntime(staged, app)
+        const target = join(staged, ...parts)
+        assert.equal(statSync(join(target, 'helper')).mode & 0o777, 0o751)
+        assert.equal(readFileSync(join(target, 'helper'), 'utf8'), 'original helper')
+        assert.equal(readFileSync(join(target, 'helper-link'), 'utf8'), 'original helper')
+        assert.equal(lstatSync(join(target, 'helper-link')).isFile(), true)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
 })
 
 describe('workerBuildFingerprint', () => {
