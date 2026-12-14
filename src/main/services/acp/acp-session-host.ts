@@ -10,6 +10,7 @@ import { terminateProcessTree } from '../exec/subprocess-kill.ts'
 import type { AcpAgentSpawnConfig } from './acp-client.ts'
 import { getActiveRunThread } from '../active-run-identity.ts'
 import { currentThreadExecutionContext } from '../thread-execution-context-store.ts'
+import { acpSessionWorktree, type AcpSessionWorktree } from './acp-session-worktree.ts'
 import {
   ACP_SESSION_HOST_REQUEST_ENV,
   type AcpSessionHostMessage,
@@ -25,8 +26,10 @@ export function acpSessionHostRequest(config: AcpAgentSpawnConfig): {
   config: Partial<AcpAgentSpawnConfig>
   allowLocalhost: boolean
   threadId?: string
+  worktree?: AcpSessionWorktree
 } {
   const threadId = currentThreadExecutionContext()?.threadId ?? getActiveRunThread()
+  const worktree = acpSessionWorktree(config.cwd)
   return {
     config: {
       command: config.command,
@@ -41,6 +44,7 @@ export function acpSessionHostRequest(config: AcpAgentSpawnConfig): {
       ...(config.chatReadRoots ? { chatReadRoots: config.chatReadRoots } : {}),
     },
     allowLocalhost: Boolean(config.nativeBridge),
+    ...(worktree ? { worktree } : {}),
     ...(threadId !== null ? { threadId } : {}),
   }
 }

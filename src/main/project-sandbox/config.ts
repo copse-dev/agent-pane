@@ -1169,6 +1169,7 @@ export function acpAgentSandboxOverlay(
      * nothing writable. Only meaningful together with `allowLocalhost`.
      */
     nativeToolRelay?: { scriptPath: string }
+    linkedWorktreeGitReadOnly?: boolean
   },
 ): Partial<SandboxRuntimeConfig> {
   const overlay = acpAgentSandboxOverlayWithCheckoutWrites(workspaceRoot, sandbox, opts)
@@ -1185,6 +1186,7 @@ function acpAgentSandboxOverlayWithCheckoutWrites(
         stateDirs?: readonly string[]
         executables?: readonly string[]
         nativeToolRelay?: { scriptPath: string }
+        linkedWorktreeGitReadOnly?: boolean
       }
     | undefined,
 ): Partial<SandboxRuntimeConfig> {
@@ -1192,6 +1194,7 @@ function acpAgentSandboxOverlayWithCheckoutWrites(
   const base = workspaceSandboxOverlay(workspaceRoot, {
     chatReadRoots: opts?.chatReadRoots ?? [],
     chatStoreCarveOuts: stateDirs,
+    ...(opts?.linkedWorktreeGitReadOnly ? { linkedWorktreeGitReadOnly: true } : {}),
   })
   const fs = base.filesystem
   if (!fs) throw new Error('workspaceSandboxOverlay must define a filesystem config')
@@ -1518,10 +1521,13 @@ export function workspaceSandboxOverlay(
     chatReadRoots?: readonly string[]
     /** Paths inside the chat store that keep their own grants, not its read-only mount. */
     chatStoreCarveOuts?: readonly string[]
+    /** Inspect the registered worktree without granting Git administration writes. */
+    linkedWorktreeGitReadOnly?: boolean
   },
 ): Partial<SandboxRuntimeConfig> {
   const root = canonicalizeWorkspaceRoot(workspaceRoot)
   const internalRoot = getInternalWorkspaceRootRegistration(root)
+  const gitReadOnly = opts?.linkedWorktreeGitReadOnly === true
   const toolchainRead = [
     ...resolveNodeToolchainAllowRead(),
     ...resolveRustToolchainAllowRead(),
@@ -1623,40 +1629,48 @@ export function workspaceSandboxOverlay(
         join(internalRoot.commonGitDir, 'packed-refs.lock'),
         join(internalRoot.commonGitDir, 'packed-refs.new'),
         join(internalRoot.commonGitDir, 'shallow'),
-        // The primary checkout's own state, read-only: its HEAD (without it
-        // `git worktree list` reported the primary at 0000000), its index (so
-        // `git -C <primary> status/diff` work — the refresh write fails
-        // silently), and the admin dir of every registered sibling so the
-        // worktree list is complete. Their working trees stay denied.
-        join(internalRoot.commonGitDir, 'HEAD'),
-        join(internalRoot.commonGitDir, 'ORIG_HEAD'),
-        join(internalRoot.commonGitDir, 'FETCH_HEAD'),
-        join(internalRoot.commonGitDir, 'index'),
-        join(internalRoot.commonGitDir, 'description'),
-        ...internalRoot.siblingGitDirs.flatMap((dir) => [dir, `${dir}/**`]),
-        // Listing `worktrees/` is what lets git enumerate them; a bare entry
-        // for the ancestor of the writable per-worktree dir is only safe where
-        // it cannot shadow that write bind.
-        ...(listingOnlyDirEntriesSupported() ? [join(internalRoot.commonGitDir, 'worktrees')] : []),
-      ]
-    : []
-  const linuxAtomicGitAdminWrite = internalRoot !== null && process.platform === 'linux'
-  const gitAdminWrite = internalRoot
-    ? [
-        internalRoot.gitDir,
-        `${internalRoot.gitDir}/**`,
-        join(internalRoot.commonGitDir, 'objects/**'),
-        join(internalRoot.commonGitDir, 'refs/**'),
-        join(internalRoot.commonGitDir, 'logs/**'),
-        ...(linuxAtomicGitAdminWrite
-          ? [internalRoot.commonGitDir]
+        ...(gitReadOnly
+          ? []
           : [
-              join(internalRoot.commonGitDir, 'packed-refs'),
-              join(internalRoot.commonGitDir, 'packed-refs.lock'),
-              join(internalRoot.commonGitDir, 'packed-refs.new'),
+              // The primary checkout's own state, read-only: its HEAD (without it
+              // `git worktree list` reported the primary at 0000000), its index (so
+              // `git -C <primary> status/diff` work — the refresh write fails
+              // silently), and the admin dir of every registered sibling so the
+              // worktree list is complete. Their working trees stay denied.
+              join(internalRoot.commonGitDir, 'HEAD'),
+              join(internalRoot.commonGitDir, 'ORIG_HEAD'),
+              join(internalRoot.commonGitDir, 'FETCH_HEAD'),
+              join(internalRoot.commonGitDir, 'index'),
+              join(internalRoot.commonGitDir, 'description'),
+              ...internalRoot.siblingGitDirs.flatMap((dir) => [dir, `${dir}/**`]),
+              // Listing `worktrees/` is what lets git enumerate them; a bare entry
+              // for the ancestor of the writable per-worktree dir is only safe where
+              // it cannot shadow that write bind.
+              ...(listingOnlyDirEntriesSupported()
+                ? [join(internalRoot.commonGitDir, 'worktrees')]
+                : []),
             ]),
       ]
     : []
+  const linuxAtomicGitAdminWrite =
+    !gitReadOnly && internalRoot !== null && process.platform === 'linux'
+  const gitAdminWrite =
+    internalRoot && !gitReadOnly
+      ? [
+          internalRoot.gitDir,
+          `${internalRoot.gitDir}/**`,
+          join(internalRoot.commonGitDir, 'objects/**'),
+          join(internalRoot.commonGitDir, 'refs/**'),
+          join(internalRoot.commonGitDir, 'logs/**'),
+          ...(linuxAtomicGitAdminWrite
+            ? [internalRoot.commonGitDir]
+            : [
+                join(internalRoot.commonGitDir, 'packed-refs'),
+                join(internalRoot.commonGitDir, 'packed-refs.lock'),
+                join(internalRoot.commonGitDir, 'packed-refs.new'),
+              ]),
+        ]
+      : []
   const siblingDeny = internalRoot ? uncoveredSiblingDenyPaths(internalRoot.siblingRoots) : []
   // The shared primary checkout is readable (never writable) from a linked
   // worktree — see primaryCheckoutReadPaths for the trade-off. The entries are
@@ -1664,7 +1678,8 @@ export function workspaceSandboxOverlay(
   // and nested sibling worktrees carved out, so under $HOME the home deny
   // still covers those, and outside $HOME `siblingDeny` above does. Sibling
   // packages inside a nested worktree checkout are handled separately below.
-  const primaryCheckoutRead = internalRoot ? primaryCheckoutReadPaths(internalRoot) : []
+  const primaryCheckoutRead =
+    internalRoot && !gitReadOnly ? primaryCheckoutReadPaths(internalRoot) : []
   // Nested execution root (e.g. `worktree/packages/app` under `worktree`):
   // deny siblings at every level of the ancestor chain. Do not broadly deny
   // `${checkoutRoot}/**`: Linux ASRT realizes that as a tmpfs and can no longer
@@ -1675,6 +1690,7 @@ export function workspaceSandboxOverlay(
       : []
   const gitAdminDenyWrite = internalRoot
     ? [
+        ...(gitReadOnly ? [join(internalRoot.checkoutRoot, '.git')] : []),
         join(internalRoot.commonGitDir, 'config'),
         join(internalRoot.commonGitDir, 'config.worktree'),
         // With `extensions.worktreeConfig` git also reads the linked worktree's
