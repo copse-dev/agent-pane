@@ -5,6 +5,7 @@ import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { nonEmptyStringOr } from '@shared/unknown-value.ts'
 import { spawnPtyInProjectSandbox } from './project-sandbox/index.ts'
+import type { ArchiveEntry } from './services/ssh-worker/ssh-worker-package.ts'
 import {
   decidePtySmokeAfterExit,
   requireSshLinuxSandboxHelpers,
@@ -69,7 +70,7 @@ describe('decidePtySmokeAfterExit', () => {
 })
 
 describe('requireSshLinuxSandboxHelpers', () => {
-  const helper = (arch: 'arm64' | 'x64') => ({
+  const helper = (arch: 'arm64' | 'x64'): ArchiveEntry => ({
     path: `node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/${arch}/apply-seccomp`,
     data: Buffer.from([1]),
     mode: 0o755,
