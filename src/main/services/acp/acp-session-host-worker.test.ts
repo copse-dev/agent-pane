@@ -360,7 +360,7 @@ describe('ACP session host worker', () => {
         return
       }
       mkdirSync(primary)
-      const git = (...args: string[]) =>
+      const git = (...args: string[]): Buffer =>
         execFileSync('/usr/bin/git', [
           '-C',
           primary,
