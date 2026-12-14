@@ -78,27 +78,31 @@ describe('requireSshLinuxSandboxHelpers', () => {
   const x64 = helper('x64')
 
   it('accepts an archive only when it stages both helpers', () => {
-    assert.doesNotThrow(() => requireSshLinuxSandboxHelpers([arm64, x64]))
+    assert.doesNotThrow(() => {
+      requireSshLinuxSandboxHelpers([arm64, x64])
+    })
   })
 
   it('rejects a missing arm64 helper independently', () => {
-    assert.throws(() => requireSshLinuxSandboxHelpers([x64]), /executable Linux arm64/)
+    assert.throws(() => {
+      requireSshLinuxSandboxHelpers([x64])
+    }, /executable Linux arm64/)
   })
 
   it('rejects a missing x64 helper independently', () => {
-    assert.throws(() => requireSshLinuxSandboxHelpers([arm64]), /executable Linux x64/)
+    assert.throws(() => {
+      requireSshLinuxSandboxHelpers([arm64])
+    }, /executable Linux x64/)
   })
 
   it('rejects an empty or non-owner-executable helper at the right path', () => {
-    assert.throws(
-      () => requireSshLinuxSandboxHelpers([arm64, { ...x64, data: Buffer.alloc(0) }]),
-      /executable Linux x64/,
-    )
+    assert.throws(() => {
+      requireSshLinuxSandboxHelpers([arm64, { ...x64, data: Buffer.alloc(0) }])
+    }, /executable Linux x64/)
     // The SSH worker's account owns the staged file; group/other mode doesn't help.
-    assert.throws(
-      () => requireSshLinuxSandboxHelpers([{ ...arm64, mode: 0o654 }, x64]),
-      /executable Linux arm64/,
-    )
+    assert.throws(() => {
+      requireSshLinuxSandboxHelpers([{ ...arm64, mode: 0o654 }, x64])
+    }, /executable Linux arm64/)
   })
 })
 
