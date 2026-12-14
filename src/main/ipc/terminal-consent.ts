@@ -74,7 +74,7 @@ export async function authorizeTerminalOpening<T extends { root: string; checkou
   return {
     execution,
     confined,
-    revalidateProjectConsent: async () => {
+    revalidateProjectConsent: async (): Promise<void> => {
       const current = await deps.inspectLocalProjectExecution?.()
       if (
         !current ||

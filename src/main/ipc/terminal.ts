@@ -139,7 +139,10 @@ export function initTerminal(win: BrowserWindow): () => void {
     return runWithRendererPromptTarget(event.sender, async () => {
       const projectRoot = getProjectRoot(meta.projectId)
       const explicitLocalRoot = meta.executionTarget === 'local' ? homedir() : null
-      const fullAccountAccessDetails = (root: string, warning?: string) => ({
+      const fullAccountAccessDetails = (
+        root: string,
+        warning?: string,
+      ): { title: string; detail: string; approveLabel: string } => ({
         title: 'Open an unsandboxed terminal?',
         detail: warning
           ? `Open a terminal in ${JSON.stringify(root)}? ${warning}`
@@ -162,7 +165,9 @@ export function initTerminal(win: BrowserWindow): () => void {
           projectRoot &&
           !resolveSshHostForWorkspaceRoot(projectRoot)
             ? {
-                inspectLocalProjectExecution: async () =>
+                inspectLocalProjectExecution: async (): Promise<Awaited<
+                  ReturnType<typeof resolveTerminalRoot>
+                > | null> =>
                   meta.threadId
                     ? await inspectThreadReadContext(meta.projectId, meta.threadId)
                     : { root: projectRoot, checkoutMode: 'shared' as const },
