@@ -2,7 +2,8 @@ name: Linux package
 
 # Builds the Linux AppImage, .deb and tar.gz on a hosted runner, installs the
 # .deb, and runs the packaged runtime smoke test (`--release-smoke-test`:
-# node-pty through the real bubblewrap sandbox, plus thread persistence)
+# node-pty through the real bubblewrap sandbox, thread persistence, plus mobile
+# assets and packaged worker staging)
 # against each artifact under Xvfb. The packages are uploaded so a person or an
 # agent can install the exact build.
 #
@@ -18,7 +19,11 @@ on:
       - 'pnpm-lock.yaml'
       - 'scripts/after-pack.cjs'
       - 'scripts/build.mts'
+      - 'scripts/main-bundles.mts'
       - 'src/main/release-smoke.ts'
+      - 'src/main/services/container-runtime/thread-container.ts'
+      - 'src/main/services/container-runtime/worker-image-files.ts'
+      - 'src/main/services/ssh-worker/ssh-worker-package.ts'
       - 'src/main/project-sandbox/**'
       - '.github/workflows/linux-package.yml'
   schedule:

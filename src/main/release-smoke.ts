@@ -5,6 +5,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { spawnPtyInProjectSandbox } from './project-sandbox/index.ts'
 import { loadProjectThreads, saveProjectThread } from './services/thread-store.ts'
 import { nonEmptyStringOr } from '@shared/unknown-value.ts'
+import type { ArchiveEntry } from './services/ssh-worker/ssh-worker-package.ts'
 
 /** Hard deadline for the packaged PTY marker to appear. */
 const PTY_SMOKE_TIMEOUT_MS = 15_000
@@ -61,6 +62,20 @@ export async function runReleaseSmokeTest(): Promise<void> {
   await smokeTestThreadPersistence()
 }
 
+/** The same archive runs on either Linux host architecture, regardless of the desktop's. */
+export function requireSshLinuxSandboxHelpers(entries: readonly ArchiveEntry[]): void {
+  for (const arch of ['arm64', 'x64']) {
+    const path = `node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/${arch}/apply-seccomp`
+    if (
+      !entries.some(
+        (entry) => entry.path === path && entry.data.length > 0 && (entry.mode & 0o100) !== 0,
+      )
+    ) {
+      throw new Error(`Packaged SSH archive has no executable Linux ${arch} sandbox helper`)
+    }
+  }
+}
+
 /**
  * Exercise the assets from the signed/installed app, not from a source tree.
  * In particular a missing standalone worker is invisible to a main-process
@@ -102,18 +117,7 @@ export async function runReleaseAssetSmoke(): Promise<void> {
   ) {
     throw new Error('Packaged SSH archive has no sandbox runtime')
   }
-  if (
-    !entries.some(
-      (entry) =>
-        /^node_modules\/@anthropic-ai\/sandbox-runtime\/vendor\/seccomp\/(arm64|x64)\/apply-seccomp$/.test(
-          entry.path,
-        ) &&
-        entry.data.length > 0 &&
-        (entry.mode & 0o111) !== 0,
-    )
-  ) {
-    throw new Error('Packaged SSH archive has no executable Linux sandbox helper')
-  }
+  requireSshLinuxSandboxHelpers(entries)
   // Exercise the real context contents and fingerprint without an engine or image pull.
   const context = await mkdtemp(join(tmpdir(), 'copse-container-release-smoke-'))
   try {

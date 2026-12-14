@@ -5,7 +5,11 @@ import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { nonEmptyStringOr } from '@shared/unknown-value.ts'
 import { spawnPtyInProjectSandbox } from './project-sandbox/index.ts'
-import { decidePtySmokeAfterExit, runReleaseSmokeTest } from './release-smoke.ts'
+import {
+  decidePtySmokeAfterExit,
+  requireSshLinuxSandboxHelpers,
+  runReleaseSmokeTest,
+} from './release-smoke.ts'
 
 async function ptySpawnAvailable(): Promise<boolean> {
   const shell = nonEmptyStringOr(process.env['SHELL'], '/bin/bash')
@@ -61,6 +65,40 @@ describe('decidePtySmokeAfterExit', () => {
     assert.deepEqual(decidePtySmokeAfterExit({ output: '', marker, exitCode: 0 }), {
       action: 'wait',
     })
+  })
+})
+
+describe('requireSshLinuxSandboxHelpers', () => {
+  const helper = (arch: 'arm64' | 'x64') => ({
+    path: `node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/${arch}/apply-seccomp`,
+    data: Buffer.from([1]),
+    mode: 0o755,
+  })
+  const arm64 = helper('arm64')
+  const x64 = helper('x64')
+
+  it('accepts an archive only when it stages both helpers', () => {
+    assert.doesNotThrow(() => requireSshLinuxSandboxHelpers([arm64, x64]))
+  })
+
+  it('rejects a missing arm64 helper independently', () => {
+    assert.throws(() => requireSshLinuxSandboxHelpers([x64]), /executable Linux arm64/)
+  })
+
+  it('rejects a missing x64 helper independently', () => {
+    assert.throws(() => requireSshLinuxSandboxHelpers([arm64]), /executable Linux x64/)
+  })
+
+  it('rejects an empty or non-owner-executable helper at the right path', () => {
+    assert.throws(
+      () => requireSshLinuxSandboxHelpers([arm64, { ...x64, data: Buffer.alloc(0) }]),
+      /executable Linux x64/,
+    )
+    // The SSH worker's account owns the staged file; group/other mode doesn't help.
+    assert.throws(
+      () => requireSshLinuxSandboxHelpers([{ ...arm64, mode: 0o654 }, x64]),
+      /executable Linux arm64/,
+    )
   })
 })
 
