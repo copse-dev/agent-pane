@@ -281,7 +281,11 @@ existing confirmation: its current writable sandbox can leave temporary mount po
 checkout while a terminal stays open. The existing prompts also apply to remote and other
 full-access terminals. An explicit local-home console (for example, from Usage sign-in) asks
 once through the OS confirmation even if the project sandbox is unavailable. When unavailable,
-the dialog explains why. The decision applies only to that launch and is never remembered.
+the dialog explains why. An ordinary local project terminal with an existing, inspectable checkout
+also asks once if the sandbox is unavailable, naming the checkout and the reason it could not be
+confined. Electron shows this decision in a protected Copse view; the separate sidecar uses the
+native confirmation. A checkout that must be prepared keeps the previous flow. These decisions apply only to
+that launch and are never remembered.
 
 On Electron, eligible shell requests open **Review permission** in chat or Activity. Choose the
 grant only in the isolated decision view: deny, allow once, or the explicitly offered task or
