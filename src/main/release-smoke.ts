@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { spawnPtyInProjectSandbox } from './project-sandbox/index.ts'
 import { loadProjectThreads, saveProjectThread } from './services/thread-store.ts'
 import { nonEmptyStringOr } from '@shared/unknown-value.ts'
@@ -69,7 +71,7 @@ export async function runReleaseAssetSmoke(): Promise<void> {
     { loadPageAssets },
     { loadRemoteAssets },
     { buildSshWorkerPackage, readArchive, SSH_WORKER_BUNDLE },
-    { workerBuildFingerprint },
+    { stageWorkerBuildContext, workerBuildFingerprint },
   ] = await Promise.all([
     import('./services/mobile/page-assets.ts'),
     import('./services/mobile/remote-assets.ts'),
@@ -100,9 +102,33 @@ export async function runReleaseAssetSmoke(): Promise<void> {
   ) {
     throw new Error('Packaged SSH archive has no sandbox runtime')
   }
-  // Resolves and reads the shipped container payload and includes it in the
-  // image identity; does not require a container engine or pull an image.
-  workerBuildFingerprint()
+  if (
+    !entries.some(
+      (entry) =>
+        /^node_modules\/@anthropic-ai\/sandbox-runtime\/vendor\/seccomp\/(arm64|x64)\/apply-seccomp$/.test(
+          entry.path,
+        ) &&
+        entry.data.length > 0 &&
+        (entry.mode & 0o111) !== 0,
+    )
+  ) {
+    throw new Error('Packaged SSH archive has no executable Linux sandbox helper')
+  }
+  // Exercise the real context contents and fingerprint without an engine or image pull.
+  const context = await mkdtemp(join(tmpdir(), 'copse-container-release-smoke-'))
+  try {
+    stageWorkerBuildContext(context)
+    const [worker, sandbox] = await Promise.all([
+      stat(join(context, 'worker.cjs')),
+      stat(join(context, 'node_modules', '@anthropic-ai', 'sandbox-runtime', 'package.json')),
+    ])
+    if (worker.size === 0 || sandbox.size === 0) {
+      throw new Error('Packaged container context has no worker or sandbox runtime')
+    }
+    workerBuildFingerprint()
+  } finally {
+    await rm(context, { recursive: true, force: true })
+  }
 
   for (const [file, usage] of [
     ['turn-host.js', 'usage: turn-host'],

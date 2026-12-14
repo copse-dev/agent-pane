@@ -35,17 +35,17 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { createRequire } from 'node:module'
 import { threadContainerResultSchema } from '@shared/container-run-schema.ts'
@@ -975,6 +975,34 @@ function installedPackageDir(fromDir: string, name: string): string {
   throw new Error(`Cannot locate the installed package ${name} from ${fromDir}`)
 }
 
+function unpackedRuntimePath(path: string): string {
+  return path.replace(/([/\\])app\.asar([/\\])/, '$1app.asar.unpacked$2')
+}
+
+/** Copy actual package entries; Node's recursive cp bypasses Electron's ASAR fs shim. */
+function copyRuntimePackage(source: string, destination: string): void {
+  const info = statSync(source)
+  // Unpacked helpers have real executable modes; ASAR may synthesize its stat mode.
+  // Read bytes from the original path so the archive still controls which files exist.
+  const unpacked = unpackedRuntimePath(source)
+  const mode =
+    (unpacked !== source && existsSync(unpacked) ? statSync(unpacked).mode : info.mode) & 0o777
+  if (info.isDirectory()) {
+    mkdirSync(destination, { recursive: true })
+    for (const name of readdirSync(source)) {
+      // Nested dependencies are resolved and flattened by the package manifest walk.
+      if (name !== 'node_modules') {
+        copyRuntimePackage(join(source, name), join(destination, name))
+      }
+    }
+  } else if (info.isFile()) {
+    writeFileSync(destination, readFileSync(source))
+  } else {
+    throw new Error(`Unsupported sandbox runtime entry: ${source}`)
+  }
+  chmodSync(destination, mode)
+}
+
 /**
  * Copy the sandbox runtime and its transitive dependencies from the app's own
  * `node_modules` into the image context. The guest needs no other package: the
@@ -993,14 +1021,15 @@ export function stageSandboxRuntime(contextDir: string, fromDir = __dirname): st
     const dir = installedPackageDir(next.fromDir, next.name)
     const target = join(contextDir, 'node_modules', ...next.name.split('/'))
     mkdirSync(dirname(target), { recursive: true })
-    cpSync(dir, target, {
-      recursive: true,
-      dereference: true,
-      // A package's own nested node_modules are copied by the dependency walk
-      // below from wherever they really resolve; only look *below* the package
-      // (its own path is inside a node_modules tree).
-      filter: (source) => !relative(dir, source).split(sep).includes('node_modules'),
-    })
+    const unpacked = unpackedRuntimePath(dir)
+    // This dependency is explicitly unpacked in full. On macOS the packaging
+    // hook removes its unused Windows helpers from that real tree after packing,
+    // so the virtual archive directory can still contain stale entry names.
+    const fullyUnpacked =
+      next.name === SANDBOX_RUNTIME_PACKAGE &&
+      unpacked !== dir &&
+      existsSync(join(unpacked, 'package.json'))
+    copyRuntimePackage(fullyUnpacked ? unpacked : dir, target)
     staged.push(next.name)
     const manifest: unknown = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     const dependencies = isRecord(manifest) ? manifest['dependencies'] : undefined
@@ -1025,6 +1054,21 @@ function defaultBuildContextDir(engine: ThreadContainerEngine): string {
   return engine === 'apple'
     ? join(copseDataRoot(), 'cache', 'worker-context')
     : join(tmpdir(), 'copse-worker-context')
+}
+
+/** Materialize the production worker image context without starting a container engine. */
+export function stageWorkerBuildContext(
+  contextDir: string,
+  workerBundle = defaultWorkerBundlePath(),
+): void {
+  writeFileSync(join(contextDir, 'worker.cjs'), readFileSync(workerBundle))
+  writeFileSync(join(contextDir, 'entrypoint.sh'), WORKER_ENTRYPOINT_SH, { mode: 0o755 })
+  writeFileSync(join(contextDir, 'Dockerfile'), WORKER_DOCKERFILE)
+  writeFileSync(
+    join(contextDir, 'package.json'),
+    `${JSON.stringify({ name: 'copse-worker-runtime', private: true }, null, 2)}\n`,
+  )
+  stageSandboxRuntime(contextDir)
 }
 
 /**
@@ -1056,14 +1100,7 @@ export async function buildWorkerImage(options: BuildImageOptions = {}): Promise
     mkdirSync(contextDir, { recursive: true })
   }
   try {
-    cpSync(workerBundle, join(contextDir, 'worker.cjs'))
-    writeFileSync(join(contextDir, 'entrypoint.sh'), WORKER_ENTRYPOINT_SH, { mode: 0o755 })
-    writeFileSync(join(contextDir, 'Dockerfile'), WORKER_DOCKERFILE)
-    writeFileSync(
-      join(contextDir, 'package.json'),
-      `${JSON.stringify({ name: 'copse-worker-runtime', private: true }, null, 2)}\n`,
-    )
-    stageSandboxRuntime(contextDir)
+    stageWorkerBuildContext(contextDir, workerBundle)
     const build = containerBuildCommand(engine, {
       file: join(contextDir, 'Dockerfile'),
       tag: image,

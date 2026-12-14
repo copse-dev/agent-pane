@@ -3,12 +3,14 @@ import { after as afterTests, before, describe, it, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import os, { tmpdir } from 'node:os'
@@ -33,6 +35,7 @@ import {
   runDocker,
   waitForContainer,
   workerBuildFingerprint,
+  stageSandboxRuntime,
   containerName,
   workspaceVolumeName,
   adoptCarryOut,
@@ -1380,6 +1383,88 @@ describe('waitForContainer', () => {
     })
     assert.match(outcome.cleanupError ?? '', /ENOENT/)
     assert.equal(outcome.timedOut, false)
+  })
+})
+
+describe('stageSandboxRuntime', () => {
+  it('copies package-visible bytes, flattens declared dependencies and preserves helper mode', () => {
+    const root = mkdtempSync(join(tmpdir(), 'copse-sandbox-runtime-stage-'))
+    try {
+      const app = join(root, 'app.asar')
+      const modules = join(app, 'node_modules')
+      const sandbox = join(modules, '@anthropic-ai', 'sandbox-runtime')
+      const nested = join(sandbox, 'node_modules')
+      const declared = join(nested, 'fixture-dependency')
+      const unlisted = join(nested, 'must-not-copy')
+      const offArchive = join(
+        root,
+        'app.asar.unpacked',
+        'node_modules',
+        '@anthropic-ai',
+        'sandbox-runtime',
+      )
+      for (const dir of [declared, unlisted, offArchive]) mkdirSync(dir, { recursive: true })
+      writeFileSync(
+        join(sandbox, 'package.json'),
+        JSON.stringify({
+          name: '@anthropic-ai/sandbox-runtime',
+          main: 'index.js',
+          dependencies: { 'fixture-dependency': '1.0.0' },
+        }),
+      )
+      writeFileSync(join(sandbox, 'index.js'), 'sandbox')
+      writeFileSync(join(sandbox, 'helper'), 'the original bytes')
+      writeFileSync(join(offArchive, 'helper'), 'not the archive route')
+      chmodSync(join(offArchive, 'helper'), 0o751)
+      if (process.platform !== 'win32') symlinkSync('helper', join(sandbox, 'helper-link'))
+      writeFileSync(
+        join(declared, 'package.json'),
+        JSON.stringify({
+          name: 'fixture-dependency',
+          main: 'index.js',
+        }),
+      )
+      writeFileSync(join(declared, 'index.js'), 'declared')
+      writeFileSync(join(unlisted, 'secret'), 'must not be visited')
+      writeFileSync(join(offArchive, 'not-in-archive'), 'must not be visited')
+
+      const staged = join(root, 'context')
+      assert.deepEqual(stageSandboxRuntime(staged, app), [
+        '@anthropic-ai/sandbox-runtime',
+        'fixture-dependency',
+      ])
+      const target = join(staged, 'node_modules', '@anthropic-ai', 'sandbox-runtime')
+      assert.equal(readFileSync(join(target, 'helper'), 'utf8'), 'the original bytes')
+      assert.equal(existsSync(join(target, 'node_modules')), false)
+      assert.equal(existsSync(join(target, 'not-in-archive')), false)
+      assert.equal(
+        readFileSync(join(staged, 'node_modules', 'fixture-dependency', 'index.js'), 'utf8'),
+        'declared',
+      )
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(join(target, 'helper')).mode & 0o777, 0o751)
+        assert.equal(readFileSync(join(target, 'helper-link'), 'utf8'), 'the original bytes')
+        assert.equal(statSync(join(target, 'helper-link')).isFile(), true)
+      }
+      const manifest = readFileSync(join(sandbox, 'package.json'))
+      writeFileSync(join(offArchive, 'package.json'), manifest)
+      mkdirSync(join(sandbox, 'vendor', 'srt-win'), { recursive: true })
+      writeFileSync(join(sandbox, 'vendor', 'srt-win', 'stale'), 'removed during packaging')
+      const pruned = join(root, 'pruned-context')
+      assert.deepEqual(stageSandboxRuntime(pruned, app), [
+        '@anthropic-ai/sandbox-runtime',
+        'fixture-dependency',
+      ])
+      const prunedTarget = join(pruned, 'node_modules', '@anthropic-ai', 'sandbox-runtime')
+      assert.equal(readFileSync(join(prunedTarget, 'helper'), 'utf8'), 'not the archive route')
+      assert.equal(existsSync(join(prunedTarget, 'vendor', 'srt-win')), false)
+      assert.equal(
+        readFileSync(join(pruned, 'node_modules', 'fixture-dependency', 'index.js'), 'utf8'),
+        'declared',
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
 
