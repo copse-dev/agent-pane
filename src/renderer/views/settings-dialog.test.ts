@@ -396,7 +396,8 @@ describe('appearance live preview', () => {
       ...base,
       settings: {
         ...base.settings,
-        update: async (changes) => {
+        savePreferences: async ({ ordinary: changes, security }) => {
+          assert.deepEqual(security, {})
           settingWrites.push(changes)
         },
         setSecurity: async () => {
@@ -436,7 +437,8 @@ describe('appearance live preview', () => {
       ...base,
       settings: {
         ...base.settings,
-        update: async (changes) => {
+        savePreferences: async ({ ordinary: changes, security }) => {
+          assert.deepEqual(security, {})
           settingWrites.push(changes)
         },
       },
@@ -625,7 +627,8 @@ describe('model-role cancellation before async Settings refresh', () => {
       settings: {
         ...base.settings,
         getSnapshot: async () => ({}),
-        update: async (changes) => {
+        savePreferences: async ({ ordinary: changes, security }) => {
+          assert.deepEqual(security, {})
           updates.push(changes)
         },
       },
@@ -800,7 +803,8 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
       settings: {
         ...base.settings,
         getSnapshot: async () => ({ model: 'gpt-4o', roleModels: { docs: 'gpt-4o' } }),
-        update: async (values) => {
+        savePreferences: async ({ ordinary: values, security }) => {
+          assert.deepEqual(security, {})
           writes.push(values)
         },
       },
@@ -836,7 +840,8 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
       settings: {
         ...base.settings,
         getSnapshot: async () => ({ model: 'gpt-4o', roleModels: { docs: 'gpt-4o' } }),
-        update: async (values) => {
+        savePreferences: async ({ ordinary: values, security }) => {
+          assert.deepEqual(security, {})
           writes.push(values)
         },
       },
@@ -856,7 +861,7 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
     assert.deepEqual(writes, [{ theme: 'light' }])
   })
 
-  it('keeps one submitted draft until ordinary and dedicated saves settle', async () => {
+  it('keeps one submitted draft while the preferences transaction is pending', async () => {
     const base = createFakeApi()
     const commit = deferred<undefined>()
     let securityWrites = 0
@@ -864,10 +869,11 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
       ...base,
       settings: {
         ...base.settings,
-        update: async () => commit.promise,
-        setSecurity: async (values) => {
+        savePreferences: async ({ ordinary, security }) => {
           securityWrites += 1
-          assert.equal(values.autoRunSandboxCommands, true)
+          assert.deepEqual(ordinary, {})
+          assert.deepEqual(security, { autoRunSandboxCommands: true })
+          await commit.promise
         },
       },
     })
@@ -890,19 +896,24 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
     assert.equal(dialog.open, false)
   })
 
-  it('cancels new appearance previews back to the saved value after a dedicated save fails', async () => {
+  it('restores the previous appearance when one mixed Save is declined', async () => {
     const base = createFakeApi()
+    let saves = 0
     const dialog = mounted({
       ...base,
       settings: {
         ...base.settings,
         getSnapshot: async () => ({ theme: 'dark' }),
-        update: async () => {},
-        setSecurity: async () => {
+        savePreferences: async ({ ordinary, security }) => {
+          saves += 1
+          assert.deepEqual(ordinary, { theme: 'light' })
+          assert.deepEqual(security, { autoRunSandboxCommands: true })
           throw new Error(
-            "Error invoking remote method 'settings:set-security': Error: Security save failed",
+            "Error invoking remote method 'settings:save-preferences': Error: Setting change was not confirmed",
           )
         },
+        update: async () => assert.fail('ordinary preferences must not be written separately'),
+        setSecurity: async () => assert.fail('security preferences must not be written separately'),
       },
     })
     openSettingsDialog('appearance')
@@ -915,11 +926,11 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
     submit(dialog)
     await tick()
     assert.equal(dialog.open, true)
-    assert.equal(qsRequired(dialog, '#settings-save-status').textContent, 'Security save failed')
-    change(theme, 'dark')
+    assert.equal(saves, 1)
+    assert.notEqual(qsRequired(dialog, '#settings-save-status').textContent, '')
     closeSettingsDialog()
     dialog.dispatchEvent(new Event('close'))
-    assert.equal(document.documentElement.dataset['theme'], 'light')
+    assert.equal(document.documentElement.dataset['theme'], 'dark')
   })
 
   it('keeps failed ordinary saves open and never starts dedicated writes', async () => {
@@ -929,8 +940,10 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
       ...base,
       settings: {
         ...base.settings,
-        update: async () => {
-          throw new Error("Error invoking remote method 'settings:update': Error: Storage is full")
+        savePreferences: async () => {
+          throw new Error(
+            "Error invoking remote method 'settings:save-preferences': Error: Storage is full",
+          )
         },
         setSecurity: async () => {
           securityWrites += 1

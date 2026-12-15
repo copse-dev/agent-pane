@@ -1,12 +1,22 @@
 import type { z } from 'zod'
-import type { SettingsSnapshot, SettingsUpdate } from '@shared/settings-contract.ts'
+import type {
+  SettingsPreferencesIntent,
+  SettingsSnapshot,
+  SettingsUpdate,
+} from '@shared/settings-contract.ts'
 import type { MAIN_ONLY_SETTING_SCHEMAS } from './settings-schema.ts'
 import type { RENDERER_WRITABLE_SETTING_SCHEMAS } from './settings-writable.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { getSettingsSnapshot, updateSettings } from './settings-transaction.ts'
+import {
+  getSettingsSnapshot,
+  saveSettingsPreferences,
+  settingsPreferencesIntentSchema,
+  updateSettings,
+} from './settings-transaction.ts'
 import { getSetting, setSetting, setApiKey, updateSetting } from './settings.ts'
 import { runWithExplicitSettings } from './settings-context.ts'
+import { onPersistentStoreWrite } from './persistent-store.ts'
 import { installInMemorySecretCipher } from './secret-cipher.test-support.ts'
 
 installInMemorySecretCipher()
@@ -120,5 +130,173 @@ describe('ordinary Settings transaction boundary', () => {
       review: 'keep',
     })
     await assert.rejects(updateSettings({ roleModels: {}, roleAssignments: { coder: 'other' } }))
+  })
+})
+
+describe('Settings form preferences transaction', () => {
+  const raw = {
+    ordinary: { customInstructions: 'new instructions' },
+    security: { mcpAutoAllowReadOnly: true },
+  } satisfies SettingsPreferencesIntent
+  const native = async (): Promise<boolean> => assert.fail('unexpected native confirmation')
+
+  it('preserves wire-schema types and rejects keys outside their dedicated paths', () => {
+    const matches: SameContract<
+      SettingsPreferencesIntent,
+      z.output<typeof settingsPreferencesIntentSchema>
+    > = true
+    assert.equal(matches, true)
+    for (const bad of [
+      { ordinary: {}, security: { schedulesRunWhileClosed: true } },
+      { ordinary: { mcpAutoAllowReadOnly: true }, security: {} },
+      { ordinary: {}, security: { apiKey: 'out of scope' } },
+      { ordinary: { protectedConfirmationsEnabled: true }, security: {} },
+      { ordinary: { trustedSshHosts: ['other'] }, security: {} },
+    ])
+      assert.equal(settingsPreferencesIntentSchema.safeParse(bad).success, false)
+  })
+
+  it('saves a presentation-only change without confirmation', async () => {
+    await setSetting('theme', 'dark')
+    const changed = await saveSettingsPreferences(
+      { ordinary: { theme: 'light' }, security: {} },
+      { native, window: native },
+    )
+    assert.deepEqual(changed, new Set(['theme']))
+    assert.equal(getSetting('theme', ''), 'light')
+  })
+
+  it('asks once for a mixed patch; rejection saves neither field, approval saves both', async () => {
+    await setSetting('customInstructions', 'before')
+    await setSetting('mcpAutoAllowReadOnly', false)
+    let writes = 0
+    let effects = 0
+    const stop = onPersistentStoreWrite((store) => {
+      if (store === 'settings') writes += 1
+    })
+    const check = async (approve: boolean): Promise<ReadonlySet<string> | null> => {
+      let prompts = 0
+      const changed = await saveSettingsPreferences(
+        raw,
+        {
+          native,
+          window: async (dialog) => {
+            prompts += 1
+            assert.match(
+              JSON.stringify(dialog.rows),
+              /customInstructions.*before.*new instructions/,
+            )
+            return approve
+          },
+        },
+        async () => {
+          effects += 1
+          assert.equal(getSetting('customInstructions', ''), 'new instructions')
+          assert.equal(getSetting('mcpAutoAllowReadOnly', false), true)
+        },
+      )
+      assert.equal(prompts, 1)
+      return changed
+    }
+    try {
+      assert.equal(await check(false), null)
+      assert.equal(writes, 0)
+      assert.equal(effects, 0)
+      assert.equal(getSetting('customInstructions', ''), 'before')
+      assert.equal(getSetting('mcpAutoAllowReadOnly', false), false)
+      assert.deepEqual(await check(true), new Set(['customInstructions', 'mcpAutoAllowReadOnly']))
+      assert.equal(writes, 1)
+      assert.equal(effects, 1)
+    } finally {
+      stop()
+    }
+  })
+
+  it('never commits an already reviewed patch over a queued change', async () => {
+    await setSetting('customInstructions', 'before')
+    await setSetting('mcpAutoAllowReadOnly', false)
+    let asks = 0
+    const changed = await saveSettingsPreferences(raw, {
+      native,
+      window: async (dialog) => {
+        asks += 1
+        if (asks === 1) {
+          void setSetting('customInstructions', 'concurrent')
+          return true
+        }
+        assert.match(
+          JSON.stringify(dialog.rows),
+          /customInstructions.*concurrent.*new instructions/,
+        )
+        return false
+      },
+    })
+    assert.equal(asks, 2)
+    assert.equal(changed, null)
+    assert.equal(getSetting('customInstructions', ''), 'concurrent')
+    assert.equal(getSetting('mcpAutoAllowReadOnly', false), false)
+  })
+
+  it('does not ask or write again for two concurrent identical saves', async () => {
+    await setSetting('customInstructions', 'before')
+    await setSetting('mcpAutoAllowReadOnly', false)
+    const gate = Promise.withResolvers<boolean>()
+    const first = saveSettingsPreferences(raw, { native, window: async () => gate.promise })
+    const second = saveSettingsPreferences(raw, { native, window: native })
+    gate.resolve(true)
+    assert.deepEqual(await first, new Set(['customInstructions', 'mcpAutoAllowReadOnly']))
+    assert.deepEqual(await second, new Set())
+  })
+
+  it('retries requested effects after storage succeeded without asking or writing again', async () => {
+    await setSetting('customInstructions', 'before')
+    await setSetting('mcpAutoAllowReadOnly', false)
+    const keys = new Set(['customInstructions', 'mcpAutoAllowReadOnly'])
+    await assert.rejects(
+      saveSettingsPreferences(raw, { native, window: async () => true }, async (submitted) => {
+        assert.deepEqual(submitted, keys)
+        throw new Error('post-commit effect failed')
+      }),
+      /post-commit effect failed/,
+    )
+    let effects = 0
+    const retried = await saveSettingsPreferences(
+      raw,
+      { native, window: native },
+      async (submitted) => {
+        assert.deepEqual(submitted, keys)
+        effects += 1
+      },
+    )
+    assert.equal(getSetting('customInstructions', ''), 'new instructions')
+    assert.equal(getSetting('mcpAutoAllowReadOnly', false), true)
+    assert.equal(effects, 1)
+    assert.deepEqual(retried, new Set())
+  })
+
+  it('preserves unrelated writes and merges role assignments against the latest role map', async () => {
+    await setSetting('roleModels', { docs: 'model-a' })
+    let asks = 0
+    const changed = await saveSettingsPreferences(
+      {
+        ordinary: { roleAssignments: { coder: 'model-b' } },
+        security: {},
+      },
+      {
+        window: native,
+        native: async () => {
+          asks += 1
+          if (asks === 1) {
+            await setSetting('fontSize', 17)
+            await setSetting('roleModels', { docs: 'model-c' })
+          }
+          return true
+        },
+      },
+    )
+    assert.equal(asks, 2)
+    assert.deepEqual(changed, new Set(['roleModels']))
+    assert.deepEqual(getSetting('roleModels', {}), { docs: 'model-c', coder: 'model-b' })
+    assert.equal(getSetting('fontSize', 0), 17)
   })
 })

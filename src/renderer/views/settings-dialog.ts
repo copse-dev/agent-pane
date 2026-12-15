@@ -483,8 +483,11 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
       }
       for (const section of SETTINGS_SECTIONS)
         Object.assign(changes, collectSimpleFields(section.fields, data, savedDirty))
-      // Validate and commit the complete ordinary update in one host transaction.
-      await api.settings.update(changes)
+      // Review and commit the covered dirty preferences together before applying UI effects.
+      await api.settings.savePreferences({
+        ordinary: changes,
+        security: security.collect(data, savedDirty),
+      })
       appearance.commit(changes)
       const state = store.getState()
       store.setState({

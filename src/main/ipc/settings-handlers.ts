@@ -3,10 +3,16 @@ import { REMOTE_SYSTEM_ONE_MODELS_SETTING } from '@shared/machines.ts'
 import {
   getSettingsSnapshot,
   settingsUpdateSchema,
+  saveSettingsPreferences,
   updateSettings,
 } from '../services/storage/settings-transaction.ts'
-import { settingsConsentDetail } from '../services/storage/settings-consent.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction, confirmStep } from '../windows/high-risk-confirm.ts'
+import { providerSaveStep } from '../services/high-risk-steps.ts'
+import {
+  confirmSettingsWrite,
+  trustedAcpAgentsWrite,
+} from '../services/storage/high-risk-settings.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
 import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
 import {
@@ -55,6 +61,7 @@ import {
 } from '../services/storage/settings-schema.ts'
 import {
   getResolvedExtraProviders,
+  getResolvedExtraProvider,
   saveExtraProvider,
   deleteExtraProvider,
   refreshHuggingFaceModels,
@@ -117,6 +124,16 @@ const SKILLS_RELOAD_KEYS = new Set([
   'skillPluginPaths',
 ])
 
+function settingsConfirmation(
+  sender: WebContents,
+  title: string,
+): Parameters<typeof confirmSettingsWrite>[2] {
+  return {
+    window: (confirmation) => confirmHighRiskAction(sender, confirmation),
+    native: (detail) => confirmNativeAction(sender, { title, detail }),
+  }
+}
+
 /**
  * Ask the user to approve a renderer settings write. The prompt lists only what
  * the write changes against the stored values, so it is re-checked after the
@@ -128,14 +145,7 @@ async function confirmSettingsChange(
   title: string,
   changes: Record<string, unknown>,
 ): Promise<boolean> {
-  let shown: string | null = null
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const detail = settingsConsentDetail(changes, getRegisteredSetting)
-    if (detail === null || detail === shown) return true
-    if (!(await confirmNativeAction(sender, { title, detail }))) return false
-    shown = detail
-  }
-  return settingsConsentDetail(changes, getRegisteredSetting) === shown
+  return confirmSettingsWrite(changes, getRegisteredSetting, settingsConfirmation(sender, title))
 }
 
 export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegistry): void {
@@ -191,9 +201,35 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     assertMainFrameSender(event, win)
     return getSettingsSnapshot()
   })
+  ipcMain.handle('settings:save-preferences', async (event, raw: unknown) => {
+    assertMainFrameSender(event, win)
+    const changed = await saveSettingsPreferences(
+      raw,
+      settingsConfirmation(event.sender, 'Change Copse settings?'),
+      async (keys) => {
+        try {
+          await syncChangedSettings(keys)
+        } catch (error: unknown) {
+          throw new Error(
+            'Preferences were saved, but could not be applied. Save again to retry.',
+            {
+              cause: error,
+            },
+          )
+        }
+      },
+    )
+    if (!changed) throw new IpcValidationError('Setting change was not confirmed')
+  })
   ipcMain.handle('settings:update', async (event, raw: unknown) => {
     assertMainFrameSender(event, win)
     const parsed = settingsUpdateSchema.parse(raw)
+    if (parsed.registeredAcpAgents !== undefined) {
+      parsed.registeredAcpAgents = trustedAcpAgentsWrite(
+        parsed.registeredAcpAgents,
+        getRegisteredSetting,
+      )
+    }
     if (!(await confirmSettingsChange(event.sender, 'Change Copse settings?', parsed)))
       throw new IpcValidationError('Setting change was not confirmed')
     const changes = await updateSettings(parsed)
@@ -205,7 +241,9 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     if (!isRendererWritableSettingKey(k)) {
       throw new IpcValidationError(`Setting key not writable from renderer: ${k}`)
     }
-    const parsed = parseRendererWritableSetting(k, value)
+    const written = parseRendererWritableSetting(k, value)
+    const parsed =
+      k === 'registeredAcpAgents' ? trustedAcpAgentsWrite(written, getRegisteredSetting) : written
     if (
       !(await confirmSettingsChange(event.sender, 'Change Copse setting?', {
         [k]: parsed,
@@ -456,13 +494,8 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
   ipcMain.handle('settings:save-extra-provider', async (event, record: unknown) => {
     assertMainFrameSender(event, win)
     const parsed = parseIpcArgs(storedExtraProviderSchema.partial({ slug: true }), [record])
-    if (
-      !(await confirmNativeAction(event.sender, {
-        title: 'Save model provider?',
-        detail: `Save this provider configuration? Requests to its endpoint may include prompts and its stored API key.\n\n${JSON.stringify(parsed, null, 2)}`,
-        approveLabel: 'Save provider',
-      }))
-    )
+    const existing = parsed.slug === undefined ? null : getResolvedExtraProvider(parsed.slug)
+    if (!(await confirmStep(event.sender, providerSaveStep(parsed, existing))))
       throw new IpcValidationError('Provider configuration was not confirmed')
     const provider: Parameters<typeof saveExtraProvider>[0] = {}
     if (parsed.slug !== undefined) provider.slug = parsed.slug

@@ -172,6 +172,14 @@ export function getMcpSignInTarget(name: string): McpServerConfig | undefined {
   return signInTargets.get(name)
 }
 
+/** The configured server a Settings toggle would start, if it would start one. */
+export async function findActiveMcpServerConfig(
+  name: string,
+): Promise<McpServerConfig | undefined> {
+  const { active } = await collectConfigs()
+  return active.find((config) => config.name === name)
+}
+
 export function getMcpServerStatuses(): McpServerStatus[] {
   return serverStatuses.map((s) => ({ ...s }))
 }

@@ -1,4 +1,8 @@
-import type { SettingsSnapshot, SettingsUpdate } from '@shared/settings-contract.ts'
+import type {
+  SettingsPreferencesIntent,
+  SettingsSnapshot,
+  SettingsUpdate,
+} from '@shared/settings-contract.ts'
 import type {
   RemoteArtifactImageRequest,
   RemoteArtifactImageResult,
@@ -1165,6 +1169,7 @@ export interface ApiClient {
   settings: {
     getSnapshot: () => Promise<SettingsSnapshot>
     update: (changes: SettingsUpdate) => Promise<void>
+    savePreferences: (intent: SettingsPreferencesIntent) => Promise<void>
     get: (key: string) => Promise<unknown>
     set: (key: string, value: unknown) => Promise<void>
     setSecurity: (prefs: {
