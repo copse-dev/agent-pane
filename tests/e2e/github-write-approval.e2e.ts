@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { formatGithubWritePrompt } from '../../src/main/services/security/permission-policy.ts'
 import { prepareMockToolTurn } from './helpers/mock-scenario.ts'
 import { submitComposer } from './helpers/composer.ts'
 import { $, browser, expect } from '@wdio/globals'
@@ -72,6 +73,34 @@ describe('GitHub write approval', () => {
     await dialog.$('.approval-reject').click()
     await dialog.waitForDisplayed({ reverse: true, timeout: 10_000 })
     await waitForAgentIdle()
+  })
+
+  it('shows the resolved PR and literal comment before posting', async () => {
+    const comment = 'Please check "parser"\n[details](https://example.org) <!-- note -->'
+    // WDIO leaves CLI-only tools unregistered. Send the real formatter output
+    // through the existing approval fixture without ever running a GitHub write.
+    const prompt = formatGithubWritePrompt(
+      'gh_pr_comment',
+      { number: 42, body: comment },
+      'acme/widgets',
+    )
+    await browser.execute(
+      async (request) => {
+        const bridge = window.__copseE2e
+        if (!bridge) throw new Error('Missing approval fixture')
+        await bridge.emitApprovalRequests([request])
+      },
+      { id: 'pr-comment', type: 'mcp', ...prompt },
+    )
+    const dialog = await $('#approval-dialog').getElement()
+    await dialog.waitForDisplayed({ timeout: 30_000 })
+    await expect(dialog.$('.approval-heading')).toHaveText('Post pull request comment?')
+    await expect(dialog.$('.approval-approve')).toHaveText('Post comment')
+    await expect(dialog.$('.approval-body')).toHaveText(`acme/widgets#42\nComment:\n${comment}`)
+    await expect(dialog.$('.approval-body *')).not.toExist()
+    await saveElementScreenshot('#approval-dialog', 'github-write-approval-comment-dialog.png')
+    await dialog.$('.approval-reject').click()
+    await dialog.waitForDisplayed({ reverse: true, timeout: 10_000 })
   })
 
   it('prompts before gh_pr_create opens a pull request, resolving the repo and rendering markdown', async () => {
