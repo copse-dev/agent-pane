@@ -183,11 +183,11 @@ describe('pr pane titles for unenriched chat-linked rows', () => {
 })
 
 describe('PR lifecycle buttons', () => {
-  for (const [label, method] of [
-    ['Approve', 'approvePr'],
-    ['Rerun CI', 'rerunFailedRuns'],
-    ['Mark ready', 'markPrReady'],
-    ['Enable auto-merge', 'enableAutoMerge'],
+  for (const [label, method, channel, action] of [
+    ['Approve', 'approvePr', 'approve-pr', 'Pull request approval'],
+    ['Rerun CI', 'rerunFailedRuns', 'rerun-failed-runs', 'GitHub check rerun'],
+    ['Mark ready', 'markPrReady', 'mark-pr-ready', 'Marking pull request ready'],
+    ['Enable auto-merge', 'enableAutoMerge', 'enable-auto-merge', 'Auto-merge'],
   ] as const) {
     it('requests one main-process decision for ' + label + ' on the selected PR', async () => {
       const calls: unknown[][] = []
@@ -197,7 +197,8 @@ describe('PR lifecycle buttons', () => {
         {
           [method]: async (...args: unknown[]) => {
             calls.push(args)
-            throw new Error('Not confirmed')
+            const reason = calls.length === 1 ? `${action} was not confirmed` : 'GitHub unavailable'
+            throw new Error(`Error invoking remote method 'gh:${channel}': Error: ${reason}`)
           },
         },
       )
@@ -211,7 +212,17 @@ describe('PR lifecycle buttons', () => {
         button.click()
         await settle()
         assert.deepEqual(calls, [['acme', 'widgets', 42]])
-        assert.equal(document.querySelector('.pr-action-status')?.textContent, 'Not confirmed')
+        assert.equal(document.querySelector<HTMLElement>('.pr-action-status')?.hidden, true)
+        const retry = [...document.querySelectorAll<HTMLButtonElement>('.pr-action-btn')].find(
+          (btn) => btn.textContent === label,
+        )
+        assert.ok(retry)
+        assert.equal(retry.disabled, false)
+        retry.click()
+        await settle()
+        assert.equal(calls.length, 2)
+        assert.equal(document.querySelector('.pr-action-status')?.textContent, 'GitHub unavailable')
+        assert.equal(document.querySelector('.pr-action-status')?.getAttribute('data-ok'), 'false')
       } finally {
         unmount()
       }

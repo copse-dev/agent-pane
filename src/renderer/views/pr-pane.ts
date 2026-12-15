@@ -70,6 +70,7 @@ import {
 import type { GithubPrRef } from '@shared/git/github-pr-url.ts'
 import { renderPrThreadRelationships } from './pr-thread-relationships.ts'
 import { githubSamlAuthorizationUrl, isGithubSamlError } from './pr-auth-error.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import { ipcErrorMessage } from '../ipc-error-message.ts'
 import { selectRightPanel } from '../controller/panels.ts'
 import { selectActiveWorkspace } from '../controller/active-workspace.ts'
@@ -937,7 +938,14 @@ export function mountPrPane(
           const result = await run(ref)
           outcome = { text: result.message, ok: result.ok }
         } catch (err) {
-          outcome = { text: err instanceof Error ? err.message : 'Action failed', ok: false }
+          if (isConfirmationDeclined(err)) {
+            if (isStillSelected(ref)) {
+              lastActionMessage = null
+              renderMeta()
+            }
+            return
+          }
+          outcome = { text: ipcErrorMessage(err, 'Action failed'), ok: false }
         }
         // Only surface the outcome if this PR is still the one on screen — a
         // mid-flight switch to another PR must not show this result there.

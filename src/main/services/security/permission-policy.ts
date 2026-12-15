@@ -206,7 +206,8 @@ function formatGithubWritePromptBody(
       !Number.isSafeInteger(number) ||
       number <= 0 ||
       !value ||
-      value.includes('\0') ||
+      // JSON escapes control characters that would be invisible in literal text.
+      /[\u0000-\u0008\u000b-\u001f]/.test(value) ||
       (args['owner'] !== undefined && (!owner || !/^[\w.-]+$/.test(owner))) ||
       (args['repo'] !== undefined && (!repo || !/^[\w.-]+$/.test(repo))) ||
       (maintenanceField === 'expected_head_sha' && !/^[a-f0-9]{40}$/i.test(value)) ||

@@ -3683,6 +3683,8 @@ describe('formatGithubWritePrompt', () => {
       ['gh_pr_merge', { number: 42, expected_head_sha: 'abc' }],
       ['gh_pr_comment', { number: 42, body: 'hello', extra: true }],
       ['gh_pr_comment', { number: 42, body: 'hello\0world' }],
+      ['gh_pr_comment', { number: 42, body: 'hello\rworld' }],
+      ['gh_pr_comment', { number: 42, body: 'hello\u001bworld' }],
       ['gh_pr_comment', { number: 42, owner: 'one\ntwo', body: 'hello' }],
       ['gh_pr_resolve_review_thread', { number: 42, thread_id: '' }],
     ] as const) {
