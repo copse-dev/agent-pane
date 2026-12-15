@@ -80,6 +80,15 @@ function streamSmootherFor(
   return smoother
 }
 
+function enhanceSettledMessage(el: HTMLElement, host: MessageMarkdownHost): void {
+  attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
+  // Tables only on the committed final render — during streaming they are
+  // patched with pending rows, so wrapping them then would fight the DOM sync.
+  attachTableCopyButtons(el)
+  host.decorate?.(el)
+  void renderMermaidIn(el)
+}
+
 /** Committed render: the finished markdown with every settled-message enhancement. */
 export function renderSettledMessageMarkdown(
   el: HTMLElement,
@@ -89,18 +98,58 @@ export function renderSettledMessageMarkdown(
   el.classList.remove('is-streaming')
   streamingRenderers.delete(el)
   el.innerHTML = renderMarkdown(markdown, host.renderOptions)
-  attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
-  // Tables only on the committed final render — during streaming they are
-  // patched with pending rows, so wrapping them then would fight the DOM sync.
-  attachTableCopyButtons(el)
-  host.decorate?.(el)
-  void renderMermaidIn(el)
+  enhanceSettledMessage(el, host)
+}
+
+function settlePacedMarkdown(el: HTMLElement, markdown: string, host: MessageMarkdownHost): void {
+  // Keep the at-rest renderer as the source of truth, including its EOF
+  // behavior. Only reuse a prefix whose rendered nodes match it exactly.
+  const complete = el.querySelector(':scope > .stream-complete')
+  if (!complete) {
+    renderSettledMessageMarkdown(el, markdown, host)
+    return
+  }
+  const final = el.ownerDocument.createElement('template')
+  final.innerHTML = renderMarkdown(markdown, host.renderOptions)
+  const children = [...final.content.childNodes]
+  const old = [...complete.childNodes]
+  const retained = new Set<Node>()
+  for (let i = 0; i < children.length; i++) {
+    const previous = old[i]
+    if (!previous?.isEqualNode(children[i] ?? null)) break
+    children[i] = previous
+    retained.add(previous)
+  }
+  const selection = el.ownerDocument.getSelection()
+  const anchor = selection?.anchorNode
+  const focus = selection?.focusNode
+  const contains = (node: Node): boolean => {
+    for (const top of retained) if (top.contains(node)) return true
+    return false
+  }
+  const saved =
+    selection &&
+    selection.rangeCount === 1 &&
+    anchor &&
+    focus &&
+    contains(anchor) &&
+    contains(focus)
+      ? { anchor, focus, anchorOffset: selection.anchorOffset, focusOffset: selection.focusOffset }
+      : null
+
+  el.classList.remove('is-streaming')
+  streamingRenderers.delete(el)
+  el.replaceChildren(...children)
+  enhanceSettledMessage(el, host)
+  if (saved && el.contains(saved.anchor) && el.contains(saved.focus)) {
+    selection?.setBaseAndExtent(saved.anchor, saved.anchorOffset, saved.focus, saved.focusOffset)
+  }
 }
 
 /**
  * Paint an assistant message. While `streaming`, text is paced through the
  * incremental renderer; once it stops, the reveal catches up and the element
- * takes {@link renderSettledMessageMarkdown}. `onSettled` runs after a paced
+ * takes its at-rest shape. `onSettled` runs after a paced
  * stream's final render (not after a direct settled render).
  */
 export function paintAssistantMarkdown(
@@ -117,14 +166,14 @@ export function paintAssistantMarkdown(
   }
   const smoother = streamSmoothers.get(el)
   if (smoother) {
-    // Let the reveal catch up before the final render replaces the scaffold,
+    // Let the reveal catch up before the final render reconciles the scaffold,
     // so the end of the answer doesn't arrive in one pop. A later call pushes
     // again, which voids this settle in favour of its own content.
     smoother.push(display)
     smoother.finish(() => {
       smoother.dispose()
       streamSmoothers.delete(el)
-      renderSettledMessageMarkdown(el, display, host)
+      settlePacedMarkdown(el, display, host)
       onSettled?.()
       el.dispatchEvent(new CustomEvent(STREAM_SETTLED_EVENT, { bubbles: true }))
     })
