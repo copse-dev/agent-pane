@@ -27,7 +27,6 @@ import type {
 } from '@shared/types/git.ts'
 import { getActiveThread, switchThread } from '@shared/store/thread-helpers.ts'
 import { at } from '@shared/array-utils.ts'
-import { showConfirmDialog } from './confirm-dialog.ts'
 import { extractGithubPrUrls, githubPrKey } from '@shared/git/github-pr-url.ts'
 import { remoteAgentPrIndexKey, type RemoteAgentPrIndexEntry } from '@shared/remote-agent-link.ts'
 import {
@@ -914,10 +913,9 @@ export function mountPrPane(
     renderSections()
   }
 
-  /** A PR lifecycle action button: confirm → invoke → show outcome → refresh. */
+  /** Main confirms the exact GitHub action and PR. Do not add a second renderer prompt. */
   function actionButton(
     label: string,
-    confirmMessage: string,
     run: (ref: PrRef) => Promise<PrActionResult>,
   ): HTMLButtonElement {
     const btn = el(
@@ -931,7 +929,6 @@ export function mountPrPane(
       const menu = btn.closest('details')
       if (menu) menu.open = false
       void (async (): Promise<void> => {
-        if (!(await showConfirmDialog({ message: confirmMessage, confirmLabel: label }))) return
         for (const other of metaHost.querySelectorAll<HTMLButtonElement>('.pr-action-btn')) {
           other.disabled = true
         }
@@ -1108,13 +1105,10 @@ export function mountPrPane(
     overflow.append(summary, menu)
     const actions = el('div', { class: 'pr-viewer-actions' }, newThreadBtn)
     if (prDetails.state === 'OPEN') {
-      const ref = { owner: prDetails.owner, repo: prDetails.repo, number: prDetails.number }
-      const approve = actionButton('Approve', `Approve pull request #${String(ref.number)}?`, (r) =>
-        api.gh.approvePr(r.owner, r.repo, r.number),
-      )
+      const approve = actionButton('Approve', (r) => api.gh.approvePr(r.owner, r.repo, r.number))
       actions.append(approve)
       menu.append(
-        actionButton('Rerun CI', `Re-run the failed CI runs for #${String(ref.number)}?`, (r) =>
+        actionButton('Rerun CI', (r) =>
           api.gh.rerunFailedRuns(r.owner, r.repo, r.number).then((result) => {
             if (result.ok) return result
             return { ...result, message: '', ok: true }
@@ -1123,16 +1117,12 @@ export function mountPrPane(
       )
       if (prDetails.isDraft)
         menu.append(
-          actionButton('Mark ready', `Mark #${String(ref.number)} ready for review?`, (r) =>
-            api.gh.markPrReady(r.owner, r.repo, r.number),
-          ),
+          actionButton('Mark ready', (r) => api.gh.markPrReady(r.owner, r.repo, r.number)),
         )
       if (!prDetails.autoMergeEnabled)
         menu.append(
-          actionButton(
-            'Enable auto-merge',
-            `Enable merge-when-ready for #${String(ref.number)}?`,
-            (r) => api.gh.enableAutoMerge(r.owner, r.repo, r.number),
+          actionButton('Enable auto-merge', (r) =>
+            api.gh.enableAutoMerge(r.owner, r.repo, r.number),
           ),
         )
     }

@@ -54,6 +54,7 @@ function linkedPr(number: number): GhPrSummary {
 function mount(
   prDetails: (owner: string, repo: string, number: number) => Promise<GhPrDetails | null>,
   number: number,
+  actions: Partial<ApiClient['gh']> = {},
 ): {
   listRoot: HTMLElement
   unmount: () => void
@@ -78,6 +79,7 @@ function mount(
       listMyOpenPrs: async () => [],
       prChecks: async () => 'no_checks',
       prDetails,
+      ...actions,
     },
   }
   const listRoot = document.createElement('div')
@@ -178,4 +180,41 @@ describe('pr pane titles for unenriched chat-linked rows', () => {
       unmount()
     }
   })
+})
+
+describe('PR lifecycle buttons', () => {
+  for (const [label, method] of [
+    ['Approve', 'approvePr'],
+    ['Rerun CI', 'rerunFailedRuns'],
+    ['Mark ready', 'markPrReady'],
+    ['Enable auto-merge', 'enableAutoMerge'],
+  ] as const) {
+    it('requests one main-process decision for ' + label + ' on the selected PR', async () => {
+      const calls: unknown[][] = []
+      const { unmount } = mount(
+        async () => ({ ...linkedPr(42), isDraft: true, body: '', files: [] }),
+        42,
+        {
+          [method]: async (...args: unknown[]) => {
+            calls.push(args)
+            throw new Error('Not confirmed')
+          },
+        },
+      )
+      try {
+        await settle()
+        const button = [...document.querySelectorAll<HTMLButtonElement>('.pr-action-btn')].find(
+          (btn) => btn.textContent === label,
+        )
+        assert.ok(button)
+        button.click()
+        button.click()
+        await settle()
+        assert.deepEqual(calls, [['acme', 'widgets', 42]])
+        assert.equal(document.querySelector('.pr-action-status')?.textContent, 'Not confirmed')
+      } finally {
+        unmount()
+      }
+    })
+  }
 })

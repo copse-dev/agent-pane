@@ -97,7 +97,7 @@ export interface GithubWritePrompt {
   title: string
   body: string
   /**
-   * The PR/comment body, kept out of {@link body}'s plain-text block so the
+   * The new PR description, kept out of {@link body}'s plain-text block so the
    * renderer can parse it as markdown instead of showing literal `#`/`*`
    * characters.
    */
@@ -131,6 +131,9 @@ export function formatGithubWritePrompt(
   }
   const title = GITHUB_WRITE_PROMPT_TITLES[toolName] ?? `GitHub action: ${toolName}`
   const effects: Record<string, string> = {
+    gh_pr_merge: 'This requests a merge only if the pull request still points to the commit below.',
+    gh_pr_comment: 'This posts the comment below using your GitHub account.',
+    gh_pr_resolve_review_thread: 'This marks the review thread below as resolved on GitHub.',
     gh_pr_create:
       'This publishes the pull request title, body, and branch changes to people with access to the GitHub repository.',
     gh_pr_rerun_failed_ci:
@@ -152,6 +155,9 @@ export function formatGithubWritePrompt(
     approveLabel:
       {
         gh_push: 'Push branch',
+        gh_pr_merge: 'Request merge',
+        gh_pr_comment: 'Post comment',
+        gh_pr_resolve_review_thread: 'Resolve thread',
         gh_pr_create: 'Publish pull request',
         gh_pr_rerun_failed_ci: 'Re-run CI',
         gh_pr_approve: 'Submit approving review',
@@ -180,12 +186,49 @@ function formatGithubWritePromptBody(
       body: 'Push the current thread branch to origin, updating any existing pull request. No force push.',
     }
   if (!isRecord(args)) return { body: JSON.stringify(args, null, 2) }
-  // Maintenance actions must expose the body, lease/head guard, or exact thread
-  // being authorized, not just the PR number.
-  if (
-    ['git_push', 'gh_pr_merge', 'gh_pr_comment', 'gh_pr_resolve_review_thread'].includes(toolName)
-  ) {
-    return { body: JSON.stringify(args, null, 2) }
+  // Valid pushes are handled by gitPushApproval above. Never hide unknown fields.
+  if (toolName === 'git_push') return { body: JSON.stringify(args, null, 2) }
+  const maintenanceField =
+    toolName === 'gh_pr_merge'
+      ? 'expected_head_sha'
+      : toolName === 'gh_pr_comment'
+        ? 'body'
+        : toolName === 'gh_pr_resolve_review_thread'
+          ? 'thread_id'
+          : null
+  if (maintenanceField) {
+    const number = args['number']
+    const owner = nonEmptyStringArg(args, 'owner')
+    const repo = nonEmptyStringArg(args, 'repo')
+    const value = nonEmptyStringArg(args, maintenanceField)
+    if (
+      typeof number !== 'number' ||
+      !Number.isSafeInteger(number) ||
+      number <= 0 ||
+      !value ||
+      value.includes('\0') ||
+      (args['owner'] !== undefined && (!owner || !/^[\w.-]+$/.test(owner))) ||
+      (args['repo'] !== undefined && (!repo || !/^[\w.-]+$/.test(repo))) ||
+      (maintenanceField === 'expected_head_sha' && !/^[a-f0-9]{40}$/i.test(value)) ||
+      (maintenanceField === 'thread_id' && !/^[\w=+/:-]+$/.test(value)) ||
+      Object.keys(args).some((key) => !['owner', 'repo', 'number', maintenanceField].includes(key))
+    ) {
+      return { body: JSON.stringify(args, null, 2) }
+    }
+    // Match resolveOwnerRepo in gh-pr-action-tools, preserving explicit overrides.
+    const [workspaceOwner, workspaceRepo] = workspaceRepositorySlug?.split('/') ?? []
+    const target =
+      owner || repo || workspaceRepositorySlug
+        ? `${owner ?? workspaceOwner ?? '(current owner)'}/${repo ?? workspaceRepo ?? '(current repository)'}#${String(number)}`
+        : `PR #${String(number)} (current repository)`
+    // Keep comment source literal, including hidden Markdown and link destinations.
+    const detail =
+      maintenanceField === 'body'
+        ? `Comment:\n${value}`
+        : maintenanceField === 'thread_id'
+          ? `Review thread: ${value}`
+          : `Expected head commit: ${value}`
+    return { body: `${target}\n${detail}` }
   }
   // gh_pr_create has no PR number yet — show the title, and the target repo
   // when one was passed explicitly, so a retargeted create is visible in the
