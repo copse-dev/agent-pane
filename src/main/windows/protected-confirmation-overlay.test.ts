@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import Module, { createRequire } from 'node:module'
 import { after, it } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { PROTECTED_CONFIRMATION_SETTLE_MS } from '@shared/protected-confirmation-settle.ts'
 
 interface Page {
@@ -35,7 +36,7 @@ class Contents extends EventEmitter {
   focused = false
   destroyed = false
   loadedFile?: string
-  windowOpenHandler?: () => { action: string }
+  windowOpenHandler?: (request: { url: string }) => { action: string }
 
   isFocused(): boolean {
     return this.focused
@@ -123,6 +124,7 @@ class Owner extends EventEmitter {
 
 type Invoke = (event: { sender: Contents; senderFrame: object }, ...args: unknown[]) => unknown
 const handlers = new Map<string, Invoke>()
+const openedLinks: string[] = []
 const require = createRequire(import.meta.url)
 const electronPath = require.resolve('electron')
 const originalElectron = require.cache[electronPath]
@@ -130,6 +132,17 @@ const electron = new Module(electronPath)
 electron.loaded = true
 electron.exports = {
   BrowserWindow: Owner,
+  dialog: {
+    showMessageBox: (): never => {
+      assert.fail('Electron link confirmation must not show a native dialog')
+    },
+  },
+  shell: {
+    openExternal: (url: string): Promise<void> => {
+      openedLinks.push(url)
+      return Promise.resolve()
+    },
+  },
   WebContentsView: View,
   ipcMain: {
     handle(channel: string, callback: Invoke): void {
@@ -222,7 +235,9 @@ it('requires the same focused view to present and settle each page before it can
     },
   )
   assert.match(String(view.options.webPreferences['preload']), /protected-confirmation\.js$/)
-  assert.deepEqual(contents.windowOpenHandler?.(), { action: 'deny' })
+  assert.deepEqual(contents.windowOpenHandler?.({ url: 'https://example.test' }), {
+    action: 'deny',
+  })
   const prevented = t.mock.fn()
   contents.emit('will-navigate', { preventDefault: prevented })
   assert.equal(prevented.mock.callCount(), 1)
@@ -383,4 +398,49 @@ it('defers a window that loses focus while the view is loading, before it steals
   assert.equal(first.contents.focused, false)
   assert.deepEqual(first.contents.pages, [])
   assert.equal(owner.views.size, 0)
+})
+
+it('opens a system browser link only after one Copse confirmation for the exact URL', async (t) => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const { attachWebContentsLockdown } = await import('./web-contents-lockdown.ts')
+  const owner = new Owner()
+  attachWebContentsLockdown(asElectronSender(owner.webContents))
+  const openLink = owner.webContents.windowOpenHandler
+  assert.ok(openLink)
+  const url = 'https://example.test/cop se'
+  const expected = 'https://example.test/cop%20se'
+  const requestLink = async (): Promise<Contents> => {
+    assert.deepEqual(openLink({ url }), { action: 'deny' })
+    await setImmediate()
+    const { webContents } = viewOf(owner)
+    webContents.emit('did-finish-load')
+    assert.ok(webContents.pages[0]?.detail.includes(expected))
+    assert.deepEqual(webContents.pages[0]?.choices, [{ id: 'once', label: 'Open link' }])
+    return webContents
+  }
+
+  const denied = await requestLink()
+  assert.deepEqual(openLink({ url: expected }), { action: 'deny' })
+  await setImmediate()
+  assert.equal(viewOf(owner).webContents, denied, 'the same pending link does not replace its view')
+  invoke(denied, 'decide', [false])
+  await setImmediate()
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [])
+
+  const approved = await requestLink()
+  assert.equal(invoke(approved, 'presented', [1]), true)
+  assert.deepEqual(openedLinks, [])
+  clock += PROTECTED_CONFIRMATION_SETTLE_MS
+  invoke(approved, 'decide', ['once', 1])
+  await setImmediate()
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
+
+  owner.focused = false
+  assert.deepEqual(openLink({ url }), { action: 'deny' })
+  await setImmediate()
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
 })

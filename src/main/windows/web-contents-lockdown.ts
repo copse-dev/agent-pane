@@ -1,13 +1,17 @@
 import type { WebContents } from 'electron'
-import { shell } from 'electron'
+import { shell, WebContentsView } from 'electron'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'node:path'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import {
+  confirmNativeAction,
+  withNativeConfirmationQueue,
+} from '../services/native-human-confirmation.ts'
 import {
   externalLinkConfirmationDetail,
   openExternalWithConsent,
 } from '../services/external-link-consent.ts'
 import { isStaticPreviewUrl } from '../services/browser/static-preview-server.ts'
+import { showProtectedChoices } from './protected-confirmation-overlay.ts'
 
 const lockedDown = new WeakSet<WebContents>()
 
@@ -78,9 +82,10 @@ export function isAllowedDiagramNavigation(url: string): boolean {
 export function attachWebContentsLockdown(contents: WebContents): void {
   if (lockedDown.has(contents)) return
   lockedDown.add(contents)
+  const pendingExternalLinks = new Set<string>()
 
   contents.setWindowOpenHandler(({ url }) => {
-    if (isSystemBrowserUrl(url)) openExternalFromRenderer(contents, url)
+    if (isSystemBrowserUrl(url)) openExternalFromRenderer(contents, url, pendingExternalLinks)
     return { action: 'deny' }
   })
 
@@ -100,7 +105,7 @@ export function attachWebContentsLockdown(contents: WebContents): void {
   const blockIfDisallowed = (event: Electron.Event, url: string): void => {
     if (!isAllowedRendererNavigation(url)) {
       event.preventDefault()
-      if (isSystemBrowserUrl(url)) openExternalFromRenderer(contents, url)
+      if (isSystemBrowserUrl(url)) openExternalFromRenderer(contents, url, pendingExternalLinks)
     }
   }
 
@@ -108,16 +113,29 @@ export function attachWebContentsLockdown(contents: WebContents): void {
   contents.on('will-redirect', blockIfDisallowed)
 }
 
-function openExternalFromRenderer(contents: WebContents, url: string): void {
+function openExternalFromRenderer(contents: WebContents, url: string, pending: Set<string>): void {
   void openExternalWithConsent(
     url,
-    (review) =>
-      confirmNativeAction(contents, {
-        title: 'Open external website?',
-        detail: externalLinkConfirmationDetail(review),
-        approveLabel: 'Open link',
-      }),
+    async (review) => {
+      const title = 'Open in system browser?'
+      const detail = externalLinkConfirmationDetail(review)
+      const label = 'Open link'
+      // The non-Electron shell does not yet have the isolated child view.
+      if (typeof WebContentsView !== 'function') {
+        return confirmNativeAction(contents, { title, detail, approveLabel: label })
+      }
+      return withNativeConfirmationQueue(contents, undefined, false, async () => {
+        const decision = await showProtectedChoices(contents, {
+          title,
+          detail,
+          choices: [{ id: 'once', label }],
+        })
+        // A dismissed or deferred app confirmation must never surface a second prompt.
+        return decision === 'once'
+      })
+    },
     (href) => shell.openExternal(href),
+    pending,
   ).catch((error: unknown) => {
     console.warn('[external-link] Could not open confirmed link:', error)
   })
