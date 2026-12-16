@@ -3,6 +3,7 @@
 // dialog's own queue to the same `approval.respond` — once, and never for a
 // request that is no longer pending.
 import '../../../tests/setup-dom.ts'
+import { formatGithubWritePrompt } from '../../main/services/security/permission-policy.ts'
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '@shared/store/store.ts'
@@ -110,6 +111,16 @@ describe('approval requests handle', () => {
     title: 'Run shell command?',
     body: `echo ${id}`,
     type: 'shell',
+  })
+
+  it('shows the exact GitHub comment as text without a JSON envelope', () => {
+    const comment = 'Hi "there"\n[read](https://example.org) <b>test</b>'
+    const prompt = formatGithubWritePrompt('gh_pr_comment', { number: 42, body: comment })
+    emit({ id: 'comment', threadId: 'focused', type: 'mcp', ...prompt })
+    assert.equal(dialog.open, true)
+    const body = qsRequired(dialog, '.approval-body')
+    assert.equal(body.textContent, `PR #42 (current repository)\nComment:\n${comment}`)
+    assert.equal(body.childElementCount, 0)
   })
 
   it('lists queued and on-screen requests, oldest first', () => {
