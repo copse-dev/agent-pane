@@ -20270,6 +20270,14 @@ h3 {
   box-shadow: var(--shadow-md);
   -webkit-app-region: no-drag;
 }
+.annotation-toolstrip[data-compact-fit=true] {
+  gap: 0;
+  max-width: calc(100% - 4px);
+  padding-inline: 2px;
+}
+.annotation-toolstrip[data-compact-fit=true] .annotation-send {
+  padding-inline: 4px;
+}
 .annotation-tool {
   flex-shrink: 0;
   display: inline-flex;
