@@ -10630,6 +10630,139 @@
       "indexVersion": "v5",
       "source": "Artificial Analysis API (index v5), model 'glm-5-4', fetched 2026-12-08",
       "asOf": "2026-12-08"
+    },
+    {
+      "modelId": "gpt-6-3-astra-low",
+      "value": 43,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-3-astra-low', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "qwen4-35b-a3b-high",
+      "value": 23,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-high', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "gpt-6-3-astra",
+      "value": 64,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-3-astra', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "gpt-6-3-astra-xhigh",
+      "value": 62,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-3-astra-xhigh', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "nex-n3-flash-preview",
+      "value": 30,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'nex-n3-flash-preview', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "minimax-m4-medium",
+      "value": 41,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'minimax-m4-medium', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "gpt-6-3-astra-persistent",
+      "value": 63,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-3-astra-persistent', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "qwen4-35b-a3b-low",
+      "value": 23,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-low', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "nanbeige4-3-3b",
+      "value": 15,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'nanbeige4-3-3b', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "minimax-m4-xhigh",
+      "value": 42,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'minimax-m4-xhigh', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "gpt-6-3-astra-high",
+      "value": 61,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-3-astra-high', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "muse-ember-1-1",
+      "value": 41,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'muse-ember-1-1', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "gpt-6-3-astra-medium",
+      "value": 57,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gpt-6-3-astra-medium', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "minimax-m4-high",
+      "value": 40,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'minimax-m4-high', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "solar-mini-4-5",
+      "value": 24,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'solar-mini-4-5', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "qwen4-35b-a3b-non-reasoning",
+      "value": 14,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-non-reasoning', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "reflection-beam-2-0-pre-rl-checkpoint",
+      "value": 31,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'reflection-beam-2-0-pre-rl-checkpoint', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "minimax-m4-low",
+      "value": 40,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'minimax-m4-low', fetched 2026-12-15",
+      "asOf": "2026-12-15"
+    },
+    {
+      "modelId": "gemma-4-12b",
+      "value": 3,
+      "indexVersion": "v5",
+      "source": "Artificial Analysis API (index v5), model 'gemma-4-12b', fetched 2026-12-15",
+      "asOf": "2026-12-15"
     }
   ],
   "wanted": [
