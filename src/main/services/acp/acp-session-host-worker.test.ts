@@ -377,11 +377,31 @@ describe('ACP session host worker', () => {
       git('init', '-q')
       git('commit', '-qm', 'fixture', '--allow-empty')
       git('worktree', 'add', '-qb', 'agent-fixture', checkout)
-      await registerInternalWorkspaceRoot(checkout)
+      const sibling = join(dir, 'sibling')
+      git('worktree', 'add', '-qb', 'sibling-fixture', sibling)
+      const outside = [join(primary, 'primary.txt'), join(sibling, 'sibling.txt')]
+      for (const path of outside) writeFileSync(path, 'not in the registered checkout')
+      // The linked checkout alone is not authority: main has to register it.
+      assert.equal(
+        acpSessionHostRequest({
+          command: process.execPath,
+          args: [],
+          cwd: checkout,
+          sandbox: { allowedDomains: [] },
+        }).worktree,
+        undefined,
+      )
+      const registration = await registerInternalWorkspaceRoot(checkout)
+      const index = join(registration.gitDir, 'index')
+      const before = readFileSync(index)
       writeFileSync(join(checkout, 'status-marker.txt'), 'fixture')
       const script = [
         "const {execFileSync,spawnSync} = require('node:child_process')",
         "process.stdout.write(execFileSync('/usr/bin/git', ['status', '--short'], {encoding: 'utf8'}))",
+        "const fs = require('node:fs')",
+        `const outside = ${JSON.stringify(outside)}`,
+        "const denied = outside.every(path => { try { fs.readFileSync(path); return false } catch (err) { return ['EPERM', 'EACCES'].includes(err.code) } })",
+        "console.log('primary and sibling reads blocked:' + denied)",
         "const staged=spawnSync('/usr/bin/git', ['add', 'status-marker.txt'])",
         "console.log('metadata write blocked:' + (staged.status !== 0 && staged.status !== null))",
         'process.stdin.resume()',
@@ -399,6 +419,8 @@ describe('ACP session host worker', () => {
       const output = waitForStdout(child, 'metadata write blocked:true')
       const [, stdout] = await Promise.all([waitForReady(child), output])
       assert.match(stdout, /\?\? status-marker\.txt/)
+      assert.match(stdout, /primary and sibling reads blocked:true/)
+      assert.deepEqual(readFileSync(index), before)
     } finally {
       if (child) await shutdownAcpChild(child)
       await shutdownProjectSandbox()
