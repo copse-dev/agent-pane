@@ -40,7 +40,6 @@ jobs:
           corepack prepare --activate
           test "$(pnpm --version)" = 10.34.5
           pnpm install --frozen-lockfile
-          rg --version
           node -e "require('esbuild').transformSync('export default 1',{loader:'ts'})"
       - name: Build exact PR source
         shell: bash
