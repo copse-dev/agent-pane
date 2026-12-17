@@ -261,6 +261,28 @@ export type ChooseDesktopApproval = (
   signal: AbortSignal,
 ) => Promise<unknown>
 
+/** The navigation gate only offers this exact-origin choice for a real chat scope. */
+function usesProtectedBrowserNavigationChoice(request: ApprovalRequest): boolean {
+  if (
+    request.type !== 'mcp' ||
+    request.cause !== 'browser-navigation' ||
+    request.scope !== 'external' ||
+    request.subject !== request.body ||
+    request.allowRemember !== true ||
+    request.allowTurnTreeLease ||
+    request.turnTreeLeaseDefault ||
+    request.approveOnceLabel !== undefined ||
+    request.workspaceTrustOffer !== undefined
+  )
+    return false
+  try {
+    const origin = webOriginKey(parseFetchUrl(request.body))
+    return request.rememberSubject === origin && request.rememberLabel === `Always allow ${origin}`
+  } catch {
+    return false
+  }
+}
+
 export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
   // Only the fetch gate supplies this shape. Never infer a web grant from
   // the prompt title, a browser navigation, or the renderer's proposed scope.
@@ -286,6 +308,7 @@ export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
       return false
     }
   }
+  if (request.cause === 'browser-navigation') return usesProtectedBrowserNavigationChoice(request)
   // Preserve special two-tier prompts unless the protected view can name their
   // explicit persistent scope. Workspace trust has a separate workflow.
   const canNameRemember = Boolean(request.rememberLabel && request.rememberSubject)
@@ -311,6 +334,12 @@ export function protectedDesktopChoices(request: ApprovalRequest): ProtectedChoi
       options.push({ id: 'remember', label: request.rememberLabel })
     }
     return options
+  }
+  if (request.cause === 'browser-navigation' && request.rememberLabel) {
+    return [
+      { id: 'once', label: 'Allow for this chat' },
+      { id: 'remember', label: request.rememberLabel },
+    ]
   }
   const choices: ProtectedChoice[] = [
     { id: 'once', label: request.approveOnceLabel ?? 'Allow once' },
