@@ -1,6 +1,6 @@
 import { $, browser, expect } from '@wdio/globals'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
-import { saveAppScreenshot } from './helpers/screenshot.ts'
+import { saveAppScreenshot, saveElementScreenshot } from './helpers/screenshot.ts'
 import {
   COPSE_TINT_COLOR,
   applyAppearanceViaSettings,
@@ -211,4 +211,28 @@ describe('integrated terminal', () => {
       await saveAppScreenshot(`terminal-copse-strong-${theme}.png`)
     })
   }
+
+  it('sends an OSC 8 pull request link straight to main for review', async function () {
+    this.timeout(30_000)
+    // WDIO auto-answers native dialogs. A userinfo URL is always refused by
+    // main, so exercising the real click here can never open a system browser.
+    await $('.terminal-container .xterm-screen').click()
+    await browser.keys([
+      "printf '\\033[2J\\033[H\\033]8;;https://user@github.invalid/org/repo/pull/42\\007Review PR #42\\033]8;;\\007\\n'",
+      '\uE007',
+    ])
+    const firstRow = await $('.terminal-container .xterm-rows > div:first-child').getElement()
+    await expect(firstRow).toHaveText('Review PR #42')
+    const { width } = await firstRow.getSize()
+    const point = { x: 32 - Math.floor(width / 2), y: 0 }
+    await firstRow.moveTo({ xOffset: point.x })
+    await $('.terminal-container .xterm-cursor-pointer').waitForExist()
+    await firstRow.click(point)
+    await expect(await $('#confirm-dialog').getElement()).not.toBeDisplayed()
+    await expect($('.terminal-container .xterm-helper-textarea')).toBeFocused()
+    await saveElementScreenshot(
+      '.terminal-container .xterm-rows > div:first-child',
+      'terminal-pr-link.png',
+    )
+  })
 })
