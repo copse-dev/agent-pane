@@ -58962,7 +58962,6 @@ function workspaceTrustDetail(unsandboxedHooks) {
 }
 var init_workspace_trust_consent = __esm({
   "src/renderer/views/workspace-trust-consent.ts"() {
-    init_confirm_dialog();
   }
 });
 

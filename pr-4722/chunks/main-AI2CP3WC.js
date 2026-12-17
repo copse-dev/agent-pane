@@ -518,7 +518,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-6MOWTMVK.js";
+} from "./chunk-QFGTGC3A.js";
 import "./chunk-D6VXI7H3.js";
 import {
   createSshWorkspaceConsent,
