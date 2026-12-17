@@ -211,7 +211,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['sidebar-unopened-activity-1600.png', 'sidebar-unopened-activity-800.png'],
   },
   'tests/e2e/terminal-display.e2e.ts': {
-    sourceSha256: 'ecfc414cdd760406c8cb2d230e2334f725e9313e8e041718fb99c0f10df8dc78',
+    sourceSha256: '02f331ea4b8043dcb4decee56a40f78a1eed1d38bea6460dc2edb060c5775500',
     filenames: ['terminal-copse-strong-dark.png', 'terminal-copse-strong-light.png'],
   },
   'tests/e2e/thread-explainer-drawing.e2e.ts': {
