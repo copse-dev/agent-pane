@@ -37,7 +37,12 @@ test('settling a paced message preserves existing text, selection, and decoratio
     const markdown =
       '# Stable heading\n\nA complete paragraph.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```sh\npnpm test'
     const decorated: HTMLElement[] = []
-    const host = { decorate: (target: HTMLElement) => decorated.push(target), runCommands: true }
+    const host = {
+      decorate: (target: HTMLElement): void => {
+        decorated.push(target)
+      },
+      runCommands: true,
+    }
     // A retained message bypasses the first-paint delay.
     el.append(document.createComment('retained message'))
     paintAssistantMarkdown(el, markdown, true, host)
@@ -59,7 +64,7 @@ test('settling a paced message preserves existing text, selection, and decoratio
     assert.equal(el.querySelectorAll('.table-copy').length, 1)
     assert.equal(el.querySelectorAll('.code-block-copy').length, 1)
     assert.equal(el.querySelectorAll('.code-block-run').length, 1)
-    assert.equal(el.querySelector('pre code')?.textContent?.trim(), 'pnpm test')
+    assert.equal(el.querySelector('pre code')?.textContent.trim(), 'pnpm test')
     assert.deepEqual(
       {
         sameTextNode: el.querySelector('h1')?.firstChild === headingText,
@@ -73,6 +78,40 @@ test('settling a paced message preserves existing text, selection, and decoratio
     el.remove()
   }
 })
+
+for (const [name, body, selector] of [
+  ['paragraph', 'A stable paragraph.', 'p:nth-of-type(2)'],
+  ['table cell', '| Key | Value |\n| --- | --- |\n| stable | text |', 'td'],
+  ['shell fence', '```sh\npnpm test\n```', 'pre code'],
+] as const) {
+  test(`settle keeps a selected ${name} after a reference defined at EOF`, () => {
+    const markdown = `# Heading\n\nRead [guide][g].\n\n${body}\n\n[g]: https://example.org/guide`
+    const el = document.createElement('div')
+    const direct = document.createElement('div')
+    const host = { runCommands: true }
+    renderSettledMessageMarkdown(direct, markdown, host)
+    document.body.append(el)
+    const selection = window.getSelection()
+    assert.ok(selection)
+    try {
+      el.append(document.createComment('retained message'))
+      paintAssistantMarkdown(el, markdown, true, host)
+      assert.equal(el.querySelector('p')?.textContent, 'Read [guide][g].')
+      const text = el.querySelector(selector)?.firstChild
+      assert.ok(text && text.nodeType === Node.TEXT_NODE)
+      selection.setBaseAndExtent(text, 5, text, 1)
+      paintAssistantMarkdown(el, markdown, false, host)
+      assert.equal(el.querySelector('p a')?.textContent, 'guide')
+      assert.equal(el.innerHTML, direct.innerHTML)
+      assert.ok(text.isConnected && el.querySelector(selector)?.firstChild === text)
+      assert.ok(selection.anchorNode === text && selection.focusNode === text)
+      assert.deepEqual([selection.anchorOffset, selection.focusOffset], [5, 1])
+    } finally {
+      selection.removeAllRanges()
+      el.remove()
+    }
+  })
+}
 
 for (const [name, markdown] of [
   ['setext underline', 'a\nb\n='],

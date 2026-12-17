@@ -7,6 +7,7 @@ import { createInputSmoother, type InputSmoother } from '@copse/streaming-markdo
 import { attachCodeBlockCopyButtons } from './code-block-copy.ts'
 import { renderMermaidIn } from './mermaid.ts'
 import { attachTableCopyButtons } from './table-copy.ts'
+import { captureReplyHighlight } from '../dom/selection-quote.ts'
 import { fillUserPromptFold, splitUserPromptForFold } from '../views/user-prompt-fold.ts'
 import {
   userPromptFoldMarkdownPieces,
@@ -81,7 +82,6 @@ function streamSmootherFor(
 }
 
 function enhanceSettledMessage(el: HTMLElement, host: MessageMarkdownHost): void {
-  attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
   // Tables only on the committed final render — during streaming they are
   // patched with pending rows, so wrapping them then would fight the DOM sync.
   attachTableCopyButtons(el)
@@ -98,12 +98,13 @@ export function renderSettledMessageMarkdown(
   el.classList.remove('is-streaming')
   streamingRenderers.delete(el)
   el.innerHTML = renderMarkdown(markdown, host.renderOptions)
+  attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
   enhanceSettledMessage(el, host)
 }
 
 function settlePacedMarkdown(el: HTMLElement, markdown: string, host: MessageMarkdownHost): void {
   // Keep the at-rest renderer as the source of truth, including its EOF
-  // behavior. Only reuse a prefix whose rendered nodes match it exactly.
+  // behavior. Compare complete blocks only, excluding the provisional EOF line.
   const complete = el.querySelector(':scope > .stream-complete')
   if (!complete) {
     renderSettledMessageMarkdown(el, markdown, host)
@@ -111,15 +112,26 @@ function settlePacedMarkdown(el: HTMLElement, markdown: string, host: MessageMar
   }
   const final = el.ownerDocument.createElement('template')
   final.innerHTML = renderMarkdown(markdown, host.renderOptions)
+  // The live host has already wrapped completed fences. Compare the entire
+  // decorated shell, including the controls that this host allows.
+  attachCodeBlockCopyButtons(final.content, { runCommands: host.runCommands === true })
   const children = [...final.content.childNodes]
   const old = [...complete.childNodes]
+  const tail = old.at(-1)
+  if (tail instanceof Element && tail.classList.contains('stream-pending-block')) old.pop()
   const retained = new Set<Node>()
   for (let i = 0; i < children.length; i++) {
     const previous = old[i]
-    if (!previous?.isEqualNode(children[i] ?? null)) break
+    if (!previous?.isEqualNode(children[i] ?? null)) {
+      // A changed reference need not invalidate later same-slot blocks.
+      // When block counts differ, keep only the exact prefix: no guessing.
+      if (old.length !== children.length) break
+      continue
+    }
     children[i] = previous
     retained.add(previous)
   }
+  const restoreHighlight = captureReplyHighlight(el)
   const selection = el.ownerDocument.getSelection()
   const anchor = selection?.anchorNode
   const focus = selection?.focusNode
@@ -139,8 +151,16 @@ function settlePacedMarkdown(el: HTMLElement, markdown: string, host: MessageMar
 
   el.classList.remove('is-streaming')
   streamingRenderers.delete(el)
-  el.replaceChildren(...children)
+  // Unwrap the scaffold without detaching a retained subtree. Passing even
+  // identical nodes to replaceChildren would first move them into a fragment.
+  const scaffold = [...el.childNodes]
+  for (const child of children) {
+    if (retained.has(child) && typeof el.moveBefore === 'function') el.moveBefore(child, null)
+    else el.append(child)
+  }
+  for (const node of scaffold) node.remove()
   enhanceSettledMessage(el, host)
+  restoreHighlight?.()
   if (saved && el.contains(saved.anchor) && el.contains(saved.focus)) {
     selection?.setBaseAndExtent(saved.anchor, saved.anchorOffset, saved.focus, saved.focusOffset)
   }
