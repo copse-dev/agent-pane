@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { ipcMain } from 'electron'
 import { z } from 'zod'
 import {
   BROWSER_SESSION_PARTITION,
@@ -16,7 +16,7 @@ import { resolveThreadExecutionContext } from '../services/thread-execution-cont
 import { openSystemBrowserLink } from '../windows/web-contents-lockdown.ts'
 import { authorizeBrowserPartitionPreview } from '../windows/browser-web-contents.ts'
 
-export function registerShellHandlers(win: BrowserWindow): void {
+export function registerShellHandlers(win: Parameters<typeof assertMainFrameSender>[1]): void {
   ipcMain.handle('shell:open-external', async (event, url: unknown) => {
     assertMainFrameSender(event, win)
     const href = parseIpcArgs(z.url().max(2048), [url])

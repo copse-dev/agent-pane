@@ -150,7 +150,7 @@ export async function openSystemBrowserLink(
       return decision === 'once'
     })
   }
-  const opening = (async () => {
+  const opening = (async (): Promise<boolean> => {
     if (!(await confirm()) || contents.isDestroyed() || !isSystemBrowserUrl(review.href)) {
       return false
     }

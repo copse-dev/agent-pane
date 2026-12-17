@@ -406,8 +406,9 @@ it('opens a system browser link only after one Copse confirmation for the exact 
   const { attachWebContentsLockdown } = await import('./web-contents-lockdown.ts')
   const { registerShellHandlers } = await import('../ipc/shell-handlers.ts')
   const owner = new Owner()
-  registerShellHandlers(owner as unknown as Parameters<typeof registerShellHandlers>[0])
-  attachWebContentsLockdown(asElectronSender(owner.webContents))
+  const sender = asElectronSender(owner.webContents)
+  registerShellHandlers({ isDestroyed: () => owner.isDestroyed(), webContents: sender })
+  attachWebContentsLockdown(sender)
   const shellHandler = handlers.get('shell:open-external')
   assert.ok(shellHandler)
   const rendererOpen = (url: string): Promise<unknown> =>
