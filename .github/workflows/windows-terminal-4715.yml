@@ -1,4 +1,4 @@
-name: Windows-only Copse terminal check for PR 4715
+name: Windows foreground diagnostics for Copse PR 4715
 on:
   push:
     branches: [lab/windows-terminal-4715]
@@ -13,6 +13,24 @@ jobs:
       run:
         working-directory: source
     steps:
+      - name: Checkout approved lab diagnostics
+        uses: actions/checkout@v7.0.1
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          path: lab
+          persist-credentials: false
+      - name: Require a foreground-capable input desktop
+        shell: pwsh
+        working-directory: lab
+        run: |
+          $preflight = 'lab/Check-InteractiveDesktop.ps1'
+          if ((Get-FileHash $preflight -Algorithm SHA256).Hash.ToLowerInvariant() -ne '72ea810bf7ecc1537b45f5ec415bec73e27adf9dc48f75faabe66f64ebbcaae2') {
+            throw 'Unreviewed Windows desktop preflight.'
+          }
+          & "./$preflight"
       - uses: actions/checkout@v7.0.1
         env:
           GIT_CONFIG_COUNT: '1'
@@ -30,6 +48,16 @@ jobs:
           test -z "$(git status --porcelain)"
           test "$RUNNER_OS" = Windows
           test "$RUNNER_ARCH" = X64
+      - name: Apply only reviewed diagnostic instrumentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          p=../lab/lab/windows-terminal-timeout.patch
+          echo "e8ad5a14dbebb52fa83d1ccb56c8ff41b6afe11e42f3794ebea621f58b6cbabe  $p" | sha256sum -c -
+          git apply --check "$p"
+          git apply "$p"
+          git diff --check
+          git diff --binary > ../lab/source-diagnostic-diff
       - uses: actions/setup-node@v7
         with:
           node-version-file: source/.nvmrc
@@ -50,18 +78,36 @@ jobs:
         run: |
           set -euo pipefail
           pnpm run build
-          git diff --exit-code HEAD --
+          git diff --binary | cmp - ../lab/source-diagnostic-diff
       - name: Run and require the named Windows E2E test
         shell: bash
         env:
-          COPSE_E2E_HEADLESS: '1'
+          COPSE_E2E_HEADLESS: '0'
           NO_COLOR: '1'
         run: |
           set -euo pipefail
           shot=tests/e2e/screenshots/terminal-unconfined-confirmation.png
           mkdir -p "$(dirname "$shot")"
           rm -f "$shot"
-          pnpm run test:e2e -- --spec tests/e2e/terminal-toolbar-project.e2e.ts --mochaOpts.grep ASRT 2>&1 | tee terminal-asrt.log
+          result=0
+          pnpm run test:e2e -- --spec tests/e2e/terminal-toolbar-project.e2e.ts --mochaOpts.grep ASRT > terminal-asrt.log 2>&1 || result=$?
+          node --input-type=module - <<'LOGS'
+          import { existsSync, readdirSync, readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const lines = new Set()
+          const allow = /\[windows-terminal-4715\] (?:protected overlay (?:missing owner|before view visible=(?:true|false) focused=(?:true|false)|overlay busy|creating view|lost focus on load|loaded and owner focused|load failed)|unable to read timeout diagnostics|timeout \{[A-Za-z0-9_ ?":,.{}-]{1,380}\})/g
+          function scan(file) {
+            for (const match of readFileSync(file, 'utf8').matchAll(allow)) lines.add(match[0])
+          }
+          scan('terminal-asrt.log')
+          if (existsSync('e2e-failure-artifacts')) for (const name of readdirSync('e2e-failure-artifacts', { recursive: true }).filter(p =>
+            /chromedriver[^\\/]*\.log$/i.test(p))) scan(join('e2e-failure-artifacts', name))
+          for (const line of lines) console.log(line)
+          LOGS
+          if [ "$result" -ne 0 ]; then
+            echo "::error::Named Windows terminal diagnostic command failed with status $result (only allowlisted breadcrumbs above)"
+            exit "$result"
+          fi
           node --input-type=module - terminal-asrt.log "$shot" <<'JS'
           import { readFileSync } from 'node:fs'
           import { stripVTControlCharacters } from 'node:util'
@@ -84,9 +130,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: success()
         with:
-          name: copse-4715-windows-asrt
-          path: |
-            source/terminal-asrt.log
-            source/tests/e2e/screenshots/terminal-unconfined-confirmation.png
+          name: copse-4715-windows-asrt-headed-diagnostic
+          path: source/tests/e2e/screenshots/terminal-unconfined-confirmation.png
           if-no-files-found: error
           retention-days: 1
