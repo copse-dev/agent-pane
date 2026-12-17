@@ -686,23 +686,27 @@ describe('ensureToolPermitted', () => {
       assert.deepEqual(prompts, [a, b, b])
       assert.deepEqual(fetched, [b, a])
 
-      // A saved origin still goes through the separate Always Ask tool prompt.
+      // A saved origin still asks, now directly through the protected review.
       await setSetting('toolPermissionOverrides', { [tool]: 'ask' })
       const asked: string[] = []
       setApprovalHandler(async (req) => {
         assert.equal(req.subject, 'fetch_url')
         assert.equal(req.cause, 'mcp-tool')
         assert.equal(req.allowRemember, false)
-        assert.deepEqual(protectedDesktopChoices(req), [])
+        assert.equal(supportsInteractiveClientApproval(req), false)
+        assert.deepEqual(protectedDesktopChoices(req), [{ id: 'once', label: 'Allow once' }])
         asked.push(req.body)
-        return { approved: false, remember: false }
+        const answer = await confirmDesktopChoice(
+          req,
+          new AbortController().signal,
+          async () => null,
+        )
+        if (answer === 'deferred') throw new Error('fixture cannot defer')
+        return answer
       })
       await run(a)
       await run(b)
-      assert.deepEqual(
-        asked,
-        [a, b].map((url) => JSON.stringify({ url }, null, 2)),
-      )
+      assert.deepEqual(asked, [a, b])
       assert.deepEqual(fetched, [b, a])
       assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [
         ...DEFAULT_WEB_ALLOWED_ORIGINS,
@@ -747,6 +751,48 @@ describe('ensureToolPermitted', () => {
       await setSetting(WEB_ALLOWED_ORIGINS_SETTING, DEFAULT_WEB_ALLOWED_ORIGINS)
     }
   })
+
+  for (const tool of ['fetch_url', 'browser_navigate'] as const) {
+    it(`asks again for an allowlisted ${tool} without an origin grant or remote approval`, async () => {
+      const origin = 'https://explicit-always-ask.example'
+      const url = `${origin}/document?q=one`
+      const args = tool === 'fetch_url' ? { url } : { url, newTab: false, viewId: 'fixture-tab' }
+      const previouslyAllowed = getSetting(WEB_ALLOWED_ORIGINS_SETTING, DEFAULT_WEB_ALLOWED_ORIGINS)
+      await setSetting(WEB_ALLOWED_ORIGINS_SETTING, [origin])
+      await setSetting('toolPermissionOverrides', { [copseToolPermissionId(tool)]: 'ask' })
+      let prompts = 0
+      setApprovalHandler(async (request, signal) => {
+        assert.equal(request.body, url)
+        assert.equal(request.subject, tool)
+        assert.equal(request.explicitWebReview, tool)
+        assert.equal(supportsInteractiveClientApproval(request), false)
+        assert.deepEqual(protectedDesktopChoices(request), [{ id: 'once', label: 'Allow once' }])
+        assert.match(request.bodyFooter ?? '', /Always Ask remains enabled/)
+        if (tool === 'browser_navigate') {
+          assert.match(request.bodyAdvice ?? '', /fixture-tab/)
+          assert.match(request.bodyAdvice ?? '', /Open in a new tab: no/)
+        }
+        prompts++
+        const answer = await confirmDesktopChoice(
+          request,
+          signal ?? new AbortController().signal,
+          async () => (prompts === 1 ? 'once' : null),
+        )
+        if (answer === 'deferred') throw new Error('fixture cannot defer')
+        return answer
+      })
+      try {
+        assert.equal(await ensureToolPermitted({ toolName: tool, args }), true)
+        assert.equal(await ensureToolPermitted({ toolName: tool, args }), false)
+        assert.equal(prompts, 2)
+        assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [origin])
+      } finally {
+        setApprovalHandler(null)
+        await setSetting('toolPermissionOverrides', {})
+        await setSetting(WEB_ALLOWED_ORIGINS_SETTING, previouslyAllowed)
+      }
+    })
+  }
 
   it('lets a paired client approve one web-origin request without saving the origin', async () => {
     setPermissionGateForTests(null)
