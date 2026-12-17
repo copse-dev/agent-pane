@@ -38,7 +38,9 @@ and GitHub PR writes. Renderer-supplied system-browser links use the isolated Co
 Electron, whether opened by a link button, the terminal, or an intercepted popup or navigation.
 Overlapping requests for the same canonical URL in one window share one decision and open at
 most once. The non-Electron shell retains the native confirmation, and MCP sign-in keeps its
-separate native authorization. Denial, cancellation, missing windows, and dialog errors fail closed.
+separate native authorization. In Electron an unavailable protected view, including when the
+owner is missing, unfocused, or already covered by another protected view, opens nothing and
+does not fall back to an OS prompt. Denial, cancellation, and dialog errors also fail closed.
 Project MCP server definitions are pinned to the exact configuration the user reviewed;
 changes leave those servers inert until a new OS confirmation.
 Project stdio servers start inside the enforcing project sandbox and fail closed if it is

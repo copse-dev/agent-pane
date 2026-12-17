@@ -1,4 +1,5 @@
 import { $, browser, expect } from '@wdio/globals'
+import { mkdirSync } from 'node:fs'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
 import { saveAppScreenshot, saveElementScreenshot } from './helpers/screenshot.ts'
 import {
@@ -11,6 +12,42 @@ const PROJECT_ID = 'e2e-terminal-project'
 
 async function xtermText(): Promise<string> {
   return browser.execute(() => document.querySelector('.xterm-rows')?.textContent ?? '')
+}
+
+async function openTerminalReviewLink(url: string): Promise<void> {
+  const screen = $('.terminal-container .xterm-screen')
+  // The burn-in also runs this case alone, before any other test opens a PTY.
+  if (!(await screen.isDisplayed())) {
+    await $('.titlebar-btn[aria-label="Open terminal"]').click()
+    await screen.waitForDisplayed({ timeout: 5_000 })
+    const approval = $('#approval-dialog')
+    const unsandboxed = await approval
+      .waitForDisplayed({ timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false)
+    if (unsandboxed) {
+      await expect(approval.$('.approval-heading')).toHaveText('Open unsandboxed terminal?')
+      await approval.$('.approval-approve').click()
+      await approval.waitForDisplayed({ reverse: true, timeout: 5_000 })
+    }
+    await browser.waitUntil(async () => (await xtermText()).trimEnd().endsWith('$'), {
+      timeout: 5_000,
+      timeoutMsg: 'expected the fixture shell prompt before typing the OSC 8 link',
+    })
+  }
+
+  await screen.click()
+  await browser.keys([
+    `printf '\\033[2J\\033[H\\033]8;;${url}\\007Review PR #42\\033]8;;\\007\\n'`,
+    '\uE007',
+  ])
+  const firstRow = await $('.terminal-container .xterm-rows > div:first-child').getElement()
+  await expect(firstRow).toHaveText('Review PR #42')
+  const { width } = await firstRow.getSize()
+  const point = { x: 32 - Math.floor(width / 2), y: 0 }
+  await firstRow.moveTo({ xOffset: point.x })
+  await $('.terminal-container .xterm-cursor-pointer').waitForExist()
+  await firstRow.click(point)
 }
 
 describe('integrated terminal', () => {
@@ -212,43 +249,56 @@ describe('integrated terminal', () => {
     })
   }
 
+  it('shows the protected review for a valid terminal link and Escape returns focus', async function () {
+    this.timeout(45_000)
+    const url = 'https://github.invalid/org/repo/pull/42'
+    const mainHandle = await browser.getWindowHandle()
+    const handlesBefore = await browser.getWindowHandles()
+    await openTerminalReviewLink(url)
+
+    await browser.waitUntil(
+      async () =>
+        (await browser.getWindowHandles()).some((handle) => !handlesBefore.includes(handle)),
+      { timeout: 10_000, timeoutMsg: 'expected the isolated terminal link review target' },
+    )
+    const child = (await browser.getWindowHandles()).find(
+      (handle) => !handlesBefore.includes(handle),
+    )
+    if (!child) throw new Error('Protected terminal link review target is missing')
+    await browser.switchToWindow(child)
+    try {
+      await expect($('#confirmation-title')).toHaveText('Open in system browser?')
+      await expect($('#confirmation-detail')).toHaveText(`Destination: github.invalid\n${url}`)
+      await expect($('#confirmation-deny')).toHaveText('Deny')
+      const open = $('#confirmation-choices button')
+      await expect(open).toHaveText('Open link')
+      await expect(open).toBeEnabled()
+      // Capture this separate view as diagnostic evidence, not a baseline update.
+      mkdirSync('tests/e2e/artifacts', { recursive: true })
+      await browser.saveScreenshot('tests/e2e/artifacts/terminal-link-protected-review.png')
+      // Like the protected composer helper, let ChromeDriver leave the child
+      // before it destroys itself. The Escape handler runs inside the real
+      // isolated view; the primary renderer cannot dispatch to this document.
+      await browser.execute(() => {
+        window.setTimeout(() => {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        }, 250)
+      })
+    } finally {
+      await browser.switchToWindow(mainHandle)
+    }
+    await browser.waitUntil(async () => !(await browser.getWindowHandles()).includes(child), {
+      timeout: 10_000,
+      timeoutMsg: 'Escape did not close the protected terminal link review',
+    })
+    await expect($('.terminal-container .xterm-helper-textarea')).toBeFocused()
+  })
+
   it('sends an OSC 8 pull request link straight to main for review', async function () {
     this.timeout(30_000)
-    const screen = $('.terminal-container .xterm-screen')
-    // The burn-in also runs this case alone, before any other test opens a PTY.
-    if (!(await screen.isDisplayed())) {
-      await $('.titlebar-btn[aria-label="Open terminal"]').click()
-      await screen.waitForDisplayed({ timeout: 5_000 })
-      const approval = $('#approval-dialog')
-      const unsandboxed = await approval
-        .waitForDisplayed({ timeout: 5_000 })
-        .then(() => true)
-        .catch(() => false)
-      if (unsandboxed) {
-        await expect(approval.$('.approval-heading')).toHaveText('Open unsandboxed terminal?')
-        await approval.$('.approval-approve').click()
-        await approval.waitForDisplayed({ reverse: true, timeout: 5_000 })
-      }
-      await browser.waitUntil(async () => (await xtermText()).trimEnd().endsWith('$'), {
-        timeout: 5_000,
-        timeoutMsg: 'expected the fixture shell prompt before typing the OSC 8 link',
-      })
-    }
-
-    // WDIO auto-answers native dialogs. A userinfo URL is always refused by
-    // main, so exercising the real click here can never open a system browser.
-    await screen.click()
-    await browser.keys([
-      "printf '\\033[2J\\033[H\\033]8;;https://user@github.invalid/org/repo/pull/42\\007Review PR #42\\033]8;;\\007\\n'",
-      '\uE007',
-    ])
+    // A userinfo URL exercises the real link click but must be refused before any view.
+    await openTerminalReviewLink('https://user@github.invalid/org/repo/pull/42')
     const firstRow = await $('.terminal-container .xterm-rows > div:first-child').getElement()
-    await expect(firstRow).toHaveText('Review PR #42')
-    const { width } = await firstRow.getSize()
-    const point = { x: 32 - Math.floor(width / 2), y: 0 }
-    await firstRow.moveTo({ xOffset: point.x })
-    await $('.terminal-container .xterm-cursor-pointer').waitForExist()
-    await firstRow.click(point)
     await expect(await $('#confirm-dialog').getElement()).not.toBeDisplayed()
     await expect($('.terminal-container .xterm-helper-textarea')).toBeFocused()
     await saveElementScreenshot(
