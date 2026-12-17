@@ -98,6 +98,42 @@ describe('answering a background question from Activity', function () {
     await browser.keys('Escape')
   })
 
+  it('keeps a protected fetch request in Activity without a duplicate chat prompt', async () => {
+    const requestId = 'protected-fetch-activity'
+    await browser.execute(
+      async (id, threadId) => {
+        const bridge = window.__copseE2e
+        if (!bridge) throw new Error('__copseE2e unavailable')
+        await bridge.emitApprovalRequests([
+          {
+            id,
+            threadId,
+            title: 'Allow web origin?',
+            body: 'https://review.example/a',
+            type: 'web',
+            protectedGrantReview: true,
+          },
+        ])
+      },
+      requestId,
+      QUESTION_THREAD,
+    )
+    await $('.projects-activity-btn').click()
+    const detail = $('#activity-panel .activity-detail')
+    await detail.waitForDisplayed({ timeout: 10_000 })
+    await expect(detail.$('.activity-approve')).toHaveText('Review permission')
+    await expect(detail).toHaveText(expect.stringContaining('https://review.example/a'))
+    await expect($('#approval-dialog')).not.toBeDisplayed()
+    await saveAppScreenshot('activity-protected-fetch-queued.png')
+    await browser.execute(async (id) => {
+      const bridge = window.__copseE2e
+      if (!bridge) throw new Error('__copseE2e unavailable')
+      await bridge.cancelApprovalRequest(id)
+    }, requestId)
+    await expect($('#activity-panel .activity-row[data-state="needs-approval"]')).not.toExist()
+    await browser.keys('Escape')
+  })
+
   it('fills a rendered quick answer and sends it through the pending question queue', async () => {
     const scenario = await installMockScenario({
       title: 'Schema bump',
