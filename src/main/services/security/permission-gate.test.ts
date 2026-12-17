@@ -44,6 +44,8 @@ import { runWithWorkspaceRoot, setWorkspaceRootForTest } from '../workspace.ts'
 import { spawnRunsOnSshTarget } from '../../project-sandbox/spawn.ts'
 import { runWithAgentRunReadonly } from '../agent-run-readonly.ts'
 import {
+  confirmDesktopChoice,
+  protectedDesktopChoices,
   ApprovalPendingError,
   discardApprovalsForThread,
   pendingApprovalCountForThread,
@@ -607,6 +609,113 @@ describe('ensureToolPermitted', () => {
       await ensureToolPermitted({ toolName: 'gh_pr_list', args: { state: 'open', limit: 20 } }),
       true,
     )
+  })
+
+  it('reviews each fetch URL and persists only an explicit origin choice', async (t) => {
+    setPermissionGateForTests(null)
+    const { ToolRegistry } = await import('../tool-registry.ts')
+    const { fetchUrlTool } = await import('../../tools/web-tools.ts')
+    const registry = new ToolRegistry()
+    registry.register(fetchUrlTool)
+    const { clearWebOriginGrant, isWebOriginAllowed } = await import('./web-origin-policy.ts')
+    const origin = 'https://review.example:443'
+    const a = 'https://review.example/a?change=1'
+    const b = 'https://review.example/b'
+    const tool = copseToolPermissionId('fetch_url')
+    const saved = getSetting<string[] | null>(WEB_ALLOWED_ORIGINS_SETTING, null)
+    const ask = getSetting(WEB_ALLOW_USER_APPROVAL_SETTING, true)
+    const overrides = getSetting('toolPermissionOverrides', {})
+    const fetched: string[] = []
+    const prompts: string[] = []
+    let choice: string | null = 'once'
+    let failFetch = false
+    t.mock.method(globalThis, 'fetch', async (url: unknown) => {
+      fetched.push(String(url))
+      if (failFetch) throw new Error('fixture failure')
+      return new Response('<p>fixture</p>')
+    })
+    const run = async (url: string): Promise<void> => {
+      await registry.execute('fetch_url', { url }, new AbortController().signal)
+    }
+    setApprovalHandler(async (req) => {
+      prompts.push(req.body)
+      assert.equal(req.subject, origin)
+      assert.ok(req.bodyAdvice?.includes(origin))
+      assert.deepEqual(
+        protectedDesktopChoices(req).map((c) => c.id),
+        req.allowRemember ? ['once', 'remember'] : ['once'],
+      )
+      const answer = await confirmDesktopChoice(
+        req,
+        new AbortController().signal,
+        async () => choice,
+      )
+      if (answer === 'deferred') throw new Error('unexpected deferral')
+      return answer
+    })
+    try {
+      await setSetting('toolPermissionOverrides', {})
+      await setSetting(WEB_ALLOWED_ORIGINS_SETTING, [])
+      await setSetting(WEB_ALLOW_USER_APPROVAL_SETTING, true)
+      await run(a)
+      assert.equal(isWebOriginAllowed(new URL(b), []), false)
+      choice = null
+      await run(b)
+      choice = 'deny'
+      await run(b)
+      assert.deepEqual(prompts, [a, b, b])
+      assert.deepEqual(fetched, [a])
+      assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [])
+      failFetch = true
+      choice = 'once'
+      await assert.rejects(run(b), /fixture failure/)
+      assert.equal(isWebOriginAllowed(new URL(a), []), false)
+      failFetch = false
+      prompts.length = 0
+      fetched.length = 0
+      await setSetting('toolPermissionOverrides', { [tool]: 'ask' })
+      choice = 'remember'
+      await run(a)
+      await run(b)
+      assert.deepEqual(prompts, [a, b])
+      assert.deepEqual(fetched, [])
+      assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [])
+      await setSetting('toolPermissionOverrides', {})
+      await run(b)
+      await run(a)
+      assert.deepEqual(prompts, [a, b, b])
+      assert.deepEqual(fetched, [b, a])
+
+      // A saved origin still goes through the separate Always Ask tool prompt.
+      await setSetting('toolPermissionOverrides', { [tool]: 'ask' })
+      const asked: string[] = []
+      setApprovalHandler(async (req) => {
+        assert.equal(req.subject, 'fetch_url')
+        assert.equal(req.cause, 'mcp-tool')
+        assert.equal(req.allowRemember, false)
+        assert.deepEqual(protectedDesktopChoices(req), [])
+        asked.push(req.body)
+        return { approved: false, remember: false }
+      })
+      await run(a)
+      await run(b)
+      assert.deepEqual(
+        asked,
+        [a, b].map((url) => JSON.stringify({ url }, null, 2)),
+      )
+      assert.deepEqual(fetched, [b, a])
+      assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [
+        ...DEFAULT_WEB_ALLOWED_ORIGINS,
+        origin,
+      ])
+    } finally {
+      clearWebOriginGrant(origin)
+      setApprovalHandler(null)
+      await setSetting('toolPermissionOverrides', overrides)
+      await setSetting(WEB_ALLOW_USER_APPROVAL_SETTING, ask)
+      if (saved === null) await deleteSetting(WEB_ALLOWED_ORIGINS_SETTING)
+      else await setSetting(WEB_ALLOWED_ORIGINS_SETTING, saved)
+    }
   })
 
   it('always allow grants fetch_url access at the network boundary', async () => {

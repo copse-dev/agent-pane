@@ -1,5 +1,5 @@
 import { WebContentsView, type WebContents } from 'electron'
-import { protectedShellChoices, type ApprovalRequest } from '../services/approval.ts'
+import { protectedDesktopChoices, type ApprovalRequest } from '../services/approval.ts'
 import { withNativeConfirmationQueue } from '../services/native-human-confirmation.ts'
 import { showProtectedChoices } from './protected-confirmation-overlay.ts'
 
@@ -9,14 +9,14 @@ export function chooseNativeShellApproval(
   request: ApprovalRequest,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const choices = protectedShellChoices(request)
+  const choices = protectedDesktopChoices(request)
   const detail = [
     request.bodyAdvice,
     request.body,
     request.bodyMarkdown,
     request.bodyFooter,
     ...(choices.some((choice) => choice.id === 'remember')
-      ? [`Remember scope: ${request.rememberSubject ?? ''}`]
+      ? [`Remember scope: ${request.rememberSubject ?? request.subject ?? ''}`]
       : []),
   ]
     .filter((part) => part !== undefined)

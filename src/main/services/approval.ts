@@ -1,3 +1,5 @@
+import { webApprovalDetails } from '@shared/approval-copy.ts'
+import { parseFetchUrl, webOriginKey } from './security/web-origin-policy.ts'
 import type { ProtectedChoice } from '../windows/protected-confirmation-overlay.ts'
 import type { BrowserWindow, IpcMain, WebContents } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -259,7 +261,31 @@ export type ChooseDesktopApproval = (
   signal: AbortSignal,
 ) => Promise<unknown>
 
-export function usesProtectedShellChoices(request: ApprovalRequest): boolean {
+export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
+  // Only the fetch gate supplies this shape. Never infer a web grant from
+  // the prompt title, a browser navigation, or the renderer's proposed scope.
+  if (request.type === 'web') {
+    if (
+      request.cause !== 'web-origin' ||
+      request.scope !== 'external' ||
+      request.interactiveClientApproval !== 'once' ||
+      request.workspaceTrustOffer !== undefined ||
+      request.allowTurnTreeLease ||
+      request.turnTreeLeaseDefault ||
+      request.approveOnceLabel !== undefined
+    )
+      return false
+    try {
+      const origin = webOriginKey(parseFetchUrl(request.body))
+      return (
+        request.subject === origin &&
+        (!request.allowRemember || request.rememberLabel === `Always allow ${origin}`) &&
+        (request.rememberSubject === undefined || request.rememberSubject === origin)
+      )
+    } catch {
+      return false
+    }
+  }
   // Preserve special two-tier prompts unless the protected view can name their
   // explicit persistent scope. Workspace trust has a separate workflow.
   const canNameRemember = Boolean(request.rememberLabel && request.rememberSubject)
@@ -277,8 +303,15 @@ export function usesProtectedShellChoices(request: ApprovalRequest): boolean {
   )
 }
 
-export function protectedShellChoices(request: ApprovalRequest): ProtectedChoice[] {
-  if (!usesProtectedShellChoices(request)) return []
+export function protectedDesktopChoices(request: ApprovalRequest): ProtectedChoice[] {
+  if (!usesProtectedDesktopChoices(request)) return []
+  if (request.type === 'web') {
+    const options: ProtectedChoice[] = [{ id: 'once', label: 'Allow once' }]
+    if (request.allowRemember === true && request.rememberLabel) {
+      options.push({ id: 'remember', label: request.rememberLabel })
+    }
+    return options
+  }
   const choices: ProtectedChoice[] = [
     { id: 'once', label: request.approveOnceLabel ?? 'Allow once' },
   ]
@@ -305,17 +338,17 @@ export function protectedShellChoices(request: ApprovalRequest): ProtectedChoice
   return choices
 }
 
-export async function confirmDesktopShellChoice(
+export async function confirmDesktopChoice(
   request: ApprovalRequest,
   signal: AbortSignal,
   choose: () => Promise<unknown>,
 ): Promise<ApprovalResponse | 'deferred'> {
-  if (signal.aborted || !usesProtectedShellChoices(request)) return DESKTOP_DENIED
+  if (signal.aborted || !usesProtectedDesktopChoices(request)) return DESKTOP_DENIED
   try {
     const selected = await choose()
     signal.throwIfAborted()
     if (selected === 'deferred') return 'deferred'
-    if (!protectedShellChoices(request).some((choice) => choice.id === selected))
+    if (!protectedDesktopChoices(request).some((choice) => choice.id === selected))
       return DESKTOP_DENIED
     return proposedDesktopApproval(
       request,
@@ -1344,7 +1377,7 @@ export function initApproval(
       !chooseDesktopApproval ||
       !entry ||
       entry.owner !== sender ||
-      !usesProtectedShellChoices(entry.request) ||
+      !usesProtectedDesktopChoices(entry.request) ||
       confirming.has(id)
     ) {
       return undefined
@@ -1353,7 +1386,7 @@ export function initApproval(
     let response: ApprovalResponse | 'deferred'
     try {
       const signal = entry.abort.signal
-      response = await confirmDesktopShellChoice(entry.request, signal, () =>
+      response = await confirmDesktopChoice(entry.request, signal, () =>
         chooseDesktopApproval(sender, entry.request, signal),
       )
     } finally {
@@ -1385,7 +1418,7 @@ export function initApproval(
       const [id, approved, remember, grantScope] = parseIpcArgs(approvalRespondSchema, rawArgs)
       const entry = pending.get(id)
       if (!entry) return
-      const protectedChoice = chooseDesktopApproval && usesProtectedShellChoices(entry.request)
+      const protectedChoice = chooseDesktopApproval && usesProtectedDesktopChoices(entry.request)
       if (protectedChoice && entry.owner !== event.sender) return
       if (!approved) {
         settle(id, DESKTOP_DENIED)
@@ -1446,14 +1479,21 @@ export function initApproval(
           resolve({ ...DENIED, resolution: 'window-closed' })
           return
         }
+        const protectedGrantReview =
+          chooseDesktopApproval !== undefined && usesProtectedDesktopChoices(req)
+        // The local turn host strips persistent choices. Keep the desktop's
+        // Activity detail and protected view consistent with the actual offer.
+        const desktopRequest =
+          protectedGrantReview && req.type === 'web' && req.subject && !req.allowRemember
+            ? { ...req, bodyFooter: webApprovalDetails(req.subject, req.body, false).bodyFooter }
+            : req
         const send = (): void => {
           if (!dest.isDestroyed())
             dest.send('agent:approval-request', {
               id,
               threadId,
-              ...req,
-              protectedGrantReview:
-                chooseDesktopApproval !== undefined && usesProtectedShellChoices(req),
+              ...desktopRequest,
+              protectedGrantReview,
             })
         }
         replay.set(id, { target: dest, send })
@@ -1508,7 +1548,7 @@ export function initApproval(
               )
             : (): void => {}
         pending.set(id, {
-          request: req,
+          request: desktopRequest,
           owner: dest,
           abort: new AbortController(),
           resolve: (response) => {
