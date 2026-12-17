@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import Module, { createRequire } from 'node:module'
 import { after, it } from 'node:test'
+import { authorizeTerminalOpening } from '../ipc/terminal-consent.ts'
 import { PROTECTED_CONFIRMATION_SETTLE_MS } from '@shared/protected-confirmation-settle.ts'
 
 interface Page {
@@ -383,4 +384,65 @@ it('defers a window that loses focus while the view is loading, before it steals
   assert.equal(first.contents.focused, false)
   assert.deepEqual(first.contents.pages, [])
   assert.equal(owner.views.size, 0)
+})
+
+it('opens one isolated Copse decision for an unconfined local project terminal', async (t) => {
+  const { confirmProtectedAction } = await runtime
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  for (const allow of [false, true]) {
+    const owner = new Owner()
+    let resolved = 0
+    const result = authorizeTerminalOpening(
+      { projectRoot: '/project', explicitLocalRoot: null },
+      {
+        checkGate: async (options) => {
+          assert.ok(options.confirmUnconfinedLocal)
+          return (await options.confirmUnconfinedLocal('Sandbox unavailable.')) === true
+        },
+        confirmFullAccountAccess: async () => {
+          assert.fail('must not open a second or native confirmation')
+        },
+        confirmUnconfinedProject: (root, warning) =>
+          confirmProtectedAction(asElectronSender(owner.webContents), {
+            title: 'Open an unsandboxed terminal?',
+            detail: `${root}: ${warning}`,
+            approveLabel: 'Open terminal',
+          }),
+        inspectLocalProjectExecution: async () => ({ root: '/checkout' }),
+        isLocalProjectExecution: () => true,
+        resolveExecution: async () => {
+          resolved++
+          return { root: '/checkout' }
+        },
+        isConfined: () => false,
+      },
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const { webContents } = viewOf(owner)
+    webContents.emit('did-finish-load')
+    const page = webContents.pages[0]
+    assert.ok(page)
+    assert.equal(page.detail, '/checkout: Sandbox unavailable.')
+    assert.deepEqual(page.choices, [{ id: 'once', label: 'Open terminal' }])
+    assert.equal(invoke(owner.webContents, 'presented', [1]), false)
+    assert.equal(invoke(webContents, 'presented', [1]), true)
+    clock += PROTECTED_CONFIRMATION_SETTLE_MS
+    invoke(owner.webContents, 'decide', ['once', 1])
+    assert.equal(owner.views.size, 1, 'owning renderer cannot approve')
+    assert.equal(resolved, 0)
+    invoke(webContents, 'decide', [allow ? 'once' : false, 1])
+    if (allow) {
+      const { execution, confined, revalidateProjectConsent } = await result
+      assert.deepEqual(execution, { root: '/checkout' })
+      assert.equal(confined, false)
+      assert.ok(revalidateProjectConsent)
+      await revalidateProjectConsent()
+      assert.equal(resolved, 1)
+    } else {
+      await assert.rejects(result, /not approved/)
+      assert.equal(resolved, 0)
+    }
+    assert.equal(owner.views.size, 0)
+  }
 })

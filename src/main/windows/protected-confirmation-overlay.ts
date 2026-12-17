@@ -7,6 +7,7 @@ import {
   type WebContents,
 } from 'electron'
 import { join } from 'node:path'
+import { withNativeConfirmationQueue } from '../services/native-human-confirmation.ts'
 import { nativeConfirmationPages } from '../services/native-confirmation-pages.ts'
 import { ConfirmationPresentation } from '../services/protected-confirmation-gate.ts'
 import { claimProtectedOverlay } from './protected-overlay-lease.ts'
@@ -138,6 +139,25 @@ export function showProtectedChoices(
 ): Promise<string | null> {
   if (request.choices.length === 0) return Promise.resolve(null)
   return showProtectedDecision(sender, request, signal)
+}
+
+export function supportsProtectedActionConfirmation(): boolean {
+  return typeof WebContentsView === 'function'
+}
+
+/** One bespoke user action, with no persistent scope or response through the owning renderer. */
+export async function confirmProtectedAction(
+  sender: WebContents,
+  options: { title: string; detail: string; approveLabel: string },
+): Promise<boolean> {
+  const selected = await withNativeConfirmationQueue(sender, undefined, null, () =>
+    showProtectedChoices(sender, {
+      title: options.title,
+      detail: options.detail,
+      choices: [{ id: 'once', label: options.approveLabel }],
+    }),
+  )
+  return selected === 'once'
 }
 
 function showProtectedDecision(
