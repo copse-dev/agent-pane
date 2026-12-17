@@ -131,6 +131,8 @@ export interface ApprovalRequest {
   /** Call-to-action or trailing context rendered below the command block when set. */
   bodyFooter?: string
   type: 'shell' | 'mcp' | 'web' | 'pii' | 'review-spend'
+  /** Main-produced marker for a structured GitHub write with an explicit target. */
+  protectedGithubWrite?: true
   allowRemember?: boolean
   /** Host producer certifies that an approve-once response authorizes only this concrete request. */
   interactiveClientApproval?: 'once'
@@ -283,6 +285,24 @@ function usesProtectedBrowserNavigationChoice(request: ApprovalRequest): boolean
   }
 }
 
+/** Explicit-target PR writes support only the existing one-shot decision. */
+function usesProtectedGithubWriteChoice(request: ApprovalRequest): boolean {
+  return (
+    request.protectedGithubWrite === true &&
+    request.type === 'mcp' &&
+    request.cause === 'github-write' &&
+    (request.subject === 'gh_pr_merge' ||
+      request.subject === 'gh_pr_comment' ||
+      request.subject === 'gh_pr_resolve_review_thread') &&
+    Boolean(request.approveLabel) &&
+    request.allowRemember !== true &&
+    !request.allowTurnTreeLease &&
+    !request.turnTreeLeaseDefault &&
+    request.approveOnceLabel === undefined &&
+    request.workspaceTrustOffer === undefined
+  )
+}
+
 export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
   // Only the fetch gate supplies this shape. Never infer a web grant from
   // the prompt title, a browser navigation, or the renderer's proposed scope.
@@ -309,6 +329,7 @@ export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
     }
   }
   if (request.cause === 'browser-navigation') return usesProtectedBrowserNavigationChoice(request)
+  if (request.cause === 'github-write') return usesProtectedGithubWriteChoice(request)
   // Preserve special two-tier prompts unless the protected view can name their
   // explicit persistent scope. Workspace trust has a separate workflow.
   const canNameRemember = Boolean(request.rememberLabel && request.rememberSubject)
@@ -340,6 +361,9 @@ export function protectedDesktopChoices(request: ApprovalRequest): ProtectedChoi
       { id: 'once', label: 'Allow for this chat' },
       { id: 'remember', label: request.rememberLabel },
     ]
+  }
+  if (request.cause === 'github-write') {
+    return [{ id: 'once', label: request.approveLabel ?? 'Allow once' }]
   }
   const choices: ProtectedChoice[] = [
     { id: 'once', label: request.approveOnceLabel ?? 'Allow once' },
@@ -450,6 +474,7 @@ export function approvalDedupeKey(req: ApprovalRequest): string {
     bodyAdvice: req.bodyAdvice ?? '',
     bodyFooter: req.bodyFooter ?? '',
     type: req.type,
+    protectedGithubWrite: req.protectedGithubWrite ?? false,
     allowRemember: req.allowRemember ?? false,
     rememberLabel: req.rememberLabel ?? '',
     rememberDefault: req.rememberDefault ?? false,

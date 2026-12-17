@@ -8,6 +8,7 @@ import {
   type ApprovalRequest,
 } from './approval.ts'
 
+import { formatGithubWritePrompt } from './security/permission-policy.ts'
 import type { ProtectedChoice } from '../windows/protected-confirmation-overlay.ts'
 import { SHELL_DECISION_SUBJECT } from '@shared/threads/decision-log.ts'
 
@@ -279,6 +280,82 @@ describe('protected desktop browser navigation approval', () => {
       await confirmDesktopChoice(navigation, abort.signal, async () => {
         abort.abort()
         return 'remember'
+      }),
+      denied,
+    )
+  })
+})
+
+function githubRequest(subject: string, args: unknown): ApprovalRequest {
+  return { ...formatGithubWritePrompt(subject, args), type: 'mcp', cause: 'github-write', subject }
+}
+
+describe('protected desktop GitHub write approval', () => {
+  const target = { owner: 'test-org', repo: 'test-repo', number: 42 }
+
+  it('offers one action-specific decision with the exact target and operation', async () => {
+    const sha = 'ab'.repeat(20)
+    const body = 'A [literal link](https://example.invalid)\n<!-- exact comment source -->'
+    const threadId = 'PRRT_fixture-1'
+    const cases = [
+      [githubRequest('gh_pr_merge', { ...target, expected_head_sha: sha }), 'Request merge', sha],
+      [githubRequest('gh_pr_comment', { ...target, body }), 'Post comment', body],
+      [
+        githubRequest('gh_pr_resolve_review_thread', { ...target, thread_id: threadId }),
+        'Resolve thread',
+        threadId,
+      ],
+    ] as const
+    for (const [request, label, exact] of cases) {
+      assert.ok(request.body.includes('test-org/test-repo#42'))
+      assert.ok(request.body.includes(exact))
+      assert.deepEqual(protectedDesktopChoices(request), [{ id: 'once', label }])
+      let opened = 0
+      assert.deepEqual(
+        await confirmDesktopChoice(request, new AbortController().signal, async () => {
+          opened += 1
+          return 'once'
+        }),
+        { approved: true, remember: false, resolution: 'user', grantScope: 'once' },
+      )
+      assert.equal(opened, 1)
+    }
+  })
+
+  it('keeps unresolved, malformed, and existing persistent grants on the legacy route', () => {
+    const comment = { number: 42, body: 'fixture' }
+    const explicit = githubRequest('gh_pr_comment', { ...target, ...comment })
+    for (const request of [
+      githubRequest('gh_pr_comment', comment),
+      githubRequest('gh_pr_comment', { ...comment, owner: target.owner }),
+      githubRequest('gh_pr_comment', { ...target, ...comment, surprise: true }),
+      githubRequest('gh_pr_merge', { ...target, expected_head_sha: 'short' }),
+      githubRequest('gh_pr_create', { ...target, title: 'fixture' }),
+      { ...explicit, allowRemember: true, rememberLabel: 'Remember', rememberSubject: 'job' },
+      { ...explicit, allowTurnTreeLease: true },
+      { ...explicit, cause: 'mcp-tool' as const },
+    ])
+      assert.deepEqual(protectedDesktopChoices(request), [])
+  })
+
+  it('fails closed on deny, scope substitution, and cancellation; defers when unfocused', async () => {
+    const request = githubRequest('gh_pr_comment', { ...target, body: 'fixture' })
+    const denied = { approved: false, remember: false, resolution: 'user' }
+    for (const choice of [null, true, 'remember', 'turn-tree']) {
+      assert.deepEqual(
+        await confirmDesktopChoice(request, new AbortController().signal, async () => choice),
+        denied,
+      )
+    }
+    assert.equal(
+      await confirmDesktopChoice(request, new AbortController().signal, async () => 'deferred'),
+      'deferred',
+    )
+    const abort = new AbortController()
+    assert.deepEqual(
+      await confirmDesktopChoice(request, abort.signal, async () => {
+        abort.abort()
+        return 'once'
       }),
       denied,
     )

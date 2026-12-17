@@ -102,6 +102,8 @@ export interface GithubWritePrompt {
    * characters.
    */
   bodyMarkdown?: string
+  /** The structured review names both explicitly supplied repository components. */
+  protectedGithubWrite?: true
   bodyAdvice: string
   bodyFooter: string
   approveLabel: string
@@ -145,7 +147,7 @@ export function formatGithubWritePrompt(
     gh_pr_enable_auto_merge:
       'This allows GitHub to merge the pull request when its requirements are met, using the repository’s preferred merge strategy.',
   }
-  const { body, bodyMarkdown } = formatGithubWritePromptBody(
+  const { body, bodyMarkdown, protectedGithubWrite } = formatGithubWritePromptBody(
     toolName,
     args,
     workspaceRepositorySlug,
@@ -166,6 +168,7 @@ export function formatGithubWritePrompt(
       }[toolName] ?? 'Run GitHub action',
     body,
     ...(bodyMarkdown !== undefined ? { bodyMarkdown } : {}),
+    ...(protectedGithubWrite ? { protectedGithubWrite } : {}),
     bodyAdvice: effects[toolName] ?? 'This changes state on GitHub using your account.',
     bodyFooter: 'Approval covers this GitHub action once.',
   }
@@ -180,7 +183,7 @@ function formatGithubWritePromptBody(
   toolName: string,
   args: unknown,
   workspaceRepositorySlug: string | null,
-): { body: string; bodyMarkdown?: string } {
+): Pick<GithubWritePrompt, 'body' | 'bodyMarkdown' | 'protectedGithubWrite'> {
   if (toolName === 'gh_push')
     return {
       body: 'Push the current thread branch to origin, updating any existing pull request. No force push.',
@@ -229,7 +232,10 @@ function formatGithubWritePromptBody(
         : maintenanceField === 'thread_id'
           ? `Review thread: ${value}`
           : `Expected head commit: ${value}`
-    return { body: `${target}\n${detail}` }
+    return {
+      body: `${target}\n${detail}`,
+      ...(owner && repo ? { protectedGithubWrite: true } : {}),
+    }
   }
   // gh_pr_create has no PR number yet — show the title, and the target repo
   // when one was passed explicitly, so a retargeted create is visible in the
