@@ -14,6 +14,10 @@ jobs:
         working-directory: source
     steps:
       - uses: actions/checkout@v7.0.1
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           ref: a5afc5055933657bf45e499714802637acc88855
           path: source
