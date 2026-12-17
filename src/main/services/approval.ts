@@ -306,13 +306,15 @@ function usesProtectedGithubWriteChoice(request: ApprovalRequest): boolean {
 }
 
 export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
-  if (request.explicitWebReview !== undefined) {
+  // Relayed approval details are loosely parsed; validate this marker at the
+  // main-process boundary rather than assuming its static type survived transit.
+  const explicitWebReview: unknown = request.explicitWebReview
+  if (explicitWebReview !== undefined) {
     if (
-      (request.explicitWebReview !== 'fetch_url' &&
-        request.explicitWebReview !== 'browser_navigate') ||
+      (explicitWebReview !== 'fetch_url' && explicitWebReview !== 'browser_navigate') ||
       request.type !== 'mcp' ||
       request.cause !== 'mcp-tool' ||
-      request.subject !== request.explicitWebReview ||
+      request.subject !== explicitWebReview ||
       request.scope !== undefined ||
       request.allowRemember !== false ||
       request.rememberLabel !== undefined ||
