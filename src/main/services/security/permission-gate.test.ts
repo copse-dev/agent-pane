@@ -4928,6 +4928,7 @@ describe('browser network approvals', () => {
       assert.match(request.bodyAdvice ?? '', /site can see the request/)
       assert.match(request.bodyFooter ?? '', /chat’s browser session/)
       assert.equal(request.rememberLabel, 'Always allow https://example.com:443')
+      assert.equal(request.rememberSubject, 'https://example.com:443')
       prompts += 1
       return { approved: true, remember: false }
     })
@@ -4963,6 +4964,55 @@ describe('browser network approvals', () => {
       })
     } finally {
       setApprovalHandler(null)
+    }
+  })
+
+  it('remembers only the reviewed origin, and decline or abort never changes either grant', async () => {
+    const { browserSessionOrigins, currentBrowserScope } =
+      await import('../browser/browser-network-grants.ts')
+    const context = {
+      projectId: 'browser-project',
+      threadId: 'accept-remember',
+      projectRoot: '/tmp',
+      root: '/tmp',
+      checkoutMode: 'shared' as const,
+      branch: null,
+    }
+    const url = 'https://example.com:8443/path?fixture=one#section'
+    const origin = 'https://example.com:8443'
+    const abort = new AbortController()
+    await setSetting(WEB_ALLOWED_ORIGINS_SETTING, [])
+    const check = { toolName: 'browser_navigate', args: { url } }
+    try {
+      await runWithThreadExecutionContext(context, async () => {
+        setApprovalHandler(async () => ({ approved: false, remember: false }))
+        assert.equal(await ensureToolPermitted(check), false)
+        assert.deepEqual(browserSessionOrigins(currentBrowserScope()), [])
+        assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [])
+
+        setApprovalHandler(async () => {
+          abort.abort()
+          return { approved: true, remember: true }
+        })
+        assert.equal(await ensureToolPermitted(check, abort.signal), false)
+        assert.deepEqual(browserSessionOrigins(currentBrowserScope()), [])
+        assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [])
+
+        setApprovalHandler(async (request) => {
+          assert.equal(request.body, url)
+          assert.equal(request.rememberSubject, origin)
+          return { approved: true, remember: true }
+        })
+        assert.equal(await ensureToolPermitted(check), true)
+        assert.deepEqual(browserSessionOrigins(currentBrowserScope()), [])
+        assert.deepEqual(getSetting(WEB_ALLOWED_ORIGINS_SETTING, []), [
+          ...DEFAULT_WEB_ALLOWED_ORIGINS,
+          origin,
+        ])
+      })
+    } finally {
+      setApprovalHandler(null)
+      await setSetting(WEB_ALLOWED_ORIGINS_SETTING, DEFAULT_WEB_ALLOWED_ORIGINS)
     }
   })
 })

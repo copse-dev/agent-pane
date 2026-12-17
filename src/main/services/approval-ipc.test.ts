@@ -222,3 +222,65 @@ describe('protected desktop web origin review', () => {
     }
   })
 })
+
+describe('protected desktop browser navigation approval', () => {
+  const url = 'https://example.test/path?fixture=one#section'
+  const origin = 'https://example.test:443'
+  const navigation: ApprovalRequest = {
+    title: 'Allow browser navigation?',
+    body: url,
+    type: 'mcp',
+    cause: 'browser-navigation',
+    scope: 'external',
+    subject: url,
+    allowRemember: true,
+    rememberSubject: origin,
+    rememberLabel: `Always allow ${origin}`,
+  }
+
+  it('offers the existing chat-session and exact-origin settings grants', async () => {
+    assert.deepEqual(protectedDesktopChoices(navigation), [
+      { id: 'once', label: 'Allow for this chat' },
+      { id: 'remember', label: `Always allow ${origin}` },
+    ])
+    for (const [choice, remember] of [
+      ['once', false],
+      ['remember', true],
+    ] as const) {
+      assert.deepEqual(
+        await confirmDesktopChoice(navigation, new AbortController().signal, async () => choice),
+        { approved: true, remember, grantScope: 'once', resolution: 'user' },
+      )
+    }
+  })
+
+  it('leaves unscoped, explicit ask, and other tool prompts on their existing routes', () => {
+    const { rememberSubject: _, ...noScope } = navigation
+    for (const req of [
+      noScope,
+      { ...navigation, allowRemember: false },
+      { ...navigation, cause: 'mcp-tool' as const },
+      { ...navigation, subject: 'https://example.test/other' },
+      { ...navigation, rememberSubject: 'https://example.test:8443' },
+      { ...navigation, rememberLabel: 'Always allow a different origin' },
+    ])
+      assert.deepEqual(protectedDesktopChoices(req), [])
+  })
+
+  it('never grants on close, cancellation, or an unsupported choice; defers without focus', async () => {
+    const denied = { approved: false, remember: false, resolution: 'user' }
+    const signal = new AbortController().signal
+    for (const choice of [null, 'turn-tree', true]) {
+      assert.deepEqual(await confirmDesktopChoice(navigation, signal, async () => choice), denied)
+    }
+    assert.equal(await confirmDesktopChoice(navigation, signal, async () => 'deferred'), 'deferred')
+    const abort = new AbortController()
+    assert.deepEqual(
+      await confirmDesktopChoice(navigation, abort.signal, async () => {
+        abort.abort()
+        return 'remember'
+      }),
+      denied,
+    )
+  })
+})
