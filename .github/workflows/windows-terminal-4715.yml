@@ -1,0 +1,89 @@
+name: Windows-only Copse terminal check for PR 4715
+on:
+  push:
+    branches: [lab/windows-terminal-4715]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'copse-dev/agent-pane' && github.ref == 'refs/heads/lab/windows-terminal-4715'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: a5afc5055933657bf45e499714802637acc88855
+          path: source
+          persist-credentials: false
+      - name: Check the exact Windows x64 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a5afc5055933657bf45e499714802637acc88855
+          test -z "$(git status --porcelain)"
+          test "$RUNNER_OS" = Windows
+          test "$RUNNER_ARCH" = X64
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: source/.nvmrc
+          package-manager-cache: false
+      - name: Install locked dependencies without credentials or caches
+        shell: bash
+        env:
+          npm_config_ignore_scripts: 'false'
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare --activate
+          test "$(pnpm --version)" = 10.34.5
+          pnpm install --frozen-lockfile
+          rg --version
+          node -e "require('esbuild').transformSync('export default 1',{loader:'ts'})"
+      - name: Build exact PR source
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm run build
+          git diff --exit-code HEAD --
+      - name: Run and require the named Windows E2E test
+        shell: bash
+        env:
+          COPSE_E2E_HEADLESS: '1'
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          shot=tests/e2e/screenshots/terminal-unconfined-confirmation.png
+          mkdir -p "$(dirname "$shot")"
+          rm -f "$shot"
+          pnpm run test:e2e -- --spec tests/e2e/terminal-toolbar-project.e2e.ts --mochaOpts.grep ASRT 2>&1 | tee terminal-asrt.log
+          node --input-type=module - terminal-asrt.log "$shot" <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { stripVTControlCharacters } from 'node:util'
+          const log = stripVTControlCharacters(readFileSync(process.argv[2], 'utf8'))
+          const name = 'requires one isolated decision for a local terminal on a platform without ASRT'
+          const lines = log.split(/\r?\n/)
+          const named = lines.filter(line => /✓\s+/.test(line) && line.includes(name))
+          if (named.length !== 1 || !lines.some(line => /\b1 passing\b/.test(line)) ||
+              lines.some(line => /\b[1-9]\d* (pending|failing|skipped)\b/.test(line))) {
+            throw new Error('Expected exactly one named Windows ASRT pass and no pending or failing tests')
+          }
+          const png = readFileSync(process.argv[3])
+          if (png.length < 24 || png.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' ||
+              png.subarray(12,16).toString('ascii') !== 'IHDR' ||
+              !png.readUInt32BE(16) || !png.readUInt32BE(20)) {
+            throw new Error('New protected prompt capture is not a PNG')
+          }
+          console.log(`Verified Windows ASRT pass and new ${png.readUInt32BE(16)}x${png.readUInt32BE(20)} prompt capture`)
+          JS
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          name: copse-4715-windows-asrt
+          path: |
+            source/terminal-asrt.log
+            source/tests/e2e/screenshots/terminal-unconfined-confirmation.png
+          if-no-files-found: error
+          retention-days: 1
