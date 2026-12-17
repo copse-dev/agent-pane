@@ -404,8 +404,16 @@ it('opens a system browser link only after one Copse confirmation for the exact 
   let clock = 0
   t.mock.method(performance, 'now', () => clock)
   const { attachWebContentsLockdown } = await import('./web-contents-lockdown.ts')
+  const { registerShellHandlers } = await import('../ipc/shell-handlers.ts')
   const owner = new Owner()
+  registerShellHandlers(owner as unknown as Parameters<typeof registerShellHandlers>[0])
   attachWebContentsLockdown(asElectronSender(owner.webContents))
+  const shellHandler = handlers.get('shell:open-external')
+  assert.ok(shellHandler)
+  const rendererOpen = (url: string): Promise<unknown> =>
+    Promise.resolve(
+      shellHandler({ sender: owner.webContents, senderFrame: owner.webContents.mainFrame }, url),
+    )
   const openLink = owner.webContents.windowOpenHandler
   assert.ok(openLink)
   const url = 'https://example.test/cop se'
@@ -421,26 +429,69 @@ it('opens a system browser link only after one Copse confirmation for the exact 
   }
 
   const denied = await requestLink()
+  const sameDenied = assert.rejects(rendererOpen(expected), /External link was not confirmed/)
   assert.deepEqual(openLink({ url: expected }), { action: 'deny' })
   await setImmediate()
   assert.equal(viewOf(owner).webContents, denied, 'the same pending link does not replace its view')
   invoke(denied, 'decide', [false])
-  await setImmediate()
+  await sameDenied
   assert.equal(owner.views.size, 0)
   assert.deepEqual(openedLinks, [])
 
+  const direct = rendererOpen(url)
   const approved = await requestLink()
   assert.equal(invoke(approved, 'presented', [1]), true)
   assert.deepEqual(openedLinks, [])
   clock += PROTECTED_CONFIRMATION_SETTLE_MS
   invoke(approved, 'decide', ['once', 1])
+  await direct
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
+
+  const closed = assert.rejects(rendererOpen(url), /External link was not confirmed/)
   await setImmediate()
+  assert.equal(owner.views.size, 1)
+  owner.emit('hide')
+  await closed
   assert.equal(owner.views.size, 0)
   assert.deepEqual(openedLinks, [expected])
 
   owner.focused = false
+  await assert.rejects(rendererOpen(url), /External link was not confirmed/)
   assert.deepEqual(openLink({ url }), { action: 'deny' })
   await setImmediate()
   assert.equal(owner.views.size, 0)
   assert.deepEqual(openedLinks, [expected])
+
+  owner.focused = true
+  delete owner.webContents.owner
+  await assert.rejects(rendererOpen(url), /External link was not confirmed/)
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
+})
+
+it('does not apply a denied system-browser decision to a distinct target', async (t) => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const { openSystemBrowserLink } = await import('./web-contents-lockdown.ts')
+  const owner = new Owner()
+  const sender = asElectronSender(owner.webContents)
+  const initialCount = openedLinks.length
+  const first = openSystemBrowserLink(sender, 'https://example.test/one')
+  const second = openSystemBrowserLink(sender, 'https://example.test/two')
+  await setImmediate()
+  const one = viewOf(owner).webContents
+  one.emit('did-finish-load')
+  assert.match(one.pages[0]?.detail ?? '', /example\.test\/one/)
+  invoke(one, 'decide', [false])
+  assert.equal(await first, false)
+  await setImmediate()
+  const two = viewOf(owner).webContents
+  two.emit('did-finish-load')
+  assert.match(two.pages[0]?.detail ?? '', /example\.test\/two/)
+  assert.equal(invoke(two, 'presented', [1]), true)
+  clock += PROTECTED_CONFIRMATION_SETTLE_MS
+  invoke(two, 'decide', ['once', 1])
+  assert.equal(await second, true)
+  assert.deepEqual(openedLinks.slice(initialCount), ['https://example.test/two'])
 })

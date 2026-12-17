@@ -35,8 +35,10 @@ that require independent confirmation still use the OS-owned dialog. Main also a
 for OS confirmation before renderer-initiated changes to security settings, project roots,
 workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,
 and GitHub PR writes. Renderer-supplied system-browser links use the isolated Copse view in
-Electron; the non-Electron shell retains the native confirmation until it has an equivalent
-trusted surface. Denial, cancellation, missing windows, and dialog errors fail closed.
+Electron, whether opened by a link button, the terminal, or an intercepted popup or navigation.
+Overlapping requests for the same canonical URL in one window share one decision and open at
+most once. The non-Electron shell retains the native confirmation, and MCP sign-in keeps its
+separate native authorization. Denial, cancellation, missing windows, and dialog errors fail closed.
 Project MCP server definitions are pinned to the exact configuration the user reviewed;
 changes leave those servers inert until a new OS confirmation.
 Project stdio servers start inside the enforcing project sandbox and fail closed if it is

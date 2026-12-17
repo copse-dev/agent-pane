@@ -6,7 +6,7 @@ export interface ExternalLinkReview {
 }
 
 export function externalLinkConfirmationDetail(review: ExternalLinkReview): string {
-  return `Destination: ${review.host}\n${review.href}`
+  return `Destination: ${review.host}\n\nFull URL:\n${review.href}\n\nThis opens in your system browser outside Copse.`
 }
 
 /** Renderer URLs are untrusted data, including those produced by window.open. */
@@ -26,21 +26,14 @@ export function externalLinkReview(rawUrl: string): ExternalLinkReview | null {
   return { href: parsed.href, host: parsed.host }
 }
 
-/** Open only the exact reviewed URL; never remember a decision across requests. */
+/** Open only the exact URL the native confirmation reviewed. */
 export async function openExternalWithConsent(
   rawUrl: string,
   confirm: (review: ExternalLinkReview) => Promise<boolean>,
   open: (href: string) => Promise<void>,
-  pending?: Set<string>,
 ): Promise<boolean> {
   const review = externalLinkReview(rawUrl)
-  if (!review || pending?.has(review.href)) return false
-  pending?.add(review.href)
-  try {
-    if (!(await confirm(review))) return false
-    await open(review.href)
-    return true
-  } finally {
-    pending?.delete(review.href)
-  }
+  if (!review || !(await confirm(review))) return false
+  await open(review.href)
+  return true
 }
