@@ -298,7 +298,6 @@ describe('integrated terminal', () => {
     this.timeout(30_000)
     // A userinfo URL exercises the real link click but must be refused before any view.
     await openTerminalReviewLink('https://user@github.invalid/org/repo/pull/42')
-    const firstRow = await $('.terminal-container .xterm-rows > div:first-child').getElement()
     await expect(await $('#confirm-dialog').getElement()).not.toBeDisplayed()
     await expect($('.terminal-container .xterm-helper-textarea')).toBeFocused()
     await saveElementScreenshot(
