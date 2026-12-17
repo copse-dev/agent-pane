@@ -214,9 +214,30 @@ describe('integrated terminal', () => {
 
   it('sends an OSC 8 pull request link straight to main for review', async function () {
     this.timeout(30_000)
+    const screen = $('.terminal-container .xterm-screen')
+    // The burn-in also runs this case alone, before any other test opens a PTY.
+    if (!(await screen.isDisplayed())) {
+      await $('.titlebar-btn[aria-label="Open terminal"]').click()
+      await screen.waitForDisplayed({ timeout: 5_000 })
+      const approval = $('#approval-dialog')
+      const unsandboxed = await approval
+        .waitForDisplayed({ timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false)
+      if (unsandboxed) {
+        await expect(approval.$('.approval-heading')).toHaveText('Open unsandboxed terminal?')
+        await approval.$('.approval-approve').click()
+        await approval.waitForDisplayed({ reverse: true, timeout: 5_000 })
+      }
+      await browser.waitUntil(async () => (await xtermText()).trimEnd().endsWith('$'), {
+        timeout: 5_000,
+        timeoutMsg: 'expected the fixture shell prompt before typing the OSC 8 link',
+      })
+    }
+
     // WDIO auto-answers native dialogs. A userinfo URL is always refused by
     // main, so exercising the real click here can never open a system browser.
-    await $('.terminal-container .xterm-screen').click()
+    await screen.click()
     await browser.keys([
       "printf '\\033[2J\\033[H\\033]8;;https://user@github.invalid/org/repo/pull/42\\007Review PR #42\\033]8;;\\007\\n'",
       '\uE007',
