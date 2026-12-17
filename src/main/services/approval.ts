@@ -136,6 +136,8 @@ export interface ApprovalRequest {
   allowRemember?: boolean
   /** Host producer certifies that an approve-once response authorizes only this concrete request. */
   interactiveClientApproval?: 'once'
+  /** An explicit Always Ask call, not an origin grant or a remote approval. */
+  explicitWebReview?: 'fetch_url' | 'browser_navigate'
   rememberLabel?: string
   /** Initial checkbox state; never changes a user's choice on a live batch. */
   rememberDefault?: boolean
@@ -304,6 +306,31 @@ function usesProtectedGithubWriteChoice(request: ApprovalRequest): boolean {
 }
 
 export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
+  if (request.explicitWebReview !== undefined) {
+    if (
+      (request.explicitWebReview !== 'fetch_url' &&
+        request.explicitWebReview !== 'browser_navigate') ||
+      request.type !== 'mcp' ||
+      request.cause !== 'mcp-tool' ||
+      request.subject !== request.explicitWebReview ||
+      request.scope !== undefined ||
+      request.allowRemember !== false ||
+      request.rememberLabel !== undefined ||
+      request.rememberSubject !== undefined ||
+      request.interactiveClientApproval !== undefined ||
+      request.workspaceTrustOffer !== undefined ||
+      request.approveOnceLabel !== undefined ||
+      request.allowTurnTreeLease ||
+      request.turnTreeLeaseDefault
+    )
+      return false
+    try {
+      parseFetchUrl(request.body)
+      return true
+    } catch {
+      return false
+    }
+  }
   // Only the fetch gate supplies this shape. Never infer a web grant from
   // the prompt title, a browser navigation, or the renderer's proposed scope.
   if (request.type === 'web') {
@@ -349,6 +376,7 @@ export function usesProtectedDesktopChoices(request: ApprovalRequest): boolean {
 
 export function protectedDesktopChoices(request: ApprovalRequest): ProtectedChoice[] {
   if (!usesProtectedDesktopChoices(request)) return []
+  if (request.explicitWebReview !== undefined) return [{ id: 'once', label: 'Allow once' }]
   if (request.type === 'web') {
     const options: ProtectedChoice[] = [{ id: 'once', label: 'Allow once' }]
     if (request.allowRemember === true && request.rememberLabel) {
@@ -475,6 +503,7 @@ export function approvalDedupeKey(req: ApprovalRequest): string {
     bodyFooter: req.bodyFooter ?? '',
     type: req.type,
     protectedGithubWrite: req.protectedGithubWrite ?? false,
+    explicitWebReview: req.explicitWebReview ?? null,
     allowRemember: req.allowRemember ?? false,
     rememberLabel: req.rememberLabel ?? '',
     rememberDefault: req.rememberDefault ?? false,

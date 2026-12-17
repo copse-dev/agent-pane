@@ -906,6 +906,61 @@ async function promptExplicitToolAsk(
   return approved
 }
 
+async function promptExplicitWebAsk(
+  tool: 'fetch_url' | 'browser_navigate',
+  args: unknown,
+  url: string,
+  origin: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  // Keep the ordinary exact-argument review for unexpected input shapes.
+  if (
+    !isRecord(args) ||
+    !Object.keys(args).every(
+      (key) =>
+        key === 'url' || (tool === 'browser_navigate' && (key === 'newTab' || key === 'viewId')),
+    )
+  )
+    return promptExplicitToolAsk(tool, args, signal)
+
+  const { newTab, viewId } = args
+  if (
+    (newTab !== undefined && typeof newTab !== 'boolean') ||
+    (viewId !== undefined && typeof viewId !== 'string')
+  ) {
+    return promptExplicitToolAsk(tool, args, signal)
+  }
+  const details =
+    tool === 'fetch_url'
+      ? webApprovalDetails(origin, url, false)
+      : browserApprovalDetails(origin, url, false)
+  const target =
+    tool === 'browser_navigate'
+      ? [
+          viewId === undefined ? '' : `Browser tab ID: ${JSON.stringify(viewId)}.`,
+          newTab === undefined ? '' : `Open in a new tab: ${newTab ? 'yes' : 'no'}.`,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : ''
+  const { approved } = await requestApproval(
+    {
+      title: tool === 'fetch_url' ? 'Allow this web fetch?' : 'Allow this browser navigation?',
+      ...details,
+      bodyAdvice: target ? `${details.bodyAdvice}\n\n${target}` : details.bodyAdvice,
+      bodyFooter: 'Allow only this tool call. Always Ask remains enabled.',
+      approveLabel: 'Allow once',
+      type: 'mcp',
+      subject: tool,
+      cause: 'mcp-tool',
+      allowRemember: false,
+      explicitWebReview: tool,
+    },
+    signal,
+  )
+  return approved && !signal?.aborted
+}
+
 interface AutomationPermissionTarget {
   projectId: string
   scheduleId: string
@@ -1090,7 +1145,9 @@ async function checkFetchUrlPermission(
     return true
   }
   if (decision.action === 'allow') {
-    return explicitPolicy === 'ask' ? promptExplicitToolAsk('fetch_url', args, signal) : true
+    return explicitPolicy === 'ask'
+      ? promptExplicitWebAsk('fetch_url', args, url, decision.origin, signal)
+      : true
   }
   return promptWebOrigin(decision.origin, url, signal, explicitPolicy !== 'ask')
 }
@@ -2234,7 +2291,9 @@ async function checkBrowserNavigatePermission(
     return true
   }
   if (decision.action === 'allow') {
-    return explicitPolicy === 'ask' ? promptExplicitToolAsk('browser_navigate', args, signal) : true
+    return explicitPolicy === 'ask'
+      ? promptExplicitWebAsk('browser_navigate', args, url, decision.origin, signal)
+      : true
   }
   const { approved, remember } = await requestApproval(
     {
