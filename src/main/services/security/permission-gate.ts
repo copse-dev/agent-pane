@@ -1272,7 +1272,9 @@ async function checkGithubWriteToolPermission(
       : null
   if (automation?.allowed) return true
   const needsWorkspaceRepository =
-    toolName === 'gh_pr_create' &&
+    ['gh_pr_create', 'gh_pr_merge', 'gh_pr_comment', 'gh_pr_resolve_review_thread'].includes(
+      toolName,
+    ) &&
     isRecord(args) &&
     (typeof args['owner'] !== 'string' ||
       args['owner'].length === 0 ||
