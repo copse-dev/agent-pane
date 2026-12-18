@@ -3,7 +3,7 @@ import type { TerminalPermissionOptions } from '../services/security/permission-
 interface TerminalConsentDependencies<T extends { root: string; checkoutMode?: string }> {
   checkGate: (options: TerminalPermissionOptions) => Promise<boolean>
   confirmFullAccountAccess: (root: string, warning?: string) => Promise<boolean>
-  confirmUnconfinedProject?: (root: string, warning: string) => Promise<boolean>
+  confirmUnconfinedProject?: (root: string, warning: string) => Promise<boolean | 'deferred'>
   resolveExecution: () => Promise<T>
   isConfined: (execution: T) => boolean
   inspectLocalProjectExecution?: () => Promise<T | null>
@@ -29,13 +29,15 @@ export async function authorizeTerminalOpening<T extends { root: string; checkou
                   // Only inspect an existing checkout before asking for consent.
                   const execution = await deps.inspectLocalProjectExecution?.()
                   if (!execution || !deps.isLocalProjectExecution?.(execution)) return undefined
-                  if (
-                    !(await (deps.confirmUnconfinedProject ?? deps.confirmFullAccountAccess)(
-                      execution.root,
-                      warning,
-                    ))
-                  )
-                    return false
+                  const decision = await (
+                    deps.confirmUnconfinedProject ?? deps.confirmFullAccountAccess
+                  )(execution.root, warning)
+                  if (decision === 'deferred') {
+                    throw new Error(
+                      'Focus Copse and finish any open confirmation, then reopen the terminal',
+                    )
+                  }
+                  if (!decision) return false
                   projectDecision.execution = execution
                   confirmed.root = execution.root
                   return true
