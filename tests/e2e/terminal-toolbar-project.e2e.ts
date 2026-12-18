@@ -27,14 +27,14 @@ describe('Terminal toolbar on a local project', () => {
     resetUserData()
   })
 
-  it('opens a working toolbar terminal and confines it on macOS', async () => {
+  it('opens a full-access toolbar terminal after approval', async () => {
     const windows = await browser.getWindowHandles()
-    const outsidePath = join(outside, 'must-not-exist')
-    const insidePath = join(root, 'toolbar-confined-probe.txt')
+    const outsidePath = join(outside, 'full-access-probe.txt')
+    const insidePath = join(root, 'toolbar-project-probe.txt')
     const quoted = (path: string): string => "'" + path.replaceAll("'", "'\\''") + "'"
 
     await $('.titlebar-btn[aria-label="Open terminal"]').click()
-    if (process.platform !== 'darwin') await approveUnsandboxedTerminalIfPrompted()
+    await approveUnsandboxedTerminalIfPrompted()
     const terminal = $('.terminal-container .xterm-screen')
     await terminal.waitForDisplayed({ timeout: 30_000 })
     await browser.waitUntil(
@@ -44,17 +44,13 @@ describe('Terminal toolbar on a local project', () => {
         ),
       { timeout: 10_000, timeoutMsg: 'Project terminal produced no shell output' },
     )
-    if (process.platform !== 'darwin') return
-    const startup = await browser.execute(() => document.querySelector('.xterm-rows')?.textContent)
-    expect(startup).not.toContain('The default interactive shell is now zsh')
-    await saveAppScreenshot('terminal-toolbar-project.png')
     await terminal.click()
     const command =
       'printf ok > ' +
       quoted(insidePath) +
-      '; printf no > ' +
+      ' && printf ok > ' +
       quoted(outsidePath) +
-      ' 2>/dev/null || printf "\\nCOPSE_PROJECT_TERMINAL_READY\\n"'
+      ' && printf "\\nCOPSE_PROJECT_TERMINAL_READY\\n"'
     await browser.execute((text) => {
       const input = document.querySelector('.xterm-helper-textarea')
       if (!input) throw new Error('Terminal input missing')
@@ -75,7 +71,7 @@ describe('Terminal toolbar on a local project', () => {
           ),
         {
           timeout: 14_000,
-          timeoutMsg: 'The toolbar did not open a working project-confined shell',
+          timeoutMsg: 'The toolbar did not open a working full-access shell',
         },
       )
       .catch(async (error: unknown) => {
@@ -90,8 +86,9 @@ describe('Terminal toolbar on a local project', () => {
         throw error
       })
     expect(existsSync(insidePath)).toBe(true)
-    expect(existsSync(outsidePath)).toBe(false)
+    expect(existsSync(outsidePath)).toBe(true)
     await expect($('#approval-dialog')).not.toBeDisplayed()
     expect(await browser.getWindowHandles()).toEqual(windows)
+    await saveAppScreenshot('terminal-toolbar-project.png')
   })
 })

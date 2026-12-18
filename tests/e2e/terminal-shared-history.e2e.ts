@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
@@ -115,7 +114,7 @@ describe('terminal command history across threads', function () {
     resetUserData()
   })
 
-  it('isolates confined terminal history and preserves approved shell history', async function () {
+  it('shares approved terminal history across threads', async function () {
     this.timeout(120_000)
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     const threadARow = await $(`.chat-row[data-thread-id="${THREAD_A_ID}"]`).getElement()
@@ -123,8 +122,7 @@ describe('terminal command history across threads', function () {
 
     const terminalBtn = await $('.titlebar-btn[aria-label="Open terminal"]').getElement()
     await terminalBtn.click()
-    const confined = process.platform === 'darwin'
-    if (!confined) await approveUnsandboxedTerminalIfPrompted()
+    await approveUnsandboxedTerminalIfPrompted()
 
     const shellA = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
     await shellA.waitForExist({ timeout: 30_000 })
@@ -137,17 +135,10 @@ describe('terminal command history across threads', function () {
       timeoutMsg: 'expected the marker echoed in thread A shell',
     })
     const historyPath = join(e2eWorkspaceDir(), PROJECT_ID, TERMINAL_HISTORY_FILENAME)
-    if (confined) {
-      assert.ok(
-        !existsSync(historyPath),
-        'the confined shell must not write the shared history file',
-      )
-    } else {
-      await browser.waitUntil(
-        () => existsSync(historyPath) && readFileSync(historyPath, 'utf8').includes(HISTORY_MARKER),
-        { timeout: 15_000, timeoutMsg: 'expected the approved shell to update its shared history' },
-      )
-    }
+    await browser.waitUntil(
+      () => existsSync(historyPath) && readFileSync(historyPath, 'utf8').includes(HISTORY_MARKER),
+      { timeout: 15_000, timeoutMsg: 'expected the approved shell to update its shared history' },
+    )
 
     // Simulate the user having been typing in the composer before switching
     // threads; `.chat-row` is a plain (non-focusable) div, so a native click on
@@ -165,7 +156,7 @@ describe('terminal command history across threads', function () {
     const threadBRow = await $(`.chat-row[data-thread-id="${THREAD_B_ID}"]`).getElement()
     await threadBRow.click()
     await expect(threadBRow).toHaveElementClass('selected')
-    if (!confined) await approveUnsandboxedTerminalIfPrompted()
+    await approveUnsandboxedTerminalIfPrompted()
     await expect(composerIsFocused()).resolves.toBe(true)
 
     const shellB = await $('.terminals-tab-panel.is-active .terminal-container .xterm').getElement()
@@ -175,11 +166,6 @@ describe('terminal command history across threads', function () {
 
     await activeTerminalScreen().click()
     await browser.keys(['\uE013'])
-    if (confined) {
-      assert.ok(!(await activeTerminalText()).includes(HISTORY_MARKER))
-      assert.ok(!existsSync(historyPath))
-      return
-    }
     await browser.waitUntil(async () => (await activeTerminalText()).includes(HISTORY_MARKER), {
       timeout: 15_000,
       timeoutMsg: "expected thread B's approved shell to recall thread A's command",
