@@ -6165,6 +6165,10 @@
       "sha256": "ace878ab617be370df8643164543dc1dbac5fa221b48147c6044e10dd3743323",
       "bytes": 41092
     },
+    "terminal-pr-link.png": {
+      "sha256": "4a51b321ca732ca83a07b69f20dc94245ea68c49345777e0709ba6df64f6cd96",
+      "bytes": 4392
+    },
     "terminal-read-coverage-approval.png": {
       "sha256": "3d5e0bc0c6147038e78da2ddc632aaf284a0d5acb729a604b68ba330813f681e",
       "bytes": 70771
