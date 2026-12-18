@@ -1742,6 +1742,17 @@ async function respondToPermission(
         ...(rememberable
           ? { rememberLabel: `Always allow ${agent.title} ${permissionKindLabel(kind)}` }
           : {}),
+        // In the turn host, the app saves the grant where the user answers.
+        ...(rememberable && grantLocation
+          ? {
+              savedGrant: {
+                kind: 'acp-permission',
+                agentId: agent.id,
+                toolKind: kind,
+                ...(grantLocation.kind === 'remote' ? { remoteHostId: grantLocation.hostId } : {}),
+              },
+            }
+          : {}),
         // Lets turn bookkeeping leave this tool call open while its prompt
         // outlives the turn (approval parking), instead of stamping it
         // "interrupted" underneath a question the user can still answer.

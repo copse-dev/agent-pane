@@ -29,6 +29,7 @@ import { withRunDeadlinePaused } from './hooks/run-deadline.ts'
 import { recordDecision } from './security/decision-log-store.ts'
 import { SHELL_DECISION_SUBJECT } from '@shared/threads/decision-log.ts'
 import type { PromptCause } from '@shared/threads/prompt-cause.ts'
+import type { SavedGrant } from './security/saved-grant.ts'
 import {
   DeferredApprovalError,
   deferredApprovalMessage,
@@ -137,6 +138,12 @@ export interface ApprovalRequest {
   rememberDefault?: boolean
   /** Host-owned grant identity, so matching labels cannot batch unrelated permissions. */
   rememberSubject?: string
+  /**
+   * The grant a remembered answer saves, for a turn host's prompt: the app
+   * saves it where the user answered (`saved-grant.ts`). An in-process gate
+   * saves its own and this is not read.
+   */
+  savedGrant?: SavedGrant
   /** Action label for one request. Batches retain a neutral count label. */
   approveLabel?: string
   /**
@@ -392,6 +399,7 @@ export function approvalDedupeKey(req: ApprovalRequest): string {
     rememberLabel: req.rememberLabel ?? '',
     rememberDefault: req.rememberDefault ?? false,
     rememberSubject: req.rememberSubject ?? '',
+    savedGrant: req.savedGrant ?? null,
     approveLabel: req.approveLabel ?? '',
     collapseDetails: req.collapseDetails ?? false,
     approveOnceLabel: req.approveOnceLabel ?? '',

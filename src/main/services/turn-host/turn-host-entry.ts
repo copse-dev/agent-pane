@@ -54,6 +54,7 @@ import { HostInferenceRelay } from './host-inference-relay.ts'
 import { keptStoreWritesPath, PendingStoreWrites } from './pending-store-writes.ts'
 import { claimHostLock, hostLockPath, type HostLock } from './host-lock.ts'
 import { closeInheritedSockets } from './inherited-sockets.ts'
+import { processGuardedYoloRegistry } from '../security/guarded-yolo.ts'
 
 function log(line: string): void {
   process.stderr.write(`[turn-host ${new Date().toISOString()}] ${line}\n`)
@@ -238,8 +239,9 @@ async function serveProfile(
     // signed in there, found or installed as the app finds it over SSH.
     capabilities: (): ReturnType<typeof turnHostCapabilities> =>
       turnHostCapabilities({ externalAgents: true }),
+    // Guarded YOLO follows the app's only here: an SSH host's turns keep asking.
     ...(relay === undefined
-      ? {}
+      ? { guardedYolo: processGuardedYoloRegistry() }
       : {
           inferenceRelay: relay,
           // An SSH host's turns keep their commands in the foreground for now.

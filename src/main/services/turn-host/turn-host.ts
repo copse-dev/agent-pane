@@ -70,6 +70,7 @@ import {
 } from '../worker-protocol/worker-capabilities.ts'
 import { machineRequest, reviewedRequest } from './reviewed-request.ts'
 import { CLIENT_ONLY_THREAD_PROMPT_REFUSAL } from '../../client-only.ts'
+import type { GuardedYoloRegistry } from '../security/guarded-yolo.ts'
 
 /**
  * The resident turn host (`docs/plans/local-turn-worker.md`, "Every turn in a
@@ -188,6 +189,12 @@ export interface TurnHostDependencies {
   releaseTimeoutMs?: number
   /** How long a turn the host starts itself waits before asking an app with a busy agent again. */
   releaseRetryMs?: number
+  /**
+   * This process's Guarded YOLO grants, which follow the app's: the app arms
+   * and disables, a turn here activates (`security/guarded-yolo.ts`). Left
+   * out (an SSH host), the app's phases are ignored.
+   */
+  guardedYolo?: GuardedYoloRegistry
 }
 
 interface ClientState {
@@ -240,6 +247,7 @@ export class TurnHost {
   /** Background tasks this host's turns started, which it records (`host-tasks.ts`). */
   readonly tasks: HostTasks
   private readonly stopTaskEvents: () => void
+  private readonly stopGuardedYoloEvents: () => void
   /** Each thread's staged-edit decisions still being applied, in order. */
   private readonly diffDecisions = new Map<string, Promise<void>>()
   /** Threads whose scheduled run this host fired, while it runs. */
@@ -267,6 +275,12 @@ export class TurnHost {
     this.stopTaskEvents = this.tasks.subscribe((task) => {
       this.broadcastTo({ t: 'task', task })
     })
+    // The app's banner follows what a turn here does to a thread's grant.
+    const guardedYolo = deps.guardedYolo
+    this.stopGuardedYoloEvents =
+      guardedYolo?.onChanged((threadId) => {
+        this.broadcastTo({ t: 'guarded-yolo', threadId, phase: guardedYolo.phase(threadId) })
+      }) ?? ((): void => undefined)
     this.approvals = new HostApprovals(
       (message) => {
         this.broadcastTo(message)
@@ -501,6 +515,11 @@ export class TurnHost {
         return
       case 'profile-changed':
         this.profileStale = true
+        return
+      case 'guarded-yolo':
+        // Only an app that attached says what the user armed or disabled.
+        if (this.attachedClients.has(client))
+          this.deps.guardedYolo?.adopt(message.threadId, message.phase)
         return
       case 'store-write-saved': {
         // Only an app this host hands its kept writes to can say it saved them.
@@ -1014,6 +1033,9 @@ export class TurnHost {
       const state = this.clients.get(client)
       if (state?.version === this.deps.version && !state.probe) {
         this.deps.inferenceRelay?.attach(client)
+        // Guarded YOLO lasts until the app restarts: an app that attaches
+        // sends the grants it holds, and the ones held here before are gone.
+        this.deps.guardedYolo?.reset()
         // What turns wrote while no app was here: this app saves it now, and
         // says so; until then the writes stay kept for the next app.
         const pending = this.deps.pendingStoreWrites
@@ -1383,6 +1405,7 @@ export class TurnHost {
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.idleTimer = null
     this.stopTaskEvents()
+    this.stopGuardedYoloEvents()
   }
 }
 

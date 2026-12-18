@@ -36,6 +36,10 @@
           "reviewed",
           "threadId"
         ],
+        "guarded-yolo": [
+          "phase",
+          "threadId"
+        ],
         "hello": [
           "probe?",
           "protocol",
@@ -146,6 +150,10 @@
         "ended": [
           "error?",
           "id",
+          "threadId"
+        ],
+        "guarded-yolo": [
+          "phase",
           "threadId"
         ],
         "hello": [

@@ -35,6 +35,7 @@ import { PendingStoreWrites } from './pending-store-writes.ts'
 import { CLIENT_ONLY_THREAD_PROMPT_REFUSAL } from '../../client-only.ts'
 import { runTestScenarioOp } from './turn-host-test-scenarios.ts'
 import type { ReviewedTurn } from './reviewed-turn.ts'
+import { GuardedYoloRegistry } from '../security/guarded-yolo.ts'
 
 /** What main's protected review decided, for a prompt with no history or plan. */
 const reviewed = (content: string): ReviewedTurn => ({ content, history: [], plan: null })
@@ -215,6 +216,33 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     assert.equal(silentApp.joined(), false)
     assert.equal(prober.joined(), false)
     assert.deepEqual(attached, [current.client])
+  })
+
+  it("follows the app's Guarded YOLO grants, and tells it what a turn here activated", () => {
+    const guardedYolo = new GuardedYoloRegistry()
+    const { host: turnHost, broadcast } = host({ guardedYolo })
+    // Held for an app that has since restarted: an app that attaches ends it.
+    guardedYolo.adopt('left-over', 'active')
+    const stranger = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 5 }, stranger.client)
+    turnHost.handle({ t: 'guarded-yolo', threadId: 't1', phase: 'armed' }, stranger.client)
+    assert.equal(guardedYolo.phase('t1'), 'off', 'an app that has not attached says nothing')
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 5 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    assert.equal(guardedYolo.phase('left-over'), 'off')
+
+    turnHost.handle({ t: 'guarded-yolo', threadId: 't1', phase: 'armed' }, peer.client)
+    assert.equal(guardedYolo.phase('t1'), 'armed')
+    broadcast.length = 0
+    // A turn of the thread starts here and activates the grant.
+    assert.equal(guardedYolo.activateForRun('t1'), true)
+    assert.deepEqual(broadcast, [{ t: 'guarded-yolo', threadId: 't1', phase: 'active' }])
+
+    // The user disables it in the app.
+    turnHost.handle({ t: 'guarded-yolo', threadId: 't1', phase: 'off' }, peer.client)
+    assert.equal(guardedYolo.isActive('t1'), false)
+    turnHost.dispose()
   })
 
   it('refuses a prompt to another thread with no app, or with only apps that send none', async () => {

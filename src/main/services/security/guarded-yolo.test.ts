@@ -46,6 +46,25 @@ describe('GuardedYoloRegistry', () => {
     assert.equal(registry.state('thread-1', true).phase, 'off')
   })
 
+  it("takes another process's phase without asking the arm guard again, and resets", () => {
+    const changed: string[] = []
+    const registry = new GuardedYoloRegistry()
+    registry.onChanged((threadId) => changed.push(threadId))
+    registry.adopt('thread-1', 'armed')
+    registry.adopt('thread-1', 'armed')
+    registry.adopt('thread-2', 'active')
+    assert.deepEqual(registry.phases(), [
+      { threadId: 'thread-1', phase: 'armed' },
+      { threadId: 'thread-2', phase: 'active' },
+    ])
+    assert.equal(registry.isActive('thread-2'), true)
+    registry.adopt('thread-2', 'off')
+    assert.equal(registry.phase('thread-2'), 'off')
+    registry.reset()
+    assert.deepEqual(registry.phases(), [])
+    assert.deepEqual(changed, ['thread-1', 'thread-2', 'thread-2', 'thread-1'])
+  })
+
   it('reports the effective containment state truthfully', () => {
     const registry = new GuardedYoloRegistry()
     registry.arm('thread-1')
