@@ -35370,6 +35370,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'gemma-4-12b', fetched 2026-09-11",
           asOf: "2026-09-11"
+        },
+        {
+          value: 3,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemma-4-12b', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "gemma-4-12b-non-reasoning": [
@@ -37100,6 +37106,54 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v5",
           source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-12-08",
           asOf: "2026-12-08"
+        }
+      ],
+      "gpt-6-3-astra": [
+        {
+          value: 64,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-high": [
+        {
+          value: 61,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-high', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-low": [
+        {
+          value: 43,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-low', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-medium": [
+        {
+          value: 57,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-medium', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-persistent": [
+        {
+          value: 63,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-persistent', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-xhigh": [
+        {
+          value: 62,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-xhigh', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "gpt-6-astra": [
@@ -39880,6 +39934,38 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-12-08"
         }
       ],
+      "minimax-m4-high": [
+        {
+          value: 40,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-high', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "minimax-m4-low": [
+        {
+          value: 40,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-low', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "minimax-m4-medium": [
+        {
+          value: 41,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-medium', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "minimax-m4-xhigh": [
+        {
+          value: 42,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-xhigh', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
       "ministral-3-14b": [
         {
           value: 11.2,
@@ -40328,6 +40414,14 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-12-08"
         }
       ],
+      "muse-ember-1-1": [
+        {
+          value: 41,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'muse-ember-1-1', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
       "muse-ember-xhigh": [
         {
           value: 34,
@@ -40492,6 +40586,14 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-12-08"
         }
       ],
+      "nanbeige4-3-3b": [
+        {
+          value: 15,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'nanbeige4-3-3b', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
       "nemotron-3-5-bolt-74b-a9b": [
         {
           value: 21.4,
@@ -40574,6 +40676,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'nex-n2-pro', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "nex-n3-flash-preview": [
+        {
+          value: 30,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'nex-n3-flash-preview', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "north-mini-code": [
@@ -42510,6 +42620,30 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-12-08"
         }
       ],
+      "qwen4-35b-a3b-high": [
+        {
+          value: 23,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-high', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "qwen4-35b-a3b-low": [
+        {
+          value: 23,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-low', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "qwen4-35b-a3b-non-reasoning": [
+        {
+          value: 14,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-non-reasoning', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
       "qwen4-max": [
         {
           value: 43,
@@ -42558,6 +42692,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v5",
           source: "Artificial Analysis API (index v5), model 'reflection-beam', fetched 2026-12-08",
           asOf: "2026-12-08"
+        }
+      ],
+      "reflection-beam-2-0-pre-rl-checkpoint": [
+        {
+          value: 31,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'reflection-beam-2-0-pre-rl-checkpoint', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "reka-flash": [
@@ -42698,6 +42840,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'solar-mini', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "solar-mini-4-5": [
+        {
+          value: 24,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'solar-mini-4-5', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "solar-mini4": [

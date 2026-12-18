@@ -506,7 +506,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-6SGKJI4I.js";
+} from "./chunk-L7VSHVEH.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -74230,25 +74230,22 @@ var init_terminal_file_links = __esm({
 });
 
 // src/renderer/views/terminal-web-links.ts
-function createTerminalWebLinkHandler(shell2, confirmOpen = (uri) => showConfirmDialog({
-  message: "Open this link in your browser?",
-  detail: uri,
-  confirmLabel: "Open"
-})) {
+function createTerminalWebLinkHandler(shell2) {
+  const pending2 = /* @__PURE__ */ new Set();
   return {
     activate: (_event, uri) => {
-      if (!/^https?:\/\//.test(uri)) return;
-      void confirmOpen(uri).then(async (confirmed) => {
-        if (confirmed) await shell2.openExternal(uri);
-      }).catch((error) => {
+      if (!/^https?:\/\//.test(uri) || pending2.has(uri)) return;
+      pending2.add(uri);
+      void shell2.openExternal(uri).catch((error) => {
         console.warn("Could not open terminal link", error);
+      }).finally(() => {
+        pending2.delete(uri);
       });
     }
   };
 }
 var init_terminal_web_links = __esm({
   "src/renderer/views/terminal-web-links.ts"() {
-    init_confirm_dialog();
   }
 });
 
@@ -78783,7 +78780,7 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
     renderMeta();
     renderSections();
   }
-  function actionButton(label, confirmMessage, run4) {
+  function actionButton(label, run4) {
     const btn = el(
       "button",
       { type: "button", class: "ui-btn ui-btn-secondary ui-btn-compact pr-action-btn" },
@@ -78795,7 +78792,6 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
       const menu = btn.closest("details");
       if (menu) menu.open = false;
       void (async () => {
-        if (!await showConfirmDialog({ message: confirmMessage, confirmLabel: label })) return;
         for (const other of metaHost.querySelectorAll(".pr-action-btn")) {
           other.disabled = true;
         }
@@ -78804,7 +78800,14 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
           const result = await run4(ref);
           outcome = { text: result.message, ok: result.ok };
         } catch (err) {
-          outcome = { text: err instanceof Error ? err.message : "Action failed", ok: false };
+          if (isConfirmationDeclined(err)) {
+            if (isStillSelected(ref)) {
+              lastActionMessage = null;
+              renderMeta();
+            }
+            return;
+          }
+          outcome = { text: ipcErrorMessage(err, "Action failed"), ok: false };
         }
         if (!isStillSelected(ref)) return;
         lastActionMessage = outcome;
@@ -78949,17 +78952,11 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
     overflow.append(summary, menu);
     const actions = el("div", { class: "pr-viewer-actions" }, newThreadBtn);
     if (prDetails.state === "OPEN") {
-      const ref = { owner: prDetails.owner, repo: prDetails.repo, number: prDetails.number };
-      const approve = actionButton(
-        "Approve",
-        `Approve pull request #${String(ref.number)}?`,
-        (r) => api2.gh.approvePr(r.owner, r.repo, r.number)
-      );
+      const approve = actionButton("Approve", (r) => api2.gh.approvePr(r.owner, r.repo, r.number));
       actions.append(approve);
       menu.append(
         actionButton(
           "Rerun CI",
-          `Re-run the failed CI runs for #${String(ref.number)}?`,
           (r) => api2.gh.rerunFailedRuns(r.owner, r.repo, r.number).then((result) => {
             if (result.ok) return result;
             return { ...result, message: "", ok: true };
@@ -78968,17 +78965,12 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
       );
       if (prDetails.isDraft)
         menu.append(
-          actionButton(
-            "Mark ready",
-            `Mark #${String(ref.number)} ready for review?`,
-            (r) => api2.gh.markPrReady(r.owner, r.repo, r.number)
-          )
+          actionButton("Mark ready", (r) => api2.gh.markPrReady(r.owner, r.repo, r.number))
         );
       if (!prDetails.autoMergeEnabled)
         menu.append(
           actionButton(
             "Enable auto-merge",
-            `Enable merge-when-ready for #${String(ref.number)}?`,
             (r) => api2.gh.enableAutoMerge(r.owner, r.repo, r.number)
           )
         );
@@ -79589,7 +79581,6 @@ var init_pr_pane = __esm({
     init_pane_popout_seed();
     init_thread_helpers();
     init_array_utils();
-    init_confirm_dialog();
     init_github_pr_url2();
     init_remote_agent_link2();
     init_pr_pane_list();
@@ -79607,6 +79598,7 @@ var init_pr_pane = __esm({
     init_thread_pr_relations2();
     init_pr_thread_relationships();
     init_pr_auth_error();
+    init_confirmation_declined();
     init_ipc_error_message();
     init_panels();
     init_active_workspace();
