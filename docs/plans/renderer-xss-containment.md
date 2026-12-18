@@ -5,17 +5,24 @@
 Assume arbitrary JavaScript runs in the main renderer through model output, a project file,
 Markdown, a web surface, or another UI bug. It can call every API exposed by the preload,
 forge DOM events and approval answers, and read renderer-visible state. Main-frame IPC checks
-and renderer dialogs do not prove a human decision. The main process, OS dialog, and project OS
-sandbox are separate trust domains.
+and renderer dialogs do not prove a human decision. The main process, its isolated protected
+confirmation view, OS dialogs, and the project OS sandbox are outside the main renderer's trust
+boundary.
 
 The first containment step keeps each pending approval request in main and requires an
 OS-owned confirmation before accepting a positive renderer answer. The dialog shows the
 main-owned action and proposed grant scope. High-impact renderer IPC paths now require the
 same confirmation before changing permissions, loading executable integrations, starting
-unsandboxed app tooling, publishing GitHub changes, or opening renderer-supplied links in the
-system browser. An MCP server's discovered sign-in destination receives a separate exact-URL
-confirmation before the system browser opens it. Rejected or unavailable confirmation must leave
-the underlying state unchanged.
+unsandboxed app tooling, or publishing GitHub changes. An MCP server's discovered sign-in
+destination still requires its separate native exact-URL confirmation before the system browser
+opens it. Rejected or unavailable confirmation must leave the underlying state unchanged.
+
+Renderer-supplied system-browser links in Electron instead use one isolated, main-owned Copse
+confirmation view. The view shows the canonical URL; only its own main frame may answer, and
+main requires presentation, owner-window focus, and the settle interval before accepting an
+answer. Main opens only the exact displayed URL. Invalid URLs, denial, dismissal, unavailable
+views, and a missing or unfocused owner fail closed without an OS-dialog fallback in Electron.
+Only the non-Electron shell retains native confirmation for these renderer-supplied links.
 
 Project MCP definitions are pinned to the exact configuration shown in the OS confirmation.
 An edit to a trusted project's MCP configuration leaves those servers inert on every reload
@@ -96,9 +103,9 @@ shell startup variable cannot run code in the unsandboxed launcher.
 3. **Broader renderer data access and side effects.** The renderer still has many read and
    low-friction write APIs. In particular, the visible browser's public-web session accepts
    renderer-created webviews and arbitrary HTTP(S) navigations, so an XSS can use it as a
-   network egress path despite native confirmation on system-browser links. Audit that
+   network egress path despite protected confirmation on system-browser links. Audit that
    session and the remaining file, browser, integration and denial-of-service APIs against
-   a capability inventory. Native dialogs on selected sinks do not replace that boundary.
+   a capability inventory. Protected confirmations on selected sinks do not replace that boundary.
 4. **User-level executable integrations reachable through a workspace.** User/global MCP
    definitions still launch outside the project sandbox. A user definition may explicitly
    point at a script in a renderer-writable workspace, or select that workspace as its
@@ -124,9 +131,12 @@ shell startup variable cannot run code in the unsandboxed launcher.
   including Markdown body and grant scope.
 - Inject JavaScript with existing remembered grants. It cannot turn a forged renderer
   message into unsandboxed or externally published work without fresh trusted provenance.
-- A renderer-supplied external URL, including a window-open or navigation attempt, reaches
-  the system browser only after the user confirms its exact URL in an OS dialog. Denial and
-  invalid URLs do not open it.
+- A renderer-supplied external URL, including a link click, terminal hyperlink, window-open,
+  or navigation attempt, reaches the system browser in Electron only after the protected
+  Copse view confirms the exact canonical URL. An answer forged in the ordinary renderer or
+  sent before the protected view is presented, focused, and settled cannot open it. Denial,
+  dismissal, invalid URLs, and an unavailable protected view or owner open nothing and cause
+  no second prompt. The non-Electron shell still requires native confirmation.
 - A trusted project MCP stdio server whose script changes after config approval cannot write
   outside its project or use network access. With the OS sandbox unavailable, it does not
   launch; no project stdio definition reaches an external agent for a direct spawn.
