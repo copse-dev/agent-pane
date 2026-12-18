@@ -25,7 +25,7 @@ function fixture(
     resolved,
     deps: {
       checkGate: async (options) =>
-        config.unavailable ? (options.confirmUnconfinedLocal?.(warning) ?? true) : true,
+        config.unavailable ? ((await options.confirmUnconfinedLocal?.(warning)) ?? true) : true,
       confirmFullAccountAccess: async (root, message): Promise<boolean> => {
         decisions.push({ root, warning: message })
         if (config.error) throw config.error
@@ -81,6 +81,107 @@ describe('terminal creation consent', () => {
       { root: '/home/test', warning },
       { root: '/other/root', warning: undefined },
     ])
+  })
+
+  it('asks once for an unavailable project sandbox, naming the resolved checkout', async () => {
+    const project = { projectRoot: '/project', explicitLocalRoot: null }
+    const { deps, decisions, resolved } = fixture({ unavailable: true, root: '/checkout' })
+    let previewRoot = '/checkout'
+    const { execution, confined, revalidateProjectConsent } = await authorizeTerminalOpening(
+      project,
+      {
+        ...deps,
+        inspectLocalProjectExecution: async () => ({ root: previewRoot }),
+        isLocalProjectExecution: () => true,
+      },
+    )
+    assert.deepEqual(execution, { root: '/checkout' })
+    assert.equal(confined, false)
+    assert.ok(revalidateProjectConsent)
+    await revalidateProjectConsent()
+    previewRoot = '/different'
+    await assert.rejects(revalidateProjectConsent(), /destination changed/)
+    assert.deepEqual(decisions, [{ root: '/checkout', warning }])
+    assert.deepEqual(resolved, ['/checkout'])
+  })
+
+  it('stops at the single project decision if the user declines', async () => {
+    const project = { projectRoot: '/project', explicitLocalRoot: null }
+    const { deps, decisions, resolved } = fixture({ unavailable: true, answer: false })
+    await assert.rejects(
+      authorizeTerminalOpening(project, {
+        ...deps,
+        inspectLocalProjectExecution: async () => ({ root: '/home/test' }),
+        isLocalProjectExecution: () => true,
+      }),
+      /not approved/,
+    )
+    assert.deepEqual(decisions, [{ root: '/home/test', warning }])
+    assert.deepEqual(resolved, [])
+  })
+
+  it('does not reuse project consent after its root, checkout mode, or locality changes', async () => {
+    const project = { projectRoot: '/project', explicitLocalRoot: null }
+    for (const change of ['root', 'checkout mode', 'locality']) {
+      const { deps, decisions } = fixture({ unavailable: true })
+      let resolvedExecution = false
+      await assert.rejects(
+        authorizeTerminalOpening(project, {
+          ...deps,
+          inspectLocalProjectExecution: async () => ({ root: '/project', checkoutMode: 'shared' }),
+          resolveExecution: async () => {
+            resolvedExecution = true
+            return {
+              root: change === 'root' ? '/other' : '/project',
+              checkoutMode: change === 'checkout mode' ? 'worktree' : 'shared',
+            }
+          },
+          isLocalProjectExecution: () => !resolvedExecution || change !== 'locality',
+        }),
+        /destination changed/,
+      )
+      assert.deepEqual(decisions, [{ root: '/project', warning }])
+    }
+  })
+
+  it('keeps the existing gate when the checkout needs preparation', async () => {
+    const project = { projectRoot: '/project', explicitLocalRoot: null }
+    const { deps, decisions, resolved } = fixture()
+    let legacyDecisions = 0
+    await assert.rejects(
+      authorizeTerminalOpening(project, {
+        ...deps,
+        inspectLocalProjectExecution: async () => null,
+        isLocalProjectExecution: () => true,
+        checkGate: async (options) => {
+          assert.equal(await options.confirmUnconfinedLocal?.(warning), undefined)
+          legacyDecisions += 1
+          return false
+        },
+      }),
+      /not approved/,
+    )
+    assert.equal(legacyDecisions, 1)
+    assert.deepEqual(decisions, [])
+    assert.deepEqual(resolved, [])
+  })
+
+  it('does not replace a remote gate decision with local consent', async () => {
+    const { deps, decisions } = fixture({ root: '/ssh' })
+    let remoteGate = 0
+    await authorizeTerminalOpening(
+      { projectRoot: '/ssh', explicitLocalRoot: null },
+      {
+        ...deps,
+        checkGate: async (options) => {
+          assert.equal(options.confirmUnconfinedLocal, undefined)
+          remoteGate += 1
+          return true
+        },
+      },
+    )
+    assert.equal(remoteGate, 1)
+    assert.deepEqual(decisions, [{ root: '/ssh', warning: undefined }])
   })
 
   it('keeps ordinary confined terminals prompt-free and other unconfined terminals checked', async () => {
