@@ -22,7 +22,6 @@ const legacyNativeReferences: Readonly<Record<string, number>> = {
   'src/main/ipc/mobile-handlers.ts': 7,
   'src/main/ipc/plugin-handlers.ts': 5,
   'src/main/ipc/settings-handlers.ts': 5,
-  'src/main/ipc/shell-handlers.ts': 2,
   'src/main/ipc/storage-handlers.ts': 2,
   'src/main/ipc/terminal.ts': 2,
   'src/main/ipc/thread-handlers.ts': 4,
