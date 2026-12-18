@@ -2,6 +2,15 @@
   "version": 1,
   "gates": [
     {
+      "variable": "COPSE_CODE_CELL_E2E",
+      "files": ["src/main/services/code-mode/code-cell.integration.test.ts"],
+      "workflows": [".github/workflows/thread-container.yml"],
+      "manual": {
+        "reason": "The Apple container arm (COPSE_CODE_CELL_E2E=apple) needs Apple silicon running the container CLI, which no hosted runner has. The Docker arm runs in the workflow.",
+        "ownerRole": "Apple development maintainer (person assignment pending in #2719)"
+      }
+    },
+    {
       "variable": "COPSE_REVIEW_CONTAINER_E2E",
       "files": ["packages/review/src/hostile-fixture.test.ts"],
       "workflows": [".github/workflows/ci.yml"]

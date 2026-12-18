@@ -165,7 +165,7 @@ async function serveProfile(
     { getWorkspaceRoot, rereadPersistedWorkspaceRoot },
     { initSkillsRegistry },
     { initAgentsRegistry },
-    { registerSkillTools },
+    { followCodeModeSettingInHost, registerSkillTools },
     { reloadMcpServers },
     { getPluginService },
     { turnHostCapabilities },
@@ -173,6 +173,7 @@ async function serveProfile(
     { setAgentInitiatedTurnAuthority },
     { setAcpSessionElsewhere },
     { setAcpToolCompletionHandler },
+    { discardCodeCellContainer, stopAllCodeCellContainers },
   ] = await Promise.all([
     import('../workspace.ts'),
     import('../skills/skills-registry.ts'),
@@ -185,6 +186,7 @@ async function serveProfile(
     import('../acp/agent-initiated-turn.ts'),
     import('../acp/acp-session-owner.ts'),
     import('../acp/tool-completion.ts'),
+    import('../code-mode/code-mode-service.ts'),
   ])
   // As the app does when its window selects a project or toggles a plugin
   // (workspace-handlers.ts, plugin-handlers.ts).
@@ -254,6 +256,11 @@ async function serveProfile(
     reloadProfile: async (): Promise<void> => {
       const before = getWorkspaceRoot()
       await profile.reload()
+      // The app follows code mode in its own registry on `settings:set`; this
+      // host follows it here, so turning it on needs no restart.
+      void followCodeModeSettingInHost(runtime.registry).catch((error: unknown) => {
+        log(`could not follow the code-mode setting: ${String(error)}`)
+      })
       // The app switched projects: what the turns see comes from the new root.
       const pluginsChanged = await getPluginService().applyPersistedEnablement()
       if (rereadPersistedWorkspaceRoot() !== before || pluginsChanged) await workspaceChanged()
@@ -266,6 +273,7 @@ async function serveProfile(
     handedBack: async (): Promise<void> => {
       await Promise.all([schedules?.settled(), mobile?.handBack()])
     },
+    codeCells: { discard: discardCodeCellContainer, stopAll: stopAllCodeCellContainers },
     stopAgentTurns: async (): Promise<void> => {
       cancelAllAgentInitiatedAcpTurns()
       // Each acknowledges its cancel; a quit waits a little for them.
