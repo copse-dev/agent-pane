@@ -74165,25 +74165,22 @@ var init_terminal_file_links = __esm({
 });
 
 // src/renderer/views/terminal-web-links.ts
-function createTerminalWebLinkHandler(shell2, confirmOpen = (uri) => showConfirmDialog({
-  message: "Open this link in your browser?",
-  detail: uri,
-  confirmLabel: "Open"
-})) {
+function createTerminalWebLinkHandler(shell2) {
+  const pending2 = /* @__PURE__ */ new Set();
   return {
     activate: (_event, uri) => {
-      if (!/^https?:\/\//.test(uri)) return;
-      void confirmOpen(uri).then(async (confirmed) => {
-        if (confirmed) await shell2.openExternal(uri);
-      }).catch((error) => {
+      if (!/^https?:\/\//.test(uri) || pending2.has(uri)) return;
+      pending2.add(uri);
+      void shell2.openExternal(uri).catch((error) => {
         console.warn("Could not open terminal link", error);
+      }).finally(() => {
+        pending2.delete(uri);
       });
     }
   };
 }
 var init_terminal_web_links = __esm({
   "src/renderer/views/terminal-web-links.ts"() {
-    init_confirm_dialog();
   }
 });
 
