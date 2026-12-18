@@ -67,6 +67,11 @@ export async function bundleHarborWorker(outfile: string): Promise<string> {
  * Bundle code mode's guest runner exactly as `pnpm run build` does, for its
  * integration test (`code-cell.integration.test.ts`), which builds an image
  * without a built `dist/`. Entry and externals come from the shared list.
+ *
+ * Under coverage (`NODE_V8_COVERAGE`, set by c8) the bundle carries an inline
+ * source map. Node keeps it with the coverage of the process that runs the
+ * bundle, so c8 credits the runner and worker sources that
+ * `code-cell-runner.test.ts` exercises instead of a temporary file it drops.
  */
 export async function bundleCodeCellRunner(outfile: string): Promise<string> {
   const bundle = STANDALONE_MAIN_BUNDLES.find((entry) =>
@@ -79,7 +84,7 @@ export async function bundleCodeCellRunner(outfile: string): Promise<string> {
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    sourcemap: false,
+    sourcemap: process.env['NODE_V8_COVERAGE'] ? 'inline' : false,
     target: 'node22',
     external: bundle.external ?? [],
     alias: { '@shared': resolve('./src/shared') },
