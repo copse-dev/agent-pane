@@ -27641,6 +27641,7 @@ var init_tool_display = __esm({
       make_directory: { running: "Creating directory", done: "Created directory" },
       run_shell: { running: "Running command", done: "Ran command" },
       run_background: { running: "Starting background task", done: "Started background task" },
+      run_code: { running: "Running code", done: "Ran code" },
       read_terminal: { running: "Reading shell", done: "Read shell" },
       video_frames: { running: "Reading video", done: "Read video" },
       ask_user: { running: "Asking user", done: "Asked user" },
@@ -73830,6 +73831,21 @@ var init_experimental_markup = __esm({
             </fieldset>
 
             <fieldset>
+              <legend>Code mode</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="codeModeEnabled" />
+                Let the agent run TypeScript in a container
+              </label>
+              <p class="field-hint">
+                Gives the agent a run_code tool. Each thread gets its own container with no network
+                and none of your files; code there reads the thread's files only through Copse's
+                read-only tools, which still ask wherever they normally would. Cells run without
+                asking. One spare container stays running while this is on. Needs Apple container
+                or Docker; turning it on builds a small image the first time.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Plans</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="planModeEnabled" />
@@ -73915,6 +73931,7 @@ var init_experimental_markup = __esm({
       { name: "containerRunsEnabled", kind: "checkbox", default: false, save: true },
       { name: "copseMachinesEnabled", kind: "checkbox", default: false, save: true },
       { name: "sshTurnsRunOnHost", kind: "checkbox", default: false, save: true },
+      { name: "codeModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
       { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
