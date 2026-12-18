@@ -2733,6 +2733,22 @@
       "sha256": "6bf740eef94ea25342c6eef8d01ac92beba0a6b11813094107f0b0a753728315",
       "bytes": 160044
     },
+    "markdown-settled-code.png": {
+      "sha256": "62cafef442e1b0717011ff424cceca394b0c528044d7167db66b58a8431e7e51",
+      "bytes": 294515
+    },
+    "markdown-settled-paragraph.png": {
+      "sha256": "2a6f1c6cdc813a7e86b249f7b8fe8af629aa9db5ddfb34264d4975df91f54aa2",
+      "bytes": 252108
+    },
+    "markdown-settled-reply.png": {
+      "sha256": "fe4f8185b380ca14b5850e2ba62a5fee6afa6a600b191a152da7143362416bbe",
+      "bytes": 297765
+    },
+    "markdown-settled-table.png": {
+      "sha256": "7b7a51d876030dd63fb30f74e7faf13a1bd48afe39f649ae441a41dd7737d0dd",
+      "bytes": 302424
+    },
     "markdown-sprint-retro-nbsp.png": {
       "sha256": "cbd504af4a066b924b1df685e41b75b6cdaf0eb221d0de8fee38252380d7c134",
       "bytes": 378549
