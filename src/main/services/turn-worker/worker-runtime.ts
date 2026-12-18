@@ -47,6 +47,7 @@ export async function bootWorkerRuntime(log: (line: string) => void): Promise<Wo
     { getTaskSupervisor },
     { disposeAllAcpSessions },
     { stopAllBackgroundProcesses },
+    { stopAllCodeCellContainers },
   ] = await Promise.all([
     import('../execution-runtime/audit.ts'),
     import('../execution-runtime/audit-recorder.ts'),
@@ -63,6 +64,7 @@ export async function bootWorkerRuntime(log: (line: string) => void): Promise<Wo
     import('../supervisor/task-supervisor.ts'),
     import('../acp/acp-session-pool.ts'),
     import('../exec/background-process.ts'),
+    import('../code-mode/code-mode-service.ts'),
   ])
 
   setExecutionAuditSink(recordExecutionObservation)
@@ -104,6 +106,9 @@ export async function bootWorkerRuntime(log: (line: string) => void): Promise<Wo
       await stop('supervised tasks', () => getTaskSupervisor().shutdown())
       await stop('agent sessions', disposeAllAcpSessions)
       await stop('background commands', stopAllBackgroundProcesses)
+      // The containers' runners would exit once this process's links close, as
+      // after a crash; removing them first leaves nothing to the engine.
+      await stop('code containers', stopAllCodeCellContainers)
       await stop('MCP servers', shutdownMcpServers)
       await stop('the sandbox', shutdownProjectSandbox)
     })())
