@@ -21,7 +21,15 @@ export interface MobileCompanionSection {
  * the local root; over the trusted name, the browser verifies the certificate
  * itself and the desktop approval is enough.
  */
-export function createMobileCompanionSection(api: ApiClient): MobileCompanionSection {
+export function createMobileCompanionSection(
+  api: ApiClient,
+  /**
+   * The "Keep the phone connected after Copse closes" row, a saved setting the
+   * settings form owns: shown here, under the switch, only while Mobile
+   * Companion is on.
+   */
+  keepConnectedRow: HTMLElement | null = null,
+): MobileCompanionSection {
   const status = el('span', { class: 'mobile-companion-status' })
   const enabledInput = el('input', { type: 'checkbox', name: 'mobileCompanionEnabled' })
   const addressSelect = el('select', { name: 'mobileCompanionAddress' })
@@ -531,6 +539,7 @@ export function createMobileCompanionSection(api: ApiClient): MobileCompanionSec
   function applyState(state: MobileCompanionState): void {
     lastState = state
     enabledInput.checked = state.enabled
+    if (keepConnectedRow) keepConnectedRow.hidden = !state.enabled
     renderAddresses(state)
     renderConnection(state)
     renderPublicName(state)
@@ -624,9 +633,10 @@ export function createMobileCompanionSection(api: ApiClient): MobileCompanionSec
     el(
       'p',
       { class: 'field-hint' },
-      'Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. Copse must stay open and this computer must stay awake.',
+      'Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. This computer must stay awake, and Copse must stay open unless you keep the phone connected after it closes.',
     ),
     el('label', { class: 'checkbox-label' }, enabledInput, ' Enable Mobile Companion'),
+    ...(keepConnectedRow ? [keepConnectedRow] : []),
     el('label', {}, 'Network ', addressSelect),
     addressHint,
     connectionInfo,

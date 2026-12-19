@@ -32,22 +32,27 @@ export function mountRemoteDecisions(
   let busy = false
   let enabled = false
   const error = el('p', { role: 'alert', hidden: true })
+  let lastError = error
+  type Feedback = { alert: HTMLParagraphElement; details: HTMLElement }
   function availability(): void {
     for (const control of root.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
       'button, textarea',
     ))
       control.disabled = !enabled || busy
   }
-  async function submit(answer: DecisionAnswer): Promise<void> {
+  async function submit(answer: DecisionAnswer, feedback?: Feedback): Promise<void> {
     if (!enabled || busy) return
     busy = true
-    error.hidden = true
+    lastError.hidden = true
+    const alert = feedback?.alert ?? error
+    lastError = alert
     availability()
     try {
       await send(answer)
     } catch (cause) {
-      error.textContent = cause instanceof Error ? cause.message : 'Could not send your response.'
-      error.hidden = false
+      alert.textContent = cause instanceof Error ? cause.message : 'Could not send your response.'
+      alert.hidden = false
+      if (feedback) feedback.details.scrollTop = 0
     } finally {
       busy = false
       availability()
@@ -62,25 +67,45 @@ export function mountRemoteDecisions(
         root.replaceChildren(error)
         for (const decision of decisions) {
           const card = el('section', { class: 'remote-decision', 'data-decision-id': decision.id })
-          const button = (label: string, answer: () => DecisionAnswer): HTMLButtonElement => {
+          const button = (
+            label: string,
+            answer: () => DecisionAnswer,
+            feedback?: Feedback,
+          ): HTMLButtonElement => {
             const node = el('button', { type: 'button', class: 'ui-btn' }, label)
             node.onclick = (): void => {
-              void submit(answer())
+              void submit(answer(), feedback)
             }
             return node
           }
           if (decision.kind === 'approval') {
-            card.append(el('strong', {}, decision.title), el('pre', {}, decision.body))
-            if (decision.advice) card.append(el('p', {}, decision.advice))
-            if (decision.footer) card.append(el('p', {}, decision.footer))
+            card.classList.add('remote-approval')
+            // Keep a failed request within the scroll region so actions and
+            // the composer don't move out of reach while the user retries.
+            const alert = el('p', { class: 'remote-send-error', role: 'alert', hidden: true })
+            const details = el(
+              'div',
+              {
+                class: 'remote-approval-details',
+                role: 'region',
+                'aria-label': 'Permission details',
+                tabindex: '0',
+              },
+              alert,
+              el('pre', {}, decision.body),
+            )
+            if (decision.advice) details.append(el('p', {}, decision.advice))
+            if (decision.footer) details.append(el('p', {}, decision.footer))
+            const actions = el('div', { class: 'remote-approval-actions' })
             for (const approved of [false, true])
-              card.append(
-                button(approved ? 'Approve' : 'Deny', () => ({
-                  action: 'approval',
-                  decisionId: decision.id,
-                  approved,
-                })),
+              actions.append(
+                button(
+                  approved ? 'Approve' : 'Deny',
+                  () => ({ action: 'approval', decisionId: decision.id, approved }),
+                  { alert, details },
+                ),
               )
+            card.append(el('strong', {}, decision.title), details, actions)
           } else {
             const inputs = decision.questions.map((question, index) => {
               const id = `remote-answer-${decision.id}-${String(index)}`

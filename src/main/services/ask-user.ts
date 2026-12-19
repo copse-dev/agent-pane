@@ -80,6 +80,23 @@ export function pendingAskUserQuestionsForThread(threadId: string): AskUserQuest
     .flatMap((pending) => pending.questions)
 }
 
+/**
+ * Count a question another handler is holding (the turn host's, put to the
+ * app over its line), so the phone's activity list shows it as waiting.
+ * Returns its removal.
+ */
+export function trackPendingQuestions(
+  id: string,
+  threadId: string,
+  questions: AskUserQuestion[],
+): () => void {
+  const entry = { threadId, questions }
+  pendingQuestionThreads.set(id, entry)
+  return () => {
+    if (pendingQuestionThreads.get(id) === entry) pendingQuestionThreads.delete(id)
+  }
+}
+
 export function runWithAskUserHandler<T>(next: AskUserHandler, fn: () => T): T {
   return scopedHandler.run(next, fn)
 }

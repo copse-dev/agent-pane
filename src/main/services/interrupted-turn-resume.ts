@@ -14,6 +14,7 @@ import type { MachineAgentDispatchRequest } from './agent-dispatcher.ts'
 import { listRunningThreadIds } from './agent-service.ts'
 import { previousRun, previousRunAllowsResume, type LastRunRecord } from './last-run.ts'
 import { storageGet } from './storage/storage.ts'
+import { clearHistoryFromMachine, historyFromMachine } from './ssh-worker/thread-placements.ts'
 import {
   loadAgentHistory,
   loadAgentTurnEpoch,
@@ -66,6 +67,10 @@ export const RESTART_RESUME_OPERATION_PREFIX = 'restart-resume:'
 /** What the user sees in the transcript where the continuation starts. */
 export const RESTART_RESUME_DISPLAY =
   'Copse restarted during this turn. Continuing where it stopped.'
+
+/** The same, for a turn its SSH host's worker was cut off in, not this app. */
+export const HOST_RESUME_DISPLAY =
+  'Copse on the remote machine stopped during this turn. Continuing where it stopped.'
 
 type ResumeThreadMeta = Pick<
   Thread,
@@ -148,6 +153,15 @@ export interface InterruptedTurnResumeDependencies {
   reviewSavedState: (
     request: MachineAgentDispatchRequest,
   ) => Promise<MachineAgentDispatchRequest | null>
+  /**
+   * Whether the thread's provider history came from another machine (a
+   * Copse machine it was moved to, R10), so it is not main's own and cannot
+   * vouch for the saved state: the continuation then always asks a person.
+   * Absent, the history is main's own.
+   */
+  historyFromElsewhere?: (projectId: string, threadId: string) => Promise<boolean>
+  /** A person rechecked the thread's saved state in that review. */
+  savedStateRechecked?: (projectId: string, threadId: string) => Promise<void>
   createId: () => string
   /** When this process started, to tell this launch's interruption stamps from older ones. */
   bootedAt: number
@@ -185,55 +199,96 @@ export async function resumeInterruptedTurns(
       if (!wasInterruptedByExit(thread, deps.bootedAt) || deps.isRunning(thread.id)) continue
       // Cut off before the previous run started: not that run's turn.
       if (thread.updatedAt < previous.startedAt) continue
-      try {
-        if (!transcriptCanResume(await deps.loadMessages(projectId, thread.id))) continue
-        const turnTreeId = (await deps.loadTurnTreeId(projectId, thread.id)) ?? thread.id
-        // The user may have started something in the meantime.
-        if (deps.isRunning(thread.id)) continue
-        const threadId = thread.id
-        const priorTodos = thread.todos ?? []
-        const request: MachineAgentDispatchRequest = {
-          projectId,
-          threadId,
-          operationId: `${RESTART_RESUME_OPERATION_PREFIX}${deps.createId()}`,
-          turnTreeId,
-          display: { content: RESTART_RESUME_DISPLAY },
-          payload: {
-            userContent: INTERRUPTED_TURN_CONTINUATION,
-            invokedSkills: [],
-            priorTodos,
-            ...(thread.workingBrief !== undefined ? { workingBrief: thread.workingBrief } : {}),
-            // No model, reasoning or execution mode: the dispatcher applies
-            // the thread's selection to every turn main starts.
-          },
-        }
-        const history = await deps.loadHistory(projectId, threadId)
-        // With no provider history of main's own, the dispatcher would rebuild
-        // one from the window-writable transcript; only a person may vouch for that.
-        const confirmed =
-          history.length > 0 && savedStateMatchesHistory(history, priorTodos, thread.workingBrief)
-        dispatches.push(
-          (!confirmed
-            ? deps
-                .reviewSavedState(request)
-                .then((reviewed) =>
-                  reviewed === null ? ('cancelled' as const) : deps.dispatchMachine(reviewed),
-                )
-            : deps.dispatchMachine(request)
-          ).then(
-            (result): ResumedTurn => ({ projectId, threadId, result }),
-            (error: unknown): ResumedTurn => {
-              deps.onError(error)
-              return { projectId, threadId, result: 'failed' }
-            },
-          ),
-        )
-      } catch (error) {
-        deps.onError(error)
-      }
+      const dispatch = await continueThread(deps, projectId, thread, RESTART_RESUME_DISPLAY)
+      if (dispatch !== null) dispatches.push(dispatch.run)
     }
   }
   return Promise.all(dispatches)
+}
+
+/**
+ * Dispatch the continuation of one cut-off thread, or null when its transcript
+ * cannot be continued or something else started on it meanwhile.
+ */
+async function continueThread(
+  deps: InterruptedTurnResumeDependencies,
+  projectId: string,
+  thread: ResumeThreadMeta,
+  display: string,
+): Promise<{ run: Promise<ResumedTurn> } | null> {
+  try {
+    if (!transcriptCanResume(await deps.loadMessages(projectId, thread.id))) return null
+    const turnTreeId = (await deps.loadTurnTreeId(projectId, thread.id)) ?? thread.id
+    // The user may have started something in the meantime.
+    if (deps.isRunning(thread.id)) return null
+    const threadId = thread.id
+    const priorTodos = thread.todos ?? []
+    const request: MachineAgentDispatchRequest = {
+      projectId,
+      threadId,
+      operationId: `${RESTART_RESUME_OPERATION_PREFIX}${deps.createId()}`,
+      turnTreeId,
+      display: { content: display },
+      payload: {
+        userContent: INTERRUPTED_TURN_CONTINUATION,
+        invokedSkills: [],
+        priorTodos,
+        ...(thread.workingBrief !== undefined ? { workingBrief: thread.workingBrief } : {}),
+        // No model, reasoning or execution mode: the dispatcher applies
+        // the thread's selection to every turn main starts.
+      },
+    }
+    const history = await deps.loadHistory(projectId, threadId)
+    // With no provider history of main's own, the dispatcher would rebuild
+    // one from the window-writable transcript; only a person may vouch for that.
+    // Nor may a history another machine wrote.
+    const confirmed =
+      history.length > 0 &&
+      (await deps.historyFromElsewhere?.(projectId, threadId)) !== true &&
+      savedStateMatchesHistory(history, priorTodos, thread.workingBrief)
+    const run = (
+      !confirmed
+        ? deps.reviewSavedState(request).then(async (reviewed) => {
+            if (reviewed === null) return 'cancelled' as const
+            await deps.savedStateRechecked?.(projectId, threadId)
+            return deps.dispatchMachine(reviewed)
+          })
+        : deps.dispatchMachine(request)
+    ).then(
+      (result): ResumedTurn => ({ projectId, threadId, result }),
+      (error: unknown): ResumedTurn => {
+        deps.onError(error)
+        return { projectId, threadId, result: 'failed' }
+      },
+    )
+    // Wrapped, so awaiting this waits for the dispatch to start, not to finish.
+    return { run }
+  } catch (error) {
+    deps.onError(error)
+    return null
+  }
+}
+
+/**
+ * Continue a thread an SSH host let go of with its turn unfinished: the
+ * worker there was cut off (its machine restarted) and left the thread
+ * running in the copy just brought back (`docs/plans/harness-worker-roadmap.md`,
+ * R8 step 5). The same continuation a crash of this app gets. Whether there
+ * may be one at all, and what it may spend, the caller decided from its own
+ * note of the turn (`observeSshHostLetGo`): this only reads the copy for
+ * whether the turn ended, and `deps.dispatchMachine` hands it to the host.
+ * Resolves null when there is nothing to continue.
+ */
+export async function continueAfterHostLetGo(
+  deps: InterruptedTurnResumeDependencies,
+  projectId: string,
+  threadId: string,
+): Promise<ResumedTurn | null> {
+  const thread = (await deps.loadThreadMetas(projectId)).find((meta) => meta.id === threadId)
+  if (thread === undefined || deps.isRunning(threadId)) return null
+  if (!wasInterruptedByExit(thread, deps.bootedAt)) return null
+  const dispatch = await continueThread(deps, projectId, thread, HOST_RESUME_DISPLAY)
+  return dispatch === null ? null : await dispatch.run
 }
 
 /**
@@ -364,6 +419,8 @@ export function defaultInterruptedTurnResumeDependencies(
     isRunning: (threadId) => listRunningThreadIds().includes(threadId),
     dispatchMachine: (request) => dispatcher.dispatchMachine(request),
     reviewSavedState,
+    historyFromElsewhere: historyFromMachine,
+    savedStateRechecked: clearHistoryFromMachine,
     createId: randomUUID,
     bootedAt: Date.now() - process.uptime() * 1_000,
     previousRun,

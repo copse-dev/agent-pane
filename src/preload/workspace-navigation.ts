@@ -73,6 +73,7 @@ export function createWorkspaceNavigation(invoke: Invoke): Invoke {
       // Replies name a pending request, never the ambient workspace.
       channel === 'ssh-prompt:respond' ||
       channel === 'approval:respond' ||
+      channel === 'approval:open-protected' ||
       channel === 'ask:respond' ||
       ADDRESSED_CONTROLS.has(channel)
     ) {

@@ -8,7 +8,7 @@ import { createThread, getProjectThread, getThreadMeta } from '../services/threa
 import { getSetting, updateSetting } from '../services/storage/settings.ts'
 import { runSerialized } from '../services/storage/write-queue.ts'
 import { ensureThreadAccess, hasThreadAccess } from '../services/security/thread-access.ts'
-import { sendThreadPrompt } from '../services/thread-prompts.ts'
+import { sendThreadPrompt, threadPromptRefusal } from '../services/thread-prompts.ts'
 import { rejectAutomationBudgetDelegation } from '../services/automations/automation-budget.ts'
 
 type Owners = SettingsValues['threadSubthreadOwners']
@@ -66,6 +66,10 @@ function readMessages(messages: Thread['messages']): Array<{ role: string; conte
 
 export function createSubthreadsTool(
   send: typeof sendThreadPrompt = sendThreadPrompt,
+  // A sender given here answers for itself unless a check comes with it.
+  cannotSend: typeof threadPromptRefusal = send === sendThreadPrompt
+    ? threadPromptRefusal
+    : (): string | null => null,
 ): ToolDefinition<z.infer<typeof subthreadParameters>> {
   return defineTool({
     name: 'subthreads',
@@ -82,6 +86,12 @@ export function createSubthreadsTool(
       if ((args.action === 'read' || args.action === 'send') && !destination)
         return 'read and send require thread_id.'
       if (args.action === 'send' && !text) return 'send requires prompt.'
+      // Before any reservation or child: a prompt nothing can send would leave
+      // an unrun child that still spends one of this parent's starts.
+      if (args.action === 'start' || args.action === 'send') {
+        const refusal = cannotSend()
+        if (refusal !== null) return refusal
+      }
       const context = currentThreadExecutionContext()
       const sourceThreadId = getActiveRunThread()
       if (!sourceThreadId || !context || context.threadId !== sourceThreadId)
@@ -188,6 +198,9 @@ export function createSubthreadsTool(
               title,
             }
             if (recoverReservation) child.id = existing.threadId
+            // Again after the waits above (an approval, the lane): the app may have gone.
+            const refusal = cannotSend()
+            if (refusal !== null) return { child: null, result: refusal }
             // Reserve ownership first. If persistence fails there is no child;
             // if creation is interrupted the same reservation recovers its ID.
             if (!recoverReservation) {

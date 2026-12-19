@@ -154,6 +154,12 @@ export function createSshHostFields(options: SshHostFieldsOptions = {}): SshHost
         forwardAgent: forwardAgent.checked,
       })
       markInvalid(parsed.ok ? [] : parsed.fields)
+      // Editing a Copse machine's label keeps its pinned host key and its ownership.
+      const previous = existing.find((entry) => entry.id === editing)
+      if (parsed.ok && previous?.knownHostsFile)
+        parsed.host.knownHostsFile = previous.knownHostsFile
+      if (parsed.ok && previous?.copseMachineId)
+        parsed.host.copseMachineId = previous.copseMachineId
       return parsed
     },
     markInvalid,

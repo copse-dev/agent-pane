@@ -79,6 +79,21 @@ describe('ForeignTurnFollower', () => {
     }
   })
 
+  it('lets go of a thread at once when told its turn ended', async () => {
+    const leases = new Map([['t', lease('t', 'host')]])
+    const { follower: f } = follower(leases, { p: [] })
+    try {
+      await f.follow({ projectId: 'p', threadId: 't' })
+      await f.ended('t')
+      assert.equal(f.isFollowing('t'), true, 'still held: the turn is not over')
+      leases.delete('t')
+      await f.ended('t')
+      assert.deepEqual(f.threadIds(), [], 'released: no longer running, without waiting a tick')
+    } finally {
+      f.stop()
+    }
+  })
+
   it('repaints while held, and once more after the release before letting go', async () => {
     const leases = new Map([['t', lease('t', 'worker')]])
     const { follower: f, repaints } = follower(leases, { p: ['t'] })

@@ -857,6 +857,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         replay?.abort()
         return resolvedVoid()
       },
+      steer: () => resolved({ state: 'held' }),
       // A fixture thread seeded as running IS the live run in the demo world.
       // Answering [] here would have resumePendingQueues flip it to idle as a
       // crash leftover the moment the project loads (#1406's reconciliation).
@@ -940,7 +941,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       },
       onConflict: subscribe,
     },
-    approval: { respond: resolvedVoid },
+    approval: { respond: resolvedVoid, openProtected: () => Promise.resolve(undefined) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },
@@ -1363,6 +1364,25 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       onUiScaleZoomOut: subscribe,
       onUiScaleReset: subscribe,
     },
+    copseMachines: {
+      view: () =>
+        resolved({ enabled: false, docker: false, machines: [], orphans: [], scaleway: null }),
+      start: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      setScaleway: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      stop: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      resume: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      teardown: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      forget: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      refusals: () => resolved([]),
+      allow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      disallow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      threadPlacements: () => resolved([]),
+      moveThread: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      bringThreadBack: () => resolved({ ok: true as const }),
+      letThreadGo: () => resolved({ ok: true as const }),
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {},
+    },
     machines: {
       state: () =>
         resolved({
@@ -1457,6 +1477,14 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         return resolvedVoid()
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on: boolean) => {
+        settings.set('schedulesRunWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      setMobileConnectedWhileClosed: (on: boolean) => {
+        settings.set('mobileConnectedWhileClosed', on)
+        return resolved('saved' as const)
+      },
       revokeSandboxReadFolder: (projectRoot: string, folder: string) => {
         const key = 'sandboxReadProjectFolders'
         const current = settings.get(key)

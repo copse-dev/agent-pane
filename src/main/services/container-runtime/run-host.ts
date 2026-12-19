@@ -274,6 +274,7 @@ export const CONTAINER_RUN_HOST_CAPABILITIES: WorkerCapabilities = {
   models: { chatgptPlan: false, externalAgents: true, remoteAgents: false },
   pluginRuntimes: false,
   sandbox: true,
+  browserTools: false,
 }
 
 export function runHostSocketPath(userDataPath: string, runtimeId: string): string {

@@ -53,6 +53,26 @@ export const agentMarkup = `
                 here when you open Copse again. On by default. Turn off to stop them when Copse
                 closes.
               </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="turnsRunInHost" />
+                Run each turn in a background process, so a crash of Copse does not stop it
+              </label>
+              <p class="field-hint">
+                Turns run in a separate Copse process that keeps going if this window or the app
+                quits or crashes, and Copse follows them when it opens again. Approvals, staged
+                edits and questions come to this window as usual. Browser and canvas tools and
+                steering a running turn are not available there yet. Off by default. Takes effect
+                when Copse next starts.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="schedulesRunWhileClosed" />
+                Keep running schedules after Copse closes
+              </label>
+              <p class="field-hint">
+                Your enabled automations keep firing on time in the background, and their runs are
+                here when you open Copse again. Anything a run would ask you waits for your review.
+                Off by default. Not available on Windows yet.
+              </p>
             </fieldset>
 
             <div id="settings-agent-profiles-host" class="settings-mount"></div>
@@ -179,6 +199,8 @@ export const agentFields: readonly SettingField[] = [
   },
   { name: 'localTodoItemsEnabled', kind: 'checkbox', default: true, save: true },
   { name: 'continueTurnsAfterQuit', kind: 'checkbox', default: true, save: true },
+  { name: 'turnsRunInHost', kind: 'checkbox', default: false, save: true },
+  { name: 'schedulesRunWhileClosed', kind: 'checkbox', default: false, save: false },
   { name: 'postTurnReviewMinChangedLines', kind: 'number', default: 1, save: true },
   { name: 'bundledCursorSkillsEnabled', kind: 'checkbox', default: true, save: true },
   { name: 'skillExternalLinkWarnings', kind: 'checkbox', default: true, save: true },

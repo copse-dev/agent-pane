@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type {
   AutomationFailureCode,
@@ -56,6 +56,7 @@ import { listMcpPermissionCandidates } from '../mcp/mcp-registry.ts'
 import { parseMcpToolName } from '../mcp/mcp-config.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { cronMatches, validateCronExpression } from './cron.ts'
+import { runPromptDigest } from './run-prompt-digest.ts'
 import { reviewAutomationPreparation } from './preparation-permission.ts'
 import { createAutomationBudget } from './automation-budget.ts'
 import {
@@ -304,12 +305,6 @@ function minuteStamp(timestamp: number): number {
   return Math.floor(timestamp / 60_000)
 }
 
-function runPromptDigest(prompt: string, model: string): string {
-  return createHash('sha256')
-    .update(JSON.stringify([prompt, model]))
-    .digest('hex')
-}
-
 export interface AutomationService {
   list(projectId: string): AutomationSchedule[]
   permissionOptions(): AutomationPermissionOption[]
@@ -381,6 +376,26 @@ export interface AutomationService {
     isRunActive?: AutomationRunLiveness,
     ownsAgentWork?: AutomationRunLiveness,
   ): void
+  /**
+   * Run schedules with no window and no task supervisor: in the turn host while
+   * the app is closed (`harness-worker-roadmap.md`, R6 step 2). Every run is
+   * headless, and the caller drives `tick` on its own minute clock.
+   */
+  startWithoutWindow(
+    dispatch: DispatchHeadlessTurn,
+    isRunActive?: AutomationRunLiveness,
+    ownsAgentWork?: AutomationRunLiveness,
+    /** Why a schedule's model cannot run here, or null; such a schedule is skipped. */
+    modelCannotRun?: (model: string) => string | null,
+  ): void
+  /** Whether any project has an enabled schedule. */
+  hasEnabledSchedules(): boolean
+  /**
+   * Run no schedule until `ready` settles: the profile's turn host may hold
+   * the records of runs it fired while the app was closed (R6), and a schedule
+   * read before they are saved could run the same minute again.
+   */
+  holdTicksUntil(ready: Promise<unknown>): void
   sync(): Promise<void>
   stop(): void
   /**
@@ -443,16 +458,31 @@ export type DispatchHeadlessTurn = (
   request: AgentDispatchRequest,
   host: AgentHost<StreamChunk>,
   claim: () => Promise<boolean>,
-) => Promise<boolean> | Promise<void>
+) => Promise<boolean>
 
 export function createAutomationService(
   dependencies: AutomationServiceDependencies,
 ): AutomationService {
   let notify: ((event: AutomationTriggerEvent) => void) | null = null
+  let ticksHeldUntil: Promise<void> = Promise.resolve()
   let notifiedWindowProjectId: (() => string | null) | null = null
   let dispatchHeadlessTurn: DispatchHeadlessTurn | null = null
   let isRunActive: AutomationRunLiveness | undefined
   let ownsAgentWork: AutomationRunLiveness | undefined
+  let modelCannotRun: ((model: string) => string | null) | undefined
+  /**
+   * Running with no window, as the turn host does, a run's one-use grant is
+   * held here in memory rather than left armed in the shared record: the run is
+   * recorded already claimed, and only this process can spend the grant.
+   */
+  let windowless = false
+  const heldGrants = new Map<string, { projectId: string; threadId: string }>()
+  const grantKey = (
+    projectId: string,
+    scheduleId: string,
+    triggeredAt: number,
+    threadId: string,
+  ): string => JSON.stringify([projectId, scheduleId, triggeredAt, threadId])
   let disposeSupervisorHandler: (() => void) | null = null
   let disposeSupervisorSubscription: (() => void) | null = null
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null
@@ -625,6 +655,12 @@ export function createAutomationService(
     signal?: AbortSignal,
   ): Promise<void> {
     const digest = runPromptDigest(prompt, model)
+    if (windowless) {
+      heldGrants.set(grantKey(projectId, scheduleId, triggeredAt, threadId), {
+        projectId,
+        threadId,
+      })
+    }
     await updateSchedules((schedules) => {
       signal?.throwIfAborted()
       return schedules.map((schedule) => {
@@ -635,7 +671,7 @@ export function createAutomationService(
           lastRunAt: triggeredAt,
           lastCreatedThreadId: threadId,
           lastRunPromptDigest: digest,
-          lastRunGrantClaimed: false,
+          lastRunGrantClaimed: windowless,
         }
         delete updated.lastWorktreeLimitAt
         delete updated.lastWorktreeLimitBlockedBy
@@ -841,8 +877,7 @@ export function createAutomationService(
             return service.claimRunGrant(projectId, threadId, automation, prompt, model)
           },
         )
-        if (accepted === false)
-          throw new Error('The scheduled first-turn grant is no longer available')
+        if (!accepted) throw new Error('The scheduled first-turn grant is no longer available')
         await run.flush()
         const current = await getThreadMeta(projectId, threadId)
         if (
@@ -1161,6 +1196,19 @@ export function createAutomationService(
     async claimRunGrant(projectId, threadId, automation, prompt, model) {
       let claimed = false
       const digest = runPromptDigest(prompt, model)
+      if (windowless) {
+        const key = grantKey(projectId, automation.scheduleId, automation.triggeredAt, threadId)
+        const recorded = service
+          .list(projectId)
+          .some(
+            (schedule) =>
+              schedule.id === automation.scheduleId &&
+              schedule.lastCreatedThreadId === threadId &&
+              schedule.lastRunAt === automation.triggeredAt &&
+              schedule.lastRunPromptDigest === digest,
+          )
+        return recorded && heldGrants.delete(key)
+      }
       await updateSchedules((schedules) =>
         schedules.map((schedule) => {
           if (
@@ -1179,6 +1227,9 @@ export function createAutomationService(
       return claimed
     },
     async retireRunGrant(projectId, threadId) {
+      for (const [key, held] of heldGrants) {
+        if (held.projectId === projectId && held.threadId === threadId) heldGrants.delete(key)
+      }
       await updateSchedules((schedules) =>
         schedules.map((schedule) =>
           schedule.projectId === projectId &&
@@ -1387,8 +1438,10 @@ export function createAutomationService(
       }
     },
     start(sender, dispatch, shownProjectId, runtimeIsActive, runtimeOwnsAgentWork) {
+      windowless = false
       notify = sender
       notifiedWindowProjectId = shownProjectId
+      modelCannotRun = undefined
       dispatchHeadlessTurn = dispatch
       isRunActive = runtimeIsActive
       ownsAgentWork = runtimeOwnsAgentWork
@@ -1417,6 +1470,24 @@ export function createAutomationService(
         console.error('[automations] Scheduler registration failed:', error)
       })
     },
+    startWithoutWindow(dispatch, runtimeIsActive, runtimeOwnsAgentWork, runtimeModelCannotRun) {
+      modelCannotRun = runtimeModelCannotRun
+      notify = null
+      notifiedWindowProjectId = null
+      dispatchHeadlessTurn = dispatch
+      isRunActive = runtimeIsActive
+      ownsAgentWork = runtimeOwnsAgentWork
+      windowless = true
+    },
+    hasEnabledSchedules() {
+      return readSchedules().some((schedule) => schedule.enabled)
+    },
+    holdTicksUntil(ready) {
+      ticksHeldUntil = ready.then(
+        () => undefined,
+        () => undefined,
+      )
+    },
     sync() {
       return ensureSupervisorTask()
     },
@@ -1432,8 +1503,10 @@ export function createAutomationService(
       notifiedWindowProjectId = null
       isRunActive = undefined
       ownsAgentWork = undefined
+      modelCannotRun = undefined
     },
     async tick(scheduledFor) {
+      await ticksHeldUntil
       if (!dependencies.isPluginEnabled()) return
       const clock = dependencies.now()
       // Matching against the wall clock alone skips a schedule whenever the timer
@@ -1464,6 +1537,13 @@ export function createAutomationService(
           continue
         }
         attemptedMinutes.set(schedule.id, currentMinute)
+        const cannotRun = modelCannotRun?.(schedule.model) ?? null
+        if (cannotRun !== null) {
+          console.warn(
+            `[automations] Skipped schedule ${schedule.id} here: its model cannot run (${cannotRun})`,
+          )
+          continue
+        }
         due.push(schedule)
       }
       // Run due schedules side by side: each one does git worktree work, and a

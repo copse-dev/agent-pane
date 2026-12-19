@@ -11,17 +11,44 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  height: 100%;
+}
+
 body {
   margin: 0;
+  overflow: hidden;
   background: var(--bg-base);
 }
 
+/* The window never scrolls as a whole: the header and the message with its
+   buttons stay put, and only the details between them scroll. */
 .protected-shell {
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
   padding: var(--spacing-lg);
+  overflow: hidden;
+}
+
+.protected-shell > header {
+  flex: none;
+}
+
+.protected-details {
+  flex: 0 1 auto;
+  min-height: min(120px, 25vh);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.protected-details > * {
+  flex: none;
 }
 
 .protected-eyebrow {
@@ -33,7 +60,7 @@ body {
 
 h1 {
   margin: 0;
-  font-size: calc(24px * var(--ui-scale));
+  font-size: calc(20px * var(--ui-scale));
   font-weight: 400;
 }
 
@@ -82,8 +109,6 @@ h2 {
 }
 
 .protected-context {
-  max-height: 180px;
-  overflow: auto;
   padding: var(--spacing-md);
   border: 1px solid color-mix(in srgb, var(--warning) 60%, var(--border));
   border-radius: var(--radius-lg);
@@ -145,8 +170,7 @@ h2 {
 
 form {
   display: flex;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
   flex-direction: column;
   gap: var(--spacing-xs);
 }
@@ -157,7 +181,7 @@ label {
 
 textarea {
   flex: 1;
-  min-height: 100px;
+  min-height: 96px;
   resize: none;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);

@@ -24,7 +24,6 @@
     "bench-results/",
     ".claude/**",
     "eslint.config.mjs",
-    "src/sidecar/ws-bridge/entry.ts",
     "tests/fixtures/git-changes-repo/**",
     "benchmarks/fixtures/**",
     "benchmarks/steer/fixtures/**",
@@ -942,8 +941,7 @@
         "site/**/*.js",
         "prototypes/**/*.js",
         "src/shared/demo-sites/**/*.js",
-        "benchmarks/benchmark-explorer/**/*.js",
-        "src/mobile/*.js"
+        "benchmarks/benchmark-explorer/**/*.js"
       ],
       "rules": {
         "typescript/await-thenable": "off",
@@ -1106,8 +1104,12 @@
         "localStorage": "readonly",
         "crypto": "readonly",
         "history": "readonly",
+        "location": "readonly",
+        "Image": "readonly",
+        "URLSearchParams": "readonly",
         "setTimeout": "readonly",
         "setInterval": "readonly",
+        "clearInterval": "readonly",
         "getComputedStyle": "readonly",
         "requestAnimationFrame": "readonly",
         "cancelAnimationFrame": "readonly"

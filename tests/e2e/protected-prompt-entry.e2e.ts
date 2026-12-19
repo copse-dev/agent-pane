@@ -1,3 +1,4 @@
+import { setComposerValue } from './helpers/composer.ts'
 import { $, browser, expect } from '@wdio/globals'
 import { join } from 'node:path'
 import { installMockScenario, expectAssistantReply } from './helpers/mock-scenario.ts'
@@ -104,74 +105,74 @@ describe('protected prompt entry', () => {
     )
     await expect($('#protected-prompt-context')).toHaveText(expect.stringContaining('high'))
 
+    interface Box {
+      top: number
+      right: number
+      bottom: number
+      left: number
+    }
+    interface Layout {
+      viewport: { width: number; height: number }
+      pageScrollable: boolean
+      scrollY: number
+      header: Box
+      details: Box
+      message: Box
+      actions: Box
+    }
     await withCaptureFrame(async () => {
-      const top = await browser.execute(async () => {
-        window.scrollTo({ top: 0, behavior: 'instant' })
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => {
-            resolve()
-          }),
-        )
-        const header = document.querySelector('.protected-shell > header')?.getBoundingClientRect()
-        const target = document.querySelector('.protected-target')?.getBoundingClientRect()
-        if (!header || !target) throw new Error('Protected prompt header or target is missing')
-        return {
-          viewport: { width: window.innerWidth, height: window.innerHeight },
-          scrollY: window.scrollY,
-          header: {
-            top: header.top,
-            right: header.right,
-            bottom: header.bottom,
-            left: header.left,
-          },
-          target: {
-            top: target.top,
-            right: target.right,
-            bottom: target.bottom,
-            left: target.left,
-          },
-        }
-      })
+      // The window itself never scrolls: the header and the message with its
+      // buttons stay on screen, and only the details between them scroll.
+      const measure = async (scrollDetailsToEnd: boolean): Promise<Layout> =>
+        browser.execute(async (toEnd) => {
+          const details = document.querySelector<HTMLElement>('.protected-details')
+          if (!details) throw new Error('Protected prompt details are missing')
+          details.scrollTop = toEnd ? details.scrollHeight : 0
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => {
+              resolve()
+            }),
+          )
+          const rect = (selector: string): Box => {
+            const box = document.querySelector(selector)?.getBoundingClientRect()
+            if (!box) throw new Error(`${selector} is missing`)
+            return { top: box.top, right: box.right, bottom: box.bottom, left: box.left }
+          }
+          return {
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            pageScrollable:
+              document.documentElement.scrollHeight > document.documentElement.clientHeight + 1,
+            scrollY: window.scrollY,
+            header: rect('.protected-shell > header'),
+            details: rect('.protected-details'),
+            message: rect('#protected-prompt-text'),
+            actions: rect('.protected-actions'),
+          }
+        }, scrollDetailsToEnd)
+      const inView = (box: Box, viewport: Layout['viewport']): void => {
+        expect(box.top).toBeGreaterThanOrEqual(0)
+        expect(box.left).toBeGreaterThanOrEqual(0)
+        expect(box.right).toBeLessThanOrEqual(viewport.width)
+        expect(box.bottom).toBeLessThanOrEqual(viewport.height)
+      }
+
+      const top = await measure(false)
       expect(top.viewport.width).toBeGreaterThanOrEqual(540)
       expect(top.viewport.height).toBeGreaterThanOrEqual(450)
+      expect(top.pageScrollable).toBe(false)
       expect(top.scrollY).toBe(0)
-      expect(top.header.top).toBeGreaterThanOrEqual(0)
-      expect(top.header.left).toBeGreaterThanOrEqual(0)
-      expect(top.header.right).toBeLessThanOrEqual(top.viewport.width)
-      expect(top.header.bottom).toBeLessThanOrEqual(top.viewport.height)
-      expect(top.target.top).toBeGreaterThanOrEqual(top.header.bottom)
-      expect(top.target.left).toBeGreaterThanOrEqual(0)
-      expect(top.target.right).toBeLessThanOrEqual(top.viewport.width)
-      expect(top.target.bottom).toBeLessThanOrEqual(top.viewport.height)
+      inView(top.header, top.viewport)
+      inView(top.message, top.viewport)
+      inView(top.actions, top.viewport)
+      expect(top.details.top).toBeGreaterThanOrEqual(top.header.bottom)
+      expect(top.message.top).toBeGreaterThanOrEqual(top.details.bottom)
       await browser.saveScreenshot(join(E2E_SCREENSHOT_DIR, 'protected-prompt-entry.png'))
 
-      const bottom = await browser.execute(async () => {
-        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => {
-            resolve()
-          }),
-        )
-        const actions = document.querySelector('.protected-actions')?.getBoundingClientRect()
-        if (!actions) throw new Error('Protected prompt actions are missing')
-        return {
-          viewport: { width: window.innerWidth, height: window.innerHeight },
-          scrollY: window.scrollY,
-          scrollHeight: document.documentElement.scrollHeight,
-          actions: {
-            top: actions.top,
-            right: actions.right,
-            bottom: actions.bottom,
-            left: actions.left,
-          },
-        }
-      })
-      expect(bottom.scrollHeight).toBeGreaterThan(bottom.viewport.height)
-      expect(bottom.scrollY).toBeGreaterThan(0)
-      expect(bottom.actions.top).toBeGreaterThanOrEqual(0)
-      expect(bottom.actions.left).toBeGreaterThanOrEqual(0)
-      expect(bottom.actions.right).toBeLessThanOrEqual(bottom.viewport.width)
-      expect(bottom.actions.bottom).toBeLessThanOrEqual(bottom.viewport.height)
+      const bottom = await measure(true)
+      expect(bottom.pageScrollable).toBe(false)
+      expect(bottom.scrollY).toBe(0)
+      inView(bottom.header, bottom.viewport)
+      inView(bottom.actions, bottom.viewport)
       await browser.saveScreenshot(join(E2E_SCREENSHOT_DIR, 'protected-prompt-entry-actions.png'))
     })
 
@@ -272,6 +273,62 @@ describe('protected prompt entry', () => {
     )
     expect(await browser.execute(() => sessionStorage.getItem('queued-machine-result'))).toBe(
       'cancelled',
+    )
+  })
+
+  it('sends from the composer without a review window on the default', async () => {
+    const prompt = 'Summarize the workspace in one line.'
+    const reply = 'One workspace, nothing changed.'
+    writeSettings({ model: 'claude-sonnet-4-6', protectedConfirmationsEnabled: undefined })
+    await browser.reloadSession()
+    await $('.chat-row.selected').waitForExist({ timeout: 30_000 })
+    const scenario = await installMockScenario({
+      title: 'Unreviewed prompt',
+      turns: [{ user: prompt, responses: [{ text: reply }] }],
+    })
+
+    await setComposerValue(prompt)
+    await $('.submit-btn').click()
+
+    await expectAssistantReply(reply)
+    expect(await browser.getWindowHandles()).toHaveLength(1)
+    await scenario.assertComplete()
+  })
+
+  it('still reviews a machine prompt when ordinary Send does not', async () => {
+    const text = 'Summarize the workspace with no changes.'
+    const mainHandle = (await browser.getWindowHandles())[0]
+    if (!mainHandle) throw new Error('Main window handle is missing')
+    await browser.execute(
+      ({ projectId, threadId, content }) => {
+        void window.api.agent
+          .runMachine({
+            projectId,
+            threadId,
+            operationId: 'default-machine-operation',
+            turnTreeId: 'default-machine-tree',
+            payload: JSON.stringify({ content }),
+            display: { content },
+          })
+          .then((result) => {
+            sessionStorage.setItem('default-machine-result', result)
+          })
+      },
+      { projectId: PROJECT, threadId: THREAD, content: text },
+    )
+    await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 2, {
+      timeout: 15_000,
+      timeoutMsg: 'Machine prompt review did not open with ordinary Send review off',
+    })
+    const reviewHandle = (await browser.getWindowHandles()).find((handle) => handle !== mainHandle)
+    if (!reviewHandle) throw new Error('Machine prompt review window handle is missing')
+    await browser.switchToWindow(reviewHandle)
+    await expect($('#protected-prompt-text')).toHaveValue(text)
+    await $('#protected-prompt-cancel').click()
+    await browser.switchToWindow(mainHandle)
+    await browser.waitUntil(
+      () => browser.execute(() => sessionStorage.getItem('default-machine-result') === 'cancelled'),
+      { timeout: 15_000, timeoutMsg: 'Machine prompt did not cancel' },
     )
   })
 })

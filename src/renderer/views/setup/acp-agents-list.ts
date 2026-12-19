@@ -12,13 +12,13 @@ import { AGENT_LOGO_SVG } from './agent-logos.ts'
 // added), with a connection/sign-in chip beside its name. Agents that are not
 // installed live behind "+ Add".
 
-export type AgentChip = 'ready' | 'needs-sign-in' | 'unverified'
+export type AgentChip = 'ready' | 'signed-in' | 'needs-sign-in' | 'unverified'
 
 export interface AgentRowModel {
   id: string
   title: string
   chip: AgentChip
-  /** Recovery remains available until a session probe succeeds. */
+  /** Recover sign-in when the CLI reports signed out or cannot say. */
   signInCommand: string | null
 }
 
@@ -27,6 +27,7 @@ export function agentChip(auth: AcpAuthState | undefined, verified = false): Age
   // A working session outranks the CLI's status: an API-key user can be "signed out" of the CLI.
   if (verified) return 'ready'
   if (auth === 'signed-out') return 'needs-sign-in'
+  if (auth === 'signed-in') return 'signed-in'
   // Local credentials and CLI status do not establish a working connection.
   return 'unverified'
 }
@@ -51,7 +52,7 @@ export function listedAgents(
       id: k.id,
       title: k.title,
       chip,
-      signInCommand: chip !== 'ready' ? acpReauthCommand(k) : null,
+      signInCommand: chip === 'needs-sign-in' || chip === 'unverified' ? acpReauthCommand(k) : null,
     })
   }
   const knownIds = new Set(known.map((k) => k.id))

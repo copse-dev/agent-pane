@@ -17,6 +17,7 @@ import {
   appleImageLastUsed,
   withAppleBuilderLock,
 } from './container-runtime/apple-container-activity.ts'
+import { CODE_CELL_IMAGE_TAG } from './code-mode/code-cell-image.ts'
 
 const exec = promisify(execFile)
 const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/)
@@ -188,9 +189,11 @@ export class ContainerStorage {
   }
   private ownedExtraImage(image: z.infer<typeof imagesSchema>[number]): boolean {
     const name = image.configuration.name.replace(/^docker\.io\/library\//, '')
+    // Code mode tags each image by its fingerprint (`code-cell-image.ts`), so
+    // every app version leaves one behind; they expire as extra worker images do.
+    const extraWorker = /^copse-worker:[a-zA-Z0-9_.-]+$/.test(name) && name !== 'copse-worker:local'
     return (
-      /^copse-worker:[a-zA-Z0-9_.-]+$/.test(name) &&
-      name !== 'copse-worker:local' &&
+      (extraWorker || CODE_CELL_IMAGE_TAG.test(name)) &&
       image.variants.length > 0 &&
       image.variants.every((variant) =>
         /^[a-f0-9]{64}$/.test(variant.config.config.Labels?.['dev.copse.worker-fingerprint'] ?? ''),

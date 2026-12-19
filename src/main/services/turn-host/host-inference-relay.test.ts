@@ -55,8 +55,12 @@ async function joined(
             queueMicrotask(() => {
               onMessage({ t: 'hello', version: hostVersion, protocol: 3, pid: 1 })
             })
-          else if (message.t === 'attach') relay.attach(app)
-          else if (
+          else if (message.t === 'attach') {
+            relay.attach(app)
+            queueMicrotask(() => {
+              onMessage({ t: 'attached' })
+            })
+          } else if (
             message.t === 'infer-chunk' ||
             message.t === 'infer-end' ||
             message.t === 'infer-error'

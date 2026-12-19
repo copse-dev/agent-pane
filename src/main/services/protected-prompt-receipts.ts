@@ -66,3 +66,36 @@ export function consumeProtectedPromptMessageAppend(
 ): boolean {
   return pending.delete(key(senderId, projectId, threadId, messageId))
 }
+
+/**
+ * The optimistic bubble's receipt, claimed at most once per attempt. A turn
+ * refused before anyone accepted the prompt gives it back with `release`, so
+ * sending the queued bubble again reuses it instead of appending a second
+ * copy.
+ */
+export interface OptimisticReceipt {
+  claim: () => boolean
+  release: () => void
+}
+
+export function optimisticReceipt(
+  senderId: number,
+  projectId: string,
+  threadId: string,
+  messageId: string | undefined,
+): OptimisticReceipt {
+  let claimed: boolean | undefined
+  return {
+    claim: (): boolean => {
+      claimed ??=
+        messageId !== undefined &&
+        consumeProtectedPromptMessageAppend(senderId, projectId, threadId, messageId)
+      return claimed
+    },
+    release: (): void => {
+      if (claimed !== true || messageId === undefined) return
+      claimed = undefined
+      recordProtectedPromptMessageAppend(senderId, projectId, threadId, messageId)
+    },
+  }
+}

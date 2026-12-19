@@ -57,6 +57,7 @@ import {
   addedRemoteNames,
   changedExecutableGitConfigKeys,
   executableGitConfigEntries,
+  isInertGitConfigEntry,
   parseGitConfigList,
   remoteNames,
   type GitConfigEntry,
@@ -535,6 +536,7 @@ async function nestedRepositoryTargets(
  */
 async function derivedGitTargets(
   seeds: readonly { path: string; checkout: string | null }[],
+  programs = false,
 ): Promise<Target[]> {
   const targets: Target[] = []
   const visited = new Set<string>()
@@ -572,7 +574,9 @@ async function derivedGitTargets(
     if (state.kind !== 'file' || state.bytes === null) refuse('unreadable included configuration')
     bytes -= state.bytes.length
     if (bytes < 0) refuse('configuration byte limit exceeded')
-    if (!/include|hookspath|worktree|bare/i.test(state.bytes.toString('latin1'))) return
+    // With programs, every file is read: which keys run a program is decided
+    // by the config policy's allowlist, which no quick text match can stand in for.
+    if (!programs && !GIT_KEYS_WITH_PATHS.test(state.bytes.toString('latin1'))) return
     const entries = await gitConfigOf(canonical, state)
     if (entries === null) refuse('unreadable included configuration')
     visiting.add(canonical)
@@ -599,6 +603,9 @@ async function derivedGitTargets(
           if (canonicalHooks !== hooks) {
             targets.push({ path: canonicalHooks, comparator: 'bytes', tree: true })
           }
+        } else if (programs && !isInertGitConfigEntry(entry)) {
+          for (const { path, tree } of programPaths(entry.value, checkout, !takenLiterally(key)))
+            targets.push({ path, comparator: 'bytes', tree })
         }
       }
     } finally {
@@ -607,6 +614,102 @@ async function derivedGitTargets(
   }
   for (const seed of seeds) await visit(seed.path, seed.checkout, 0)
   return targets
+}
+
+const GIT_KEYS_WITH_PATHS = /include|hookspath|worktree|bare/i
+
+/**
+ * Git settings whose value Git reads as data and never hands to a shell, so a
+ * glob or `$` in it is literal (`safe.directory = *`, refspecs, URLs, names).
+ * Their paths with slashes still count; only globs and variables don't.
+ */
+function takenLiterally(key: string): boolean {
+  return (
+    key === 'safe.directory' ||
+    /^(user|author|committer)\.[^.]+$/.test(key) ||
+    /^remote\..+\.(url|pushurl|fetch|push)$/.test(key) ||
+    /^submodule\..+\.(url|path|branch)$/.test(key) ||
+    /^url\..+\.(insteadof|pushinsteadof)$/.test(key)
+  )
+}
+
+/**
+ * The words of a Git setting's value as a POSIX shell would split them:
+ * quotes and backslashes join and escape, and unquoted blanks, `=` and the
+ * shell's operators split. Expansions and globs are left in the words.
+ */
+function shellWords(value: string): string[] {
+  const words: string[] = []
+  let word = ''
+  let started = false
+  let quote: "'" | '"' | null = null
+  const end = (): void => {
+    if (started) words.push(word)
+    word = ''
+    started = false
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value.charAt(index)
+    if (quote === "'") {
+      if (char === "'") quote = null
+      else word += char
+    } else if (char === '\\') {
+      index += 1
+      word += value.charAt(index)
+      started = true
+    } else if (quote === '"') {
+      if (char === '"') quote = null
+      else word += char
+    } else if (char === "'" || char === '"') {
+      quote = char
+      started = true
+    } else if (/[\s;&|()<>`=]/.test(char)) {
+      end()
+    } else {
+      word += char
+      started = true
+    }
+  }
+  end()
+  return words
+}
+
+/**
+ * The files a program-valued Git setting names by path, generously: each word
+ * with a slash, both as a shell would split the value and as plain blanks
+ * would, so a quoted path with spaces and each of its pieces both count. A
+ * word with a glob counts as the whole folder its pattern starts in, and a
+ * word after a variable (`$PWD/tools/run`) also counts as relative to the
+ * checkout. A bare name is looked up on `PATH`.
+ */
+function programPaths(
+  value: string,
+  checkout: string | null,
+  expands: boolean,
+): { path: string; tree: boolean }[] {
+  const paths: { path: string; tree: boolean }[] = []
+  /** `folder` is a path even without a slash: the folder a glob starts in. */
+  const add = (word: string, tree: boolean, folder = false): void => {
+    if (!folder && !word.includes('/') && !word.startsWith('~')) return
+    if (word.startsWith('~') && word !== '~' && !word.startsWith('~/')) return
+    const expanded = expandHome(word)
+    if (!isAbsolute(expanded) && checkout === null) return
+    paths.push({ path: resolve(checkout ?? '/', expanded), tree })
+  }
+  const bare = value.replace(/^!/, '')
+  for (const word of [...shellWords(bare), ...bare.split(/[\s;&|()<>`'"=]+/)]) {
+    const glob = expands ? word.search(/[*?[]/) : -1
+    if (glob < 0) add(word, false)
+    else add(word.slice(0, word.lastIndexOf('/', glob) + 1) || '.', true, true)
+    if (!expands) continue
+    for (const variable of word.matchAll(/\$(?:\{[^}]*\}|\w+)\/?/g)) {
+      const rest = word.slice(variable.index + variable[0].length)
+      const restGlob = rest.search(/[*?[]/)
+      if (restGlob < 0) add(rest, false, rest !== '')
+      else add(rest.slice(0, rest.lastIndexOf('/', restGlob) + 1) || '.', true, true)
+    }
+  }
+  return paths
 }
 
 /** Resolve administration ownership without running repository-configured Git. */
@@ -747,7 +850,11 @@ async function symlinkedTargets(targets: readonly Target[]): Promise<Target[]> {
   return out
 }
 
-async function candidateTargets(root: string, derive: boolean): Promise<Target[]> {
+async function candidateTargets(
+  root: string,
+  derive: boolean,
+  programs = false,
+): Promise<Target[]> {
   const targets: Target[] = [
     ...GUARDED_AGENT_CONFIG_FILES.map((path): Target => ({
       path: join(root, path),
@@ -799,8 +906,47 @@ async function candidateTargets(root: string, derive: boolean): Promise<Target[]
   for (const path of await userGitConfigFiles()) {
     seeds.push({ path, checkout: repository.checkout })
   }
-  targets.push(...(await derivedGitTargets(seeds)))
+  targets.push(...(await derivedGitTargets(seeds, programs)))
   return dedupeTargets(targets)
+}
+
+/**
+ * The paths in `root` this checkout's own configuration loads or runs, as the
+ * guard derives them for a run: the fixed agent and hook files and folders,
+ * plus what its `.envrc` loads and what its Git config includes or names as
+ * hooks. Beyond a run's, also the files named by path in any Git setting
+ * the config policy does not list as inert (`core.fsmonitor`, `alias.*`,
+ * `gpg.program`, `diff.*.textconv`, `diff.*.command` …). Each
+ * also as it resolves through symlinks, a missing one through its nearest
+ * existing folder. `tree` marks a folder whose whole contents count. Throws
+ * when the Git configuration cannot be inventoried in full.
+ */
+export async function configuredWorkspacePaths(
+  root: string,
+): Promise<{ path: string; tree: boolean }[]> {
+  const out: { path: string; tree: boolean }[] = []
+  for (const { path, tree } of await candidateTargets(root, true, true)) {
+    out.push({ path, tree })
+    const canonical = await canonicalThroughAncestor(path)
+    if (canonical !== path) out.push({ path: canonical, tree })
+  }
+  return out
+}
+
+/** `path` with its nearest existing ancestor (or itself) resolved through symlinks. */
+async function canonicalThroughAncestor(path: string): Promise<string> {
+  const rest: string[] = []
+  let at = path
+  for (;;) {
+    try {
+      return join(await realpath(at), ...rest.reverse())
+    } catch {
+      const parent = dirname(at)
+      if (parent === at) return path
+      rest.push(basename(at))
+      at = parent
+    }
+  }
 }
 
 /** System git config locations git builds commonly use when none is set. */

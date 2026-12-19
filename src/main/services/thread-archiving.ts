@@ -1,8 +1,11 @@
 import type { ThreadArchiveResult, ThreadLiveResources } from '@shared/threads/archive-thread.ts'
 import type { Thread } from '@shared/types/thread.ts'
 import { disposeAcpSession } from './acp/acp-session-pool.ts'
-import { hasBackgroundProcessesForThread } from './exec/background-process.ts'
-import { stopSupervisedBackgroundProcessesForThread } from './exec/supervised-background-process.ts'
+import { discardCodeCellContainer } from './code-mode/code-mode-service.ts'
+import {
+  hasThreadBackgroundProcesses,
+  stopSupervisedBackgroundProcessesForThread,
+} from './exec/supervised-background-process.ts'
 import {
   destroyEmptyTerminalSessionsForThread,
   destroyTerminalSessionsForThread,
@@ -32,6 +35,8 @@ export interface ThreadArchivingDependencies {
   destroyTerminals: (threadId: string) => Promise<unknown>
   stopBackgroundProcesses: (owner: { projectId: string; threadId: string }) => Promise<unknown>
   disposeAcp: (threadId: string) => Promise<unknown>
+  /** Remove the thread's code-cell container, here and in the turn host, if it has one. */
+  discardCodeCells: (owner: { projectId: string; threadId: string }) => Promise<unknown>
   removeWorktree: typeof archiveThreadWorktree
 }
 
@@ -41,11 +46,13 @@ const defaultDependencies: ThreadArchivingDependencies = {
   projectRoot: getProjectRoot,
   hasTerminals: hasTerminalSessions,
   destroyEmptyTerminals: destroyEmptyTerminalSessionsForThread,
+  // A host turn's commands too, which the turn host runs (desktop-shell-client.md, step 2).
   hasBackgroundProcesses: (projectId, threadId) =>
-    hasBackgroundProcessesForThread({ projectId, threadId }),
+    hasThreadBackgroundProcesses({ projectId, threadId }),
   destroyTerminals: destroyTerminalSessionsForThread,
   stopBackgroundProcesses: stopSupervisedBackgroundProcessesForThread,
   disposeAcp: (threadId) => disposeAcpSession(threadId, { preserveForResume: true }),
+  discardCodeCells: discardCodeCellContainer,
   removeWorktree: archiveThreadWorktree,
 }
 
@@ -141,6 +148,12 @@ export async function archiveStoredThread(
       const archivedAt = Date.now()
       const patch: Partial<Omit<Thread, 'messages'>> = { archivedAt, updatedAt: archivedAt }
       await dependencies.updateMeta(projectId, threadId, patch)
+      // An idle thread is archived without `stopProcesses`, so its code-cell
+      // container (code mode) goes here. Not awaited: the pool forgets the
+      // container before this returns, and removing it is the engine's work.
+      dependencies.discardCodeCells(owner).catch((error: unknown) => {
+        console.warn("[thread-archiving] Could not remove the thread's code container:", error)
+      })
       return { status: 'archived', archivedAt, worktree }
     })
   } finally {

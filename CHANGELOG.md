@@ -8,7 +8,24 @@ released — rather than copying every published entry.
 
 ## Unreleased
 
-## 0.1.0-beta.17
+- Ordinary desktop messages send straight from the composer again. Review
+  before sending remains optional for ordinary messages, and Copse asks once
+  when you trust a new project.
+- When a shell approval opens in the focused chat, Copse shows the approval
+  directly without a separate “Review permission” step. Pending requests are
+  still available in Activity.
+- An explicitly machine-local terminal asks once before opening if the project
+  sandbox is unavailable. On macOS, ordinary confined project terminals don't
+  ask again.
+- Settings remembers successful checks for unchanged connections when you reopen
+  it. Normal Claude and Codex turns refresh the available model list; built-in
+  connections can also refresh a stale list when you open a workspace. Copse
+  stops before sending if it can't confirm a requested switch to an advertised
+  model on a reused session.
+- Send and Done stay within the annotation toolbar in narrow Browser and Desktop
+  panes without shrinking their click targets.
+
+## 0.1.0-beta.19
 
 - Screen readers now announce the Settings dialog by name when it opens.
 - The annotation tools stay on one row in a narrow Browser or Desktop pane, where

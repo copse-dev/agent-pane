@@ -52,6 +52,7 @@ import { manifestChangedPaths } from './lib/screenshot-git.mts'
 import { parseScreenshotManifest, SCREENSHOT_MANIFEST } from './lib/screenshot-manifest.mts'
 import { producerPatterns } from './lib/screenshot-producers.mts'
 import { nativeScreenshotOutputs } from './lib/native-screenshot-outputs.mts'
+import { parseSmokeInventory } from './lib/smoke-inventory.mts'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { safeJsonParse } from './lib/safe-json.mts'
@@ -72,6 +73,7 @@ export const BROAD_PATTERNS: readonly RegExp[] = [
   /^tests\/e2e\/electron-shell\//,
   /^tests\/e2e\/fixtures\//,
   /^tests\/e2e\/scenarios\//,
+  /^tests\/e2e\/smoke-inventory\.json$/,
   /^tests\/demo\//,
   /^package(-lock)?\.json$/,
   // pnpm resolves dependencies from these, not package-lock.json. A pin through
@@ -816,6 +818,14 @@ const DISK_READERS: readonly {
   inputs: readonly RegExp[]
 }[] = [
   {
+    what: 'area-specific smoke selection and resize evidence',
+    tests: ['scripts/test-oracle.test.ts'],
+    inputs: [
+      /^tests\/e2e\/smoke-inventory\.json$/,
+      /^tests\/e2e\/acp-inline-visualization\.e2e\.ts$/,
+    ],
+  },
+  {
     what: 'the CI spec list',
     tests: ['scripts/ci-workflow-invariants.test.ts', 'scripts/small-gate.test.ts'],
     inputs: [
@@ -904,6 +914,20 @@ export function computeSelection(
   // about the e2e subset specifically, since that's the tier we want to thin —
   // a backend file covered only by unit tests is still an e2e blind spot.
   const e2eMappedFiles = new Set<string>()
+
+  const inventoryPath = 'tests/e2e/smoke-inventory.json'
+  const smokeAreas = tree.exists(inventoryPath)
+    ? parseSmokeInventory(tree.read(inventoryPath)).areas
+    : []
+  for (const area of smokeAreas)
+    for (const spec of area.affectedSmoke ?? []) {
+      if (!specs.includes(spec)) throw new Error(`Unknown area smoke spec: ${spec}`)
+      for (const file of changed)
+        if (file.startsWith(area.prefix))
+          addReason(e2eReasons, spec, `area smoke ${area.prefix} for ${file}`)
+    }
+  // A smoke is useful coverage, not evidence that every path in an area is
+  // exercised. Preserve unmapped files and the existing LOW/full fallback.
 
   for (const f of changed) {
     // A changed test file selects itself.

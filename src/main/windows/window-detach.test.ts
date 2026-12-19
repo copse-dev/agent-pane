@@ -141,3 +141,28 @@ test('mobile close retains the sole renderer and reopening does not reload or du
   assert.equal(isWindowDetached(win), false)
   assert.deepEqual(calls, ['hide', 'throttling false', 'throttling true', 'show', 'focus'])
 })
+
+test('a close quits when the turn host takes over the phone and the turns', () => {
+  for (const platform of ['linux', 'win32'] as const) {
+    assert.equal(
+      shouldDetachOnClose({
+        platform,
+        quitting: false,
+        runningTurns: 1,
+        mobileCompanionEnabled: true,
+        hostTakesOver: true,
+      }),
+      false,
+    )
+    assert.equal(
+      shouldDetachOnClose({
+        platform,
+        quitting: false,
+        runningTurns: 1,
+        mobileCompanionEnabled: true,
+        hostTakesOver: false,
+      }),
+      true,
+    )
+  }
+})

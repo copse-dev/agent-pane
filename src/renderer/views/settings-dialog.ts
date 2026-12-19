@@ -1,4 +1,5 @@
 import type { ApiClient } from '../../preload/api.d.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import type { AppStore } from '@shared/store/store.ts'
 import type { SettingsSnapshot, SettingsUpdate } from '@shared/settings-contract.ts'
 import type { ModelSettingsTarget } from '@shared/model-invalidation.ts'
@@ -11,6 +12,7 @@ import { createMachinesSection } from './setup/machines-section.ts'
 import { createAgentProfilesSection } from './settings/agent-profiles-section.ts'
 import { createWebSearchSection } from './settings/web-search-section.ts'
 import { createSshWorkspaceSection } from './setup/ssh-workspace-section.ts'
+import { createCopseMachinesSection } from './setup/copse-machines-section.ts'
 import { createToolPermissionsPanel } from './tool-permissions-panel.ts'
 import { createUsageSection } from './setup/usage-section.ts'
 import { createAboutSection } from './setup/about-section.ts'
@@ -139,6 +141,14 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
     },
   })
   qsRequired(overlay, '#settings-ssh-workspace-host').append(sshWorkspaceSection.root)
+  const copseMachinesSection = createCopseMachinesSection(api, {
+    // Starting or tearing down a machine adds or removes its SSH host above.
+    onChanged: (): void => {
+      void sshWorkspaceSection.refresh()
+      store.emit('settings_changed')
+    },
+  })
+  qsRequired(overlay, '#settings-copse-machines-host').append(copseMachinesSection.root)
 
   const providersSection = createProvidersSection(overlay, api, {
     // Agent installs and sign-ins are interactive programs: close Settings so
@@ -158,7 +168,10 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
   const aboutSection = createAboutSection(api)
   qsRequired(overlay, '#settings-about-host').append(aboutSection.root)
 
-  const mobileCompanionSection = createMobileCompanionSection(api)
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector<HTMLElement>('[data-testid="mobile-keep-connected"]'),
+  )
   qsRequired(overlay, '#settings-mobile-companion-host').append(mobileCompanionSection.root)
 
   const form = qsRequired<HTMLFormElement>(overlay, 'form')
@@ -270,7 +283,11 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
       },
       ssh: {
         refresh: async (_values, signal): Promise<void> => {
-          await Promise.all([sshWorkspaceSection.refresh(signal), machinesSection.refresh(signal)])
+          await Promise.all([
+            sshWorkspaceSection.refresh(signal),
+            machinesSection.refresh(signal),
+            copseMachinesSection.refresh(signal),
+          ])
           if (signal.aborted) return
           machineRefreshTimer = setInterval(() => {
             if (!overlay.isConnected || !overlay.open || signal.aborted) {
@@ -483,6 +500,17 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
       store.emit('settings_changed')
       window.dispatchEvent(new Event('copse:skills-changed'))
       await security.save(data, savedDirty)
+      if (savedDirty.has('schedulesRunWhileClosed')) {
+        const on = data.get('schedulesRunWhileClosed') === 'on'
+        // Turning it on asks in a native dialog; a Cancel leaves it off.
+        if ((await api.settings.setSchedulesRunWhileClosed(on)) === 'declined')
+          inputControl(form, 'schedulesRunWhileClosed').checked = false
+      }
+      if (savedDirty.has('mobileConnectedWhileClosed')) {
+        const on = data.get('mobileConnectedWhileClosed') === 'on'
+        if ((await api.settings.setMobileConnectedWhileClosed(on)) === 'declined')
+          inputControl(form, 'mobileConnectedWhileClosed').checked = false
+      }
       if (!(await webSearchSection.saveKeys())) {
         nav.show('web-search')
         status.textContent = 'Preferences saved. Review the search API key before saving again.'
@@ -499,6 +527,25 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
         return
       }
       if (changes.appIconVariant) await api.appIcon.apply()
+      if (savedDirty.has('protectedConfirmationsEnabled')) {
+        // Keep the versioned ordinary transaction's shape unchanged. This
+        // setting has its own native confirmation on the usual scalar route.
+        try {
+          await api.settings.set(
+            'protectedConfirmationsEnabled',
+            data.get('protectedConfirmationsEnabled') === 'on',
+          )
+        } catch (error: unknown) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return
+          const detail = isConfirmationDeclined(error)
+            ? 'Review before sending was not changed.'
+            : ipcErrorMessage(error, 'Could not save Review before sending.')
+          status.textContent =
+            Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail
+          status.hidden = false
+          return
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false)
         closeSettingsDialog()
@@ -506,7 +553,9 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
     })()
       .catch((error: unknown) => {
         if (mine !== openGeneration || !isSettingsDialogOpen()) return
-        status.textContent = ipcErrorMessage(error, 'Could not save settings. Please try again.')
+        status.textContent = isConfirmationDeclined(error)
+          ? 'Cancelled. The change you were asked to confirm was not saved.'
+          : ipcErrorMessage(error, 'Could not save settings. Please try again.')
         status.hidden = false
       })
       .finally(() => {

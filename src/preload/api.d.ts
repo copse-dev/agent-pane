@@ -23,6 +23,7 @@ import type {
   ContextBreakdown,
   MachineAgentRunRequest,
   MachineDispatchResult,
+  NativeSteeringResult,
   StreamChunk,
   TranscriptStamp,
 } from '@shared/types'
@@ -449,6 +450,12 @@ export interface ApiClient {
       payload: string,
     ) => Promise<ContextBreakdown>
     abort: (threadId: string, reason?: 'send_now') => Promise<void>
+    steer: (
+      projectId: string,
+      threadId: string,
+      messageId: string,
+      runId: string,
+    ) => Promise<NativeSteeringResult>
     runningThreadIds: () => Promise<string[]>
     retryReview: (projectId: string, threadId: string, payload: string) => Promise<void>
     refreshModelContext: () => Promise<void>
@@ -519,6 +526,7 @@ export interface ApiClient {
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean
@@ -590,6 +598,8 @@ export interface ApiClient {
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
     ) => Promise<void>
+    /** Open the isolated desktop shell chooser; this method cannot grant permission. */
+    openProtected: (id: string) => Promise<undefined | 'deferred'>
   }
   /** Copse Reviewer: the app shell of `@copse/review` (docs/plans/copse-reviewer.md). */
   review: {
@@ -664,6 +674,7 @@ export interface ApiClient {
         id: string
         continuesAfterQuit?: boolean
         containerRunThreads?: string[]
+        stoppingThreads?: string[]
       }) => void,
     ) => () => void
   }
@@ -1147,6 +1158,7 @@ export interface ApiClient {
     onUiScaleReset: (handler: () => void) => () => void
   }
   machines: import('@shared/machines.ts').MachinesClient
+  copseMachines: import('@shared/copse-machines.ts').CopseMachinesClient
   classifiers: ClassifierClient
   localClassifiers: LocalClassifierClient
   environmentSetup: EnvironmentSetupClient
@@ -1176,6 +1188,10 @@ export interface ApiClient {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => Promise<void>
+    /** Turn "Keep running schedules after Copse closes" on (after a native confirm) or off. */
+    setSchedulesRunWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
+    /** Turn "Keep the phone connected after Copse closes" on (after a native confirm) or off. */
+    setMobileConnectedWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
     /** Remove one folder a project approved for sandboxed reads. */
     revokeSandboxReadFolder: (projectRoot: string, folder: string) => Promise<void>
     getKey: (provider: string) => Promise<boolean>

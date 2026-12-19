@@ -36,6 +36,17 @@ export function submitMobileChat(
   )
 }
 
+/**
+ * Let the turn host answer phone messages while no desktop window is open
+ * (R7 step 3). Returns a cancel that leaves a later submitter in place.
+ */
+export function setMobileChatSubmitter(next: Submit): () => void {
+  submit = next
+  return () => {
+    if (submit === next) submit = null
+  }
+}
+
 const replySchema = z.tuple([
   z.uuid(),
   z.discriminatedUnion('ok', [

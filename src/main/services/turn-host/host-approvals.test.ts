@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { Thread } from '@shared/types/thread.ts'
 import type { HostToApp } from './turn-host-protocol.ts'
-import { HostApprovals } from './host-approvals.ts'
+import { HostApprovals, type HostPhoneDecisions } from './host-approvals.ts'
+import { HumanDecisions, type HumanDecisionPrincipal } from '../human-decisions.ts'
 
 const childThread: Thread = {
   id: 'child',
@@ -156,5 +157,106 @@ describe('HostApprovals', () => {
     const reviewed = prompts.reviewDiff('p1', 't1', entry, controller.signal)
     controller.abort()
     assert.equal(await reviewed, false)
+  })
+
+  describe('with a phone', () => {
+    const phone = { id: 'd1', label: 'Pixel' }
+
+    function withPhone(): {
+      prompts: HostApprovals
+      decisions: HumanDecisions
+      tracked: string[]
+      answered: HumanDecisionPrincipal[]
+    } {
+      const decisions = new HumanDecisions()
+      const tracked: string[] = []
+      const answered: HumanDecisionPrincipal[] = []
+      const deps: HostPhoneDecisions = {
+        decisions,
+        trackQuestions: (id) => {
+          tracked.push(id)
+          return () => {
+            tracked.splice(tracked.indexOf(id), 1)
+          }
+        },
+        questionsAnswered: (_projectId, _threadId, device) => {
+          answered.push(device)
+        },
+      }
+      let next = 0
+      const prompts = new HostApprovals(
+        () => undefined,
+        () => `a${String(++next)}`,
+        deps,
+      )
+      return { prompts, decisions, tracked, answered }
+    }
+
+    function respond(
+      decisions: HumanDecisions,
+      answer: Parameters<HumanDecisions['respond']>[1],
+    ): boolean {
+      const snapshot = decisions.snapshot()
+      const pending = snapshot.requests[0]
+      assert.ok(pending)
+      return decisions.respond(
+        {
+          sessionId: snapshot.sessionId,
+          projectId: pending.projectId,
+          threadId: pending.threadId,
+          requestId: pending.decision.id,
+          revision: pending.revision,
+        },
+        answer,
+        phone,
+      )
+    }
+
+    it('lets the phone approve once, and takes the prompt off the phone when it settles', async () => {
+      const { prompts, decisions } = withPhone()
+      const asked = prompts.ask('p1', 't1', request)
+      assert.equal(decisions.snapshot().requests.length, 1)
+      assert.equal(respond(decisions, { kind: 'approval', approved: true }), true)
+      assert.deepEqual(await asked, {
+        approved: true,
+        remember: false,
+        grantScope: 'once',
+        resolution: 'user',
+        device: phone,
+      })
+      assert.equal(prompts.pendingCount(), 0)
+
+      // Answered in the app instead: the phone's copy goes too.
+      const again = prompts.ask('p1', 't1', request)
+      prompts.answer('a2', { approved: false, remember: false })
+      assert.equal((await again).approved, false)
+      assert.deepEqual(decisions.snapshot().requests, [])
+    })
+
+    it('lets the phone answer questions and logs who did', async () => {
+      const { prompts, decisions, tracked, answered } = withPhone()
+      const questions = { questions: [{ question: 'Which branch?', options: ['main', 'dev'] }] }
+      const asked = prompts.askQuestions('p1', 't1', questions)
+      assert.deepEqual(tracked, ['a1'])
+      assert.equal(respond(decisions, { kind: 'question', answers: ['dev'] }), true)
+      assert.deepEqual(await asked, { answers: ['dev'] })
+      assert.deepEqual(answered, [phone])
+      assert.deepEqual(tracked, [])
+    })
+
+    it('takes the prompt of a stopped turn off the phone', async () => {
+      const { prompts, decisions, tracked } = withPhone()
+      const controller = new AbortController()
+      const asked = prompts.askQuestions(
+        'p1',
+        't1',
+        { questions: [{ question: 'Go on?', options: ['yes', 'no'] }] },
+        controller.signal,
+      )
+      controller.abort()
+      assert.equal((await asked).cancelled, true)
+      assert.deepEqual(decisions.snapshot().requests, [])
+      assert.deepEqual(tracked, [])
+    })
   })
 })

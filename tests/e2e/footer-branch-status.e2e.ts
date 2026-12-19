@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import {
   E2E_WORKSPACE_COMMIT_DATE,
+  removeAllProjectStoresOnRelaunch,
   resetUserData,
   seedFooterBranchFixture,
   seedFooterBranchMismatchFixture,
@@ -123,6 +124,8 @@ describe('footer branch status for a detached thread worktree', function () {
     this.timeout(120_000)
     mkdirSync(SCREENSHOT_DIR, { recursive: true })
     resetUserData()
+    // Config reset leaves old stores recoverable; this fixture owns only its seeded threads.
+    removeAllProjectStoresOnRelaunch()
     writeE2eEnv({ COPSE_PANEL_MOCK_BRANCH: '' })
 
     const worktreesRoot = process.env['COPSE_WORKTREES_DIR']
@@ -497,6 +500,15 @@ describe('footer branch status for a detached thread worktree', function () {
     await saveElementScreenshot('.input-footer', 'footer-branch-restored-worktree.png')
     await expect($('.composer-checkout-error')).not.toBeDisplayed()
     await expect($('.prompt-input')).toHaveText('Keep this draft while restoring the checkout.')
+    await expect($('.orphans-section')).not.toExist()
+    await expect($('.messages-list')).toHaveText(
+      expect.stringContaining('Inspect this detached worktree.'),
+    )
+    await expect($('.messages-list')).toHaveText(
+      expect.stringContaining(
+        'I inspected the detached worktree and found an interrupted Git operation.',
+      ),
+    )
     await saveAppScreenshot('footer-branch-restored-composer.png')
   })
 })

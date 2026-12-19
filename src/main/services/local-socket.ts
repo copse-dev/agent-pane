@@ -88,6 +88,16 @@ function isPrivateEndpoint(path: string): boolean {
   }
 }
 
+/** Whether there is no socket at the path at all, so nothing can listen there. */
+function socketAbsent(path: string): boolean {
+  try {
+    lstatSync(path)
+    return false
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+  }
+}
+
 /**
  * The longest line a peer may send. A peer that sends more without a newline
  * is not speaking the protocol, and holding it all would only grow memory, so
@@ -215,18 +225,38 @@ export interface LocalLineConnection<Out> {
   close: () => void
 }
 
+/** Why `connectLocalLine` connected to nothing. */
+export type LocalLineFailure =
+  /** Nothing listens there: no socket (`ENOENT`) or none accepting (`ECONNREFUSED`). */
+  | 'nobody-listening'
+  /** The endpoint is not this user's own private socket. */
+  | 'not-private'
+  /** Any other error before the connection was up, such as `EAGAIN` or `EMFILE`. */
+  | 'error'
+
+/** How a connect error before the line was up reads. */
+export function localLineFailureFor(code: string | undefined): LocalLineFailure {
+  // A Windows named pipe that nobody serves is ENOENT too.
+  return code === 'ENOENT' || code === 'ECONNREFUSED' ? 'nobody-listening' : 'error'
+}
+
 /**
  * Connect to a serving process. Resolves `null` when nothing is listening, or
- * when the endpoint is not this user's own private socket;
- * `onClose` runs once when a live connection ends.
+ * when the endpoint is not this user's own private socket, or the connect
+ * failed; `onFailed` hears which. `onClose` runs once when a live connection
+ * ends.
  */
 export function connectLocalLine<In, Out>(
   path: string,
   inbound: z.ZodType<In>,
   onMessage: (message: In) => void,
   onClose: () => void,
+  onFailed?: (failure: LocalLineFailure) => void,
 ): Promise<LocalLineConnection<Out> | null> {
-  if (process.platform !== 'win32' && !isPrivateEndpoint(path)) return Promise.resolve(null)
+  if (process.platform !== 'win32' && !isPrivateEndpoint(path)) {
+    onFailed?.(socketAbsent(path) ? 'nobody-listening' : 'not-private')
+    return Promise.resolve(null)
+  }
   return new Promise((resolve) => {
     const socket = createConnection(path)
     let open = false
@@ -245,8 +275,10 @@ export function connectLocalLine<In, Out>(
         },
       })
     })
-    socket.on('error', () => {
-      if (!open) resolve(null)
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (open) return
+      onFailed?.(localLineFailureFor(error.code))
+      resolve(null)
     })
     socket.once('close', () => {
       if (open) onClose()

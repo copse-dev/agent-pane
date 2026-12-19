@@ -24,13 +24,23 @@ neither supplies OS containment when the sandbox is absent.
 
 ## Renderer compromise boundary
 
-The renderer is not a trusted witness to a human click. For desktop approval prompts, its
-`approval:respond` message is a proposal; main retains the original request and requires a
-separate OS-owned confirmation before accepting an approval or remembered grant. Main also asks
+The renderer is not a trusted witness to a human click. Its `approval:respond` message is a
+proposal; main retains the original request and independently confirms a positive decision.
+For an eligible shell request in a focused Electron window, `approval:open-protected`
+opens the isolated, main-owned approval view without a duplicate preview. It takes
+only the pending request ID and leaves the request pending if the view cannot open.
+Only that view can answer for the displayed request and scope, after the presentation
+and focus checks. Other desktop approvals
+that require independent confirmation still use the OS-owned dialog. Main also asks
 for OS confirmation before renderer-initiated changes to security settings, project roots,
 workspace trust, tool grants, plugins, MCP servers, automations, unsandboxed app/Xcode actions,
-GitHub PR writes, and renderer-supplied system-browser links. Native denial, cancellation,
-missing windows, and dialog errors fail closed.
+and GitHub PR writes. Renderer-supplied system-browser links use the isolated Copse view in
+Electron, whether opened by a link button, the terminal, or an intercepted popup or navigation.
+Overlapping requests for the same canonical URL in one window share one decision and open at
+most once. The non-Electron shell retains the native confirmation, and MCP sign-in keeps its
+separate native authorization. In Electron an unavailable protected view, including when the
+owner is missing, unfocused, or already covered by another protected view, opens nothing and
+does not fall back to an OS prompt. Denial, cancellation, and dialog errors also fail closed.
 Project MCP server definitions are pinned to the exact configuration the user reviewed;
 changes leave those servers inert until a new OS confirmation.
 Project stdio servers start inside the enforcing project sandbox and fail closed if it is
@@ -114,9 +124,9 @@ the environment.
 
 - **Covered:** `run_shell`, `run_background` (plain and loopback-hosted), todo checks, hooks, and
   Copse's own contained `spawnInProjectSandbox` callers (git reads, plugin tool workers, the sandbox
-  fs server). It applies to the caller's env overlay too.
+  fs server), and the confined Terminal toolbar shell. It applies to the caller's env overlay too.
 - **Not covered:** ACP agents and their own shells, worktree preparation, commands approved to run
-  outside the sandbox, a machine with no sandbox, and the user's own terminal. These keep the
+  outside the sandbox, a machine with no sandbox, and the user's full-access terminal. These keep the
   environment they had.
 - **Scoped access:** a validated broker grant may add exactly its issued `GH_TOKEN` and matching
   private `GH_CONFIG_DIR` after filtering. Scoped Git access adds its validated issued helper
@@ -264,6 +274,29 @@ switch the visible thread. An unavailable or archived destination is rejected.
 
 The \`subthreads\` tool asks once for **Allow subthread orchestration?** Its separate, revocable grant permits starting children in isolated checkouts, listing their status, reading their conversations through the tool, and sending further prompts. Main-owned ownership records limit access to children this parent created in this project; a follow-up link alone grants no orchestration authority. Children inherit neither this grant nor the parent's other permissions. Normal model usage, queue pauses, continuation budgets and tool permissions still apply. A parent may start at most four children over its lifetime and keep at most two unarchived children. Owned children cannot orchestrate grandchildren. Repeating a start with the same task key returns the existing live child without resubmitting; replacing an unavailable child consumes another start and preserves the former child's ownership record. Transcript reads return capped text excerpts, excluding reasoning, attachments and tool payloads. The main process rechecks ownership and the parent's grant as it dispatches each queued delegated prompt. For only the exact first prompt of a newly created child, Main mints a one-use grant bound to the parent, child, prompt text and optimistic message id. It activates only after that message is durable in a validated isolated worktree, carries no renderer-mutable prompt controls, revalidates the worktree inside the dispatch slot, and reads current provider history only from the Main-owned sidecar there. Further child prompts require protected human review after any active child turn settles; the provider history and plan shown there are exactly what the reviewed prompt receives. Renderer-authored machine, status, pause and budget fields are not authority. Editing or deleting the initial message revokes its grant; a mismatched, replayed, missing or post-restart grant requires protected human review, while a revoked prompt is held. Revoke orchestration in Context → Permissions. This does not authorize raw chat-store writes or reads of unrelated conversations.
 
+Ordinary desktop Send uses the composer. Settings → Experimental → **Review before sending**
+can enable the isolated message and context review for ordinary Send. It does not switch off
+any native action approval, delegated or machine prompt review, or interrupted-turn review.
+
+On macOS, the Terminal toolbar opens a project-confined Bash when Seatbelt is active.
+It does not run host shell startup files or retain shared history, and does not fall back to
+full access if containment fails. The separate **View → Open Full-Access Terminal…** action
+uses the existing confirmation and the normal login shell on approval. Linux retains its
+existing confirmation: its current writable sandbox can leave temporary mount points in the
+checkout while a terminal stays open. The existing prompts also apply to remote and other
+full-access terminals. An explicit local-home console (for example, from Usage sign-in) asks
+once through the OS confirmation even if the project sandbox is unavailable. When unavailable,
+the dialog explains why. An ordinary local project terminal with an existing, inspectable checkout
+also asks once if the sandbox is unavailable, naming the checkout and the reason it could not be
+confined. Electron shows this decision in a protected Copse view; the separate sidecar uses the
+native confirmation. A checkout that must be prepared keeps the previous flow. These decisions apply only to
+that launch and are never remembered.
+
+On Electron, eligible shell requests open **Review permission** in chat or Activity. Choose the
+grant only in the isolated decision view: deny, allow once, or the explicitly offered task or
+saved scope. If the protected view cannot name every existing option, the existing prompt stays in
+place. Other approvals, file pickers and the separate desktop shell keep their existing flows.
+
 The experimental interactive-client API requires its default-off plugin and desktop pairing.
 Viewing and submitting decisions are separate session-only grants across all projects. A client
 may approve once or deny an exact pending standard shell-command, web-origin request or bounded worktree-preparation session/request/revision; it cannot create remembered
@@ -392,6 +425,7 @@ in that mode. Always allow does not bypass the restrictions below.
 | `git_commit`                                                                                            | Fixed stage/commit argv, hooks/signing preserved; execution approval before staging. Separate scoped signing consent; no unsigned or unsandboxed fallback.                                                                   | No          |
 | `run_shell`                                                                                             | Shell policy, harm/scope analysis, execution-target routing and sandbox escalation. Unattended guests use the contained-effects policy.                                                                                      | No          |
 | `run_background`                                                                                        | Shell rules plus supervised lifetime/ownership; loopback binding needs separate scoped permission.                                                                                                                           | No          |
+| `run_code`                                                                                              | Code mode (experimental) only: runs unprompted in a per-thread container with no network, host mounts or capabilities. Its tool calls are a fixed read-only set, each passing its own gate here.                             | No          |
 | `preflight_worktree`                                                                                    | Enforcing OS sandbox required; network blocked, project/caches read-only, private disposable scratch. No unsandboxed fallback.                                                                                               | Yes         |
 | `prepare_worktree`                                                                                      | Exact plan/fingerprint approval or matching schedule-owned preparation grant; scoped project/cache writes and setup network policy. No reusable arbitrary-command grant or unsandboxed fallback.                             | No          |
 | `gh_pr_list`, `gh_pr_view`, `gh_pr_files`, `gh_run_list`, `gh_run_view`                                 | GitHub read authority and tool availability; explicitly excluded from unattended guests.                                                                                                                                     | No          |
@@ -1373,11 +1407,12 @@ The existing grants that let a contained command start Node, Rust, Corepack, fnm
 
 **Folders approved for a project.** The read prompt's primary action stays **Allow reads for this
 chat**. When every target of a read-outside-the-project command is an existing directory the guard
-accepts (never a browser profile or desktop keyring folder, such as `~/.mozilla`, Chrome's profile
-folder or `~/.local/share/keyrings`), outside Copse's own profile folder (`~/.copse` or
-`$COPSE_DIR`), and the project holds fewer
-than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in every chat in
-this project**. Approving with it ticked stores the folder's canonical path under
+accepts (never a known browser, mail or keyring profile folder listed in `HOME_CREDENTIAL_PATHS`,
+such as `~/.mozilla`, Chrome's profile folder, `~/.thunderbird`, `~/Library/Mail`,
+`~/.local/share/keyrings` or KDE's wallet folder, the last two also under a relocated
+`$XDG_DATA_HOME`), outside Copse's own profile folder (`~/.copse` or `$COPSE_DIR`), and the project
+holds fewer than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in
+every chat in this project**. Approving with it ticked stores the folder's canonical path under
 `sandboxReadProjectFolders`, keyed by project root like remembered port binding, so every thread of
 that project reads it from then on, across restarts, and no other project does. It grants only the
 project folder, not also a chat grant, so removing the folder in Settings or turning on Workspace only
@@ -1392,7 +1427,8 @@ Inside an approved folder the overlay denies credential names: `.env`, `.env.*`,
 keystore suffixes (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.asc`, `.p8`),
 `id_*`, `*secret*`, `*credential*`, `.npmrc`, `.netrc` and the other `SENSITIVE_BASENAMES`, browser and
 keyring stores (`logins.json`, `key4.db`, `cookies.sqlite`, `Login Data`, `Cookies`, `Local State`,
-`*.keyring`, `*.keychain-db`), and the
+`Extension Cookies`, Safari's `*.binarycookies`, `*.keyring`, `*.keychain-db`, KDE's `*.kwl`), and
+the
 `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and other credential directories at any depth, all in
 any letter case. The list is a superset of what `sensitiveTargetReason` calls a credential, and a
 test holds the two together.
