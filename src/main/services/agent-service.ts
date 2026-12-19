@@ -1,4 +1,7 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
+import { shellReplayLeaseStore } from './security/capability-lease.ts'
+import { assertAutomationBudgetModel } from './automations/automation-budget.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
 import { runWithInlineCanvas } from './inline-canvas-context.ts'
@@ -11,6 +14,7 @@ import {
   threadPlanInstructions,
 } from './thread-plan-context.ts'
 import { randomUUID } from 'node:crypto'
+import { withPromptCatalog } from '@copse/llm/prompt-cache-diagnostics.ts'
 import { patchTouchedPaths } from '@shared/patch/apply-patch.ts'
 import { errorMessage } from '@shared/errors.ts'
 import { stripCursorAcpTransportNoise } from '@shared/acp-cursor-transport-noise.ts'
@@ -19,6 +23,11 @@ import {
   stripInlineVisualizationReferences,
 } from '@shared/inline-visualization.ts'
 import { runAgentLoop } from '@copse/agent/run-agent-loop.ts'
+import {
+  bindNativeSteering,
+  NativeSteeringSession,
+  prepareNativeSteeringNote,
+} from './native-steering.ts'
 import type { AgentHost } from '@copse/agent/agent-host.ts'
 import {
   AGENT_RUN_HARD_MAX_MS,
@@ -58,6 +67,7 @@ import {
   classifyAgentError,
   classifyProviderAccessFailure,
   turnErrorDetail,
+  type ClassifyAgentErrorContext,
 } from './agent-errors.ts'
 import { normalizeStopReason } from '@copse/agent/headless-contract.ts'
 import { resolveParentGoal } from '@copse/agent/working-brief.ts'
@@ -68,6 +78,7 @@ import {
   invalidateNestedInstructionDiscoveryForWrite,
 } from './project-instructions.ts'
 import { hasLastUsage } from '@copse/llm/provider-usage.ts'
+import { createParentInstructionDelivery } from './parent-instruction-delivery.ts'
 import {
   clearActiveRunThread,
   recordThreadModel,
@@ -86,7 +97,8 @@ import {
   updateMeta,
 } from './thread-store.ts'
 import { createAgentChunkSink } from './agent-chunk-sink.ts'
-import { redactUserContent } from './security/pii-redactor.ts'
+import { isPiiRedactionEnabled, redactUserContent } from './security/pii-redactor.ts'
+import { localPromptCommitSpans } from './security/pii-git-references.ts'
 import { createHookRegistry, mergeBlockingOutcomes } from '@copse/agent/hooks/hook-registry.ts'
 import { appendOperatorInstruction } from '@copse/agent/hooks/inject-context.ts'
 import { operatorInstructionPlacement } from '@copse/llm/model-catalog.ts'
@@ -117,6 +129,7 @@ import {
 import {
   requestApproval,
   cancelApprovalsForThread,
+  discardApprovalsForThread,
   pendingApprovalParkedToolCallIds,
   releaseParkedApprovalsForThread,
 } from './approval.ts'
@@ -177,7 +190,10 @@ import {
   collectDiscoveryRoots,
   discoverAgentsFromRoots,
 } from './agents/agents-registry.ts'
-import { buildAgentReportBlock, customAgentInvocationTask } from './agents/custom-agent-strategy.ts'
+import {
+  buildAgentReportHistory,
+  customAgentInvocationTask,
+} from './agents/custom-agent-strategy.ts'
 import { setCurrentShellTaskId } from './exec/shell-output-context.ts'
 import {
   isPhasedCommandCall,
@@ -204,7 +220,11 @@ import {
   type ReviewRunResult,
 } from './review/review-service.ts'
 import { withReviewContext } from '@shared/store/review-reports.ts'
-import { runWithSubagentUsageScope, getAccumulatedSubagentUsage } from './subagent-usage.ts'
+import {
+  runWithSubagentUsageScope,
+  getAccumulatedSubagentUsage,
+  getSubagentUsageByModel,
+} from './subagent-usage.ts'
 import {
   runWithAgentRunTodoContext,
   getAgentRunTodos,
@@ -267,10 +287,13 @@ import {
   offerAcpClaudeFallback,
   type CloudAgentBlockReason,
 } from './providers/acp-billing-fallback.ts'
-import { parseAcpModelSelection } from '@shared/acp.ts'
-import { acpTranscriptChunk } from './acp/acp-transcript-chunk.ts'
+import { isAcpModel, parseAcpModelSelection } from '@shared/acp.ts'
 import { AcpTurnFailure, runAcpAgentFromSettings } from './acp/acp-agent-service.ts'
-import { cancelAgentInitiatedAcpTurn } from './acp/acp-session-pool.ts'
+import {
+  cancelAgentInitiatedAcpTurn,
+  cancelAllAgentInitiatedAcpTurns,
+} from './acp/acp-session-pool.ts'
+import { abortedTurnEndReason, AcpTurnEnded } from './acp/turn-end.ts'
 import {
   ACP_UNFINISHED_TURN_BUDGET_FALLBACK,
   ACP_UNFINISHED_TURN_FALLBACK,
@@ -311,8 +334,19 @@ export {
   suggestToolTurnSummary,
 } from './title-generator.ts'
 import { isNonEmptyString } from '@shared/nullish.ts'
+import {
+  AGENT_PROFILES_SETTING,
+  agentProfilePromptBlock,
+  findAgentProfile,
+  type AgentProfile,
+} from '@shared/agent-profiles.ts'
 
 const abortMap = new Map<string, AbortController>()
+let shuttingDown = false
+
+function assertAgentAdmissionOpen(): void {
+  if (shuttingDown) throw new Error('Copse is closing; the turn was not started.')
+}
 
 function pluginModelResult(raw: unknown): {
   text: string
@@ -780,6 +814,11 @@ export interface RunAgentOptions {
    * the level saved on the model in Settings; absent means "use that level".
    */
   reasoning?: ReasoningLevel
+  /**
+   * Named agent profile the thread uses. Its instructions are read from
+   * Settings at turn start, so an edited profile applies from the next turn.
+   */
+  profileId?: string
   /** Turn-tree epoch this run belongs to (decision 16 / C3); keys the budget. */
   turnTreeId?: string
   /** Machine turns already spent in this turn tree (decision 5); seeds the budget. */
@@ -805,11 +844,13 @@ export interface RunAgentOptions {
    * Called with the turn's provider history as it grows, so a host can persist
    * progress a run that never returns would otherwise take with it. Fired once
    * the (redacted) prompt has been prepared and again at each LLM call, always
-   * with turn-local system/developer instructions already stripped — the same
-   * shape `runAgent` returns.
+   * with system messages stripped (developer steering is kept in place) — the
+   * same shape `runAgent` returns.
    * Purely observational: never awaited, and a throwing sink cannot fail a turn.
    */
   onHistoryCheckpoint?: (messages: LLMMessage[]) => void
+  /** Durable human steering checkpoint; errors must stop delivery. */
+  onSteeringCheckpoint?: (messages: LLMMessage[]) => Promise<void>
   /**
    * Summary of the Copse Reviewer runs the user started since the model's last
    * reply (#2519). Leads the outbound prompt — after `beforeSubmitPrompt`, which
@@ -839,10 +880,20 @@ export async function runAgent(
   registry: ToolRegistry,
   options?: RunAgentOptions,
 ): Promise<RunAgentResult> {
+  assertAgentAdmissionOpen()
   // Register before admission so Stop, mobile Stop and renderer reconnection
   // continue to own a queued turn even though no provider process has started.
   if (abortMap.has(threadId)) throw new AgentTurnBusyError(threadId)
   const admission = new AbortController()
+  const revokeTaskApprovals = (): void => {
+    if (admission.signal.reason === 'send_now') return
+    shellReplayLeaseStore.revokeThread(threadId)
+    discardApprovalsForThread(
+      threadId,
+      isAgentRunTimeoutAbort(admission.signal) ? 'run-timeout' : 'stopped',
+    )
+  }
+  admission.signal.addEventListener('abort', revokeTaskApprovals, { once: true })
   abortMap.set(threadId, admission)
   const phase = { preflightComplete: false }
   try {
@@ -852,18 +903,20 @@ export async function runAgent(
         host.emit(threadId, { type: 'text', text: AGENT_TURN_QUEUE_NOTICE })
       },
       () => {
-        return runWithInlineCanvas(threadId, host, (inlineHost) =>
-          runAgentWithInlineCanvas(
-            threadId,
-            userPrompt,
-            priorMessages,
-            inlineHost,
-            registry,
-            admission,
-            () => {
-              phase.preflightComplete = true
-            },
-            options,
+        return runWithSubagentUsageScope(() =>
+          runWithInlineCanvas(threadId, host, (inlineHost) =>
+            runAgentWithInlineCanvas(
+              threadId,
+              userPrompt,
+              priorMessages,
+              inlineHost,
+              registry,
+              admission,
+              () => {
+                phase.preflightComplete = true
+              },
+              options,
+            ),
           ),
         )
       },
@@ -877,6 +930,7 @@ export async function runAgent(
       messages: [...priorMessages, { role: 'user', content: userPrompt }],
     }
   } finally {
+    admission.signal.removeEventListener('abort', revokeTaskApprovals)
     if (abortMap.get(threadId) === admission) abortMap.delete(threadId)
   }
 }
@@ -906,7 +960,16 @@ async function runAgentWithInlineCanvas(
     resolveAgentChatModel(previousPromptModel ?? requestedModel),
   )
   admission.signal.throwIfAborted()
+  // An external agent's turn is refused as busy while the turn host's copy
+  // of the thread's agent still works, before anything of it is recorded or
+  // any submit hook runs (`acp-session-owner.ts`).
+  if (isAcpModel(resolved.model)) {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    admission.signal.throwIfAborted()
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+  }
   let model = resolved.model
+  assertAutomationBudgetModel(model)
   recordThreadModel(threadId, model)
   // Persist the resolved model so a turn that fails before any usage (e.g. a
   // provider rejecting the model) still leaves the concrete id in meta.json —
@@ -939,6 +1002,13 @@ async function runAgentWithInlineCanvas(
   let firstActivitySent = false
 
   const sendChunk = (chunk: StreamChunk): void => {
+    // Flush once, before the terminal event commits the thread. This includes
+    // explicit workers, continuation workers, and usage accrued before failure.
+    if (chunk.type === 'done' && !terminalOutcomeSent) {
+      for (const [usageModel, usage] of getSubagentUsageByModel()) {
+        emitChunk({ type: 'usage', model: usageModel, subagentUsage: true, ...usage })
+      }
+    }
     const firstVisibleActivity =
       chunk.type === 'tool_call' ||
       chunk.type === 'acp_content' ||
@@ -973,7 +1043,11 @@ async function runAgentWithInlineCanvas(
             stopReason: normalized,
             ...(chunk.stopReason !== undefined ? { rawStopReason: chunk.stopReason } : {}),
             source:
-              normalized === 'cancelled' ? 'user' : normalized === 'timeout' ? 'host' : 'provider',
+              normalized === 'cancelled'
+                ? 'user'
+                : normalized === 'timeout' || normalized === 'max_steps'
+                  ? 'host'
+                  : 'provider',
             ...(lastTurnEvent !== undefined ? { lastEvent: lastTurnEvent } : {}),
             endedAt: Date.now(),
           }
@@ -984,10 +1058,17 @@ async function runAgentWithInlineCanvas(
     emitChunk(chunk)
   }
 
-  const resultWithOutcome = (result: Omit<RunAgentResult, 'turnOutcome'>): RunAgentResult => ({
-    ...result,
-    ...(terminalOutcome !== undefined ? { turnOutcome: terminalOutcome } : {}),
-  })
+  const resultWithOutcome = (result: Omit<RunAgentResult, 'turnOutcome'>): RunAgentResult => {
+    const subUsage = getAccumulatedSubagentUsage()
+    return {
+      ...result,
+      usage: {
+        inputTokens: result.usage.inputTokens + subUsage.inputTokens,
+        outputTokens: result.usage.outputTokens + subUsage.outputTokens,
+      },
+      ...(terminalOutcome !== undefined ? { turnOutcome: terminalOutcome } : {}),
+    }
+  }
 
   const recordTurnFailure = (
     err: unknown,
@@ -1081,10 +1162,13 @@ async function runAgentWithInlineCanvas(
   // the feature is off. When it is on but Rampart cannot run, the prompt goes out
   // unchanged and the user is told so through the same turn notice as a model
   // fallback.
-  const redaction = await redactUserContent(
-    threadId,
-    withReviewContext(userPrompt, options?.reviewContext),
-  )
+  const promptWithReviewContext = withReviewContext(userPrompt, options?.reviewContext)
+  const localCommitSpans = isPiiRedactionEnabled()
+    ? await localPromptCommitSpans(promptWithReviewContext, runContext?.root ?? null)
+    : []
+  const redaction = await redactUserContent(threadId, promptWithReviewContext, {
+    preserveSpans: localCommitSpans,
+  })
   admission.signal.throwIfAborted()
   onPreflightComplete()
   const outboundPrompt = redaction.content
@@ -1255,12 +1339,31 @@ async function runAgentWithInlineCanvas(
   // after the user accepted the offer to switch. Both need the identical run —
   // abort registration, advisor bridge, partial-transcript salvage — so it lives
   // in one closure rather than being duplicated down the remote-agent path.
+  // The thread's agent lives in one process (`acp-session-owner.ts`): while
+  // the turn host's copy still works, the turn is refused as busy before
+  // anything of it is recorded, a switch of the thread's model included.
+  // A Stop while it waits ends the turn as stopped, never as busy, which would
+  // be queued again: null then, the turn's result.
+  const acpAgentHere = async (): Promise<RunAgentResult | null> => {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    if (admission.signal.aborted) {
+      sendChunk({ type: 'done', stopReason: 'cancelled' })
+      return {
+        usage: { inputTokens: 0, outputTokens: 0 },
+        messages: [...priorMessages, { role: 'user', content: outboundPrompt }],
+      }
+    }
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+    return null
+  }
   const runAcpTurn = async (
     acpRunAgentId: string,
     acpRunModel: string | undefined,
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)
@@ -1291,9 +1394,10 @@ async function runAgentWithInlineCanvas(
     // (and other host-side waits) are open so a long user think cannot abort the
     // ACP turn underneath the still-visible prompt.
     registerRunDeadline(threadId, runAbort.deadline)
-    // Aborted in finally so bridged tools / orphaned approval modals cancel when
-    // the external agent finishes the turn without waiting for them.
+    // End execution at the turn boundary, but retain unanswered approvals on
+    // normal completion so an exact retry can consume the user's later answer.
     const bridgeTurn = new AbortController()
+    let bridgeTurnCompleted = false
     // The advisor works both ways for ACP: an external executor can consult it
     // through the native-tool bridge. Unlike the native loop (context set around
     // each call), bridged calls arrive over HTTP at any point in the turn, so
@@ -1324,7 +1428,7 @@ async function runAgentWithInlineCanvas(
         acpAssistantText += tail
         const tailChunk: StreamChunk = { type: 'text', text: tail }
         acpProgress.turn = nextAcpTurnProgress(acpProgress.turn, tailChunk)
-        sendChunk(acpTranscriptChunk(tailChunk))
+        sendChunk(tailChunk)
       }
       await visualizationDispatch
     }
@@ -1359,7 +1463,7 @@ async function runAgentWithInlineCanvas(
         acpAssistantText += visibleText
         const visibleChunk: StreamChunk = { type: 'text', text: visibleText }
         acpProgress.turn = nextAcpTurnProgress(acpProgress.turn, visibleChunk)
-        sendChunk(acpTranscriptChunk(visibleChunk))
+        sendChunk(visibleChunk)
         return
       }
       acpProgress.turn = nextAcpTurnProgress(acpProgress.turn, chunk)
@@ -1384,23 +1488,31 @@ async function runAgentWithInlineCanvas(
     try {
       // Copse-managed ACP turns use the canonical turnStart assembly (decision
       // 20). Agent-managed turns leave the agent's own prompt behavior intact.
-      const operatorInstructions =
+      // The ACP run calls this once it knows which Copse tools the agent has.
+      const copseGuidance =
         options?.executionMode === 'agent'
-          ? ''
-          : await perfSpan('ttft:acp-turn-assembly', () =>
-              assembleAcpTurnStart({
-                userText: promptTextForSubmit(userPrompt),
-                invokedSkills: options?.invokedSkills ?? [],
-                priorTodos: options?.priorTodos ?? [],
-                firstTurn: priorMessages.length === 0,
-                model: executorModel,
-                registry,
-                signal: controller.signal,
-                resolveGithubRepoSlug: () => getGithubRepoSlug(getAgentExecutionRoot()),
-                resolvePluginSetting,
-                recordHookRun: recordFunctionHookRun,
-              }),
-            )
+          ? undefined
+          : (bridgeToolNames: readonly string[]): Promise<string | undefined> =>
+              perfSpan('ttft:acp-turn-assembly', () =>
+                assembleAcpTurnStart({
+                  userText: promptTextForSubmit(userPrompt),
+                  invokedSkills: options?.invokedSkills ?? [],
+                  priorTodos: options?.priorTodos ?? [],
+                  firstTurn: priorMessages.length === 0,
+                  model: executorModel,
+                  registry,
+                  bridgeToolNames,
+                  signal: controller.signal,
+                  resolveGithubRepoSlug: () => getGithubRepoSlug(getAgentExecutionRoot()),
+                  resolvePluginSetting,
+                  recordHookRun: recordFunctionHookRun,
+                }),
+              )
+      // The profile's instructions join Copse's guidance. An agent-managed turn
+      // gets neither: it keeps the agent's own prompt behavior (decision 20).
+      const turnGuidance = copseGuidance
+        ? withProfileGuidance(copseGuidance, await turnProfileInstructions(threadId, options))
+        : undefined
       let result = await runAcpAgentFromSettings({
         threadId,
         agentId: acpRunAgentId,
@@ -1411,7 +1523,7 @@ async function runAgentWithInlineCanvas(
         bridgeTurnSignal: bridgeTurn.signal,
         onChunk: acpChunkSink,
         registry,
-        ...(operatorInstructions ? { operatorInstructions } : {}),
+        ...(turnGuidance ? { turnGuidance } : {}),
         ...(advisorContext ? { advisorContext } : {}),
         ...(options?.invokedSkills?.length ? { invokedSkills: options.invokedSkills } : {}),
         ...(acpRunModel ? { model: acpRunModel } : {}),
@@ -1466,6 +1578,13 @@ async function runAgentWithInlineCanvas(
       }
 
       await finishInlineVisualizations()
+
+      // Park pending questions before settling tool cards, regardless of
+      // whether the MCP client disconnected before or after its turn response.
+      bridgeTurnCompleted = normalizeStopReason(result.stopReason.toLowerCase()) === 'end_turn'
+      if (bridgeTurnCompleted && !controller.signal.aborted) {
+        bridgeTurn.abort(new AcpTurnEnded('completed'))
+      }
 
       // A stop response is terminal for every foreground tool call the agent
       // opened during this turn. If one never sent a final result/update, leave
@@ -1540,9 +1659,15 @@ async function runAgentWithInlineCanvas(
       // reason: an abort landing mid-catch must not offer a re-auth and then
       // record the turn as merely stopped.
       const aborted = controller.signal.aborted
-      const authFailure = aborted
-        ? null
-        : classifyAcpAuthFailure(err, { acpAgentId: acpRunAgentId })
+      // One context for both readings. The agent's last message joins it
+      // because an agent may write the cause there and then fail with a bare
+      // code (Claude's expired OAuth sign-in reads only `-32000`).
+      const errorContext: ClassifyAgentErrorContext = {
+        acpAgentId: acpRunAgentId,
+        acpSandboxed: err instanceof AcpTurnFailure && err.sandboxed,
+        ...(partial?.finalMessageText ? { acpFinalMessage: partial.finalMessageText } : {}),
+      }
+      const authFailure = aborted ? null : classifyAcpAuthFailure(err, errorContext)
       // A helper that cannot nest a second seatbelt inside the agent's own dies
       // the same way on every retry, so the marker must say that instead of the
       // generic provider-error note (2026-09-23: Codex CUA node_repl under the
@@ -1552,8 +1677,13 @@ async function runAgentWithInlineCanvas(
         authFailure,
         acpAgentId: acpRunAgentId,
       })
-      const msg = agentErrorNotice(classifyAgentError(err, { acpAgentId: acpRunAgentId }))
-      sendChunk({ type: 'text', text: partial?.assistantText ? `\n\n${msg}` : msg })
+      const msg = agentErrorNotice(classifyAgentError(err, errorContext))
+      // The notice is a block of its own (a GitHub alert renders only at the
+      // start of one), so it never runs on from the agent's last words. The
+      // partial transcript says the agent wrote some; `lastTurnEvent` covers
+      // anything else that left the bubble ending in text.
+      const followsText = Boolean(partial?.assistantText) || lastTurnEvent === 'text'
+      sendChunk({ type: 'text', text: followsText ? `\n\n${msg}` : msg })
       // A credentials failure is the one ACP error the user can't act on from
       // the chat alone — the fix lives in a separate program's login flow. Offer
       // to open it, after the diagnosis has been streamed so the ask arrives
@@ -1606,7 +1736,24 @@ async function runAgentWithInlineCanvas(
     } finally {
       // B3: agent work has stopped (turn end or abort) — fire `stop` detached.
       fireStopHook(threadId, controller.signal.aborted ? 'aborted' : 'completed', turnTreeId)
-      bridgeTurn.abort()
+      bridgeTurn.abort(
+        new AcpTurnEnded(
+          controller.signal.aborted
+            ? isAgentRunTimeoutAbort(controller.signal)
+              ? 'idle-timeout'
+              : abortedTurnEndReason(controller.signal)
+            : bridgeTurnCompleted
+              ? 'completed'
+              : 'failed',
+        ),
+      )
+      // Send-now keeps same-task approvals (hooks plan decision 4); other aborts revoke.
+      if (controller.signal.aborted && controller.signal.reason !== 'send_now') {
+        discardApprovalsForThread(
+          threadId,
+          isAgentRunTimeoutAbort(controller.signal) ? 'run-timeout' : 'stopped',
+        )
+      }
       cancelApprovalsForThread(threadId)
       // Approvals that survived the turn (parked when the agent abandoned the
       // bridged call, then kept by the skips above) are re-detached from the
@@ -1635,6 +1782,8 @@ async function runAgentWithInlineCanvas(
       ...(resolved.blockedRemoteAgent.model ? { model: resolved.blockedRemoteAgent.model } : {}),
     })
     if (choice) {
+      const stopped = await acpAgentHere()
+      if (stopped !== null) return stopped
       const switched = parseAcpModelSelection(choice.modelValue)
       recordThreadModel(threadId, choice.modelValue)
       setActiveRunModel(choice.modelValue)
@@ -1764,6 +1913,8 @@ async function runAgentWithInlineCanvas(
       return resultWithOutcome(emptyTurn)
     }
 
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     const switched = parseAcpModelSelection(choice.modelValue)
     recordThreadModel(threadId, choice.modelValue)
     setActiveRunModel(choice.modelValue)
@@ -1779,11 +1930,13 @@ async function runAgentWithInlineCanvas(
   let outputTokens = 0
 
   /**
-   * The turn's history in the shape the host persists: turn-local operator
-   * steering never outlives the turn that injected it.
+   * The turn's history in the shape the host persists. `system` messages (the
+   * leading prompt and late-system steering) are rebuilt every turn. A trailing
+   * `developer` instruction stays where it was injected so the next turn's
+   * request extends this turn's cached prefix instead of diverging right after
+   * the user message (decision 22).
    */
-  const persistableHistory = (): LLMMessage[] =>
-    trimmed.filter((m) => m.role !== 'system' && m.role !== 'developer')
+  const persistableHistory = (): LLMMessage[] => trimmed.filter((m) => m.role !== 'system')
 
   /**
    * Hand the host the turn's history so far. Observational — a sink that throws
@@ -1898,7 +2051,7 @@ async function runAgentWithInlineCanvas(
     // assistant message.
     sendChunk({ type: 'turn_parameters', model, parameters: turnParameters, requestedModel })
     const subagentRoute = subagentsEnabled ? await buildSubagentRoute(model) : null
-    const subagentUsageModel = subagentRoute?.usageModel ?? model
+    const exploreUsageModel = subagentRoute?.usageModel ?? model
     // Local routing was asked for (cloud parent + setting on) but no local
     // route resolved (LM Studio down / no model): the fallback to the cloud
     // parent model is silent, so stamp it on subagent cards (issue feedback).
@@ -1919,12 +2072,9 @@ async function runAgentWithInlineCanvas(
     // inline below, not because a chunk is withheld.
     let loopStopReason: string | undefined
 
-    // A definition can disappear between composing and sending. Do not expose a
-    // task tool that could only fail when that happens.
-    const invokedAgent =
-      options?.invokedAgent !== undefined && getAgent(options.invokedAgent) !== null
-        ? options.invokedAgent
-        : undefined
+    // Preserve an explicit invocation even if its definition has disappeared:
+    // report that failure instead of silently running the task on the parent.
+    const invokedAgent = options?.invokedAgent
 
     // One nested-AGENTS.md walk per turn: the prompt build below seeds the memo
     // and every file tool call of this turn reuses it.
@@ -1960,8 +2110,10 @@ async function runAgentWithInlineCanvas(
       availableToolNames: parentLoopTools.map((tool) => tool.name),
       trackInstructionActivation: true,
       nestedInstructionTurn,
+      profileInstructions: await turnProfileInstructions(threadId, options),
     })
     const systemPrompt = systemPromptBuild.prompt + threadPlanInstructions()
+    const parentProvider = withPromptCatalog(provider, systemPromptBuild.promptCatalog)
     const skillActivationTurn = createSkillActivationTurn(
       invokedSkills,
       parentLoopTools.map((tool) => tool.name),
@@ -1975,6 +2127,7 @@ async function runAgentWithInlineCanvas(
       systemPromptBuild.instructionMetadata.activeInstructionContents,
     )
     let activeNestedInstructionBytes = systemPromptBuild.instructionMetadata.activeNestedBytes
+    const parentInstructionDelivery = createParentInstructionDelivery(parentProvider)
     // Names of nested files activated by a tool call, held until the next step
     // boundary so the notice lands after that call's tool_result.
     const pendingNestedInstructionNotices: string[] = []
@@ -1986,9 +2139,15 @@ async function runAgentWithInlineCanvas(
       })
     }
 
+    // Earlier GPT turns persist their developer steering. A model that cannot
+    // take that role (the thread switched models) gets the history without it;
+    // the switch has already invalidated the cached prefix.
+    const placement = operatorInstructionPlacement(model)
     const messages: LLMMessage[] = [
       { role: 'system', content: systemPrompt },
-      ...priorMessages,
+      ...(placement === 'trailing-developer'
+        ? priorMessages
+        : priorMessages.filter((m) => m.role !== 'developer')),
       { role: 'user', content: outboundPrompt },
     ]
 
@@ -2036,75 +2195,102 @@ async function runAgentWithInlineCanvas(
     // genuine late-system support gets a trailing system turn, and everything
     // else folds into the leading system prompt. In particular, an OpenAI-
     // compatible LM Studio / MLX transport does not imply developer-role support.
-    // Both operator roles stay turn-local and are stripped from persisted history.
+    // The developer turn is persisted in place so later requests only append;
+    // late-system turns stay turn-local (decision 22).
     const turnStartInjected = mergeBlockingOutcomes(turnStart.outcomes).injectContext
-    appendOperatorInstruction(
-      messages,
-      [turnStartInjected, submitInjectContext],
-      operatorInstructionPlacement(model),
-    )
+    appendOperatorInstruction(messages, [turnStartInjected, submitInjectContext], placement)
 
-    // Deterministic pre-invocation (docs/plans/custom-subagents.md, decision 2).
-    // The user named an agent, so it runs — before the parent's first LLM call,
-    // not because the parent chose to call a tool. Three evals against a real
-    // model showed a turn directive is not enough: asked to delegate, the model
-    // answered directly instead. Running it here makes `/name` mean what it says
-    // whatever model the thread is on.
-    //
-    // The card is synthesized rather than model-issued: a `task` tool call the
-    // subagent stream attaches to, so the timeline renders exactly as it would
-    // for any other subagent, with the agent's own steps inside it.
+    // An explicit /name turn runs the named worker and returns its report.
+    // Instructions alone did not prevent parents from repeating the task, and
+    // tool-free parents still emitted pretend tool calls in real-model evals.
+    // No parent inference is needed to relay the report (custom-subagents.md, D2).
     if (invokedAgent !== undefined) {
-      const agent = getAgent(invokedAgent)
-      if (agent) {
-        const agentToolCallId = randomUUID()
-        // Use the provider-bound, redacted form. `userTextForSteering` is raw by
-        // design for local hooks and must never become a second outbound path.
-        const agentTask = customAgentInvocationTask(outboundPrompt)
-        sendChunk({
-          type: 'tool_call',
-          toolCall: {
-            id: agentToolCallId,
-            name: 'task',
-            args: { subagent_type: invokedAgent, prompt: agentTask },
-          },
-        })
-        let report: string
-        let reportIsError = false
-        try {
-          report = await runCustomAgent(
-            {
-              parentToolCallId: agentToolCallId,
-              parentGoal,
-              provider,
-              parentModel: model,
-              registry,
-              contextWindow,
-              toolSchemaReserve,
-              onChunk: sendChunk,
+      const agentToolCallId = randomUUID()
+      // Keep the same redaction boundary as every outbound provider request.
+      const agentTask = customAgentInvocationTask(outboundPrompt)
+      sendChunk({
+        type: 'tool_call',
+        toolCall: {
+          id: agentToolCallId,
+          name: 'task',
+          args: { subagent_type: invokedAgent, prompt: agentTask },
+        },
+      })
+      let report: string
+      let reportIsError = false
+      const workerProgress = { started: false }
+      try {
+        const agent = getAgent(invokedAgent)
+        if (!agent) throw new Error('The agent definition is no longer available.')
+        report = await runCustomAgent(
+          {
+            parentToolCallId: agentToolCallId,
+            parentGoal,
+            provider,
+            parentModel: model,
+            registry,
+            contextWindow,
+            toolSchemaReserve,
+            operatorContext: [turnStartInjected, submitInjectContext].filter(Boolean).join('\n\n'),
+            onChunk: (chunk) => {
+              if (chunk.type === 'subagent_start') workerProgress.started = true
+              sendChunk(chunk)
             },
-            agent,
-            agentTask,
-            controller.signal,
-          )
-        } catch (err) {
-          // The parent still answers: it is told the agent failed rather than
-          // being left to describe a report that never arrived.
-          report = `The "${invokedAgent}" agent did not finish: ${errorMessage(err)}`
-          reportIsError = true
-        }
-        sendChunk({
-          type: 'tool_result',
-          toolCallId: agentToolCallId,
-          result: report,
-          isError: reportIsError,
-        })
-        appendOperatorInstruction(
-          messages,
-          [buildAgentReportBlock(invokedAgent, report)],
-          operatorInstructionPlacement(model),
+          },
+          agent,
+          agentTask,
+          controller.signal,
         )
+      } catch (err) {
+        report = `The "${invokedAgent}" agent did not finish: ${errorMessage(err)}`
+        reportIsError = true
+        const timedOut = isAgentRunTimeoutAbort(controller.signal)
+        recordTurnFailure(err, {
+          source: hookHaltStopReason
+            ? 'hook'
+            : timedOut
+              ? 'host'
+              : controller.signal.aborted
+                ? 'user'
+                : workerProgress.started
+                  ? 'provider'
+                  : 'host',
+          ...(timedOut
+            ? { stopReason: 'timeout' }
+            : controller.signal.aborted
+              ? { stopReason: 'cancelled' }
+              : {}),
+          ...(hookHaltStopReason ? { rawStopReason: hookHaltStopReason } : {}),
+        })
       }
+      sendChunk({
+        type: 'tool_result',
+        toolCallId: agentToolCallId,
+        result: report,
+        isError: reportIsError,
+      })
+      const response = reportIsError ? report : `Agent ${invokedAgent} reports:\n\n${report}`
+      sendChunk({ type: 'text', text: response })
+      trimmed.push({ role: 'assistant', content: buildAgentReportHistory(invokedAgent, report) })
+      checkpointHistory()
+      sendChunk(continuationBudgetChunk(budgetLedger.used(turnTreeId), turnTreeId))
+      const stopReason = isAgentRunTimeoutAbort(controller.signal)
+        ? 'timeout'
+        : controller.signal.aborted
+          ? 'cancelled'
+          : reportIsError
+            ? 'error'
+            : undefined
+      sendChunk(
+        withHookHaltStopReason(
+          { type: 'done', ...(stopReason ? { stopReason } : {}) },
+          hookHaltStopReason,
+        ),
+      )
+      return resultWithOutcome({
+        usage: { inputTokens: 0, outputTokens: 0 },
+        messages: persistableHistory(),
+      })
     }
 
     const prepared = prepareAgentHistory(
@@ -2150,7 +2336,7 @@ async function runAgentWithInlineCanvas(
       sendChunk({ type: 'done' })
       return resultWithOutcome({
         usage: { inputTokens: 0, outputTokens: 0 },
-        messages: trimmed.filter((m) => m.role !== 'system' && m.role !== 'developer'),
+        messages: persistableHistory(),
       })
     }
 
@@ -2232,7 +2418,7 @@ async function runAgentWithInlineCanvas(
               outputTokens += worker.usage.outputTokens
               sendChunk({
                 type: 'usage',
-                model: subagentUsageModel,
+                model: exploreUsageModel,
                 inputTokens: worker.usage.inputTokens,
                 outputTokens: worker.usage.outputTokens,
               })
@@ -2336,19 +2522,24 @@ async function runAgentWithInlineCanvas(
             }
             pendingNestedInstructionNotices.push(...activation.injectedNames)
             if (activation.block) {
+              parentInstructionDelivery.requireDelivery(activation.block)
               const leadingSystem = trimmed.find((message) => message.role === 'system')
               if (leadingSystem?.role === 'system') {
                 leadingSystem.content += `\n\n---\n\n${activation.block}`
               }
-              // An edit must not land before the newly applicable rules have
-              // reached the model. Reads can proceed: their result and the new
-              // leading-system block arrive together before the next step.
-              if (isEditTool(name)) {
-                return (
-                  'Edit deferred because this path activated nested AGENTS.md instructions. ' +
-                  'Review the newly loaded workspace instructions, then retry the same edit.'
-                )
-              }
+            }
+          }
+          // All edits from this response wait, including one whose path was
+          // already marked active by an earlier tool call, or that no nested
+          // scope covers at all. Reads can proceed. `deferred` keeps the card
+          // from reading as a completed edit.
+          if (isEditTool(name) && parentInstructionDelivery.hasPendingInstructions) {
+            return {
+              result:
+                'Edit deferred because newly activated nested AGENTS.md instructions had not ' +
+                'reached you yet. Review the newly loaded workspace instructions, then retry ' +
+                'the same edit.',
+              deferred: true,
             }
           }
           if (isEditTool(name)) turnChangedFiles = true
@@ -2364,7 +2555,7 @@ async function runAgentWithInlineCanvas(
                 contextWindow: subagentRoute?.contextWindow ?? contextWindow,
                 toolSchemaReserve: subagentRoute?.toolSchemaReserve ?? toolSchemaReserve,
                 onChunk: sendChunk,
-                usageModel: subagentUsageModel,
+                usageModel: exploreUsageModel,
                 localFallback: subagentLocalFallback,
               },
               () => registry.execute(name, args, signal),
@@ -2382,7 +2573,7 @@ async function runAgentWithInlineCanvas(
                 contextWindow: subagentRoute?.contextWindow ?? contextWindow,
                 toolSchemaReserve: subagentRoute?.toolSchemaReserve ?? toolSchemaReserve,
                 onChunk: sendChunk,
-                usageModel: subagentUsageModel,
+                usageModel: exploreUsageModel,
                 localFallback: subagentLocalFallback,
               },
               () => registry.execute(name, args, signal),
@@ -2654,15 +2845,58 @@ async function runAgentWithInlineCanvas(
           }
         }
 
-        // Subagent usage is scoped to this run's loop so a concurrent thread
-        // cannot reset or collect it; the fold below reads the same scope.
-        await runWithSubagentUsageScope(() =>
-          runWithAgentRunReadonly(readonlyMode, async () => {
-            await runWithAgentRunReadFileLimits(runReadLimits, async () => {
-              await runWithAgentRunExploreMode(subagentsEnabled, async () => {
+        await runWithAgentRunReadonly(readonlyMode, async () => {
+          await runWithAgentRunReadFileLimits(runReadLimits, async () => {
+            await runWithAgentRunExploreMode(subagentsEnabled, async () => {
+              const commitSteering = options?.onSteeringCheckpoint
+              const steering =
+                runContext && explicitTurnTreeId && commitSteering
+                  ? new NativeSteeringSession(
+                      runContext.projectId,
+                      threadId,
+                      turnTreeId,
+                      model,
+                      controller.signal,
+                    )
+                  : null
+              const unbindSteering = steering ? bindNativeSteering(steering) : null
+              if (steering) sendChunk({ type: 'steering_ready', runId: steering.runId })
+              try {
                 await runAgentLoop({
-                  provider,
+                  provider: parentInstructionDelivery.provider,
                   messages: trimmed,
+                  ...(steering && commitSteering
+                    ? {
+                        beforeStep: (): Promise<void> =>
+                          steering.drain(
+                            trimmed,
+                            () => commitSteering(persistableHistory()),
+                            (item, text): void => {
+                              sendChunk({
+                                type: 'steering_applied',
+                                messageId: item.messageId,
+                                text,
+                                promptRepresentation: 'canonical-provider',
+                              })
+                            },
+                            (text) =>
+                              prepareNativeSteeringNote(text, {
+                                submit: (note) => runBeforeSubmitPrompt(threadId, note),
+                                redact: (note) => redactUserContent(threadId, note),
+                                signal: controller.signal,
+                                inject: (context) =>
+                                  appendOperatorInstruction(
+                                    trimmed,
+                                    [context],
+                                    operatorInstructionPlacement(model),
+                                  ),
+                                notice: (notice) => {
+                                  sendChunk({ type: 'text', text: notice })
+                                },
+                              }),
+                          ),
+                      }
+                    : {}),
                   tools: parentLoopTools,
                   usageModel: model,
                   maxLlmCalls: options?.maxLlmCalls ?? DEFAULT_MAX_LLM_CALLS,
@@ -2736,35 +2970,20 @@ async function runAgentWithInlineCanvas(
                     }
                   },
                 })
-                // A loop that stopped on a tool step (step cap, abort) still owes
-                // the notice for what that step activated.
-                flushNestedInstructionNotices()
-
-                const subUsage = getAccumulatedSubagentUsage()
-                if (subUsage.inputTokens || subUsage.outputTokens) {
-                  inputTokens += subUsage.inputTokens
-                  outputTokens += subUsage.outputTokens
-                  sendChunk({
-                    type: 'usage',
-                    model: subagentUsageModel,
-                    subagentUsage: true,
-                    inputTokens: subUsage.inputTokens,
-                    outputTokens: subUsage.outputTokens,
-                    ...(subUsage.cacheReadTokens !== undefined
-                      ? { cacheReadTokens: subUsage.cacheReadTokens }
-                      : {}),
-                    ...(subUsage.cacheCreationTokens !== undefined
-                      ? { cacheCreationTokens: subUsage.cacheCreationTokens }
-                      : {}),
-                  })
-                }
-              })
+              } finally {
+                unbindSteering?.()
+                if (steering) sendChunk({ type: 'steering_ready', runId: null })
+                await steering?.close()
+              }
+              // A loop that stopped on a tool step (step cap, abort) still owes
+              // the notice for what that step activated.
+              flushNestedInstructionNotices()
             })
-          }),
-        )
+          })
+        })
 
         const parentContinuationBase: RunParentContinuationOptions = {
-          provider,
+          provider: parentInstructionDelivery.provider,
           messages: trimmed,
           tools: parentLoopTools,
           contextWindow,
@@ -2817,6 +3036,7 @@ async function runAgentWithInlineCanvas(
         // A long-task wake skips it: those turns would spend the wake chain's shared
         // budget and nudge the agent to cancel items the next wake will resume.
         if (
+          loopStopReason !== 'timeout' &&
           !isPlanningRun() &&
           !options?.longTaskWake &&
           getAgentRunTodos().length > 0 &&
@@ -2824,7 +3044,23 @@ async function runAgentWithInlineCanvas(
         ) {
           await runWithAgentRunReadFileLimits(runReadLimits, async () => {
             await runWithAgentRunExploreMode(subagentsEnabled, async () => {
-              await runPreReviewTodoGate(parentContinuationBase)
+              await runPreReviewTodoGate({
+                ...parentContinuationBase,
+                onChunk: (chunk): void => {
+                  // This gate reconciles the already-open primary plan. A
+                  // successful unrelated review fix cannot prove it complete.
+                  if (
+                    chunk.type === 'done' &&
+                    loopStopReason === 'max_steps' &&
+                    chunk.stopReason === undefined &&
+                    !controller.signal.aborted &&
+                    !hasOpenTodos(getAgentRunTodos())
+                  ) {
+                    loopStopReason = undefined
+                  }
+                  parentContinuationBase.onChunk(chunk)
+                },
+              })
             })
           })
         }
@@ -2848,7 +3084,11 @@ async function runAgentWithInlineCanvas(
         // fine-grained `postTurnReviewMinChangedLines` threshold stays a top-level
         // setting (orthogonal to enablement) and is read below.
 
-        if (turnChangedFiles && getDefaultPluginRegistry().isEnabled(POST_TURN_REVIEW_PLUGIN_ID)) {
+        if (
+          loopStopReason !== 'timeout' &&
+          turnChangedFiles &&
+          getDefaultPluginRegistry().isEnabled(POST_TURN_REVIEW_PLUGIN_ID)
+        ) {
           const reviewRoute = await buildReviewRoute()
           const reviewProvider = reviewRoute?.provider ?? provider
           const reviewUsageModel = reviewRoute?.usageModel ?? model
@@ -3038,7 +3278,9 @@ async function runAgentWithInlineCanvas(
         const summary = continuationBudgetExhaustedSummary(getAgentRunTodos(), continuationGrants, {
           remaining: continuationBudget.remaining(),
           aborted: controller.signal.aborted,
-          failed: loopStopReason !== undefined,
+          // A finite step/call stop still owes the deterministic plan/grant
+          // summary; only independent failures suppress that explanation.
+          failed: loopStopReason !== undefined && loopStopReason !== 'max_steps',
         })
         if (summary !== null) {
           const separatedSummary = `\n\n${summary}`
@@ -3106,9 +3348,21 @@ async function runAgentWithInlineCanvas(
 }
 
 export function abortAgent(threadId: string, reason?: 'send_now'): void {
+  if (reason !== 'send_now') {
+    shellReplayLeaseStore.revokeThread(threadId)
+    discardApprovalsForThread(threadId, 'stopped')
+  }
   abortMap.get(threadId)?.abort(reason)
   // A turn the coding agent resumed on its own has no entry above.
-  cancelAgentInitiatedAcpTurn(threadId)
+  cancelAgentInitiatedAcpTurn(threadId, reason === 'send_now' ? 'send-now' : 'stopped')
+}
+
+/** Fence new turns and interrupt existing work before command cleanup can settle tools. */
+export function stopAllAgentRuns(): void {
+  shuttingDown = true
+  shellReplayLeaseStore.clear()
+  for (const controller of abortMap.values()) controller.abort()
+  cancelAllAgentInitiatedAcpTurns()
 }
 
 const mobileRunIds = new WeakMap<AbortController, string>()
@@ -3125,9 +3379,19 @@ export function mobileRunId(threadId: string): string | null {
   return id
 }
 
+let mobileRunStopper: ((threadId: string) => void) | null = null
+
+/**
+ * How a phone's Stop ends a turn. A turn host sets its own, so the Stop ends
+ * a host turn as the app's Stop does (a staged edit waiting included).
+ */
+export function setMobileRunStopper(next: ((threadId: string) => void) | null): void {
+  mobileRunStopper = next
+}
+
 export function stopMobileRun(threadId: string, runId: string): boolean {
   if (mobileRunId(threadId) !== runId) return false
-  abortAgent(threadId)
+  ;(mobileRunStopper ?? abortAgent)(threadId)
   return true
 }
 
@@ -3152,6 +3416,7 @@ function beginRetryRun(threadId: string): {
   controller: AbortController
   runAbort: ReturnType<typeof createAgentRunAbortScheduler>
 } | null {
+  assertAgentAdmissionOpen()
   if (abortMap.has(threadId)) return null
   const controller = new AbortController()
   abortMap.set(threadId, controller)
@@ -3286,5 +3551,39 @@ export async function runReviewForThread(
     clearActiveRunThread(threadId)
     abortMap.delete(threadId)
     sendChunk({ type: 'done' })
+  }
+}
+
+/**
+ * The instructions block of the thread's named profile, read from Settings now.
+ * The profile comes from the payload when the renderer dispatched the turn, and
+ * from the thread itself otherwise, so turns main starts on its own (CI and
+ * long-task wakes, background completions) keep the profile too.
+ */
+export async function turnProfileInstructions(
+  threadId: string,
+  options: RunAgentOptions | undefined,
+): Promise<string> {
+  const context = getThreadExecutionContext()
+  const profileId =
+    options?.profileId ??
+    (context
+      ? (await getThreadMeta(context.projectId, threadId).catch(() => null))?.profileId
+      : undefined)
+  if (profileId === undefined) return ''
+  return agentProfilePromptBlock(
+    findAgentProfile(getSetting<AgentProfile[]>(AGENT_PROFILES_SETTING, []), profileId),
+  )
+}
+
+/** A Copse-managed ACP turn's guidance with the profile's instructions after Copse's own. */
+export function withProfileGuidance(
+  copseGuidance: (bridgeToolNames: readonly string[]) => Promise<string | undefined>,
+  profileBlock: string,
+): (bridgeToolNames: readonly string[]) => Promise<string | undefined> {
+  if (!profileBlock) return copseGuidance
+  return async (bridgeToolNames) => {
+    const copse = await copseGuidance(bridgeToolNames)
+    return copse ? `${copse}\n\n${profileBlock}` : profileBlock
   }
 }

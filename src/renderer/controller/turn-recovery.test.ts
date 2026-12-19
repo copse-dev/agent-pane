@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { parseAgentRunPayload } from '@copse/agent/parse-agent-run-payload.ts'
-import type { TurnOutcome } from '@shared/types'
+import type { ProtectedHumanTurnDisplay, TurnOutcome } from '@shared/types'
 import { createStore } from '@shared/store/store.ts'
 import {
   addMessage,
+  addToolCall,
   createThread,
   getThreadById,
   setMessageTurnOutcome,
@@ -39,19 +40,29 @@ function outcome(
 function setup(): {
   store: ReturnType<typeof createStore>
   api: ApiClient
-  runs: Array<{ projectId: string; threadId: string; payload: string }>
+  runs: Array<{
+    projectId: string
+    threadId: string
+    payload: string
+    display: ProtectedHumanTurnDisplay | undefined
+  }>
   selections: Array<{ threadId: string; from: string | undefined; to: string }>
 } {
   const store = createStore({ activeProjectId: 'project-1' })
-  const runs: Array<{ projectId: string; threadId: string; payload: string }> = []
+  const runs: Array<{
+    projectId: string
+    threadId: string
+    payload: string
+    display: ProtectedHumanTurnDisplay | undefined
+  }> = []
   const selections: Array<{ threadId: string; from: string | undefined; to: string }> = []
   const base = createFakeApi()
   const api: ApiClient = {
     ...base,
     agent: {
       ...base.agent,
-      run: (projectId, threadId, payload) => {
-        runs.push({ projectId, threadId, payload })
+      run: (projectId, threadId, payload, _delegation, display) => {
+        runs.push({ projectId, threadId, payload, display })
         return Promise.resolve()
       },
     },
@@ -86,6 +97,144 @@ function addFinishedAssistant(
 }
 
 describe('explicit failed-turn recovery', () => {
+  for (const interrupted of [false, true]) {
+    it(`does not retry an explicit worker through the parent after ${interrupted ? 'restart' : 'failure'}`, () => {
+      const { store, api, runs } = setup()
+      const threadId = createThread(store)
+      addMessage(store, threadId, 'user', 'Read it')
+      const workerId = addMessage(store, threadId, 'assistant', '')
+      const failedId = interrupted
+        ? addMessage(store, threadId, 'assistant', 'Worker started')
+        : addFinishedAssistant(
+            store,
+            threadId,
+            'Worker failed',
+            outcome('failed', 'local', 'model-a'),
+          )
+      addToolCall(store, workerId, {
+        id: 'explicit-worker',
+        name: 'task',
+        args: { subagent_type: 'reader', prompt: 'Read it' },
+        status: 'error',
+        result: 'Worker failed',
+      })
+      if (interrupted) {
+        store.setState({
+          threads: store
+            .getState()
+            .threads.map((thread) =>
+              thread.id === threadId ? { ...thread, interruptedTurnAt: Date.now() } : thread,
+            ),
+        })
+      }
+      assert.equal(turnRecoveryForMessage(getThreadById(store, threadId), failedId), null)
+      assert.equal(
+        recoverFailedTurn(store, api, 'project-1', threadId, failedId, 'current-model'),
+        false,
+      )
+      assert.equal(runs.length, 0)
+    })
+  }
+
+  it('still offers recovery for a parent that delegated through a worker batch', () => {
+    const { store } = setup()
+    const threadId = createThread(store)
+    const failedId = addFinishedAssistant(
+      store,
+      threadId,
+      'Parent failed',
+      outcome('failed', 'local', 'model-a'),
+    )
+    addToolCall(store, failedId, {
+      id: 'batch',
+      name: 'run_readonly_workers',
+      args: { workers: [] },
+      status: 'done',
+      result: 'Worker report',
+    })
+    addToolCall(store, failedId, {
+      id: 'child',
+      name: 'task',
+      args: { subagent_type: 'reader' },
+      status: 'done',
+      result: 'Worker report',
+    })
+    assert.deepEqual(turnRecoveryForMessage(getThreadById(store, threadId), failedId), {})
+  })
+
+  it('retains recovery after an external agent dispatched its own task', () => {
+    const { store, api, runs } = setup()
+    const threadId = createThread(store)
+    addMessage(store, threadId, 'user', 'Read it')
+    const workerId = addMessage(store, threadId, 'assistant', '')
+    addToolCall(store, workerId, {
+      id: 'external-worker',
+      name: 'task',
+      kind: 'think',
+      title: 'Read the file',
+      programmaticName: 'task',
+      args: { subagent_type: 'Explore', prompt: 'Read it' },
+      status: 'done',
+      result: 'Worker report',
+    })
+    const failedId = addFinishedAssistant(
+      store,
+      threadId,
+      'Parent failed after delegation',
+      outcome('failed', 'acp', 'acp:fixture'),
+    )
+    assert.deepEqual(turnRecoveryForMessage(getThreadById(store, threadId), failedId), {})
+    assert.equal(
+      recoverFailedTurn(store, api, 'project-1', threadId, failedId, 'current-model'),
+      true,
+    )
+    assert.equal(runs.length, 1)
+    assert.ok(runs[0])
+    assert.equal(parseAgentRunPayload(runs[0].payload).invokedAgent, undefined)
+  })
+
+  for (const reason of ['max_steps', 'timeout'] as const) {
+    it(`continues a ${reason} checkpoint with a new human allowance and the current model`, () => {
+      const { store, api, runs, selections } = setup()
+      const threadId = createThread(store)
+      const failedId = addFinishedAssistant(store, threadId, 'Fifty migration phases are saved.', {
+        ...outcome('failed', 'local', 'model-a', 'host'),
+        stopReason: reason,
+      })
+      store.setState({
+        threads: store
+          .getState()
+          .threads.map((thread) =>
+            thread.id === threadId
+              ? { ...thread, currentEpoch: 'exhausted-human-turn', continuationUsed: 5 }
+              : thread,
+          ),
+      })
+      assert.deepEqual(turnRecoveryForMessage(getThreadById(store, threadId), failedId), {
+        limitReason: reason,
+      })
+      assert.equal(runs.length, 0)
+      assert.equal(
+        recoverFailedTurn(store, api, 'project-1', threadId, failedId, 'current-model'),
+        true,
+      )
+      const thread = getThreadById(store, threadId)
+      assert.ok(thread)
+      assert.equal(thread.continuationUsed, 0)
+      assert.notEqual(thread.currentEpoch, 'exhausted-human-turn')
+      assert.equal(runs.length, 1)
+      assert.equal(selections.length, 0)
+      assert.equal(
+        parseAgentRunPayload(runs[0]?.payload ?? '').userContent,
+        INTERRUPTED_TURN_CONTINUATION,
+      )
+      assert.equal(
+        thread.messages.find((message) => message.id === failedId)?.content,
+        'Fifty migration phases are saved.',
+      )
+    })
+  }
+
   it('offers an interrupted restart before any assistant output and continues only on click', () => {
     const { store, api, runs } = setup()
     const threadId = createThread(store)
@@ -170,6 +319,12 @@ describe('explicit failed-turn recovery', () => {
       parseAgentRunPayload(runs[0]?.payload ?? '').userContent,
       INTERRUPTED_TURN_CONTINUATION,
     )
+    const continuation = thread.messages.at(-1)
+    assert.ok(continuation)
+    assert.deepEqual(runs[0]?.display, {
+      messageId: continuation.id,
+      snapshot: { content: INTERRUPTED_TURN_CONTINUATION },
+    })
   })
 
   it('offers the most recent earlier completed model for provider failures across executors', () => {

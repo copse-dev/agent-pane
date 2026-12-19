@@ -166,8 +166,7 @@ describe('portrait panel controls row', () => {
     const labeled = [
       { label: 'Toggle right panel', text: 'Panel' },
       { label: 'Open terminal', text: 'Terminal' },
-      { label: 'Open changes', text: 'Changes' },
-      { label: 'Open pull requests', text: 'PRs' },
+      { label: 'Open review', text: 'Review' },
       { label: 'Open memories', text: 'Memories' },
       { label: 'Open roadmap', text: 'Roadmap' },
       { label: 'Open browser', text: 'Browser' },
@@ -328,7 +327,7 @@ describe('portrait panel controls row', () => {
     )
 
     // Opening Changes from the bottom row stacks it below chat and keeps the row.
-    await portraitBar.$('.titlebar-text-btn[aria-label="Open changes"]').click()
+    await portraitBar.$('.titlebar-text-btn[aria-label="Open review"]').click()
     await $('#pane-files').waitForDisplayed({ timeout: 10_000 })
     await browser.waitUntil(
       async () =>
@@ -337,7 +336,7 @@ describe('portrait panel controls row', () => {
         ),
       { timeout: 5_000, timeoutMsg: 'expected stacked right-panel layout after opening Changes' },
     )
-    await expect(portraitBar.$('.titlebar-text-btn[aria-label="Open changes"]')).toHaveElementClass(
+    await expect(portraitBar.$('.titlebar-text-btn[aria-label="Open review"]')).toHaveElementClass(
       'active',
     )
 
@@ -392,16 +391,21 @@ describe('portrait panel controls row', () => {
     expect(stacked.seamHitTargetId).toBe('resizer-files')
 
     await prepareE2eScreenshot({ width: PORTRAIT_WIDTH, height: PORTRAIT_HEIGHT })
-    // The pane mounts empty, then shows "Loading changes…" until its first git
-    // status lands. Wait for the loaded list itself: an absent loading label
-    // alone also matches the instant before the pane has rendered anything.
+    // The pane mounts empty, then shows a loading row ("Loading changes…", then
+    // "Checking committed changes…") until git status and committed changes both
+    // land; the detail pane's matching status clears in the same render. Every
+    // such row is a `.pane-loading`, so match the class, not a label. Count only
+    // rendered rows: the hidden PR list in #pane-files holds its own until PRs
+    // mode opens. Also wait for the list itself: no loading row alone also
+    // matches the instant before the pane has rendered anything.
     await browser.waitUntil(
       () =>
         browser.execute(() => {
           const list =
             document.querySelector('#git-changes-host .git-changes-list')?.textContent ?? ''
-          const pane = document.getElementById('pane-files')?.textContent ?? ''
-          return list.trim() !== '' && !pane.includes('Loading changes')
+          const loadingRows = document.querySelectorAll('#pane-files .pane-loading')
+          const loading = [...loadingRows].some((row) => row.getClientRects().length > 0)
+          return list.trim() !== '' && !loading
         }),
       { timeout: 15_000, timeoutMsg: 'the Changes pane never finished loading' },
     )

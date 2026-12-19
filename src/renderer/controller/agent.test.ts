@@ -66,6 +66,7 @@ function setup(
   messages: (id?: string) => Message[]
   gitBranchChanged: number[]
   finishedAlerts: Array<{ threadId: string; title: string }>
+  attachCalls: Array<[projectId: string, threadIds: string[]]>
   showDiff: (
     projectId: string,
     threadId: string,
@@ -102,6 +103,7 @@ function setup(
   const messageDone: string[] = []
   const gitBranchChanged: number[] = []
   const finishedAlerts: Array<{ threadId: string; title: string }> = []
+  const attachCalls: Array<[projectId: string, threadIds: string[]]> = []
   store.on('message_done', (id) => messageDone.push(id))
   store.on('git_branch_changed', () => gitBranchChanged.push(1))
 
@@ -116,6 +118,9 @@ function setup(
           return () => {}
         },
         run: async (): Promise<void> => {},
+        attachTranscripts: async (projectId: string, threadIds: string[]): Promise<void> => {
+          attachCalls.push([projectId, threadIds])
+        },
         onChunk: (h: (threadId: string, chunk: StreamChunk, stamp?: TranscriptStamp) => void) => {
           chunkHandler = h
           return (): void => {}
@@ -239,6 +244,7 @@ function setup(
     messages,
     gitBranchChanged,
     finishedAlerts,
+    attachCalls,
     showDiff,
     queueDiffs,
   }
@@ -319,6 +325,120 @@ test('a queue-only diff update does not open Changes or construct an editor surf
   assert.equal(store.getState().filesPaneOpen, false)
   assert.equal(store.getState().rightPanelMode, 'browser')
   assert.deepEqual(store.getState().stagedDiffs, [{ path: 'a.ts', language: 'typescript' }])
+})
+
+test('a workspace switch from setState alone attaches the new project transcripts', () => {
+  const { store, attachCalls } = setup()
+  assert.deepEqual(attachCalls, [['project-1', ['t1']]])
+
+  store.setState({
+    activeProjectId: 'project-2',
+    workspaceRoot: '/repo/two',
+    threads: [thread('p2-a'), thread('p2-b')],
+    activeThreadId: 'p2-a',
+  })
+
+  assert.deepEqual(attachCalls, [
+    ['project-1', ['t1']],
+    ['project-2', ['p2-a', 'p2-b']],
+  ])
+})
+
+test('attaches only the threads whose window copy can be behind main', () => {
+  // A cold idle thread is drawn from the same disk state main holds. Attaching
+  // it made main read its whole transcript and push it back, for every thread
+  // in the project, on each attach.
+  const cold = (id: string): Thread => ({ ...thread(id), status: 'idle', messagesLoaded: false })
+  const { store, attachCalls } = setup(
+    [
+      cold('cold'),
+      { ...cold('running'), status: 'running' },
+      { ...cold('loaded'), messagesLoaded: true },
+      { ...cold('interrupted'), interruptedTurnAt: 5 },
+      {
+        ...cold('queued'),
+        pendingMessages: [
+          { messageId: 'held', createdAt: 1, payload: { content: 'Wait for review' } },
+        ],
+      },
+    ],
+    'loaded',
+  )
+  assert.deepEqual(attachCalls, [['project-1', ['running', 'loaded', 'interrupted', 'queued']]])
+
+  store.setState({
+    activeProjectId: 'project-2',
+    // A thread created in this window has no `messagesLoaded`: it is all here.
+    threads: [cold('p2-cold'), { ...thread('p2-new'), status: 'idle' }],
+    activeThreadId: 'p2-new',
+  })
+  assert.deepEqual(attachCalls.at(-1), ['project-2', ['p2-new']])
+})
+
+test('a late command update lands on a thread read from disk after attaching', () => {
+  // Attach lists only threads that can be behind main, so a thread opened from
+  // disk later is not attached. A background command can still exit after its
+  // turn ended; main writes that and forwards it stamped with no messages.
+  const { store, send, attachCalls } = setup([
+    { ...thread('t1'), status: 'idle', messagesLoaded: false },
+  ])
+  assert.deepEqual(attachCalls, [['project-1', []]])
+  const started = {
+    state: 'running' as const,
+    since: 1,
+    launched: true,
+    backgroundTaskId: 'task-1',
+  }
+  store.setState({
+    threads: [
+      {
+        ...requireThread(store, 't1'),
+        messagesLoaded: true,
+        messages: [
+          {
+            id: 'a1',
+            role: 'assistant',
+            content: '',
+            createdAt: 1,
+            toolCalls: [
+              {
+                id: 'bg',
+                name: 'run_background',
+                args: {},
+                status: 'done',
+                result: 'started',
+                commandPhase: started,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  send(
+    {
+      type: 'tool_call_update',
+      toolCallId: 'bg',
+      commandPhase: { ...started, state: 'exited', since: 2, exitCode: 0 },
+    },
+    't1',
+    { messageIds: [] },
+  )
+  assert.equal(requireThread(store, 't1').messages[0]?.toolCalls[0]?.commandPhase?.state, 'exited')
+})
+
+test('turn output still waits for attachment on a thread read from disk', () => {
+  // Only a command's stage reaches an unattached thread. A turn's own chunks
+  // also name no messages when they patch one, but they follow that turn's
+  // snapshot, so one arriving first is a missed prefix and must not draw.
+  const { store, send } = setup([{ ...thread('t1'), status: 'idle', messagesLoaded: false }])
+  const prompt: Message = { id: 'u1', role: 'user', content: 'Hi', createdAt: 1, toolCalls: [] }
+  store.setState({
+    threads: [{ ...requireThread(store, 't1'), messagesLoaded: true, messages: [prompt] }],
+  })
+  send({ type: 'text', text: 'late' }, 't1', { messageIds: [] })
+  send({ type: 'tool_call_update', toolCallId: 'bg', status: 'done' }, 't1', { messageIds: [] })
+  assert.deepEqual(requireThread(store, 't1').messages, [prompt])
 })
 
 test('text chunks create one assistant message and accumulate tokens', () => {
@@ -1266,12 +1386,145 @@ test('a disk attachment cannot resurrect a run already marked interrupted by rec
   const recovered = { ...thread('t1'), status: 'idle' as const, interruptedTurnAt: 20 }
   const { store, snapshot, unsub } = setup([recovered])
   snapshot({
+    source: 'disk',
     projectId: 'project-1',
     thread: thread('t1'),
     checkpoint: { stream: null, pendingTurn: null },
   })
   assert.equal(requireThread(store, 't1').status, 'idle')
   assert.equal(requireThread(store, 't1').interruptedTurnAt, 20)
+  unsub()
+})
+
+for (const source of ['disk', 'runtime'] as const) {
+  for (const status of ['idle', 'error'] as const) {
+    test(`a completed ${status} ${source} attachment clears an earlier interruption`, () => {
+      const recovered = { ...thread('t1'), status: 'idle' as const, interruptedTurnAt: 20 }
+      const { store, snapshot, unsub } = setup([recovered])
+      snapshot({
+        source,
+        projectId: 'project-1',
+        thread: { ...thread('t1'), status },
+        checkpoint: { stream: null, pendingTurn: null },
+      })
+      assert.equal(requireThread(store, 't1').status, status)
+      assert.equal(requireThread(store, 't1').interruptedTurnAt, undefined)
+      unsub()
+    })
+  }
+}
+
+test('a stale running attachment cannot restore an interruption beside a locally held queue', () => {
+  const initial: Thread = {
+    ...thread('t1'),
+    status: 'idle',
+    pendingMessages: [
+      {
+        messageId: 'held',
+        createdAt: 1,
+        autoDispatch: false,
+        payload: { content: 'Wait for review' },
+      },
+    ],
+  }
+  const { store, snapshot, unsub } = setup([initial])
+  snapshot({
+    source: 'disk',
+    projectId: 'project-1',
+    thread: { ...thread('t1'), interruptedTurnAt: 20 },
+    checkpoint: { stream: null, pendingTurn: null },
+  })
+  assert.equal(requireThread(store, 't1').status, 'idle')
+  assert.equal(requireThread(store, 't1').interruptedTurnAt, undefined)
+  assert.deepEqual(requireThread(store, 't1').pendingMessages, initial.pendingMessages)
+  unsub()
+})
+
+for (const status of ['idle', 'error'] as const) {
+  test(`a disk attachment adopts a newer ${status} completion beside an existing held queue`, () => {
+    const initial: Thread = {
+      ...thread('t1'),
+      pendingMessages: [
+        {
+          messageId: 'held',
+          createdAt: 1,
+          autoDispatch: false,
+          payload: { content: 'Wait for review' },
+        },
+      ],
+    }
+    const { store, snapshot, unsub } = setup([initial])
+    snapshot({
+      source: 'disk',
+      projectId: 'project-1',
+      thread: { ...initial, status, usage: { inputTokens: 75, outputTokens: 20 } },
+      checkpoint: { stream: null, pendingTurn: null },
+    })
+    const restored = requireThread(store, 't1')
+    assert.equal(restored.status, status)
+    assert.deepEqual(restored.usage, { inputTokens: 75, outputTokens: 20 })
+    assert.deepEqual(restored.pendingMessages, initial.pendingMessages)
+    unsub()
+  })
+}
+
+test('a live runtime seed supersedes a held idle status before its first stream chunk', () => {
+  const initial: Thread = {
+    ...thread('t1'),
+    status: 'idle',
+    pendingMessages: [
+      {
+        messageId: 'held',
+        createdAt: 1,
+        autoDispatch: false,
+        payload: { content: 'Wait for review' },
+      },
+    ],
+  }
+  const { store, snapshot, unsub } = setup([initial])
+  snapshot({
+    source: 'runtime',
+    projectId: 'project-1',
+    thread: { ...initial, status: 'running' },
+    checkpoint: { stream: null, pendingTurn: null },
+  })
+  assert.equal(requireThread(store, 't1').status, 'running')
+  unsub()
+})
+
+test('a runtime snapshot replaces or clears a stale local steering run id', () => {
+  const initial = { ...thread('t1'), nativeSteeringRunId: 'stale-run' }
+  const { store, snapshot, unsub } = setup([initial])
+  snapshot({
+    source: 'runtime',
+    projectId: 'project-1',
+    thread: { ...initial, nativeSteeringRunId: 'live-run' },
+    checkpoint: { stream: null, pendingTurn: null },
+  })
+  assert.equal(requireThread(store, 't1').nativeSteeringRunId, 'live-run')
+
+  const { nativeSteeringRunId: _endedRun, ...ended } = requireThread(store, 't1')
+  snapshot({
+    source: 'runtime',
+    projectId: 'project-1',
+    thread: ended,
+    checkpoint: { stream: null, pendingTurn: null },
+  })
+  assert.equal(requireThread(store, 't1').nativeSteeringRunId, undefined)
+  unsub()
+})
+
+test('a disk snapshot cannot clear a live runtime steering run id', () => {
+  const initial = { ...thread('t1'), nativeSteeringRunId: 'live-run' }
+  const { store, snapshot, unsub } = setup([initial])
+  const { nativeSteeringRunId: _runtimeOnly, ...disk } = initial
+  snapshot({
+    source: 'disk',
+    projectId: 'project-1',
+    thread: disk,
+    checkpoint: { stream: null, pendingTurn: null },
+  })
+  assert.equal(requireThread(store, 't1').nativeSteeringRunId, 'live-run')
   unsub()
 })
 
@@ -1283,6 +1536,7 @@ test('a fresh controller ignores missed-prefix chunks until a runtime checkpoint
   send({ type: 'text', text: 'missed while loading' }, 't1', { messageIds: [] })
   assert.equal(messages().length, 0)
   snapshot({
+    source: 'runtime',
     projectId: 'project-1',
     thread: structuredClone(requireThread(runtime, 't1')),
     checkpoint: reducer.checkpoint('t1'),
@@ -1298,6 +1552,7 @@ test('a fresh controller ignores missed-prefix chunks until a runtime checkpoint
 test('a stamped chunk draws with the message ids main wrote', () => {
   const { send, messages, snapshot } = setup()
   snapshot({
+    source: 'runtime',
     projectId: 'project-1',
     thread: thread('t1'),
     checkpoint: { stream: null, pendingTurn: null },
@@ -1330,6 +1585,7 @@ test('a turn seed preserves drained queue placement and window summaries', () =>
   const prompt: Message = { ...answer, id: 'follow-up', role: 'user', content: 'next question' }
   store.setState({ threads: [thread('t1', [answer, prompt])] })
   snapshot({
+    source: 'runtime',
     projectId: 'project-1',
     thread: thread('t1', [prompt, unlabeled]),
     checkpoint: { stream: null, pendingTurn: null },
@@ -1350,6 +1606,7 @@ test('a runtime prefix inserts missed messages before a local follow-up', () => 
   const prompt: Message = { ...answer, id: 'follow-up', role: 'user', content: 'next question' }
   store.setState({ threads: [thread('t1', [prompt])] })
   snapshot({
+    source: 'runtime',
     projectId: 'project-1',
     thread: thread('t1', [answer]),
     checkpoint: { stream: null, pendingTurn: null },

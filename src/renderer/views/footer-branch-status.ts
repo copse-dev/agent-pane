@@ -1,5 +1,6 @@
+import { clamp } from '@copse/std/clamp.ts'
 import { el, clear, on } from '../dom/helpers.ts'
-import { chevronDownIcon } from '../dom/icons.ts'
+import { chevronDownIcon, eyeIcon } from '../dom/icons.ts'
 import type { AppStore } from '@shared/store/store.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
 import type {
@@ -16,10 +17,23 @@ import {
 import { showErrorToast, showToast } from './toast.ts'
 import { getThreadById, isBlankThread } from '@shared/store/thread-helpers.ts'
 import { openBrowserUrl } from '../controller/panels.ts'
-import { getActiveThreadOwner, type ActiveThreadOwner } from '../controller/active-thread-owner.ts'
+import {
+  activeThreadOf,
+  getActiveThreadOwner,
+  sameThreadBesidesDraft,
+  type ActiveThreadOwner,
+} from '../controller/active-thread-owner.ts'
+import { selectActiveWorkspace } from '../controller/active-workspace.ts'
+import { isWorktreeDeferralPending } from '@shared/git/worktree-policy.ts'
 
 const COPIED_BRANCH_TOAST = 'Copied branch name'
 const COPY_FEEDBACK_MS = 1600
+const DEFERRED_NOTE_TEXT = 'Reading your checkout'
+// A write attempt alone does not allocate: a read-only shell command or an ACP
+// agent's own edit is refused. Only a request for write access or one of
+// Copse's writing tools does (deferred-thread-worktrees.md).
+const DEFERRED_NOTE_TITLE =
+  'This thread is reading your checkout and can’t change it. It gets its own worktree once it asks to make changes; until then, anything that tries to write here is refused.'
 let nextPickerId = 0
 
 type DetachedAttachment = Extract<ThreadWorktreeAttachment, { state: 'detached' }>
@@ -35,6 +49,13 @@ function detachedTitle(detached: DetachedAttachment): string {
   return detached.recovery
     ? `This checkout is detached from ${detached.branch} because a ${detached.recovery} stopped part-way. Continue it in a terminal for this thread; it puts the checkout back on the branch when it finishes.`
     : `This checkout is detached from ${detached.branch}. Your files are preserved. Reattach to put it back on the branch.`
+}
+
+type OnBaseBranchAttachment = Extract<ThreadWorktreeAttachment, { state: 'on-base-branch' }>
+
+/** No repair is offered here: the user checks the thread branch out themselves (#1882). */
+function onBaseBranchTitle(onBase: OnBaseBranchAttachment): string {
+  return `This checkout is on ${onBase.baseBranch}, its base branch, instead of ${onBase.branch}. Copse will not run in it, so no edit lands on ${onBase.baseBranch}. Your files are preserved. Check out ${onBase.branch} in this checkout to continue.`
 }
 
 /**
@@ -88,6 +109,10 @@ function isTrunkBranch(branch: string | null, defaultBranch: string | null): boo
   return defaultBranch != null && branch != null && branch === defaultBranch
 }
 
+const DETACHED_HEAD_LABEL = 'Detached HEAD'
+const DETACHED_START_TITLE =
+  'Start this thread from the checked-out commit (detached HEAD). Pick a branch to switch the checkout to it instead.'
+
 export function mountFooterBranchStatus(
   host: HTMLElement,
   store: AppStore,
@@ -136,7 +161,16 @@ export function mountFooterBranchStatus(
     'aria-label': 'Branches',
   })
   menu.append(filterInput, list)
-  wrap.append(trigger, reattachButton, menu)
+  // A deferred worktree thread reads the user's own checkout until it first
+  // writes, so the branch beside this note is the checkout's, not the thread's.
+  // A fact, not a control: muted text with its icon and no box.
+  const deferredNote = el(
+    'span',
+    { class: 'branch-deferred-note', title: DEFERRED_NOTE_TITLE, hidden: '' },
+    eyeIcon('ui-icon ui-icon-sm'),
+    el('span', { class: 'branch-deferred-note-text' }, DEFERRED_NOTE_TEXT),
+  )
+  wrap.append(trigger, deferredNote, reattachButton, menu)
   host.append(wrap)
 
   let status: GitBranchStatus | null = null
@@ -189,6 +223,11 @@ export function mountFooterBranchStatus(
     return getThreadById(store, store.getState().activeThreadId)
   }
 
+  /** A prepared checkout already owns its branch, even before its first message is appended. */
+  function canPickBaseBranch(thread: Thread): boolean {
+    return isBlankThread(thread) && thread.gitBranch === undefined && thread.worktree === undefined
+  }
+
   /**
    * Where a blank thread starts: the user's pick, else the repository's default
    * branch. Falling back to the live checkout instead would make a new thread
@@ -197,13 +236,27 @@ export function mountFooterBranchStatus(
    * base the repository does not hold.
    */
   function startBranch(thread: Thread): string | undefined {
-    if (!isBlankThread(thread)) return undefined
+    if (!canPickBaseBranch(thread)) return undefined
     const picked = baseBranchByThread.get(thread.id)
     if (picked) return picked
     if (thread.id !== store.getState().activeThreadId) return undefined
+    if (projectCheckoutDetached()) return undefined
     return defaultBranch && branches.some((branch) => branch.name === defaultBranch)
       ? defaultBranch
       : undefined
+  }
+
+  /**
+   * Whether the active blank thread's project checkout is on no branch. Such a
+   * checkout cannot cut a worktree, so the thread will share it, and defaulting
+   * to a branch would move it off the commit the user chose — or fail outright
+   * when another worktree holds that branch. It starts where it is unless the
+   * user picks a branch. Only main's positive `detached` reading counts: a
+   * status with no branch also comes back for a folder that is not a
+   * repository, and for a new thread read before it is saved.
+   */
+  function projectCheckoutDetached(): boolean {
+    return isPickerMode() && status?.detached === true
   }
 
   /** The base branch for the active thread, while it is still blank. */
@@ -218,16 +271,29 @@ export function mountFooterBranchStatus(
 
   function isPickerMode(): boolean {
     const thread = getActiveThread()
-    return thread ? isBlankThread(thread) : false
+    return thread ? canPickBaseBranch(thread) : false
+  }
+
+  /** Whether the active thread still reads the user's checkout (a deferred worktree). */
+  function readsCheckout(): boolean {
+    const thread = getActiveThread()
+    return thread ? isWorktreeDeferralPending(thread) : false
   }
 
   /**
    * The branch the widget speaks for: the branch this thread will start from,
-   * else the thread's binding, else the checkout.
+   * else, while it still reads the checkout, the checkout's live branch, else
+   * the thread's binding, else the checkout.
+   *
+   * A thread reading the checkout speaks for it exactly once its status has
+   * loaded: a detached checkout has no branch, and the thread's binding would
+   * name one it is not reading. The branch label then hides and the note stays.
    */
   function getDisplayBranch(): string | null {
+    const pending = activeBaseBranch()
+    if (pending) return pending
+    if (readsCheckout() && status) return status.currentBranch
     return (
-      activeBaseBranch() ??
       getActiveThreadBranch() ??
       getActiveThread()?.worktree?.branch ??
       status?.currentBranch ??
@@ -273,17 +339,26 @@ export function mountFooterBranchStatus(
     const displayBranch = getDisplayBranch()
     const pickerMode = isPickerMode()
     const pr = getVisiblePr()
+    // A blank thread on a detached project checkout names no branch either,
+    // but the chip still says where it will start.
+    const startsDetached = !displayBranch && projectCheckoutDetached()
+    deferredNote.hidden = !readsCheckout()
+    trigger.hidden = !displayBranch && !startsDetached
 
-    if (!displayBranch) {
-      wrap.hidden = true
+    if (!displayBranch && !startsDetached) {
+      // A thread reading a detached checkout names no branch, but the note
+      // still says it is reading the checkout.
+      wrap.hidden = !readsCheckout()
       branchToCopy = null
       setOpen(false)
       renderReattach()
       return
     }
 
+    // A thread still reading the checkout follows it wherever it is, as the
+    // send path does, so a switched checkout is not a mismatch.
     const mismatch = threadGitBranchMismatch(threadBranch, currentBranch, {
-      isolatedWorktree: Boolean(getActiveThread()?.worktree),
+      isolatedWorktree: Boolean(getActiveThread()?.worktree) || readsCheckout(),
     })
     // `mismatch` is only true when threadBranch is a non-empty string, but that
     // implication can't survive into the branches below — capture the message
@@ -303,7 +378,15 @@ export function mountFooterBranchStatus(
       setOpen(false)
     }
 
-    if (pr) {
+    if (!displayBranch) {
+      // No branch to name: the thread starts at the checked-out commit.
+      label.textContent = DETACHED_HEAD_LABEL
+      trigger.title = DETACHED_START_TITLE
+      trigger.classList.remove('is-link')
+      trigger.classList.remove('is-copyable')
+      branchToCopy = null
+      trigger.setAttribute('aria-label', DETACHED_START_TITLE)
+    } else if (pr) {
       label.textContent = `PR #${String(pr.number)}`
       trigger.title = mismatch ? `${mismatchMessage} (${pr.title})` : pr.title
       trigger.classList.add('is-link')
@@ -344,6 +427,16 @@ export function mountFooterBranchStatus(
   function renderReattach(): void {
     const current = activeDetached()
     const visible = current !== null && !isPickerMode() && !wrap.hidden
+    if (current?.state === 'on-base-branch') {
+      // Warn on the branch itself; there is no repair button for this state.
+      reattachButton.hidden = true
+      trigger.classList.toggle('is-detached', visible)
+      if (!visible) return
+      const title = onBaseBranchTitle(current)
+      trigger.title = title
+      trigger.setAttribute('aria-label', `${title} Copy branch name.`)
+      return
+    }
     const shown = visible && !agentCanTouchCheckout(current)
     reattachButton.hidden = !shown
     trigger.classList.toggle('is-detached', visible)
@@ -439,6 +532,7 @@ export function mountFooterBranchStatus(
     if (
       !owner ||
       !current ||
+      current.state === 'on-base-branch' ||
       agentCanTouchCheckout(current) ||
       reattaching ||
       activeRecoveryRunId() !== null
@@ -495,25 +589,29 @@ export function mountFooterBranchStatus(
     }
   }
 
-  /** The PR action row (if any) plus the branches matching the current filter, default first. */
-  function filteredRows(): { pr: GitOpenPr | null; matches: GitBranchInfo[] } {
+  /**
+   * The PR action row (if any), the detached-HEAD row (unfiltered, on a
+   * detached project checkout), then the branches matching the current filter,
+   * default first.
+   */
+  function filteredRows(): { pr: GitOpenPr | null; head: boolean; matches: GitBranchInfo[] } {
     const pr = getVisiblePr()
     const ordered = orderBranchesWithDefaultFirst(branches, defaultBranch)
     const query = filterInput.value.trim().toLocaleLowerCase()
     const matches = query
       ? ordered.filter((branch) => branch.name.toLocaleLowerCase().includes(query))
       : ordered
-    return { pr, matches }
+    return { pr, head: !query && projectCheckoutDetached(), matches }
   }
 
   function rowCount(): number {
-    const { pr, matches } = filteredRows()
-    return (pr ? 1 : 0) + matches.length
+    const { pr, head, matches } = filteredRows()
+    return (pr ? 1 : 0) + (head ? 1 : 0) + matches.length
   }
 
   function clampActiveIndex(): void {
     const count = rowCount()
-    activeIndex = count === 0 ? 0 : Math.max(0, Math.min(count - 1, activeIndex))
+    activeIndex = count === 0 ? 0 : clamp(activeIndex, 0, count - 1)
   }
 
   function scrollActiveRowIntoView(): void {
@@ -542,23 +640,39 @@ export function mountFooterBranchStatus(
     renderMenu()
   }
 
-  /** Activate whichever row is currently keyboard-highlighted (PR action or a branch). */
+  /** Drop the pick, so the thread starts at the detached commit it would share. */
+  function selectDetachedHead(): void {
+    setOpen(false)
+    trigger.focus()
+    const thread = getActiveThread()
+    if (!thread) return
+    baseBranchByThread.delete(thread.id)
+    renderTrigger()
+    renderMenu()
+  }
+
+  /** Activate whichever row is currently keyboard-highlighted (PR action, detached HEAD or a branch). */
   function activateRow(index: number): void {
-    const { pr, matches } = filteredRows()
+    const { pr, head, matches } = filteredRows()
     if (pr && index === 0) {
       setOpen(false)
       trigger.focus()
       openBrowserUrl(store, pr.url)
       return
     }
-    const branch = matches[pr ? index - 1 : index]
+    const headIndex = pr ? 1 : 0
+    if (head && index === headIndex) {
+      selectDetachedHead()
+      return
+    }
+    const branch = matches[index - headIndex - (head ? 1 : 0)]
     if (branch) selectBranch(branch.name)
   }
 
   function moveActive(direction: -1 | 1): void {
     const count = rowCount()
     if (count === 0) return
-    activeIndex = Math.max(0, Math.min(count - 1, activeIndex + direction))
+    activeIndex = clamp(activeIndex + direction, 0, count - 1)
     renderMenu()
   }
 
@@ -568,7 +682,7 @@ export function mountFooterBranchStatus(
     if (!isPickerMode()) return
 
     const selected = activeBaseBranch() ?? status?.currentBranch ?? null
-    const { pr, matches } = filteredRows()
+    const { pr, head, matches } = filteredRows()
     clampActiveIndex()
     let rowIndex = 0
 
@@ -592,6 +706,28 @@ export function mountFooterBranchStatus(
         openBrowserUrl(store, pr.url)
       })
       list.append(prItem)
+      rowIndex++
+    }
+
+    if (head) {
+      const headItem = el(
+        'button',
+        {
+          type: 'button',
+          class: 'branch-picker-option branch-picker-detached-head',
+          id: `${listId}-option-${String(rowIndex)}`,
+          role: 'option',
+          tabindex: '-1',
+          title: DETACHED_START_TITLE,
+          'aria-selected': rowIndex === activeIndex ? 'true' : 'false',
+        },
+        el('span', { class: 'branch-picker-option-label' }, DETACHED_HEAD_LABEL),
+        el('span', { class: 'branch-picker-default-badge' }, 'current'),
+      )
+      if (selected === null) headItem.classList.add('is-selected')
+      if (rowIndex === activeIndex) headItem.classList.add('is-active')
+      headItem.addEventListener('click', selectDetachedHead)
+      list.append(headItem)
       rowIndex++
     }
 
@@ -661,7 +797,7 @@ export function mountFooterBranchStatus(
     const blank = new Set(
       store
         .getState()
-        .threads.filter((thread) => isBlankThread(thread))
+        .threads.filter((thread) => canPickBaseBranch(thread))
         .map((thread) => thread.id),
     )
     for (const threadId of baseBranchByThread.keys()) {
@@ -689,7 +825,10 @@ export function mountFooterBranchStatus(
       const nextStatus = await api.git.branchStatus(owner.projectId, owner.threadId, threadBranch)
       if (token !== refreshToken) return
       status = nextStatus
-      if (nextStatus.currentBranch === null) {
+      // A named branch may still be the managed checkout's base rather than
+      // its saved thread branch. Passive status can succeed after a refused
+      // run adopts that name; attachment remains the recovery authority.
+      if (nextStatus.currentBranch === null || getActiveThread()?.worktree) {
         const attachment = await readDetachedAttachment(owner)
         if (token !== refreshToken) return
         nextDetached = attachment ? { ...attachment, threadId: owner.threadId } : null
@@ -755,8 +894,8 @@ export function mountFooterBranchStatus(
     scheduleRefresh()
   }
 
-  // Set while the task that switched threads runs: the writer's own
-  // `threads_changed` follows it, and the refresh the switch started covers it.
+  // Set while the task that switched threads runs: the active-thread selection
+  // fires for the same write, and the refresh the switch started covers it.
   let switchedThisTask = false
 
   function copyBranchName(): void {
@@ -842,7 +981,7 @@ export function mountFooterBranchStatus(
       }
       refreshNow()
     }),
-    store.on('workspace_changed', refreshNow),
+    selectActiveWorkspace(store, refreshNow),
     // A real thread switch repaints immediately, whichever writer made it and
     // whether or not it emitted anything (#3928).
     store.select(
@@ -866,12 +1005,18 @@ export function mountFooterBranchStatus(
         })
       },
     ),
-    store.on('threads_changed', () => {
-      // Same-thread metadata updates are the noisy path during first-message
-      // checkout and can share the existing working-tree debounce.
-      if (switchedThisTask) renderStoreState()
-      else scheduleStoreRefresh()
-    }),
+    // The active thread's own updates (branch, worktree, PR links, blank or
+    // not). Other threads' renames and turns no longer repaint the footer.
+    store.select(
+      activeThreadOf,
+      () => {
+        // Same-thread metadata updates are the noisy path during first-message
+        // checkout and can share the existing working-tree debounce.
+        if (switchedThisTask) renderStoreState()
+        else scheduleStoreRefresh()
+      },
+      sameThreadBesidesDraft,
+    ),
     store.on('thread_status_changed', scheduleStoreRefresh),
     store.on('message_added', () => {
       scheduleStoreRefresh()
@@ -900,15 +1045,24 @@ export function mountFooterBranchStatus(
     refresh: refreshNow,
     resolveBaseBranch: async (projectId: string, threadId: string): Promise<string | undefined> => {
       const thread = getThreadById(store, threadId)
-      if (!thread || !isBlankThread(thread)) return undefined
+      if (!thread || !canPickBaseBranch(thread)) return undefined
       // Capture the explicit pick before any await. Default discovery uses the
       // submission's owner, never whichever thread becomes active while waiting.
       const picked = baseBranchByThread.get(threadId)
       if (picked) return picked
-      const [listed, defaultName] = await Promise.all([
+      // The footer's status already describes this thread's checkout once
+      // loaded (it is cleared on every thread switch). Read it only when the
+      // send beat that refresh, as a send right at startup can.
+      const loaded = threadId === store.getState().activeThreadId && status !== null ? status : null
+      const [listed, defaultName, head] = await Promise.all([
         api.git.listBranches(projectId, threadId),
         api.git.getDefaultBranch(projectId, threadId),
+        loaded ?? api.git.branchStatus(projectId, threadId),
       ])
+      // A detached project checkout starts the thread where it is (see
+      // `projectCheckoutDetached`), never on a branch nobody picked. Only
+      // main's positive reading counts, never a branch name that is missing.
+      if (head.detached === true) return undefined
       return defaultName && listed.some((branch) => branch.name === defaultName)
         ? defaultName
         : undefined

@@ -20,11 +20,27 @@ Interactive and agent browser profiles remain separate. Existing tabs keep their
 original owner when the selected task changes; popup tabs inherit that owner.
 Tab persistence, pop-outs and agent preview promotion preserve that scope too.
 
+Both browser profiles fail closed on web-platform permission checks. Unknown/new
+names are denied along with camera/microphone, display capture, filesystem,
+clipboard access, fullscreen, location, device and notification access. This
+also applies to the visible user-controlled browser: Chromium can retain an
+allowed permission request beyond the initiating gesture, so Copse does not
+attempt a one-shot page grant. Origin approval grants network access, not these
+capabilities.
+Host-owned copy/paste, screenshots and exports remain available through Copse's
+controls.
+
 Copse-owned static prototypes send a CSP from their preview server. It allows
 resources from the page's own origin, inline scripts/styles and embedded data/blob
-images, but denies external origins, frames, workers, plugins and base URL changes.
+images, but denies external origins, frames, service workers, plugins and base URL changes.
 A network approval does not relax this prototype CSP: bundle assets locally.
 The prototype's loopback IP aliases retain its same-origin navigation restriction.
+Each workspace preview listener also requires a random capability header, injected only
+into a Copse browser partition authorized for that preview. Raw loopback clients and the
+system browser cannot read it. The listener checks Host, Origin and fetch metadata to
+reject rebinding and cross-origin requests, and excludes secret-named files and Git
+metadata. Copse clears existing service workers before granting a preview origin so a
+previous page cannot intercept the newly authorized content.
 
 Ordinary HTTP(S) pages retain only the CSP supplied by their server. Pages opened
 in the visible, user-controlled browser load public-web documents and subresources

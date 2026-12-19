@@ -5,9 +5,104 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
-import { assignShards } from './test-oracle.mts'
+import { decodeWithSchema, safeJsonParse } from './lib/safe-json.mts'
+import { nativeScreenshotOutputs } from './lib/native-screenshot-outputs.mts'
+import {
+  assignShards,
+  computePlan,
+  computeScreenshotGate,
+  computeSelection,
+  computeUnitPlan,
+  demoScreenshots,
+  extractSpecScreenshots,
+  reachableFiles,
+  selectDemoSpecs,
+  type OracleFiles,
+} from './test-oracle.mts'
+import {
+  parseScreenshotManifest,
+  SCREENSHOT_MANIFEST,
+  serializeScreenshotManifest,
+} from './lib/screenshot-manifest.mts'
 
 const ORACLE = resolve('scripts/test-oracle.mts')
+
+describe('area-specific native smoke', () => {
+  const spec = 'tests/e2e/acp-inline-visualization.e2e.ts'
+
+  it('discovers both resize captures from the actual spec for oracle and native identity', () => {
+    const source = readFileSync(spec, 'utf8')
+    for (const outputs of [extractSpecScreenshots(source), nativeScreenshotOutputs(spec, source)])
+      for (const name of [
+        'browser-canvas-annotation-resized-narrow.png',
+        'browser-canvas-annotation-resized-expanded.png',
+      ])
+        assert.ok(outputs.includes(name), `${spec} must own ${name}`)
+  })
+
+  it('selects browser and drawing changes but excludes unrelated prompt hashing in the CLI', () => {
+    const outputSchema = z.object({ e2e: z.object({ selected: z.array(z.string()) }) })
+    for (const [file, selected] of [
+      ['src/renderer/views/browser-pane.ts', true],
+      ['src/renderer/drawing/annotation-layer.ts', true],
+      ['src/renderer/drawing/scroll-tracker.ts', true],
+      ['src/main/services/automations/run-prompt-digest.ts', false],
+    ] as const) {
+      const output = execFileSync(process.execPath, [ORACLE, '--json', '--files', file], {
+        encoding: 'utf8',
+      })
+      const result = safeJsonParse(output, decodeWithSchema(outputSchema))
+      assert.ok(result, 'oracle must return valid selection JSON')
+      assert.equal(result.e2e.selected.includes(spec), selected, file)
+    }
+  })
+
+  const files: Record<string, string> = {
+    'tests/e2e/smoke-inventory.json': JSON.stringify({
+      version: 1,
+      areas: [{ prefix: 'src/drawing/', smoke: null, affectedSmoke: [spec] }],
+    }),
+    [spec]: 'export {}',
+    'src/drawing/geometry.ts': 'export const width = 400',
+  }
+  const tree: OracleFiles = {
+    paths: (dir) => Object.keys(files).filter((path) => path.startsWith(dir + '/')),
+    read: (path) => files[path] ?? '',
+    exists: (path) => Object.hasOwn(files, path),
+  }
+
+  it('adds useful smoke without promoting unmapped source to HIGH confidence', () => {
+    const selection = computeSelection(['src/drawing/geometry.ts'], tree)
+    assert.deepEqual(selection.selectedE2e, [spec])
+    assert.deepEqual(selection.unmapped, ['src/drawing/geometry.ts'])
+    assert.equal(selection.confidence, 'low')
+    assert.equal(computePlan(selection).mode, 'full')
+    assert.deepEqual(selection.e2eReasons.get(spec), [
+      'area smoke src/drawing/ for src/drawing/geometry.ts',
+    ])
+  })
+
+  it('keeps inventory edits broad and rejects stale smoke targets', () => {
+    const inventoryChange = computeSelection(['tests/e2e/smoke-inventory.json'], tree)
+    assert.equal(inventoryChange.broad, true)
+    assert.equal(computePlan(inventoryChange).mode, 'full')
+    assert.equal(computeUnitPlan(inventoryChange).mode, 'full')
+    const missingSpec: OracleFiles = {
+      ...tree,
+      paths: (dir) => tree.paths(dir).filter((path) => path !== spec),
+    }
+    assert.throws(() => computeSelection(['src/drawing/geometry.ts'], missingSpec), {
+      message: `Unknown area smoke spec: ${spec}`,
+    })
+    const emptyInventory: OracleFiles = {
+      ...tree,
+      read: (path) => (path === 'tests/e2e/smoke-inventory.json' ? '' : tree.read(path)),
+    }
+    assert.throws(() => computeSelection(['src/drawing/geometry.ts'], emptyInventory), {
+      message: 'Invalid smoke inventory',
+    })
+  })
+})
 
 it('CI plan capture preserves docs-only selection and still detects untracked source', () => {
   const root = mkdtempSync(join(tmpdir(), 'copse-oracle-capture-'))
@@ -205,6 +300,225 @@ describe('test oracle dependency inputs', () => {
   }
 })
 
+describe('test oracle import graph', () => {
+  // A type-only import is erased before the code runs, so the module it names
+  // cannot change what a unit test does. Following it tied a change to a shared
+  // types file to hundreds of unit tests. An e2e spec tests the running app, so
+  // its imports, type-only ones included, still stand in for what it observes.
+  const files: Record<string, string> = {
+    'src/entry.test.ts': [
+      "import type { T } from './types.ts'",
+      "export type { U } from './reexported-type.ts'",
+      "export type * from './star-type.ts'",
+      "import type * as Ns from './namespace-type.ts'",
+      "import type Default from './default-type.ts'",
+      'import type {',
+      '  A,',
+      '  B,',
+      "} from './multiline-type.ts'",
+      "export type Alias = { from: 'not-a-module' }",
+      "import { value } from './runtime.ts'",
+      "import { type Mixed, other } from './mixed.ts'",
+      "import type from './named-type.ts'",
+      "import './side-effect.ts'",
+      "const lazy = (): Promise<unknown> => import('./lazy.ts')",
+    ].join('\n'),
+    'src/runtime.ts': "import type { Deep } from './deep-type.ts'\nexport const value = 1",
+  }
+  for (const name of [
+    'types',
+    'reexported-type',
+    'star-type',
+    'namespace-type',
+    'default-type',
+    'multiline-type',
+    'mixed',
+    'named-type',
+    'side-effect',
+    'lazy',
+    'deep-type',
+  ])
+    files[`src/${name}.ts`] = 'export {}'
+  const tree: OracleFiles = {
+    paths: () => Object.keys(files),
+    read: (path) => files[path] ?? '',
+    exists: (path) => Object.hasOwn(files, path),
+  }
+
+  it("follows only the test's own type-only imports, for a unit test", () => {
+    // deep-type.ts is reached only through runtime.ts's `import type`.
+    assert.deepEqual(
+      [...reachableFiles('src/entry.test.ts', new Map(), tree, false)].sort(),
+      Object.keys(files)
+        .filter((path) => path !== 'src/entry.test.ts' && path !== 'src/deep-type.ts')
+        .sort(),
+    )
+  })
+
+  it('reads each kind of type-only statement, and nothing else, as type-only', () => {
+    // The same statements one step down, in a module the test loads: only the
+    // ones that load a module are followed.
+    const nestedFiles: Record<string, string> = {
+      'src/nested.test.ts': "import { entry } from './entry.ts'",
+      'src/entry.ts': files['src/entry.test.ts'] ?? '',
+    }
+    for (const [path, body] of Object.entries(files))
+      if (path !== 'src/entry.test.ts') nestedFiles[path] = body
+    const nestedTree: OracleFiles = {
+      paths: () => Object.keys(nestedFiles),
+      read: (path) => nestedFiles[path] ?? '',
+      exists: (path) => Object.hasOwn(nestedFiles, path),
+    }
+    assert.deepEqual(
+      [...reachableFiles('src/nested.test.ts', new Map(), nestedTree, false)].sort(),
+      [
+        'src/entry.ts',
+        'src/lazy.ts',
+        'src/mixed.ts',
+        'src/named-type.ts',
+        'src/runtime.ts',
+        'src/side-effect.ts',
+      ],
+    )
+  })
+
+  it('still follows type-only imports by default, for e2e specs', () => {
+    assert.deepEqual(
+      [...reachableFiles('src/entry.test.ts', new Map(), tree)].sort(),
+      Object.keys(files)
+        .filter((path) => path !== 'src/entry.test.ts')
+        .sort(),
+    )
+  })
+
+  it("selects no unit test that reaches the change only through another module's type import", () => {
+    const selectionFiles: Record<string, string> = {
+      'tests/e2e/shape.e2e.ts': "import type { Shape } from '../../src/shape.ts'",
+      'src/shape.test.ts':
+        "import type { Shape } from './shape.ts'\nimport { area } from './area.ts'",
+      'src/area.test.ts': "import { area } from './area.ts'",
+      'src/area.ts': "import type { Shape } from './shape.ts'\nexport const area = 1",
+      'src/shape.ts': 'export type Shape = { width: number }',
+    }
+    const selectionTree: OracleFiles = {
+      paths: (dir) => Object.keys(selectionFiles).filter((path) => path.startsWith(`${dir}/`)),
+      read: (path) => selectionFiles[path] ?? '',
+      exists: (path) => Object.hasOwn(selectionFiles, path),
+    }
+    const selection = computeSelection(['src/shape.ts'], selectionTree)
+    assert.deepEqual(selection.selectedE2e, ['tests/e2e/shape.e2e.ts'])
+    // shape.test.ts names the type itself; area.test.ts reaches it only
+    // through area.ts's `import type`, which loads nothing.
+    assert.deepEqual(selection.selectedUnit, ['src/shape.test.ts'])
+    assert.deepEqual(computeSelection(['src/area.ts'], selectionTree).selectedUnit, [
+      'src/area.test.ts',
+      'src/shape.test.ts',
+    ])
+  })
+
+  it('selects the spec that saves a reference whose hash changed (#4435)', () => {
+    const shotFiles: Record<string, string> = {
+      'tests/e2e/panel.e2e.ts': "await saveScreenshot('panel-open.png')",
+      'tests/e2e/other.e2e.ts': "await saveScreenshot('other.png')",
+    }
+    const shotTree: OracleFiles = {
+      paths: (dir) => Object.keys(shotFiles).filter((path) => path.startsWith(`${dir}/`)),
+      read: (path) => shotFiles[path] ?? '',
+      exists: (path) => Object.hasOwn(shotFiles, path),
+    }
+    const selection = computeSelection(
+      ['tests/e2e/screenshots/manifest.json', 'tests/e2e/screenshots/panel-open.png'],
+      shotTree,
+    )
+    assert.deepEqual(selection.selectedE2e, ['tests/e2e/panel.e2e.ts'])
+    assert.deepEqual(selection.e2eReasons.get('tests/e2e/panel.e2e.ts'), [
+      'saves changed reference panel-open.png',
+    ])
+  })
+
+  it('keeps the classifier settings spec mapped through its type-only import', () => {
+    const selection = computeSelection(['src/main/services/classifiers/classifier-service.ts'])
+    assert.ok(selection.selectedE2e.includes('tests/e2e/settings-classifiers.e2e.ts'))
+  })
+})
+
+describe('test oracle disk readers', () => {
+  // These tests read specs, fixtures or the CI spec list from disk, so the import
+  // graph cannot tie a changed spec to them. A PR adding a spec beside a source
+  // edit got a unit subset without them, and the 21st unweighted spec failed
+  // only in the full check.
+  const source = 'src/renderer/views/footer-branch-status.ts'
+  const cases: readonly { input: string; readers: readonly string[]; reason: RegExp }[] = [
+    {
+      input: 'tests/e2e/new-feature.e2e.ts',
+      readers: [
+        'scripts/ci-workflow-invariants.test.ts',
+        'scripts/small-gate.test.ts',
+        'scripts/screenshot-producers.test.ts',
+        'scripts/readme-screenshots.test.ts',
+        'scripts/check-mock-fixtures.test.ts',
+      ],
+      reason: /reads .* from disk/,
+    },
+    {
+      input: 'scripts/e2e-shard-weights.json',
+      readers: ['scripts/ci-workflow-invariants.test.ts', 'scripts/small-gate.test.ts'],
+      reason: /reads the CI spec list/,
+    },
+    {
+      input: 'tests/e2e/exclusions.json',
+      readers: ['scripts/ci-workflow-invariants.test.ts', 'scripts/small-gate.test.ts'],
+      reason: /reads the CI spec list/,
+    },
+    {
+      input: 'tests/e2e/screenshots/manifest.json',
+      readers: ['scripts/screenshot-producers.test.ts', 'scripts/readme-screenshots.test.ts'],
+      reason: /reads the screenshots specs save/,
+    },
+    {
+      input: 'README.md',
+      readers: ['scripts/readme-screenshots.test.ts'],
+      reason: /reads the README screenshots/,
+    },
+    {
+      input: 'src/main/services/acp/acp-new-fixture.test.ts',
+      readers: ['scripts/check-mock-fixtures.test.ts'],
+      reason: /reads the executable mock fixtures/,
+    },
+    {
+      input: 'benchmarks/new-pack.json',
+      readers: ['scripts/check-mock-fixtures.test.ts'],
+      reason: /reads the executable mock fixtures/,
+    },
+  ]
+
+  it('adds them to an import-graph subset when an input they read changes', () => {
+    for (const { input, readers, reason } of cases) {
+      const sel = computeSelection([input, source])
+      const plan = computeUnitPlan(sel)
+      assert.equal(plan.mode, 'subset', input)
+      for (const reader of readers) {
+        assert.ok(plan.tests.includes(reader), `${input} should select ${reader}`)
+        assert.match(sel.unitReasons.get(reader)?.join('\n') ?? '', reason, `${input}: ${reader}`)
+      }
+    }
+  })
+
+  it('adds only the readers of the input that changed', () => {
+    const plan = computeUnitPlan(computeSelection(['README.md', source]))
+    assert.ok(!plan.tests.includes('scripts/small-gate.test.ts'))
+    assert.ok(!plan.tests.includes('scripts/check-mock-fixtures.test.ts'))
+  })
+
+  it('leaves a source-only change alone and a spec-only change on the full suite', () => {
+    const readers = new Set(cases.flatMap((c) => c.readers))
+    const sourceOnly = computeSelection([source]).selectedUnit
+    for (const reader of readers) assert.ok(!sourceOnly.includes(reader), reader)
+    const specOnly = computeSelection(['tests/e2e/new-feature.e2e.ts'])
+    assert.equal(computeUnitPlan(specOnly).mode, 'full')
+  })
+})
+
 describe('assignShards', () => {
   const specs = ['a', 'b', 'c', 'd', 'e', 'f']
 
@@ -243,5 +557,148 @@ describe('assignShards', () => {
       [2, 2, 1, 1],
     )
     assert.deepEqual(assignShards([], 2, new Map()), [[], []])
+  })
+})
+
+describe('test oracle demo screenshot ownership', () => {
+  // Browser demo specs save reference shots beside the e2e ones, and every
+  // e2e-tier PR renders every demo, so the candidate filter holds any demo shot
+  // no change owns. Their shot names stay fictional here: the producer check
+  // reads quoted PNG names under scripts/ as producers.
+  const committed = [
+    'oracle-demo-phone-pair-light.png',
+    'oracle-demo-phone-pair-dark.png',
+    'oracle-demo-phone-settled.png',
+    'oracle-demo-other.png',
+    'oracle-demo-other-native.png',
+    'oracle-demo-unowned.png',
+  ]
+  const files: Record<string, string> = {
+    'tests/demo/phone.demo.ts': [
+      "import { fixture } from './helpers/phone-fixture.ts'",
+      'async function screenshot(name: string): Promise<void> { await fixture(name) }',
+      "await $('#oracle-demo-composer').click()",
+      "await $('.hidden').waitForExist()",
+      "for (const theme of ['light', 'dark']) await screenshot(`oracle-demo-phone-pair-${theme}.png`)",
+      "await screenshot('oracle-demo-phone-settled.png')",
+    ].join('\n'),
+    'tests/demo/helpers/phone-fixture.ts': 'export async function fixture(name: string) {}',
+    'tests/demo/other.demo.ts': [
+      "await $('.oracle-demo-other-pane').click()",
+      "await saveAppScreenshot('oracle-demo-other.png')",
+      'await saveAppScreenshot(`oracle-demo-other-${variant}.png`)',
+    ].join('\n'),
+    'src/mobile/app.css': '#oracle-demo-composer { display: grid; }',
+    'src/mobile/app.test.ts': "assert.ok(document.querySelector('#oracle-demo-composer'))",
+    'src/renderer/styles/generic.css': '.hidden { display: none; }',
+    'src/renderer/other.ts': "export const pane = 'oracle-demo-other-pane'",
+    'src/unrelated.ts': 'export const value = 1',
+    [SCREENSHOT_MANIFEST]: serializeScreenshotManifest({
+      version: 1,
+      screenshots: Object.fromEntries(
+        committed.map((name) => [name, { sha256: 'a'.repeat(64), bytes: 1 }]),
+      ),
+    }),
+  }
+  const tree: OracleFiles = {
+    paths: (dir) => Object.keys(files).filter((path) => path.startsWith(`${dir}/`)),
+    read: (path) => files[path] ?? '',
+    exists: (path) => Object.hasOwn(files, path),
+  }
+  const phone = 'tests/demo/phone.demo.ts'
+  const other = 'tests/demo/other.demo.ts'
+
+  it('selects a demo by its own change, its imports, or its selectors in shipped source', () => {
+    assert.deepEqual(selectDemoSpecs([other], false, tree), [other])
+    assert.deepEqual(selectDemoSpecs(['tests/demo/helpers/phone-fixture.ts'], false, tree), [phone])
+    assert.deepEqual(selectDemoSpecs(['src/mobile/app.css'], false, tree), [phone])
+    assert.deepEqual(selectDemoSpecs(['src/renderer/other.ts'], false, tree), [other])
+    assert.deepEqual(selectDemoSpecs([], true, tree), [other, phone])
+  })
+
+  it('follows the fixture pages a demo bundles with esbuild rather than imports', () => {
+    const bundled: Record<string, string> = {
+      'tests/demo/bundled.demo.ts':
+        "await build({ entryPoints: ['tests/demo/helpers/bundled-fixture.ts'] })",
+      'tests/demo/helpers/bundled-fixture.ts':
+        "import { tip } from '../../../src/shared/bundled-source.ts'",
+      'tests/demo/paged.demo.ts': "page = await buildDemoFixturePage('paged-fixture')",
+      'tests/demo/helpers/paged-fixture.ts':
+        "import { row } from '../../../src/shared/paged-source.ts'",
+      'src/shared/bundled-source.ts': 'export const tip = 1',
+      'src/shared/paged-source.ts': 'export const row = 1',
+    }
+    const bundledTree: OracleFiles = {
+      paths: (dir) => Object.keys(bundled).filter((path) => path.startsWith(`${dir}/`)),
+      read: (path) => bundled[path] ?? '',
+      exists: (path) => Object.hasOwn(bundled, path),
+    }
+    const select = (file: string): string[] => selectDemoSpecs([file], false, bundledTree)
+    assert.deepEqual(select('tests/demo/helpers/bundled-fixture.ts'), [
+      'tests/demo/bundled.demo.ts',
+    ])
+    assert.deepEqual(select('src/shared/bundled-source.ts'), ['tests/demo/bundled.demo.ts'])
+    assert.deepEqual(select('tests/demo/helpers/paged-fixture.ts'), ['tests/demo/paged.demo.ts'])
+    assert.deepEqual(select('src/shared/paged-source.ts'), ['tests/demo/paged.demo.ts'])
+  })
+
+  it('ignores unrelated source, test files and generic selectors', () => {
+    for (const file of [
+      'src/unrelated.ts',
+      'src/mobile/app.test.ts',
+      'src/renderer/styles/generic.css',
+    ])
+      assert.deepEqual(selectDemoSpecs([file], false, tree), [], file)
+  })
+
+  it("owns a demo's helper and per-theme captures, but never another spec's exact name", () => {
+    const e2e = new Map([['tests/e2e/other.e2e.ts', ['oracle-demo-other-native.png']]])
+    assert.deepEqual(demoScreenshots([phone], e2e, tree), [
+      'oracle-demo-phone-pair-dark.png',
+      'oracle-demo-phone-pair-light.png',
+      'oracle-demo-phone-settled.png',
+    ])
+    // `oracle-demo-other-${variant}` matches the e2e spec's shot too.
+    assert.deepEqual(demoScreenshots([other], e2e, tree), ['oracle-demo-other.png'])
+    assert.deepEqual(demoScreenshots([], e2e, tree), [])
+  })
+
+  it('owns the mobile companion shots for a mobile stylesheet change (#3949)', () => {
+    // #3949 changed src/mobile/app.css: 193 e2e shots were affected and no
+    // mobile-companion demo shot, so every one of their re-renders was held.
+    const manifest = parseScreenshotManifest(readFileSync(SCREENSHOT_MANIFEST, 'utf8'))
+    const mobile = Object.keys(manifest.screenshots).filter((name) =>
+      name.startsWith('mobile-companion-'),
+    )
+    assert.ok(mobile.length > 0)
+    const gate = computeScreenshotGate(['src/mobile/app.css'], false)
+    assert.deepEqual(
+      mobile.filter((name) => !gate.affected.includes(name)),
+      [],
+    )
+  })
+
+  it('owns only the shots a changed demo saves, though tests/demo/ is broad for selection', () => {
+    const spec = 'tests/demo/mobile-companion.demo.ts'
+    assert.equal(computeSelection([spec]).broad, true)
+    const gate = computeScreenshotGate([spec], false)
+    assert.ok(gate.affected.length > 0)
+    assert.deepEqual(
+      gate.affected.filter((name) => !name.startsWith('mobile-companion-')),
+      [],
+    )
+  })
+
+  it('owns no sibling shots when only a reference hash changes', () => {
+    // A hash change still selects its producer for the e2e plan (#4435), but
+    // it cannot change a pixel, so the spec's other shots stay out of scope.
+    const changed = [
+      'tests/e2e/screenshots/manifest.json',
+      'tests/e2e/screenshots/activity-interrupted-run.png',
+    ]
+    assert.ok(computeSelection(changed).selectedE2e.length > 0)
+    const gate = computeScreenshotGate(changed, false)
+    assert.deepEqual(gate.affected, [])
+    assert.deepEqual(gate.missing, [])
   })
 })

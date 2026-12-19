@@ -34,6 +34,8 @@ const CHALLENGE_MAX_STEPS = 16
 export interface VerifierRole {
   readonly model: string
   readonly provider: LLMProvider
+  /** The model's context window; see `TurnOptions.contextTokens`. */
+  readonly contextTokens?: number | undefined
 }
 
 export interface Stage4Options extends ReviewerToolHost {
@@ -242,6 +244,7 @@ export async function verifyFindings(options: Stage4Options): Promise<Stage4Resu
       const turn = await runTurn({
         provider: options.reproducer.provider,
         model: options.reproducer.model,
+        contextTokens: options.reproducer.contextTokens,
         systemPrompt: REPRODUCER_SYSTEM,
         userPrompt: [
           describeFinding(current, options.context),
@@ -296,6 +299,7 @@ export async function verifyFindings(options: Stage4Options): Promise<Stage4Resu
       const turn = await runTurn({
         provider: options.challenger.provider,
         model: options.challenger.model,
+        contextTokens: options.challenger.contextTokens,
         systemPrompt: CHALLENGER_SYSTEM,
         userPrompt: [
           describeFinding(current, options.context),
@@ -422,6 +426,18 @@ export async function verifyFindings(options: Stage4Options): Promise<Stage4Resu
           ...(turn.hostingProviders.length ? { hostingProviders: turn.hostingProviders } : {}),
         })
       } else {
+        // The stage records are not persisted with the thread's review report;
+        // the finding is. Keep why the challenge could not settle it there, so a
+        // failed challenger (refused request, no verdict) is diagnosable later
+        // instead of reading as a finding nobody examined.
+        if (verdict === null && turn.error !== undefined) {
+          current = withVerdict(current, {
+            verdict: {
+              status: current.verdict.status,
+              reason: `${current.verdict.reason} — challenge by ${challenger.id} did not finish: ${turn.error}`,
+            },
+          })
+        }
         counts.undetermined++
         records.push({
           findingId: current.id,

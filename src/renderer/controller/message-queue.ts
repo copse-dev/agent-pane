@@ -1,7 +1,13 @@
 import type { AppStore } from '@shared/store/store.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
 import type { AgentRunPayload } from '@shared/types/skills.ts'
-import type { Message, QueuedUserMessage, Thread, UserContent } from '@shared/types'
+import type {
+  Message,
+  ProtectedHumanTurnDisplay,
+  QueuedUserMessage,
+  Thread,
+  UserContent,
+} from '@shared/types'
 import type { QueuedMessageOrigin } from '@shared/types/thread.ts'
 import { DEFAULT_APP_CHAT_MODEL } from '@shared/lm-studio-defaults.ts'
 import {
@@ -9,7 +15,6 @@ import {
   clearContextSnapshot,
   getThreadById,
   patchThreadAnywhere,
-  setMessageContent,
   setQueuePaused,
   setThreadStatus,
 } from '@shared/store/thread-helpers.ts'
@@ -18,12 +23,66 @@ import {
   reviewReportsAwaitingModel,
 } from '@shared/store/review-reports.ts'
 import { syncAgentActivity } from '../agent-activity.ts'
-import { canContinue, DEFAULT_CONTINUATION_BUDGET } from '@copse/agent/hooks/continuation-budget.ts'
+import {
+  canContinue,
+  DEFAULT_CONTINUATION_BUDGET,
+  DEFAULT_CROSS_THREAD_PROMPT_BUDGET,
+} from '@copse/agent/hooks/continuation-budget.ts'
 import { ensureThreadMessages } from './thread-hydration.ts'
 import { mark as perfMark } from '../perf.ts'
 import { isAgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { sshThreadRefusal } from '@shared/ssh-thread-refused.ts'
+import { turnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
+import { showToast } from '../views/toast.ts'
+import { isSubthreadPromptHeldError } from '@shared/thread-prompt.ts'
 import { markSendNowAbort } from './send-now-aborts.ts'
-import { afterThreadWrites } from './persistence.ts'
+import {
+  afterThreadWrites,
+  flushPendingThreadPersistence,
+  loadPersistedThread,
+  persistThreadMetadataNow,
+  persistThreadMessageNow,
+} from './persistence.ts'
+import { ipcErrorMessage } from '../ipc-error-message.ts'
+
+const steeringPersistenceInFlight = new WeakMap<AppStore, Set<string>>()
+
+function steeringPersistenceKey(projectId: string, threadId: string, messageId: string): string {
+  return `${projectId}\0${threadId}\0${messageId}`
+}
+
+function beginSteeringPersistence(
+  store: AppStore,
+  projectId: string,
+  threadId: string,
+  messageId: string,
+): () => void {
+  let inFlight = steeringPersistenceInFlight.get(store)
+  if (!inFlight) {
+    inFlight = new Set()
+    steeringPersistenceInFlight.set(store, inFlight)
+  }
+  const key = steeringPersistenceKey(projectId, threadId, messageId)
+  inFlight.add(key)
+  return (): void => {
+    inFlight.delete(key)
+    if (inFlight.size === 0) steeringPersistenceInFlight.delete(store)
+  }
+}
+
+export function queuedSteeringIsBusy(
+  store: AppStore,
+  projectId: string,
+  thread: Thread,
+  item: QueuedUserMessage,
+): boolean {
+  return (
+    steeringPersistenceInFlight
+      .get(store)
+      ?.has(steeringPersistenceKey(projectId, thread.id, item.messageId)) === true ||
+    queuedSteeringIsPending(thread, item)
+  )
+}
 
 /**
  * A **held** queued message (decisions 5 & 16): `autoDispatch: false` means the
@@ -45,13 +104,17 @@ export function isMachineContinuation(item: QueuedUserMessage): boolean {
   return item.origin !== undefined
 }
 
-/**
- * Visible thread note shown when a machine follow-up is held because the turn
- * tree's auto-continuation budget is exhausted (decision 5). Explains why it did
- * not auto-submit and that a human release resumes it (starting a fresh budget).
- */
+/** The thread: operation namespace is written by acceptThreadPrompt, including persisted queues. */
+function isCrossThreadPrompt(item: QueuedUserMessage): boolean {
+  return item.origin?.kind === 'machine' && item.origin.operationId.startsWith('thread:')
+}
+
+function crossThreadBudgetHeldNote(): string {
+  return `Cross-thread prompt allowance reached — ${String(DEFAULT_CROSS_THREAD_PROMPT_BUDGET)} prompts from this sender's user turn have run here. This prompt is held; release it to continue, or send a new instruction in the sender thread for a fresh allowance.`
+}
+
 export function continuationBudgetHeldNote(): string {
-  return `Auto-continuation budget reached — ${String(DEFAULT_CONTINUATION_BUDGET)} machine-initiated follow-ups have run in this turn. The next hook follow-up is held; release it to continue (that starts a fresh turn with a reset budget).`
+  return `Auto-continuation budget reached — ${String(DEFAULT_CONTINUATION_BUDGET)} machine-initiated follow-ups have run in this turn. The next automatic follow-up is held; release it to continue (that starts a fresh turn with a reset budget).`
 }
 
 /**
@@ -99,6 +162,7 @@ function startRootTurnTree(store: AppStore, threadId: string): string {
     ...t,
     currentEpoch: epoch,
     continuationUsed: 0,
+    crossThreadPromptsUsed: 0,
   }))
   return epoch
 }
@@ -185,6 +249,8 @@ export function refreshAgentRunPayload(
     // The composer's reasoning dial, read at dispatch time for the same reason:
     // turning it up while a message sits queued should apply to that message.
     ...(thread?.reasoning !== undefined ? { reasoning: thread.reasoning } : {}),
+    // The thread's named profile, so main adds its current instructions.
+    ...(thread?.profileId !== undefined ? { profileId: thread.profileId } : {}),
     // C3: thread the turn-tree epoch + the machine turns already spent so the
     // main-process continuation ledger keys and seeds the same counter this
     // renderer enforces at drain time (decision 5 / 16). Read at dispatch time so
@@ -196,7 +262,10 @@ export function refreshAgentRunPayload(
   }
 }
 
-type AgentRunApi = { agent: Pick<ApiClient['agent'], 'run'> }
+type AgentRunApi = {
+  agent: Pick<ApiClient['agent'], 'run'>
+  threadPrompts?: Pick<ApiClient['threadPrompts'], 'canDispatch'>
+}
 
 // A queued dispatch stays pending until main either rejects it as busy or the
 // accepted turn finishes. `done` can cross the IPC boundary before the invoke
@@ -217,8 +286,29 @@ function finishPendingDispatch(store: AppStore, threadId: string): void {
   else byThread?.set(threadId, count - 1)
 }
 
-function hasPendingDispatch(store: AppStore, threadId: string): boolean {
+export function hasPendingDispatch(store: AppStore, threadId: string): boolean {
   return (pendingDispatches.get(store)?.get(threadId) ?? 0) > 0
+}
+
+/** Snapshot an optimistic bubble for display-only reconciliation in main. */
+function protectedHumanTurnDisplay(
+  store: AppStore,
+  threadId: string,
+  messageId: string,
+): ProtectedHumanTurnDisplay | undefined {
+  const message = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId && candidate.role === 'user',
+  )
+  if (!message) return undefined
+  return {
+    messageId,
+    snapshot: {
+      content: message.content,
+      ...(message.attachments !== undefined
+        ? { attachments: message.attachments.map((attachment) => ({ ...attachment })) }
+        : {}),
+    },
+  }
 }
 
 /**
@@ -237,6 +327,23 @@ export function dispatchAgentRun(
   payload: AgentRunPayload,
   queued?: QueuedUserMessage,
 ): void {
+  dispatchAgentRunWithCharge(store, api, threadId, payload, queued)
+}
+
+/** An ephemeral receipt minted only by the drain that actually charged a prompt. */
+type QueuedBudgetCharge = { chargedCount: number } & (
+  | { kind: 'continuation' | 'legacy-cross-thread'; epoch: Thread['currentEpoch'] }
+  | { kind: 'cross-thread'; scope: string }
+)
+
+function dispatchAgentRunWithCharge(
+  store: AppStore,
+  api: AgentRunApi,
+  threadId: string,
+  payload: AgentRunPayload,
+  queued?: QueuedUserMessage,
+  charge?: QueuedBudgetCharge,
+): void {
   const { activeProjectId, backgroundThreads } = store.getState()
   const projectId =
     backgroundThreads.find((entry) => entry.thread.id === threadId)?.projectId ?? activeProjectId
@@ -252,17 +359,79 @@ export function dispatchAgentRun(
   perfMark('ttft:renderer-dispatch')
   if (queued) beginPendingDispatch(store, threadId)
   const runPayload = JSON.stringify(refreshAgentRunPayload(store, threadId, payload, queued?.model))
-  const run = afterThreadWrites(projectId, threadId, () =>
-    api.agent.run(projectId, threadId, runPayload),
-  )
+  const run = afterThreadWrites(projectId, threadId, async () => {
+    const parentThreadId = queued ? subthreadParentOf(queued) : undefined
+    const display = queued
+      ? protectedHumanTurnDisplay(store, threadId, queued.messageId)
+      : undefined
+    if (!queued || parentThreadId === undefined) {
+      const result = await api.agent.run(
+        projectId,
+        threadId,
+        runPayload,
+        undefined,
+        display,
+        queued?.mobilePromptGrantId,
+      )
+      if (result === 'cancelled') {
+        if (queued) holdCancelledProtectedPrompt(store, threadId, queued, charge)
+        else setThreadStatus(store, threadId, 'idle')
+      }
+      return
+    }
+    // The pre-check holds an already-revoked prompt without a round trip to the
+    // dispatcher. Main still decides: a revoke can land between the two invokes,
+    // so `agent.run` rechecks the parent's authority as it dispatches.
+    const authorized = await api.threadPrompts
+      ?.canDispatch(projectId, parentThreadId, threadId)
+      .catch(() => false)
+    if (authorized) {
+      try {
+        const result = await api.agent.run(
+          projectId,
+          threadId,
+          runPayload,
+          {
+            parentThreadId,
+            ...(queued.threadPromptGrantId !== undefined
+              ? { promptGrantId: queued.threadPromptGrantId }
+              : {}),
+          },
+          display,
+        )
+        if (result === 'cancelled') holdCancelledProtectedPrompt(store, threadId, queued, charge)
+        return
+      } catch (err) {
+        if (!isSubthreadPromptHeldError(err)) throw err
+      }
+    }
+    holdQueuedPrompt(store, threadId, queued, charge)
+  })
+  // An SSH thread's host would not take it, or this window runs no turns and
+  // the turn host would not take it: no turn ran, so the thread is idle again,
+  // the reason shows, and a queued prompt waits for the user.
+  const refused = (err: unknown): boolean => {
+    const reason = sshThreadRefusal(err) ?? turnRefusedInWindow(err)
+    if (reason === null) return false
+    setThreadStatus(store, threadId, 'idle')
+    syncAgentActivity(store, threadId, false)
+    showToast(reason, { variant: 'error' })
+    return true
+  }
   if (!queued) {
-    void run
+    void run.catch((err: unknown) => {
+      if (!refused(err)) throw err
+    })
     return
   }
   void run
     .catch((err: unknown) => {
+      if (refused(err)) {
+        holdQueuedPrompt(store, threadId, queued, charge)
+        return
+      }
       if (!isAgentTurnBusyError(err)) throw err
-      requeueBusyMessage(store, api, threadId, queued)
+      requeueBusyMessage(store, api, threadId, queued, charge)
     })
     .finally(() => {
       finishPendingDispatch(store, threadId)
@@ -274,21 +443,76 @@ export function dispatchAgentRun(
     })
 }
 
+const SUBTHREAD_OPERATION_PREFIX = 'subthread:'
+
+/** The parent whose delegated prompt this is, when it came from the `subthreads` tool. */
+function subthreadParentOf(item: QueuedUserMessage): string | undefined {
+  const operationId = item.origin?.kind === 'machine' ? item.origin.operationId : ''
+  return operationId.startsWith(SUBTHREAD_OPERATION_PREFIX)
+    ? operationId.slice(SUBTHREAD_OPERATION_PREFIX.length)
+    : undefined
+}
+
+/** Return only the still-owned charge, never a manual dispatch's unrelated spend. */
+function refundedQueuedBudget(
+  thread: Thread,
+  charge: QueuedBudgetCharge | undefined,
+): Pick<Thread, 'continuationUsed' | 'crossThreadPromptsUsed' | 'crossThreadPromptCounts'> {
+  if (!charge || charge.chargedCount <= 0) return {}
+  if (charge.kind === 'cross-thread') {
+    if (thread.crossThreadPromptCounts?.[charge.scope] !== charge.chargedCount) return {}
+    return {
+      crossThreadPromptCounts: {
+        ...thread.crossThreadPromptCounts,
+        [charge.scope]: charge.chargedCount - 1,
+      },
+    }
+  }
+  if (thread.currentEpoch !== charge.epoch) return {}
+  if (charge.kind === 'legacy-cross-thread')
+    return thread.crossThreadPromptsUsed === charge.chargedCount
+      ? { crossThreadPromptsUsed: charge.chargedCount - 1 }
+      : {}
+  return thread.continuationUsed === charge.chargedCount
+    ? { continuationUsed: charge.chargedCount - 1 }
+    : {}
+}
+
+/**
+ * Put a prompt that no turn ran back at the queue front, held: a delegated one
+ * whose parent lost orchestration, or one an SSH host would not take. It never
+ * auto-drains, and the budget unit its drain charged is returned.
+ */
+function holdQueuedPrompt(
+  store: AppStore,
+  threadId: string,
+  item: QueuedUserMessage,
+  charge: QueuedBudgetCharge | undefined,
+): void {
+  patchThreadAnywhere(store, threadId, (thread) => ({
+    ...thread,
+    status: 'idle',
+    ...refundedQueuedBudget(thread, charge),
+    pendingMessages: [{ ...item, autoDispatch: false }, ...(thread.pendingMessages ?? [])],
+    updatedAt: Date.now(),
+  }))
+  syncAgentActivity(store, threadId, false)
+  store.emit('message_queued', threadId, item.messageId)
+  store.emit('threads_changed')
+}
+
 function requeueBusyMessage(
   store: AppStore,
   api: AgentRunApi,
   threadId: string,
   item: QueuedUserMessage,
+  charge: QueuedBudgetCharge | undefined,
 ): void {
   patchThreadAnywhere(store, threadId, (t) => {
     const pending = t.pendingMessages ?? []
     if (pending.some((entry) => entry.messageId === item.messageId)) return t
     const requeued = { ...t, pendingMessages: [item, ...pending], updatedAt: Date.now() }
-    // The drain that sent a machine continuation charged the turn tree's budget
-    // for a turn that never ran; hand the unit back so the retry is not charged twice.
-    return isMachineContinuation(item) && (t.continuationUsed ?? 0) > 0
-      ? { ...requeued, continuationUsed: (t.continuationUsed ?? 0) - 1 }
-      : requeued
+    return { ...requeued, ...refundedQueuedBudget(t, charge) }
   })
   store.emit('message_queued', threadId, item.messageId)
   store.emit('threads_changed')
@@ -296,6 +520,47 @@ function requeueBusyMessage(
   // `done` drains the queue. If that `done` got here first the thread is already
   // idle and nothing else will drain it.
   if (getThreadById(store, threadId)?.status === 'idle') drainMessageQueue(store, api, threadId)
+}
+
+/** A cancelled protected review returns the optimistic bubble as an explicit hold. */
+function holdCancelledProtectedPrompt(
+  store: AppStore,
+  threadId: string,
+  item: QueuedUserMessage,
+  charge: QueuedBudgetCharge | undefined,
+): void {
+  patchThreadAnywhere(store, threadId, (thread) => {
+    const pending = thread.pendingMessages ?? []
+    // A cancelled mobile claim is expired, replayed or mismatched. Retain the
+    // prompt, but discard that authority so a later desktop send must open the
+    // ordinary protected review window.
+    const {
+      mobilePromptGrantId: _mobilePromptGrantId,
+      threadPromptGrantId: _threadPromptGrantId,
+      ...heldItem
+    } = item
+    const held = pending.some((entry) => entry.messageId === item.messageId)
+      ? pending.map((entry) => {
+          if (entry.messageId !== item.messageId) return entry
+          const {
+            mobilePromptGrantId: _mobileGrant,
+            threadPromptGrantId: _threadGrant,
+            ...rest
+          } = entry
+          return { ...rest, autoDispatch: false as const }
+        })
+      : [{ ...heldItem, autoDispatch: false as const }, ...pending]
+    return {
+      ...thread,
+      ...refundedQueuedBudget(thread, charge),
+      status: 'idle',
+      pendingMessages: held,
+      updatedAt: Date.now(),
+    }
+  })
+  syncAgentActivity(store, threadId, false)
+  store.emit('message_queued', threadId, item.messageId)
+  store.emit('threads_changed')
 }
 
 export function enqueueUserMessage(
@@ -362,13 +627,38 @@ export function drainMessageQueue(store: AppStore, api: AgentRunApi, threadId: s
   // *drains* — checked here, not at enqueue. Over budget, the item flips to
   // **held** (`autoDispatch: false`) with a visible thread note; the drain then
   // continues past it, so a human-authored item behind an over-budget machine
-  // item still submits. Human-authored items never consume budget.
+  // item still submits. Cross-thread prompts use their independent allowance;
+  // human-authored items never consume either budget.
   let used = thread.continuationUsed ?? 0
+  let crossThreadUsed = thread.crossThreadPromptsUsed ?? 0
+  const crossThreadCounts = { ...thread.crossThreadPromptCounts }
   let next: QueuedUserMessage | undefined
   const heldByBudget: string[] = []
+  const heldByCrossThreadBudget: string[] = []
+  const heldByEpoch: string[] = []
   for (const item of pending) {
     if (isHeldMessage(item)) continue
+    if (isCrossThreadPrompt(item)) {
+      const scope = item.origin?.kind === 'machine' ? item.origin.crossThreadScope : undefined
+      const count = scope === undefined ? crossThreadUsed : (crossThreadCounts[scope] ?? 0)
+      if (!canContinue(count, DEFAULT_CROSS_THREAD_PROMPT_BUDGET)) {
+        heldByCrossThreadBudget.push(item.messageId)
+        continue
+      }
+      if (scope === undefined) crossThreadUsed += 1
+      else crossThreadCounts[scope] = count + 1
+      next = item
+      break
+    }
     if (isMachineContinuation(item)) {
+      // The item may have been current when it arrived, then waited behind a
+      // human prompt. Recheck at dispatch so old work cannot enter the new task.
+      // Hook writers always supply an epoch. Peer/subthread prompts do not;
+      // keep their separate authorization checks in dispatchAgentRun unchanged.
+      if (item.epoch !== undefined && isStaleEpoch(thread, item.epoch)) {
+        heldByEpoch.push(item.messageId)
+        continue
+      }
       if (!canContinue(used)) {
         heldByBudget.push(item.messageId)
         continue
@@ -381,16 +671,26 @@ export function drainMessageQueue(store: AppStore, api: AgentRunApi, threadId: s
     break
   }
 
-  if (!next && heldByBudget.length === 0) return
+  if (
+    !next &&
+    heldByBudget.length === 0 &&
+    heldByCrossThreadBudget.length === 0 &&
+    heldByEpoch.length === 0
+  )
+    return
+
+  // Queuing a human prompt must not invalidate the task still running. Its
+  // own task starts only when the queue selects it for dispatch.
+  if (next && !isMachineContinuation(next)) startHumanTurnTree(store, threadId)
 
   const rest = pending.filter((item) => item !== next)
-  const budgetHeld = new Set(heldByBudget)
+  const held = new Set([...heldByBudget, ...heldByCrossThreadBudget, ...heldByEpoch])
   patchThreadAnywhere(store, threadId, (t) => {
     const { pendingMessages: _removed, ...restThread } = t
     const messages = movePendingUserMessagesToEnd(t.messages, pending)
-    // Flip over-budget machine items to held so the pinned panel offers Release.
+    // Stale and over-budget work requires an explicit human Release.
     const nextPending = rest.map((item) =>
-      budgetHeld.has(item.messageId) ? { ...item, autoDispatch: false as const } : item,
+      held.has(item.messageId) ? { ...item, autoDispatch: false as const } : item,
     )
     const base =
       nextPending.length > 0
@@ -398,13 +698,37 @@ export function drainMessageQueue(store: AppStore, api: AgentRunApi, threadId: s
         : { ...restThread, messages, updatedAt: Date.now() }
     // Record the machine turn we are about to dispatch so the next drain (and the
     // run payload's seed) reflect it (decision 5).
+    if (next && isCrossThreadPrompt(next))
+      return {
+        ...base,
+        crossThreadPromptsUsed: crossThreadUsed,
+        crossThreadPromptCounts: crossThreadCounts,
+      }
     return next && isMachineContinuation(next) ? { ...base, continuationUsed: used } : base
   })
   // One visible note when the budget forced items to held (decision 5).
   if (heldByBudget.length > 0) addMessage(store, threadId, 'error', continuationBudgetHeldNote())
+  if (heldByCrossThreadBudget.length > 0)
+    addMessage(store, threadId, 'error', crossThreadBudgetHeldNote())
 
   store.emit('threads_changed')
-  if (next) dispatchAgentRun(store, api, threadId, next.payload, next)
+  if (next) {
+    let charge: QueuedBudgetCharge | undefined
+    if (isCrossThreadPrompt(next)) {
+      const scope = next.origin?.kind === 'machine' ? next.origin.crossThreadScope : undefined
+      charge =
+        scope === undefined
+          ? {
+              kind: 'legacy-cross-thread',
+              chargedCount: crossThreadUsed,
+              epoch: thread.currentEpoch,
+            }
+          : { kind: 'cross-thread', chargedCount: crossThreadCounts[scope] ?? 0, scope }
+    } else if (isMachineContinuation(next)) {
+      charge = { kind: 'continuation', chargedCount: used, epoch: thread.currentEpoch }
+    }
+    dispatchAgentRunWithCharge(store, api, threadId, next.payload, next, charge)
+  }
 }
 
 export function movePendingUserMessagesToEnd(
@@ -510,46 +834,63 @@ function withPayloadText(content: UserContent, text: string): UserContent {
  * Persist an inline edit to a queued message: updates both the run payload (what
  * the agent receives) and the displayed bubble text.
  */
+function replaceQueuedMessageText(
+  store: AppStore,
+  projectId: string,
+  threadId: string,
+  messageId: string,
+  text: string,
+): void {
+  patchQueuedMessageOwner(store, projectId, threadId, (current) =>
+    replaceQueuedMessageTextInThread(current, messageId, text),
+  )
+  store.emit('threads_changed')
+}
+
+function replaceQueuedMessageTextInThread(thread: Thread, messageId: string, text: string): Thread {
+  const item = thread.pendingMessages?.find((pending) => pending.messageId === messageId)
+  if (!item) return thread
+  const editedByUser = item.origin?.kind === 'hook'
+  return {
+    ...thread,
+    pendingMessages: (thread.pendingMessages ?? []).map((pending) => {
+      if (pending.messageId !== messageId) return pending
+      // Editing requires fresh desktop review. An authenticated phone grant
+      // authorizes only the exact text that crossed the HTTP boundary.
+      const {
+        mobilePromptGrantId: _mobilePromptGrantId,
+        threadPromptGrantId: _threadPromptGrantId,
+        ...editable
+      } = pending
+      return {
+        ...editable,
+        payload: {
+          ...pending.payload,
+          content: withPayloadText(pending.payload.content, text),
+        },
+        // Editing a hook-originated message keeps `kind: 'hook'` but
+        // flips `editedByUser` so the spine stays honest (decision 10).
+        ...(editedByUser ? { editedByUser: true } : {}),
+      }
+    }),
+    messages: thread.messages.map((message) =>
+      message.id !== messageId
+        ? message
+        : { ...message, content: text, ...(editedByUser ? { editedByUser: true } : {}) },
+    ),
+    updatedAt: Date.now(),
+  }
+}
+
 export function updateQueuedMessageText(
   store: AppStore,
   threadId: string,
   messageId: string,
   text: string,
 ): void {
-  const thread = store.getState().threads.find((t) => t.id === threadId)
-  const item = thread?.pendingMessages?.find((p) => p.messageId === messageId)
-  if (!item) return
-  const threads = store.getState().threads.map((t) =>
-    t.id !== threadId
-      ? t
-      : {
-          ...t,
-          pendingMessages: (t.pendingMessages ?? []).map((p) =>
-            p.messageId !== messageId
-              ? p
-              : {
-                  ...p,
-                  payload: { ...p.payload, content: withPayloadText(p.payload.content, text) },
-                  // Editing a hook-originated message keeps `kind: 'hook'` but
-                  // flips `editedByUser` so the spine stays honest (decision 10).
-                  ...(p.origin?.kind === 'hook' ? { editedByUser: true } : {}),
-                },
-          ),
-          updatedAt: Date.now(),
-        },
-  )
-  store.setState({ threads })
-  setMessageContent(store, messageId, text)
-  // Keep the message honest: editing a hook-originated message flips
-  // `editedByUser` on the bubble too (decision 10), matching the queued item.
-  if (item.origin?.kind === 'hook') {
-    const withEdit = store.getState().threads.map((t) => ({
-      ...t,
-      messages: t.messages.map((m) => (m.id !== messageId ? m : { ...m, editedByUser: true })),
-    }))
-    store.setState({ threads: withEdit })
-  }
-  store.emit('threads_changed')
+  const owner = getQueuedMessageOwner(store, threadId, messageId)
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return
+  replaceQueuedMessageText(store, owner.projectId, threadId, messageId, text)
 }
 
 /**
@@ -557,6 +898,120 @@ export function updateQueuedMessageText(
  * editing pause, then abort the active run. The trailing `done` chunk triggers
  * the normal FIFO drain, which now dispatches this message first.
  */
+/** Apply a deletion result only to the project that started it. */
+function patchQueuedMessageOwner(
+  store: AppStore,
+  projectId: string,
+  threadId: string,
+  patch: (thread: Thread) => Thread,
+): void {
+  const state = store.getState()
+  if (
+    state.activeProjectId === projectId &&
+    state.threads.some((thread) => thread.id === threadId)
+  ) {
+    store.setState({
+      threads: state.threads.map((thread) => (thread.id === threadId ? patch(thread) : thread)),
+    })
+  } else {
+    store.setState({
+      backgroundThreads: state.backgroundThreads.map((entry) =>
+        entry.projectId === projectId && entry.thread.id === threadId
+          ? { ...entry, thread: patch(entry.thread) }
+          : entry,
+      ),
+    })
+  }
+  store.emit('threads_changed')
+}
+
+function getProjectThread(
+  store: AppStore,
+  projectId: string,
+  threadId: string,
+): Thread | undefined {
+  const state = store.getState()
+  if (state.activeProjectId === projectId) {
+    const active = state.threads.find((thread) => thread.id === threadId)
+    if (active) return active
+  }
+  return state.backgroundThreads.find(
+    (entry) => entry.projectId === projectId && entry.thread.id === threadId,
+  )?.thread
+}
+
+function getQueuedMessageOwner(
+  store: AppStore,
+  threadId: string,
+  messageId: string,
+): { projectId: string; thread: Thread; item: QueuedUserMessage } | undefined {
+  const state = store.getState()
+  const active = state.threads.find((thread) => thread.id === threadId)
+  const activeItem = active?.pendingMessages?.find((item) => item.messageId === messageId)
+  if (state.activeProjectId && active && activeItem) {
+    return { projectId: state.activeProjectId, thread: active, item: activeItem }
+  }
+  for (const entry of state.backgroundThreads) {
+    if (entry.thread.id !== threadId) continue
+    const item = entry.thread.pendingMessages?.find(
+      (candidate) => candidate.messageId === messageId,
+    )
+    if (item) return { projectId: entry.projectId, thread: entry.thread, item }
+  }
+  return undefined
+}
+
+function withProjectMessage(thread: Thread, role: Message['role'], content: string): Thread {
+  const message: Message = {
+    id: globalThis.crypto.randomUUID(),
+    role,
+    content,
+    toolCalls: [],
+    createdAt: Date.now(),
+  }
+  return {
+    ...thread,
+    messages: [...thread.messages, message],
+    updatedAt: Date.now(),
+  }
+}
+
+/** Hold against automatic draining, then await the durable deletion before hiding it. */
+export async function deleteQueuedMessage(
+  store: AppStore,
+  api: ApiClient,
+  threadId: string,
+  messageId: string,
+): Promise<void> {
+  const owner = getQueuedMessageOwner(store, threadId, messageId)
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return
+  const { projectId } = owner
+  patchQueuedMessageOwner(store, projectId, threadId, (current) => ({
+    ...current,
+    pendingMessages: (current.pendingMessages ?? []).map((item) =>
+      item.messageId === messageId ? { ...item, autoDispatch: false } : item,
+    ),
+  }))
+  await flushPendingThreadPersistence()
+  await afterThreadWrites(projectId, threadId, () =>
+    api.threads.deleteQueuedMessage(projectId, threadId, messageId),
+  )
+  if (store.getState().activeProjectId === projectId) {
+    removeQueuedMessage(store, threadId, messageId)
+  } else {
+    patchQueuedMessageOwner(store, projectId, threadId, (current) => {
+      const { pendingMessages: _removed, ...rest } = current
+      const remaining =
+        current.pendingMessages?.filter((item) => item.messageId !== messageId) ?? []
+      return {
+        ...rest,
+        messages: current.messages.filter((message) => message.id !== messageId),
+        ...(remaining.length ? { pendingMessages: remaining } : {}),
+      }
+    })
+  }
+}
+
 /** Drop a queued follow-up from the FIFO list and remove its user bubble. */
 export function removeQueuedMessage(store: AppStore, threadId: string, messageId: string): void {
   const thread = store.getState().threads.find((t) => t.id === threadId)
@@ -585,6 +1040,22 @@ export function sendQueuedMessageNow(
   threadId: string,
   messageId: string,
 ): void {
+  const item = getThreadById(store, threadId)?.pendingMessages?.find(
+    (pending) => pending.messageId === messageId,
+  )
+  if (!item) return
+  // A human selecting a machine-authored message authorizes a new task, just
+  // like Release. Automatic hook send-now uses the existing task below.
+  if (isMachineContinuation(item)) releaseHeldMessage(store, api, threadId, messageId)
+  else prioritizeQueuedMessage(store, api, threadId, messageId)
+}
+
+function prioritizeQueuedMessage(
+  store: AppStore,
+  api: ApiClient,
+  threadId: string,
+  messageId: string,
+): void {
   const thread = store.getState().threads.find((t) => t.id === threadId)
   const pending = thread?.pendingMessages ?? []
   const target = pending.find((p) => p.messageId === messageId)
@@ -607,6 +1078,259 @@ export function sendQueuedMessageNow(
     void api.agent.abort(threadId, 'send_now')
   } else {
     drainMessageQueue(store, api, threadId)
+  }
+}
+
+export function queuedSteeringIsPending(thread: Thread, item: QueuedUserMessage): boolean {
+  return (
+    thread.status === 'running' &&
+    thread.nativeSteeringRunId !== undefined &&
+    item.steeringRequested === thread.nativeSteeringRunId
+  )
+}
+
+export function canSteerQueuedMessage(thread: Thread, item: QueuedUserMessage): boolean {
+  return (
+    thread.status === 'running' &&
+    !!thread.nativeSteeringRunId &&
+    !queuedSteeringIsPending(thread, item) &&
+    item.origin === undefined &&
+    typeof item.payload.content === 'string' &&
+    item.payload.content.trim().length > 0 &&
+    item.payload.content.length <= 16_000 &&
+    (item.payload.invokedSkills?.length ?? 0) === 0 &&
+    item.payload.invokedAgent === undefined
+  )
+}
+
+/** Hold before crossing IPC, so a late boundary/Stop can never auto-submit the note. */
+export async function steerQueuedMessage(
+  store: AppStore,
+  api: Pick<ApiClient, 'agent' | 'threads'>,
+  threadId: string,
+  messageId: string,
+): Promise<void> {
+  const owner = getQueuedMessageOwner(store, threadId, messageId)
+  if (!owner || !canSteerQueuedMessage(owner.thread, owner.item)) return
+  const { item, projectId, thread } = owner
+  const originalMessage = thread.messages.find((message) => message.id === messageId)
+  const runId = thread.nativeSteeringRunId
+  if (!runId) return
+  let sourceSnapshot = thread
+  let sourceAvailable = true
+  const hasCapturedPending = (candidate: Thread): boolean => {
+    const pending = candidate.pendingMessages?.find((entry) => entry.messageId === messageId)
+    const snapshotPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId,
+    )
+    const payload = pending && JSON.stringify(pending.payload)
+    return (
+      candidate.createdAt === thread.createdAt &&
+      pending?.createdAt === item.createdAt &&
+      (payload === JSON.stringify(item.payload) ||
+        payload === (snapshotPending && JSON.stringify(snapshotPending.payload)))
+    )
+  }
+  const hasCapturedNote = (candidate: Thread): boolean => {
+    const message = candidate.messages.find((entry) => entry.id === messageId)
+    const snapshotMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId)
+    const messageContent = message?.content
+    return (
+      hasCapturedPending(candidate) &&
+      messageContent !== undefined &&
+      (messageContent === originalMessage?.content || messageContent === snapshotMessage?.content)
+    )
+  }
+  const withCapturedNote = (candidate: Thread): Thread => {
+    const capturedMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId)
+    const capturedPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId,
+    )
+    if (!capturedMessage || !capturedPending) return candidate
+    const pendingMessages = candidate.pendingMessages?.map((entry) =>
+      entry.messageId === messageId ? capturedPending : entry,
+    )
+    return {
+      ...candidate,
+      messages: candidate.messages.map((entry) =>
+        entry.id === messageId ? capturedMessage : entry,
+      ),
+      ...(pendingMessages ? { pendingMessages } : {}),
+    }
+  }
+  const patchSource = (patch: (current: Thread) => Thread): void => {
+    if (!sourceAvailable) return
+    const live = getProjectThread(store, projectId, threadId)
+    if (live) {
+      if (!hasCapturedNote(live)) {
+        sourceAvailable = false
+        return
+      }
+      sourceSnapshot = patch(withCapturedNote(live))
+      patchQueuedMessageOwner(store, projectId, threadId, () => sourceSnapshot)
+      return
+    }
+    sourceSnapshot = patch(sourceSnapshot)
+  }
+  const refreshSourceAfterHostWait = async (): Promise<boolean> => {
+    const live = getProjectThread(store, projectId, threadId)
+    if (live) {
+      if (!hasCapturedNote(live)) return false
+      sourceSnapshot = live
+      return true
+    }
+    try {
+      const persisted = await loadPersistedThread(api, projectId, threadId)
+      if (!persisted || !hasCapturedPending(persisted)) return false
+      const messages = await api.threads.loadMessages(projectId, threadId)
+      const hydrated: Thread = {
+        ...persisted,
+        messages,
+        messagesLoaded: true,
+      }
+      if (!hasCapturedNote(hydrated)) return false
+      sourceSnapshot = hydrated
+      return true
+    } catch {
+      return false
+    }
+  }
+  const finishPersistence = beginSteeringPersistence(store, projectId, threadId, messageId)
+  const persistMetadata = async (): Promise<void> => {
+    if (!sourceAvailable) throw new Error('The steering note source thread is no longer available')
+    await persistThreadMetadataNow(api, projectId, sourceSnapshot)
+  }
+  try {
+    patchSource((current) => ({
+      ...current,
+      pendingMessages: (current.pendingMessages ?? []).map((entry) =>
+        entry.messageId === messageId
+          ? { ...entry, autoDispatch: false as const, steeringRequested: runId }
+          : entry,
+      ),
+    }))
+    store.emit('threads_changed')
+    try {
+      await persistMetadata()
+      const result = await afterThreadWrites(projectId, threadId, () =>
+        api.agent.steer(projectId, threadId, messageId, runId),
+      )
+      sourceAvailable = await refreshSourceAfterHostWait()
+      if (!sourceAvailable) return
+      if (result.state === 'applied') {
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).filter(
+            (entry) => entry.messageId !== messageId,
+          ),
+        }))
+        store.emit('threads_changed')
+        return
+      }
+      if (result.draft !== undefined) {
+        const draft = result.draft
+        patchSource((current) => replaceQueuedMessageTextInThread(current, messageId, draft))
+      }
+      try {
+        if (result.draft !== undefined) {
+          const message = sourceSnapshot.messages.find((candidate) => candidate.id === messageId)
+          if (!message) throw new Error('The interrupted steering note is no longer available')
+          await persistThreadMessageNow(api, projectId, threadId, message)
+        }
+      } catch (error) {
+        if (result.draft !== undefined && originalMessage) {
+          const { steeringRequested: _requested, ...originalHeld } = item
+          patchSource((current) => ({
+            ...current,
+            messages: current.messages.map((message) =>
+              message.id === messageId ? originalMessage : message,
+            ),
+            pendingMessages: (current.pendingMessages ?? []).map((entry) =>
+              entry.messageId === messageId
+                ? { ...originalHeld, autoDispatch: false as const, steeringRequested: runId }
+                : entry,
+            ),
+            updatedAt: Date.now(),
+          }))
+          store.emit('threads_changed')
+          try {
+            await persistThreadMessageNow(api, projectId, threadId, originalMessage)
+          } catch {
+            // Keep the original note visible and held. The following metadata
+            // flush retains a retryable local write intent without claiming that
+            // the interrupted edit was saved.
+          }
+        }
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+            if (entry.messageId !== messageId) return entry
+            const { steeringRequested: _requested, ...held } = entry
+            return held
+          }),
+        }))
+        store.emit('threads_changed')
+        try {
+          await persistMetadata()
+        } catch {
+          // The local held note remains visible for an explicit retry.
+        }
+        patchSource((current) =>
+          withProjectMessage(
+            current,
+            'error',
+            ipcErrorMessage(error, 'Steering failed. Your note remains held.'),
+          ),
+        )
+        return
+      }
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry
+          const { steeringRequested: _requested, ...held } = entry
+          return held
+        }),
+      }))
+      store.emit('threads_changed')
+      await persistMetadata()
+      patchSource((current) =>
+        withProjectMessage(
+          current,
+          'error',
+          result.draft === undefined
+            ? 'Your steering note was not delivered. It remains held for you to release or edit.'
+            : 'The turn ended during review. Your edits were saved as a held note; Release will open a new protected review.',
+        ),
+      )
+    } catch (error) {
+      sourceAvailable = await refreshSourceAfterHostWait()
+      if (!sourceAvailable) return
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry
+          const { steeringRequested: _requested, ...held } = entry
+          return held
+        }),
+      }))
+      store.emit('threads_changed')
+      try {
+        await persistMetadata()
+      } catch {
+        // The note remains held locally and can be retried explicitly.
+      }
+      patchSource((current) =>
+        withProjectMessage(
+          current,
+          'error',
+          ipcErrorMessage(error, 'Steering failed. Your note remains held.'),
+        ),
+      )
+    }
+  } finally {
+    finishPersistence()
+    store.emit('threads_changed')
   }
 }
 
@@ -666,7 +1390,7 @@ export function enqueueHookMessage(
   enqueueUserMessage(store, threadId, item)
 
   if (stale) return // held: no send-now, no abort, no auto-drain — waits for a human.
-  if (input.sendNow) sendQueuedMessageNow(store, api, threadId, messageId)
+  if (input.sendNow) prioritizeQueuedMessage(store, api, threadId, messageId)
   else drainMessageQueue(store, api, threadId)
 }
 
@@ -684,9 +1408,16 @@ export function releaseHeldMessage(
   threadId: string,
   messageId: string,
 ): void {
-  const thread = store.getState().threads.find((t) => t.id === threadId)
+  const state = store.getState()
+  const thread = state.threads.find((t) => t.id === threadId)
   const item = thread?.pendingMessages?.find((p) => p.messageId === messageId)
-  if (!thread || !item) return
+  if (
+    !state.activeProjectId ||
+    !thread ||
+    !item ||
+    queuedSteeringIsBusy(store, state.activeProjectId, thread, item)
+  )
+    return
 
   const epoch = newEpoch()
   const threads = store.getState().threads.map((t) => {
@@ -696,16 +1427,25 @@ export function releaseHeldMessage(
       currentEpoch: epoch,
       // A human release starts a fresh turn tree with a reset budget (decision 5).
       continuationUsed: 0,
+      crossThreadPromptsUsed: 0,
+      ...(item.origin?.kind === 'machine' && item.origin.crossThreadScope !== undefined
+        ? {
+            crossThreadPromptCounts: {
+              ...t.crossThreadPromptCounts,
+              [item.origin.crossThreadScope]: 0,
+            },
+          }
+        : {}),
       pendingMessages: (t.pendingMessages ?? []).map((p) => {
         if (p.messageId !== messageId) return p
         // Clear the hold so the item can dispatch (and auto-drain if left queued).
         const { autoDispatch: _released, ...rest } = p
-        return rest
+        return { ...rest, epoch }
       }),
       updatedAt: Date.now(),
     }
   })
   store.setState({ threads })
   store.emit('threads_changed')
-  sendQueuedMessageNow(store, api, threadId, messageId)
+  prioritizeQueuedMessage(store, api, threadId, messageId)
 }

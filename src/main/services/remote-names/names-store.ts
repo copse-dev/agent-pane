@@ -1,5 +1,5 @@
-import { randomUUID, X509Certificate, createPrivateKey } from 'node:crypto'
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { X509Certificate, createPrivateKey } from 'node:crypto'
+import { chmodSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -9,6 +9,7 @@ import {
   keyThumbprint,
 } from '@copse/remote-protocol/keys.ts'
 import { decodeWithSchema, safeJsonParse } from '@copse/std/safe-json.ts'
+import { writeFileAtomicSync } from '@copse/std/write-file-atomic.ts'
 import type { SecretCipher } from '@copse/store-kit/secret-cipher.ts'
 import { copseDataRoot } from '../storage/copse-paths.ts'
 import type { NamesDeviceKey } from './names-client.ts'
@@ -45,6 +46,8 @@ const recordSchema = z.strictObject({
 })
 export type NamesRecord = z.infer<typeof recordSchema>
 
+const relayPreferenceSchema = z.strictObject({ v: z.literal(1), enabled: z.boolean() })
+
 export interface StoredCertificate extends IssuedCertificate {
   chainPem: string
   keyPem: string
@@ -60,17 +63,17 @@ const ALGORITHM: EcKeyImportParams = { name: 'ECDSA', namedCurve: 'P-256' }
  */
 export class NamesStore {
   private readonly cipher: () => SecretCipher | null
-  private readonly directory: string
   private readonly recordPath: string
   private readonly keyPath: string
   private readonly chainPath: string
+  private readonly relayPath: string
 
   constructor(cipher: () => SecretCipher | null, directory = join(copseDataRoot(), 'names')) {
     this.cipher = cipher
-    this.directory = directory
     this.recordPath = join(directory, 'device.json')
     this.keyPath = join(directory, 'tls-key.pem')
     this.chainPath = join(directory, 'tls-chain.pem')
+    this.relayPath = join(directory, 'relay.json')
   }
 
   async read(): Promise<NamesRecord | null> {
@@ -139,11 +142,30 @@ export class NamesStore {
     this.atomic(this.chainPath, chainPem)
   }
 
-  /** Forget everything: the device key, the registration and the TLS identity. */
+  /**
+   * Whether the user chose to reach this Mac through the Copse relay. Off
+   * until they turn it on, and off again when the file is missing or unreadable.
+   */
+  async readRelayEnabled(): Promise<boolean> {
+    let text: string
+    try {
+      text = await readFile(this.relayPath, 'utf8')
+    } catch {
+      return false
+    }
+    return safeJsonParse(text, decodeWithSchema(relayPreferenceSchema))?.enabled === true
+  }
+
+  writeRelayEnabled(enabled: boolean): void {
+    this.atomic(this.relayPath, `${JSON.stringify({ v: 1, enabled })}\n`)
+  }
+
+  /** Forget everything: the device key, the registration, the TLS identity and the relay choice. */
   clear(): void {
     rmSync(this.recordPath, { force: true })
     rmSync(this.keyPath, { force: true })
     rmSync(this.chainPath, { force: true })
+    rmSync(this.relayPath, { force: true })
   }
 
   private sealer(): SecretCipher {
@@ -156,10 +178,7 @@ export class NamesStore {
   }
 
   private atomic(path: string, text: string): void {
-    mkdirSync(this.directory, { recursive: true, mode: 0o700 })
-    const temporary = `${path}.${randomUUID()}.tmp`
-    writeFileSync(temporary, text, { mode: 0o600, flag: 'wx' })
-    renameSync(temporary, path)
+    writeFileAtomicSync(path, text, { mode: 0o600, directoryMode: 0o700 })
     chmodSync(path, 0o600)
   }
 }

@@ -74,7 +74,8 @@ installed beta can advance to that stable version. The workflow publishes every
 finalized macOS metadata file with the exact zip files it references.
 
 CI fails an architecture job if either client-downloadable DMG/ZIP exceeds 230
-MiB or the installed app exceeds 750 MiB. The two architecture artifacts remain
+MiB or the installed app exceeds 800 MiB (raised from 750 MiB for
+v0.1.0-beta.19; #4674 tracks getting back under 750). The two architecture artifacts remain
 separate in Actions; a small third artifact carries the combined update feed,
 portable checksums, and release notes. GitHub Releases expose the individual
 files, so a client downloads only the DMG or ZIP matching its own architecture.
@@ -134,8 +135,11 @@ Monday. Publishing is the only routine manual step:
    `Unreleased` above it, and drop the previous version's section. The PR
    auto-merges when `CI Passed` is green. The week is skipped, with a notice on
    the run, when the current version has not been published yet or `Unreleased`
-   is empty. A version whose release run failed is never published, so the
-   schedule will not cut past it; see [Failed releases](#failed-releases). To
+   is empty. A skip for an unpublished version also reports how long it can
+   still be published, and raises an issue before it no longer can; see
+   [Publication window](#publication-window). A version whose release run
+   failed is never published, so the schedule will not cut past it; see
+   [Failed releases](#failed-releases). To
    hold a release, disable auto-merge on the PR; to change its notes, edit the
    `## <version>` section on the PR branch.
 2. Let [the daily promotion](../.github/workflows/promote-develop.yml) carry
@@ -144,10 +148,21 @@ Monday. Publishing is the only routine manual step:
    `main` commit the run read, so later merges to `main` do not restart its CI;
    a dispatch fast-forwards it to the current `main`.
 3. [`Cut release tag`](../.github/workflows/release-cut.yml) sees the new
-   version on `release`, creates `v<version>` at that exact commit, and starts
-   `Release (macOS)`. A promotion whose version is already tagged is a no-op, so
-   ordinary promotions cut nothing.
-4. `Release (macOS)` re-checks the tag, the version match, reachability from
+   version on `release`, creates `v<version>` at that exact commit and hands the
+   commit to `Release dispatch`. A promotion whose version is already tagged is
+   a no-op, so ordinary promotions cut nothing.
+4. [`Release dispatch`](../.github/workflows/release-dispatch.yml) is the only
+   thing that starts `Release (macOS)` automatically. It evaluates the commit
+   when `Cut release tag` hands it over and again when the commit's CI
+   finishes, and starts the build at the tag once CI has finished. Nothing
+   waits for CI: the CI run's completion is the trigger. Both triggers share one
+   concurrency group per commit, and each dispatch leaves a `Release dispatch`
+   commit status naming the CI run attempt it acted on, so a cut that coincides
+   with CI's completion still dispatches once. A commit gets one
+   `Release (macOS)` run automatically, not counting a run that stopped because
+   CI had not finished; a failed CI run still starts it, so the failure is
+   reported (see [Failed releases](#failed-releases)).
+5. `Release (macOS)` re-checks the tag, the version match, reachability from
    `release`, and the tagged commit's exact `Full release validation` check — it will not
    accept a branch-tip, merge-ref, or unrelated successful run. It then builds,
    signs, notarizes, staples, verifies, and smoke-tests the package, then uploads
@@ -155,9 +170,11 @@ Monday. Publishing is the only routine manual step:
    artifact containing the combined feeds, checksums, and notes generated from
    the `## <version>` section of `CHANGELOG.md`. It does not create a GitHub
    Release.
-5. Review and install-test the artifact for each architecture. When accepted,
+6. Review and install-test the artifact for each architecture. When accepted,
    manually dispatch `Publish release artifacts` with the tag and successful
-   `Release (macOS)` run ID. The publisher verifies the source workflow,
+   `Release (macOS)` run ID, within 30 days of that run, before its artifacts
+   expire ([publication window](#publication-window)). The publisher verifies
+   the source workflow,
    successful conclusion, exact tagged SHA, checksums, and public target state,
    then creates a prerelease in `copse-dev/copse-releases`. That is the final
    state for a beta. For a stable version it is a _stable candidate_: beta users
@@ -169,12 +186,65 @@ Monday. Publishing is the only routine manual step:
    signed build, immutable Actions artifact, and published SHA256 manifest are
    the integrity chain available on this GitHub Team plan. Publishing is what
    lets the next Monday's bump proceed.
-6. Review the published GitHub Release notes and add known issues before
+7. Review the published GitHub Release notes and add known issues before
    announcing the release.
 
 From bump to signed artifacts takes about a day: the bump merges on Monday,
-that day's promotion runs the full tier, and the signed build waits for the
-tagged commit's `Full release validation` before its roughly hour-long packaging run.
+that day's promotion runs the full tier, and the signed build starts when the
+tagged commit's CI, including `Full release validation`, finishes.
+
+### Publication window
+
+Publish a version within 30 days of its successful `Release (macOS)` run. That
+run keeps its signed artifacts for 30 days (`retention-days`), and
+`Publish release artifacts` publishes only those exact bytes, from that exact
+run. Once they expire, that build can no longer be published, and the weekly
+bump, which waits for the current version to be published, would skip every
+week for good. This is how `0.1.0-beta.16` stalled the train: it built on
+2026-10-26, nobody published it, four Mondays skipped quietly, and its
+artifacts expired.
+
+When the bump skips for an unpublished version, its `publication-window` job
+finds that version's successful `Release (macOS)` run by the tag's commit and
+reads when the run's artifacts expire
+([`scripts/release-publication-window.mts`](../scripts/release-publication-window.mts)):
+
+| The unpublished version                    | The bump run                                                                                 |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| Is not tagged yet, or its build is running | Notes it.                                                                                    |
+| Has a failed build                         | Warns. Its `Release (macOS) failed for <tag>` issue has the fix.                             |
+| Has a cancelled build, or none at all      | Warns, and opens or comments on `Release unpublished: <tag>`, since nothing else reports it. |
+| Has artifacts lasting more than 14 days    | Notes the run to publish from and the expiry date.                                           |
+| Has artifacts expiring within 14 days      | Warns, and opens or comments on `Release unpublished: <tag>`.                                |
+| Has expired artifacts                      | Fails, and opens or comments on the same issue.                                              |
+
+The threshold is 14 days, not 7, because the bump checks only once a week. A
+7-day threshold could first warn with an hour to spare. Fourteen always warns
+at least a week ahead, and again in the final week. Any lookup failure other
+than a missing tag fails the job rather than reporting the window as fine.
+
+An expired version is abandoned like a failed one: dispatch
+`Bump release version` with the next version, which cuts past it and carries
+its notes forward ([Failed releases](#failed-releases)). Close the issue once a
+later version is published.
+
+The scheduled bump deliberately does not cut past an expired version by
+itself. Releases are forward-fix only ([recovery.md](recovery.md)), and either
+choice respects that. The decision rests on what an unpublished build means:
+
+- The owner's install test is the only gate between the weekly train and
+  users, and an unpublished build cannot be [halted](#halting-a-release). So
+  leaving a build unpublished is how a build that should not ship is held. A
+  schedule that cut past it would queue the next build of the same `main`
+  without anyone deciding to.
+- Cutting past folds the abandoned version's notes into the next release. As
+  with a [failed release](#failed-releases), a person should read those before
+  they ship.
+- If nobody has published for 30 days, nobody is install-testing. An automatic
+  cut would spend another signed macOS build that would most likely expire too.
+
+The stall itself is no longer silent: the job fails every week until someone
+moves on, and the issue names the one dispatch that does.
 
 ### Cutting a release by hand
 
@@ -232,12 +302,19 @@ feed follows the release explicitly marked latest, not the newest one.
 When a published release is found to be bad, dispatch
 [`Halt release`](../.github/workflows/release-halt.yml) with the tag, `halt`,
 and a reason. It works for betas, stable candidates and promoted stable
-releases:
+releases. Drafts that have never been published are rejected by both halt and
+resume, leaving their tags and assets unchanged:
 
-- The GitHub Release becomes a draft. Drafts are absent from `releases.atom` and
-  `releases/latest`, and their assets stop downloading, so neither update check
-  offers the version and no new user can download it. The bytes are kept in the
-  draft for investigation; nothing is deleted.
+- The GitHub Release becomes a draft, so it leaves `releases/latest` and its
+  assets stop downloading. GitHub still lists a bare version tag in
+  `releases.atom`, so after drafting the workflow preserves the binary repository's
+  exact tag object under `halted/<tag>`, then removes the original version alias.
+  Drafting happens first so an archive failure still stops downloads. Stable
+  fallback is still attempted if tag preservation or withdrawal fails, and the
+  halt remains failed until both channels are withdrawn; resolve the tag error
+  and retry to complete withdrawal. After a completed halt,
+  neither update feed selects the version. The draft assets,
+  archived Git object and source repository's tag remain intact.
 - If it was the latest stable release, the newest remaining stable release is
   marked latest again, so the stable feed and download fall back to it. With no
   earlier stable release, the stable feed serves nothing until a corrective
@@ -253,8 +330,17 @@ recover through a corrective newer release, published and (for stable)
 promoted the usual way. Close the halt issue once it is out.
 
 If a halt was raised in error, dispatch the same workflow with `resume`. The
-release is republished unchanged; a stable release becomes latest again only if
-it is still the newest stable one.
+original binary tag is restored from its archived Git object before the release
+is republished unchanged. The archive ref is intentionally retained after resume;
+legacy halts gain one before republication. A stable release becomes latest again
+only if it is still the newest stable one. If a later step fails, retrying resume
+checks the matching original/archive pair and finishes without republishing or
+resetting the publication time. A published release without that pair cannot be
+resumed. An already-published retry records a restoration recheck, and resume
+annotates the original halt issue even if it is closed, without opening a fresh
+halt alert. A mismatched pair is never overwritten: halt still drafts the release to
+stop downloads, while resume refuses to publish it. A partially completed halt
+can also be retried safely.
 
 ### Rollback policy
 
@@ -280,16 +366,35 @@ A failed `Release (macOS)` run opens an `area:release` issue named
 `Release (macOS) failed for <tag>`, or comments on it if a retry fails too.
 Close it once a later release is published.
 
+A failed `Release dispatch` run opens `Release dispatch failed for <tag>` (or
+for the commit, when the tag lookup itself failed). It means the build may never
+have started, not that it failed: re-run the failed run once the cause, usually
+a GitHub API error, has cleared. It reads current state, so it starts the build
+at most once and does nothing for a commit that releases nothing.
+
 The weekly bump waits for the current version to be published, which a failed
 version never will be. To abandon it once the fix has merged, dispatch
 `Bump release version` with the next version (for example `0.1.0-beta.12` past a
 failed `0.1.0-beta.11`). An explicit version cuts past an unpublished one and
 passes `--carry-forward` to the bump, which folds the abandoned version's notes
 into the new section instead of dropping them, and the bump PR says so. Locally,
-the same is `node scripts/release-bump.mts --carry-forward <version>`.
+the same is `node scripts/release-bump.mts --carry-forward <version>`. A
+version whose build succeeded but whose artifacts expired before publication is
+abandoned the same way; see [Publication window](#publication-window).
 
 A manual dispatch of `Release (macOS)` accepts only an existing matching tag
 reachable from `release`; it does not provide a bypass around those gates.
+Dispatch it from the tag itself (choose the tag under "Use workflow from", or
+`gh workflow run release-mac.yml --ref <tag> -f tag=<tag>`). A dispatch run
+records the commit of the ref it ran from, and `Publish release artifacts`
+accepts only a run of the tag's commit, so a rebuild dispatched from `main`
+can never be published. It also reads CI evidence once rather than waiting. A
+run dispatched before the tagged commit's CI has finished stops at preflight
+(`Stop: CI for the tagged commit has not finished`) without opening the
+release-failure issue, and it does not count as the commit's release run: CI's
+completion still starts the build through `Release dispatch`. A hand-pushed
+`v*` tag needs no dispatch: CI runs at the tag, and its completion starts the
+build the same way.
 
 Private-repository artifact attestation requires GitHub Enterprise Cloud and
 this organization is on Team. While the source remains private, both workflows
@@ -383,7 +488,8 @@ or turn advisory evaluations into required gates.
 
 Packaging resolves evidence through the CI workflow's push runs for the tag SHA,
 checks repository/workflow/event provenance, and pins the successful run attempt.
-It waits for pending evidence and fails on failed or unavailable completed evidence.
+It is started only once that CI has finished, reads the evidence once, and fails on
+pending, failed or unavailable evidence.
 Publishing revalidates the same run and attempt before writing to the public release
 repository. A later rerun changes the record and requires packaging again; publication
 cannot silently substitute the new run. If Actions evidence expires before publication,

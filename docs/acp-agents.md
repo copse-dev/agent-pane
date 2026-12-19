@@ -13,10 +13,12 @@ auth), while Copse keeps ownership of the workspace and the approval UX.
 
 > **The agent is a separate program — it is not bundled with Copse.** Copse ships
 > only `@agentclientprotocol/sdk` (the client/protocol half). The agent half (the
-> thing that wraps Claude/Gemini and speaks ACP) is installed by you, e.g.
-> `npm install -g @agentclientprotocol/claude-agent-acp` for Claude, then
-> authenticated with its own command (e.g. `claude auth login`). The Settings
-> panel shows the exact install and sign-in commands per agent.
+> thing that wraps Claude/Gemini and speaks ACP) is installed separately, e.g.
+> `npm install -g @agentclientprotocol/claude-agent-acp` for Claude. Copse can
+> install curated adapters with approval. The Claude adapter bundles the Claude
+> Code CLI it runs, so sign in with `claude-agent-acp --cli auth login`; a separate
+> `claude` install is unnecessary for Copse. Settings shows the install and
+> sign-in commands per agent.
 
 > Status: client role, second slice (issues #264, #605), with client terminals
 > (#623) — see [Client terminals](#client-terminals) and [Limitations](#limitations).
@@ -44,8 +46,15 @@ auth), while Copse keeps ownership of the workspace and the approval UX.
   shell/background commands, read-only worktree preflight, model-tier advice,
   GitHub/CI, staged-diff visibility, archive extraction, video stills, and
   web/browser) is offered as a per-session
-  localhost MCP server (the **native-tool bridge**, issue #602) when the agent
-  supports http MCP servers. Calls execute through the same `ToolRegistry` as
+  localhost MCP server (the **native-tool bridge**, issue #602). An agent that
+  supports http MCP servers mounts it directly; any other agent gets the same
+  server as a stdio MCP server, a small relay (`acp-bridge-stdio-relay.ts`)
+  that the agent spawns under Copse's own executable and that forwards each
+  message to the bridge with its bearer token. Every ACP agent must support
+  stdio MCP servers, so registry and custom agents get Copse's tools too. The
+  relay only talks to a loopback `http:` URL, and the URL and token travel in
+  its environment, never its arguments. A sandboxed agent may read the Copse
+  runtime and the relay script for this, nothing more. Calls execute through the same `ToolRegistry` as
   built-in model runs, so the normal path validation, diff queue, permission
   policy, sandbox escape, and approval dialogs apply. Disable with the
   `acpNativeBridgeEnabled` setting. Bridged calls arrive on their own async
@@ -60,10 +69,45 @@ auth), while Copse keeps ownership of the workspace and the approval UX.
   because a registered tool may depend on native turn state or have effects the
   bridge cannot represent. An inventory test fails when a new tool has no ACP
   exposure decision, so additions cannot be silently forgotten.
+- **Offered, listed, kept.** Offering the bridge in `session/new` does not give
+  the agent its tools. The agent has them only once it lists them (`tools/list`,
+  #4144), and even a listing is not proof. Claude Code accepts the listing,
+  then drops every tool of an MCP server if one input schema has no
+  `type: "object"` at the top level or has a top-level `anyOf`/`oneOf`/`allOf`
+  (#4142). Copse guards each step:
+  - **Schemas.** Every tool's model-facing schema goes through
+    `modelFacingInputSchema` (`tool-input-schema.ts`), for both the bridge
+    (`toMcpTools`) and Copse's own providers (`toLLMTools`).
+    `ToolRegistry.register` refuses a first-party tool whose schema fails that
+    check, except in a packaged build, so a `z.union` tool fails its first test.
+    A union of object shapes advertises a flat envelope from `objectEnvelopeOf`
+    as its `rawParameters`, and its zod schema still validates each shape.
+    MCP, user-plugin and custom tools carry `untrustedSchema`: they are never
+    refused, but the exports leave a bad one out with a warning.
+  - **Mounting.** If the agent never lists the tools within a short window
+    after its session opens, the thread says once that Copse's tools aren't
+    available to it, and the prompt stops steering it to them.
+  - **Dropping.** If the agent's own runtime later refuses a listed tool as
+    `No such tool available`, the thread says so once. Copse acts only on a
+    failed call that the adapter itself named as that Copse tool, and only
+    when Claude Code's stated reason says the server lacks the tool. A
+    transient reason, such as "still connecting", doesn't count. The next
+    prompt tells the agent to ignore earlier steering to Copse's tools, and the
+    reason is logged.
+  - **Guidance.** The turn's Copse guidance (canonical `turnStart`) is built
+    after the mount is known. It names only the bridge tools the agent actually
+    has: listed, and not dropped since. Each Copse-managed prompt also names the
+    current exact bridge server, including when an existing provider session is
+    resumed or loaded in a new process. That current host identification supersedes
+    earlier bridge identities in the conversation. The replacement gets its own
+    nonce; another `copse`-prefixed server or matching tool names cannot inherit
+    native authority or approvals. Agent-managed turns retain native prompting
+    without Copse's prompt assembly.
 - **How a tool call gets its name differs per agent**, and no agent fills in
   every field. Wire traces of three (captured with the `COPSE_DEBUG_ACP_UPDATES`
   flag from #1659):
-  Claude sends the qualified name (`mcp__copse__run_shell`) everywhere; Cursor
+  Claude sends the qualified name (`mcp__copse-<nonce>__run_shell`: each
+  bridge is mounted under its own `copse-<nonce>` name, #4125) everywhere; Cursor
   titles the call `MCP: tool` with empty arguments and reveals the real name
   **only** on the permission request; Codex sends no title on permission
   requests but does send the arguments. Copse treats the permission request as a
@@ -101,7 +145,8 @@ auth), while Copse keeps ownership of the workspace and the approval UX.
 
   Every claim on the request and on the agent's earlier reports of the same
   `toolCallId` must agree, and the tool must be one this session's own bridge
-  serves: a local agent with HTTP MCP whose bridge started. Titles match only
+  serves: a local agent whose bridge started, mounted over http or through the
+  stdio relay. Titles match only
   the literal observed shapes, so shell text such as `copse=;. ./run_shell`
   claims nothing. Each delegation is recorded as an `acp` `allowed` decision.
   The bridge's `bridge-request` record repeats its `toolCallId` when the call
@@ -199,7 +244,7 @@ you've already added.
 
 - **Known agents** include Gemini CLI, Claude, Cursor, Codex and GitHub Copilot CLI.
   Select one to see whether it's installed, the **Install** command to get
-  it, the **Sign in** command to authenticate it (e.g. `claude auth login`), and
+  it, the **Sign in** command to authenticate it (e.g. `claude-agent-acp --cli auth login`), and
   an **Add to my agents** button.
 - Once added, selecting an agent's chip opens its editor — change its model /
   permission mode, enable/disable it, or **Remove** it.
@@ -256,13 +301,15 @@ does not establish a sandbox profile. See [registry discovery](acp-registry-disc
 External agents hold their own credentials, and those expire. When a turn fails
 because the agent could not authenticate, Copse now says so in the agent's own
 terms and offers to fix it: the chat message names the command that signs that
-agent in again (`claude auth login`, `cursor-agent login`, `codex login`, …), and a
+agent in again (`claude-agent-acp --cli auth login`, `cursor-agent login`, `codex login`, …), and a
 prompt offers to open a shell in the **Shells** pane already running it. Finish
 the sign-in there, then re-send your message — Copse cannot complete another
 program's login flow for you.
 
-Claude uses `claude auth login` for both first-time sign-in and expired-session
-recovery. The normal login flow chooses the account method; `--sso` is optional
+Claude uses `claude-agent-acp --cli auth login` for both first-time sign-in and
+expired-session recovery. This runs the adapter's bundled Claude Code CLI and
+stores the same account login as the standalone `claude` command. The normal
+login flow chooses the account method; `--sso` is optional
 when you need to force corporate SSO. `claude setup-token` is for headless or CI
 use: it prints a long-lived token without saving a login, so it is not the
 desktop sign-in command.
@@ -510,10 +557,8 @@ This first slice intentionally leaves the following for follow-ups (issue #264):
   history preamble.
 - **Text only on input.** Image attachments are dropped before the prompt is
   sent (the agent receives the text blocks).
-- **Native-tool bridge is http-only.** Agents that support only stdio MCP
-  servers don't get Copse's bridged tools this turn — a stdio shim is a
-  possible follow-up (#602). Todo/plan tools remain private. Copse-managed local
-  executors supporting HTTP MCP receive Copse's filtered skill catalog and
+- **Todo/plan tools remain private.** Copse-managed local executors that
+  mounted the bridge (over http or the stdio relay) receive Copse's filtered skill catalog and
   `read_skill` through the authenticated bridge. Each run has a fresh activation
   allowance (four model-selected skills, 128 KiB of instructions/supporting text),
   shared across transport retries and automatic checkout continuations. A fresh
@@ -524,7 +569,7 @@ This first slice intentionally leaves the following for follow-ups (issue #264):
   requirements still leaves workflow/model compatibility untested. Explicit skill
   instructions spend the same byte budget. Plugin enablement, trust framing, cancellation and skill-root containment
   still apply; model selection adds no filesystem or shell grants. When the bridge
-  is disabled, unavailable, remote, or the executor cannot negotiate HTTP MCP,
+  is disabled, unavailable, remote, or the executor never mounted it,
   invoked skills' SKILL.md instructions are still inlined with a notice that their
   supporting files and model-selected skills are unavailable; no catalog is sent.
   Agent-managed runs omit the automatic Copse catalog.
@@ -536,8 +581,66 @@ This first slice intentionally leaves the following for follow-ups (issue #264):
   the thread-scoped config directory Copse creates for it (read and write), the
   toolchains and git config contained commands get, and, when its preset sets
   `allowMacOsKeychain` (the Claude presets, which keep their macOS login
-  there), `~/Library/Keychains`. It never gets the rest of the home directory:
-  no `~/.ssh`, cloud credentials or other projects.
+  there), `~/Library/Keychains`. It can also read its own executable, as the
+  wrapper shell finds it on `PATH`, and, when that is a symlink, the file it
+  points to, one hop only, file by file and read-only: Cursor's installer puts
+  `cursor-agent` in `~/.local/bin`, and without that grant the agent could not
+  even start. Only regular files are granted, never a directory. A target the
+  agent can already read, such as Cursor's install tree in its home dirs, is
+  not granted again. Nothing is granted for a command found in the workspace,
+  its home dirs or its scratch paths: it is readable there already, and a
+  symlink the repository or the agent can write never chooses a grant. The
+  rest of the bin directory stays unreadable and unwritable. It never gets the
+  rest of the home directory: no `~/.ssh`, cloud credentials or other projects.
+- **A sandboxed Claude agent can read its Keychain login but not renew it.**
+  The Keychain grant is read-only, and `security` writes the login keychain
+  through a temporary file in that directory, so saving a renewed token fails
+  with `EPERM` (exit 161). When the stored access token has expired, Claude
+  renews it, can't save it, and keeps using the expired one. On a machine whose
+  managed settings set `forceLoginOrgUUID`, the start-up organization check then
+  fails with "Unable to verify organization for the current authentication
+  token" and the agent exits with code 1 (#4147). Claude prints the same
+  message when the check's single, unretried request to Anthropic fails on the
+  network, so Copse reports it as a sign-in Claude couldn't verify: usually
+  expired (with the Keychain cause only for a sandboxed agent on macOS), or a
+  network failure worth one retry. It offers `claude-agent-acp --cli auth login`, since signing
+  in from a terminal saves a fresh token, and the note it leaves for the next
+  turn does not claim a re-run must fail.
+- **`gh` does not run in a sandboxed agent's own shell.** `~/.config/gh` holds
+  the user's GitHub token, so it stays unreadable, and `gh` fails on its config
+  before it reaches the network (`failed to read configuration: open
+  <home>/.config/gh/config.yml: operation not permitted`, where `gh` prints the
+  absolute home directory in place of `<home>`). Copse cannot add to the agent's
+  own shell output, so the sandbox note on a fresh session quotes that error,
+  placeholder included, and gives the route that session actually has
+  (issue #4145). The route follows the bridge tools the agent has listed, not the
+  ones Copse offered (#4144), and tools its runtime has since dropped (#4142)
+  don't count. If it listed GitHub tools, the note names them, with
+  `run_shell` for the rest. If it listed only `run_shell`, the note points there,
+  since `run_shell` can ask to run `gh` outside the sandbox. If it listed no Copse
+  tools, because no bridge was offered or the agent never connected to the one
+  that was, the note says the session has no signed-in route to GitHub and tells
+  the agent to tell the user instead of retrying. An unattended container run
+  gets that same answer whatever it listed: the guest offers no GitHub tools,
+  and its `run_shell` has no network and refuses every approval prompt. Serving `gh` reads to the agent
+  process through the host (#3873's per-thread `GH_CONFIG_DIR` and socket) waits
+  on that draft.
+- **The agent's own GitHub MCP servers are sandboxed too.** A server from the
+  agent's own config, such as Claude Code's `plugin:github-connector:github`,
+  runs as a child of the agent, inside the same sandbox (#4148). A stdio server
+  that reads gh's login dies on the `~/.config/gh` denial before it answers, and
+  Claude Code reports `CONNECTION_CLOSED: Connection closed`. A hosted one, such
+  as `api.githubcopilot.com/mcp/`, is refused by the network allowlist. Claude
+  Code then records the server by name in the thread's
+  `acp-agent-config/claude-acp/mcp-needs-auth-cache.json` and skips it for 15
+  minutes. Copse leaves that entry alone: the server would fail the same way on
+  the next start, so clearing it buys nothing. Instead the sandbox note says
+  that if such a server fails to connect, the sandbox is the cause, and points at
+  the same GitHub route as above (or, with no route, tells the agent to say so), and
+  the post-turn network audit counts `api.githubcopilot.com` as GitHub, so it names
+  the bridged GitHub tools. Reproduced on Linux with `srt` and Claude Code 2.1.332
+  through a `--plugin-dir` plugin named `github-connector`: the stdio server
+  connects outside the sandbox and fails with `CONNECTION_CLOSED` inside it.
 - **SSH workspaces are opt-in.** Off by default, ACP agents stay hidden from the
   chat model picker and are rejected at session open on an SSH remote. Turn on
   **Settings → Experimental → ACP agents → Run ACP agents over SSH** to spawn the

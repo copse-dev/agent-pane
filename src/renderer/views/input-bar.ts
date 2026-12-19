@@ -1,3 +1,9 @@
+import {
+  onThreadPlacementsChange,
+  placementLabels,
+  refreshThreadPlacements,
+  threadPlacementOf,
+} from './thread-machine-placement.ts'
 import { mountClientActionOffers, type OfferedClientAction } from './client-action-offers.ts'
 import { lastExchange } from './last-exchange.ts'
 import { mountThreadPlanControl } from './thread-plan-dialog.ts'
@@ -13,7 +19,7 @@ import { attachImageExpand } from '../attachments/image-expand.ts'
 import { attachTextExpand } from '../attachments/text-expand.ts'
 import { attachVideoExpand } from '../attachments/video-expand.ts'
 import { IMAGE_DETAILS, type ImageDetail } from '@copse/llm/wire-types.ts'
-import type { AppStore } from '@shared/store/store.ts'
+import { sameItems, type AppStore } from '@shared/store/store.ts'
 import {
   beginThreadSubmission,
   endThreadSubmission,
@@ -49,7 +55,8 @@ import {
   type ThreadRefAttachment,
   type VideoRefAttachment,
 } from '@copse/agent/build-text-with-attachments.ts'
-import { mountComposerEditor } from './composer-editor.ts'
+import { createChatComposer } from './chat-composer.ts'
+import { mountRemoteComposer, type ChatTransport } from './remote-composer.ts'
 import {
   registerPromptAttachments,
   type PromptArchiveAttachment,
@@ -119,7 +126,11 @@ import type { ThreadWorktreeChoice } from '@shared/types/worktree.ts'
 import { mountGuardedYoloControl } from './guarded-yolo-control.ts'
 import { mountAgentExecutionModeControl } from './agent-execution-mode-control.ts'
 import { mountContainerRunControl } from './container-run-control.ts'
-import { getActiveThreadOwner } from '../controller/active-thread-owner.ts'
+import {
+  activeProjectThreadOf,
+  getActiveThreadOwner,
+  sameProjectThreadBesidesDraft,
+} from '../controller/active-thread-owner.ts'
 import { expectString } from '@shared/unknown-value.ts'
 import { isAcpModel } from '@shared/acp.ts'
 import { fetchModelOptions, modelDisplayLabel, type ModelOption } from './model-options.ts'
@@ -127,13 +138,22 @@ import { LOCAL_MODEL_SUFFIX } from '@shared/model-display.ts'
 import { contextFitAdvice } from '@shared/context-window-advice.ts'
 import { isLocalModel } from '@copse/llm/estimate-cost.ts'
 import type { ReasoningLevel } from '@copse/llm/model-parameters.ts'
+import { agentProfilesSchema, findAgentProfile, type AgentProfile } from '@shared/agent-profiles.ts'
 import { commitThreadModelSelection } from '../controller/model-selection.ts'
 import { mark as perfMark } from '../perf.ts'
 import type { GitPromptState } from '@shared/types/git.ts'
+import {
+  formatRecordingClock,
+  subscribeActiveRecordings,
+  type ActiveRecording,
+} from '../recording/active-recordings.ts'
 import { isTypingTarget } from '../keyboard-shortcuts.ts'
 import { isAnyDialogOpen } from './dialog-shell.ts'
+import { selectActiveWorkspace } from '../controller/active-workspace.ts'
 
-interface MountInputBarOptions {
+export interface MountInputBarOptions {
+  /** A replica submits to its owning desktop instead of running a local queue. */
+  transport?: ChatTransport
   /**
    * Dock the portrait panel tabs to the chat/panel seam instead of making them
    * part of the floating composer card. Tests that mount the input in isolation
@@ -189,26 +209,12 @@ export function mountInputBar(
   openModelPicker: () => void
   unmount: () => void
 } {
+  if (opts.transport) return mountRemoteComposer(root, store, api, opts.transport)
   const chips = el('div', { class: 'attachment-chips' })
-  const composer = mountComposerEditor()
-  composer.setPlaceholder('Message…')
-  const submitBtn = el(
-    'button',
-    { class: 'submit-btn', type: 'button', 'data-tooltip-placement': 'top' },
-    'Send',
-  )
-  const stopBtn = el(
-    'button',
-    {
-      class: 'stop-btn',
-      type: 'button',
-      hidden: '',
-      'aria-label': 'Stop agent',
-      'data-tooltip': 'Stop the running agent',
-      'data-tooltip-placement': 'top',
-    },
-    'Stop',
-  )
+  // Running pane recordings. A separate row from `chips`, which is cleared on
+  // send and thread switch: a recording outlives both until it is stopped.
+  const recordingChips = el('div', { class: 'attachment-chips recording-chips' })
+  const { composer, submitBtn, stopBtn } = createChatComposer()
   // Hidden native file picker driven by the paperclip button — gives an
   // explicit "browse" affordance alongside drag-and-drop and @-mentions.
   const fileInput = el('input', {
@@ -470,13 +476,45 @@ export function mountInputBar(
   checkoutMenu.append(sharedCheckoutBtn, isolatedCheckoutBtn)
   checkoutHost.append(checkoutBtn, checkoutMenu)
   const branchHost = el('div', { class: 'footer-branch-host' })
+  // Where a placed thread's turns run (R10): on its Copse machine, not here.
+  const placementChip = el('span', {
+    class: 'footer-placement ui-badge',
+    'data-testid': 'footer-placement',
+    role: 'note',
+    hidden: '',
+  })
+  const updatePlacementChip = (): void => {
+    const { activeProjectId, activeThreadId } = store.getState()
+    const placement =
+      activeProjectId === null || activeThreadId === null
+        ? null
+        : threadPlacementOf(activeProjectId, activeThreadId)
+    placementChip.hidden = placement === null
+    if (placement === null) return
+    const labels = placementLabels(placement)
+    placementChip.textContent = labels.chip
+    placementChip.classList.toggle('is-coming-back', placement.comingBack)
+    // The explanation is read out and shown on hover and focus, not in a title alone.
+    placementChip.setAttribute('aria-label', `${labels.chip}. ${labels.explanation}`)
+    placementChip.setAttribute('data-tooltip', labels.explanation)
+    placementChip.setAttribute('data-tooltip-placement', 'top')
+    placementChip.tabIndex = 0
+  }
+  updatePlacementChip()
   const usageGroup = el('div', { class: 'footer-usage-group' })
   const queueIndicator = el('span', { class: 'footer-queue', hidden: '', 'aria-live': 'polite' })
   const contextWheel = createContextWheel()
   // Appends its chip first, so it sits left of the wheel/queue/usage widgets.
   const indexStatusChip = mountFooterIndexStatus(usageGroup, api)
   usageGroup.append(contextWheel.root, queueIndicator)
-  footer.append(modelHost, executionMode.element, checkoutHost, branchHost, planControl.button)
+  footer.append(
+    modelHost,
+    executionMode.element,
+    checkoutHost,
+    branchHost,
+    placementChip,
+    planControl.button,
+  )
   footerOverflow = mountFooterOverflow(footer, [
     {
       label: executionMode.menuLabel,
@@ -504,7 +542,10 @@ export function mountInputBar(
         !store.getState().developerMode || !threadHasExportableContent(getActiveThread(store)),
       onClick: (): void => {
         const thread = getActiveThread(store)
-        if (threadHasExportableContent(thread)) downloadThreadJsonl(thread)
+        if (!threadHasExportableContent(thread)) return
+        void downloadThreadJsonl(api, thread).catch((error: unknown) => {
+          showErrorToast('Export conversation failed', error)
+        })
       },
     },
     {
@@ -577,7 +618,27 @@ export function mountInputBar(
     )
   }
 
+  // Saved named profiles, refreshed whenever the picker loads. Kept so the
+  // trigger can name the chat's profile without waiting for a fetch.
+  let agentProfiles: readonly AgentProfile[] = []
+  async function loadAgentProfiles(): Promise<readonly AgentProfile[]> {
+    const raw = await api.settings.get('agentProfiles').catch(() => undefined)
+    const parsed = agentProfilesSchema.safeParse(raw ?? [])
+    agentProfiles = parsed.success ? parsed.data : []
+    return agentProfiles
+  }
+
+  function activeProfile(): AgentProfile | undefined {
+    return findAgentProfile(agentProfiles, getActiveThread(store)?.profileId)
+  }
+
   function footerModelDisplayLabel(current: string): string | undefined {
+    const profile = activeProfile()
+    const label = footerModelBaseLabel(current)
+    return profile ? `${profile.name} · ${label ?? modelDisplayLabel(current)}` : label
+  }
+
+  function footerModelBaseLabel(current: string): string | undefined {
     const resolved = footerResolvedModel(current)
     if (current === MATCH_PROMPT_MODEL_SELECTOR) {
       return resolved ? `Auto — ${modelDisplayLabel(resolved)}` : 'Match task'
@@ -642,6 +703,41 @@ export function mountInputBar(
     modelPicker.refresh()
   }
 
+  // A profile sets the chat's model and effort as the pickers would, and is
+  // remembered on the thread so main adds its instructions to every turn.
+  // Choosing "None" only drops the instructions; the model and effort stay.
+  function selectProfile(profileId: string | undefined): void {
+    const thread = getActiveThread(store)
+    if (!thread) return
+    const profile = findAgentProfile(agentProfiles, profileId)
+    if (profileId !== undefined && !profile) return
+    if (profile?.model && !isBestValueChatModel(profile.model)) {
+      commitThreadModelSelection(
+        store,
+        api,
+        thread.id,
+        'user',
+        thread.model ?? store.getState().settings?.model,
+        profile.model,
+      )
+    }
+    const threads = store.getState().threads.map((t) => {
+      if (t.id !== thread.id) return t
+      const { profileId: _previous, ...rest } = t
+      const next = { ...rest, ...(profile ? { profileId: profile.id } : {}), updatedAt: Date.now() }
+      if (!profile) return next
+      const { reasoning: _reasoning, ...withoutReasoning } = next
+      return profile.reasoning
+        ? { ...withoutReasoning, reasoning: profile.reasoning }
+        : withoutReasoning
+    })
+    store.setState({ threads })
+    store.emit('threads_changed')
+    updateFooter()
+    void refreshImageCompatibilityWarning()
+    void runContextEstimate()
+  }
+
   const modelPicker = mountFooterModelPicker(modelHost, api, footerChatModel, selectChatModel, {
     formatCurrentLabel: footerModelDisplayLabel,
     getCurrentRoute: footerResolvedModel,
@@ -657,10 +753,26 @@ export function mountInputBar(
     getRecentModels: footerRecentModels,
     getReasoning: () => getActiveThread(store)?.reasoning,
     onSelectReasoning: selectReasoning,
+    loadProfiles: loadAgentProfiles,
+    getProfileId: () => getActiveThread(store)?.profileId,
+    onSelectProfile: selectProfile,
   })
+  // Name the chat's profile on the trigger from the first paint; the
+  // settings_changed handler below reloads it with the rest of the picker.
+  const syncProfileLabel = (): void => {
+    void loadAgentProfiles().then(() => {
+      modelPicker.sync()
+    })
+  }
+  syncProfileLabel()
   // Re-sync the picker whenever the active thread changes (new thread,
   // thread switch, or thread deletion that shifts the active pointer), and when
   // the project changes so ACP options hide/show with SSH workspaces.
+  // Deliberately still `threads_changed`, not a selection of the active thread:
+  // `refresh()` refetches the provider catalog for the thread's model, and the
+  // turn-start route pin (`turn_parameters`) changes that model but takes the
+  // lighter `thread_model_resolved` → `sync()` path. A selection would refetch
+  // the catalog on every auto-routed turn and relabel the picker.
   store.on('threads_changed', () => {
     modelPicker.refresh()
     void refreshAutomaticCheckoutPreview()
@@ -694,7 +806,9 @@ export function mountInputBar(
   function shareTrace(): void {
     const thread = getActiveThread(store)
     if (!threadHasExportableContent(thread)) return
-    downloadThreadJsonl(thread)
+    void downloadThreadJsonl(api, thread).catch((error: unknown) => {
+      showErrorToast('Export conversation failed', error)
+    })
     void api.shell.openExternal(buildShareTraceIssueUrl(thread)).catch((error: unknown) => {
       showErrorToast('Share trace failed', error)
     })
@@ -797,6 +911,7 @@ export function mountInputBar(
   // Directly above the draft, below the suggestions: attachments are part of
   // the message being composed, not chrome for the whole composer.
   root.insertBefore(chips, inputRow)
+  root.insertBefore(recordingChips, chips)
   const defaultPlaceholder = 'Message…'
   const followUpPlaceholder = 'Send follow-up'
 
@@ -1188,7 +1303,9 @@ export function mountInputBar(
       size: formatByteSize(a.sizeBytes),
     }))
   let mismatchBranch: string | null = null
+  let branchWarningVersion = 0
   let checkoutInProgress = false
+  let checkoutWarningVersion: number | null = null
   let dirtyWarningThreadId: string | null = null
   let lastBreakdown: ContextBreakdown | null = null
   // Model the last estimate was computed for. The context-fit warning quotes a
@@ -1453,14 +1570,13 @@ export function mountInputBar(
     const target = containerRun.followUpTarget()
     targetSelect.hidden = !target.available
     if (!target.available) return
-    targetContainer.disabled = target.live
-    targetContainer.textContent = target.live ? 'To container (busy)' : 'To container'
+    // A live run takes a follow-up for its next turn (R5 step 3).
+    targetContainer.textContent = target.live ? 'To the running container' : 'To container'
     const key = `${getActiveThreadId() ?? ''}\u0000${target.runtimeId ?? ''}\u0000${target.live ? 'live' : 'settled'}`
     if (key !== targetDefaultKey) {
       targetDefaultKey = key
       targetSelect.value = target.defaultToContainer ? 'container' : 'thread'
     }
-    if (target.live && targetSelect.value === 'container') targetSelect.value = 'thread'
   }
 
   function updateState(): void {
@@ -1527,24 +1643,29 @@ export function mountInputBar(
   }
   document.addEventListener('keydown', disarmStopOnOtherKey, true)
 
-  function showBranchMismatch(branch: string): void {
-    mismatchBranch = branch
-    branchWarning.hidden = false
-    branchWarningText.textContent = threadGitBranchMismatchMessage(branch)
-    branchWarningText.title = threadGitBranchMismatchMessage(branch)
+  function updateBranchMismatchActions(): void {
     checkoutBranchBtn.disabled = checkoutInProgress
     checkoutBranchBtn.textContent = checkoutInProgress ? 'Checking out...' : 'Check out'
     continueBranchBtn.disabled = checkoutInProgress
   }
 
+  function showBranchMismatch(branch: string): void {
+    branchWarningVersion++
+    mismatchBranch = branch
+    branchWarning.hidden = false
+    branchWarningText.textContent = threadGitBranchMismatchMessage(branch)
+    branchWarningText.title = threadGitBranchMismatchMessage(branch)
+    updateBranchMismatchActions()
+  }
+
   function hideBranchMismatch(): void {
+    branchWarningVersion++
     mismatchBranch = null
     checkoutInProgress = false
+    checkoutWarningVersion = null
     branchWarning.hidden = true
     branchWarningText.title = ''
-    checkoutBranchBtn.disabled = false
-    checkoutBranchBtn.textContent = 'Check out'
-    continueBranchBtn.disabled = false
+    updateBranchMismatchActions()
   }
 
   function showDirtyWarning(threadId: string): void {
@@ -1760,7 +1881,14 @@ export function mountInputBar(
 
   let estimateTimer: ReturnType<typeof setTimeout> | null = null
   let estimateSeq = 0
+  /** The request awaiting main's reply; superseded once `estimateSeq` moves on. */
+  let estimateInFlight: number | null = null
   let estimateEnabled = true
+
+  /** The wheel is busy while an estimate is scheduled or its reply is still due. */
+  function syncEstimateBusy(): void {
+    contextWheel.setEstimating(estimateTimer !== null || estimateInFlight === estimateSeq)
+  }
 
   function stopContextEstimates(): void {
     estimateEnabled = false
@@ -1769,12 +1897,13 @@ export function mountInputBar(
       clearTimeout(estimateTimer)
       estimateTimer = null
     }
+    syncEstimateBusy()
   }
 
   /** Skills and agents as one `/name` namespace; skills win a collision. */
   function currentInvocables(): ReturnType<typeof mergeInvocables> {
     return mergeInvocables(
-      (skillsCache ?? []).map((skill) => skill.name),
+      skillsCache ?? [],
       (agentsCache ?? []).map((agent) => agent.name),
     )
   }
@@ -1802,6 +1931,14 @@ export function mountInputBar(
   }
 
   async function runContextEstimate(): Promise<void> {
+    try {
+      await requestContextEstimate()
+    } finally {
+      syncEstimateBusy()
+    }
+  }
+
+  async function requestContextEstimate(): Promise<void> {
     if (!estimateEnabled) return
     // The external agent owns its system prompt, tools, skills, and cache. A
     // Copse-native estimate would describe the wrong prompt; wait for ACP's
@@ -1833,10 +1970,13 @@ export function mountInputBar(
     const estimatedModel = footerChatModel()
     const payload = composeEstimatePayload()
     let breakdown: ContextBreakdown
+    estimateInFlight = seq
     try {
       breakdown = await api.agent.estimateContext(projectId, id, payload)
     } catch {
       return
+    } finally {
+      if (estimateInFlight === seq) estimateInFlight = null
     }
     // Drop results that arrived after a newer request or a thread switch.
     if (seq !== estimateSeq || getActiveThreadId() !== id) return
@@ -1852,6 +1992,7 @@ export function mountInputBar(
       estimateTimer = null
       void runContextEstimate()
     }, delay)
+    syncEstimateBusy()
   }
 
   submitBtn.addEventListener('click', () => {
@@ -1895,16 +2036,34 @@ export function mountInputBar(
     const branch = mismatchBranch
     checkoutInProgress = true
     showBranchMismatch(branch)
+    const warningVersion = branchWarningVersion
+    checkoutWarningVersion = warningVersion
+    const finishCheckout = (): boolean => {
+      if (
+        checkoutWarningVersion !== warningVersion ||
+        store.getState().activeProjectId !== activeProjectId ||
+        getActiveThreadId() !== activeThreadId ||
+        activeComposerThreadId !== activeThreadId
+      )
+        return false
+      checkoutWarningVersion = null
+      checkoutInProgress = false
+      // A replacement warning still needs its completed operation's busy state cleared.
+      updateBranchMismatchActions()
+      return branchWarningVersion === warningVersion
+    }
 
     void api.git
       .checkoutBranch(activeProjectId, activeThreadId, branch)
       .then(() => {
-        hideBranchMismatch()
-        showToast(`Checked out ${branch}`)
+        if (finishCheckout()) {
+          hideBranchMismatch()
+          showToast(`Checked out ${branch}`)
+        }
         store.emit('git_branch_changed')
       })
       .catch((error: unknown) => {
-        checkoutInProgress = false
+        if (!finishCheckout()) return
         showBranchMismatch(branch)
         showErrorToast(`Failed to check out ${branch}`, error)
       })
@@ -1919,9 +2078,19 @@ export function mountInputBar(
     if (!id) return
     const projectId = store.getState().activeProjectId
     if (!projectId) return
+    // The request belongs to this warning and draft, even if navigation returns here.
+    const warningVersion = branchWarningVersion
+    const draftKey = draftFingerprint(composer.expandedValue(), snapshotDraftAttachments())
+    const isCurrent = (): boolean =>
+      branchWarningVersion === warningVersion &&
+      store.getState().activeProjectId === projectId &&
+      getActiveThreadId() === id &&
+      activeComposerThreadId === id &&
+      draftFingerprint(composer.expandedValue(), snapshotDraftAttachments()) === draftKey
     void api.git
       .branchStatus(projectId, id)
       .then(({ currentBranch }) => {
+        if (!isCurrent()) return
         if (syncThreadGitBranchIfChanged(store, id, currentBranch)) {
           store.emit('git_branch_changed')
         }
@@ -1929,6 +2098,7 @@ export function mountInputBar(
         void submit()
       })
       .catch((error: unknown) => {
+        if (!isCurrent()) return
         showErrorToast('Failed to read the current branch', error)
       })
   })
@@ -2031,7 +2201,7 @@ export function mountInputBar(
   refreshClientActions = clientActionOffers.refresh
   composer.el.addEventListener('input', refreshClientActions)
   const stopClientActions = [
-    store.on('threads_changed', refreshClientActions),
+    store.select(activeProjectThreadOf, refreshClientActions, sameProjectThreadBesidesDraft),
     store.on('thread_status_changed', refreshClientActions),
   ]
 
@@ -2070,12 +2240,14 @@ export function mountInputBar(
     void submit()
   })
 
-  async function submit(sendNow = false): Promise<void> {
+  /** Whether the prompt was recorded (sent, or queued behind a running turn). */
+  async function submit(sendNow = false): Promise<boolean> {
     const id = getActiveThreadId()
-    if (!id || imageDescriptionInProgress || !beginThreadSubmission(store, id)) return
+    if (!id || imageDescriptionInProgress || !beginThreadSubmission(store, id)) return false
     updateState()
+    let recorded = false
     try {
-      await performSubmit(id, sendNow)
+      recorded = await performSubmit(id, sendNow)
     } catch (error) {
       console.error('Could not send prompt', { threadId: id, error })
       checkoutErrors.set(id, error instanceof Error ? error.message : 'Could not send message')
@@ -2084,9 +2256,10 @@ export function mountInputBar(
       updateState()
       updateCheckoutControl()
     }
+    return recorded
   }
 
-  async function performSubmit(id: string, sendNow: boolean): Promise<void> {
+  async function performSubmit(id: string, sendNow: boolean): Promise<boolean> {
     perfMark('ttft:composer-submit')
     followUps.clearSuggestions()
     nextStepHint.clear()
@@ -2135,20 +2308,21 @@ export function mountInputBar(
         )
         if (target) sendQueuedMessageNow(store, api, id, target.messageId)
       }
-      return
+      return false
     }
     const projectId = store.getState().activeProjectId
     const thread = getThreadById(store, id)
-    if (!projectId || !thread) return
+    if (!projectId || !thread) return false
     const choice = checkoutChoice(id)
     const model = thread.model ?? store.getState().settings?.model
-    // A follow-up to the container (A14): a continuation run, not a turn of
-    // the thread's own agent. Prose only — the guest gets no attachments.
+    // A follow-up to the container (A14): the running guest's next turn, or a
+    // continuation run once it has ended, not a turn of the thread's own
+    // agent. Prose only — the guest gets no attachments.
     if (!targetSelect.hidden && targetSelect.value === 'container') {
-      if (!rawText) return
+      if (!rawText) return false
       const started = await containerRun.followUp(rawText)
       if (started) updateState()
-      return
+      return started
     }
     const requiresCheckoutPreparation = thread.messages.length === 0 && !thread.worktreeChoice
     // The footer refresh is supplementary and may still be loading. Capture this
@@ -2164,7 +2338,7 @@ export function mountInputBar(
       const incompatibility = await incompatibleImageModel()
       if (incompatibility) {
         if (getActiveThreadId() === id) await refreshImageCompatibilityWarning()
-        return
+        return false
       }
     }
     // A genuinely new thread has no branch contract to validate yet. Its
@@ -2200,7 +2374,7 @@ export function mountInputBar(
       threadGitBranchMismatch(threadBranch, currentBranch, { isolatedWorktree })
     ) {
       if (getActiveThreadId() === id) showBranchMismatch(threadBranch)
-      return
+      return false
     }
     if (getActiveThreadId() === id) hideBranchMismatch()
 
@@ -2232,9 +2406,9 @@ export function mountInputBar(
             activeComposerThreadId !== id ||
             store.getState().activeProjectId !== projectId
           )
-            return
+            return false
           showDirtyWarning(id)
-          return
+          return false
         }
       }
     }
@@ -2257,7 +2431,7 @@ export function mountInputBar(
     const invocation = resolveInvocation(
       rawText,
       mergeInvocables(
-        skills.map((skill) => skill.name),
+        skills,
         agents.map((agent) => agent.name),
       ),
     )
@@ -2276,7 +2450,7 @@ export function mountInputBar(
     // it as prose would silently do the wrong work.
     if (invocation && invocation.kind === null) {
       showToast(`Unknown skill or agent: /${invocation.name}`, { variant: 'error' })
-      return
+      return false
     }
 
     // Warn up front when the invoked skill points the agent at external hosts.
@@ -2349,8 +2523,13 @@ export function mountInputBar(
           // The footer picker only names a branch; this is where that selection
           // becomes the worktree's base, or the shared checkout's branch.
           baseBranch,
+          // With no selection to send (no listed default, or a detached
+          // checkout), the picker is showing the project checkout's branch,
+          // so start there — unlike machine-started threads, which main cuts
+          // from the fetched default branch.
+          'project-branch',
         )
-        if (!getThreadById(store, id)) return
+        if (!getThreadById(store, id)) return false
         preparedPromptState = prepared.promptState
         applyPreparedThreadCheckout(store, id, prepared)
       } catch (error) {
@@ -2358,7 +2537,7 @@ export function mountInputBar(
         // renamed branch); drop the cache so Retry re-reads it.
         await api.agent.resetDefaultBranchCache().catch(() => undefined)
         checkoutErrors.set(id, checkoutErrorMessage(error))
-        return
+        return false
       } finally {
         checkoutPreparations.delete(id)
         updateCheckoutControl()
@@ -2378,7 +2557,7 @@ export function mountInputBar(
         : await api.git.promptState(projectId, id))
 
     // Deletion cancels a pending send; navigation does not.
-    if (!getThreadById(store, id)) return
+    if (!getThreadById(store, id)) return false
     const priorTodos = thread.todos ?? []
     const workingBrief = nextWorkingBrief(thread.workingBrief, fullContent)
     if (workingBrief && workingBrief !== thread.workingBrief) {
@@ -2407,9 +2586,16 @@ export function mountInputBar(
     const attachments: TranscriptAttachment[] = [
       ...inlineChips.flatMap((chip): TranscriptAttachment[] => {
         if (chip.kind === 'paste') {
-          return [{ kind: 'paste', label: chip.block.label, content: chip.block.content }]
+          return [
+            {
+              kind: 'paste',
+              label: chip.block.label,
+              content: chip.block.content,
+              placement: 'inline',
+            },
+          ]
         }
-        return [{ kind: 'thread', label: chip.thread.label }]
+        return [{ kind: 'thread', label: chip.thread.label, placement: 'inline' }]
       }),
       ...attachedFiles.map((file) => ({
         kind: 'file' as const,
@@ -2500,6 +2686,7 @@ export function mountInputBar(
       draftAttachmentsByThread.delete(id)
       setThreadDraftPrompt(store, id, '')
     }
+    return true
   }
 
   function addChip(file: { path: string; content: string }): void {
@@ -2775,6 +2962,17 @@ export function mountInputBar(
       await submit()
       return true
     },
+    sendText: async (content: string): Promise<boolean> => {
+      if (!getActiveThreadId() || imageDescriptionInProgress) return false
+      // After whatever the user already had in the composer, as plain text: a
+      // paste chip would reach the agent fenced as a code block. When the send
+      // stops short (a checkout prompt, a branch mismatch) the text stays in the
+      // composer for the user to finish, and false says nothing went out yet.
+      const end = composer.value.length
+      composer.setSelectionRange(end, end)
+      composer.insertText(`${composer.value.trim() ? '\n\n' : ''}${content}`)
+      return submit()
+    },
     attachImage: addImageChip,
     attachVideo: addVideoChip,
     attachArchive: addArchiveChip,
@@ -2785,6 +2983,52 @@ export function mountInputBar(
     },
   }
   const unregisterAttachments = registerPromptAttachments(attachmentHandlers)
+
+  let recordingClockTimer: number | null = null
+  let recordingClocks: { clock: HTMLElement; startedAt: number }[] = []
+  function renderRecordingChips(recordings: readonly ActiveRecording[]): void {
+    recordingClocks = []
+    recordingChips.replaceChildren(
+      ...recordings.map((recording) => {
+        const clock = el('span', { class: 'recording-chip-clock' })
+        recordingClocks.push({ clock, startedAt: recording.startedAt })
+        const stop = el(
+          'button',
+          { type: 'button', 'aria-label': `Stop recording ${recording.label}` },
+          closeIcon('ui-icon ui-icon-sm'),
+        )
+        stop.addEventListener('click', () => {
+          recording.stop()
+        })
+        const chip = el(
+          'span',
+          {
+            class: 'attachment-chip recording-chip',
+            title: `${recording.label} — becomes a video attachment when you stop`,
+          },
+          el('span', { class: 'recording-dot', 'aria-hidden': 'true' }),
+          el('span', { class: 'attachment-chip-label' }, `Recording ${recording.label}`),
+          clock,
+          stop,
+        )
+        return chip
+      }),
+    )
+    tickRecordingClocks()
+    if (recordings.length > 0 && recordingClockTimer === null) {
+      recordingClockTimer = window.setInterval(tickRecordingClocks, 500)
+    } else if (recordings.length === 0 && recordingClockTimer !== null) {
+      window.clearInterval(recordingClockTimer)
+      recordingClockTimer = null
+    }
+  }
+  function tickRecordingClocks(): void {
+    const now = performance.now()
+    for (const { clock, startedAt } of recordingClocks) {
+      clock.textContent = formatRecordingClock(now - startedAt)
+    }
+  }
+  const unsubscribeRecordings = subscribeActiveRecordings(renderRecordingChips)
 
   attachBtn.addEventListener('click', () => {
     fileInput.click()
@@ -2884,7 +3128,7 @@ export function mountInputBar(
     refreshSkillsCache()
     scheduleContextEstimate(0)
   }
-  const unsubWorkspace = store.on('workspace_changed', onSkillsChanged)
+  const unsubWorkspace = selectActiveWorkspace(store, onSkillsChanged)
   window.addEventListener('copse:skills-changed', onSkillsChanged)
 
   const skillPicker = initSkillPicker({
@@ -2898,6 +3142,7 @@ export function mountInputBar(
       return [
         ...skills.map((skill) => ({
           name: skill.name,
+          ...(skill.plugin ? { plugin: skill.plugin } : {}),
           description: skill.description,
           kind: 'skill' as const,
         })),
@@ -2915,6 +3160,14 @@ export function mountInputBar(
   })
 
   const unsubs = [
+    store.select(
+      (state) =>
+        state.activeThreadId !== null &&
+        state.pendingSubmissionThreadIds.includes(state.activeThreadId),
+      () => {
+        updateState()
+      },
+    ),
     // Main fires this after `initSkillsRegistry` (including the background
     // rescan on `workspace:set`). Refresh the cache so `/checkup` and friends
     // are visible to context estimates and to a slash picker that is already
@@ -2979,28 +3232,48 @@ export function mountInputBar(
     store.on('message_added', (tid) => {
       if (tid === getActiveThreadId()) updateFooter()
     }),
-    store.on('threads_changed', () => {
-      syncComposerThread()
-      executionMode.refresh()
-      footerOverflow.update()
-      guardedYolo.refresh()
-      containerRun.refresh()
-      hideBranchMismatch()
-      hideDirtyWarning()
-      updateState()
-      updateFooter()
-      updateQueueIndicator()
-    }),
+    // A switch loads the new thread's composer and re-reads its container run.
+    // Only on the owner: the run's own progress writes its card into this
+    // thread, and re-reading the run on that write would race the live update.
+    store.select(
+      (s) => [s.activeProjectId, s.activeThreadId] as const,
+      () => {
+        syncComposerThread()
+        containerRun.refresh()
+      },
+      sameItems,
+    ),
+    // The active thread's own updates (model, mode, worktree, queue, status)
+    // and a switch repaint the footer. Other threads' updates and this thread's
+    // draft autosave do not.
+    store.select(
+      activeProjectThreadOf,
+      () => {
+        executionMode.refresh()
+        footerOverflow.update()
+        guardedYolo.refresh()
+        hideBranchMismatch()
+        hideDirtyWarning()
+        updateState()
+        updateFooter()
+        updateQueueIndicator()
+      },
+      sameProjectThreadBesidesDraft,
+    ),
     store.on('usage_updated', (tid) => {
       if (tid === getActiveThreadId()) updateFooter()
     }),
     store.on('context_updated', (tid) => {
       if (tid === getActiveThreadId()) updateFooter()
     }),
+    store.select(activeProjectThreadOf, updatePlacementChip),
+    onThreadPlacementsChange(updatePlacementChip),
     store.on('settings_changed', () => {
+      void refreshThreadPlacements(api)
       void refreshContainerRunsSetting()
       void refreshPlanModeSetting()
       modelPicker.refresh()
+      syncProfileLabel()
       void refreshImageCompatibilityWarning()
       // An added/edited provider (e.g. a freshly fetched HF list) changes pricing.
       refreshModelPricing()
@@ -3008,7 +3281,7 @@ export function mountInputBar(
       // Model / subagent changes alter the context window and tool set.
       scheduleContextEstimate(0)
     }),
-    store.on('workspace_changed', () => {
+    selectActiveWorkspace(store, () => {
       void refreshAutomaticCheckoutPreview()
     }),
     store.on('git_branch_changed', () => {
@@ -3075,6 +3348,8 @@ export function mountInputBar(
       }, 0)
     },
     unmount(): void {
+      branchWarningVersion++
+      checkoutWarningVersion = null
       window.removeEventListener('beforeunload', stopContextEstimates)
       stopContextEstimates()
       draftAutosave.cancel()
@@ -3100,6 +3375,8 @@ export function mountInputBar(
       })
       unbindDrop()
       unregisterAttachments()
+      unsubscribeRecordings()
+      if (recordingClockTimer !== null) window.clearInterval(recordingClockTimer)
       imageDescriptionSeq++
       descriptionPicker?.destroy()
       modelPicker.destroy()

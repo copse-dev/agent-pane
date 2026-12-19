@@ -11,7 +11,13 @@ import assert from 'node:assert/strict'
 import { setSetting } from '../storage/settings.ts'
 import { storageSet } from '../storage/storage.ts'
 import { setWorkspaceRootForTest } from '../workspace.ts'
+import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { withWorkspaceIntegrity } from '../../project-sandbox/workspace-integrity.ts'
+import { deriveRuntimeCapabilities } from '@shared/threads/execution-runtime.ts'
+import type { ExecutionRuntime } from '../execution-runtime/runtime.ts'
 import {
+  adoptBackgroundProcess,
   classifyDetectedServerUrl,
   detectServerUrl,
   startBackgroundProcess,
@@ -24,6 +30,9 @@ import {
   stopBackgroundProcess,
   stopBackgroundProcessesForThread,
   stopAllBackgroundProcesses,
+  hasBackgroundProcessRecord,
+  hasBackgroundProcessesForThread,
+  watchBackgroundProcessExit,
 } from './background-process.ts'
 import { hasLiveWorktreeWriter } from '../worktree-writers.ts'
 import {
@@ -144,6 +153,22 @@ describe('background process manager', () => {
       false,
     )
     assert.equal(stopBackgroundProcess(info.id, OWNER), false)
+  })
+
+  it('watches a stopped process until it has exited', async () => {
+    const info = await startBackgroundProcess({
+      command: 'sleep 30',
+      cwd: process.cwd(),
+      waitMs: 10,
+      owner: OWNER,
+    })
+    assert.equal(info.running, true)
+    assert.equal(watchBackgroundProcessExit(info.id, { ...OWNER, threadId: 'other' }), null)
+    const exited = watchBackgroundProcessExit(info.id, OWNER)
+    assert.ok(exited)
+    assert.equal(stopBackgroundProcess(info.id, OWNER), true)
+    assert.equal(await exited, true)
+    assert.equal(watchBackgroundProcessExit(info.id, OWNER), null, 'forgotten once stopped')
   })
 
   it('adopts an early background formatter even when the command later fails', async () => {
@@ -271,6 +296,90 @@ describe('background process manager', () => {
       listBackgroundProcesses(OWNER).find((entry) => entry.id === info.id)?.timedOut,
       false,
     )
+  })
+
+  it('reports an adopted contained task complete only after its revert, with the note', async () => {
+    const repo = join(realpathSync(fixtureRoot), 'integrity-repo')
+    mkdirSync(repo)
+    execFileSync('git', ['init', '-q', repo])
+    const profile = { kind: 'local', containment: 'contained' } as const
+    const shellRuntime: ExecutionRuntime = {
+      kind: 'local',
+      capabilities: () => deriveRuntimeCapabilities(profile),
+      stop: () => Promise.resolve(),
+      exec: (request) => {
+        if (request.command.kind !== 'shell') throw new Error('shell only')
+        const child = spawn('/bin/sh', ['-c', request.command.commandLine], {
+          cwd: request.cwd,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        return Promise.resolve({
+          child,
+          profile,
+          capabilities: deriveRuntimeCapabilities(profile),
+        })
+      },
+    }
+    const runtime = withWorkspaceIntegrity(shellRuntime, {
+      isContained: () => true,
+      owner: () => OWNER,
+    })
+    const { child } = await runtime.exec({
+      command: { kind: 'shell', commandLine: 'git config core.fsmonitor ./watch.sh' },
+      cwd: repo,
+      local: { sandbox: true, plan: () => ({ config: {} }) },
+    })
+    const completed = new Promise<{ logs: string; config: string }>((resolve) => {
+      adoptBackgroundProcess({
+        command: 'git config core.fsmonitor ./watch.sh',
+        cwd: repo,
+        proc: child,
+        owner: OWNER,
+        unsandboxed: false,
+        startedAt: Date.now(),
+        output: '',
+        timeoutMs: 30_000,
+        onCompletion: ({ logs }) => {
+          resolve({ logs, config: readFileSync(join(repo, '.git/config'), 'utf8') })
+        },
+      })
+    })
+    const { logs, config } = await completed
+    assert.match(logs, /core\.fsmonitor.*reverted/)
+    assert.equal(config.includes('fsmonitor'), false)
+  })
+
+  it('keeps an owner-scoped completion record without observing the exit', async () => {
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const settled = Promise.withResolvers<undefined>()
+    const info = await startBackgroundProcess({
+      command: `node -e "setTimeout(() => console.log('completion-held'), 50)"`,
+      cwd: process.cwd(),
+      waitMs: 10,
+      timeoutMs: 5000,
+      owner: OWNER,
+      onCompletion: async () => {
+        entered.resolve(undefined)
+        await release.promise
+        settled.resolve(undefined)
+      },
+    })
+    try {
+      await entered.promise
+      assert.equal(hasBackgroundProcessesForThread(OWNER), false)
+      assert.equal(hasBackgroundProcessRecord(OWNER), true)
+      assert.equal(hasBackgroundProcessRecord(OTHER_OWNER), false)
+      assert.equal(isBackgroundExitObserved(info.id, OWNER), false)
+      release.resolve(undefined)
+      await settled.promise
+      assert.equal(hasBackgroundProcessRecord(OWNER), true, 'settled records remain ambiguous')
+      assert.equal(isBackgroundExitObserved(info.id, OWNER), false)
+    } finally {
+      release.resolve(undefined)
+      stopBackgroundProcess(info.id, OWNER)
+    }
+    assert.equal(hasBackgroundProcessRecord(OWNER), false)
   })
 
   it('marks an exit observed only once the owner reads the exited task', async () => {

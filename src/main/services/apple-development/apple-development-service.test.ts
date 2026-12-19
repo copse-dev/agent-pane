@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type {
   SupervisedTaskArchive,
   SupervisedTaskAuditEvent,
@@ -23,6 +26,17 @@ import {
 import { AppleDevelopmentService, type AppleInvocation } from './apple-development-service.ts'
 
 const STORE_KEY = 'plugin.copse.apple-development.state'
+const originalProfile = process.env['COPSE_DIR']
+let profile = ''
+before(() => {
+  profile = mkdtempSync(join(tmpdir(), 'copse-apple-profile-'))
+  process.env['COPSE_DIR'] = profile
+})
+after(() => {
+  if (originalProfile === undefined) delete process.env['COPSE_DIR']
+  else process.env['COPSE_DIR'] = originalProfile
+  rmSync(profile, { recursive: true, force: true })
+})
 
 class EmptyTaskStore implements SupervisedTaskStore {
   private readonly initialTasks: SupervisedTaskMeta[]
@@ -302,7 +316,8 @@ describe('AppleDevelopmentService enrollment', () => {
     assert.equal(authority['authority'], 'direct-user-action')
     assert.equal(typeof authority['authorityEpoch'], 'string')
     assert.equal(enqueued.meta.reapproveOnWake, true)
-    assert.equal((await service.operation(invocation, queued.id)).operation.status, 'succeeded')
+    const { operation } = await service.operation(invocation, queued.id)
+    assert.equal(operation.status, 'succeeded', operation.outcome?.reason ?? 'Operation failed')
     assert.equal(
       (await service.operation(invocation, queued.id)).operation.outcome?.appSessionId,
       'app-session-1',
@@ -487,6 +502,65 @@ describe('AppleDevelopmentService enrollment', () => {
       ).operation.outcome?.reason,
       'Apple operation requires approval again after Copse restarted.',
     )
+  })
+
+  it('cancels one project, or every project when the plugin is turned off', async () => {
+    const waitingTask = (projectId: string): SupervisedTaskMeta => ({
+      taskId: `operation-${projectId}`,
+      projectId,
+      threadId: 'thread-1',
+      handler: 'apple_operation',
+      handlerInput: {},
+      provenance: 'agent',
+      state: 'waiting',
+      createdAt: 1,
+      updatedAt: 1,
+      trigger: { kind: 'wake_at', wakeAt: Date.now() + 60 * 60 * 1_000 },
+      permissionSnapshot: {
+        capturedAt: 1,
+        autoRunSandboxCommands: false,
+        projectSandboxEnabled: false,
+        executionRoot: `/${projectId}`,
+        workspaceTargetKind: 'local',
+      },
+      reapproveOnWake: false,
+      concurrencyClass: `apple:/${projectId}`,
+      resourceBudget: { maxDurationMs: 30 * 60 * 1_000, maxAttempts: 1 },
+      attempt: 0,
+      maxAttempts: 1,
+    })
+    // A clock that never fires: the far-future wakes must stay waiting.
+    const supervisor = new TaskSupervisor({
+      store: new EmptyTaskStore(['project-a', 'project-b', 'project-c'].map(waitingTask)),
+      clock: {
+        now: (): number => Date.now(),
+        setTimeout: (): number => 0,
+        clearTimeout: (): void => {},
+      },
+    })
+    const service = new AppleDevelopmentService({
+      driver: new InstalledXcodeDriver(),
+      supervisor,
+      pluginEnabled: (): boolean => true,
+      platform: 'darwin',
+    })
+    await supervisor.start()
+    const state = (projectId: string): string | undefined =>
+      supervisor.get(projectId, `operation-${projectId}`)?.state
+
+    await service.cancelProject('project-c')
+    assert.deepEqual(['project-a', 'project-b', 'project-c'].map(state), [
+      'waiting',
+      'waiting',
+      'cancelled',
+    ])
+
+    await service.cancelAllProjects()
+    assert.deepEqual(['project-a', 'project-b', 'project-c'].map(state), [
+      'cancelled',
+      'cancelled',
+      'cancelled',
+    ])
   })
 
   it('refreshes candidates from the enrolled thread checkout without metadata execution', async () => {
@@ -700,19 +774,25 @@ describe('AppleDevelopmentService build output', () => {
     await clearLogFiles()
   })
 
-  function newService(output = '', createId?: () => string): AppleDevelopmentService {
+  function newService(
+    output = '',
+    createId?: () => string,
+    beforeExecute?: () => Promise<void>,
+  ): AppleDevelopmentService {
     const driver = new InstalledXcodeDriver()
     driver.discover = (): Promise<AppleDriverDiscovery> => Promise.resolve(discovery)
     driver.destinations = (): Promise<AppleDriverDiscovery['destinations']> =>
       Promise.resolve(discovery.destinations)
-    driver.execute = (): Promise<AppleDriverResult> =>
-      Promise.resolve({
+    driver.execute = async (): Promise<AppleDriverResult> => {
+      await beforeExecute?.()
+      return {
         exitCode: 0,
         logs: output,
         outputTruncated: false,
         diagnostics: [],
         testSummary: null,
-      })
+      }
+    }
     return new AppleDevelopmentService({
       driver,
       supervisor: new TaskSupervisor({
@@ -825,9 +905,18 @@ describe('AppleDevelopmentService build output', () => {
     ])
   })
 
-  it('deletes the output of an operation that falls off the end of a thread list', async () => {
+  it('deletes the output of an operation that falls off the end of a thread list', async (t) => {
     const ids = Array.from({ length: 50 }, (_, index) => `old-${String(index)}`)
-    const service = newService('fresh output', () => 'operation-new')
+    const outputReady = Promise.withResolvers<undefined>()
+    let executionStarted = false
+    const service = newService(
+      'fresh output',
+      () => 'operation-new',
+      async () => {
+        executionStarted = true
+        await outputReady.promise
+      },
+    )
     const configured = await configure(service)
     // Fifty operations are already on the thread; the next one evicts the oldest.
     storageSet(STORE_KEY, {
@@ -846,17 +935,40 @@ describe('AppleDevelopmentService build output', () => {
     })
     for (const id of ids) await storageWriteFile(logFile(id), `output of ${id}`)
 
-    await service.execute(invocation, {
+    const queued = await service.execute(invocation, {
       action: 'build',
       expectedRevision: configured.revision,
       requestId: 'build-new',
     })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    try {
+      await t.waitFor(
+        () => {
+          assert.equal(executionStarted, true)
+        },
+        { timeout: 5000 },
+      )
+      // Eviction is part of admission; new output belongs to the asynchronous driver.
+      assert.equal((await storageListFiles(LOG_DIR)).includes('operation-new.log'), false)
+    } finally {
+      outputReady.resolve(undefined)
+    }
+    await t.waitFor(
+      async () => {
+        const { operation } = await service.operation(invocation, queued.id)
+        assert.equal(
+          operation.status,
+          'succeeded',
+          operation.outcome?.reason ?? 'Apple operation has not finished successfully',
+        )
+      },
+      { timeout: 5000 },
+    )
 
     const files = await storageListFiles(LOG_DIR)
     assert.equal(files.includes('old-0.log'), false, 'the evicted operation loses its file')
     assert.equal(files.includes('old-1.log'), true)
     assert.equal(files.includes('operation-new.log'), true)
+    assert.equal(await storageReadFile(logFile(queued.id)), 'fresh output')
   })
 
   it('refuses an operation id that is not a plain identifier when reading output', async () => {

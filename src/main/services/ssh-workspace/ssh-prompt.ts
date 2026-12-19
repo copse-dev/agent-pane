@@ -1,6 +1,6 @@
-import type { BrowserWindow, IpcMain } from 'electron'
+import type { BrowserWindow, IpcMain, WebContents } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
+import { SshPromptLifecycle } from './ssh-prompt-lifecycle.ts'
 import {
   assertMainFrameSender,
   IpcValidationError,
@@ -30,8 +30,6 @@ export interface SshPromptResponse {
   remember?: boolean
 }
 
-const SSH_PROMPT_TIMEOUT_MS = 60_000
-
 export type SshPromptHandler = (req: SshPromptRequest) => Promise<SshPromptResponse>
 
 let handler: SshPromptHandler | null = null
@@ -39,6 +37,11 @@ const scopedHandler = new AsyncLocalStorage<SshPromptHandler>()
 
 export function runWithSshPromptHandler<T>(next: SshPromptHandler, fn: () => T): T {
   return scopedHandler.run(next, fn)
+}
+
+/** The handler scoped to the current run, if any; the global one is not included. */
+export function currentScopedSshPromptHandler(): SshPromptHandler | null {
+  return scopedHandler.getStore() ?? null
 }
 
 export function setSshPromptHandler(next: SshPromptHandler | null): void {
@@ -57,20 +60,38 @@ export function classifySshPrompt(prompt: string): SshPromptKind {
     : 'secret'
 }
 
-export function initSshPrompt(win: BrowserWindow, ipcMain: IpcMain): void {
-  const pending = new Map<string, (result: SshPromptResponse) => void>()
-  const settle = (id: string, result: SshPromptResponse): void => {
-    const resolve = pending.get(id)
-    if (!resolve) return
-    pending.delete(id)
-    resolve(result)
-  }
+export function initSshPrompt(
+  win: BrowserWindow,
+  ipcMain: IpcMain,
+  confirmSshPrompt: (
+    sender: WebContents,
+    request: SshPromptRequest,
+    response: SshPromptResponse,
+  ) => Promise<boolean>,
+): void {
+  const lifecycle = new SshPromptLifecycle()
 
-  ipcMain.handle('ssh-prompt:respond', (event, ...rawArgs) => {
+  ipcMain.handle('ssh-prompt:respond', async (event, ...rawArgs) => {
     try {
       assertMainFrameSender(event, win)
       const [id, value, remember] = parseIpcArgs(sshPromptRespondSchema, rawArgs)
-      settle(id, { value, remember })
+      const request = lifecycle.requestFor(id)
+      if (!request) return
+      if (request.kind === 'confirm' && value !== '' && value !== 'yes') {
+        throw new IpcValidationError('Invalid SSH confirmation response')
+      }
+      if (remember && request.kind !== 'secret') {
+        throw new IpcValidationError('This SSH secret cannot be remembered')
+      }
+      if (value && (request.kind === 'confirm' || remember)) {
+        const confirmed = await confirmSshPrompt(event.sender, request, { value, remember })
+        if (!confirmed) {
+          lifecycle.settle(id, { value: '' })
+          return
+        }
+      }
+      if (lifecycle.requestFor(id) !== request) return
+      lifecycle.settle(id, { value, remember })
     } catch (err) {
       if (err instanceof IpcValidationError) return
       throw err
@@ -78,39 +99,17 @@ export function initSshPrompt(win: BrowserWindow, ipcMain: IpcMain): void {
   })
 
   win.on('closed', () => {
-    for (const [id] of pending) settle(id, { value: '' })
+    lifecycle.cancelAll()
   })
 
-  setSshPromptHandler(
-    (req) =>
-      new Promise<SshPromptResponse>((resolve) => {
-        const id = randomUUID()
-        // The window that asked for the connection, falling back to the main
-        // one. A pop-out pane opening an SSH terminal used to get its passphrase
-        // and host-key questions on the main window, where nothing said which
-        // connection they belonged to — and, unanswered, they timed out under a
-        // pop-out still showing a blank shell (#2507). A host key is exactly the
-        // question you cannot answer without seeing what asked it.
-        const dest = resolveRendererPromptTarget(win.webContents)
-        if (dest.isDestroyed()) {
-          resolve({ value: '' })
-          return
-        }
-        dest.send('ssh:prompt-request', {
-          id,
-          prompt: req.prompt,
-          kind: req.kind,
-          canRememberOnDevice:
-            req.kind === 'secret' && req.canRememberOnDevice === true && canStoreSshCredentials(),
-        })
-        const timer = setTimeout(() => {
-          settle(id, { value: '' })
-        }, SSH_PROMPT_TIMEOUT_MS)
-        if (typeof timer.unref === 'function') timer.unref()
-        pending.set(id, (result) => {
-          clearTimeout(timer)
-          resolve(result)
-        })
-      }),
+  setSshPromptHandler((req) =>
+    lifecycle.request(
+      {
+        ...req,
+        canRememberOnDevice:
+          req.kind === 'secret' && req.canRememberOnDevice === true && canStoreSshCredentials(),
+      },
+      resolveRendererPromptTarget(win.webContents),
+    ),
   )
 }

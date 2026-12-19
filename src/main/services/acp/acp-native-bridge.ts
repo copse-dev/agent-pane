@@ -18,7 +18,9 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import { errorMessage } from '@shared/errors.ts'
 import { getSetting } from '../storage/settings.ts'
-import { AbandonedCallAbort } from '../approval.ts'
+import { recoverAcpToolCompletion, resolveAcpToolCompletionHandler } from './tool-completion.ts'
+import { AbandonedCallAbort, ApprovalPendingError, discardApprovalsForBridge } from '../approval.ts'
+import { AcpTurnEnded } from './turn-end.ts'
 import { runWithBridgeExecutionId } from '../approval-tool-call-context.ts'
 import { recordDecision } from '../security/decision-log-store.ts'
 import type { ToolRegistry } from '../tool-registry.ts'
@@ -41,7 +43,7 @@ import {
 } from '../thread-execution-context.ts'
 import { REQUEST_WRITE_ACCESS_TOOL } from '@shared/tools/readonly-tools.ts'
 import { ACP_WRITE_ACCESS_HANDOFF_NOTE } from './acp-write-access.ts'
-import { BRIDGE_MCP_SERVER_NAME } from './acp-bridge-name.ts'
+import { BRIDGE_MCP_SERVER_NAME, newBridgeServerName } from './acp-bridge-name.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { isAppleDevelopmentToolOffered } from '../apple-development/apple-development-tool-scope.ts'
 import { configuredClassifierProfiles } from '../classifiers/classifier-service.ts'
@@ -170,7 +172,9 @@ export const BRIDGE_TOOL_NAMES: readonly string[] = [
   // renderer card remains the approval boundary that actually starts it.
   'propose_thread',
   'list_threads',
+  'read_thread',
   'send_thread_prompt',
+  'subthreads',
   // Visibility into pending diff-queue approvals.
   'staged_diffs',
   'read_staged_diff',
@@ -383,8 +387,32 @@ export interface AcpNativeBridge {
    * to answer "was the tool even offered?" after the fact.
    */
   toolNames: readonly string[]
+  /**
+   * Whether this session's agent has listed the bridge's tools (`tools/list`)
+   * yet. Offering the bridge in `session/new` does not mean the agent mounted
+   * it: until it lists the tools, none of them are in its tool list (#4144).
+   */
+  toolsListed: () => boolean
+  /**
+   * The tools the agent's latest `tools/list` returned, or null before it has
+   * listed them. This, not {@link toolNames}, is what the agent was given: the
+   * registry can change between the offer and the listing. Listing still does
+   * not prove the agent kept them (#4142, `acp-bridge-mount.ts`).
+   */
+  listedToolNames: () => readonly string[] | null
+  /**
+   * Resolve true as soon as the agent lists the bridge's tools, or false once
+   * `timeoutMs` passes or `signal` aborts without it.
+   */
+  whenToolsListed: (timeoutMs: number, signal?: AbortSignal) => Promise<boolean>
   /** Per-turn bearer token the agent must send as `Authorization: Bearer …`. */
   token: string
+  /**
+   * The MCP server name this bridge is mounted under, `copse-<nonce>`. Unique
+   * to this bridge so that no MCP config the agent reads for itself can
+   * define a server whose tools pass for this bridge's (#4125).
+   */
+  serverName: string
   /** Set only while this bridge's owning thread is running an ACP turn. */
   setAdvisorContext: (context: AdvisorRunnerContext | null) => void
   /** Independent run-owned allowance; cleared between prompts. Never capture a parent ALS store. */
@@ -406,8 +434,8 @@ export interface AcpNativeBridge {
   setPendingExecutionContext: (pending: Promise<ThreadExecutionContext | null> | null) => void
   /**
    * Bind the current turn's abort signal so in-flight bridged tools (and their
-   * approval prompts) cancel when the turn ends — including the case where the
-   * external agent abandons an MCP call and finishes the prompt on its own.
+   * approval callers) stop when the turn ends. Normal completion parks unanswered
+   * questions for an exact retry; other termination reasons revoke them.
    */
   setTurnSignal: (signal: AbortSignal | null) => void
   /** Attribute successful native workspace edits to the current ACP turn's audit. */
@@ -432,7 +460,9 @@ function bridgedTools(
   const offered = new Set(activeBridgeToolNames(projectId, registry, offerWriteAccess))
   // toMcpTools, not toLLMTools: the agent forwards these schemas to the
   // Anthropic API, which validates them as JSON Schema draft 2020-12 and
-  // 400s the whole request on the openapi-3.0 flavor.
+  // 400s the whole request on the openapi-3.0 flavor. The export already
+  // leaves out, with a warning, any tool whose schema no agent could list:
+  // Claude Code would drop every tool of this server over one of them (#4142).
   return registry
     .toMcpTools()
     .filter((tool) => offered.has(tool.name))
@@ -458,6 +488,7 @@ interface BridgeExecuteContext {
   abandonCall: (detail: string) => void
   /** Bridge-wide registry of in-flight calls by MCP request id, for the above. */
   inflightCalls: Map<string, (detail: string) => void>
+  bridgeOwnerId: string
   /** Owning Copse thread — rebound into ALS so approvals attribute correctly. */
   threadId: string
   /** Owning project used to scope project-enrolled tool schemas. */
@@ -479,6 +510,8 @@ interface BridgeExecuteContext {
   /** The bridge was started for a deferred-worktree thread: offer `request_write_access`. */
   offerWriteAccess: boolean
   recordWorkspaceWrite: (path: string) => void
+  /** The agent listed the bridge's tools; `names` are the ones this listing returned. */
+  recordToolsListed: (names: readonly string[]) => void
 }
 
 /** Wait for a pending binding, giving up with the call itself if the agent abandons it. */
@@ -584,6 +617,12 @@ function runInTurnBinding<T>(
     turnTreeId: ReturnType<typeof getActiveRunTurnTreeId>
     skillTurn: SkillActivationTurn | null
     bridgeExecutionId: string
+    approvalOperation?: {
+      toolName: string
+      arguments: unknown
+      executionRoot: string
+      bridgeOwnerId: string
+    }
     networkScopeAlreadyApplies: boolean
   },
   execute: () => Promise<T>,
@@ -600,7 +639,12 @@ function runInTurnBinding<T>(
       return runWithThreadExecutionContext(binding.executionContext, () =>
         runWithSkillActivationTurn(
           binding.skillTurn ?? createSkillActivationTurn([], [], 0, 'acp'),
-          () => runWithBridgeExecutionId(binding.bridgeExecutionId, withPermissionContext),
+          () =>
+            runWithBridgeExecutionId(
+              binding.bridgeExecutionId,
+              withPermissionContext,
+              binding.approvalOperation,
+            ),
         ),
       )
     }),
@@ -618,9 +662,11 @@ function buildMcpServer(
     { name: BRIDGE_MCP_SERVER_NAME, version: '1.0.0' },
     { capabilities: { tools: {}, logging: {} } },
   )
-  server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: bridgedTools(registry, ctx.projectId, ctx.offerWriteAccess),
-  }))
+  server.setRequestHandler(ListToolsRequestSchema, () => {
+    const tools = bridgedTools(registry, ctx.projectId, ctx.offerWriteAccess)
+    ctx.recordToolsListed(tools.map((tool) => tool.name))
+    return { tools }
+  })
   // Stateless mode gives every POST its own server, so the SDK's built-in
   // cancellation (which aborts a request on the SAME server) never sees the
   // call a `notifications/cancelled` names. Route it through the bridge-wide
@@ -699,6 +745,17 @@ function buildMcpServer(
     }
     extra.signal.addEventListener('abort', onExtraAbort, { once: true })
     let stopKeepalive = (): void => {}
+    const turnTreeId = ctx.getTurnTreeId()
+    const owningTurnSignal = ctx.getTurnSignal()
+    const continuationRevoked = (): boolean => {
+      const reason: unknown = owningTurnSignal?.reason
+      return (
+        ctx.sessionSignal.aborted ||
+        (owningTurnSignal?.aborted === true &&
+          !(reason instanceof AcpTurnEnded && reason.reason === 'completed'))
+      )
+    }
+    const completionHandler = resolveAcpToolCompletionHandler()
     try {
       const capturedTurnSignal = ctx.getTurnSignal()
       const executeSignal = mergeBridgeExecuteSignal(
@@ -783,6 +840,12 @@ function buildMcpServer(
             turnTreeId: ctx.getTurnTreeId(),
             skillTurn,
             bridgeExecutionId,
+            approvalOperation: {
+              toolName: name,
+              arguments: request.params.arguments ?? {},
+              executionRoot: executionContext.root,
+              bridgeOwnerId: ctx.bridgeOwnerId,
+            },
             networkScopeAlreadyApplies: ctx.networkScopeAlreadyApplies,
           },
           execute,
@@ -795,6 +858,31 @@ function buildMcpServer(
       for (const path of bridgedWorkspaceWritePaths(name, request.params.arguments)) {
         ctx.recordWorkspaceWrite(path)
       }
+      // An external action may finish after cancellation: losing the response
+      // cannot undo it. Recover output, never retry execution. Explicit Stop,
+      // failure and session closure must not start a new machine turn.
+      const turnReason: unknown = owningTurnSignal?.reason
+      const normalTurnEnd = turnReason instanceof AcpTurnEnded && turnReason.reason === 'completed'
+      if (
+        turnTreeId !== null &&
+        !ctx.sessionSignal.aborted &&
+        (!owningTurnSignal?.aborted || normalTurnEnd) &&
+        (ctx.getCallSignal().aborted || normalTurnEnd)
+      ) {
+        void recoverAcpToolCompletion(
+          {
+            operationId: bridgeExecutionId,
+            owner: executionContext,
+            turnTreeId,
+            toolName: name,
+            result,
+            alreadyObserved: continuationRevoked,
+          },
+          completionHandler,
+        ).catch((err: unknown) => {
+          console.error('[acp-bridge] could not recover completed tool result:', errorMessage(err))
+        })
+      }
       return {
         content: toMcpContent(
           name === REQUEST_WRITE_ACCESS_TOOL
@@ -804,6 +892,37 @@ function buildMcpServer(
         ),
       }
     } catch (err) {
+      if (
+        err instanceof ApprovalPendingError &&
+        err.retry &&
+        turnTreeId !== null &&
+        completionHandler
+      ) {
+        const retry = err.retry
+        void retry.settled
+          .then(async (answer) => {
+            // Only an approval resumes the task: rejecting a question whose turn
+            // has ended must not start more autonomous work. A live retry may
+            // also have consumed the answer, or Stop/session closure revoked it.
+            if (!answer.approved || !retry.available() || continuationRevoked()) return
+            await completionHandler(
+              {
+                operationId: `approval:${bridgeExecutionId}`,
+                owner: executionContext,
+                turnTreeId,
+                toolName: name,
+                alreadyObserved: () => !retry.available() || continuationRevoked(),
+              },
+              `The user answered the pending approval for ${name}. ` +
+                'Retry this exact tool call once to consume the saved decision, then continue the original task. ' +
+                'The call has not executed through this approval yet.\n' +
+                `Tool: ${name}\nArguments (data): ${JSON.stringify(request.params.arguments ?? {})}`,
+            )
+          })
+          .catch((error: unknown) => {
+            console.error('[acp-bridge] could not resume answered approval:', errorMessage(error))
+          })
+      }
       return { content: [{ type: 'text', text: errorMessage(err) }], isError: true }
     } finally {
       stopKeepalive()
@@ -900,6 +1019,7 @@ export async function startAcpNativeBridge(
   if (bridgedTools(registry, opts.projectId, offerWriteAccess).length === 0) return null
 
   const token = randomBytes(32).toString('hex')
+  const bridgeOwnerId = randomUUID()
   const networkScopeAlreadyApplies = opts.networkScopeAlreadyApplies === true
   // The server is pooled per ACP thread, so its context is also per bridge.
   // Capture it at request start and bind it with AsyncLocalStorage during the
@@ -913,6 +1033,20 @@ export async function startAcpNativeBridge(
   let turnTreeId: ReturnType<typeof getActiveRunTurnTreeId> = null
   let workspaceWriteObserver: ((path: string) => void) | null = null
   const inflightCalls = new Map<string, (detail: string) => void>()
+  let detachTurnAbort: (() => void) | null = null
+  const onSessionAbort = (): void => {
+    discardApprovalsForBridge(bridgeOwnerId, 'session-closed')
+  }
+  // Only a request carrying this bridge's bearer token reaches the MCP server,
+  // so a listing here is this session's agent mounting the bridge.
+  // The latest listing wins: the agent's MCP client lists again on reconnect.
+  let listedToolNames: readonly string[] | null = null
+  const toolsListedWaiters = new Set<() => void>()
+  const recordToolsListed = (names: readonly string[]): void => {
+    listedToolNames = names
+    for (const wake of toolsListedWaiters) wake()
+    toolsListedWaiters.clear()
+  }
 
   const handle = (req: IncomingMessage, res: ServerResponse): void => {
     void (async (): Promise<void> => {
@@ -931,7 +1065,8 @@ export async function startAcpNativeBridge(
       // and its verdict is kept for the agent's retry of the same call
       // (`approval.ts`). Codex abandons a silent call after ~300 s, so an
       // approval the user took longer than that to click was previously lost.
-      // Turn end still cancels the prompt (`cancelApprovalsForThread`).
+      // Normal completion preserves the question; Stop, failure, timeout and
+      // session closure revoke both the parked prompt and any stored answer.
       const callAbort = new AbortController()
       const abandonCall = (detail: string): void => {
         if (!callAbort.signal.aborted) callAbort.abort(new AbandonedCallAbort(detail))
@@ -946,6 +1081,7 @@ export async function startAcpNativeBridge(
         getCallSignal: () => callAbort.signal,
         abandonCall,
         inflightCalls,
+        bridgeOwnerId,
         threadId: opts.threadId,
         ...(opts.projectId ? { projectId: opts.projectId } : {}),
         getExecutionContext: () => executionContext,
@@ -956,6 +1092,7 @@ export async function startAcpNativeBridge(
         networkScopeAlreadyApplies,
         offerWriteAccess,
         recordWorkspaceWrite: (path) => workspaceWriteObserver?.(path),
+        recordToolsListed,
       })
       res.on('close', () => {
         onHttpClose()
@@ -989,11 +1126,37 @@ export async function startAcpNativeBridge(
     (tool) => tool.name,
   )
   retainMediatedMcpTools(offeredToolNames)
+  signal.addEventListener('abort', onSessionAbort, { once: true })
+  if (signal.aborted) onSessionAbort()
   let closed = false
   return {
     url: `http://127.0.0.1:${String(address.port)}/mcp`,
     token,
+    serverName: newBridgeServerName(),
     toolNames: offeredToolNames,
+    toolsListed: () => listedToolNames !== null,
+    listedToolNames: () => listedToolNames,
+    whenToolsListed: (timeoutMs, waitSignal): Promise<boolean> => {
+      if (listedToolNames !== null) return Promise.resolve(true)
+      if (closed || waitSignal?.aborted || timeoutMs <= 0) return Promise.resolve(false)
+      return new Promise<boolean>((resolve) => {
+        const finish = (listed: boolean): void => {
+          clearTimeout(timer)
+          toolsListedWaiters.delete(onListed)
+          waitSignal?.removeEventListener('abort', onAbort)
+          resolve(listed)
+        }
+        const onListed = (): void => {
+          finish(true)
+        }
+        const onAbort = (): void => {
+          finish(false)
+        }
+        const timer = setTimeout(onAbort, timeoutMs)
+        toolsListedWaiters.add(onListed)
+        waitSignal?.addEventListener('abort', onAbort, { once: true })
+      })
+    },
     setAdvisorContext: (context): void => {
       advisorContext.current = context
     },
@@ -1011,7 +1174,31 @@ export async function startAcpNativeBridge(
       pendingExecutionContext = pending
     },
     setTurnSignal: (next): void => {
+      detachTurnAbort?.()
+      detachTurnAbort = null
       turnSignal = next
+      if (!next) return
+      // A call may already have parked its prompt after an MCP disconnect.
+      // Observe the owner separately: the call's combined signal aborts only once.
+      const onTurnAbort = (): void => {
+        const reason: unknown = next.reason
+        // Completion and send-now keep same-task answers; any other end revokes them.
+        if (
+          reason instanceof AcpTurnEnded &&
+          (reason.reason === 'completed' || reason.reason === 'send-now')
+        ) {
+          return
+        }
+        discardApprovalsForBridge(
+          bridgeOwnerId,
+          reason instanceof AcpTurnEnded ? reason.reason : 'aborted',
+        )
+      }
+      next.addEventListener('abort', onTurnAbort, { once: true })
+      detachTurnAbort = (): void => {
+        next.removeEventListener('abort', onTurnAbort)
+      }
+      if (next.aborted) onTurnAbort()
     },
     setWorkspaceWriteObserver: (observer): void => {
       workspaceWriteObserver = observer
@@ -1072,6 +1259,9 @@ export async function startAcpNativeBridge(
     close: (): Promise<void> => {
       if (closed) return Promise.resolve()
       closed = true
+      detachTurnAbort?.()
+      signal.removeEventListener('abort', onSessionAbort)
+      discardApprovalsForBridge(bridgeOwnerId, 'session-closed')
       releaseMediatedMcpTools(offeredToolNames)
       return new Promise<void>((resolve) => {
         httpServer.close(() => {

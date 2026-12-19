@@ -1,3 +1,4 @@
+import type { AgentProfile } from '../../../src/shared/agent-profiles.ts'
 import {
   mkdirSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   copyFileSync,
   readFileSync,
   appendFileSync,
+  readdirSync,
 } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -19,6 +21,7 @@ import { safeJsonParse } from '@copse/std/safe-json.ts'
 import { parseMessageValue } from '../../../packages/thread-store/src/thread-boundary.ts'
 import { PRODUCT_ANNOUNCEMENTS } from '../../../src/renderer/product-announcements.ts'
 import { USAGE_EVENTS_DIR, type UsageEvent } from '../../../src/shared/usage/usage-event.ts'
+import { THREAD_ACTION_LEDGER_FILE } from '../../../src/shared/threads/action-assessment.ts'
 import {
   supervisedTaskMetaSchema,
   type SupervisedTaskMeta,
@@ -42,6 +45,7 @@ const CONFIG_PATH = join(USER_DATA, 'config.json')
 const PENDING_CONFIG_PATH = join(USER_DATA, '.e2e-pending-config.json')
 const SETTINGS_PATH = join(USER_DATA, 'settings.json')
 const PENDING_SETTINGS_PATH = join(USER_DATA, '.e2e-pending-settings.json')
+const PENDING_LAST_RUN_PATH = join(USER_DATA, '.e2e-pending-last-run.json')
 // A developer may have LM Studio listening on the product's default port. E2E
 // must not discover or query that real service unless a fixture explicitly
 // supplies its own localServerUrl through the supported settings surface.
@@ -79,6 +83,55 @@ export function e2eWorkspaceDir(): string {
 /** Remove a rebuildable per-project thread catalog after an app relaunch. */
 export function invalidateThreadCatalog(projectId: string): void {
   rmSync(join(e2eWorkspaceDir(), projectId, 'catalog.jsonl'), { force: true })
+}
+
+/** Consumed by `tests/e2e/electron-shell/apply-seed-config.cjs` after shutdown. */
+const REMOVE_PROJECT_MARKER = '.e2e-remove-project'
+const RESET_THREAD_INDEX_MARKER = '.e2e-reset-thread-index'
+/** The thread index the running app holds open; never unlinked while it runs. */
+const THREAD_INDEX_FILES = new Set([
+  '.thread-index.sqlite',
+  '.thread-index.sqlite-wal',
+  '.thread-index.sqlite-shm',
+  '.thread-index.sqlite-journal',
+])
+
+/**
+ * Remove a fixture project's thread store (`workspace/<projectId>/`) without
+ * unlinking the SQLite thread index the running app may still hold open.
+ *
+ * This only leaves a one-shot marker. If a later {@link writeSeedConfig} seeds
+ * the project again, it clears the old thread files at once and the index is
+ * reset after shutdown, as for any reseed. Otherwise the e2e launcher removes
+ * the whole directory after the outgoing app has exited, before the next one
+ * opens its stores. Use it instead of deleting the directory directly, which
+ * `resetUserData()` deliberately does not do.
+ */
+export function removeProjectStoreOnRelaunch(projectId: string): void {
+  const dir = join(e2eWorkspaceDir(), projectId)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, REMOVE_PROJECT_MARKER), '')
+}
+
+/** {@link removeProjectStoreOnRelaunch} for every project store currently on disk. */
+export function removeAllProjectStoresOnRelaunch(): void {
+  // No workspace yet means no stores. Any other read failure throws, so a case
+  // never launches on stores it failed to mark.
+  const root = e2eWorkspaceDir()
+  if (!existsSync(root)) return
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory()) removeProjectStoreOnRelaunch(entry.name)
+  }
+}
+
+/** A reseed of a project marked for removal starts from no old threads. */
+function clearMarkedProjectForReseed(projectId: string): void {
+  const dir = join(e2eWorkspaceDir(), projectId)
+  if (!existsSync(join(dir, REMOVE_PROJECT_MARKER))) return
+  for (const entry of readdirSync(dir)) {
+    if (THREAD_INDEX_FILES.has(entry) || entry === RESET_THREAD_INDEX_MARKER) continue
+    removeE2eTree(join(dir, entry))
+  }
 }
 
 /** Agent Plugins discovery root; mirrors `userPluginsRoot()` (COPSE_PLUGINS_DIR). */
@@ -236,6 +289,7 @@ export function writeSeedConfig(
     const projectId = match?.[1]
     if (projectId !== undefined && Array.isArray(value)) {
       seededProjectIds.add(projectId)
+      clearMarkedProjectForReseed(projectId)
       for (const thread of value) {
         seedThreadDir(projectId, thread)
       }
@@ -260,17 +314,37 @@ export function writeSeedConfig(
     // The e2e launcher consumes this marker after shutdown, before opening stores.
     const projectDir = join(e2eWorkspaceDir(), projectId)
     mkdirSync(projectDir, { recursive: true })
-    writeFileSync(join(projectDir, '.e2e-reset-thread-index'), '')
+    writeFileSync(join(projectDir, RESET_THREAD_INDEX_MARKER), '')
   }
+}
+
+/**
+ * Seed how the previous run ended (`src/main/services/last-run.ts`), which
+ * decides whether the launch continues turns left running. Applied by the e2e
+ * launcher after the outgoing app has written its own record.
+ */
+export function seedLastRun(record: { startedAt: number; ended?: 'quit' | 'update' }): void {
+  mkdirSync(USER_DATA, { recursive: true })
+  writeFileSync(PENDING_LAST_RUN_PATH, JSON.stringify(record), 'utf8')
 }
 
 export function resetUserData(): void {
   rmSync(PENDING_CONFIG_PATH, { force: true })
   rmSync(PENDING_SETTINGS_PATH, { force: true })
+  rmSync(PENDING_LAST_RUN_PATH, { force: true })
   rmSync(CONFIG_PATH, { force: true })
   rmSync(SETTINGS_PATH, { force: true })
   removeE2eTree(USAGE_EVENTS_PATH)
+  rmSync(THREAD_ACTION_LEDGER_PATH, { force: true })
   writeSettings({})
+}
+
+/** The Needs action assessment ledger, which has its own file beside config.json. */
+const THREAD_ACTION_LEDGER_PATH = join(USER_DATA, THREAD_ACTION_LEDGER_FILE)
+
+export function seedThreadActionLedger(ledger: Record<string, unknown>): void {
+  mkdirSync(USER_DATA, { recursive: true })
+  writeFileSync(THREAD_ACTION_LEDGER_PATH, JSON.stringify(ledger), 'utf8')
 }
 
 /** The usage ledger directory under userData; see `USAGE_EVENTS_DIR`. */
@@ -361,6 +435,9 @@ export const E2E_SETTINGS_BASELINE = {
   conciseThreadsDefaultMigrated: true,
   acknowledgedProductAnnouncements: PRODUCT_ANNOUNCEMENTS.map((entry) => entry.id),
   autoArchiveAfterDays: 0,
+  // Off by default in the app; on here so specs keep crossing the real
+  // protected review surface (`acceptProtectedPrompt`).
+  protectedConfirmationsEnabled: true,
 } as const
 
 export function writeSettings(settings: Record<string, unknown>): void {
@@ -422,8 +499,10 @@ const E2E_WORKSPACE_FILES: Record<string, string> = {
 /** Commit date for the fixture's one commit; fixed so the hash never moves. */
 export const E2E_WORKSPACE_COMMIT_DATE = '2026-01-01T00:00:00Z'
 
-export function seedStableWorkspace(options: { files?: Record<string, string> } = {}): string {
-  const root = E2E_WORKSPACE_ROOT
+export function seedStableWorkspace(
+  options: { files?: Record<string, string>; root?: string } = {},
+): string {
+  const root = options.root ?? E2E_WORKSPACE_ROOT
   removeE2eTree(root)
   mkdirSync(root, { recursive: true })
   for (const [relative, content] of Object.entries({ ...E2E_WORKSPACE_FILES, ...options.files })) {
@@ -561,6 +640,10 @@ export function seedEmptyProject(
     nextStepSuggestionEnabled?: boolean
     /** Opt into the experimental unattended container runs (off by default). */
     containerRunsEnabled?: boolean
+    /** Hand running turns to background workers at quit (on by default in the app). */
+    continueTurnsAfterQuit?: boolean
+    /** Run every turn in the resident turn host (Settings → Agent; off by default). */
+    turnsRunInHost?: boolean
     /** Opt into the experimental "Start planning" composer control (off by default). */
     planModeEnabled?: boolean
     model?: string
@@ -595,12 +678,6 @@ export function seedEmptyProject(
      * Roadmap pane). Ships off, like the other experimental packs.
      */
     roadmapPlansEnabled?: boolean
-    /**
-     * Opt into the `copse.mcp-ui-canvas` pack (the bundled canvas MCP server's
-     * `render_html_artefact` tool, artefact rendering in the Browser pane, and
-     * the prototype steering hook). Ships off, like the other experimental packs.
-     */
-    mcpUiCanvasEnabled?: boolean
     /** Opt into the experimental CI investigator pack. */
     ciInvestigatorEnabled?: boolean
     developerMode?: boolean
@@ -614,6 +691,8 @@ export function seedEmptyProject(
      * is shown.
      */
     autoRunSandboxCommands?: boolean
+    /** Saved named agent profiles (Settings > Agent > Profiles). */
+    agentProfiles?: AgentProfile[]
     registeredAcpAgents?: AcpAgentConfig[]
     windowBounds?: { width: number; height: number }
     /** Bind the seeded project to an SSH host id (requires matching sshWorkspaceHosts). */
@@ -670,7 +749,6 @@ export function seedEmptyProject(
   if (options?.reviewEnabled) enabledPlugins.push('copse.review')
   if (options?.roadmapPlansEnabled) enabledPlugins.push('copse.roadmap-plans')
   if (options?.okfMemoriesEnabled) enabledPlugins.push('copse.okf-memories')
-  if (options?.mcpUiCanvasEnabled) enabledPlugins.push('copse.mcp-ui-canvas')
   if (options?.ciInvestigatorEnabled) enabledPlugins.push('copse.ci-investigator')
   seedConfig['pluginDisabled'] =
     options?.pluginDisabled !== undefined
@@ -704,6 +782,12 @@ export function seedEmptyProject(
   }
   if (options?.nextStepSuggestionEnabled !== undefined) {
     settings['nextStepSuggestionEnabled'] = options.nextStepSuggestionEnabled
+  }
+  if (options?.turnsRunInHost !== undefined) {
+    settings['turnsRunInHost'] = options.turnsRunInHost
+  }
+  if (options?.continueTurnsAfterQuit !== undefined) {
+    settings['continueTurnsAfterQuit'] = options.continueTurnsAfterQuit
   }
   if (options?.containerRunsEnabled !== undefined) {
     settings['containerRunsEnabled'] = options.containerRunsEnabled
@@ -763,6 +847,9 @@ export function seedEmptyProject(
   if (options?.autoRunSandboxCommands !== undefined) {
     settings['autoRunSandboxCommands'] = options.autoRunSandboxCommands
   }
+  if (options?.agentProfiles !== undefined) {
+    settings['agentProfiles'] = options.agentProfiles
+  }
   if (options?.registeredAcpAgents !== undefined) {
     settings['registeredAcpAgents'] = options.registeredAcpAgents
   }
@@ -796,7 +883,7 @@ export function seedCanvasArtefactThreadFixture(
     activeProjectId: projectId,
     expandedProjectId: projectId,
     activeThreadId,
-    pluginDisabled: pluginDisabledSeed(['copse.mcp-ui-canvas']),
+    pluginDisabled: pluginDisabledSeed([]),
     [`threads:${projectId}`]: [
       {
         id: activeThreadId,
@@ -1469,6 +1556,192 @@ export function seedTranscriptReconcileFixture(workspaceRoot: string): void {
         usage: { inputTokens: 0, outputTokens: 0 },
         createdAt: now - 2000,
         updatedAt: now,
+      },
+    ],
+  })
+  writeSettings({ subagentsEnabled: false })
+}
+
+/**
+ * The keyed-reconcile thread plus two cards that draw thread-wide state: a
+ * standing `propose_thread` offer (its answer lives on the thread) and the
+ * thread's trailing Copse Reviewer report with one finding the reader can
+ * open. Answering the offer used to rebuild every row, and every chrome sync
+ * recreated the report card.
+ */
+export function seedThreadWideReconcileFixture(workspaceRoot: string): void {
+  const projectId = 'e2e-thread-wide-reconcile-project'
+  const threadId = 'e2e-thread-wide-reconcile-thread'
+  const now = Date.now()
+  mkdirSync(USER_DATA, { recursive: true })
+  writeSeedConfig({
+    projects: [{ id: projectId, path: workspaceRoot, name: 'workspace' }],
+    activeProjectId: projectId,
+    activeThreadId: threadId,
+    [`threads:${projectId}`]: [
+      {
+        id: threadId,
+        title: 'Palette ordering',
+        status: 'idle',
+        messages: [
+          {
+            id: 'msg-reconcile-user',
+            role: 'user',
+            content: 'Where does the palette decide its order?',
+            createdAt: now - 3000,
+          },
+          {
+            id: 'msg-reconcile-assistant',
+            role: 'assistant',
+            content: `The palette builds entries in \`${TRANSCRIPT_REBUILD_FILE}\` and renders them in the order they are added.`,
+            toolCalls: [
+              {
+                id: 'tc-reconcile-read',
+                name: 'read_file',
+                args: { path: TRANSCRIPT_REBUILD_FILE },
+                status: 'done',
+                result: 'export {}\n',
+              },
+            ],
+            createdAt: now - 2000,
+          },
+          {
+            id: 'msg-reconcile-proposal',
+            role: 'assistant',
+            content: 'The ranking deserves its own thread.',
+            toolCalls: [
+              {
+                id: 'tc-reconcile-propose',
+                name: 'propose_thread',
+                args: {
+                  title: 'Split palette ranking out',
+                  summary: 'Move the palette ranking into its own module with its own tests.',
+                  rationale: 'It is a refactor, so it should not ride along with this answer.',
+                  prompt: 'Move the ranking out of command-palette.ts into its own module.',
+                },
+                status: 'done',
+                result: 'Offered to the user.',
+              },
+            ],
+            createdAt: now - 1000,
+          },
+        ],
+        reviewReport: {
+          status: 'done',
+          startedAt: now,
+          models: { reviewer: 'gpt-5', challenger: 'claude-opus-4-8' },
+          lenses: ['correctness'],
+          baseRef: 'HEAD',
+          headCommit: 'abc1234def',
+          dirtyWorkingTree: true,
+          execution: {
+            backend: 'os-sandbox',
+            strength: 'os-sandbox',
+            executed: true,
+            reason: 'own diff behind the OS sandbox',
+          },
+          checks: [{ kind: 'typecheck', verdict: 'clean' }],
+          notChecked: [],
+          findings: [
+            {
+              id: 'aaaabbbbccccdddd',
+              path: TRANSCRIPT_REBUILD_FILE,
+              startLine: 12,
+              endLine: 12,
+              claim: 'Entries added in the same tick keep insertion order only by accident.',
+              class: 'contract',
+              severity: 'medium',
+              confidence: 'medium',
+              verdict: { status: 'unverified', reason: 'Survived challenge: no sort is stable.' },
+              raisedBy: ['gpt-5 (correctness)'],
+              corroboratedBy: [],
+              challengedBy: ['claude-opus-4-8'],
+              evidence: [],
+            },
+          ],
+          appendix: 0,
+          refuted: 0,
+          reviewers: [],
+          verification: null,
+          durationMs: 4_000,
+        },
+        usage: { inputTokens: 0, outputTokens: 0 },
+        createdAt: now - 3000,
+        updatedAt: now,
+      },
+    ],
+  })
+  writeSettings({ subagentsEnabled: false })
+}
+
+export const THREAD_RETURN_THREAD = 'e2e-thread-return-thread'
+export const THREAD_RETURN_OTHER_THREAD = 'e2e-thread-return-other-thread'
+
+/**
+ * The keyed-reconcile thread beside a second, short thread, so the reader can
+ * switch away and come back. A return used to build every row again.
+ */
+export function seedThreadReturnFixture(workspaceRoot: string): void {
+  const projectId = 'e2e-thread-return-project'
+  const now = Date.now()
+  mkdirSync(USER_DATA, { recursive: true })
+  writeSeedConfig({
+    projects: [{ id: projectId, path: workspaceRoot, name: 'workspace' }],
+    activeProjectId: projectId,
+    activeThreadId: THREAD_RETURN_THREAD,
+    [`threads:${projectId}`]: [
+      {
+        id: THREAD_RETURN_THREAD,
+        title: 'Palette ordering',
+        status: 'idle',
+        messages: [
+          {
+            id: 'msg-reconcile-user',
+            role: 'user',
+            content: 'Where does the palette decide its order?',
+            createdAt: now - 2000,
+          },
+          {
+            id: 'msg-reconcile-assistant',
+            role: 'assistant',
+            content: `The palette builds entries in \`${TRANSCRIPT_REBUILD_FILE}\` and renders them in the order they are added.`,
+            toolCalls: [
+              {
+                id: 'tc-reconcile-read',
+                name: 'read_file',
+                args: { path: TRANSCRIPT_REBUILD_FILE },
+                status: 'done',
+                result: 'export {}\n',
+              },
+            ],
+            createdAt: now - 1000,
+          },
+        ],
+        usage: { inputTokens: 0, outputTokens: 0 },
+        createdAt: now - 2000,
+        updatedAt: now,
+      },
+      {
+        id: THREAD_RETURN_OTHER_THREAD,
+        title: 'Release notes',
+        status: 'idle',
+        messages: [
+          {
+            id: 'msg-return-other-user',
+            role: 'user',
+            content: 'Draft the release notes.',
+            createdAt: now - 4000,
+          },
+          {
+            id: 'msg-return-other-assistant',
+            role: 'assistant',
+            content: 'Drafted them under the Unreleased heading.',
+            createdAt: now - 3000,
+          },
+        ],
+        usage: { inputTokens: 0, outputTokens: 0 },
+        createdAt: now - 4000,
+        updatedAt: now - 3000,
       },
     ],
   })
@@ -2185,7 +2458,7 @@ export function seedTranscriptQuoteFixture(workspaceRoot: string): void {
 /**
  * Every surface that used to carry an accent rail, on one screen: the five
  * GitHub alert kinds and a plain quote (flat plate), a thinking disclosure
- * (etched plate), a review and a failed comparison (hatched plate), and a two-thread sidebar so
+ * (raised plate), a review and a failed comparison (hatched plate), and a two-thread sidebar so
  * one row is selected and one is not.
  */
 export function seedCalloutSurfacesFixture(workspaceRoot: string): void {
@@ -2679,6 +2952,7 @@ export function seedMermaidDiagramFixture(workspaceRoot: string): void {
   writeSeedConfig({
     projects: [{ id: projectId, path: workspaceRoot, name: 'workspace' }],
     activeProjectId: projectId,
+    pluginDisabled: pluginDisabledSeed(['copse.mcp-ui-canvas']),
     [`threads:${projectId}`]: [
       {
         id: threadId,
@@ -3037,7 +3311,7 @@ export function seedAcpAuthErrorFixture(workspaceRoot: string): void {
     '',
     '**To continue**',
     '',
-    '1. Run `claude auth login` in a terminal.',
+    '1. Run `claude-agent-acp --cli auth login` in a terminal.',
     '2. Finish signing in, then re-send your message.',
     '',
     '> Copse’s built-in provider credentials are not automatically shared with external agents. Configure credentials for the agent itself, or set `ANTHROPIC_API_KEY` for Claude in Settings → General → Coding agents.',
@@ -3085,6 +3359,33 @@ export function seedAcpAuthErrorFixture(workspaceRoot: string): void {
     '',
     '```text',
     'ACP error -32603 (Internal error): account/read failed: workspace routing discovery unauthorized (401)',
+    '```',
+  ].join('\n')
+  // #4147: Claude Code's start-up organization check (managed
+  // `forceLoginOrgUUID`) could not verify the token of a sandboxed agent.
+  // Text is `classifyAgentError`'s output on macOS for the adapter's
+  // exit-code-1 report from a seatbelted agent, with stderr cut to its first
+  // line so the message fits one capture.
+  const claudeOrgContent = [
+    '> [!WARNING]',
+    '> **Claude couldn’t verify its sign-in**',
+    '>',
+    '> This turn couldn’t run because Claude couldn’t confirm its saved sign-in.',
+    '',
+    'Claude checks its sign-in against your organization’s policy when it starts. When that fails, its access token has usually expired: inside Copse’s sandbox it can renew the token but can’t save the new one to the macOS Keychain. If your network was down instead, re-send your message once it’s back.',
+    '',
+    '**To continue**',
+    '',
+    '1. Run `claude-agent-acp --cli auth login` in a terminal.',
+    '2. Finish signing in, then re-send your message.',
+    '',
+    '> Copse’s built-in provider credentials are not automatically shared with external agents. Configure credentials for the agent itself, or set `ANTHROPIC_API_KEY` for Claude in Settings → General → Coding agents.',
+    '',
+    '**Technical details**',
+    '',
+    '```text',
+    'ACP error -32603 (Internal error): Internal error',
+    'Details: Claude Code process exited with code 1. stderr: Unable to verify organization for the current authentication token.',
     '```',
   ].join('\n')
   mkdirSync(USER_DATA, { recursive: true })
@@ -3140,10 +3441,24 @@ export function seedAcpAuthErrorFixture(workspaceRoot: string): void {
             toolCalls: [],
             createdAt: now + 5,
           },
+          {
+            id: 'msg-user-claude-org-auth',
+            role: 'user',
+            content: 'Try it again with Claude.',
+            toolCalls: [],
+            createdAt: now + 6,
+          },
+          {
+            id: 'msg-assistant-claude-org-auth',
+            role: 'assistant',
+            content: claudeOrgContent,
+            toolCalls: [],
+            createdAt: now + 7,
+          },
         ],
         usage: { inputTokens: 0, outputTokens: 0 },
         createdAt: now,
-        updatedAt: now + 5,
+        updatedAt: now + 7,
       },
     ],
   })
@@ -4070,8 +4385,11 @@ export function seedGitImageChangesFixture(): string {
 }
 
 /** Long thread so the messages list overflows and scroll-to-bottom can be exercised. */
+/** The project store {@link seedScrollToBottomFixture} seeds. */
+export const SCROLL_TO_BOTTOM_PROJECT_ID = 'e2e-scroll-bottom-project'
+
 export function seedScrollToBottomFixture(workspaceRoot: string): void {
-  const projectId = 'e2e-scroll-bottom-project'
+  const projectId = SCROLL_TO_BOTTOM_PROJECT_ID
   const threadId = 'e2e-scroll-bottom-thread'
   const exchanges = [
     [
@@ -4159,8 +4477,11 @@ export function seedScrollToBottomFixture(workspaceRoot: string): void {
 }
 
 /** One completed exchange plus a long history so scrolling up during streaming is meaningful. */
+/** The project store {@link seedScrollStreamingFixture} seeds. */
+export const SCROLL_STREAMING_PROJECT_ID = 'e2e-scroll-stream-project'
+
 export function seedScrollStreamingFixture(workspaceRoot: string): void {
-  const projectId = 'e2e-scroll-stream-project'
+  const projectId = SCROLL_STREAMING_PROJECT_ID
   const threadId = 'e2e-scroll-stream-thread'
   const exchanges = [
     [
@@ -5864,7 +6185,10 @@ export function seedThreadRenameArchiveFixture(workspaceRoot: string): {
  * exchanges, so the transcript shows a prompt that is *not* the latest (Fork
  * from here only) alongside the latest one (Fork from here + Resend).
  */
-export function seedForkResendFixture(workspaceRoot: string): {
+export function seedForkResendFixture(
+  workspaceRoot: string,
+  latestPrompt = 'Now make it fall back to the dashboard.',
+): {
   projectId: string
   threadId: string
   title: string
@@ -5873,7 +6197,7 @@ export function seedForkResendFixture(workspaceRoot: string): {
   const threadId = 'e2e-fork-resend-thread'
   const title = 'Fork and resend'
   const now = Date.now()
-  removeE2eTree(join(e2eWorkspaceDir(), projectId))
+  removeProjectStoreOnRelaunch(projectId)
   mkdirSync(USER_DATA, { recursive: true })
   writeSeedConfig({
     projects: [{ id: projectId, path: workspaceRoot, name: 'workspace' }],
@@ -5903,7 +6227,7 @@ export function seedForkResendFixture(workspaceRoot: string): {
           {
             id: 'msg-fork-user-latest',
             role: 'user',
-            content: 'Now make it fall back to the dashboard.',
+            content: latestPrompt,
             toolCalls: [],
             createdAt: now + 2,
           },

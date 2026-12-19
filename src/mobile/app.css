@@ -6,6 +6,7 @@
    shared Copse layer (token bridge, highlighting palette, copy controls, Mermaid). */
 @import '@copse/streaming-markdown/styles/default.css';
 @import '../renderer/styles/global/markdown.css';
+@import './remote-chat.css';
 
 * {
   box-sizing: border-box;
@@ -76,12 +77,6 @@ select:focus-visible {
   width: 26px;
   height: 26px;
   background: url('../../assets/brand-mark.svg') center / contain no-repeat;
-}
-.eyebrow {
-  font-size: var(--font-size-2xs);
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  color: var(--text-secondary);
 }
 h1 {
   font-size: 34px;
@@ -161,10 +156,42 @@ h1 {
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
   font-weight: 600;
-  letter-spacing: 0.1em;
 }
 .group-count {
   font-variant-numeric: tabular-nums;
+}
+.older {
+  margin-top: 7px;
+}
+.older-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 44px;
+  padding: 0 15px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  list-style: none;
+}
+.older-summary::-webkit-details-marker {
+  display: none;
+}
+/* The caret is decoration: `/ ''` keeps screen readers from announcing it, and
+   <summary> already reports whether the fold is open. The plain value before it
+   is the fallback for a browser without alt text. */
+.older-summary > span:first-child::before {
+  content: '▸';
+  content: '▸' / '';
+  display: inline-block;
+  width: 1.2em;
+}
+.older[open] > .older-summary > span:first-child::before {
+  content: '▾';
+  content: '▾' / '';
 }
 .row {
   display: block;
@@ -269,8 +296,13 @@ h1 {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-#thread-project {
+/* The thread's project, as a quiet line under its title rather than a tracked
+   label over it. */
+.thread-project-meta {
   display: block;
+  margin: -4px 0 8px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
 }
 #thread {
   padding-top: 30px;
@@ -285,11 +317,9 @@ h1 {
   border-top: 1px solid var(--border-subtle);
 }
 .message-role {
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-xs);
   font-weight: 600;
-  letter-spacing: 0.1em;
   color: var(--text-secondary);
-  text-transform: uppercase;
 }
 .message-summary {
   font-size: var(--font-size-sm);
@@ -556,6 +586,14 @@ form .ui-btn {
 }
 .message-compose textarea:focus-visible {
   outline: 0;
+}
+.next-prompt {
+  max-width: 100%;
+  min-height: 44px;
+  margin: 12px 0;
+  white-space: normal;
+  text-align: left;
+  color: var(--text-primary);
 }
 .composer-actions {
   display: flex;

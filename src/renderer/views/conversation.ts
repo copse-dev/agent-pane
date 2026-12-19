@@ -1,12 +1,22 @@
+import { collapseWhitespace } from '@copse/std/one-line-text.ts'
 import { el, clear } from '../dom/helpers.ts'
 import {
+  adoptPatchedSignatures,
   applyTranscriptRowPlan,
   planTranscriptRows,
   relinkReadingAnchor,
+  rowCardElement,
+  rowParts,
+  sameExceptTurnOutcome,
+  ROW_CARD_ATTRIBUTES,
+  sameSignature,
+  transcriptRowElement,
   transcriptRowSignature,
+  type TranscriptRowSignature,
   wantedTranscriptRows,
 } from './transcript-rows.ts'
 import { createThreadArchiveReview } from './thread-archive-review.ts'
+import { importedSessionNotice } from './imported-session-notice.ts'
 import { createAgentAvatar, createAgentAvatarMotion } from '../dom/agent-avatar.ts'
 import {
   agentRouteModel,
@@ -47,7 +57,7 @@ import {
   type HookRunSection,
 } from '@shared/hooks/hook-run-detail.ts'
 import type { HookRunDetail } from '@shared/types/hooks.ts'
-import type { AppStore } from '@shared/store/store.ts'
+import { type AppStore, sameItems as sameTuple } from '@shared/store/store.ts'
 import {
   artefactPreviewRevision,
   artefactUriFromToolResult,
@@ -60,9 +70,13 @@ import {
   getThreadById,
   getActiveThread,
   getThreadProjectId,
+  locateMessage,
   setQueuePaused,
 } from '@shared/store/thread-helpers.ts'
-import { CONTAINER_RUN_ADOPT_EVENT } from '@shared/store/container-run-card.ts'
+import {
+  CONTAINER_RUN_ADOPT_EVENT,
+  CONTAINER_RUN_STOP_EVENT,
+} from '@shared/store/container-run-card.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import {
   attachCodeBlockCopyButtons,
@@ -90,6 +104,10 @@ import {
   type ArtifactImageScope,
 } from '../markdown/remote-artifact-images.ts'
 import { stripTextToolCallBlocks } from '@copse/agent/parse-text-tool-calls.ts'
+import {
+  projectPromptTextForDisplay,
+  type ProjectedPromptText,
+} from '@shared/threads/prompt-placeholders.ts'
 import { splitCursorAcpTransportNoise } from '@shared/acp-cursor-transport-noise.ts'
 import { stripInlineVisualizationReferences } from '@shared/inline-visualization.ts'
 import type {
@@ -97,6 +115,7 @@ import type {
   MessageOrigin,
   AcpContentBlock,
   AcpToolCallContent,
+  SubagentMessage,
   SubagentSession,
   Thread,
   ToolCall,
@@ -187,11 +206,12 @@ import {
 } from '../controller/review-actions.ts'
 import { renderToolArgs } from './tool-args-format.ts'
 import { mcpErrorMessage } from './tool-error-format.ts'
-import { splitAppendedReminders } from './tool-result-reminders.ts'
+import { splitAppendedReminders } from '@shared/tools/tool-result-reminders.ts'
 import { createThreadProposalToolCard, isThreadProposalCall } from './thread-proposal-tool-card.ts'
 import { createReviewerInputToolCard } from './reviewer-input.ts'
 import { isReviewerInputCall } from '@shared/threads/reviewer-input.ts'
 import { renderSignature } from './render-signature.ts'
+import { setTranscriptImageSource } from './stored-tool-image-source.ts'
 import {
   cardStatus,
   createToolCardRefresher,
@@ -210,11 +230,14 @@ import {
 } from './tool-card-refresh.ts'
 import {
   drainMessageQueue,
+  steerQueuedMessage,
+  canSteerQueuedMessage,
+  queuedSteeringIsBusy,
   isHeldMessage,
   queuedMessageIds,
   queuedPayloadText,
   releaseHeldMessage,
-  removeQueuedMessage,
+  deleteQueuedMessage,
   sendQueuedMessageNow,
   updateQueuedMessageModel,
   updateQueuedMessageText,
@@ -816,23 +839,19 @@ function sameTranscriptInputs(a: TranscriptInputs, b: TranscriptInputs): boolean
 }
 
 /**
- * Whether the thread-wide inputs that many rows read at build time are
- * unchanged, so a keyed row reconcile may stand in for a full rebuild. The
- * remaining inputs are either per-row (the messages, their queue, the status
- * the live tail reads; see transcript-rows.ts) or chrome synced on its own
- * (todos, the working brief).
+ * Whether a keyed row reconcile may stand in for a full rebuild: the same
+ * thread, and its transcript is loaded on both sides. Every other input is
+ * either signed per row (the messages, their queue, the status the live tail
+ * reads, and the thread-wide facts a card draws — proposal and reviewer
+ * answers, live proposal targets, canvas thumbnails, the interrupted-turn
+ * marker; see transcriptRowSignature) or chrome synced on its own (the model
+ * the queued panel shows, todos, the working brief).
  */
 function sameRowEnvironment(a: TranscriptInputs, b: TranscriptInputs): boolean {
   return (
     a.threadId === b.threadId &&
-    a.model === b.model &&
-    a.interruptedTurnAt === b.interruptedTurnAt &&
-    a.liveProposalTargets === b.liveProposalTargets &&
     a.needsHydration === b.needsHydration &&
-    a.hydrationFailed === b.hydrationFailed &&
-    a.artefactPreviewRevision === b.artefactPreviewRevision &&
-    sameItems(a.threadProposals, b.threadProposals) &&
-    sameItems(a.reviewerInputAnswers, b.reviewerInputAnswers)
+    a.hydrationFailed === b.hydrationFailed
   )
 }
 
@@ -933,9 +952,16 @@ function setUserMarkdown(el: HTMLElement, content: string): void {
   renderUserPromptMarkdown(el, content)
 }
 
-function createSubagentMessageEl(content: string, streaming: boolean, api: ApiClient): HTMLElement {
+function createSubagentMessageEl(
+  content: string,
+  streaming: boolean,
+  api: ApiClient,
+  role: SubagentMessage['role'] = 'assistant',
+): HTMLElement {
+  // A user message in a timeline is a follow-up the window sent a running
+  // container (R5 step 3); it reads as the user's, not the agent's.
   const textEl = el('div', {
-    class: 'subagent-message subagent-message-assistant message-text streaming-markdown',
+    class: `subagent-message subagent-message-${role} message-text streaming-markdown`,
   })
   setAssistantMarkdown(textEl, content, streaming, api)
   return textEl
@@ -951,9 +977,9 @@ function createSubagentMessageEl(content: string, streaming: boolean, api: ApiCl
  * so trailing-newline drift between the two copies still counts as a match.
  */
 function timelineShowsText(session: SubagentSession, text: string): boolean {
-  const target = text.replace(/\s+/g, ' ').trim()
+  const target = collapseWhitespace(text)
   if (!target) return false
-  return session.messages.some((m) => m.content.replace(/\s+/g, ' ').trim() === target)
+  return session.messages.some((m) => collapseWhitespace(m.content) === target)
 }
 
 /**
@@ -1069,7 +1095,11 @@ function syncSubagentTimeline(
       const key = `msg:${msg.id}`
       let node = existing.get(key)
       if (!node) {
-        node = createSubagentMessageEl(msg.content, streaming, api)
+        // A container card saved before the app decided the roles has the
+        // guest's own: none of it is drawn as the user's.
+        const role =
+          session.kind === 'container' && session.userAttributed !== true ? 'assistant' : msg.role
+        node = createSubagentMessageEl(msg.content, streaming && role === 'assistant', api, role)
         node.dataset['timelineKey'] = key
         if (!streaming) subagentMessageCommitted.set(node, msg.content)
       } else if (streaming) {
@@ -1233,16 +1263,35 @@ function populateSubagentCard(
  * A container run's card (A13) ends with its follow-up: the guest's commits
  * onto this thread's checkout. Only once the run has settled with commits on
  * a ref; the button asks the run control to do it, by event, so the card
- * stays a view.
+ * stays a view. While the run goes, the card offers Stop instead (R5 step 3),
+ * so the run stops from the thread as a turn does.
  */
 function containerRunFollowUp(
   tc: ToolCall,
   session: SubagentSession,
   status: ToolCall['status'],
 ): HTMLElement | null {
-  if (session.kind !== 'container' || status === 'running') return null
+  if (session.kind !== 'container') return null
   const args: unknown = tc.args
   if (!isRecord(args)) return null
+  if (status === 'running') {
+    const live = args['runtimeId']
+    if (typeof live !== 'string') return null
+    const stop = el(
+      'button',
+      { type: 'button', class: 'ui-btn ui-btn-secondary subagent-container-stop' },
+      'Stop run',
+    )
+    stop.addEventListener('click', (event) => {
+      // The card is a disclosure: the click is the button's, not the header's.
+      event.preventDefault()
+      stop.disabled = true
+      stop.dispatchEvent(
+        new CustomEvent(CONTAINER_RUN_STOP_EVENT, { bubbles: true, detail: { runtimeId: live } }),
+      )
+    })
+    return el('div', { class: 'subagent-actions' }, stop)
+  }
   const runtimeId = args['runtimeId']
   const ref = args['ref']
   if (typeof runtimeId !== 'string' || typeof ref !== 'string') return null
@@ -1644,10 +1693,10 @@ function createAcpContentBlock(
     if (context === 'tool' && previewImageDataUrls?.has(block.dataUrl)) {
       const img = el('img', {
         class: 'tool-result-preview-image',
-        src: block.dataUrl,
         alt: label,
         loading: 'lazy',
       })
+      setTranscriptImageSource(img, block.dataUrl)
       attachImageExpand(img, label)
       return el(
         'figure',
@@ -1658,10 +1707,10 @@ function createAcpContentBlock(
     }
     const img = el('img', {
       class: `message-image acp-content-image${context === 'tool' ? ' tool-result-image' : ''}`,
-      src: block.dataUrl,
       alt: label,
       loading: 'lazy',
     })
+    setTranscriptImageSource(img, block.dataUrl)
     attachImageExpand(img, label, imageGallery?.items, imageGallery?.index)
     return img
   }
@@ -2186,6 +2235,7 @@ function appendMessageContent(
     contentBlocks?: AcpContentBlock[]
     reasoningBlocks?: AcpContentBlock[]
     attachments?: TranscriptAttachment[]
+    promptRepresentation?: Message['promptRepresentation']
   },
   api: ApiClient,
   workspaceRoot: string | null,
@@ -2195,7 +2245,7 @@ function appendMessageContent(
     body.append(createMessageImages(msg.images))
   }
   // Reasoning usually sits above the answer. When this segment also has tools,
-  // it nests inside the tool rollup instead — collapsed view is just the italic
+  // it nests inside the tool rollup instead — collapsed view is just the rollup
   // summary heading. History renders as settled ("Reasoned").
   if (
     msg.role === 'assistant' &&
@@ -2211,7 +2261,18 @@ function appendMessageContent(
   if (msg.role === 'assistant' && msg.content) {
     setAssistantMarkdown(textEl, msg.content, false, api)
   } else if (msg.role === 'user' && msg.attachments?.length) {
-    renderUserTranscript(textEl, msg.content, msg.attachments, api)
+    const projection = projectPromptTextForDisplay(
+      msg.content,
+      msg.attachments,
+      msg.promptRepresentation,
+    )
+    renderUserTranscript(
+      textEl,
+      projection.content,
+      msg.attachments,
+      api,
+      projection.projectedAttachments,
+    )
   } else if (msg.role === 'user') {
     setUserMarkdown(textEl, msg.content)
   } else {
@@ -2303,23 +2364,32 @@ function renderUserTranscript(
   content: string,
   attachments: TranscriptAttachment[],
   api: ApiClient,
+  projectedAttachments: ProjectedPromptText['projectedAttachments'],
 ): void {
   // Positional composer attachments lead the array in the same order as the
   // placeholders. Anything after the final placeholder belongs in the trailing
   // row. This also keeps older messages compatible: their paste attachments
   // already led the array, while legacy thread refs followed them.
-  const inlineCount = countChipPlaceholders(content)
-  const firstNonPositional = attachments.findIndex(
-    (attachment) => attachment.kind !== 'paste' && attachment.kind !== 'thread',
-  )
-  const positionalPrefixLength = firstNonPositional === -1 ? attachments.length : firstNonPositional
-  const boundInlineCount = Math.min(inlineCount, positionalPrefixLength)
-  const inline = attachments.slice(0, boundInlineCount)
-  const trailing = attachments.slice(boundInlineCount)
+  let inline: TranscriptAttachment[]
+  let trailing: TranscriptAttachment[]
+  if (projectedAttachments !== undefined) {
+    inline = projectedAttachments.inline.map((slot) => slot.attachment)
+    trailing = projectedAttachments.trailing
+  } else {
+    const inlineCount = countChipPlaceholders(content)
+    const firstNonPositional = attachments.findIndex(
+      (attachment) => attachment.kind !== 'paste' && attachment.kind !== 'thread',
+    )
+    const positionalPrefixLength =
+      firstNonPositional === -1 ? attachments.length : firstNonPositional
+    const boundInlineCount = Math.min(inlineCount, positionalPrefixLength)
+    inline = attachments.slice(0, boundInlineCount)
+    trailing = attachments.slice(boundInlineCount)
+  }
 
   // Restore each positional paste/thread chip at its placeholder. `firstChip`
   // is where this fold region starts in the message's attachment list.
-  const paintRegion = (sink: HTMLElement, text: string, firstChip: number): void => {
+  const paintLegacyRegion = (sink: HTMLElement, text: string, firstChip: number): void => {
     const parts = text.split(CHIP_CHAR)
     parts.forEach((part, i) => {
       if (part) sink.append(document.createTextNode(part))
@@ -2334,6 +2404,28 @@ function renderUserTranscript(
     })
   }
 
+  const paintProjectedRegion = (
+    sink: HTMLElement,
+    text: string,
+    start: number,
+    ownerEnd: number,
+    includeOwnerEnd = false,
+  ): void => {
+    const slots = projectedAttachments?.inline.filter(
+      (slot) =>
+        slot.offset >= start &&
+        (slot.offset < ownerEnd || (includeOwnerEnd && slot.offset === ownerEnd)),
+    )
+    let cursor = 0
+    for (const slot of slots ?? []) {
+      const offset = slot.offset - start
+      if (offset > cursor) sink.append(document.createTextNode(text.slice(cursor, offset)))
+      sink.append(transcriptChip(slot.attachment, api))
+      cursor = offset
+    }
+    if (cursor < text.length) sink.append(document.createTextNode(text.slice(cursor)))
+  }
+
   // A prompt carrying attachments is still a prompt: fold its middle when it is
   // long, exactly as the plain-text path does. The head/middle/tail are
   // contiguous slices of `content`, so counting placeholders in the earlier
@@ -2346,11 +2438,31 @@ function renderUserTranscript(
       middle: headChips,
       tail: headChips + countChipPlaceholders(fold.middle),
     }
+    const regionStart: Record<UserPromptFoldRegion, number> = {
+      head: 0,
+      middle: content.indexOf(fold.middle, fold.head.length),
+      tail: content.lastIndexOf(fold.tail),
+    }
+    const regionOwnerEnd: Record<UserPromptFoldRegion, number> = {
+      head: regionStart.middle,
+      middle: regionStart.tail,
+      tail: content.length,
+    }
     fillUserPromptFold(host, fold, (sink, text, region) => {
-      paintRegion(sink, text, firstChip[region])
+      if (projectedAttachments === undefined) paintLegacyRegion(sink, text, firstChip[region])
+      else
+        paintProjectedRegion(
+          sink,
+          text,
+          regionStart[region],
+          regionOwnerEnd[region],
+          region === 'tail',
+        )
     })
+  } else if (projectedAttachments === undefined) {
+    paintLegacyRegion(host, content, 0)
   } else {
-    paintRegion(host, content, 0)
+    paintProjectedRegion(host, content, 0, content.length, true)
   }
 
   // Outside the fold: non-positional and legacy attachments stay visible while
@@ -2487,7 +2599,7 @@ function syncReasoningEl(
 
 /**
  * Keep reasoning nested at the top of a turn rollup (and strip any leftover
- * body-level trail) so the collapsed chrome is only the italic summary.
+ * body-level trail) so the collapsed chrome is only the rollup summary.
  */
 function syncNestedRollupReasoning(
   card: HTMLElement,
@@ -2619,13 +2731,32 @@ const INITIAL_RENDER_WINDOW = 40
 /** Reasoning trails the activity row can reopen; a concise bubble's are hidden. */
 const REOPENABLE_REASONING = '.msg-assistant:not(.msg-concise) .message-reasoning'
 const BACKFILL_CHUNK_SIZE = 30
+/** Stands in for a row built without a signature, which matches no wanted row. */
+const UNSIGNED_ROW: TranscriptRowSignature = { patched: '', settled: '' }
+/**
+ * The id of a prompt's actions menu, for its trigger's `aria-controls`. It is
+ * derived from the thread and message so a reconciled row and a fresh rebuild
+ * of the same prompt produce identical markup; a counter made them differ.
+ */
+function userActionsMenuId(threadId: string, msgId: string): string {
+  return `msg-actions-menu-${threadId}-${msgId}`.replace(/[^A-Za-z0-9_-]/g, '_')
+}
 
-export function mountConversation(root: HTMLElement, store: AppStore, api: ApiClient): () => void {
+export function mountConversation(
+  root: HTMLElement,
+  store: AppStore,
+  api: ApiClient,
+  options: { host?: 'desktop' | 'remote' } = {},
+): () => void {
   showAcpTransportNoiseDisclosure = (): boolean => store.getState().developerMode
   const scrollArea = el('div', { class: 'conversation-scroll' })
   const todoHost = el('div', { class: 'conversation-todos-host' })
-  const archiveReview = createThreadArchiveReview(store, api)
-  const appleDevelopmentHost = createAppleDevelopmentPanel(store, api, { allowEnrollment: false })
+  const importedHost = el('div', { class: 'conversation-imported-host' })
+  const desktop = options.host !== 'remote'
+  const archiveReview = desktop ? createThreadArchiveReview(store, api) : null
+  const appleDevelopmentHost = desktop
+    ? createAppleDevelopmentPanel(store, api, { allowEnrollment: false })
+    : null
   const list = el('div', { class: 'messages-list', role: 'log', 'aria-live': 'polite' })
   let agentNames: ReadonlyMap<string, string> = new Map()
   let agentNamesRequested = false
@@ -2655,18 +2786,16 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     chevronUpIcon('ui-icon'),
     el('span', { class: 'conversation-first-prompt-label' }, 'First prompt'),
   )
-  const appleSuggestions = mountAppleProjectSuggestions(store, api, () =>
-    appleDevelopmentHost.dispatchEvent(new Event('apple-development-refresh')),
-  )
-  const environmentSetupOffer = mountEnvironmentSetupOffer(store, api)
-  scrollArea.append(
-    appleSuggestions.element,
-    environmentSetupOffer.element,
-    appleDevelopmentHost,
-    todoHost,
-    list,
-    archiveReview.element,
-  )
+  const appleSuggestions = desktop
+    ? mountAppleProjectSuggestions(store, api, () =>
+        appleDevelopmentHost?.dispatchEvent(new Event('apple-development-refresh')),
+      )
+    : null
+  const environmentSetupOffer = desktop ? mountEnvironmentSetupOffer(store, api) : null
+  if (appleSuggestions) scrollArea.append(appleSuggestions.element)
+  if (environmentSetupOffer) scrollArea.append(environmentSetupOffer.element)
+  if (appleDevelopmentHost) scrollArea.append(appleDevelopmentHost)
+  scrollArea.append(importedHost, todoHost, list, ...(archiveReview ? [archiveReview.element] : []))
 
   // The concise turns the user opened to debug, by their prompts' ids. UI-only:
   // never persisted, and only those turns render in full (as with the setting
@@ -2854,6 +2983,9 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
 
   // Inline-edit state for a queued message. Preserved across re-renders so a
   // store-driven rebuild (e.g. pause toggle) keeps the editor and its draft.
+  const deletingQueuedMessages = new Set<string>()
+  const deletingKey = (messageId: string): string =>
+    `${store.getState().activeProjectId ?? ''}/${store.getState().activeThreadId ?? ''}/${messageId}`
   let editingMessageId: string | null = null
   let editingDraft = ''
 
@@ -2893,16 +3025,36 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     else drainMessageQueue(store, api, threadId)
   }
 
-  function deleteQueued(messageId: string): void {
-    const threadId = store.getState().activeThreadId
-    if (!threadId) return
+  async function deleteQueued(messageId: string): Promise<void> {
+    const { activeThreadId: threadId, activeProjectId: projectId } = store.getState()
+    const key = deletingKey(messageId)
+    if (!threadId || deletingQueuedMessages.has(key)) return
     const wasEditing = editingMessageId === messageId
     if (wasEditing) stopEditing()
-    removeQueuedMessage(store, threadId, messageId)
-    if (wasEditing) {
-      setQueuePaused(store, threadId, false)
-      drainMessageQueue(store, api, threadId)
+    deletingQueuedMessages.add(key)
+    renderQueuedPanel(threadId)
+    try {
+      await deleteQueuedMessage(store, api, threadId, messageId)
+      if (wasEditing && store.getState().activeProjectId === projectId) {
+        setQueuePaused(store, threadId, false)
+        drainMessageQueue(store, api, threadId)
+      }
+    } catch (error) {
+      showToast(
+        `Could not delete queued message: ${ipcErrorMessage(error, 'Please retry. The message remains held.')}`,
+        { variant: 'error' },
+      )
+    } finally {
+      deletingQueuedMessages.delete(key)
+      const current = store.getState().activeThreadId
+      if (current) renderQueuedPanel(current)
     }
+  }
+
+  function deletionStatus(messageId: string): HTMLElement | null {
+    return deletingQueuedMessages.has(deletingKey(messageId))
+      ? el('div', { class: 'message-queued-ui', role: 'status' }, 'Deleting…')
+      : null
   }
 
   function releaseQueued(messageId: string): void {
@@ -2974,6 +3126,18 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
   // moves on an explicit human action. It gets a primary "Release" affordance
   // (submit + start a fresh turn tree) plus the usual edit / delete.
   function buildHeldActions(messageId: string): HTMLElement {
+    const deleting = deletionStatus(messageId)
+    if (deleting) return deleting
+    const thread = getThreadById(store, store.getState().activeThreadId ?? '')
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId)
+    const projectId = store.getState().activeProjectId
+    if (projectId && thread && queued && queuedSteeringIsBusy(store, projectId, thread, queued)) {
+      return el(
+        'div',
+        { class: 'message-queued-ui steering-pending', role: 'status' },
+        'Waiting for the next agent step…',
+      )
+    }
     const releaseBtn = el(
       'button',
       { class: 'queued-action queued-release', type: 'button' },
@@ -2992,7 +3156,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       'Delete',
     )
     deleteBtn.addEventListener('click', () => {
-      deleteQueued(messageId)
+      void deleteQueued(messageId)
     })
     return el(
       'div',
@@ -3009,6 +3173,23 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
   }
 
   function buildQueuedActions(messageId: string): HTMLElement {
+    const deleting = deletionStatus(messageId)
+    if (deleting) return deleting
+    const thread = getThreadById(store, store.getState().activeThreadId ?? '')
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId)
+    const steerBtn = el(
+      'button',
+      {
+        class: 'queued-action queued-steer',
+        type: 'button',
+        title: 'Add this note at the next native agent step without interrupting the turn',
+      },
+      'Steer',
+    )
+    steerBtn.addEventListener('click', () => {
+      const threadId = store.getState().activeThreadId
+      if (threadId) void steerQueuedMessage(store, api, threadId, messageId)
+    })
     const editBtn = el('button', { class: 'queued-action queued-edit', type: 'button' }, 'Edit')
     editBtn.addEventListener('click', () => {
       startEditing(messageId)
@@ -3028,7 +3209,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       'Delete',
     )
     deleteBtn.addEventListener('click', () => {
-      deleteQueued(messageId)
+      void deleteQueued(messageId)
     })
     return el(
       'div',
@@ -3039,12 +3220,15 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
         buildQueuedModelPicker(messageId),
         editBtn,
         sendNowBtn,
+        ...(thread && queued && canSteerQueuedMessage(thread, queued) ? [steerBtn] : []),
         deleteBtn,
       ),
     )
   }
 
   function buildQueuedEditor(messageId: string): HTMLElement {
+    const deleting = deletionStatus(messageId)
+    if (deleting) return deleting
     const input = el('textarea', {
       class: 'message-edit-input',
       rows: '3',
@@ -3090,7 +3274,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       'Delete',
     )
     deleteBtn.addEventListener('click', () => {
-      deleteQueued(messageId)
+      void deleteQueued(messageId)
     })
     const wrap = el(
       'div',
@@ -3170,9 +3354,17 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
   // True while older history is still being backfilled above the window, so
   // the list does not yet hold every row of the thread.
   let backfillPending = false
+  // The ids, in order, of the messages the backfill has yet to render at the
+  // top of the list. A reconcile leaves these to the backfill.
+  let backfillPrefix: readonly string[] = []
   // What each message row was built from (see transcript-rows.ts). A row whose
   // signature still matches its message is kept across a reconcile.
-  const rowSignatures = new WeakMap<HTMLElement, string>()
+  const rowSignatures = new WeakMap<HTMLElement, TranscriptRowSignature>()
+  // The message object each row last drew, and the messages whose rows a
+  // streaming handler patched in place since the last reconcile (see
+  // markRowPatched and adoptPatchedSignatures).
+  const rowDrawnFrom = new WeakMap<HTMLElement, Message>()
+  const patchedRows = new Set<string>()
 
   // Scroll following and reading-position preservation (see transcript-scroll.ts).
   const transcriptScroll = createTranscriptScroll({
@@ -3460,7 +3652,8 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
           : ''
     const msgClass = `msg msg-${msg.role}${originClass}${imageInputUnsupported ? ' msg-image-input-unsupported' : ''}`
     const msgEl = el('div', { class: msgClass, 'data-message-id': msgId })
-    if (thread) rowSignatures.set(msgEl, transcriptRowSignature(thread, msg))
+    if (thread) rowSignatures.set(msgEl, transcriptRowSignature(store, thread, msg))
+    rowDrawnFrom.set(msgEl, msg)
     syncConciseMessageClasses(msgEl, msg, conciseEnabledFor(getActiveThread(store), msgId))
     if (origin?.kind === 'hook') msgEl.setAttribute('data-hook-id', origin.hookId)
     if (origin?.kind === 'machine') msgEl.setAttribute('data-operation-id', origin.operationId)
@@ -3504,13 +3697,15 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
    * Wire up everything that assumes the message element is already in `list`
    * (tool cards, inline review, hook cards). Shared by appendMessageEl and
    * prependMessageEl once each has inserted the built element.
+   *
+   * Everything here is scoped to this row. Each step used to search the whole
+   * transcript (and image hydration walked every image in it), so drawing a
+   * thread of n messages cost O(n²) DOM work.
    */
-  function finalizeMessageEl(threadId: string, msgId: string): void {
+  function finalizeMessageEl(threadId: string, msgId: string, msgEl: HTMLElement): void {
     const thread = getThreadById(store, threadId)
     const msg = thread?.messages.find((m) => m.id === msgId)
-    const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${msgId}"]`)
-    if (!msg || !msgEl) return
-    hydrateRemoteArtifactImages(list, api, artifactImageScope(threadId))
+    if (!msg) return
     const run = multiStepRunFor(thread, msgId)
     // Re-render any tool cards this message already carries (restored threads).
     renderToolCards(msgEl, msg.toolCalls, {
@@ -3525,12 +3720,18 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     // the rollups its members had painted for themselves.
     if (run) syncRunLayout(thread, run, msgId)
     // Restore an inline review this message already carries (rebuilt threads).
-    if (msg.review) renderMessageReview(threadId, msgId)
-    if (msg.reviewReport) renderMessageReviewReport(threadId, msgId)
+    if (msg.review) renderMessageReview(threadId, msgId, msgEl)
+    if (msg.reviewReport) renderMessageReviewReport(threadId, msgId, msgEl)
     // Render any hook cards folded onto this message's turn (decision 10).
-    renderMessageHookCards(threadId, msgId)
-    renderMessageTurnRecovery(threadId, msgId)
-    attachSideChatChip(threadId, msgId)
+    renderMessageHookCards(threadId, msgId, msgEl)
+    renderMessageTurnRecovery(threadId, msgId, msgEl)
+    attachSideChatChip(threadId, msgId, msgEl)
+    // Last, so the cards drawn above are covered too. Rows drawn earlier were
+    // hydrated when they were drawn; streamed content is on message_done.
+    const scope = artifactImageScope(threadId)
+    for (const part of rowParts(msgEl, msgId)) {
+      if (part instanceof HTMLElement) hydrateRemoteArtifactImages(part, api, scope)
+    }
   }
 
   /**
@@ -3570,7 +3771,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       // while the cards preserve their last-children contract.
       list.insertBefore(msgEl, activityBar.isConnected ? activityBar : trailingCard)
     } else list.insertBefore(msgEl, activityBar.isConnected ? activityBar : null)
-    finalizeMessageEl(threadId, msgId)
+    finalizeMessageEl(threadId, msgId, msgEl)
     if (batched) return
     if (msg.role === 'user') refreshStickyImagePrompt()
     // Model labels appear only once the primary chat has used more than one
@@ -3599,7 +3800,32 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     if (!msgEl) return
     const tail = activityBar.isConnected ? activityBar : firstTrailingCard()
     list.insertBefore(msgEl, before ?? tail)
-    finalizeMessageEl(threadId, msgId)
+    finalizeMessageEl(threadId, msgId, msgEl)
+  }
+
+  /**
+   * An incremental handler has just brought message `msgId`'s row up to date in
+   * place (for a run member, the rollup its anchor draws too). Note it, so the
+   * next reconcile keeps the row, and the link resolutions and open
+   * disclosures on it, instead of rebuilding it: that reconcile signs every
+   * row anyway, and takes what a noted row draws from its signature there (see
+   * adoptPatchedSignatures), so nothing is signed per streamed event. Only for
+   * handlers whose patched DOM equals a fresh build; the reconcile-vs-rebuild
+   * component test holds them to that.
+   *
+   * `redraws` names the fields a handler replaces the message for and redraws
+   * itself. Any other difference from what the row last drew came from outside
+   * the stream and is not on screen, so the row is not noted and keeps the
+   * message it drew: the next reconcile then adopts nothing and rebuilds it.
+   */
+  function markRowPatched(msgId: string, redraws: readonly (keyof Message)[] = []): void {
+    const message = locateMessage(store, msgId)?.message
+    const element = message ? transcriptRowElement(list, msgId) : null
+    if (!message || !element) return
+    const drawn = rowDrawnFrom.get(element)
+    if (drawn && !sameExceptTurnOutcome(drawn, message, redraws)) return
+    patchedRows.add(msgId)
+    rowDrawnFrom.set(element, message)
   }
 
   /**
@@ -3613,10 +3839,11 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
    * scrollToBottom here would fight the scroll-anchoring the caller performs.
    */
   function prependMessageEl(threadId: string, msgId: string, before: Node | null): void {
+    if (reattachReturningRow(threadId, msgId, before)) return
     const msgEl = buildMessageEl(threadId, msgId)
     if (!msgEl) return
     list.insertBefore(msgEl, before)
-    finalizeMessageEl(threadId, msgId)
+    finalizeMessageEl(threadId, msgId, msgEl)
   }
 
   /**
@@ -3687,8 +3914,11 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       (row) => row.anchorMessageId === msgId,
     )
   }
-  function attachSideChatChip(threadId: string, msgId: string): void {
-    const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${msgId}"]`)
+  function attachSideChatChip(
+    threadId: string,
+    msgId: string,
+    msgEl = transcriptRowElement(list, msgId),
+  ): void {
     if (!msgEl) return
     for (const child of Array.from(msgEl.children)) {
       if (child.classList.contains('msg-side-chat-chip')) child.remove()
@@ -3716,8 +3946,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
   /**
    * Per-prompt actions. **Fork from here** branches the conversation as it stood
    * at that message into a new thread; **Resend** submits the prompt again as a
-   * fresh turn. Both are hover affordances on the user bubble, matching the
-   * assistant bubble's Copy.
+   * fresh turn. The actions follow the prompt text in the bubble footer.
    */
   function buildUserActions(threadId: string, msgId: string): HTMLElement {
     const fork = el(
@@ -3759,13 +3988,67 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       runResend(threadId)
     })
     const sideChat = buildSideChatAction(threadId, msgId)
-    const actions = el(
+    const menuId = userActionsMenuId(threadId, msgId)
+    // A disclosure, not an ARIA menu: the revealed actions are ordinary buttons
+    // in the Tab order, so `aria-haspopup` would promise menu keys they lack.
+    const trigger = el(
+      'button',
+      {
+        class: 'msg-action msg-actions-trigger',
+        type: 'button',
+        title: 'Message actions',
+        'aria-label': 'Message actions',
+        'aria-expanded': 'false',
+        'aria-controls': menuId,
+      },
+      '⋯',
+    )
+    const menu = el(
       'div',
-      { class: 'msg-actions' },
+      { class: 'msg-actions-menu', id: menuId },
       fork,
       ...(sideChat ? [sideChat] : []),
       resend,
     )
+    // The trigger leads in the DOM so Tab goes from ⋯ into the actions it just
+    // revealed; CSS `order` keeps it at the end of the row.
+    const actions = el('div', { class: 'msg-actions' }, trigger, menu)
+    const closeActions = (): void => {
+      actions.classList.remove('is-open')
+      trigger.setAttribute('aria-expanded', 'false')
+      document.removeEventListener('click', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+    const closeOnOutsideClick = (event: MouseEvent): void => {
+      if (event.target instanceof Node && !actions.contains(event.target)) closeActions()
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      closeActions()
+      // Only an Escape pressed inside the row hands focus back to ⋯. One typed
+      // elsewhere, such as the composer's stop gesture, keeps its focus.
+      if (event.target instanceof Node && actions.contains(event.target)) trigger.focus()
+    }
+    actions.addEventListener('focusout', (event) => {
+      // Switching windows blurs too, but focus returns here; only a move
+      // elsewhere in the app dismisses the menu.
+      if (!document.hasFocus()) return
+      if (event.relatedTarget instanceof Node && actions.contains(event.relatedTarget)) return
+      closeActions()
+    })
+    trigger.addEventListener('click', () => {
+      if (actions.classList.contains('is-open')) {
+        closeActions()
+      } else {
+        actions.classList.add('is-open')
+        trigger.setAttribute('aria-expanded', 'true')
+        document.addEventListener('click', closeOnOutsideClick)
+        document.addEventListener('keydown', closeOnEscape)
+      }
+    })
+    actions.addEventListener('click', (event) => {
+      if (event.target !== trigger) closeActions()
+    })
     const message = getThreadById(store, threadId)?.messages.find((item) => item.id === msgId)
     if ((message?.images?.length ?? 0) > 0) {
       const imageCount = message?.images?.length ?? 0
@@ -3781,7 +4064,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       resendWithoutImages.addEventListener('click', () => {
         runResend(threadId, false)
       })
-      actions.append(resendWithoutImages)
+      menu.append(resendWithoutImages)
     }
     return actions
   }
@@ -3819,7 +4102,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     if (result.omittedImages) {
       showToast('Resent without the original image.')
     } else if (result.droppedAttachments) {
-      showToast('Resent without the original attachments.')
+      showToast('Resent the saved prompt without attachment chips.')
     } else if (result.queued) {
       showToast('Resend queued behind the running turn.')
     }
@@ -4069,6 +4352,12 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     avatarMotion.setActive(header?.querySelector<HTMLImageElement>('.agent-avatar') ?? null)
   }
 
+  function syncImportedNotice(thread: Thread | null): void {
+    const notice = thread ? importedSessionNotice(thread) : null
+    if (notice) importedHost.replaceChildren(notice)
+    else importedHost.replaceChildren()
+  }
+
   function syncTodoPanel(): void {
     // P4: the plan panel is a level-2 declarative plugin contribution from
     // `copse.todos`. Historical rendering resolves from `thread.todos` (the
@@ -4110,13 +4399,16 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     }
   }
 
-  function renderMessageHookCards(threadId: string, messageId: string): void {
+  // The card renderers below take the message's row when the caller holds it
+  // (finalizeMessageEl), so drawing a row in a long transcript doesn't walk the
+  // list to find it again; other callers leave it out and it is looked up.
+  function renderMessageHookCards(threadId: string, messageId: string, drawn?: HTMLElement): void {
     if (threadId !== store.getState().activeThreadId) return
-    list.querySelector(`[data-hook-cards-for="${messageId}"]`)?.remove()
+    const msgEl = drawn ?? transcriptRowElement(list, messageId)
+    if (msgEl) rowCardElement(msgEl, 'data-hook-cards-for', messageId)?.remove()
     // Hook cards are a developer surface (same gate as the Hooks settings).
     if (!store.getState().developerMode) return
     const msg = getActiveThread(store)?.messages.find((m) => m.id === messageId)
-    const msgEl = list.querySelector(`[data-message-id="${messageId}"]`)
     const cards = msg?.hookCards ?? []
     if (!msgEl || cards.length === 0) return
     // The inspector resolves its thread at *open* time, not render time: a card
@@ -4130,15 +4422,15 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     msgEl.after(createHookCardHost(messageId, cards, load))
   }
 
-  function renderMessageReview(threadId: string, messageId: string): void {
+  function renderMessageReview(threadId: string, messageId: string, drawn?: HTMLElement): void {
     if (threadId !== store.getState().activeThreadId) return
     // Each review is anchored to the message that concluded its turn and renders
     // as that message's next sibling, so reviews join the transcript inline (in
     // position, one per turn) rather than as a single trailing card. Drop any
     // prior card for this message first (status transitions, retries, rebuilds).
-    list.querySelector(`[data-review-card][data-review-for="${messageId}"]`)?.remove()
+    const msgEl = drawn ?? transcriptRowElement(list, messageId)
+    if (msgEl) rowCardElement(msgEl, 'data-review-for', messageId)?.remove()
     const msg = getActiveThread(store)?.messages.find((m) => m.id === messageId)
-    const msgEl = list.querySelector(`[data-message-id="${messageId}"]`)
     // A skipped review still carries the only durable explanation for a
     // below-threshold diff or declined spend prompt. createReviewCardEl keeps
     // that state to one compact annotation line rather than dropping it.
@@ -4151,11 +4443,15 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     msgEl.after(card)
   }
 
-  function renderMessageReviewReport(threadId: string, messageId: string): void {
+  function renderMessageReviewReport(
+    threadId: string,
+    messageId: string,
+    drawn?: HTMLElement,
+  ): void {
     if (threadId !== store.getState().activeThreadId) return
-    list.querySelector(`[data-review-report-card][data-review-report-for="${messageId}"]`)?.remove()
+    const msgEl = drawn ?? transcriptRowElement(list, messageId)
+    if (msgEl) rowCardElement(msgEl, 'data-review-report-for', messageId)?.remove()
     const msg = getActiveThread(store)?.messages.find((message) => message.id === messageId)
-    const msgEl = list.querySelector(`[data-message-id="${messageId}"]`)
     if (!msg?.reviewReport || !msgEl) return
     const card = createReviewFindingsCardEl(msg.reviewReport, {
       onRetry: () => {
@@ -4173,17 +4469,21 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     })
     card.setAttribute('data-review-report-card', '')
     card.setAttribute('data-review-report-for', messageId)
-    const postTurnCard = list.querySelector(`[data-review-card][data-review-for="${messageId}"]`)
+    const postTurnCard = rowCardElement(msgEl, 'data-review-for', messageId)
     ;(postTurnCard ?? msgEl).after(card)
   }
 
-  function renderMessageTurnRecovery(threadId: string, messageId: string): void {
+  function renderMessageTurnRecovery(
+    threadId: string,
+    messageId: string,
+    drawn?: HTMLElement,
+  ): void {
     if (threadId !== store.getState().activeThreadId) return
-    list.querySelector(`[data-turn-recovery-for="${messageId}"]`)?.remove()
+    const msgEl = drawn ?? transcriptRowElement(list, messageId)
+    if (msgEl) rowCardElement(msgEl, 'data-turn-recovery-for', messageId)?.remove()
     const state = store.getState()
     const projectId = state.activeProjectId
     const thread = state.threads.find((candidate) => candidate.id === threadId)
-    const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
     // A failed turn keeps its text even in the concise view; the outcome lands
     // after the bubble was built, and this runs whenever it may have changed.
     const msg = thread?.messages.find((candidate) => candidate.id === messageId)
@@ -4195,6 +4495,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     const fallback = recovery.lastKnownGoodModel
     const card = createTurnRecoveryCard({
       ...(recovery.interruptedByRestart ? { interruptedByRestart: true } : {}),
+      ...(recovery.limitReason !== undefined ? { limitReason: recovery.limitReason } : {}),
       ...(fallback !== undefined ? { lastKnownGoodLabel: displayModelLabel(fallback) } : {}),
       onRetry: () => recoverFailedTurn(store, api, projectId, threadId, messageId, 'current-model'),
       ...(fallback !== undefined
@@ -4217,48 +4518,107 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     )
   }
 
+  // The trailing cards as last drawn, with what they were drawn from. A sync
+  // that finds the same thread and the same report or comparison keeps the
+  // card (and the findings the reader opened in it) instead of recreating it.
+  let comparisonCard: { threadId: string; signature: string; element: HTMLElement } | null = null
+  let reviewReportCard: { threadId: string; signature: string; element: HTMLElement } | null = null
+
   function syncComparisonPanel(): void {
     // A retired two-model comparison from before Copse Reviewer: still
     // rendered from thread data so old threads keep their card (decision 17),
     // dismissible, no longer re-runnable. Sits after the review report.
-    list.querySelector('[data-comparison-card]')?.remove()
     const thread = getActiveThread(store)
-    if (thread?.comparison) {
+    const comparison = thread?.comparison
+    const signature = comparison ? renderSignature(comparison) : ''
+    if (
+      !thread ||
+      !comparison ||
+      comparisonCard?.threadId !== thread.id ||
+      comparisonCard.signature !== signature
+    ) {
+      list.querySelector('[data-comparison-card]')?.remove()
+      comparisonCard = null
+    }
+    if (!thread || !comparison) return
+    if (!comparisonCard) {
       const threadId = thread.id
-      const card = createComparisonCardEl(thread.comparison, api, undefined, () => {
+      const element = createComparisonCardEl(comparison, api, undefined, () => {
         dismissComparison(store, threadId)
       })
-      card.setAttribute('data-comparison-card', '')
-      list.append(card)
+      element.setAttribute('data-comparison-card', '')
+      comparisonCard = { threadId, signature, element }
     }
+    // Only move it when it is out of place: re-inserting a connected node
+    // detaches it first.
+    const { element } = comparisonCard
+    if (element.parentNode !== list || element !== list.lastElementChild) list.append(element)
   }
 
   function syncReviewReportCard(): void {
     // The Copse Reviewer findings card renders inline as a trailing child of
     // the message list, after the post-turn review cards, so it joins the
-    // transcript flow. Replaced on every sync (status transitions, dismissals).
-    list.querySelector('[data-review-report-card]:not([data-review-report-for])')?.remove()
+    // transcript flow. Rebuilt when the report changes (status transitions,
+    // dismissals); kept, with the findings the reader opened, otherwise.
     const thread = getActiveThread(store)
-    if (!thread?.reviewReport) return
-    const threadId = thread.id
-    const card = createReviewFindingsCardEl(thread.reviewReport, {
-      onRetry: () => {
-        startReview(store, api, threadId)
-      },
-      onDismissCard: () => {
-        dismissReviewReport(store, threadId)
-      },
-      onDismissFinding: (finding) => {
-        dismissReviewFinding(store, api, threadId, finding)
-      },
-      onRestoreFinding: (finding) => {
-        restoreReviewFinding(store, api, threadId, finding.id)
-      },
-    })
-    card.setAttribute('data-review-report-card', '')
+    const report = thread?.reviewReport
+    const signature = report ? renderSignature(report) : ''
+    if (
+      !thread ||
+      !report ||
+      reviewReportCard?.threadId !== thread.id ||
+      reviewReportCard.signature !== signature
+    ) {
+      list.querySelector('[data-review-report-card]:not([data-review-report-for])')?.remove()
+      reviewReportCard = null
+    }
+    if (!thread || !report) return
+    if (!reviewReportCard) {
+      const threadId = thread.id
+      // Each button disables itself on click and relied on the card being
+      // drawn again. A kept card is drawn again only when the report changes,
+      // so an action that left the report as it was (a Retry while a turn is
+      // running) draws the card afresh here, with its buttons enabled.
+      const act =
+        (action: () => void): (() => void) =>
+        () => {
+          const before = getThreadById(store, threadId)?.reviewReport
+          action()
+          if (getThreadById(store, threadId)?.reviewReport !== before) return
+          if (reviewReportCard?.threadId !== threadId) return
+          reviewReportCard.element.remove()
+          reviewReportCard = null
+          syncReviewReportCard()
+        }
+      const element = createReviewFindingsCardEl(report, {
+        onRetry: act(() => {
+          startReview(store, api, threadId)
+        }),
+        onDismissCard: act(() => {
+          dismissReviewReport(store, threadId)
+        }),
+        onDismissFinding: (finding) => {
+          act(() => {
+            dismissReviewFinding(store, api, threadId, finding)
+          })()
+        },
+        onRestoreFinding: (finding) => {
+          act(() => {
+            restoreReviewFinding(store, api, threadId, finding.id)
+          })()
+        },
+      })
+      element.setAttribute('data-review-report-card', '')
+      reviewReportCard = { threadId, signature, element }
+    }
+    const { element } = reviewReportCard
     const comparison = list.querySelector('[data-comparison-card]')
-    if (comparison) list.insertBefore(card, comparison)
-    else list.append(card)
+    const inPlace =
+      element.parentNode === list &&
+      (comparison ? element.nextElementSibling === comparison : element === list.lastElementChild)
+    if (inPlace) return
+    if (comparison) list.insertBefore(element, comparison)
+    else list.append(element)
   }
 
   /** The chrome around the message list — todos, comparison, queued panel, the
@@ -4267,8 +4627,9 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
    * and never again for the same rebuild (backfill only appends further up).
    */
   function finishThreadChrome(thread: Thread | null): void {
+    syncImportedNotice(thread)
     syncTodoPanel()
-    appleDevelopmentHost.dispatchEvent(new Event('apple-development-refresh'))
+    appleDevelopmentHost?.dispatchEvent(new Event('apple-development-refresh'))
     // Inline review cards are rendered per message by appendMessageEl above.
     syncReviewReportCard()
     syncComparisonPanel()
@@ -4334,39 +4695,56 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     const delta = list.scrollHeight - heightBefore
     if (delta !== 0) setScrollTopProgrammatically(scrollTopBefore + delta)
     updateScrollButton()
+    backfillPrefix = backfillPrefix.slice(0, chunkStart)
     if (chunkStart > 0) {
       requestAnimationFrame(() => {
         backfillOlderMessages(thread, chunkStart, generation)
       })
-    } else backfillPending = false
+    } else {
+      backfillPending = false
+      returningRows = new Map()
+    }
   }
 
   /**
    * Patch the rendered rows to match `thread` instead of rebuilding the list
    * (see transcript-rows.ts). Returns false, having touched nothing, when the
-   * change is one a whole rebuild must handle: a thread-wide input that many
-   * rows read changed, the hydration notice is involved, older history is
-   * still backfilling, or the kept rows would have to move.
+   * change is one a whole rebuild must handle: another thread, the hydration
+   * notice is involved, a message the backfill has yet to render added or
+   * removed, or the kept rows would have to move or a key appears twice.
+   * Thread-wide facts a card draws are signed on its row.
+   *
+   * While older history is still backfilling, the plan covers the rows below
+   * the part the backfill has yet to render; the backfill goes on rendering
+   * that part above them.
    */
   function reconcileTranscriptRows(
     thread: Thread,
     inputs: TranscriptInputs,
     previous: TranscriptInputs,
   ): boolean {
-    if (backfillPending || !sameRowEnvironment(inputs, previous)) return false
+    if (!sameRowEnvironment(inputs, previous)) return false
     if (inputs.needsHydration || inputs.hydrationFailed) return false
-    const rendered = Array.from(
-      list.querySelectorAll<HTMLElement>(':scope > [data-message-id]'),
-      (element) => ({
-        key: element.dataset['messageId'] ?? '',
-        signature: rowSignatures.get(element) ?? '',
-      }),
-    )
-    const plan = planTranscriptRows(
-      rendered,
-      wantedTranscriptRows(thread, queuedMessageIds(thread)),
-    )
+    const pending = backfillPending ? backfillPrefix : []
+    if (pending.some((id, i) => thread.messages[i]?.id !== id)) return false
+    const hidden = queuedMessageIds(thread)
+    for (const id of pending) hidden.add(id)
+    const elements = Array.from(list.querySelectorAll<HTMLElement>(':scope > [data-message-id]'))
+    const wanted = wantedTranscriptRows(store, thread, hidden)
+    const messages = new Map(thread.messages.map((message) => [message.id, message]))
+    const signed = elements.map((element) => ({
+      key: element.dataset['messageId'] ?? '',
+      signature: rowSignatures.get(element) ?? UNSIGNED_ROW,
+    }))
+    const rendered = adoptPatchedSignatures(signed, wanted, patchedRows, (index) => {
+      const element = elements[index]
+      const drawn = element ? rowDrawnFrom.get(element) : undefined
+      const current = messages.get(signed[index]?.key ?? '')
+      return drawn !== undefined && current !== undefined && sameExceptTurnOutcome(drawn, current)
+    })
+    const plan = planTranscriptRows(rendered, wanted)
     if (plan.kind === 'rebuild') return false
+    patchedRows.clear()
     if (plan.ops.length > 0) {
       const wasPinned = transcriptScroll.isPinnedToBottom()
       const prevScrollTop = list.scrollTop
@@ -4393,8 +4771,134 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       syncModelLabels()
       syncUserActions()
     }
+    // A kept row now draws what it is signed with: its patched part may have
+    // been taken from the thread, and its message may carry a new outcome.
+    const wantedByKey = new Map(wanted.map((row) => [row.key, row]))
+    elements.forEach((element, index) => {
+      if (element.parentElement !== list) return
+      const key = signed[index]?.key ?? ''
+      const row = wantedByKey.get(key)
+      const message = messages.get(key)
+      if (row) rowSignatures.set(element, row.signature)
+      if (message) rowDrawnFrom.set(element, message)
+    })
     if (thread.status === 'running') disclosures.cancelCompaction(thread.id)
     else if (disclosures.hasAutoOpen(thread.id)) disclosures.scheduleCompaction(thread.id)
+    return true
+  }
+
+  // The rows of recently viewed threads, detached when the view switched away
+  // from them, so returning to one reconciles those rows (keeping their
+  // resolved links and open disclosures) instead of building every row again.
+  // A thread is stashed only while nothing can change its rows behind the
+  // view's back: idle, fully rendered, with no automatic disclosure pending.
+  // Each row is its message element followed by its anchored cards.
+  const RECENT_TRANSCRIPTS = 2
+  const recentTranscripts = new Map<
+    string,
+    { readonly inputs: TranscriptInputs; readonly rows: Map<string, Element[]> }
+  >()
+  // Stashed rows older than the window a return restores at once; the
+  // backfill reattaches each one that still draws its message.
+  let returningRows = new Map<string, Element[]>()
+
+  /** Detach thread `threadId`'s rows from the list and keep them for a return. */
+  function stashTranscript(threadId: string, inputs: TranscriptInputs): void {
+    recentTranscripts.delete(threadId)
+    const thread = getThreadById(store, threadId)
+    if (!thread || thread.status === 'running' || inputs.needsHydration || backfillPending) return
+    if (disclosures.hasAutoOpen(threadId)) return
+    // An inline canvas guest does not survive being detached; a row that
+    // hosts one is built again on the return.
+    const hostsGuest = new Set(
+      Array.from(list.querySelectorAll('.canvas-inline-artefact'), (guest) =>
+        guest.closest('.messages-list > [data-message-id]'),
+      ),
+    )
+    const rows = new Map<string, Element[]>()
+    let current: Element[] | null = null
+    for (const node of Array.from(list.children)) {
+      const key = node instanceof HTMLElement ? node.dataset['messageId'] : undefined
+      if (key !== undefined) {
+        current = hostsGuest.has(node) ? null : [node]
+        if (current) rows.set(key, current)
+      } else if (current && ROW_CARD_ATTRIBUTES.some((attribute) => node.hasAttribute(attribute))) {
+        current.push(node)
+      } else current = null
+    }
+    if (rows.size === 0) return
+    for (const parts of rows.values()) for (const part of parts) part.remove()
+    recentTranscripts.set(threadId, { inputs, rows })
+    while (recentTranscripts.size > RECENT_TRANSCRIPTS) {
+      const oldest = recentTranscripts.keys().next().value
+      if (oldest === undefined) break
+      recentTranscripts.delete(oldest)
+    }
+  }
+
+  /**
+   * Put the stashed rows of `thread`'s newest-first window back into the
+   * (cleared) list and reconcile them with the thread as it is now, then
+   * finish exactly as a fresh build does; older history backfills as it does
+   * after a fresh build, reattaching stashed rows that still draw their
+   * message. Returns the backfill's start, or null, leaving the list empty,
+   * when there is nothing to restore or the rows cannot be reconciled; the
+   * caller then builds the list fresh.
+   */
+  function restoreTranscript(thread: Thread, inputs: TranscriptInputs): number | null {
+    const stashed = recentTranscripts.get(thread.id)
+    recentTranscripts.delete(thread.id)
+    if (!stashed || needsHydration(thread)) return null
+    const start = Math.max(0, thread.messages.length - INITIAL_RENDER_WINDOW)
+    for (const message of thread.messages.slice(start)) {
+      for (const part of stashed.rows.get(message.id) ?? []) list.append(part)
+      stashed.rows.delete(message.id)
+    }
+    backfillPending = start > 0
+    backfillPrefix = thread.messages.slice(0, start).map((message) => message.id)
+    toolCards.adoptDisclosureElements(list)
+    if (!reconcileTranscriptRows(thread, inputs, stashed.inputs)) {
+      toolCards.forgetDisclosureElements()
+      disposeInlineArtefacts(list)
+      clear(list)
+      backfillPending = false
+      backfillPrefix = []
+      return null
+    }
+    returningRows = stashed.rows
+    // The same batched tail work a fresh build does, and the same landing at
+    // the live end.
+    syncModelLabels()
+    syncUserActions()
+    syncAcpResourceReferences(list, api, store)
+    syncHookCardVisibility()
+    finishThreadChrome(thread)
+    syncConciseTurnFooters()
+    refreshStickyImagePrompt()
+    syncAvatarMotion()
+    scrollToBottom(true)
+    return start
+  }
+
+  /**
+   * Reattach the stashed row of `msgId` before `before` when it still draws
+   * the message as the thread holds it now (see restoreTranscript). Returns
+   * whether it did; otherwise the caller builds the row.
+   */
+  function reattachReturningRow(threadId: string, msgId: string, before: Node | null): boolean {
+    const parts = returningRows.get(msgId)
+    returningRows.delete(msgId)
+    const [element] = parts ?? []
+    const thread = getThreadById(store, threadId)
+    const message = thread?.messages.find((candidate) => candidate.id === msgId)
+    const signed = element instanceof HTMLElement ? rowSignatures.get(element) : undefined
+    if (!parts || !thread || !message || !signed) return false
+    if (!sameSignature(signed, transcriptRowSignature(store, thread, message))) return false
+    if (element instanceof HTMLElement && rowDrawnFrom.get(element) !== message) return false
+    for (const part of parts) {
+      list.insertBefore(part, before)
+      toolCards.adoptDisclosureElements(part)
+    }
     return true
   }
 
@@ -4426,17 +4930,34 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     const preservedScrollTop =
       rebuildingSameThread && !transcriptScroll.isPinnedToBottom() ? list.scrollTop : null
     if (!rebuildingSameThread) transcriptScroll.resetForThread()
+    if (!rebuildingSameThread && renderedThreadId !== null && renderedInputs) {
+      stashTranscript(renderedThreadId, renderedInputs)
+    }
     toolCards.forgetDisclosureElements()
     if (!rebuildingSameThread) selectionQuote.dismiss()
     disposeInlineArtefacts(list)
     avatarMotion.setActive(null)
     clear(list)
+    patchedRows.clear()
     stickyImagePrompt = null
     backfillGeneration++
     renderedThreadId = thread?.id ?? null
     renderedInputs = inputs
+    backfillPending = false
+    backfillPrefix = []
     if (!thread) {
       finishThreadChrome(null)
+      return
+    }
+    returningRows = new Map()
+    const restoredFrom = inputs && !rebuildingSameThread ? restoreTranscript(thread, inputs) : null
+    if (restoredFrom !== null) {
+      if (restoredFrom > 0) {
+        const generation = backfillGeneration
+        requestAnimationFrame(() => {
+          backfillOlderMessages(thread, restoredFrom, generation)
+        })
+      }
       return
     }
     // A freshly selected thread arrives as metadata only (`messages: []`,
@@ -4486,6 +5007,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     if (thread.status === 'running') disclosures.cancelCompaction(thread.id)
     else if (disclosures.hasAutoOpen(thread.id)) disclosures.scheduleCompaction(thread.id)
     backfillPending = initialStart > 0
+    backfillPrefix = thread.messages.slice(0, initialStart).map((message) => message.id)
     if (initialStart > 0) {
       const generation = backfillGeneration
       requestAnimationFrame(() => {
@@ -4532,6 +5054,8 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       })
     }),
     store.on('settings_changed', () => {
+      // A stashed row is synced with the settings only once it is back.
+      recentTranscripts.clear()
       agentNamesRequested = false
       agentNamesRevision++
       syncModelLabels()
@@ -4546,7 +5070,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     store.on('message_token', (mid) => {
       const thread = getActiveThread(store)
       const msg = thread?.messages.find((m) => m.id === mid)
-      const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${mid}"]`)
+      const msgEl = transcriptRowElement(list, mid)
       const textEl = msgEl?.querySelector<HTMLElement>('.message-text')
       if (textEl && msg?.role === 'assistant') {
         setAssistantMarkdown(textEl, msg.content, true, api)
@@ -4572,6 +5096,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
         }
         // The text itself lands a frame later, through the input smoother; its
         // STREAM_PAINT_EVENT keeps the transcript following it.
+        markRowPatched(mid)
       }
     }),
     store.on('message_canvas_artefacts_changed', (mid) => {
@@ -4580,6 +5105,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${mid}"]`)
       if (thread && msg?.role === 'assistant' && msgEl) {
         syncMessageCanvasPreviews(msgEl, msg, store.getState().activeProjectId, thread.id, api)
+        markRowPatched(mid)
         scrollToBottom()
       }
     }),
@@ -4589,6 +5115,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
       const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${mid}"]`)
       if (msg?.role === 'assistant' && msgEl) {
         syncMessageVisualEvidence(msgEl, msg)
+        markRowPatched(mid)
         scrollToBottom()
       }
     }),
@@ -4611,6 +5138,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
         // Rebuilt content blocks start visible and unloaded; re-cite them.
         syncAcpResourceReferences(list, api, store)
         syncToolRunMemberVisibility(msgEl)
+        markRowPatched(mid)
         scrollToBottom()
       }
     }),
@@ -4634,6 +5162,7 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
         hydrateAcpResourceImages(msgEl, api, store)
         activityBar.classList.add('agent-activity-clickable')
         setActivity(activityLabel.textContent)
+        markRowPatched(mid)
         scrollToBottom()
       }
     }),
@@ -4670,12 +5199,15 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
         const reasoning = body?.querySelector<HTMLDetailsElement>(':scope > .message-reasoning')
         if (reasoning && !reasoning.dataset['userToggled']) reasoning.open = false
       }
+      if (msg?.role === 'assistant' && msgEl) markRowPatched(mid)
     }),
     store.on('tool_call_started', (mid) => {
       refreshToolCards(mid)
+      markRowPatched(mid)
     }),
     store.on('tool_call_updated', (mid) => {
       refreshToolCards(mid)
+      markRowPatched(mid)
     }),
     store.on('threads_changed', () => {
       rebuildForThread()
@@ -4690,19 +5222,42 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     }),
     store.on('review_changed', (tid, mid) => {
       renderMessageReview(tid, mid)
+      if (tid === store.getState().activeThreadId) markRowPatched(mid, ['review'])
       scrollToBottom()
     }),
     store.on('hook_card_added', (tid, mid) => {
       renderMessageHookCards(tid, mid)
+      if (tid === store.getState().activeThreadId) markRowPatched(mid)
       scrollToBottom()
     }),
-    store.on('comparison_changed', () => {
-      syncComparisonPanel()
-      scrollToBottom()
-    }),
+    // The trailing cards draw the active thread's report and comparison, so
+    // follow those values rather than the events their writers emit. A switch
+    // to another thread is the rebuild's to draw.
+    store.select(
+      (state) => {
+        const thread =
+          state.threads.find((candidate) => candidate.id === state.activeThreadId) ??
+          state.backgroundThreads.find((carried) => carried.thread.id === state.activeThreadId)
+            ?.thread
+        return [state.activeThreadId, thread?.reviewReport, thread?.comparison] as const
+      },
+      ([threadId]) => {
+        if (threadId === null || threadId !== renderedThreadId) return
+        syncReviewReportCard()
+        syncComparisonPanel()
+        scrollToBottom()
+      },
+      sameTuple,
+    ),
     store.on('review_report_changed', (tid, mid) => {
-      if (mid) renderMessageReviewReport(tid, mid)
-      else syncReviewReportCard()
+      // A report replaces its message's object; noting the row it just drew
+      // keeps that from blocking the rows the stream patched (see
+      // adoptPatchedSignatures).
+      // The thread's own report is a trailing card, which follows the state
+      // (see the store.select above).
+      if (!mid) return
+      renderMessageReviewReport(tid, mid)
+      if (tid === store.getState().activeThreadId) markRowPatched(mid, ['reviewReport'])
       scrollToBottom()
     }),
     store.on('settings_changed', () => {
@@ -4739,7 +5294,10 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
           setReasoningDisclosureTitle(details, false)
         })
         const last = getThreadById(store, tid)?.messages.at(-1)
-        if (last) renderMessageTurnRecovery(tid, last.id)
+        if (last) {
+          renderMessageTurnRecovery(tid, last.id)
+          markRowPatched(last.id)
+        }
       }
       syncAvatarMotion()
     }),
@@ -4769,8 +5327,9 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
   syncFromStore()
   return () => {
     disposed = true
+    recentTranscripts.clear()
     setBackgroundTaskLogLoader(null)
-    archiveReview.dispose()
+    archiveReview?.dispose()
     selectionQuote.destroy()
     avatarMotion.dispose()
     // Invalidate any backfillOlderMessages step still queued via
@@ -4786,8 +5345,8 @@ export function mountConversation(root: HTMLElement, store: AppStore, api: ApiCl
     unbindWorkspaceLinks()
     unbindBrowserLinks()
     unbindCodeBlockRuns()
-    appleSuggestions.destroy()
-    environmentSetupOffer.destroy()
+    appleSuggestions?.destroy()
+    environmentSetupOffer?.destroy()
     roadmapOrigin.destroy()
     unsubs.forEach((u) => {
       u()

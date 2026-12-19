@@ -20,6 +20,8 @@ import {
   changedTrackedTestFiles,
   intentionalTestUpdates,
 } from './lib/tracked-test-tree.mts'
+import { reexecOutsideRootIfNeeded } from './lib/root-container-userns.mts'
+import { testFileConcurrency } from './lib/test-concurrency.mts'
 
 const userDataFilesShim = resolve('src/main/services/storage/user-data-files.test-shim.ts')
 const repoRoot = resolve('.')
@@ -31,6 +33,9 @@ if (bundleOnly && testOnly) {
   console.error('[run-tests] pass at most one of --bundle-only / --test-only')
   process.exit(2)
 }
+
+// Root Linux containers: the real-sandbox tests need an ordinary user.
+reexecOutsideRootIfNeeded('run-tests', { requireSandbox: false })
 
 /**
  * Positional args are filters (`npm test -- thread-store hooks/`): only the
@@ -122,6 +127,12 @@ async function bundleTests(testFiles: string[], outputDir: string): Promise<void
       // Keep oxfmt external — it resolves its native binding at runtime and
       // scripts/lib/oxfmt.mts spawns its CLI from node_modules/.bin.
       'oxfmt',
+      // ESLint loads eslint.config.mjs and its plugins from disk at runtime; the
+      // oxlint config parity test needs that real loader, not a bundled copy.
+      'eslint',
+      // Its napi loader (@electron-internal/extract-zip) finds the prebuilt .node
+      // next to its own JS; bundled, it looks beside the test chunk (demo-chrome).
+      'extract-zip',
     ],
     alias: {
       '@shared': resolve('./src/shared'),
@@ -149,6 +160,7 @@ async function bundleTests(testFiles: string[], outputDir: string): Promise<void
               ...[
                 'app',
                 'BrowserWindow',
+                'WebContentsView',
                 'clipboard',
                 'contextBridge',
                 'dialog',
@@ -230,18 +242,30 @@ async function bundleTests(testFiles: string[], outputDir: string): Promise<void
 /**
  * Reporters for the run, as `node --test` arguments.
  *
- * Off CI, nothing: node picks `spec` on a TTY, which is what you want when you
- * are reading it live.
+ * Off CI, Node's default `spec` reporter plus a summary that marks failures
+ * matching a known host difference (`scripts/lib/host-differences.mts`), so a
+ * local full run does not have to be triaged against
+ * `docs/host-environment-test-noise.md` by hand for the same known failures
+ * every time. It adds lines only; failures still fail the run.
  *
  * On CI it defaults to `tap`, and 6000+ tests of TAP is ~49k lines. GitHub's
  * job-log API only returns the last ~5000, so a failure early in a green-ish
  * run is not reachable through the API at all — the `headless-agent-host`
  * failure in this repo had to be read off a screenshot of the web UI. Print the
  * `dot` reporter instead (one character per test, failures re-listed in full at
- * the end) and keep the machine-readable TAP in a file the job uploads.
+ * the end), stream named failures through the review reporter, and keep the
+ * machine-readable TAP in a file the job uploads. Diagnostics stream failure
+ * events Node has delivered to reporters without waiting for EOF. Node may
+ * buffer events from concurrent files, so no diagnostic after interruption
+ * does not establish that nothing failed.
+ *
+ * Node 24 can warn about eleven fixed TestsStream end listeners for these three
+ * CI reporters (also present with CI + --review-report before this was the
+ * default). This wiring does not grow with the test count. Keep the stock dot
+ * and TAP reporters rather than suppressing warnings or changing listener limits.
  */
 function reporterArgs(tapLog: string): string[] {
-  if (reviewReport)
+  if (reviewReport || process.env['CI'])
     return [
       '--test-reporter=dot',
       '--test-reporter-destination=stdout',
@@ -251,12 +275,11 @@ function reporterArgs(tapLog: string): string[] {
         ? ['--test-reporter=tap', `--test-reporter-destination=${tapLog}`]
         : []),
     ]
-  if (!process.env['CI']) return []
   return [
-    '--test-reporter=dot',
+    '--test-reporter=spec',
     '--test-reporter-destination=stdout',
-    '--test-reporter=tap',
-    `--test-reporter-destination=${tapLog}`,
+    `--test-reporter=${resolve('scripts/lib/host-noise-reporter.mts')}`,
+    '--test-reporter-destination=stdout',
   ]
 }
 
@@ -320,15 +343,9 @@ async function cleanSuccessfulOutput(outputDir: string, keepReport: boolean): Pr
   }
 }
 
-// Several hook/process suites deliberately spawn subprocess trees. Letting
-// Node derive file concurrency from a large developer/runner host can put dozens
-// of short-lived children in flight and turn fixed 2s safety deadlines into
-// load-dependent failures. Four keeps independent file workers parallel while
-// bounding that shared OS pressure.
-// Apple integration files each drive the same host builder from a separate
-// process. Apple container 1.5.0 intermittently fails parallel context transfer;
-// the product's in-process image queue cannot serialize these test processes.
-const TEST_FILE_CONCURRENCY = process.env['COPSE_THREAD_CONTAINER_E2E'] === 'apple' ? 1 : 4
+// How many test files run at once: four on CI, the host's cores less two
+// locally. See `lib/test-concurrency.mts`.
+const TEST_FILE_CONCURRENCY = testFileConcurrency()
 
 // Bound each test so a hang fails fast and names itself. CI's unit job has hung
 // twice with no failing test: dots stopped, the runner waited until the job

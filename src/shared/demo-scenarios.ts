@@ -19,10 +19,12 @@ import {
   browserApprovalDetails,
   desktopAppApproval,
   gitPushApproval,
+  projectPortBindingApproval,
   providerApprovalDetails,
   webApprovalDetails,
   threadAccessApproval,
 } from './approval-copy.ts'
+import { KEEP_FOR_PROJECT_READ_FOOTER, keepForProjectReadLabel } from './sandbox-read-access.ts'
 
 const FIXED_TIME = Date.UTC(2026, 6, 17, 9, 0, 0)
 const SIDE_CHATS_MAIN_ID = '7b3e9a10-5c2d-4f6e-8a41-0d9c2b7e5f13'
@@ -142,14 +144,21 @@ export interface DemoScenario {
     threadId?: string
     title: string
     body: string
+    bodyMarkdown?: string
     bodyAdvice?: string
     bodyFooter?: string
     type: string
     allowRemember?: boolean
     rememberLabel?: string
+    rememberDefault?: boolean
+    rememberSubject?: string
     approveLabel?: string
     collapseDetails?: boolean
     approveOnceLabel?: string
+    allowTurnTreeLease?: boolean
+    turnTreeLeaseLabel?: string
+    turnTreeLeaseDefault?: boolean
+    turnTreeLeaseSubject?: string
   }[]
   /** Seed `ask_user` questions so a browser spec can answer them from the Activity view. */
   askUserRequests?: readonly {
@@ -1171,6 +1180,101 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
         cleanupError: null,
         secretCanary: { present: false, detail: 'canary absent from every surface' },
       },
+      error: null,
+      continuedFrom: null,
+    },
+  },
+  {
+    id: 'container-run-live',
+    label: 'Watching a container run as it goes',
+    project: project('demo-container-project'),
+    settings: {
+      onboardingCompleted: true,
+      theme: 'dark',
+      uiTintStrength: 'off',
+      model: 'claude-sonnet-4-6',
+      containerRunsEnabled: true,
+    },
+    threads: [
+      {
+        id: 'demo-container-thread',
+        title: 'Clear the lint backlog',
+        status: 'idle',
+        gitBranch: 'demo/lint-backlog',
+        messages: [
+          {
+            id: 'demo-container-user',
+            role: 'user',
+            content: 'Clear the lint backlog and open a PR.',
+            toolCalls: [],
+            createdAt: FIXED_TIME,
+          },
+        ],
+        usage: { inputTokens: 120_400, outputTokens: 9_800 },
+        createdAt: FIXED_TIME,
+        updatedAt: FIXED_TIME,
+      },
+    ],
+    // A run still going: the card shows what the turn has come to so far
+    // (R5 step 2), not the log, with the call it is in the middle of running.
+    containerRun: {
+      threadId: 'demo-container-thread',
+      runtimeId: 'run-demo-live',
+      phase: 'running',
+      startedAt: FIXED_TIME,
+      finishedAt: null,
+      prompt: 'Clear the lint suppression backlog in the renderer views',
+      model: 'claude-sonnet-4-6',
+      egressAllowlist: ['inference.copse.internal:443'],
+      credential: 'host',
+      warnings: [],
+      checkout: null,
+      log: [
+        '[thread-container] starting copse-run-demo-live from copse-worker:local',
+        '[guest] [worker] egress proxy on 127.0.0.1:3128, token-gated',
+      ],
+      transcript: [
+        {
+          id: 'guest-1',
+          role: 'assistant',
+          reasoning:
+            'The report lists suppressions by rule; start with the ones that no longer fire.',
+          content: 'Reading the lint report to see which suppressions are still needed.',
+          toolCalls: [
+            {
+              id: 'guest-t1',
+              name: 'run_shell',
+              args: { command: 'pnpm run lint -- --format json' },
+              status: 'done',
+              result: '14 suppressions, 11 of them for rules that no longer fire',
+            },
+          ],
+          createdAt: FIXED_TIME + 60_000,
+        },
+        {
+          id: 'follow-up-1',
+          role: 'user',
+          content: 'Leave the suppressions in the test helpers alone.',
+          toolCalls: [],
+          createdAt: FIXED_TIME + 3 * 60_000,
+        },
+        {
+          id: 'guest-2',
+          role: 'assistant',
+          content: 'Removing the eleven stale suppressions, then running the lint again.',
+          toolCalls: [
+            {
+              id: 'guest-t2',
+              name: 'run_shell',
+              args: { command: 'pnpm run lint' },
+              status: 'running',
+              result: null,
+            },
+          ],
+          createdAt: FIXED_TIME + 4 * 60_000,
+        },
+      ],
+      record: null,
       error: null,
       continuedFrom: null,
     },
@@ -3557,6 +3661,7 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
       rightPanelMode: 'context',
       threadReadAccess: [SIDE_CHATS_MAIN_ID],
       threadSendAccess: [SIDE_CHATS_MAIN_ID],
+      threadSubthreadAccess: [SIDE_CHATS_MAIN_ID],
       webAllowedOrigins: ['https://example.org:443'],
       toolPermissionOverrides: { 'copse:run_shell': 'ask' },
       layout: {
@@ -3970,7 +4075,7 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
   ...SITE_TOUR_SCENARIOS,
   // Concise thread view in each state a thread can be in (see demo-concise-states.ts).
   ...CONCISE_STATE_SCENARIOS,
-  ...(['read', 'send'] as const).map((access) =>
+  ...(['read', 'send', 'orchestrate'] as const).map((access) =>
     approvalRiskScenario(`approval-thread-${access}`, {
       id: `thread-${access}`,
       type: 'mcp',
@@ -3984,6 +4089,61 @@ export const DEMO_SCENARIOS: readonly DemoScenario[] = [
       ...gitPushApproval('copse/friendly-action-names-213c32', sha),
     }),
   ),
+  {
+    ...approvalRiskScenario('approval-project-preview', {
+      id: 'preview-port',
+      type: 'shell',
+      ...projectPortBindingApproval('/home/mira/harbor-board', 'npm run dev'),
+    }),
+    project: project(
+      'demo-approval-project-preview-project',
+      'Harbor Board',
+      '/home/mira/harbor-board',
+    ),
+  },
+  // The read-outside prompt for a sibling checkout: the chat grant is the
+  // primary action, keeping the folder for the project an unticked box.
+  approvalRiskScenario('approval-read-outside-folder', {
+    id: 'read-outside-folder',
+    title: 'Allow read access outside of the project?',
+    body: 'rg --files ~/code/harbor-api',
+    bodyAdvice:
+      'The agent requests read access to this path for this thread:\n• ~/code/harbor-api\n\n⚠️ A listed directory can contain sensitive files. Approving it also covers files nested inside it.',
+    bodyFooter: KEEP_FOR_PROJECT_READ_FOOTER,
+    type: 'shell',
+    collapseDetails: true,
+    approveLabel: 'Allow reads for this chat',
+    approveOnceLabel: 'Approve this command',
+    allowTurnTreeLease: true,
+    turnTreeLeaseLabel: keepForProjectReadLabel(1),
+    turnTreeLeaseDefault: false,
+    turnTreeLeaseSubject: 'project-read:/home/mira/code/harbor-api',
+  }),
+  approvalRiskScenario('approval-port-binding', {
+    id: 'port-binding-pending',
+    threadId: 'demo-approval-port-binding-thread',
+    title: 'Allow this project to bind a local port?',
+    body: 'npm run dev',
+    bodyAdvice:
+      'The agent wants to start a long-running background task that binds a loopback port and stays alive across turns:\n\nProject: /workspace/copse',
+    type: 'shell',
+    allowRemember: true,
+    rememberLabel: 'Always allow local port binding in this project',
+  }),
+  approvalRiskScenario('approval-automation-preparation', {
+    id: 'automation-preparation',
+    title: 'Prepare this worktree?',
+    type: 'shell',
+    body: "Install dependencies:\n'corepack' 'pnpm@10.34.5' 'install' '--frozen-lockfile' '--ignore-scripts' '--prod=false'\nProject setup:\n'node' 'scripts/prepare-native-artifacts.mts'",
+    bodyAdvice:
+      'Install locked dependencies with lifecycle scripts disabled. Project setup executes repository code.',
+    bodyFooter:
+      'Network: allowed during preparation; checks stay offline. Writes are limited to this project and Copse-managed caches.\nRemembering permits this exact preparation plan and network scope in future runs of this automation. Changed inputs require approval again.',
+    allowRemember: true,
+    rememberLabel: 'Remember for this automation (“Morning caretaker”)',
+    rememberDefault: true,
+    rememberSubject: 'project/schedule/preparation-plan',
+  }),
   approvalRiskScenario('approval-web-url', {
     id: 'web-url',
     title: 'Allow web origin?',

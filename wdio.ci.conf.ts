@@ -1,4 +1,5 @@
 import { outcomeHooks } from './scripts/lib/e2e-outcomes.mts'
+import { recordWorkerEnd } from './scripts/lib/e2e-attempt-diagnostics.mts'
 import type { Options } from '@wdio/types'
 import { config as baseConfig } from './wdio.conf.ts'
 
@@ -9,10 +10,19 @@ import { config as baseConfig } from './wdio.conf.ts'
  */
 const ciExclude = [
   './tests/e2e/agent-eval-drive.e2e.ts',
-  './tests/e2e/follow-up-suggestions.e2e.ts',
   // The auto-portrait layout needs a window >=1080 logical px tall (minWidth 800
   // x 1.35), taller than the 1600x1024 logical Xvfb desktop in run-e2e.mts.
   './tests/e2e/portrait-right-panel.e2e.ts',
+  // A Copse machine's exit gate builds a machine image on Docker and launches the
+  // app three times (about five minutes): it runs in the copse-machines workflow.
+  './tests/e2e/copse-machine-exit-gate.e2e.ts',
+  // Moving a thread to a Copse machine and back needs one too (R10's exit gate).
+  './tests/e2e/thread-hand-off-exit-gate.e2e.ts',
+  // The desktop shell's one-client-per-profile gate needs the sidecar, which only
+  // `build:servo` emits: it runs in the servo-mode workflow.
+  './tests/e2e/sidecar-client-lock.e2e.ts',
+  // Its kill, relaunch and reattach gate, headless, likewise.
+  './tests/e2e/sidecar-reattach.e2e.ts',
 ]
 
 const outcomes = outcomeHooks(
@@ -25,7 +35,8 @@ export const config: Options.Testrunner = {
   onWorkerStart(cid, _caps, specs) {
     outcomes.start(cid, specs)
   },
-  onWorkerEnd(cid, exitCode, specs) {
+  onWorkerEnd(cid, exitCode, specs, _retries, signal) {
+    recordWorkerEnd(cid, exitCode, signal)
     outcomes.end(cid, exitCode, specs)
   },
   exclude: [...(baseConfig.exclude ?? []), ...ciExclude],

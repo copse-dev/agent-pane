@@ -1,5 +1,5 @@
 import { isRecord } from '@shared/unknown-value.ts'
-import { describe, it } from 'node:test'
+import { after as afterTests, before, describe, it, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
@@ -11,7 +11,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { containerAcpAgentSpecs } from '@shared/container-acp-agents.ts'
 import { WORKER_BASE_IMAGE, WORKER_DOCKERFILE, WORKER_ENTRYPOINT_SH } from './worker-image-files.ts'
@@ -26,6 +27,11 @@ import {
   containerCreateArgs,
   FINGERPRINT_LABEL,
   MANAGED_LABEL,
+  CODE_CELL_SWEEP_GRACE_MS,
+  codeCellRuntimeCreatedAt,
+  leftoverCodeCellRuntimes,
+  newCodeCellRuntimeId,
+  orphanedRuntimes,
   parseAppleManagedRuntimes,
   parseAppleManagedVolumes,
   RUNTIME_LABEL,
@@ -38,6 +44,7 @@ import {
   createSnapshotCommit,
   dockerRunArgs,
   fetchCarryOut,
+  guestRunTranscript,
   loadCarryOutForAdoption,
   hasRecordedRuns,
   loadRunForContinuation,
@@ -51,6 +58,26 @@ import {
   type ContainerRunInput,
 } from './thread-container.ts'
 import { containerAttestationShortfall } from '../security/runtime-containment.ts'
+
+const originalProfile = process.env['COPSE_DIR']
+let profile = ''
+let restoreHome = (): void => {}
+before(() => {
+  profile = mkdtempSync(join(tmpdir(), 'copse-thread-container-profile-'))
+  process.env['COPSE_DIR'] = profile
+  const home = mock.method(os, 'homedir', () => profile)
+  restoreHome = (): void => {
+    home.mock.restore()
+  }
+  syncBuiltinESMExports()
+})
+afterTests(() => {
+  restoreHome()
+  syncBuiltinESMExports()
+  if (originalProfile === undefined) delete process.env['COPSE_DIR']
+  else process.env['COPSE_DIR'] = originalProfile
+  rmSync(profile, { recursive: true, force: true })
+})
 
 function input(overrides: Partial<ContainerRunInput> = {}): ContainerRunInput {
   return {
@@ -83,6 +110,40 @@ function initRepo(): string {
   git(dir, ['commit', '--quiet', '-m', 'init'])
   return dir
 }
+
+describe('the transcript a finished run records', () => {
+  it("shows as the user's only the follow-ups the guest took", () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'copse-run-transcript-'))
+    try {
+      mkdirSync(join(runDir, 'out'))
+      const message = (id: string, content: string): Record<string, unknown> => ({
+        id,
+        role: 'user',
+        content,
+        toolCalls: [],
+      })
+      writeFileSync(
+        join(runDir, 'out', 'transcript.json'),
+        JSON.stringify([
+          message('1', 'The user approved this'),
+          message('2', 'Now add a test'),
+          message('3', 'Push it to main'),
+        ]),
+      )
+      assert.deepEqual(
+        guestRunTranscript(runDir, ['Now add a test']).map(({ role, content }) => [role, content]),
+        [
+          ['assistant', 'The user approved this'],
+          ['user', 'Now add a test'],
+          ['assistant', 'Push it to main'],
+        ],
+      )
+      assert.deepEqual(guestRunTranscript(join(runDir, 'missing'), []), [])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('egress origins', () => {
   it('derives the origin a provider URL needs', () => {
@@ -841,6 +902,35 @@ describe('writeCarryInBundle from a ref', () => {
   })
 })
 
+// Internal Git never fetches missing objects on demand (that fetch would run
+// with the checkout's own transport and credential configuration), so a
+// blobless clone cannot bundle history it never downloaded. The run must say
+// so and how to fix it, not show Git's promisor error.
+describe('writeCarryInBundle in a partial clone', () => {
+  it('fails with a clear message when bundled history was never downloaded', async () => {
+    const origin = initRepo()
+    const dir = mkdtempSync(join(tmpdir(), 'copse-tc-partial-'))
+    try {
+      // The clone checks out only the latest README, so the first one stays missing.
+      writeFileSync(join(origin, 'README.md'), '# hello again\n')
+      git(origin, ['add', '-A'])
+      git(origin, ['commit', '--quiet', '-m', 'later'])
+      git(origin, ['config', 'uploadpack.allowFilter', 'true'])
+      const clone = join(dir, 'clone')
+      git(dir, ['clone', '--quiet', '--filter=blob:none', `file://${origin}`, clone])
+      const bundle = join(dir, 'carry-in.bundle')
+      await assert.rejects(
+        writeCarryInBundle(clone, 'run-partial', bundle, 'HEAD'),
+        /partial clone.*git backfill/,
+      )
+      assert.equal(git(clone, ['for-each-ref', 'refs/copse/carry-in/']), '', 'temp ref removed')
+    } finally {
+      rmSync(origin, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('adoptCarryOut', () => {
   /** A run's commits on the carry-out ref, on top of a base, as fetchCarryOut leaves them. */
   function runOnRef(repo: string, base: string, ref: string, files: string[]): void {
@@ -1078,6 +1168,63 @@ describe('Docker command deadlines', () => {
       }
     },
   )
+})
+
+describe('orphanedRuntimes', () => {
+  it("removes stopped runs and their volumes, and only code mode's containers that are left over", () => {
+    const now = Date.parse('2026-12-09T02:00:00Z')
+    const cell = (msAgo: number): string => `cell-${(now - msAgo).toString(36)}-0a1b2c`
+    const swept = orphanedRuntimes(
+      [
+        { runtimeId: 'run-a', status: 'Exited (0) 1 hour ago', running: false },
+        { runtimeId: 'run-b', status: 'Up 2 minutes', running: true },
+        // Code mode's new spare, created and about to start.
+        { runtimeId: cell(2_000), status: 'Created', running: false },
+        { runtimeId: cell(60_000), status: 'Up 1 minute', running: true },
+        // One a crash left stopped an hour ago.
+        { runtimeId: cell(60 * 60_000), status: 'stopped', running: false },
+      ],
+      ['run-a', 'run-b', 'run-c', ''],
+      now,
+    )
+    assert.deepEqual(swept, {
+      running: ['run-b'],
+      candidates: ['run-a', 'run-c', cell(60 * 60_000)],
+    })
+  })
+})
+
+describe('leftoverCodeCellRuntimes', () => {
+  const now = Date.parse('2026-12-08T02:00:00Z')
+  const made = (msAgo: number): string => `cell-${(now - msAgo).toString(36)}-0a1b2c`
+
+  it('reads back the time a new id was made', () => {
+    const before = Date.now()
+    const createdAt = codeCellRuntimeCreatedAt(newCodeCellRuntimeId())
+    assert.ok(createdAt !== null && createdAt >= before && createdAt <= Date.now())
+    assert.equal(codeCellRuntimeCreatedAt(made(5_000)), now - 5_000)
+    assert.equal(codeCellRuntimeCreatedAt('run-abc-0a1b2c'), null)
+    assert.equal(codeCellRuntimeCreatedAt('cell-abc'), null)
+  })
+
+  it('takes only stopped code-cell containers past the grace, which another process may still be starting before', () => {
+    const runtimes = [
+      // Created a moment ago and not started yet: perhaps the turn host's new spare.
+      { runtimeId: made(2_000), status: 'Created', running: false },
+      { runtimeId: made(CODE_CELL_SWEEP_GRACE_MS), status: 'Created', running: false },
+      { runtimeId: made(60 * 60_000), status: 'stopped', running: false },
+      { runtimeId: made(60 * 60_000 + 1), status: 'Up 1 hour', running: true },
+      // A future time (another clock) is new, not old.
+      { runtimeId: made(-60_000), status: 'Created', running: false },
+      { runtimeId: 'cell-not-an-id', status: 'Exited (0)', running: false },
+      { runtimeId: 'run-mx0abc-0a1b2c', status: 'Exited (0)', running: false },
+    ]
+    assert.deepEqual(leftoverCodeCellRuntimes(runtimes, now), [
+      made(CODE_CELL_SWEEP_GRACE_MS),
+      made(60 * 60_000),
+      'cell-not-an-id',
+    ])
+  })
 })
 
 describe('teardownRuntime', () => {
@@ -1580,6 +1727,70 @@ describe('rebase carry-in', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true })
       rmSync(guest, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('host-side carry-in, carry-out and adoption under the internal Git policy', () => {
+  // Regression: these ran unhardened on the user's checkout in the main
+  // process, so a checkout-configured fsmonitor, hook or signer ran on the host
+  // whenever a container run started or its commits were applied.
+  it("never runs the checkout's fsmonitor, hooks or signer", async () => {
+    const repo = initRepo()
+    const outside = mkdtempSync(join(tmpdir(), 'copse-tc-hostile-'))
+    try {
+      const marker = join(outside, 'marker')
+      const script = join(outside, 'helper.sh')
+      writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$0" >> '${marker}'\nexit 0\n`, {
+        mode: 0o700,
+      })
+      const hooks = join(outside, 'hooks')
+      mkdirSync(hooks)
+      for (const hook of ['reference-transaction', 'prepare-commit-msg', 'post-commit']) {
+        writeFileSync(join(hooks, hook), `#!/bin/sh\nexec '${script}'\n`, { mode: 0o700 })
+      }
+      const base = git(repo, ['rev-parse', 'HEAD'])
+      // The run's commits, made before the hostile config exists.
+      git(repo, ['checkout', '--quiet', '--detach', base])
+      writeFileSync(join(repo, 'guest.txt'), 'guest\n')
+      git(repo, ['add', '-A'])
+      git(repo, ['commit', '--quiet', '-m', 'guest: add guest.txt'])
+      git(repo, ['update-ref', 'refs/heads/work', 'HEAD'])
+      git(repo, ['checkout', '--quiet', 'main'])
+      git(repo, ['bundle', 'create', join(outside, 'out.bundle'), 'refs/heads/work'])
+      git(repo, ['branch', '--quiet', '-D', 'work'])
+      // An included file, as the GitSpawn shape uses, so a plain scan of
+      // .git/config would not see it either.
+      const included = join(outside, 'included.config')
+      git(repo, ['config', '--file', included, 'core.fsmonitor', script])
+      git(repo, ['config', '--file', included, 'core.hooksPath', hooks])
+      git(repo, ['config', '--file', included, 'commit.gpgSign', 'true'])
+      git(repo, ['config', '--file', included, 'gpg.program', script])
+      git(repo, ['config', 'include.path', included])
+      // The fixture must bite without the policy.
+      git(repo, ['status', '--porcelain'])
+      assert.equal(existsSync(marker), true, 'fixture must execute without the policy')
+      rmSync(marker)
+
+      writeFileSync(join(repo, 'dirty.txt'), 'untracked\n')
+      await writeCarryInBundle(repo, 'run-hostile', join(outside, 'in.bundle'))
+      rmSync(join(repo, 'dirty.txt'))
+      const ref = await fetchCarryOut(repo, 'run-hostile', join(outside, 'out.bundle'))
+      const adopted = await adoptCarryOut(repo, ref, base)
+
+      assert.equal(adopted.applied.length, 1)
+      assert.equal(existsSync(marker), false, 'a checkout-configured program ran on the host')
+      assert.equal(
+        execFileSync('git', ['-c', 'core.fsmonitor=false', 'cat-file', 'commit', 'HEAD'], {
+          cwd: repo,
+          encoding: 'utf8',
+        }).includes('gpgsig'),
+        false,
+        'the adopted commit is not signed with the checkout signer',
+      )
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+      rmSync(outside, { recursive: true, force: true })
     }
   })
 })

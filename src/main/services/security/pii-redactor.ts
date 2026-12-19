@@ -5,6 +5,7 @@ import { PII_REDACTION_PLUGIN_ID } from '@copse/agent/plugins/pii-redaction-plug
 import { isRecord } from '@shared/unknown-value.ts'
 import { isNonNull } from '@shared/nullish.ts'
 import { z } from 'zod'
+import { createKeyedSerialQueue } from '@copse/std/keyed-serial-queue.ts'
 
 /**
  * Experimental, opt-in client-side PII redaction (off by default).
@@ -178,6 +179,10 @@ function isEnabled(): boolean {
   return getDefaultPluginRegistry().isEnabled(PII_REDACTION_PLUGIN_ID)
 }
 
+export function isPiiRedactionEnabled(): boolean {
+  return isEnabled()
+}
+
 function loadModule(): Promise<RampartModule | null> {
   modulePromise ??= loader()
   return modulePromise
@@ -336,6 +341,9 @@ async function protectUrlNestedPii(
   return { text: safeText, placeholders: [...placeholders] }
 }
 
+/** Rampart `protect` calls, ordered per underlying guard. */
+const protectQueue = createKeyedSerialQueue<PiiGuard>()
+
 function wrapGuard(guard: PiiGuard, mod: RampartModule): PiiGuard {
   // Rampart's guard owns the mutable forward/reverse placeholder maps. A
   // thread can submit overlapping redactions (for example, two queued turns),
@@ -343,16 +351,9 @@ function wrapGuard(guard: PiiGuard, mod: RampartModule): PiiGuard {
   // those maps atomically. Keep the complete operation — including the second
   // pass for PII nested in a preserved URL — ordered per guard. A failed call
   // must not poison the queue for later messages.
-  let tail = Promise.resolve()
   return {
-    protect: (text): Promise<ScrubResult> => {
-      const operation = tail.then(() => protectUrlNestedPii(guard, mod.detectHeuristics, text))
-      tail = operation.then(
-        () => undefined,
-        () => undefined,
-      )
-      return operation
-    },
+    protect: (text): Promise<ScrubResult> =>
+      protectQueue.run(guard, () => protectUrlNestedPii(guard, mod.detectHeuristics, text)),
     reveal: (reply) => guard.reveal(reply),
   }
 }
@@ -411,6 +412,50 @@ export interface RedactionResult {
   readonly notice?: string
 }
 
+export interface PreservedTextSpan {
+  /** Index in the original UserContent array, or zero for string content. */
+  readonly blockIndex: number
+  readonly start: number
+  readonly end: number
+  readonly value: string
+}
+
+export interface RedactionOptions {
+  /** Exact, locally verified text occurrences that must remain usable by tools. */
+  readonly preserveSpans?: readonly PreservedTextSpan[]
+}
+
+async function protectExcept(
+  guard: PiiGuard,
+  text: string,
+  blockIndex: number,
+  preserved: readonly PreservedTextSpan[],
+): Promise<string> {
+  const spans = preserved
+    .filter((span) => span.blockIndex === blockIndex)
+    .toSorted((left, right) => left.start - right.start)
+  if (spans.length === 0) return (await guard.protect(text)).text
+  let cursor = 0
+  let output = ''
+  for (const span of spans) {
+    if (
+      span.start < cursor ||
+      span.end <= span.start ||
+      span.end > text.length ||
+      text.slice(span.start, span.end) !== span.value
+    ) {
+      continue
+    }
+    if (span.start > cursor) {
+      output += (await guard.protect(text.slice(cursor, span.start))).text
+    }
+    output += span.value
+    cursor = span.end
+  }
+  if (cursor < text.length) output += (await guard.protect(text.slice(cursor))).text
+  return output
+}
+
 /**
  * Redact PII in a user message before it is sent to any provider. Text blocks are
  * scrubbed sequentially so the same value yields the same placeholder; image
@@ -421,6 +466,7 @@ export interface RedactionResult {
 export async function redactUserContent(
   threadId: string,
   content: UserContent,
+  options: RedactionOptions = {},
 ): Promise<RedactionResult> {
   if (!isEnabled()) return { content }
 
@@ -429,12 +475,15 @@ export async function redactUserContent(
 
   try {
     if (typeof content === 'string') {
-      return { content: (await guard.protect(content)).text }
+      return { content: await protectExcept(guard, content, 0, options.preserveSpans ?? []) }
     }
     const blocks: UserContent = []
-    for (const block of content) {
+    for (const [blockIndex, block] of content.entries()) {
       if (block.type === 'text') {
-        blocks.push({ type: 'text', text: (await guard.protect(block.text)).text })
+        blocks.push({
+          type: 'text',
+          text: await protectExcept(guard, block.text, blockIndex, options.preserveSpans ?? []),
+        })
       } else {
         blocks.push(block)
       }

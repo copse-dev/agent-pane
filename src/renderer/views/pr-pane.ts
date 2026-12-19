@@ -16,6 +16,7 @@ import { paneLoadingRow } from '../dom/pane-loading.ts'
 import { panePopoutButton } from './pane-popout-button.ts'
 import { registerPopoutSeedHandlers } from '../popout/pane-popout-seed.ts'
 import type { AppStore } from '@shared/store/store.ts'
+import type { AppState, Thread } from '@shared/types'
 import type { ApiClient } from '../../preload/api.d.ts'
 import type {
   GhCliStatus,
@@ -26,8 +27,7 @@ import type {
 } from '@shared/types/git.ts'
 import { getActiveThread, switchThread } from '@shared/store/thread-helpers.ts'
 import { at } from '@shared/array-utils.ts'
-import { showConfirmDialog } from './confirm-dialog.ts'
-import { githubPrKey } from '@shared/git/github-pr-url.ts'
+import { extractGithubPrUrls, githubPrKey } from '@shared/git/github-pr-url.ts'
 import { remoteAgentPrIndexKey, type RemoteAgentPrIndexEntry } from '@shared/remote-agent-link.ts'
 import {
   isPlaceholderPr,
@@ -37,7 +37,13 @@ import {
   prMatchesFilter,
   type PrRef,
 } from './pr-pane-list.ts'
-import { prCheckFixDraft, startPrCheckFixThread, startPrDiscussThread } from './pr-pane-thread.ts'
+import {
+  prCheckFixDraft,
+  prReviewThreadsFixDraft,
+  startPrCheckFixThread,
+  startPrDiscussThread,
+  startPrReviewThreadsFixThread,
+} from './pr-pane-thread.ts'
 import { getPromptAttachmentHandlers } from '../attachments/prompt-attachments.ts'
 import { renderMarkdown } from '@copse/streaming-markdown'
 import { attachCodeBlockCopyButtons } from '../markdown/code-block-copy.ts'
@@ -64,8 +70,10 @@ import {
 import type { GithubPrRef } from '@shared/git/github-pr-url.ts'
 import { renderPrThreadRelationships } from './pr-thread-relationships.ts'
 import { githubSamlAuthorizationUrl, isGithubSamlError } from './pr-auth-error.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import { ipcErrorMessage } from '../ipc-error-message.ts'
-import { selectRightPanelMode } from '../controller/panels.ts'
+import { selectRightPanel } from '../controller/panels.ts'
+import { selectActiveWorkspace } from '../controller/active-workspace.ts'
 
 const STATUS_LABEL: Record<string, string> = {
   added: 'A',
@@ -96,6 +104,8 @@ function indexAgentLinksByPrKey(
   return map
 }
 
+/** A pull request is the review subject on screen. Local review keeps the list in
+ * the subject picker but loads it only when the picker opens ({@link PrPaneHandle}). */
 function prsModeActive(store: AppStore): boolean {
   const { filesPaneOpen, rightPanelMode } = store.getState()
   return filesPaneOpen && rightPanelMode === 'prs'
@@ -109,6 +119,65 @@ function collectLinkedPrs(store: AppStore): PrRef[] {
     repo: pr.repo,
     number: pr.number,
   }))
+}
+
+const threadPrKeys = new WeakMap<Thread, string>()
+const transcriptPrKeys = new WeakMap<readonly { content: string }[], string>()
+
+/**
+ * The PR URLs a transcript mentions, scanned once per messages array. Draft,
+ * status and title writes replace the thread object but keep its messages, so
+ * they do not rescan the transcript.
+ */
+function transcriptPrKey(messages: readonly { content: string }[]): string {
+  const cached = transcriptPrKeys.get(messages)
+  if (cached !== undefined) return cached
+  const key = messages
+    .flatMap((message) => extractGithubPrUrls(message.content).map((pr) => pr.url))
+    .join(' ')
+  transcriptPrKeys.set(messages, key)
+  return key
+}
+
+/**
+ * What this pane reads from one thread: everything `threadPrRelationships`
+ * reads (transcript PR links, PR refs, agent link, productions), its title,
+ * archive state, and when its last turn settled (a finished run may have
+ * recorded an agent↔PR link in main). Memoised per thread object.
+ */
+function threadPrKey(thread: Thread): string {
+  const cached = threadPrKeys.get(thread)
+  if (cached !== undefined) return cached
+  const links = [
+    transcriptPrKey(thread.messages),
+    (thread.prRefs ?? []).map((pr) => pr.url).join(' '),
+    thread.remoteAgentLink?.prUrl ?? '',
+    (thread.prProductions ?? []).map((item) => prRelationKey(item.pr)).join(' '),
+  ]
+  // A thread with no PR link shows nowhere in the pane: only its settling counts.
+  const key = links.every((part) => part === '')
+    ? `${thread.id}\u0000${String(thread.lastSettledAt ?? '')}`
+    : [
+        thread.id,
+        thread.title,
+        String(thread.archivedAt ?? ''),
+        String(thread.lastSettledAt ?? ''),
+        ...links,
+      ].join('\u0000')
+  threadPrKeys.set(thread, key)
+  return key
+}
+
+/** The pane's thread key while it is closed: opening it refreshes everything. */
+const PR_PANE_INACTIVE = ''
+
+/**
+ * Every input of the pane's thread-derived state, as one comparable key.
+ * Constant while the pane is closed, so thread writes then cost nothing.
+ */
+export function prPaneThreadsKey(state: AppState): string {
+  if (!state.filesPaneOpen || state.rightPanelMode !== 'prs') return PR_PANE_INACTIVE
+  return `prs\n${state.activeThreadId ?? ''}\n${state.threads.map(threadPrKey).join('\n')}`
 }
 
 export function indexThreadLinks(store: AppStore): Map<string, PrThreadRelationship[]> {
@@ -130,13 +199,21 @@ export function indexThreadLinks(store: AppStore): Map<string, PrThreadRelations
   return links
 }
 
+/** Unmounts the pane when called. */
+export interface PrPaneHandle {
+  (): void
+  /** Load the PR list without selecting a PR, for the review subject picker while
+   * local changes are open. A no-op while a PR is the subject: that list is live. */
+  loadList: () => void
+}
+
 export function mountPrPane(
   listRoot: HTMLElement,
   viewerRoot: HTMLElement,
   store: AppStore,
   api: ApiClient,
   monaco: GitDiffMonaco,
-): () => void {
+): PrPaneHandle {
   const listHeader = el('div', { class: 'pane-header' })
   listHeader.append(
     el('span', { class: 'pane-header-title' }, 'Pull requests'),
@@ -305,10 +382,14 @@ export function mountPrPane(
   let selectRequestId = 0
   let diffLoadQueue: Promise<void> = Promise.resolve()
   let pendingOpen: PrRef | null = null
+  // A row clicked while local changes were the subject (see the row's click handler).
+  let pickedFromList = false
   // Last lifecycle-action result, shown under the PR actions until another PR is
   // selected. Kept across the re-select an action triggers so its outcome stays
   // visible while the refreshed details load.
   let lastActionMessage: { text: string; ok: boolean } | null = null
+  /** Unsent review-thread replies by thread id, kept while the pane is open. */
+  const reviewReplyDrafts = new Map<string, string>()
 
   // Cross-repo "your PRs" are lazy: not queried until the section is expanded,
   // so the default view costs only the workspace + chat-linked lookups.
@@ -480,6 +561,7 @@ export function mountPrPane(
     section: 'linked' | 'workspace' | 'mine' | 'viewing',
   ): HTMLButtonElement {
     const isSelected =
+      store.getState().rightPanelMode === 'prs' &&
       selectedPr?.owner === pr.owner &&
       selectedPr.repo === pr.repo &&
       selectedPr.number === pr.number
@@ -554,7 +636,20 @@ export function mountPrPane(
         checksLabel,
       ),
     )
-    row.addEventListener('click', () => void selectPr(pr))
+    row.addEventListener('click', () => {
+      // Picked from local review: the list is fresh and this click loads (or keeps)
+      // the PR, so switching the subject to it needs no second refresh.
+      const fromLocalReview = !prsModeActive(store)
+      if (fromLocalReview) pickedFromList = true
+      // Re-picking the loaded PR keeps its tab and file; one whose load failed loads again.
+      if (prDetails && githubPrKey(prDetails) === githubPrKey(pr)) {
+        // Back from local review the PR may have moved on (a push, a merge), and
+        // the subject switch above skips its refresh, so reload the details in place.
+        if (fromLocalReview) void refreshDetailsAfterAction(pr)
+        return
+      }
+      void selectPr(pr)
+    })
     if (!state) ensureCheck(pr)
     return row
   }
@@ -790,10 +885,11 @@ export function mountPrPane(
   }
 
   /**
-   * Reload a PR's details after a lifecycle action without the heavier
-   * selectPr(): keep the existing details (and therefore the action buttons and
-   * the outcome status line) if the reload fails, and bail if the user has since
-   * selected a different PR so we never render one PR's data into another's view.
+   * Reload a PR's details after a lifecycle action, or a re-pick from local
+   * review, without the heavier selectPr(): keep the tab, the file, and the
+   * existing details (and therefore the action buttons and the outcome status
+   * line) if the reload fails, and bail if the user has since selected a
+   * different PR so we never render one PR's data into another's view.
    */
   async function refreshDetailsAfterAction(ref: PrRef): Promise<void> {
     if (!isStillSelected(ref)) return
@@ -818,10 +914,9 @@ export function mountPrPane(
     renderSections()
   }
 
-  /** A PR lifecycle action button: confirm → invoke → show outcome → refresh. */
+  /** Main confirms the exact GitHub action and PR. Do not add a second renderer prompt. */
   function actionButton(
     label: string,
-    confirmMessage: string,
     run: (ref: PrRef) => Promise<PrActionResult>,
   ): HTMLButtonElement {
     const btn = el(
@@ -835,7 +930,6 @@ export function mountPrPane(
       const menu = btn.closest('details')
       if (menu) menu.open = false
       void (async (): Promise<void> => {
-        if (!(await showConfirmDialog({ message: confirmMessage, confirmLabel: label }))) return
         for (const other of metaHost.querySelectorAll<HTMLButtonElement>('.pr-action-btn')) {
           other.disabled = true
         }
@@ -844,7 +938,14 @@ export function mountPrPane(
           const result = await run(ref)
           outcome = { text: result.message, ok: result.ok }
         } catch (err) {
-          outcome = { text: err instanceof Error ? err.message : 'Action failed', ok: false }
+          if (isConfirmationDeclined(err)) {
+            if (isStillSelected(ref)) {
+              lastActionMessage = null
+              renderMeta()
+            }
+            return
+          }
+          outcome = { text: ipcErrorMessage(err, 'Action failed'), ok: false }
         }
         // Only surface the outcome if this PR is still the one on screen — a
         // mid-flight switch to another PR must not show this result there.
@@ -1012,13 +1113,10 @@ export function mountPrPane(
     overflow.append(summary, menu)
     const actions = el('div', { class: 'pr-viewer-actions' }, newThreadBtn)
     if (prDetails.state === 'OPEN') {
-      const ref = { owner: prDetails.owner, repo: prDetails.repo, number: prDetails.number }
-      const approve = actionButton('Approve', `Approve pull request #${String(ref.number)}?`, (r) =>
-        api.gh.approvePr(r.owner, r.repo, r.number),
-      )
+      const approve = actionButton('Approve', (r) => api.gh.approvePr(r.owner, r.repo, r.number))
       actions.append(approve)
       menu.append(
-        actionButton('Rerun CI', `Re-run the failed CI runs for #${String(ref.number)}?`, (r) =>
+        actionButton('Rerun CI', (r) =>
           api.gh.rerunFailedRuns(r.owner, r.repo, r.number).then((result) => {
             if (result.ok) return result
             return { ...result, message: '', ok: true }
@@ -1027,16 +1125,12 @@ export function mountPrPane(
       )
       if (prDetails.isDraft)
         menu.append(
-          actionButton('Mark ready', `Mark #${String(ref.number)} ready for review?`, (r) =>
-            api.gh.markPrReady(r.owner, r.repo, r.number),
-          ),
+          actionButton('Mark ready', (r) => api.gh.markPrReady(r.owner, r.repo, r.number)),
         )
       if (!prDetails.autoMergeEnabled)
         menu.append(
-          actionButton(
-            'Enable auto-merge',
-            `Enable merge-when-ready for #${String(ref.number)}?`,
-            (r) => api.gh.enableAutoMerge(r.owner, r.repo, r.number),
+          actionButton('Enable auto-merge', (r) =>
+            api.gh.enableAutoMerge(r.owner, r.repo, r.number),
           ),
         )
     }
@@ -1125,7 +1219,7 @@ export function mountPrPane(
           ? prDetails.files.length
           : activity && !activity.error
             ? section.key === 'comments'
-              ? activity.comments.length
+              ? activity.comments.length + activity.reviewThreads.length
               : section.key === 'checks'
                 ? activity.checks.length
                 : undefined
@@ -1133,7 +1227,7 @@ export function mountPrPane(
       if (count !== undefined) {
         const truncated =
           section.key === 'comments'
-            ? activity?.commentsTruncated
+            ? (activity?.commentsTruncated ?? false) || (activity?.reviewThreadsTruncated ?? false)
             : section.key === 'checks'
               ? activity?.checksTruncated
               : false
@@ -1168,22 +1262,73 @@ export function mountPrPane(
         },
         (check, headSha) => {
           if (!prDetails) return
-          const key = prRelationKey(prDetails)
-          const producingThreadId = (prRelationships ?? threadLinks.get(key) ?? []).find((row) =>
-            row.kinds.includes('produced'),
-          )?.threadId
-          if (producingThreadId) {
-            switchThread(store, producingThreadId)
-            void getPromptAttachmentHandlers()?.sendMessage?.(
-              prCheckFixDraft(prDetails, check, headSha),
+          const pr = prDetails
+          handToAgent(
+            () => prCheckFixDraft(pr, check, headSha),
+            () => startPrCheckFixThread(store, pr, check, headSha),
+          )
+        },
+        {
+          address: (threads) => {
+            if (!prDetails || !threads.length) return
+            const pr = prDetails
+            handToAgent(
+              () => prReviewThreadsFixDraft(pr, threads),
+              () => startPrReviewThreadsFixThread(store, pr, threads),
             )
-            return
-          }
-          startPrCheckFixThread(store, prDetails, check, headSha)
-          getPromptAttachmentHandlers()?.focusComposer?.()
+          },
+          reply: (thread, body) =>
+            writeReviewThread((ref) =>
+              api.gh.replyToReviewThread(ref.owner, ref.repo, ref.number, thread.id, body),
+            ),
+          setResolved: (thread, resolved) =>
+            writeReviewThread((ref) =>
+              api.gh.setReviewThreadResolved(ref.owner, ref.repo, ref.number, thread.id, resolved),
+            ),
+          refresh: () => {
+            if (selectedPr) void refreshDetailsAfterAction(selectedPr)
+          },
+          drafts: reviewReplyDrafts,
         },
       )
     }
+  }
+
+  /**
+   * Run a review-thread write for the PR on screen. The thread view shows the
+   * outcome and asks for a refresh on success; nothing is retried.
+   */
+  function writeReviewThread(
+    write: (ref: PrRef) => Promise<PrActionResult>,
+  ): Promise<PrActionResult> {
+    const ref = selectedPr
+    if (!ref)
+      return Promise.resolve({
+        ok: false,
+        backend: 'cli',
+        message: 'No pull request is selected.',
+      })
+    return write(ref)
+  }
+
+  /**
+   * Send follow-up work to the thread that produced this PR, which already has
+   * its checkout and context; with no such thread, open a new one with the
+   * draft in the composer for the user to edit and send.
+   */
+  function handToAgent(draft: () => string, startThread: () => void): void {
+    if (!prDetails) return
+    const key = prRelationKey(prDetails)
+    const producingThreadId = (prRelationships ?? threadLinks.get(key) ?? []).find((row) =>
+      row.kinds.includes('produced'),
+    )?.threadId
+    if (producingThreadId) {
+      switchThread(store, producingThreadId)
+      void getPromptAttachmentHandlers()?.sendMessage?.(draft())
+      return
+    }
+    startThread()
+    getPromptAttachmentHandlers()?.focusComposer?.()
   }
 
   function renderFiles(): void {
@@ -1441,9 +1586,11 @@ export function mountPrPane(
     void api.gh.setListWatch(prsModeActive(store), otherLoaded)
   }
 
-  async function refresh(opts: { reason?: 'manual' | 'poll' | 'event' } = {}): Promise<void> {
+  type RefreshReason = 'manual' | 'poll' | 'event' | 'list'
+
+  async function refresh(opts: { reason?: RefreshReason } = {}): Promise<void> {
     const reason = opts.reason ?? 'event'
-    if (refreshInFlight && reason === 'poll') return
+    if (refreshInFlight && (reason === 'poll' || reason === 'list')) return
     refreshInFlight = true
     try {
       await refreshBody(reason)
@@ -1452,7 +1599,7 @@ export function mountPrPane(
     }
   }
 
-  async function refreshBody(reason: 'manual' | 'poll' | 'event'): Promise<void> {
+  async function refreshBody(reason: RefreshReason): Promise<void> {
     if (reason === 'manual') {
       await api.gh.invalidateReadCache()
       ciGen++
@@ -1513,7 +1660,8 @@ export function mountPrPane(
     prList = mergePrLists(linkedRefs, [workspacePrs, myPrs])
     renderList()
 
-    if (reason === 'poll') return
+    // A poll keeps the selection; a picker listing never makes one.
+    if (reason === 'poll' || reason === 'list') return
 
     const openTarget = pendingOpen
     pendingOpen = null
@@ -1542,9 +1690,9 @@ export function mountPrPane(
   })
   filterInput.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return
+    if (!filterQuery && !filterInput.value) return
     e.preventDefault()
     e.stopPropagation()
-    if (!filterQuery && !filterInput.value) return
     filterQuery = ''
     filterInput.value = ''
     renderList()
@@ -1562,12 +1710,21 @@ export function mountPrPane(
   const unbindActivityBrowserLinks = bindBrowserLinkClicks(activityHost, store, api)
   const stopObservingLayout = observeDiffHostLayout(viewerRoot, () => diffEditor)
 
+  let wasPrSubject = prsModeActive(store)
   const unsubs = [
-    selectRightPanelMode(store, 'prs', (active) => {
+    selectRightPanel(store, () => {
+      const active = prsModeActive(store)
+      if (active === wasPrSubject) return
+      wasPrSubject = active
+      const picked = pickedFromList
+      pickedFromList = false
       syncWatch()
-      if (active) void refresh()
+      // Leaving the PR subject only drops the row highlight; the list stays in the picker.
+      if (!active) renderList()
+      else if (picked && !pendingOpen) renderList()
+      else void refresh()
     }),
-    store.on('workspace_changed', () => {
+    selectActiveWorkspace(store, () => {
       threadRelationshipRequest++
       activeThreadRelations = null
       relationshipRequest++
@@ -1601,8 +1758,11 @@ export function mountPrPane(
       if (prsModeActive(store)) void refresh()
       else renderList()
     }),
-    store.on('threads_changed', () => {
-      if (!prsModeActive(store)) return
+    // The threads' PR links, titles and finished turns; not streaming,
+    // hydration or other metadata that leaves every key unchanged.
+    store.select(prPaneThreadsKey, (_next, prev) => {
+      // Opening the pane runs its own full refresh (selectRightPanel above).
+      if (prev === PR_PANE_INACTIVE || !prsModeActive(store)) return
       threadLinks = indexThreadLinks(store)
       linkedRefs = collectLinkedPrs(store)
       prList = mergePrLists(linkedRefs, [workspacePrs, myPrs])
@@ -1655,7 +1815,12 @@ export function mountPrPane(
     },
   })
 
-  return () => {
+  function loadList(): void {
+    if (disposed || prsModeActive(store)) return
+    void refresh({ reason: 'list' })
+  }
+
+  const destroy = (): void => {
     disposed = true
     document.removeEventListener('pointerdown', dismissActions)
     titleGen++
@@ -1678,4 +1843,5 @@ export function mountPrPane(
     diffEditor?.dispose()
     diffEditor = null
   }
+  return Object.assign(destroy, { loadList })
 }

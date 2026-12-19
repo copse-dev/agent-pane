@@ -1,9 +1,11 @@
 import { openAppRunDialog } from './app-run-dialog.ts'
+import { openImportSessionsDialog } from './import-sessions-dialog.ts'
 import { createArchivedThreads } from './archived-threads.ts'
 import { showThreadArchiveToast } from './thread-archive-toast.ts'
 import { withoutSideChats } from '@shared/threads/side-chat.ts'
 import type { ThreadLiveResources } from '@shared/threads/archive-thread.ts'
-import { el, clear } from '../dom/helpers.ts'
+import { el } from '../dom/helpers.ts'
+import { keyed, keyedContainer, liveNode, reconcileChildren } from '../dom/keyed-reconcile.ts'
 import {
   contextMenuClosedByPressOn,
   dismissContextMenu,
@@ -34,12 +36,7 @@ import {
   describeThreadChanges,
   sameThreadChangeSummary,
 } from '@shared/git/thread-change-summary.ts'
-import {
-  archiveThread,
-  deleteThread,
-  isThreadArchived,
-  setThreadTitle,
-} from '@shared/store/thread-helpers.ts'
+import { archiveThread, isThreadArchived, setThreadTitle } from '@shared/store/thread-helpers.ts'
 import { githubPrKey, type GithubPrRef } from '@shared/git/github-pr-url.ts'
 import {
   describeThreadPrStatus,
@@ -62,9 +59,12 @@ import {
   projectDisplayName,
   removeProject,
   recoverOrphanProject,
+  refreshProjectThreadWorktrees,
+  reloadThreadFromDisk,
   relocateProject,
   SIDEBAR_THREADS_PAGE_SIZE,
   switchProject,
+  switchProjectAndWait,
   openNewProjectThread,
   setSidebarProjectFilter,
   switchProjectThread,
@@ -75,12 +75,21 @@ import { ipcErrorMessage } from '../ipc-error-message.ts'
 import { showConfirmDialog } from './confirm-dialog.ts'
 import { showErrorToast, showToast } from './toast.ts'
 import {
+  onThreadPlacementsChange,
+  onThreadReturned,
+  placementLabels,
+  refreshThreadPlacements,
+  threadMachineMenuEntries,
+  threadPlacementOf,
+} from './thread-machine-placement.ts'
+import {
   heldAutomationRuns,
   heldRunsLabel,
   heldRunsTooltip,
 } from '../controller/automation-held-runs.ts'
 import { describeRetainedWorktree } from './automation-retained-worktrees.ts'
 import { forkThread } from '../controller/fork-thread.ts'
+import { deleteThreadAfterNativeReview } from '../controller/delete-thread.ts'
 import { createFollowUpThread } from '../controller/follow-up-thread.ts'
 import {
   createThreadFilter,
@@ -105,6 +114,10 @@ import {
   sidebarPrRefs,
   type SidebarThread,
 } from '../controller/sidebar-thread.ts'
+import {
+  emptyThreadActionState,
+  type ThreadActionAssessment,
+} from '@shared/threads/action-assessment.ts'
 import { getAttentionThreadIds, isThreadAwaitingAttention } from '../controller/attention.ts'
 import { openActivityPanel } from './activity-panel.ts'
 import { openThreadHistoryEditor } from './thread-history-editor.ts'
@@ -113,7 +126,6 @@ import {
   getCachedAutomationSchedules,
   getCachedEventAutomations,
 } from '../controller/automations.ts'
-import { isSshWorkspaceEnabled } from '../controller/ssh-workspace-ui.ts'
 import { maybeRenameThreadBranch } from '../controller/thread-naming.ts'
 import { flushProjectThreads, invalidateProjectThreadLoads } from '../controller/persistence.ts'
 import {
@@ -138,6 +150,7 @@ import {
   type DropIntent,
   type SidebarDragPayload,
 } from './projects-drag.ts'
+import { selectActiveWorkspace } from '../controller/active-workspace.ts'
 
 /** Re-fetch PR lifecycle when a cache entry is older than this. */
 const PR_STATUS_CACHE_TTL_MS = 60_000
@@ -324,6 +337,15 @@ async function cleanUpScheduleRuns(
     const result = await api.automations.cleanupRuns(target.project.id, target.scheduleId)
     const freed = result.released.length
     const freedText = `${String(freed)} worktree${freed === 1 ? '' : 's'}`
+    try {
+      await refreshProjectThreadWorktrees(store, api, target.project.id)
+    } catch (error) {
+      showErrorToast(
+        'Cleanup finished, but the run list could not refresh',
+        `${freedText} freed. Reopen the project to refresh its runs.\n\n${ipcErrorMessage(error, 'The run list could not be loaded')}`,
+      )
+      if (result.retained.length === 0) return
+    }
     if (result.retained.length === 0) {
       showToast(
         freed === 0
@@ -395,14 +417,14 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
   // The sidebar's thread list is narrowed from two rows at its top, as in the prototype:
   // the search field with the Activity bell and "+" beside it, then the project
   // filter and the sort and grouping choice.
-  // One "+" entry point for every way to add a project. The remote action is
-  // included only while SSH workspaces are enabled.
+  // One "+" entry point for every way to add a project, remote ones included:
+  // with SSH workspaces off, opening a remote project asks to turn them on.
   const addBtn = el(
     'button',
     {
       class: 'projects-add-btn',
       'aria-label': 'Add project',
-      'data-tooltip': 'New thread, new project or open a folder',
+      'data-tooltip': 'New project, open a folder, or connect remotely',
     },
     plusIcon('ui-icon ui-icon-sm'),
   )
@@ -512,18 +534,66 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     chevronDownIcon('ui-icon ui-icon-sm ui-picker-chevron'),
   )
   const filtersRow = el('div', { class: 'projects-filters' }, projectFilterBtn, sortBtn)
+  const actionProgress = el('p', { class: 'thread-action-progress', role: 'status' })
+  let actionState = emptyThreadActionState()
+  let actionDisposed = false
+  let actionLoading = false
+  function assessmentFor(
+    projectId: string,
+    thread: SidebarThread,
+  ): ThreadActionAssessment | undefined {
+    if (thread.status === 'running') return undefined
+    const assessment = actionState.entries.find(
+      (entry) => entry.projectId === projectId && entry.threadId === thread.id,
+    )?.assessment
+    if (
+      !assessment ||
+      (thread.lastPromptAt ?? 0) > assessment.assessedAt ||
+      (thread.lastSettledAt ?? 0) > assessment.assessedAt
+    )
+      return undefined
+    return assessment
+  }
+  function actionRank(projectId: string, thread: SidebarThread): number {
+    if (isThreadAwaitingAttention(thread.id)) return 0
+    const status = assessmentFor(projectId, thread)?.status
+    return status === 'needs-action'
+      ? 1
+      : status === undefined || status === 'uncertain'
+        ? 2
+        : status === 'waiting'
+          ? 3
+          : 4
+  }
+  const actionsDisposed = (): boolean => actionDisposed
+  async function refreshActions(): Promise<void> {
+    // Main assesses only under the Needs action sort, the one view that shows it.
+    if (actionLoading || actionsDisposed() || store.getState().sidebarThreadSort !== 'action')
+      return
+    actionLoading = true
+    try {
+      const next = await api.threads.actionState()
+      if (actionsDisposed() || JSON.stringify(next) === JSON.stringify(actionState)) return
+      actionState = next
+      render()
+    } catch {
+      /* Assessment availability never blocks browsing threads. */
+    } finally {
+      actionLoading = false
+    }
+  }
 
   searchInput.addEventListener('input', () => {
     threadFilter = filterText(searchInput.value.trim())
     filteredProjectId = store.getState().activeProjectId
     if (!archivedOnly) contentFilter.search(threadFilter)
-    render()
+    renderFromTop()
   })
   searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       e.stopPropagation()
       closeThreadFilter()
-      render()
+      renderFromTop()
     }
   })
 
@@ -539,16 +609,16 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
   root.append(
     header,
     filtersRow,
+    actionProgress,
     list,
     el('div', { class: 'projects-settings-actions' }, settingsBtn),
   )
-
-  let sshWorkspaceEnabled = false
 
   const SORT_LABELS: Readonly<Record<ThreadSortMode, string>> = {
     activity: 'Activity order',
     created: 'Created',
     title: 'Thread name',
+    action: 'Needs action',
   }
   const GROUP_LABELS: Readonly<Record<ThreadGroupMode, string>> = {
     project: 'Project',
@@ -623,7 +693,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         onSelect: (): void => {
           needsCleanupOnly = !needsCleanupOnly
           archivedOnly = false
-          render()
+          renderFromTop()
         },
       },
       {
@@ -635,7 +705,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
           needsCleanupOnly = false
           closeThreadFilter()
           archivedThreads.invalidate()
-          render()
+          renderFromTop()
         },
       },
     ])
@@ -652,7 +722,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         onSelect: (): void => {
           store.setState({ sidebarThreadGroup: mode })
           saveSort('sidebarThreadGroup', mode)
-          render()
+          renderFromTop()
         },
       })),
       { heading: 'Sort by' },
@@ -662,7 +732,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         onSelect: (): void => {
           store.setState({ sidebarThreadSort: mode })
           saveSort('sidebarThreadSort', mode)
-          render()
+          renderFromTop()
         },
       })),
       { separator: true },
@@ -673,7 +743,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         onSelect: (): void => {
           store.setState({ sidebarThreadSortReverse: !sidebarThreadSortReverse })
           saveSort('sidebarThreadSortReverse', !sidebarThreadSortReverse)
-          render()
+          renderFromTop()
         },
       },
       {
@@ -715,18 +785,15 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
           void addProject(store, api)
         },
       },
-      ...(sshWorkspaceEnabled
-        ? [
-            {
-              label: 'Open remote project',
-              onSelect: (): void => {
-                void addRemoteProject(store, api).catch((err: unknown) => {
-                  showErrorToast('Could not open remote folder', err)
-                })
-              },
-            },
-          ]
-        : []),
+      {
+        // Always offered: with SSH workspaces off, the dialog asks to turn them on.
+        label: 'Open remote project',
+        onSelect: (): void => {
+          void addRemoteProject(store, api).catch((err: unknown) => {
+            showErrorToast('Could not open remote folder', err)
+          })
+        },
+      },
       {
         label: 'New group',
         onSelect: (): void => {
@@ -737,20 +804,6 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       },
     ])
   })
-
-  const syncRemoteOpenAvailability = (): void => {
-    void isSshWorkspaceEnabled(api).then((enabled) => {
-      sshWorkspaceEnabled = enabled
-      addBtn.setAttribute(
-        'data-tooltip',
-        enabled
-          ? 'New project, open a folder, or connect remotely'
-          : 'New project or open a folder',
-      )
-    })
-  }
-  syncRemoteOpenAvailability()
-  store.on('settings_changed', syncRemoteOpenAvailability)
 
   const visibleThreadCounts = new Map<string, number>()
   const prBackfillRequested = new Map<string, Set<string>>()
@@ -802,7 +855,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       }
       // Only an unmounted pane must not redraw from a late answer.
       if (generation !== threadChangeGeneration) return
-      if (changed) render(true)
+      if (changed) render()
       // An unchanged batch redraws nothing, so nothing else would re-request the
       // rest of an oversized request; read whatever of it is still stale.
       const now = Date.now()
@@ -847,16 +900,25 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
    * inside itself) before any drop happens.
    */
   let activeDrag: SidebarDragPayload | null = null
+  // The row the drag started on. A render keeps it unless that row changed.
+  let activeDragSource: HTMLElement | null = null
 
   // Session cache of GitHub PR lifecycle for sidebar chips. Keys are
   // `owner/repo#number`. Fetches are coalesced; stale state stays visible while
   // revalidation runs, and lifecycle changes re-render without blocking first paint.
   const prLifecycleCache = new Map<
     string,
-    { state: PrLifecycleState; checks?: GhPrChecksState; conflicts?: boolean; fetchedAt: number }
+    {
+      state: PrLifecycleState
+      checks?: GhPrChecksState
+      conflicts?: boolean
+      fetchedAt: number
+      failed?: true
+    }
   >()
   const prFetchInFlight = new Set<string>()
   let prStatusGeneration = 0
+  let prWorkspaceGeneration = 0
 
   function beginThreadRename(threadId: string, currentTitle: string): void {
     renaming = { threadId, draft: currentTitle || 'New Thread' }
@@ -1002,6 +1064,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     })
     if (stale.length === 0) return
     const generation = prStatusGeneration
+    const workspaceGeneration = prWorkspaceGeneration
     for (const ref of stale) {
       const key = githubPrKey(ref)
       let lifecycleChanged = false
@@ -1033,10 +1096,26 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         .catch(() => {
           if (generation !== prStatusGeneration) return
           const cached = prLifecycleCache.get(key)
+          // Preload cancels a workspace-dependent IPC queued for a selection
+          // that was superseded. Retry on the current selection instead of
+          // treating that cancellation as a fresh unknown status for a minute.
+          // Keep any resolved icon while retrying, including when only checks
+          // were cancelled after details had already refreshed the entry.
+          if (workspaceGeneration !== prWorkspaceGeneration) {
+            if (cached) {
+              prLifecycleCache.set(key, {
+                ...cached,
+                fetchedAt: Date.now() - PR_STATUS_CACHE_TTL_MS - 1,
+              })
+            }
+            lifecycleChanged = true
+            return
+          }
           prLifecycleCache.set(key, {
+            ...cached,
             state: cached?.state ?? 'unknown',
-            ...(cached?.conflicts !== undefined ? { conflicts: cached.conflicts } : {}),
             fetchedAt: Date.now(),
+            failed: true,
           })
         })
         .finally(() => {
@@ -1190,18 +1269,24 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
   }
 
   function renderOrphansSection(): HTMLElement {
-    const section = el('div', { class: 'orphans-section' })
+    const section = keyedContainer(el('div', { class: 'orphans-section' }), 'orphans')
     section.append(
-      el(
-        'div',
-        { class: 'orphans-heading' },
-        warningIcon('ui-icon ui-icon-sm'),
-        el('span', {}, 'Recoverable threads'),
+      keyed(
+        el(
+          'div',
+          { class: 'orphans-heading' },
+          warningIcon('ui-icon ui-icon-sm'),
+          el('span', {}, 'Recoverable threads'),
+        ),
+        'heading',
       ),
-      el(
-        'p',
-        { class: 'orphans-hint' },
-        'Saved chats with no project in the sidebar. Recover attaches them to a folder; Dismiss hides the row (threads stay on disk).',
+      keyed(
+        el(
+          'p',
+          { class: 'orphans-hint' },
+          'Saved chats with no project in the sidebar. Recover attaches them to a folder; Dismiss hides the row (threads stay on disk).',
+        ),
+        'hint',
       ),
     )
     for (const orphan of orphans) {
@@ -1231,7 +1316,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         void dismissOrphanProject(api, orphan.id)
           .then(() => {
             orphans = orphans.filter((entry) => entry.id !== orphan.id)
-            render(true)
+            render()
             showToast('Recoverable threads hidden. They remain on disk.')
           })
           .catch((err: unknown) => {
@@ -1259,7 +1344,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       })
       actions.append(dismissBtn, recoverBtn)
       row.append(actions)
-      section.append(row)
+      section.append(keyed(row, `orphan:${orphan.id}`, [orphan]))
     }
     return section
   }
@@ -1317,6 +1402,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
   function endDrag(): void {
     activeDrag = null
+    activeDragSource = null
     clearDropIndicators()
     list.classList.remove(...DROP_CLASSES)
     for (const dragging of list.querySelectorAll('.is-dragging')) {
@@ -1335,7 +1421,9 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       e.dataTransfer?.setData(SIDEBAR_DRAG_MIME, serializeSidebarDrag(payload))
       if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
       activeDrag = payload
-      block.classList.add('is-dragging')
+      activeDragSource = row
+      // A render may have kept an older block in place of this one.
+      liveNode(block).classList.add('is-dragging')
     })
     row.addEventListener('dragend', endDrag)
   }
@@ -1386,10 +1474,10 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       e.stopPropagation()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
       clearDropIndicators()
-      block.classList.add(`drop-${intent}`)
+      liveNode(block).classList.add(`drop-${intent}`)
     })
     row.addEventListener('dragleave', () => {
-      block.classList.remove(...DROP_CLASSES)
+      liveNode(block).classList.remove(...DROP_CLASSES)
     })
     row.addEventListener('drop', (e) => {
       const intent = intentAt(e)
@@ -1585,23 +1673,38 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     return entries
   }
 
-  function render(preserveScroll = false): void {
+  /**
+   * Rebuild the sidebar from state, then reconcile it into `list` by key
+   * (`../dom/keyed-reconcile.ts`). Rows that did not change keep their DOM
+   * nodes, so a background update leaves hover, focus, scroll position and a
+   * drag in progress alone, and a reference to an unchanged row stays valid.
+   */
+  /**
+   * Render after the reader changed what the list shows (a search, filter,
+   * grouping or sort), and start them at the top of the new list. Background
+   * updates call `render()` and keep the reader's position.
+   */
+  function renderFromTop(): void {
+    render()
+    list.scrollTop = 0
+  }
+
+  function render(): void {
     // A filter naming a removed project lists everything. Clear it before any
     // DOM work: the write re-renders through the filter selection.
     const { projects: known, sidebarProjectFilterId } = store.getState()
     if (sidebarProjectFilterId !== null && !known.some((p) => p.id === sidebarProjectFilterId)) {
       store.setState({ sidebarProjectFilterId: null })
     }
-    // A redraw removes the source row, so Chromium may have nowhere to send
-    // its eventual dragend. Clear the gesture before replacing its DOM.
-    endDrag()
-    // Rebuilding the list removes its children synchronously. In Chromium that
-    // clamps the scroll container to the top while the content is empty, so the
-    // dismiss action opts into keeping the reader's position.
-    const scrollTop = preserveScroll ? list.scrollTop : 0
     prBackfillObserver?.disconnect()
     prBackfillObserver = null
-    clear(list)
+    const fresh: Element[] = []
+    const commit = (): void => {
+      reconcileChildren(list, fresh, { transientClasses: ['is-dragging', ...DROP_CLASSES] })
+      // The drag source changed and was replaced, so Chromium has nowhere to
+      // send its dragend. Clear the gesture rather than leave it stuck.
+      if (activeDragSource && !activeDragSource.isConnected) endDrag()
+    }
     const prBackfillRows: Array<{ row: HTMLElement; projectId: string; threadId: string }> = []
     const threadChangeWanted: Array<{ projectId: string; threadId: string }> = []
     const threadChangeSeen: Array<{ projectId: string; threadId: string }> = []
@@ -1622,6 +1725,15 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       return false
     }
     syncFilterControls()
+    actionProgress.hidden = store.getState().sidebarThreadSort !== 'action'
+    actionProgress.textContent =
+      actionState.total === 0
+        ? 'Copse checks whether threads need action. Older threads are checked gradually.'
+        : actionState.pending > 0
+          ? `Checking older threads · ${String(actionState.assessed)} of ${String(actionState.total)} assessed${actionState.unavailable ? ' · waiting for a model' : actionState.budgetLimited ? ' · continuing later' : ''}`
+          : `All ${String(actionState.total)} threads assessed`
+    actionProgress.title =
+      'Assessments only help sort threads. Unchanged conversations are not assessed again; uncertain results wait for new evidence.'
     const { projects, projectGroups, activeProjectId, expandedProjectId, activeThreadId } =
       store.getState()
     // The project filter narrows what is listed, not what exists: automations,
@@ -1634,14 +1746,15 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
     if (archivedOnly) {
       archivedThreads.show(visibleProjects, searchInput.value.trim())
-      list.append(archivedThreads.element)
+      fresh.push(archivedThreads.element)
+      commit()
       return
     }
     archivedThreads.hide()
 
     if (projects.length === 0 && projectGroups.length === 0 && orphans.length === 0) {
-      list.append(el('div', { class: 'sidebar-empty' }, 'No projects yet. Click "+".'))
-      if (preserveScroll) list.scrollTop = scrollTop
+      fresh.push(el('div', { class: 'sidebar-empty' }, 'No projects yet. Click "+".'))
+      commit()
       return
     }
 
@@ -1736,12 +1849,30 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         },
         content,
       )
+      const placement = threadPlacementOf(project.id, thread.id)
+      if (placement !== null) {
+        const labels = placementLabels(placement)
+        chatRow.append(
+          el(
+            'span',
+            {
+              class: 'chat-placement-badge ui-badge',
+              role: 'img',
+              'aria-label': labels.explanation,
+              'data-tooltip': labels.explanation,
+            },
+            labels.badge,
+          ),
+        )
+      }
       chatRow.addEventListener('click', () => {
         if (renaming?.threadId === thread.id) return
         switchProjectThread(store, api, project.id, thread.id)
       })
       const openThreadMenu = (x: number, y: number): void => {
         showContextMenu(x, y, [
+          // A placed thread of another project can still come back from here.
+          ...(canMutate ? [] : threadMachineMenuEntries(api, project, thread, { x, y, canMutate })),
           ...(canMutate
             ? [
                 ...(allowRename
@@ -1783,6 +1914,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                     followUpProjectThread(project.id, thread.id)
                   },
                 },
+                ...threadMachineMenuEntries(api, project, thread, { x, y, canMutate }),
                 {
                   label: 'Archive',
                   onSelect: (): void => {
@@ -1843,15 +1975,25 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                     ) {
                       return
                     }
-                    void api.agent.clearHistory(project.id, thread.id)
-                    deleteThread(store, thread.id)
+                    void deleteThreadAfterNativeReview(store, api, project.id, thread.id).catch(
+                      (error: unknown) => {
+                        if (
+                          !ipcErrorMessage(error, 'Deletion failed')
+                            .toLowerCase()
+                            .includes('cancelled')
+                        ) {
+                          showErrorToast('Could not delete conversation', error)
+                        }
+                      },
+                    )
                   },
                 },
               ]
             : []),
         ])
       }
-      if (canMutate || scheduleId) {
+      // A placed thread of another project still offers coming back.
+      if (canMutate || scheduleId || placement !== null) {
         chatRow.addEventListener('contextmenu', (e) => {
           e.preventDefault()
           e.stopPropagation()
@@ -1887,6 +2029,34 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       if (isThreadAwaitingAttention(thread.id)) {
         chatRow.classList.add('needs-attention')
         chatRow.append(attentionBell('This thread needs your attention'))
+      }
+
+      if (store.getState().sidebarThreadSort === 'action') {
+        const assessment = assessmentFor(project.id, thread)
+        const label = isThreadAwaitingAttention(thread.id)
+          ? 'Needs you'
+          : assessment?.status === 'needs-action'
+            ? 'Needs action'
+            : assessment?.status === 'waiting'
+              ? 'Waiting'
+              : assessment?.status === 'complete'
+                ? 'Complete'
+                : assessment
+                  ? 'Uncertain'
+                  : thread.status === 'running'
+                    ? 'Working'
+                    : 'Not assessed'
+        chatRow.append(
+          el(
+            'span',
+            {
+              class: 'thread-action-status',
+              title: assessment?.reason ?? label,
+              'aria-label': assessment ? `${label}: ${assessment.reason}` : label,
+            },
+            label,
+          ),
+        )
       }
 
       const prRollup = rollupForThread(thread)
@@ -1952,7 +2122,16 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         // row icons".
         chatRow.append(el('span', { class: 'chat-menu-btn-space', 'aria-hidden': 'true' }))
       }
-      return chatRow
+      // The handlers above read the project and thread objects and these
+      // options without always showing them, so a change to any of them
+      // replaces the row.
+      return keyed(chatRow, `thread:${project.id}:${thread.id}`, [
+        project,
+        thread,
+        options.displayTitle,
+        options.allowRename,
+        options.statusDetails,
+      ])
     }
 
     /**
@@ -2019,7 +2198,10 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       const sectionExpanded =
         automationsSectionExpanded || hasActiveAutomation || attentionRuns.length > 0
 
-      const section = el('div', { class: 'automation-threads-group' })
+      const section = keyedContainer(
+        el('div', { class: 'automation-threads-group' }),
+        'automations',
+      )
       const toggle = el(
         'button',
         {
@@ -2061,25 +2243,28 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         ])
       })
       section.append(
-        el(
-          'div',
-          { class: 'automation-threads-header' },
-          toggle,
-          // Creates against the active project, same default the plugin editor
-          // itself falls back to when no project is named — there is no single
-          // project this workspace-level heading could otherwise imply.
-          automationSetupBtn(
-            'New automation…',
-            () => {
-              openAutomationDialog(store, api, { createNew: true })
-            },
-            plusIcon,
+        keyed(
+          el(
+            'div',
+            { class: 'automation-threads-header' },
+            toggle,
+            // Creates against the active project, same default the plugin editor
+            // itself falls back to when no project is named — there is no single
+            // project this workspace-level heading could otherwise imply.
+            automationSetupBtn(
+              'New automation…',
+              () => {
+                openAutomationDialog(store, api, { createNew: true })
+              },
+              plusIcon,
+            ),
           ),
+          'header',
         ),
       )
 
       if (sectionExpanded) {
-        const rows = el('div', { class: 'automation-thread-rows' })
+        const rows = keyedContainer(el('div', { class: 'automation-thread-rows' }), 'rows')
         for (const { project, scheduleId, scheduleName, runs } of scheduleOwners.values()) {
           const projectSuffix = el(
             'span',
@@ -2116,7 +2301,9 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                 }),
               )
             })
-            rows.append(row)
+            rows.append(
+              keyed(row, `unrun:${project.id}:${scheduleId}`, [project, scheduleName, scheduleId]),
+            )
             continue
           }
 
@@ -2134,7 +2321,9 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             const menuButton = row.querySelector('.chat-menu-btn')
             if (menuButton) menuButton.before(setupBtn)
             else row.append(setupBtn)
-            rows.append(row)
+            rows.append(
+              keyed(row, `run:${project.id}:${firstRun.id}`, [project, firstRun, scheduleId]),
+            )
             continue
           }
 
@@ -2145,10 +2334,13 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
           // the finished ones into its heading's run count (see `foldAutomationRuns`).
           const foldEntries = foldAutomationRuns(runs, isThreadAwaitingAttention)
           const scheduleRevealed = showingAllRuns || foldEntries.length > 0
-          const scheduleGroup = el('div', {
-            class: 'automation-schedule-group',
-            'data-schedule-id': scheduleId,
-          })
+          const scheduleGroup = keyedContainer(
+            el('div', {
+              class: 'automation-schedule-group',
+              'data-schedule-id': scheduleId,
+            }),
+            `schedule:${scheduleKey}`,
+          )
           const scheduleToggle = el(
             'button',
             {
@@ -2198,13 +2390,17 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             render()
           })
           scheduleGroup.append(
-            el(
-              'div',
-              { class: 'automation-schedule-header' },
-              scheduleToggle,
-              automationSetupBtn(`${scheduleName} setup`, () => {
-                openAutomationDialog(store, api, { projectId: project.id, scheduleId })
-              }),
+            keyed(
+              el(
+                'div',
+                { class: 'automation-schedule-header' },
+                scheduleToggle,
+                automationSetupBtn(`${scheduleName} setup`, () => {
+                  openAutomationDialog(store, api, { projectId: project.id, scheduleId })
+                }),
+              ),
+              'header',
+              [project, scheduleName, heldRuns.length > 0],
             ),
           )
           scheduleToggle.addEventListener('contextmenu', (e) => {
@@ -2232,7 +2428,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             )
           })
           if (scheduleRevealed) {
-            const runRows = el('div', { class: 'automation-schedule-runs' })
+            const runRows = keyedContainer(el('div', { class: 'automation-schedule-runs' }), 'runs')
             const runRow = (thread: SidebarThread): HTMLElement => {
               const index = runs.indexOf(thread)
               const timestamp = thread.automation?.triggeredAt
@@ -2269,7 +2465,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                   row.addEventListener('click', () => {
                     openActivityPanel()
                   })
-                  runRows.append(row)
+                  runRows.append(keyed(row, 'fold-pending'))
                 } else {
                   const open = expandedFailedSchedules.has(scheduleKey)
                   const row = el(
@@ -2290,7 +2486,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                     else expandedFailedSchedules.add(scheduleKey)
                     render()
                   })
-                  runRows.append(row)
+                  runRows.append(keyed(row, 'fold-failed', [scheduleKey]))
                   if (open) for (const thread of entry.runs) runRows.append(runRow(thread))
                 }
               }
@@ -2320,7 +2516,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         e.stopPropagation()
         openNewProjectThread(store, api, project.id)
       })
-      return newThreadBtn
+      return keyed(newThreadBtn, 'new-thread', [project.id])
     }
 
     /**
@@ -2330,7 +2526,10 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
      * threads, and it gives a group somewhere to put its members.
      */
     function renderProjectEntry(project: Project): HTMLElement {
-      const entry = el('div', { class: 'project-entry', 'data-project-id': project.id })
+      const entry = keyedContainer(
+        el('div', { class: 'project-entry', 'data-project-id': project.id }),
+        `project:${project.id}`,
+      )
       const isExpanded = project.id === expandedId
       const hasRunningThread = store
         .getState()
@@ -2390,6 +2589,31 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             void removeProject(store, api, project.id)
           },
         },
+        // Saved sessions live on this computer, so a remote project has none to offer.
+        ...(project.missing || project.sshHost
+          ? []
+          : [
+              {
+                label: 'Import sessions…',
+                onSelect: (): void => {
+                  const open = (): void => {
+                    if (store.getState().activeProjectId === project.id) {
+                      openImportSessionsDialog(store, api, {
+                        id: project.id,
+                        name: projectDisplayName(project),
+                      })
+                    }
+                  }
+                  if (store.getState().activeProjectId === project.id) {
+                    open()
+                    return
+                  }
+                  void switchProjectAndWait(store, api, project.id)
+                    .then(open)
+                    .catch(() => undefined)
+                },
+              },
+            ]),
         ...groupMenuEntries(project, projectGroups),
       ]
       projectRow.addEventListener('contextmenu', (e) => {
@@ -2434,15 +2658,16 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                     openAppRunDialog(store, api, project.id)
                     return
                   }
-                  const unsubscribe = store.on('workspace_changed', () => {
-                    if (store.getState().activeProjectId === project.id) {
-                      unsubscribe()
-                      openAppRunDialog(store, api, project.id)
-                    } else if (!isProjectSwitchInFlight(store, project.id)) {
-                      unsubscribe()
-                    }
-                  })
-                  switchProject(store, api, project.id)
+                  // Open once this switch is over, if it landed here. A
+                  // cancelled or superseded switch settles elsewhere, and a
+                  // failed one rejects; neither opens the dialog.
+                  void switchProjectAndWait(store, api, project.id)
+                    .then(() => {
+                      if (store.getState().activeProjectId === project.id) {
+                        openAppRunDialog(store, api, project.id)
+                      }
+                    })
+                    .catch(() => undefined)
                 },
               })
             }
@@ -2472,11 +2697,17 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             menuButton.disabled = false
           })
       })
-      const projectLine = el('div', { class: 'project-line' }, projectRow, menuButton)
+      // Both handlers read the project and, for the group entries in the menu,
+      // the group list. The "+" added below is keyed apart.
+      const projectLine = keyedContainer(el('div', { class: 'project-line' }), 'line')
+      projectLine.append(
+        keyed(projectRow, 'row', [project, projectGroups]),
+        keyed(menuButton, 'menu', [project, projectGroups]),
+      )
       entry.append(projectLine)
 
       if (isExpanded && project.missing) {
-        entry.append(renderMissingNotice(project))
+        entry.append(keyed(renderMissingNotice(project), 'missing', [project]))
         return entry
       }
 
@@ -2513,6 +2744,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         // A filter's matches stay newest first; the chosen order is for the browse list.
         isFiltering ? 'activity' : store.getState().sidebarThreadSort,
         !isFiltering && store.getState().sidebarThreadSortReverse,
+        (thread) => actionRank(project.id, thread),
       )
       const visibleLimit = visibleThreadCounts.get(project.id) ?? SIDEBAR_THREADS_PAGE_SIZE
       const activeId = project.id === activeProjectId ? activeThreadId : null
@@ -2547,7 +2779,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         }
       }
 
-      const chats = el('div', { class: 'chats-list' })
+      const chats = keyedContainer(el('div', { class: 'chats-list' }), 'chats')
       if (sidebarThreads.length === 0 && isProjectSwitchInFlight(store, project.id)) {
         chats.append(el('div', { class: 'sidebar-empty chats-loading' }, 'Loading…'))
       } else if (isFiltering && contentFilter.pending) {
@@ -2590,7 +2822,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
           visibleThreadCounts.set(project.id, visibleCount + SIDEBAR_THREADS_PAGE_SIZE)
           render()
         })
-        chats.append(showMoreBtn)
+        chats.append(keyed(showMoreBtn, 'show-more', [visibleCount]))
       }
 
       entry.append(chats)
@@ -2599,14 +2831,17 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
     /** A group header plus its member entries, folded away when collapsed. */
     function renderGroupEntry(group: ProjectGroup, members: readonly Project[]): HTMLElement {
-      const block = el('div', { class: 'project-group', 'data-group-id': group.id })
-      const row = renderGroupRow(group, members.length)
+      const block = keyedContainer(
+        el('div', { class: 'project-group', 'data-group-id': group.id }),
+        `group:${group.id}`,
+      )
+      const row = keyed(renderGroupRow(group, members.length), 'row', [group])
       const node: SidebarNodeRef = { kind: 'group', id: group.id }
       bindDragSource(row, node, block)
       bindDropTarget(row, block, node)
       block.append(row)
       if (group.collapsed === true) return block
-      const children = el('div', { class: 'project-group-children' })
+      const children = keyedContainer(el('div', { class: 'project-group-children' }), 'children')
       for (const member of members) children.append(renderProjectEntry(member))
       if (members.length === 0) {
         children.append(el('div', { class: 'sidebar-empty' }, 'Drag a project here'))
@@ -2619,7 +2854,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     // `renderAutomationsSection` for why this collates across projects rather
     // than living inside each one (#2511).
     const automationsSection = renderAutomationsSection()
-    if (automationsSection) list.append(automationsSection)
+    if (automationsSection) fresh.push(automationsSection)
 
     /**
      * Threads from every project with loaded data, laid out without the project tree:
@@ -2643,7 +2878,13 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         }
       }
       const { sidebarThreadSort, sidebarThreadSortReverse } = store.getState()
-      const ordered = orderSidebarRows(rows, sidebarThreadSort, sidebarThreadSortReverse)
+      const actionOwners = new Map(rows.map((row) => [row.thread, row.projectId]))
+      const ordered = orderSidebarRows(
+        rows,
+        sidebarThreadSort,
+        sidebarThreadSortReverse,
+        (thread) => actionRank(actionOwners.get(thread) ?? '', thread),
+      )
       const sections =
         mode === 'status'
           ? groupRowsByStatus(ordered, isThreadAwaitingAttention)
@@ -2667,10 +2908,14 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
               nameRow.addEventListener('click', () => {
                 switchProject(store, api, project.id)
               })
-              return el(
-                'div',
-                { class: 'project-entry', 'data-project-id': project.id },
-                el('div', { class: 'project-line' }, nameRow, renderNewThreadButton(project)),
+              return keyed(
+                el(
+                  'div',
+                  { class: 'project-entry', 'data-project-id': project.id },
+                  el('div', { class: 'project-line' }, nameRow, renderNewThreadButton(project)),
+                ),
+                `empty-project:${project.id}`,
+                [project],
               )
             })
       if (ordered.length === 0) {
@@ -2685,9 +2930,14 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       }
       return sections
         .map((section) => {
-          const block = el('div', { class: 'thread-section', 'data-section-id': section.id })
+          const block = keyedContainer(
+            el('div', { class: 'thread-section', 'data-section-id': section.id }),
+            `section:${mode}:${section.id}`,
+          )
           if (section.label) {
-            block.append(el('div', { class: 'thread-section-heading' }, section.label))
+            block.append(
+              keyed(el('div', { class: 'thread-section-heading' }, section.label), 'heading'),
+            )
           }
           const byThread = new Map(section.rows.map((row) => [row.thread, row]))
           const countKey = `section:${mode}:${section.id}`
@@ -2701,7 +2951,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             activeRow?.thread.id,
           )
           if (paged.visibleCount > limit) visibleThreadCounts.set(countKey, paged.visibleCount)
-          const chats = el('div', { class: 'chats-list' })
+          const chats = keyedContainer(el('div', { class: 'chats-list' }), 'chats')
           for (const thread of paged.visibleThreads) {
             const project = owners.get(byThread.get(thread)?.projectId ?? '')
             if (!project) continue
@@ -2725,7 +2975,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
               visibleThreadCounts.set(countKey, paged.visibleCount + SIDEBAR_THREADS_PAGE_SIZE)
               render()
             })
-            chats.append(showMoreBtn)
+            chats.append(keyed(showMoreBtn, 'show-more', [countKey, paged.visibleCount]))
           }
           block.append(chats)
           return block
@@ -2735,7 +2985,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
     const groupMode = store.getState().sidebarThreadGroup
     if (groupMode !== 'project' && threadFilter.length === 0) {
-      list.append(...renderThreadSections(groupMode))
+      fresh.push(...renderThreadSections(groupMode))
     } else {
       for (const node of buildProjectTree(visibleProjects, projectGroups)) {
         // A group with nothing of the chosen project in it has nothing to show.
@@ -2745,19 +2995,27 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
           node.projects.length === 0
         )
           continue
-        if (node.kind === 'group') list.append(renderGroupEntry(node.group, node.projects))
-        else list.append(renderProjectEntry(node.project))
+        if (node.kind === 'group') fresh.push(renderGroupEntry(node.group, node.projects))
+        else fresh.push(renderProjectEntry(node.project))
       }
     }
 
-    if (orphans.length > 0) list.append(renderOrphansSection())
+    if (orphans.length > 0) fresh.push(renderOrphansSection())
 
+    commit()
+
+    // A row the reconcile kept stands in for the fresh one built above.
+    const liveBackfillRows = prBackfillRows.map(({ row, projectId, threadId }) => ({
+      row: liveNode(row),
+      projectId,
+      threadId,
+    }))
     prBackfillRowsByKey = new Map(
-      prBackfillRows.map(({ row, projectId, threadId }) => [`${projectId}\0${threadId}`, row]),
+      liveBackfillRows.map(({ row, projectId, threadId }) => [`${projectId}\0${threadId}`, row]),
     )
-    if (prBackfillRows.length > 0 && typeof IntersectionObserver !== 'undefined') {
+    if (liveBackfillRows.length > 0 && typeof IntersectionObserver !== 'undefined') {
       const rowThreads = new Map<Element, { projectId: string; threadId: string }>(
-        prBackfillRows.map(({ row, projectId, threadId }) => [row, { projectId, threadId }]),
+        liveBackfillRows.map(({ row, projectId, threadId }) => [row, { projectId, threadId }]),
       )
       const observer = new IntersectionObserver((entries) => {
         if (prBackfillObserver !== observer) return
@@ -2813,7 +3071,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         }
       })
       prBackfillObserver = observer
-      for (const { row } of prBackfillRows) observer.observe(row)
+      for (const { row } of liveBackfillRows) observer.observe(row)
     }
     threadChangeRendered = threadChangeSeen
     const pruneBefore = Date.now() - 2 * THREAD_CHANGE_TTL_MS
@@ -2821,7 +3079,6 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       if (entry.at < pruneBefore && !threadChangeSeenKeys.has(key)) threadChangeCache.delete(key)
     }
     refreshThreadChanges(threadChangeWanted)
-    if (preserveScroll) list.scrollTop = scrollTop
   }
 
   const unsubWorkingTree = api.git.onWorkingTreeChanged(() => {
@@ -2839,8 +3096,15 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
   window.addEventListener('focus', recheckStaleThreadChanges)
   document.addEventListener('visibilitychange', recheckStaleThreadChanges)
+  const refreshPlacements = (): void => {
+    void refreshThreadPlacements(api)
+  }
+  refreshPlacements()
+  window.addEventListener('focus', refreshPlacements)
 
   const unsubs = [
+    // A move main ran on its own (at launch, the sweep) shows as it starts and ends.
+    api.copseMachines.onThreadsChanged(refreshPlacements),
     api.threads.onAutoArchived((event) => {
       archivedThreads.invalidate()
       invalidateProjectThreadLoads(api, event.projectId)
@@ -2867,11 +3131,22 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       void archiveProjectThread(projectId, threadId)
     }),
     unsubWorkingTree,
+    onThreadPlacementsChange(render),
+    // A bring-back copies the machine's turns into the history on disk.
+    onThreadReturned(({ projectId, threadId }) => {
+      reloadThreadFromDisk(store, api, projectId, threadId)
+    }),
     store.on('projects_changed', render),
     store.select(
       (s) => s.sidebarProjectFilterId,
       () => {
-        render()
+        renderFromTop()
+      },
+    ),
+    store.select(
+      (s) => s.sidebarThreadSort,
+      (sort) => {
+        if (sort === 'action') void refreshActions()
       },
     ),
     // Streaming and hydration must not restart the disk scan. Resident human
@@ -2887,16 +3162,27 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     store.on('thread_status_changed', () => {
       render()
     }),
-    store.on('workspace_changed', () => {
+    selectActiveWorkspace(store, () => {
+      prWorkspaceGeneration += 1
+      // Preload can reject a superseded read before this renderer commits the
+      // new workspace. Keep failures memoized within a workspace, then retry
+      // them at its successor even when the rejection preceded this event.
+      for (const [key, cached] of prLifecycleCache) {
+        if (cached.failed) {
+          prLifecycleCache.set(key, {
+            ...cached,
+            fetchedAt: Date.now() - PR_STATUS_CACHE_TTL_MS - 1,
+          })
+        }
+      }
       // Only a switch to another workspace invalidates the filter; adding or
       // removing some other project leaves the open one's search intact.
       if (store.getState().activeProjectId !== filteredProjectId) closeThreadFilter()
       else if (threadFilter) contentFilter.search(threadFilter)
-      // Drop cached PR lifecycles when the workspace changes so we don't paint
-      // another project's GitHub state onto the new sidebar.
-      prStatusGeneration += 1
-      prLifecycleCache.clear()
-      prFetchInFlight.clear()
+      // PR state is keyed by owner/repo/number, not the active workspace.
+      // Keep fresh results and in-flight reads across switches: clearing them
+      // drops resolved icons and repeats every visible PR's details/checks.
+      // The normal TTL still revalidates them; teardown ignores late results.
       render()
     }),
     store.on('attention_changed', render),
@@ -2908,7 +3194,31 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
   render()
   refreshOrphans()
+  void refreshActions()
+  const actionRefreshTimer = setInterval(() => {
+    if (!root.isConnected) {
+      clearInterval(actionRefreshTimer)
+      return
+    }
+    void refreshActions()
+  }, 15_000)
+  // Browser handles are numeric; Node timers should not keep mounted-view tests alive.
+  const nodeActionTimer: unknown = actionRefreshTimer
+  if (
+    typeof nodeActionTimer === 'object' &&
+    nodeActionTimer !== null &&
+    'unref' in nodeActionTimer
+  ) {
+    const { unref } = nodeActionTimer
+    if (typeof unref === 'function') Reflect.apply(unref, nodeActionTimer, [])
+  }
+  const unsubActionRefresh = store.on('thread_status_changed', () => {
+    void refreshActions()
+  })
   return () => {
+    actionDisposed = true
+    clearInterval(actionRefreshTimer)
+    unsubActionRefresh()
     archivedThreads.hide()
     contentFilter.cancel()
     for (const timer of prBackfillRetryTimers) clearTimeout(timer)
@@ -2922,6 +3232,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     threadChangeTimer = null
     window.removeEventListener('focus', recheckStaleThreadChanges)
     document.removeEventListener('visibilitychange', recheckStaleThreadChanges)
+    window.removeEventListener('focus', refreshPlacements)
     threadChangeCache.clear()
     threadChangeInFlight.clear()
     orphanScanGeneration += 1

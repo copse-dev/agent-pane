@@ -1,6 +1,7 @@
 import * as fsp from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isPathWithin } from '@copse/std/path-containment.ts'
 import type { InstructionScope } from '@shared/types/instructions.ts'
 import { getDefaultPluginRegistry } from '@copse/agent/plugins/default-plugin-registry.ts'
 import {
@@ -190,10 +191,40 @@ function latestNestedActivation(projectKey: string): ReadonlySet<string> {
 }
 
 function recordNestedActivation(projectKey: string, names: ReadonlySet<string>): void {
+  const threadKey = activationThreadKey()
+  storeNestedActivation(projectKey, threadKey, names)
+  nestedActivationSink?.(projectKey, threadKey, [...names])
+}
+
+function storeNestedActivation(
+  projectKey: string,
+  threadKey: string,
+  names: ReadonlySet<string>,
+): void {
   const byThread =
     lastNestedActivationByProjectRoot.get(projectKey) ?? new Map<string, NestedActivationRecord>()
-  byThread.set(activationThreadKey(), { names, sequence: ++nestedActivationSequence })
+  byThread.set(threadKey, { names, sequence: ++nestedActivationSequence })
   lastNestedActivationByProjectRoot.set(projectKey, byThread)
+}
+
+type NestedActivationSink = (projectKey: string, threadId: string, names: string[]) => void
+let nestedActivationSink: NestedActivationSink | null = null
+
+/**
+ * Hear each turn's nested-instruction activation. The turn host sends its own
+ * to the app, whose Settings reads them (see {@link recordForeignNestedActivation}).
+ */
+export function setNestedActivationSink(sink: NestedActivationSink | null): void {
+  nestedActivationSink = sink
+}
+
+/** Record a nested-instruction activation another process's turn made (the turn host's). */
+export function recordForeignNestedActivation(
+  projectKey: string,
+  threadId: string,
+  names: readonly string[],
+): void {
+  storeNestedActivation(projectKey, threadId, new Set(names))
 }
 
 async function readTrimmed(path: string): Promise<string | null> {
@@ -203,11 +234,6 @@ async function readTrimmed(path: string): Promise<string | null> {
   } catch {
     return null
   }
-}
-
-function isWithinRoot(path: string, root: string): boolean {
-  const rel = relative(root, path)
-  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
 }
 
 async function canonicalPath(path: string): Promise<string> {
@@ -229,7 +255,7 @@ async function readProjectTrimmed(
       fsp.realpath(root),
       fsp.realpath(path),
     ])
-    if (!isWithinRoot(canonicalFile, canonicalRoot)) return null
+    if (!isPathWithin(canonicalRoot, canonicalFile)) return null
     if (maxBytes === undefined) return await readTrimmed(canonicalFile)
 
     const handle = await fsp.open(canonicalFile, 'r')
@@ -413,14 +439,14 @@ async function normalizeContextPathWithinRoot(
   const trimmed = rawPath.trim()
   if (!trimmed || trimmed.includes('\0')) return null
   const absolute = isAbsolute(trimmed) ? resolve(trimmed) : resolve(root, trimmed)
-  if (!isWithinRoot(absolute, resolve(root))) return null
+  if (!isPathWithin(resolve(root), absolute)) return null
 
   const canonicalRoot = await canonicalPath(root)
   let existingAncestor = absolute
   for (;;) {
     try {
       const canonicalAncestor = await fsp.realpath(existingAncestor)
-      if (!isWithinRoot(canonicalAncestor, canonicalRoot)) return null
+      if (!isPathWithin(canonicalRoot, canonicalAncestor)) return null
       break
     } catch {
       const parent = dirname(existingAncestor)

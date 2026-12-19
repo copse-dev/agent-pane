@@ -4,7 +4,14 @@ import { listRunningThreadIds } from '../agent-service.ts'
 import { pendingApprovalCountForThread, pendingApprovalRequestsForThread } from '../approval.ts'
 import { pendingAskUserCountForThread, pendingAskUserQuestionsForThread } from '../ask-user.ts'
 import { storageGet } from '../storage/storage.ts'
-import { loadProjectThreadMetas, loadThreadMessages } from '../thread-store.ts'
+import {
+  getLatestThreadPlan,
+  loadProjectThreadMetas,
+  loadThreadMessages,
+  readStoredToolImage,
+  threadReadRevision,
+} from '../thread-store.ts'
+import { isStoredToolImageUrl } from '@shared/threads/stored-tool-image.ts'
 import { inspectThreadCheckoutRoot } from '../thread-execution-context.ts'
 import { threadHasUncommittedChanges } from '../thread-dirty-status.ts'
 import { getProjectRoot } from '../workspace.ts'
@@ -12,6 +19,8 @@ import { mobileDecisions, type MobileDecision } from './mobile-decisions.ts'
 import { mobileMessageImages } from './mobile-message-images.ts'
 import { mobileTranscriptMessages, type MobileMessage } from './mobile-transcript.ts'
 import { MobileActivityChanges } from './mobile-activity-changes.ts'
+import { mobilePlanAuthorityHash } from './mobile-plan-review.ts'
+import { MobileThreadReads } from './mobile-thread-reads.ts'
 
 const projectSchema = z.array(
   z.object({
@@ -31,6 +40,17 @@ export interface MobileActivityRow {
   detail: string
   updatedAt: number
   lastSavedAt: number
+}
+
+export interface MobileReviewedPlan {
+  planId: string
+  title: string
+  status: 'draft' | 'approved' | 'superseded'
+  revision: number
+  contentHash: string
+  authorityHash: string
+  body: string
+  comments: Array<{ body: string; author?: 'user' | 'agent'; quote?: string }>
 }
 
 export function mobileProjects(): Array<{ id: string; name: string }> {
@@ -58,6 +78,20 @@ async function settledThreadHasChanges(
 }
 
 const activityChanges = new MobileActivityChanges(settledThreadHasChanges)
+const threadReads = new MobileThreadReads(threadReadRevision, loadThreadMessages)
+
+/**
+ * Whether a paired phone may address this thread: a known project and a
+ * thread that is not archived. Metadata only, so checking before an action
+ * never reads a transcript.
+ */
+export async function mobileThreadExists(projectId: string, threadId: string): Promise<boolean> {
+  if (!safeId.test(projectId) || !safeId.test(threadId)) return false
+  if (!mobileProjects().some((project) => project.id === projectId)) return false
+  return (await loadProjectThreadMetas(projectId)).some(
+    (item) => item.id === threadId && item.archivedAt === undefined,
+  )
+}
 
 export async function mobileActivity(
   changes: Pick<MobileActivityChanges, 'read'> = activityChanges,
@@ -135,6 +169,7 @@ export async function mobileThread(
   decisions: MobileDecision[]
   runId: string | null
   messages: MobileMessage[]
+  plan: MobileReviewedPlan | null
 } | null> {
   if (!safeId.test(projectId) || !safeId.test(threadId)) return null
   const project = mobileProjects().find((item) => item.id === projectId)
@@ -143,7 +178,25 @@ export async function mobileThread(
     (item) => item.id === threadId && item.archivedAt === undefined,
   )
   if (!thread) return null
-  const messages = mobileTranscriptMessages(await loadThreadMessages(projectId, threadId))
+  const messages = mobileTranscriptMessages(await threadReads.read(projectId, threadId))
+  const storedPlan = await getLatestThreadPlan(projectId, threadId)
+  const plan =
+    storedPlan?.meta.status === 'abandoned' || storedPlan === null
+      ? null
+      : {
+          planId: storedPlan.meta.planId,
+          title: storedPlan.meta.title,
+          status: storedPlan.meta.status,
+          revision: storedPlan.meta.currentRevision,
+          contentHash: storedPlan.contentHash,
+          authorityHash: mobilePlanAuthorityHash(storedPlan),
+          body: storedPlan.body,
+          comments: storedPlan.comments.map((comment) => ({
+            body: comment.body,
+            ...(comment.author !== undefined ? { author: comment.author } : {}),
+            ...(comment.quote !== undefined ? { quote: comment.quote } : {}),
+          })),
+        }
   const attention = [
     ...pendingApprovalRequestsForThread(threadId).map((request) => ({
       title: request.title,
@@ -161,6 +214,7 @@ export async function mobileThread(
     decisions: mobileDecisions.list(projectId, threadId),
     runId: mobileRunId(threadId),
     messages,
+    plan,
   }
 }
 
@@ -179,13 +233,15 @@ export async function mobileThreadImage(
     index < 0
   )
     return null
-  if (!mobileProjects().some((project) => project.id === projectId)) return null
-  const thread = (await loadProjectThreadMetas(projectId)).find(
-    (item) => item.id === threadId && item.archivedAt === undefined,
-  )
-  if (!thread) return null
-  const message = (await loadThreadMessages(projectId, threadId)).find(
+  if (!(await mobileThreadExists(projectId, threadId))) return null
+  // A thread's images are requested one by one as they scroll into view; they
+  // share the transcript the open thread's poll already folded.
+  const message = (await threadReads.read(projectId, threadId)).find(
     (item) => item.id === messageId,
   )
-  return message ? (mobileMessageImages(message)[index] ?? null) : null
+  const image = message ? mobileMessageImages(message)[index] : undefined
+  if (image === undefined) return null
+  // A large stored image stays on disk until the phone asks for it.
+  const dataUrl = isStoredToolImageUrl(image) ? await readStoredToolImage(image) : image
+  return dataUrl !== null && dataUrl.length <= 20_000_000 ? dataUrl : null
 }

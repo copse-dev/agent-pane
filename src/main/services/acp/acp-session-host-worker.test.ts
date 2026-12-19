@@ -1,10 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
+import { join, sep } from 'node:path'
 import { describe, it } from 'node:test'
 import * as esbuild from 'esbuild'
+import { expectStringArray, parseJsonUnknown } from '@shared/unknown-value.ts'
 import { activeSandboxNetworkScopeLabels } from '../../project-sandbox/network-scope.ts'
 import {
   ACP_SESSION_HOST_REQUEST_ENV,
@@ -12,11 +20,23 @@ import {
 } from './acp-session-host-protocol.ts'
 import { parseSessionHostRequest } from './acp-session-host-worker.ts'
 import { acpSessionHostRequest } from './acp-session-host.ts'
+import { runWithActiveRunIdentity } from '../active-run-identity.ts'
+import { ensureWorkspaceTmpDir } from '../../project-sandbox/config.ts'
+import {
+  initProjectSandbox,
+  isProjectSandboxEnabled,
+  shutdownProjectSandbox,
+  spawnInProjectSandbox,
+  afterSandboxedCommand,
+} from '../../project-sandbox/index.ts'
+import { shutdownAcpChild } from './acp-client.ts'
 
 const REPO_ROOT = process.cwd()
 const TEST_OUTPUT_DIR = process.env['COPSE_TEST_OUTPUT_DIR'] ?? join(REPO_ROOT, 'dist-test')
 const SANDBOX_RUNTIME_HELPER_MODULE =
   '@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js'
+const SANDBOX_RUNTIME_JAVA_AGENT_MODULE =
+  '@anthropic-ai/sandbox-runtime/dist/sandbox/java-proxy-agent.js'
 
 function makeBundleDir(prefix: string): string {
   const base = join(TEST_OUTPUT_DIR, 'acp-session-host-fixtures')
@@ -38,6 +58,7 @@ function bundleWorker(outDir: string, sandboxRuntimeAlias?: string): string {
       ...(sandboxRuntimeAlias
         ? {
             [SANDBOX_RUNTIME_HELPER_MODULE]: sandboxRuntimeAlias,
+            [SANDBOX_RUNTIME_JAVA_AGENT_MODULE]: sandboxRuntimeAlias,
             '@anthropic-ai/sandbox-runtime': sandboxRuntimeAlias,
           }
         : {}),
@@ -57,6 +78,7 @@ function bundleWorker(outDir: string, sandboxRuntimeAlias?: string): string {
 }
 
 const SANDBOX_RUNTIME_STUB = `
+import { writeFileSync } from 'node:fs'
 let config = null
 export const SandboxManager = {
   async initialize(next, ask) {
@@ -66,33 +88,66 @@ export const SandboxManager = {
   getConfig() { return config },
   updateConfig(next) { config = next },
   isSandboxingEnabled() { return config !== null },
-  async wrapWithSandboxArgv(command, shell) { return { argv: [shell, '-c', command] } },
+  // Like ASRT 0.0.74: read the wrapping process's env after an await and bake
+  // TMPDIR into the command, where it beats the spawn env.
+  async wrapWithSandboxArgv(command, shell, overlay) {
+    const capture = process.env.COPSE_TEST_OVERLAY_CAPTURE
+    if (capture) writeFileSync(capture, JSON.stringify(overlay?.filesystem?.allowRead ?? []))
+    await new Promise((resolve) => setImmediate(resolve))
+    const tmp = process.env.CLAUDE_CODE_TMPDIR || process.env.CLAUDE_TMPDIR || '/tmp/claude'
+    return { argv: [shell, '-c', 'export TMPDIR=' + JSON.stringify(tmp) + '\\n' + command] }
+  },
   async reset() { config = null },
 }
 export function getApplySeccompBinaryPath() { return null }
+export function getJavaProxyAgentJarPath() { return null }
 `
 
 const RELAY_AGENT =
-  "process.stdout.write(`env:${String(!process.env.COPSE_ACP_SESSION_HOST_REQUEST && !process.env.ELECTRON_RUN_AS_NODE && process.env.AGENT_SETTING === 'kept')}\\n`); process.stdin.on('data', chunk => process.stdout.write('agent:' + chunk.toString()))"
+  "process.stdout.write(`tmp:${String(process.env.TMPDIR === process.env.TMP && process.env.TMP === process.env.CLAUDE_CODE_TMPDIR)} env:${String(!process.env.COPSE_ACP_SESSION_HOST_REQUEST && !process.env.ELECTRON_RUN_AS_NODE && process.env.AGENT_SETTING === 'kept')}\\n`); process.stdin.on('data', chunk => process.stdout.write('agent:' + chunk.toString()))"
 
-function spawnWorker(workerPath: string, cwd: string, agentScript = RELAY_AGENT): ChildProcess {
+function spawnWorker(
+  workerPath: string,
+  cwd: string,
+  agentScript = RELAY_AGENT,
+  extra: {
+    env?: Record<string, string>
+    config?: Record<string, unknown>
+    request?: ReturnType<typeof acpSessionHostRequest>
+  } = {},
+): ChildProcess {
   return spawn(process.execPath, [workerPath], {
     cwd,
     env: {
       ...process.env,
+      ...extra.env,
       ELECTRON_RUN_AS_NODE: '1',
-      [ACP_SESSION_HOST_REQUEST_ENV]: JSON.stringify({
-        config: {
-          command: process.execPath,
-          args: ['-e', agentScript],
-          env: { AGENT_SETTING: 'kept' },
-          cwd,
-          sandbox: { allowedDomains: ['api.example'] },
+      [ACP_SESSION_HOST_REQUEST_ENV]: JSON.stringify(
+        extra.request ?? {
+          config: {
+            command: process.execPath,
+            args: ['-e', agentScript],
+            env: { AGENT_SETTING: 'kept' },
+            cwd,
+            sandbox: { allowedDomains: ['api.example'] },
+            ...extra.config,
+          },
+          allowLocalhost: true,
         },
-        allowLocalhost: true,
-      }),
+      ),
     },
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    detached: true,
+  })
+}
+
+/** Whether an ASRT `allowRead` list grants `path`, literally or through a `/**` entry. */
+function grantsRead(allowRead: readonly string[], path: string): boolean {
+  return allowRead.some((entry) => {
+    if (entry === path) return true
+    if (!entry.endsWith('/**')) return false
+    const dir = entry.slice(0, -'/**'.length)
+    return path === dir || path.startsWith(`${dir}${sep}`)
   })
 }
 
@@ -137,6 +192,86 @@ function waitForStdout(child: ChildProcess, expected: string): Promise<string> {
 }
 
 describe('ACP session host worker', () => {
+  it('gives real hosted agents the same private thread scratch as native execution', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('no project OS sandbox on Windows')
+      return
+    }
+    const dir = realpathSync.native(makeBundleDir('thread-scratch-'))
+    const checkout = join(dir, 'checkout')
+    mkdirSync(checkout)
+    const store = join(dir, 'profile', 'workspace')
+    const previousStore = process.env['COPSE_WORKSPACE_DIR']
+    process.env['COPSE_WORKSPACE_DIR'] = store
+    const children: ChildProcess[] = []
+    try {
+      await initProjectSandbox()
+      if (!isProjectSandboxEnabled()) {
+        t.skip('ASRT unavailable; real session-host containment requires a capable host')
+        return
+      }
+      const worker = bundleWorker(dir)
+      const threads = ['hosted-thread-a', 'hosted-thread-b']
+      const scratch = threads.map((thread) =>
+        runWithActiveRunIdentity(thread, ensureWorkspaceTmpDir),
+      )
+      assert.notEqual(scratch[0], scratch[1])
+      for (const [index, thread] of threads.entries()) {
+        const own = scratch[index] ?? ''
+        const other = scratch[1 - index] ?? ''
+        const forbidden = join(other, 'forbidden.txt')
+        // Prove the host path exists and is writable. A sandbox can hide it
+        // instead of returning a permission errno; no forbidden file may appear.
+        writeFileSync(join(other, 'host-control.txt'), 'ready')
+        assert.equal(existsSync(forbidden), false)
+        const script = `const fs = require('node:fs'); const path = require('node:path'); fs.writeFileSync(path.join(process.env.TMPDIR, 'own.txt'), 'ok'); let denied = false; let code = 'none'; try { fs.writeFileSync(${JSON.stringify(forbidden)}, 'escape') } catch (error) { code = String(error.code); denied = ['EPERM','EACCES','EROFS','ENOENT'].includes(code) }; console.log('scratch:' + process.env.TMPDIR + ' denied:' + denied + ' code:' + code); process.stdin.resume(); process.stdin.on('end', () => process.exit(0))`
+        const request = runWithActiveRunIdentity(thread, () =>
+          acpSessionHostRequest({
+            command: process.execPath,
+            args: ['-e', script],
+            cwd: checkout,
+            env: { TMPDIR: '/unassigned/environment' },
+            sandbox: { allowedDomains: [] },
+          }),
+        )
+        const child = spawnWorker(worker, checkout, script, {
+          request,
+          env: { COPSE_DIR: join(dir, 'profile') },
+        })
+        children.push(child)
+        const output = waitForStdout(child, 'denied:')
+        await waitForReady(child)
+        const stdout = await output
+        t.diagnostic(`Cross-thread write errno: ${stdout.match(/ code:([A-Z]+)/)?.[1] ?? 'none'}`)
+        assert.ok(stdout.includes(`scratch:${own} denied:true`), stdout)
+        assert.equal(readFileSync(join(own, 'own.txt'), 'utf8'), 'ok')
+        assert.equal(existsSync(forbidden), false)
+        const native = await runWithActiveRunIdentity(thread, () =>
+          spawnInProjectSandbox('/bin/sh', ['-c', 'printf "%s" "$TMPDIR"'], {
+            cwd: checkout,
+            stdio: 'pipe',
+            requireSandbox: true,
+            executionTarget: { kind: 'local' },
+          }),
+        )
+        let nativeOutput = ''
+        native.stdout?.on('data', (chunk: Buffer) => {
+          nativeOutput += chunk.toString()
+        })
+        const exit = await once(native, 'close')
+        const code: unknown = exit[0]
+        afterSandboxedCommand()
+        assert.equal(code, 0)
+        assert.equal(nativeOutput, own)
+      }
+    } finally {
+      await Promise.all(children.map((child) => shutdownAcpChild(child)))
+      await shutdownProjectSandbox()
+      if (previousStore === undefined) delete process.env['COPSE_WORKSPACE_DIR']
+      else process.env['COPSE_WORKSPACE_DIR'] = previousStore
+    }
+  })
+
   it('bundles free of electron and node-pty', () => {
     const dir = makeBundleDir('bundle-')
     const outfile = bundleWorker(dir)
@@ -158,12 +293,59 @@ describe('ACP session host worker', () => {
           (message) => message.type === 'network-denial' && message.host === 'blocked.example',
         ),
       )
-      assert.match(await waitForStdout(child, 'env:true'), /env:true/)
+      // The agent's temp variables all agree, ASRT's baked TMPDIR included (#4149).
+      assert.match(await waitForStdout(child, 'env:true'), /tmp:true env:true/)
       const output = waitForStdout(child, 'agent:hello')
       child.stdin?.write('hello\n')
       assert.match(await output, /agent:hello/)
     } finally {
       child.kill('SIGTERM')
+    }
+  })
+
+  it("mounts only the chat-store roots the main process resolved for the agent's thread", async () => {
+    const dir = realpathSync.native(makeBundleDir('chat-roots-'))
+    const stub = join(dir, 'sandbox-runtime-stub.mjs')
+    writeFileSync(stub, SANDBOX_RUNTIME_STUB)
+    const worker = bundleWorker(dir, stub)
+    // A real chat store under an isolated COPSE_DIR: this thread, a sibling
+    // thread in the same project, and a thread in another project.
+    const profile = join(dir, 'profile')
+    const store = join(profile, 'workspace')
+    const own = join(store, 'project', 'own')
+    const [ownMeta = '', siblingMeta = '', otherProjectMeta = ''] = [
+      own,
+      join(store, 'project', 'sibling'),
+      join(store, 'other-project', 'thread'),
+    ].map((thread) => {
+      mkdirSync(thread, { recursive: true })
+      writeFileSync(join(thread, 'meta.json'), '{}')
+      return join(thread, 'meta.json')
+    })
+    const cwd = join(dir, 'checkout')
+    mkdirSync(cwd)
+    // The host has no active run. Before the roots were carried, it resolved
+    // that as the whole store and every hosted agent could read every thread.
+    const cases = [
+      { label: 'unresolved', config: {}, own: false },
+      { label: 'own-thread', config: { chatReadRoots: [own] }, own: true },
+      { label: 'malformed', config: { chatReadRoots: [store, 3] }, own: false },
+    ]
+    for (const testCase of cases) {
+      const capture = join(dir, `${testCase.label}-allow-read.json`)
+      const child = spawnWorker(worker, cwd, RELAY_AGENT, {
+        env: { COPSE_DIR: profile, COPSE_TEST_OVERLAY_CAPTURE: capture },
+        config: testCase.config,
+      })
+      try {
+        await waitForReady(child)
+        const allowRead = expectStringArray(parseJsonUnknown(readFileSync(capture, 'utf8')))
+        assert.equal(grantsRead(allowRead, ownMeta), testCase.own, testCase.label)
+        assert.equal(grantsRead(allowRead, siblingMeta), false, testCase.label)
+        assert.equal(grantsRead(allowRead, otherProjectMeta), false, testCase.label)
+      } finally {
+        child.kill('SIGTERM')
+      }
     }
   })
 
@@ -187,9 +369,66 @@ describe('ACP session host worker', () => {
       child.kill('SIGTERM')
     }
   })
+
+  it('does not start an agent when initialization reports protection disabled', async () => {
+    const dir = makeBundleDir('disabled-')
+    const enabledStub = 'isSandboxingEnabled() { return config !== null }'
+    assert.ok(SANDBOX_RUNTIME_STUB.includes(enabledStub))
+    const stub = join(dir, 'sandbox-runtime-disabled.mjs')
+    writeFileSync(
+      stub,
+      SANDBOX_RUNTIME_STUB.replace(enabledStub, 'isSandboxingEnabled() { return false }'),
+    )
+    const child = spawnWorker(
+      bundleWorker(dir, stub),
+      dir,
+      "require('node:fs').writeFileSync('spawned', 'yes')",
+    )
+    const messages: AcpSessionHostMessage[] = []
+    child.on('message', (message: AcpSessionHostMessage) => messages.push(message))
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 5_000)
+    try {
+      const exit = await once(child, 'exit')
+      const code: unknown = exit[0]
+      assert.equal(code, 1)
+      assert.ok(
+        messages.some(
+          (message) =>
+            message.type === 'error' &&
+            message.error.includes('Workspace protection did not start'),
+        ),
+      )
+      assert.equal(existsSync(join(dir, 'spawned')), false)
+    } finally {
+      clearTimeout(timeout)
+      child.kill('SIGKILL')
+    }
+  })
 })
 
 describe('parseSessionHostRequest', () => {
+  it('carries only the main-owned thread identity, independent of agent environment text', () => {
+    const request = runWithActiveRunIdentity('assigned-thread', () =>
+      acpSessionHostRequest({
+        command: 'agent',
+        cwd: '/workspace',
+        sandbox: { allowedDomains: [] },
+        env: { COPSE_THREAD_ID: 'unassigned-thread', TMPDIR: '/unassigned/environment' },
+      }),
+    )
+    assert.equal(parseSessionHostRequest(JSON.stringify(request))?.threadId, 'assigned-thread')
+    assert.equal(
+      parseSessionHostRequest(JSON.stringify({ config: request.config }))?.threadId,
+      undefined,
+    )
+    for (const threadId of ['', '../outside', '/outside', 3, null, 'x'.repeat(129)]) {
+      assert.equal(
+        parseSessionHostRequest(JSON.stringify({ ...request, threadId }))?.threadId,
+        undefined,
+      )
+    }
+  })
+
   it('preserves an explicit trustd grant and rejects truthy non-boolean values', () => {
     for (const value of [true, false, 'true', 1, null]) {
       const request = parseSessionHostRequest(
@@ -218,7 +457,8 @@ describe('parseSessionHostRequest', () => {
       },
       readonlyCheckout: true,
       stateDir: '/profile/workspace/p/t/acp-agent-config/claude-acp',
-      nativeBridge: { url: 'http://127.0.0.1:1/mcp', token: 'x' },
+      chatReadRoots: ['/profile/workspace/p/t'],
+      nativeBridge: { url: 'http://127.0.0.1:1/mcp', token: 'x', serverName: 'copse-k3v9x2mq' },
       model: 'not-a-spawn-field',
     }
     const request = parseSessionHostRequest(JSON.stringify(acpSessionHostRequest(config)))
@@ -229,6 +469,7 @@ describe('parseSessionHostRequest', () => {
         sandbox: config.sandbox,
         readonlyCheckout: true,
         stateDir: config.stateDir,
+        chatReadRoots: config.chatReadRoots,
       },
       allowLocalhost: true,
     })
@@ -255,6 +496,28 @@ describe('parseSessionHostRequest', () => {
         }),
       )
       assert.equal(request?.config.readonlyCheckout, value === true ? true : undefined)
+    }
+  })
+
+  it("carries the thread's chat read roots, dropping a malformed list", () => {
+    const parse = (chatReadRoots: unknown): string[] | undefined =>
+      parseSessionHostRequest(
+        JSON.stringify({
+          config: {
+            command: 'codex-acp',
+            cwd: '/workspace',
+            sandbox: { allowedDomains: ['chatgpt.com'] },
+            chatReadRoots,
+          },
+        }),
+      )?.config.chatReadRoots
+    assert.deepEqual(parse(['/store/project/own', '/store/project/parent']), [
+      '/store/project/own',
+      '/store/project/parent',
+    ])
+    assert.deepEqual(parse([]), [])
+    for (const malformed of [undefined, null, '/store', ['/store', 3], { 0: '/store' }]) {
+      assert.equal(parse(malformed), undefined)
     }
   })
 

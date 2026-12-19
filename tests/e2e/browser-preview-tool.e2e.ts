@@ -10,6 +10,7 @@ import {
   waitForSettledLayout,
 } from './helpers/screenshot.ts'
 import { waitForAgentIdle } from './helpers.ts'
+import { submitComposer } from './helpers/composer.ts'
 
 const PROJECT_ID = 'e2e-browser-preview-project'
 let projectRoot = ''
@@ -21,6 +22,7 @@ const FINAL_BOUNDARY_HOOKS = [
   'reasoning-runaway',
   'malformed-tool-call',
   'plan-verified-finalize',
+  'empty-turn',
 ].sort()
 
 // Idle and tool completion do not establish the final transcript crop. Keep
@@ -135,13 +137,17 @@ describe('browser preview tool', () => {
     if (projectRoot) rmSync(projectRoot, { recursive: true })
   })
 
-  it('serves the project and opens the visible Browser panel without approval', async () => {
+  /**
+   * Run the turn that serves the project into the visible Browser panel and
+   * wait for its page and reply. Returns the active tab's address field.
+   */
+  async function openProjectPreview(): Promise<WebdriverIO.Element> {
     const scenario = await prepareMockToolTurn(
       'Open the application preview in the browser.',
       { name: 'browser_preview', args: {} },
       'The browser preview result is available above.',
     )
-    await $('.submit-btn').click()
+    await submitComposer()
 
     await expect($('.tool-card .tool-name')).toHaveText('Opened preview', { wait: 30_000 })
     await $('#pane-files').waitForDisplayed({ timeout: 10_000 })
@@ -182,6 +188,11 @@ describe('browser preview tool', () => {
     await expectAssistantReply('The browser preview result is available above.')
     await waitForAgentIdle(15_000)
     await scenario.assertComplete()
+    return input
+  }
+
+  it('serves the project and opens the visible Browser panel without approval', async () => {
+    const input = await openProjectPreview()
     // The server correctly chooses a fresh random port; mask only the displayed
     // value after validating it so the visual reference is deterministic.
     const previewAddress = await input.getValue()
@@ -230,6 +241,11 @@ describe('browser preview tool', () => {
   })
 
   it('shows actionable missing-entry guidance without opening or navigating a tab', async () => {
+    // This checks that an open preview tab is left alone. Run alone (as burn-in
+    // does), nothing has opened one yet, so open it the way the first test does.
+    if ((await $$('.browser-tab-panel.is-active').getElements()).length === 0) {
+      await openProjectPreview()
+    }
     const panelsBefore = await $$('.browser-tab-panel').getElements()
     const addressBefore = await $('.browser-tab-panel.is-active .browser-url-input').getValue()
     // Return to the composer through the visible Browser control before sending another turn.
@@ -240,7 +256,7 @@ describe('browser preview tool', () => {
       { name: 'browser_preview', args: { path: 'dist/other/index.html' } },
       'Finish the build before previewing its output.',
     )
-    await $('.submit-btn').click()
+    await submitComposer()
     const failedTool = $('.tool-card[data-tool-id][data-status="error"]')
     await failedTool.waitForDisplayed({ timeout: 30_000 })
     if (!(await failedTool.getProperty('open'))) {

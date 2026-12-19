@@ -32,6 +32,28 @@ design references. The [Shipping quality roadmap](plans/sdlc-improvement-roadmap
 [#2718](https://github.com/copse-dev/agent-pane/issues/2718) until five completed changes demonstrate
 the convention. These records do not establish or change branch-review requirements.
 
+### Coordinating two workers
+
+Give each worker one outcome, its owned paths, acceptance examples and a shared brief location.
+Keep the brief in the project and use `update_todos` for each chat's saved plan. A verifier should
+report failures to the repair owner rather than silently editing the same files. Assign one
+controller to the GUI and serialize native suites; record each runtime's checkout, profile,
+ports and owned processes in the task evidence before launch.
+
+Use `list_threads` with `project_id`, a narrow `query`, and `include_state: true` to retrieve
+saved briefs, plans, recorded checkout metadata and native commit/PR receipts in one bounded
+response. State pages default to 10 results and accept at most 20; use `offset` to continue.
+State titles are capped at 240 characters with an explicit truncation flag; mentioned PR links
+and other unneeded catalog fields are omitted. Truncation and omitted counts are explicit.
+Ordinary catalog searches retain their existing pagination. This uses the existing
+conversation-read consent and grants no sending access.
+
+The state is saved metadata, not a live resource lock or a verification verdict. Confirm actual
+checkout ownership before writing. An idle chat or completed todo does not establish acceptance;
+check the exact commit, test result and outstanding gaps. Native production receipts identify
+what the thread created; a mentioned PR link is not a production receipt. Read detailed evidence
+only when the compact state leaves a specific question unanswered.
+
 ## Runtime and standard scripts
 
 For a removable-drive toolchain, see [portable development](portable-development.md).
@@ -89,6 +111,50 @@ With fnm, run `fnm install && fnm use` from the repository root instead.
 
 Confirm with `node -v` before debugging a tooling failure.
 
+### Claude Code cloud sessions
+
+Claude Code cloud containers run as root on Linux, default to Node 22, and lack the packages CI
+installs. `.claude/cloud-setup.sh` makes a fresh container ready: it links `/opt/node24/bin`
+into `~/.local/bin` (ahead of Node 22 on the image's `PATH`), activates the pinned pnpm,
+installs `bubblewrap`, `socat`, `openssh-client` and CI's Noto fonts with apt, then runs `pnpm install`,
+`check-prepared-worktree.mts` and `pnpm run build`. It is idempotent: about a minute cold and
+15 seconds again. Call it from the cloud environment's setup script, which runs from the
+directory holding the checkout:
+
+```bash
+[ -f agent-pane/.claude/cloud-setup.sh ] && (cd agent-pane && bash .claude/cloud-setup.sh)
+```
+
+or run `bash .claude/cloud-setup.sh` from the repository root in a session that started without it.
+
+As root, the project sandbox's bubblewrap invocation starts and then fails every command with
+`apply-seccomp: write /proc/self/uid_map: Operation not permitted`. `pnpm test` and the
+`run-e2e.mts` launchers therefore re-execute themselves as uid 1000 in a user namespace
+(`unshare -U --map-user=1000 --map-group=1000`) when they start as root on Linux, which maps that
+user back to root, so the checkout stays writable. Nothing else changes: CI runners and developer
+machines are not root and never re-execute. `COPSE_ROOT_USERNS=0` keeps a run as root. The e2e
+launchers stop before any spec when `bwrap` or `socat` is missing, naming the package, because
+approval specs would otherwise pass or fail on the "No project sandbox is available" copy. Unit
+runs carry on, and the sandbox tests skip or fail naming the missing dependency.
+
+Network limits that still apply:
+
+- `pnpm run test:e2e*` and `test:demo` first download the reference screenshots from the public
+  R2 bucket (`pub-7ec931b58a7b480ba1cd3e535dc12f3c.r2.dev`). An environment on the default
+  network allowlist refuses that host, and the launcher stops with `fetch failed`. Add the host to
+  the environment's allowed domains. Node's `fetch` reaches the egress proxy only with
+  `NODE_USE_ENV_PROXY=1` exported. To run specs for their assertions without the baselines,
+  start wdio directly:
+  `unshare -U --map-user=1000 --map-group=1000 -- xvfb-run --auto-servernum -- node_modules/.bin/wdio run wdio.ci.conf.ts --spec tests/e2e/<name>.e2e.ts`.
+- GitHub's GraphQL API and Actions artifact storage are unreachable: `gh api repos/...` and
+  `gh run view --log` work, `gh pr view` and `gh run download` do not.
+- Until #4409 is fixed, an IPv6-disabled container needs a `socat -4` shim for tests that use the
+  sandbox's network bridge.
+
+The image's global git config signs commits (`commit.gpgsign=true`) through a loopback signer.
+Leave it on for your own commits; tests that commit should isolate themselves from global git
+config rather than rely on it being off.
+
 ## Container engines on macOS
 
 Container-backed development scripts use a small engine boundary instead of assuming
@@ -100,6 +166,11 @@ the Docker CLI. `COPSE_CONTAINER_ENGINE` accepts `auto`, `apple`, or `docker`:
   [Apple container](https://apple.github.io/container/documentation/) package, and a
   running service (`container system start`). It never silently falls back.
 - `docker` requires a reachable Docker daemon and preserves the previous commands.
+
+Copse Reviewer's validation cells (`copse-review pr`, `--backend container`) read the same
+variable; `auto` there tries Docker, Podman, then Apple container. Choose Podman for the reviewer
+with `copse-review pr --engine podman`, not with the variable, which the app rejects as `podman`. See
+[`packages/review/README.md`](../packages/review/README.md#reviewing-a-pull-request-on-this-machine-copse-review-pr).
 
 The autonomy regression is portable across those engines:
 
@@ -163,6 +234,27 @@ Known environment behavior:
   ```bash
   while true; do DISPLAY=:1 xdotool key F15; sleep 0.5; done
   ```
+
+## Linux packages
+
+Linux is not a supported release target yet (#1382), but the app packages and runs there, which is
+how a cloud container can run a real build:
+
+- `pnpm run pack:linux` writes `release/linux-unpacked/copse`; `pnpm run dist:linux` also writes an
+  x64 AppImage, `.deb` and `tar.gz`. Neither publishes. The advisory `linux-package.yml` workflow
+  builds the same three, installs the `.deb` and uploads them.
+- Both skip electron-builder's native rebuild (`-c.npmRebuild=false`). Every native addon is
+  Node-API, and the rebuild deletes node-pty's `build/` before fetching Electron headers, so an
+  offline or proxied fetch leaves an app that cannot load `pty.node`. If that already happened,
+  `pnpm rebuild node-pty` restores it; `scripts/after-pack.cjs` refuses to package without it.
+- `copse --release-smoke-test` checks a PTY and thread persistence without opening a window. Run
+  it under `xvfb-run -a`, with `--no-sandbox` when running as root, and with `COPSE_DIR` set to a
+  scratch profile. The `.deb` depends on `bubblewrap` and `socat`, so an installed package runs
+  project commands inside the Linux sandbox; a container that forbids nested user namespaces
+  reports `apply-seccomp: write /proc/self/uid_map: Operation not permitted` for packaged and
+  development builds alike.
+- The main window has no minimize, maximize or close controls on Linux yet, and auto-update is
+  macOS-only; upgrade by installing a newer package.
 
 ## Launching Copse from a Copse agent session
 
@@ -255,6 +347,7 @@ see `storageAppendFile` / `storageWriteFile` in `src/main/services/storage/user-
 | `user-data/settings.json`                                                            | settings, including encrypted API keys                                |
 | `user-data/` (rest)                                                                  | `mcp.json`, `tools/`, browser profiles, `gortex/` semantic index      |
 | `user-data/usage-events.jsonl`                                                       | usage ledger, one JSON event per line (90 days; Settings → Usage)     |
+| `user-data/thread-action-assessments-v1.json`                                        | Needs action sort: one verdict per thread and the hourly model budget |
 | `user-data/apple-development/logs/<operationId>.log`                                 | build output of Apple Development operations                          |
 | `workspace/<projectId>/<threadId>/`                                                  | threads, tasks, decision log, deferred approvals                      |
 | `workspace/<projectId>/terminal-history`                                             | shared HISTFILE for the project's interactive Shells-tab PTYs (#2433) |
@@ -293,9 +386,9 @@ the session) before deleting a project the app is still writing.
 ## Focused validation
 
 The post-edit hook runs `scripts/hook-file-check.mts` through the Copse, Cursor, and Claude hook
-configs. It auto-applies oxfmt and reports type-unaware ESLint findings. A reported rewrite makes
-the agent's prior view stale, so re-read that file. Type-aware rules and `tsc` remain part of
-`npm run check:local` and the full `npm run check`.
+configs. It auto-applies oxfmt and reports oxlint findings, type-aware rules included. A reported
+rewrite makes the agent's prior view stale, so re-read that file. `tsc` and ESLint, which stays the
+lint gate, remain part of `npm run check:local` and the full `npm run check`.
 
 While iterating, use a path/base-name/glob filter or the test oracle:
 
@@ -317,6 +410,19 @@ suite is mid-run (same timeout as [launching Copse](#launching-copse-from-a-cops
 run it through `run_background` with `wake_on_completion`, not a foreground call, and read its
 result against [`host-environment-test-noise.md`](host-environment-test-noise.md) before treating
 every non-zero exit as a regression.
+
+When a command needs `run_shell`'s outside-sandbox approval path, use an explicit
+total deadline with a short foreground wait, for example
+`{"command":"pnpm run check","timeout_ms":1800000,"yield_after_ms":1000}`.
+The same approved process keeps running under the background supervisor; the
+original deadline is not extended. Send the yielding call alone: the runner does
+not infer dependencies or defer later tools batched alongside it. A still-running
+receipt means end the turn and
+wait for the completion wake before dependent edits or a validation claim. Inspect
+the task's retained logs and exit status when woken; do not launch the command again.
+This requires Background tasks to be enabled and honors its explicit Always ask or
+Blocked policy by refusing the yield before startup. An ordinary finite foreground
+call remains available. See [the permission contract](shell-permissions.md#bounded-foreground-yielding).
 
 ### Remote validation
 
@@ -460,9 +566,13 @@ anywhere accepts or merges screenshots.
   a new review), or opens a new draft when none is open. It skips the night when the `main` commit
   the newest refresh PR rendered is current, or when nothing since it reaches a render: no committed
   hash changed and the test oracle plans `skip`, the same answer that runs no e2e on a PR. It never
-  moves the branch while the open PR carries anything but its own empty commit, so committed
-  screenshots are never discarded: merge or close the PR first. If its CI failed, re-run it, or
-  dispatch the workflow with `force`.
+  moves the branch while the open PR carries a hand push, or a committed screenshot `main` has not
+  changed since, so no decision `main` lacks is discarded: merge or close the PR first. Once `main`
+  has changed every screenshot the PR committed, the branch moves again, because those reviews
+  are superseded and merging them would put older renders back. While reviewed screenshots hold
+  the branch after `main` has moved, the workflow keeps one comment on the PR naming them: a held
+  refresh renders none of `main`'s newer drift, which then reaches feature PRs (#3985 held it for 16
+  nights unnoticed). If its CI failed, re-run it, or dispatch the workflow with `force`.
 
 ### Triage a recurring candidate before re-baselining
 

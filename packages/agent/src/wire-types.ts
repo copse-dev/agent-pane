@@ -115,6 +115,8 @@ export interface AgentRunPayload {
    * applies.
    */
   reasoning?: ReasoningLevel
+  /** Named agent profile the thread uses (`agent-profiles.ts`); main resolves its instructions. */
+  profileId?: string
   /**
    * Turn-tree epoch this run belongs to (decision 16 / C3). Minted by the
    * renderer for a human submission / release and carried on every dispatch of
@@ -179,6 +181,8 @@ export type ToolExecuteResult =
       visualEvidence?: VisualEvidenceDraft[]
       /** Set by the tool registry only; see {@link ToolCall.appendedReminderLengths}. */
       appendedReminderLengths?: number[]
+      /** The host held the call back without running it; see {@link ToolCall.deferred}. */
+      deferred?: true
     }
 
 export function normalizeToolExecuteResult(value: ToolExecuteResult): {
@@ -188,6 +192,7 @@ export function normalizeToolExecuteResult(value: ToolExecuteResult): {
   images?: ToolResultImage[]
   visualEvidence?: VisualEvidenceDraft[]
   appendedReminderLengths?: number[]
+  deferred?: true
 } {
   if (typeof value === 'string') return { result: value }
   return value
@@ -231,6 +236,13 @@ export interface ToolCall {
    * when nothing was appended, and on results recorded before this field.
    */
   appendedReminderLengths?: number[]
+  /**
+   * The host returned without running the call and asked the model to retry it:
+   * an edit held back until newly activated nested AGENTS.md instructions reach
+   * the model. `result` explains why. Nothing changed, so the card never reads
+   * as a completed edit. Absent for every call that ran.
+   */
+  deferred?: true
   /** Images returned by the tool, rendered beside its collapsed transcript card. */
   images?: ToolResultImage[]
   /**
@@ -317,6 +329,12 @@ export interface SubagentSession {
   agentName?: string
   /** `color` from the definition's frontmatter, for the card's accent. */
   agentColor?: string
+  /**
+   * `kind: 'container'` only: set when the app decided which messages are the
+   * user's, so a `user` message is drawn as the user's. A container card saved
+   * without it has guest-written roles, and all of it is drawn as the agent's.
+   */
+  userAttributed?: true
 }
 
 /** Which part of the assembled prompt a breakdown segment represents. */
@@ -350,6 +368,13 @@ export interface ContextBreakdown {
  */
 export type AgentStreamChunk =
   | ProviderStreamChunk
+  /**
+   * Text the loop wrote itself, not the model: its run-limit, give-up, refusal,
+   * context-overflow and open-plan notices. It renders and is saved like the
+   * model's text; a host that reports what the model said (a headless review's
+   * summary) leaves it out.
+   */
+  | { type: 'text'; text: string; author: 'loop' }
   /** Explicit assistant-owned visual proof produced by a tool call. */
   | {
       type: 'visual_evidence'

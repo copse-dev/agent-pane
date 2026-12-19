@@ -12,6 +12,7 @@ import { applyPopoutSeed, capturePopoutSeed } from '../popout/pane-popout-seed.t
 import { attachDiffState } from '../controller/diff-state.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 import type { GitDiffEditor, GitDiffMonaco } from '../monaco/git-diff-viewer.ts'
+import { inertCommentSurface } from '../monaco/commentable-editor.test-support.ts'
 
 // #1704. A pane pop-out loads the same renderer with `?popout=changes` in a
 // second window. The main process pushed the diff queue to the main window only,
@@ -28,7 +29,9 @@ interface Counters {
 
 function makeMonacoStub(counters: Counters): GitDiffMonaco {
   const noopEditor = {
+    ...inertCommentSurface(),
     onKeyDown: (): { dispose(): void } => ({ dispose(): void {} }),
+    onDidFocusEditorText: (): { dispose(): void } => ({ dispose(): void {} }),
     getModel: (): null => null,
     getSelection: (): null => null,
     revealLineInCenterIfOutsideViewport: (): void => {},
@@ -378,7 +381,6 @@ describe('Pop-out header labels the thread it is showing', () => {
     )
     await settle()
     store.setState({ threads: [threadWithBranch('thread-1', 'Renamed thread', 'feature/changes')] })
-    store.emit('threads_changed')
     await settle()
     const owner = listRoot.querySelector<HTMLElement>('.git-changes-header-owner')
     assert.equal(owner?.textContent, 'Renamed thread · feature/changes')

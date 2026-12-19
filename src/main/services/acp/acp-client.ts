@@ -1,3 +1,5 @@
+import { hostAgentPath } from './acp-host-agent-path.ts'
+import { AcpStartupBuffer } from './acp-startup-buffer.ts'
 import { observeProcessShutdown } from '../diagnostics/process-memory.ts'
 import { noteAcpSessionActivity } from './acp-session-activity.ts'
 import {
@@ -27,7 +29,13 @@ import {
   type WriteTextFileResponse,
 } from '@agentclientprotocol/sdk/unstable'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { isDeepStrictEqual } from 'node:util'
 import { nodeWritableStream } from './node-byte-streams.ts'
+import {
+  acpChildStdoutStream,
+  acpProcessExitError,
+  appendAcpStderrTail,
+} from './acp-child-stream.ts'
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime'
 import type { StreamChunk } from '@shared/types'
 import type {
@@ -44,8 +52,11 @@ import { acpConfigCategory, acpConfigCategoryLabel, isClaudeAcpAgent } from '@sh
 import { isRecord, recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import type { McpServerConfig } from '@shared/types/mcp.ts'
 import { sessionUpdateToStreamChunks } from './session-update-adapter.ts'
+import { acpBridgeToolMissing, isAcpBridgeStartupFailure } from './acp-bridge-mount.ts'
+import { acpBridgeRelayScriptPath, acpBridgeStdioServer } from './acp-bridge-stdio-relay-config.ts'
 import { acpStaleModelNotice } from './acp-stale-model-notice.ts'
 import type { AgentInitiatedTurnLease } from './agent-initiated-turn.ts'
+import type { AcpTurnEndReason } from './turn-end.ts'
 import { tapAcpWireStream, type AcpWireSink } from './acp-wire-tap.ts'
 import { cancelApprovalsForAcpToolCall } from './acp-permission-registry.ts'
 import {
@@ -58,13 +69,11 @@ import {
   watchAgentStderr,
   type AcpAgentResourceFault,
 } from './acp-resource-fault.ts'
-import { BRIDGE_MCP_SERVER_NAME } from './acp-bridge-name.ts'
 import { claudeSandboxEscapeSessionMeta } from './acp-claude-sandbox-escape.ts'
 import { AcpToolCallObservations, type AcpToolIdentity } from './acp-tool-provenance.ts'
 import {
   acpReattachMethods,
   noReattachMethodFailure,
-  splitLoadReplay,
   type AcpCarryOverFailure,
   type AcpReattachMethod,
   type AcpSessionCarryOver,
@@ -75,6 +84,7 @@ import {
   ensureWorkspaceTmpDir,
   refreshGitConfigIncludeReadPaths,
 } from '../../project-sandbox/config.ts'
+import { withTimeout } from '@copse/std/with-timeout.ts'
 
 /**
  * Copse intentionally advertises no notice or compaction session capability.
@@ -99,13 +109,19 @@ import {
   shellForSandboxWrap,
   withSandboxShellPath,
 } from '../../project-sandbox/sandbox-argv.ts'
+import { findExecutableOnPath } from './acp-detect.ts'
 import { isProjectSandboxEnabled } from '../../project-sandbox/enabled.ts'
 import { isSpawnableWorkingDirectory } from '../../project-sandbox/spawn-cwd.ts'
-import { withSandboxTmpEnv } from '../../project-sandbox/tmp-env.ts'
+import {
+  sandboxTmpDirFor,
+  withSandboxTmpEnv,
+  withSandboxWrapTmpDir,
+} from '../../project-sandbox/tmp-env.ts'
 import { terminateProcessTree, SUBPROCESS_KILL_GRACE_MS } from '../exec/subprocess-kill.ts'
 import { perfSpan } from '../diagnostics/perf-trace.ts'
 import { spawnSandboxedAcpSessionHost } from './acp-session-host.ts'
 import type { AcpTerminalHost } from './acp-terminals.ts'
+import { errorMessage } from '@shared/errors.ts'
 
 export type { AcpAgentProbe, AcpModeChoice, AcpModeSelector, AcpModelChoice, AcpModelSelector }
 
@@ -141,6 +157,18 @@ export interface AcpClientHandlers {
   readTextFile?: (req: ReadTextFileRequest) => Promise<ReadTextFileResponse>
   /** Back `fs/write_text_file` (e.g. route through the diff queue). */
   writeTextFile?: (req: WriteTextFileRequest) => Promise<WriteTextFileResponse>
+  /**
+   * The agent wrote into its transcript that Copse's own MCP server failed to
+   * start for it ({@link isAcpBridgeStartupFailure}). Return true when the
+   * thread already says so in Copse's words, to drop the agent's line.
+   */
+  onBridgeStartupFailure?: () => boolean
+  /**
+   * The agent's own runtime refused a call of the bridged tool `tool` as not in
+   * its tool list ({@link acpBridgeToolMissing}): it may have dropped Copse's
+   * tools after listing them (#4142). Called after the failed call is shown.
+   */
+  onBridgeToolMissing?: (tool: string) => void
 }
 
 export interface AcpAgentSpawnConfig {
@@ -213,11 +241,20 @@ export interface AcpAgentSpawnConfig {
    */
   stateDir?: string
   /**
+   * Chat-store directories the sandboxed agent may read: its own transcript, a
+   * declared follow-up parent, or the whole store once its thread holds "read
+   * other threads" consent (`chatReadRootsForThread`). Resolved by the turn in
+   * the main process and carried to the session host, which has no run context
+   * of its own. Absent means none. Part of the pool fingerprint, so granting or
+   * revoking consent respawns the agent (reattaching its session) next turn.
+   */
+  chatReadRoots?: string[]
+  /**
    * Copse's native-tool MCP bridge for this turn (issue #602, tier 2). Added to
    * `session/new` `mcpServers` as an http server when the agent advertises
-   * `mcpCapabilities.http`; ignored otherwise.
+   * `mcpCapabilities.http`, and as a stdio relay to the same server otherwise.
    */
-  nativeBridge?: { url: string; token: string }
+  nativeBridge?: { url: string; token: string; serverName: string }
 }
 
 const UNSUPPORTED = (method: string) => (): Promise<never> =>
@@ -299,6 +336,28 @@ export function modelSelectorFrom(response: {
     ...(choice.description ? { description: choice.description } : {}),
   }))
   return { configId: option.configId, currentValue: option.currentValue, choices }
+}
+
+type AcpSessionModelObservation = { models: AcpModelSelector; observedAt: number }
+const observedModelCatalogs = new WeakMap<ManagedAcpSession, AcpSessionModelObservation>()
+
+function observeAcpSessionModelCatalog(session: ManagedAcpSession): void {
+  const models = modelSelectorFrom(session.response)
+  if (!models?.choices.length) return
+  const previous = observedModelCatalogs.get(session)
+  // Current choice, unrelated config, and repeated echoes are not new catalogue
+  // evidence. Compare labels and descriptions too: aliases can gain a version.
+  if (previous && isDeepStrictEqual(previous.models.choices, models.choices)) return
+  observedModelCatalogs.set(session, { models, observedAt: Date.now() })
+}
+
+/** Capture actual catalogue evidence, never the time a later turn reused it. */
+export function getAcpSessionModelCatalog(
+  session: ManagedAcpSession,
+): AcpSessionModelObservation | undefined {
+  const models = modelSelectorFrom(session.response)
+  const observation = observedModelCatalogs.get(session)
+  return models?.choices.length && observation ? { ...observation, models } : undefined
 }
 
 /**
@@ -392,7 +451,7 @@ async function applySessionMode(
  */
 async function applyConfigOption(
   connection: ClientConnection,
-  sessionId: string,
+  session: ManagedAcpSession,
   advertised: readonly AcpConfigOption[],
   configId: string,
   value: string,
@@ -407,11 +466,15 @@ async function applyConfigOption(
   }
   if (value === option.currentValue) return value
   try {
-    await connection.agent.request(methods.agent.session.setConfigOption, {
-      sessionId,
+    const applied = await connection.agent.request(methods.agent.session.setConfigOption, {
+      sessionId: session.sessionId,
       configId,
       value,
     })
+    if (Array.isArray(applied.configOptions)) {
+      session.response.configOptions = applied.configOptions
+      observeAcpSessionModelCatalog(session)
+    }
     return value
   } catch {
     // Fall back to the agent's current value; one rejected option must not fail
@@ -430,20 +493,23 @@ async function applyConfigOptions(
   session: ManagedAcpSession,
   desired: Record<string, string> | undefined,
   applied: Readonly<Record<string, string>> = {},
+  omitConfigId?: string,
 ): Promise<Record<string, string>> {
   const next = { ...applied }
   if (!desired) return next
   const advertised = configOptionsFrom(session.response)
   if (advertised.length === 0) return next
   for (const [configId, value] of Object.entries(desired)) {
-    if (applied[configId] === value) continue
-    const inEffect = await applyConfigOption(
-      connection,
-      session.sessionId,
-      advertised,
-      configId,
-      value,
+    if (configId === omitConfigId) continue
+    const option = advertised.find((entry) => entry.configId === configId)
+    // An explicit per-turn model may have superseded a previously applied
+    // stored model. Only reuse that memo when the adapter still agrees.
+    if (
+      applied[configId] === value &&
+      (option?.category !== 'model' || option.currentValue === value)
     )
+      continue
+    const inEffect = await applyConfigOption(connection, session, advertised, configId, value)
     if (inEffect !== undefined) next[configId] = inEffect
   }
   return next
@@ -492,44 +558,18 @@ export function willSandboxAcpAgent(sandbox: AcpAgentSandboxConfig | undefined):
  * under Copse's sandbox on this machine: Claude Code flag settings whose hook
  * refuses its `dangerouslyDisableSandbox` escape with an explanation, since
  * Copse's sandbox wraps the whole process and the escape cannot lift it
- * (#4146, `acp-claude-sandbox-escape.ts`). `bridgeMounted` says whether this
- * session offered Copse's native-tool bridge, which the refusal points to.
+ * (#4146, `acp-claude-sandbox-escape.ts`). `bridgeServer` is the server name
+ * this session offered Copse's native-tool bridge under, which the refusal
+ * points to, or null when it offered none.
  */
 export function acpSessionMeta(
   config: Pick<AcpAgentSpawnConfig, 'command' | 'args' | 'sandbox' | 'executionMode'>,
-  opts: { remote: boolean; bridgeMounted: boolean },
+  opts: { remote: boolean; bridgeServer: string | null },
 ): ReturnType<typeof claudeSandboxEscapeSessionMeta> | undefined {
   if (opts.remote || config.executionMode === 'agent') return undefined
   if (!config.sandbox || !willSandboxAcpAgent(config.sandbox)) return undefined
   if (!isClaudeAcpAgent(config)) return undefined
-  return claudeSandboxEscapeSessionMeta(opts.bridgeMounted)
-}
-
-const ACP_STDERR_TAIL_LIMIT = 8_000
-
-function appendStderrTail(current: string, text: string): string {
-  const next = current + text
-  return next.length <= ACP_STDERR_TAIL_LIMIT ? next : next.slice(-ACP_STDERR_TAIL_LIMIT)
-}
-
-function acpProcessExitError(
-  command: string,
-  code: number | null,
-  signal: NodeJS.Signals | null,
-  stderr: string,
-): Error {
-  const reason = signal ? `signal ${signal}` : `code ${code === null ? 'unknown' : String(code)}`
-  const detail = stderr.trim()
-  return new Error(
-    `The coding agent "${command}" exited with ${reason}${detail ? `. Its error output: ${detail}` : ''}`,
-  )
-}
-
-function acpProcessSpawnError(command: string, err: Error, stderr: string): Error {
-  const detail = stderr.trim()
-  return new Error(
-    `The coding agent "${command}" failed to start: ${err.message}${detail ? `. Its error output: ${detail}` : ''}`,
-  )
+  return claudeSandboxEscapeSessionMeta(opts.bridgeServer)
 }
 
 /** The SDK can observe the request-pipe closure before the child exit event. */
@@ -575,6 +615,25 @@ function waitForAcpChildExit(
   })
 }
 
+/**
+ * The agent's executable as the sandboxed wrapper shell will find it on `env`'s
+ * PATH, for the overlay's read-only `executables` grant, which decides what of
+ * it and its symlink target may be read. `env` has been through
+ * `withSandboxShellPath`, so only absolute entries remain, as for the wrapper.
+ * Found by reading the filesystem: this runs before the sandbox exists, so
+ * running a lookup program from the agent's PATH (an entry inside the
+ * workspace can supply one) would run it unconfined. Empty when it does not
+ * resolve: the spawn then fails as before, naming the command.
+ */
+async function agentExecutables(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<string[]> {
+  const found = await findExecutableOnPath(command, env['PATH'] ?? '/usr/bin:/bin', cwd)
+  return found ? [found] : []
+}
+
 export async function spawnAcpAgentProcess(
   config: AcpAgentSpawnConfig,
   options: {
@@ -600,10 +659,21 @@ export async function spawnAcpAgentProcess(
   if (config.sandbox && willSandboxAcpAgent(config.sandbox)) {
     // The agent runs git with the user's config; pick up its current includes.
     await refreshGitConfigIncludeReadPaths()
+    const executables = await perfSpan('ttft:acp-agent-executable', () =>
+      agentExecutables(config.command, withSandboxShellPath(env), config.cwd),
+    )
+    const allowLocalhost = options.allowLocalhost ?? Boolean(config.nativeBridge)
     const overlay = acpAgentSandboxOverlay(config.cwd, config.sandbox, {
-      allowLocalhost: options.allowLocalhost ?? Boolean(config.nativeBridge),
+      executables,
+      allowLocalhost,
+      // The bridge is offered over a stdio relay to an agent without http MCP;
+      // which one is only known after `initialize`, so grant the relay with it.
+      ...(allowLocalhost ? { nativeToolRelay: { scriptPath: acpBridgeRelayScriptPath() } } : {}),
       ...(config.readonlyCheckout ? { readonlyCheckout: true } : {}),
       ...(config.stateDir ? { stateDirs: [config.stateDir] } : {}),
+      // Explicit even in-process (the host-fallback path and probes): the
+      // ambient run may be missing or belong to another chain.
+      chatReadRoots: config.chatReadRoots ?? [],
     })
     // ASRT's proxies consult the GLOBAL config per connection — the overlay's
     // network block only wires restriction up. Widen the global allowlist for
@@ -616,14 +686,14 @@ export async function spawnAcpAgentProcess(
     })
     try {
       const command = formatArgvForShell(config.command, config.args ?? [])
-      const { argv } = await SandboxManager.wrapWithSandboxArgv(
-        command,
-        shellForSandboxWrap(),
-        overlay,
+      // ASRT bakes this in as the agent's TMPDIR; the spawn env names the same
+      // directory in every other temp variable (#4149).
+      const tmpDir = sandboxTmpDirFor(overlay, ensureWorkspaceTmpDir())
+      const { argv } = await withSandboxWrapTmpDir(tmpDir, () =>
+        SandboxManager.wrapWithSandboxArgv(command, shellForSandboxWrap(), overlay),
       )
       const file = argv[0]
       if (!file) throw new Error('sandbox wrap produced empty argv')
-      const tmpDir = ensureWorkspaceTmpDir()
       const child = spawn(resolveSandboxShellExecutable(file), argv.slice(1), {
         cwd: config.cwd,
         env: withSandboxShellPath(withSandboxTmpEnv(env, tmpDir)),
@@ -762,8 +832,9 @@ export async function settleAcpChildShutdowns(): Promise<void> {
  * per-tool allow/ask/block policies cannot be enforced. Their registered tools
  * are exposed through Copse's authenticated HTTP bridge instead.
  *
- * ACP agents that cannot mount that bridge receive no configured MCP servers.
- * This closed fallback is intentional: ACP has no host-side per-call callback
+ * An agent without http MCP mounts the same bridge through its stdio relay
+ * (`acp-bridge-stdio-relay.ts`), so it reaches these tools the same way. Raw
+ * server configs are never forwarded: ACP has no host-side per-call callback
  * for a server the agent mounts itself.
  */
 export function toAcpMcpServers(
@@ -818,6 +889,11 @@ class AcpUpdateQueue {
     reject: (reason: unknown) => void
   } | null = null
   private failure: Error | null = null
+
+  /** Includes an update already handed to the pump's not-yet-resumed waiter. */
+  hasPendingUpdates(): boolean {
+    return this.pending.length > 0 || (this.failure === null && this.waiter === null)
+  }
 
   enqueue(update: SessionUpdate): void {
     if (this.failure !== null) return
@@ -879,6 +955,10 @@ export interface OpenAcpSession {
   promptImage: boolean
   /** The agent's current slash-command registry, refreshed by session updates. */
   availableCommands: AvailableCommand[]
+  /** What the agent has said about a tool call's identity so far (`AcpToolCallObservations`). */
+  toolCallIdentities: (toolCallId: string) => readonly AcpToolIdentity[]
+  /** The server name this session mounted Copse's native-tool bridge under, or null. */
+  bridgeServerName: string | null
   /** Mutable ACP-owned metadata for the live session. */
   sessionInfo: { title?: string; updatedAt?: string }
   /** True when this connection restored a prior ACP session rather than creating one. */
@@ -895,8 +975,8 @@ export interface OpenAcpSession {
    * replaced: it was restored from one that did, or has been prompted.
    */
   hasHistory: boolean
-  /** Last model applied via `session/set_config_option` (avoid re-sending). */
-  appliedModel: string | undefined
+  /** Last stale-model notice delivered while a selected model is absent. */
+  lastStaleModelNotice: string | undefined
   /**
    * The config-option selections this session should run with, keyed by
    * `configId`. Seeded from the spawn config and refreshed by the session pool
@@ -943,6 +1023,7 @@ export interface OpenAcpSession {
    * transport that captures no stderr (the in-process test transports).
    */
   resourceFault: () => AcpAgentResourceFault | null
+  /** Close the connection and stop the agent. A failed stop can be retried. */
   dispose: () => Promise<void>
 }
 
@@ -971,6 +1052,7 @@ export function refreshAcpSessionState(
       return
     case 'config_option_update':
       open.session.response.configOptions = update.configOptions
+      observeAcpSessionModelCatalog(open.session)
       return
     case 'session_info_update':
       if (update.title !== undefined) {
@@ -1003,75 +1085,6 @@ export type AcpTransportFactory = (
   signal?: AbortSignal,
 ) => Promise<AcpTransport>
 
-function acpChildStdoutStream(
-  child: ChildProcess,
-  command: string,
-  stderrTail: () => string,
-): ReadableStream<Uint8Array> {
-  const stdout = child.stdout
-  if (!stdout) throw new Error('The coding agent started without a way to read its output')
-  let cancelRead = (): void => {
-    void shutdownAcpChild(child)
-  }
-  return new ReadableStream<Uint8Array>({
-    start(controller): void {
-      let settled = false
-      const cleanup = (): void => {
-        stdout.off('data', onData)
-        stdout.off('error', onStdoutError)
-        child.off('error', onChildError)
-        child.off('close', onChildClose)
-      }
-      const settle = (fn: () => void): void => {
-        if (settled) return
-        settled = true
-        cleanup()
-        fn()
-      }
-      const onData = (chunk: Buffer): void => {
-        controller.enqueue(new Uint8Array(chunk))
-      }
-      const onStdoutError = (err: Error): void => {
-        settle(() => {
-          controller.error(err)
-        })
-      }
-      const onChildError = (err: Error): void => {
-        settle(() => {
-          controller.error(acpProcessSpawnError(command, err, stderrTail()))
-        })
-      }
-      const onChildClose = (code: number | null, signal: NodeJS.Signals | null): void => {
-        if (code === 0 && signal === null) {
-          settle(() => {
-            controller.close()
-          })
-        } else {
-          settle(() => {
-            controller.error(acpProcessExitError(command, code, signal, stderrTail()))
-          })
-        }
-      }
-      // Closing the connection cancels this read; that is a dispose, not a
-      // fault, so the agent gets to exit on its own first.
-      cancelRead = (): void => {
-        if (!settled) {
-          settled = true
-          cleanup()
-        }
-        void shutdownAcpChild(child)
-      }
-      stdout.on('data', onData)
-      stdout.on('error', onStdoutError)
-      child.once('error', onChildError)
-      child.once('close', onChildClose)
-    },
-    cancel(): void {
-      cancelRead()
-    },
-  })
-}
-
 function captureAcpChildStderr(
   child: ChildProcess,
   command: string,
@@ -1087,7 +1100,7 @@ function captureAcpChildStderr(
     // descriptor exhaustion, not on every fresh ACP transport.
     limitLabel: localOpenFileLimitLabel,
     onText: (text) => {
-      tail = appendStderrTail(tail, text)
+      tail = appendAcpStderrTail(tail, text)
     },
   })
   return { tail: () => tail, resourceFault: faults.current }
@@ -1105,26 +1118,26 @@ async function spawnTransport(
     throw new Error('A read-only checkout cannot run a coding agent on a remote host')
   }
   if (sshTarget) return spawnRemoteAcpTransport(config, sshTarget, signal)
+  // In Copse's worker on an SSH host the agent is found, or installed, as the
+  // app finds it there over SSH, and starts on the PATH that sees it.
+  const hostPath = await hostAgentPath(config.command, signal)
+  if (hostPath !== undefined) config = { ...config, env: { ...config.env, PATH: hostPath } }
   let child: ChildProcess
   if (config.sandbox && willSandboxAcpAgent(config.sandbox)) {
-    try {
-      child = await spawnSandboxedAcpSessionHost(config)
-    } catch (err) {
-      // Preserve containment if the standalone host cannot start. This is the
-      // pre-phase-5 path: it widens the main process's ASRT network singleton,
-      // so the overlap gate remains necessary as a bounded fallback.
-      console.warn(
-        `[acp-session-host] isolated host unavailable, falling back in-process (this widens the global network scope): ${err instanceof Error ? err.message : String(err)}`,
-      )
-      child = await spawnAcpAgentProcess(config)
-    }
+    // A host failure cannot fall back into main: that would give all existing
+    // contained commands the agent's public-domain allowlist for its lifetime.
+    child = await spawnSandboxedAcpSessionHost(config)
   } else {
     child = await spawnAcpAgentProcess(config)
   }
   if (!child.stdin) throw new Error('The coding agent started without a way to receive input')
   const stderr = captureAcpChildStderr(child, config.command)
   const writable = nodeWritableStream(child.stdin)
-  const readable = acpChildStdoutStream(child, config.command, stderr.tail)
+  // Closing the connection cancels this read; that is a dispose, not a fault,
+  // so the agent gets to exit on its own first.
+  const readable = acpChildStdoutStream(child, config.command, stderr.tail, () => {
+    void shutdownAcpChild(child)
+  })
   return {
     stream: ndJsonStream(writable, readable),
     dispose: () => shutdownAcpChild(child),
@@ -1184,33 +1197,29 @@ export function endsSelfStartedTurn(update: SessionUpdate): boolean {
  * the turn finished. One that does not is disposed, so it can neither keep
  * working unseen nor write into the next prompt's turn once that turn clears
  * the suppression. Returns false when there is no self-started turn to stop.
+ * `reason` is what the lease reports to the bridge: send-now ends the turn but,
+ * unlike Stop, keeps same-task approvals (hooks plan decision 4).
  */
 export function cancelAgentInitiatedTurn(
   open: OpenAcpSession,
   cancelGraceMs: number = ACP_CANCEL_GRACE_MS,
+  reason: AcpTurnEndReason = 'stopped',
 ): boolean {
   if (open.turnStop !== null || !open.agentInitiated?.isActive()) return false
   open.suppressChunks = true
   void open.connection.agent.notify('session/cancel', { sessionId: open.session.sessionId })
-  open.agentInitiated.end()
+  open.agentInitiated.end(reason)
   if (!open.agentInitiatedCancel) {
-    let acknowledge = (): void => {}
-    const acknowledged = new Promise<'acknowledged'>((resolve) => {
-      acknowledge = (): void => {
-        resolve('acknowledged')
-      }
-    })
-    let graceTimer: ReturnType<typeof setTimeout> | undefined
-    const graceExpired = new Promise<'grace-expired'>((resolve) => {
-      graceTimer = setTimeout(() => {
-        resolve('grace-expired')
-      }, cancelGraceMs)
-    })
-    const settled = Promise.race([acknowledged, graceExpired]).then(async (outcome) => {
-      clearTimeout(graceTimer)
-      if (outcome === 'grace-expired') await open.dispose()
-      delete open.agentInitiatedCancel
-    })
+    const acknowledged = Promise.withResolvers<'acknowledged'>()
+    const acknowledge = (): void => {
+      acknowledged.resolve('acknowledged')
+    }
+    const settled = withTimeout(acknowledged.promise, cancelGraceMs, () => 'grace-expired').then(
+      async (outcome) => {
+        if (outcome === 'grace-expired') await open.dispose()
+        delete open.agentInitiatedCancel
+      },
+    )
     open.agentInitiatedCancel = { settled, acknowledge }
   }
   return true
@@ -1232,6 +1241,12 @@ function startAcpUpdatePump(open: OpenAcpSession): void {
       // A stopped self-started turn is acknowledged by the agent ending it.
       if (open.agentInitiatedCancel && endsSelfStartedTurn(update)) {
         open.agentInitiatedCancel.acknowledge()
+        // The stopped turn is over, so what comes next is new: show it, and let
+        // a later self-start take the lease again so Stop and quit still reach it.
+        if (open.turnStop === null) {
+          open.suppressChunks = false
+          continue
+        }
       }
       if (open.suppressChunks) continue
       if (open.turnStop === null && open.agentInitiated) {
@@ -1248,9 +1263,27 @@ function startAcpUpdatePump(open: OpenAcpSession): void {
         ) {
           cancelApprovalsForAcpToolCall(update.toolCallId)
         }
+        if (
+          open.bridgeServerName !== null &&
+          isAcpBridgeStartupFailure(update, open.bridgeServerName) &&
+          open.handlers.current?.onBridgeStartupFailure?.() === true
+        ) {
+          continue
+        }
         for (const chunk of sessionUpdateToStreamChunks(update)) {
           open.handlers.current?.onChunk(chunk)
         }
+        const missingTool =
+          open.bridgeServerName === null
+            ? null
+            : acpBridgeToolMissing(
+                update,
+                update.sessionUpdate === 'tool_call_update'
+                  ? open.toolCallIdentities(update.toolCallId)
+                  : [],
+                open.bridgeServerName,
+              )
+        if (missingTool !== null) open.handlers.current?.onBridgeToolMissing?.(missingTool)
       } catch {
         // A sink failure must not kill the pump: turn-stop routing (and every
         // future turn on this session) depends on the loop staying alive.
@@ -1296,17 +1329,19 @@ export async function openAcpSession(
   const stream = tapAcpWireStream(transport.stream, trace)
 
   let activeUpdates: { sessionId: string; queue: AcpUpdateQueue } | null = null
-  const pendingUpdates = new Map<string, SessionUpdate[]>()
+  const pendingUpdates = new AcpStartupBuffer()
   const observedToolCalls = new AcpToolCallObservations()
 
   const enqueueUpdate = (sessionId: string, update: SessionUpdate): void => {
-    if (activeUpdates?.sessionId === sessionId) {
-      activeUpdates.queue.enqueue(update)
+    if (disposed) return
+    if (activeUpdates) {
+      // This connection owns one session. Unmatched notifications have no
+      // future consumer once startup has selected it.
+      if (activeUpdates.sessionId === sessionId) activeUpdates.queue.enqueue(update)
       return
     }
-    const pending = pendingUpdates.get(sessionId) ?? []
-    pending.push(update)
-    pendingUpdates.set(sessionId, pending)
+    const overflow = pendingUpdates.enqueue(sessionId, update)
+    if (overflow) failStartup(overflow)
   }
 
   // Client terminals run on this machine (#623): never offered to an agent on
@@ -1403,10 +1438,19 @@ export async function openAcpSession(
   let disposal: Promise<void> | null = null
   const dispose = (): Promise<void> => {
     if (disposal) return disposal
-    disposed = true
-    terminals?.dispose()
-    connection.close()
-    disposal = Promise.resolve(transport.dispose())
+    if (!disposed) {
+      disposed = true
+      pendingUpdates.clear()
+      terminals?.dispose()
+      connection.close()
+    }
+    // Share a finished or in-flight transport shutdown, but not a failed one:
+    // the agent may still be alive, so the next dispose asks the transport
+    // again instead of replaying the first failure for the session's lifetime.
+    disposal = Promise.resolve(transport.dispose()).catch((error: unknown) => {
+      disposal = null
+      throw error
+    })
     return disposal
   }
 
@@ -1449,32 +1493,29 @@ export async function openAcpSession(
     const promptImage = initResponse.agentCapabilities?.promptCapabilities?.image === true
     const mcpServers = toAcpMcpServers(config.mcpServers ?? [], mcpCapabilities)
     // Copse's own tools ride the same channel as forwarded servers: an http
-    // MCP endpoint the agent mounts itself (#602 tier 2). http-capable only —
-    // agents without the capability simply don't get the bridge this session.
+    // MCP endpoint the agent mounts itself (#602 tier 2). An agent without the
+    // http capability mounts the same bridge through a stdio relay instead,
+    // which every ACP agent must support (`acp-bridge-stdio-relay.ts`).
     // Never to a remote (ACP-over-SSH) agent: the URL names this machine's
     // loopback, and the bearer token must not leave it (the pool already skips
     // starting a bridge for one; this keeps a caller-supplied bridge local too).
     const remote = spawnConfigSshTarget(config) !== null
-    let bridgeMounted = false
+    let bridgeServer: string | null = null
     if (config.nativeBridge && remote) {
       console.warn('[acp-bridge] native tools are not offered to an agent running on an SSH host')
     } else if (config.nativeBridge && mcpCapabilities?.http === true) {
-      bridgeMounted = true
+      bridgeServer = config.nativeBridge.serverName
       mcpServers.push({
         type: 'http',
-        name: BRIDGE_MCP_SERVER_NAME,
+        name: bridgeServer,
         url: config.nativeBridge.url,
         headers: [{ name: 'Authorization', value: `Bearer ${config.nativeBridge.token}` }],
       })
     } else if (config.nativeBridge) {
-      // The bridge started but this agent cannot mount an http MCP server, so
-      // none of Copse's native tools reach it. Silence here reads downstream as
-      // "the agent chose not to use the tool", which is a different bug.
-      console.warn(
-        '[acp-bridge] agent does not advertise MCP-over-http capability; native tools were not offered this session',
-      )
+      bridgeServer = config.nativeBridge.serverName
+      mcpServers.push(acpBridgeStdioServer(config.nativeBridge))
     }
-    const sessionMeta = acpSessionMeta(config, { remote, bridgeMounted })
+    const sessionMeta = acpSessionMeta(config, { remote, bridgeServer })
     const canLoad = initResponse.agentCapabilities?.loadSession === true
     let session: ManagedAcpSession | null = null
     let restoredBy: AcpReattachMethod | null = null
@@ -1498,6 +1539,7 @@ export async function openAcpSession(
             )
             session = { sessionId, response }
           } else {
+            pendingUpdates.beginReplay(sessionId)
             const response: LoadSessionResponse = await perfSpan('ttft:acp-session-load', () =>
               connection.agent.request(methods.agent.session.load, {
                 sessionId,
@@ -1506,13 +1548,9 @@ export async function openAcpSession(
                 ...(sessionMeta ? { _meta: sessionMeta } : {}),
               }),
             )
-            // The agent replays the conversation before answering. Copse's own
-            // transcript already shows it, so drop the replay rather than let
-            // the update pump render the thread a second time — but only after
-            // it proved the agent found the conversation it was asked for.
-            const replay = splitLoadReplay(pendingUpdates.get(sessionId) ?? [])
-            pendingUpdates.set(sessionId, replay.keep)
-            if (carryOver.hasHistory && !replay.foundConversation) {
+            // Replay payloads were discarded as they arrived; keep only the
+            // evidence that the agent actually found the user's conversation.
+            if (carryOver.hasHistory && !pendingUpdates.replayFoundConversation()) {
               carryOverFailure = 'history-missing'
               continue
             }
@@ -1522,23 +1560,23 @@ export async function openAcpSession(
           carryOverFailure = null
           break
         } catch (err) {
+          const startupError = failedStartup()
+          if (startupError) throw startupError
+          pendingUpdates.clear()
           // A session can expire while its client is disconnected. Try the next
           // method, then fall back to a fresh session below; the caller replays
           // Copse's transcript into it once.
           // The agent's message usually names the session; session IDs stay
           // out of logs (docs/plans/acp-session-continuity.md).
           carryOverFailure = 'rejected'
-          const reason = (err instanceof Error ? err.message : String(err)).replaceAll(
-            sessionId,
-            '<session>',
-          )
+          const reason = errorMessage(err).replaceAll(sessionId, '<session>')
           console.warn(
             `[acp] session/${method} was refused; ${attempts.at(-1) === method ? 'starting a new session' : 'trying the next method'}: ${reason}`,
           )
         }
       }
       // A failed load may have queued a replay nobody will read.
-      if (!session) pendingUpdates.delete(carryOver.sessionId)
+      if (!session) pendingUpdates.clear()
     }
     if (!session) {
       const response = await perfSpan('ttft:acp-session-new', () =>
@@ -1551,8 +1589,7 @@ export async function openAcpSession(
       session = { sessionId: response.sessionId, response }
     }
     const updates = new AcpUpdateQueue()
-    for (const update of pendingUpdates.get(session.sessionId) ?? []) updates.enqueue(update)
-    pendingUpdates.clear()
+    for (const update of pendingUpdates.take(session.sessionId)) updates.enqueue(update)
     activeUpdates = { sessionId: session.sessionId, queue: updates }
     // Relax/tighten the agent's own permission prompting for the whole session
     // (issue #607) — e.g. a sandboxed Claude preset runs in `acceptEdits` since
@@ -1569,6 +1606,7 @@ export async function openAcpSession(
     // other selector it advertises) is applied the same way, before the first
     // prompt. Unlike the mode this is not baked into the session fingerprint —
     // a later change re-applies live at the start of the next turn.
+    observeAcpSessionModelCatalog(session)
     const appliedConfigOptions = await perfSpan('ttft:acp-session-config', () =>
       applyConfigOptions(
         connection,
@@ -1577,6 +1615,7 @@ export async function openAcpSession(
       ),
     )
 
+    const openedSessionId = session.sessionId
     const open: OpenAcpSession = {
       session,
       connection,
@@ -1587,12 +1626,14 @@ export async function openAcpSession(
       canLoad,
       promptImage,
       availableCommands: [],
+      toolCallIdentities: (toolCallId) => observedToolCalls.get(openedSessionId, toolCallId),
+      bridgeServerName: bridgeServer,
       sessionInfo: {},
       resumed: restoredBy !== null,
       restoredBy,
       carryOverFailure,
       hasHistory: restoredBy !== null && carryOver?.hasHistory === true,
-      appliedModel: undefined,
+      lastStaleModelNotice: undefined,
       desiredConfigOptions: agentOptions ? agentOptions.configOptions : config.configOptions,
       appliedConfigOptions,
       suppressChunks: false,
@@ -1647,16 +1688,25 @@ export function toAcpPromptBlocks(prompt: string | ContentBlock[]): ContentBlock
   return typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt
 }
 
+function requestedModelNotApplied(model: string): Error {
+  return new Error(
+    `This coding agent could not switch to the selected model (${model}). No prompt was sent. Retry or select another model.`,
+  )
+}
+
 /** What a caller of {@link runAcpSessionPrompt} opts into beyond the turn itself. */
 export interface AcpSessionPromptOptions {
   /**
    * Receives {@link acpStaleModelNotice} when the per-turn model is one the
-   * agent no longer offers, once per session for that model. The notice is
+   * agent no longer offers. Do not repeat the same notice on consecutive turns.
+   * The notice is
    * copy for the person reading the thread, so only a user-facing turn asks
    * for it: a caller that uses the turn's text as data (the advisor, whose
    * advice is a tool result) leaves this unset and the notice is never sent.
    */
   onStaleModel?: (notice: string) => void
+  /** The same configured adapter previously advertised this model in a live session. */
+  previouslyAdvertisedModel?: boolean
 }
 
 /**
@@ -1692,10 +1742,8 @@ export async function runAcpSessionPrompt(
   // Resolves only once the user has aborted AND the agent has failed to settle
   // its prompt within the grace window — our cue to stop waiting on a stuck
   // agent rather than hang the turn forever.
-  let onGraceExpired: (value: 'grace-expired') => void = () => {}
-  const graceExpired = new Promise<'grace-expired'>((resolve) => {
-    onGraceExpired = resolve
-  })
+  const { promise: graceExpired, resolve: onGraceExpired } =
+    Promise.withResolvers<'grace-expired'>()
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   let promptSent = false
   const cancel = (): void => {
@@ -1714,10 +1762,8 @@ export async function runAcpSessionPrompt(
   // stop. Install BEFORE wiring the abort path so an already-aborted signal
   // re-suppresses.
   open.suppressChunks = false
-  let settleStop!: NonNullable<OpenAcpSession['turnStop']>
-  const stopped = new Promise<AcpTurnStop>((resolve, reject) => {
-    settleStop = { resolve, reject }
-  })
+  const { promise: stopped, resolve, reject } = Promise.withResolvers<AcpTurnStop>()
+  const settleStop: NonNullable<OpenAcpSession['turnStop']> = { resolve, reject }
   // The grace-expired path abandons `stopped`; swallow its late rejection (the
   // disposed connection rejects the in-flight prompt) so it never surfaces as
   // an unhandled rejection.
@@ -1728,46 +1774,69 @@ export async function runAcpSessionPrompt(
   else signal?.addEventListener('abort', cancel, { once: true })
 
   try {
-    if (!signal?.aborted && model && model !== open.appliedModel) {
-      const selector = modelSelectorFrom(session.response)
-      // Only switch when the value is a model the agent still offers and it
-      // isn't already current. A stale/removed value (e.g. after an agent
-      // version bump) is skipped, with a notice for a caller that asked for
-      // one, and a rejected set is swallowed, so a bad model selection
-      // degrades to the agent's default instead of failing the whole turn.
-      const isKnown = selector?.choices.some((choice) => choice.value === model) ?? false
-      if (selector && isKnown && model !== selector.currentValue) {
+    const selector = model ? modelSelectorFrom(session.response) : null
+    const selectedModelOffered =
+      Boolean(model) && (selector?.choices.some((choice) => choice.value === model) ?? false)
+    if (!signal?.aborted && model && selector && selectedModelOffered) {
+      // The adapter can change the live selector between turns. Compare
+      // against its current value, never a memo of what Copse last requested.
+      if (model !== selector.currentValue) {
         try {
           const applied = await connection.agent.request(methods.agent.session.setConfigOption, {
             sessionId: session.sessionId,
             configId: selector.configId,
             value: model,
           })
-          open.appliedModel = model
-          // ACP has the agent echo its full, updated option set. Keep
-          // `response` current, as a `config_option_update` would, so a later
-          // stale-model notice names the model this session is really on.
-          if (Array.isArray(applied.configOptions)) {
+          // The agent's echoed option set, like an unsolicited update, is
+          // the source of truth. An acknowledgement alone is not a switch.
+          if (Array.isArray(applied.configOptions))
             session.response.configOptions = applied.configOptions
-          }
-        } catch {
-          // Fall back to the agent's current model for this turn.
+          observeAcpSessionModelCatalog(session)
+        } catch (error) {
+          if (signal?.aborted) return { stopReason: 'cancelled' }
+          if (open.isClosed()) throw error
+          throw requestedModelNotApplied(model)
         }
-      } else {
-        if (selector && !isKnown) options.onStaleModel?.(acpStaleModelNotice(selector, model))
-        open.appliedModel = model
       }
     }
 
-    // Reasoning level and friends switch live too, so picking a new one between
-    // turns takes effect on the existing session (no respawn, no lost context).
+    // Reasoning level and friends still switch live. A generic saved config
+    // value must not undo an explicit per-turn model choice in this session.
     if (!signal?.aborted) {
+      const modelConfigId = model && selector ? selector.configId : undefined
       open.appliedConfigOptions = await applyConfigOptions(
         connection,
         session,
         open.desiredConfigOptions,
         open.appliedConfigOptions,
+        modelConfigId,
       )
+      if (!signal?.aborted && model && selector) {
+        const current = modelSelectorFrom(session.response)
+        if (selectedModelOffered && current?.currentValue !== model) {
+          throw requestedModelNotApplied(model)
+        }
+        if (!selectedModelOffered && options.onStaleModel) {
+          const notice = acpStaleModelNotice(current ?? selector, model)
+          if (notice !== open.lastStaleModelNotice) options.onStaleModel(notice)
+          open.lastStaleModelNotice = notice
+        } else {
+          open.lastStaleModelNotice = undefined
+        }
+      } else if (
+        !signal?.aborted &&
+        model &&
+        options.onStaleModel &&
+        options.previouslyAdvertisedModel
+      ) {
+        const notice =
+          `_This agent did not report its model, so Copse could not confirm **${model}**. ` +
+          'Continuing with the agent’s own model selection._\n\n'
+        if (notice !== open.lastStaleModelNotice) options.onStaleModel(notice)
+        open.lastStaleModelNotice = notice
+      } else if (!model) {
+        open.lastStaleModelNotice = undefined
+      }
     }
 
     // Stopped before (or while the model/config switch was in flight): never
@@ -1815,7 +1884,9 @@ export async function probeAcpAgent(
   if (!child.stdin) throw new Error('The coding agent started without a way to receive input')
   const stderr = captureAcpChildStderr(child, config.command)
   const writable = nodeWritableStream(child.stdin)
-  const readable = acpChildStdoutStream(child, config.command, stderr.tail)
+  const readable = acpChildStdoutStream(child, config.command, stderr.tail, () => {
+    void shutdownAcpChild(child)
+  })
   const stream = ndJsonStream(writable, readable)
   const app = client({ name: 'copse' })
     .onRequest(methods.client.fs.readTextFile, UNSUPPORTED('fs/read_text_file'))

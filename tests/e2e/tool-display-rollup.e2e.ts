@@ -6,6 +6,7 @@ import {
   E2E_SCREENSHOT_DIR,
   saveAppScreenshot,
   saveElementScreenshot,
+  parkPointer,
 } from './helpers/screenshot.ts'
 
 describe('tool call turn rollup', () => {
@@ -104,7 +105,9 @@ describe('tool call turn rollup', () => {
     // the prose answer (which ran no tools) still has a body-level one.
     await expect($$('.msg-assistant .message-body > .message-reasoning')).toBeElementsArrayOfSize(1)
 
-    const italicFont = await browser.execute(async () => {
+    // The summary is upright chrome, set in Pliant's own upright face: weight
+    // and colour set it apart, not a slant.
+    const summaryFont = await browser.execute(async () => {
       const el = document.querySelector('.tool-card-rollup > .tool-card-header .tool-name')
       if (!el) return null
       const style = getComputedStyle(el)
@@ -112,18 +115,44 @@ describe('tool call turn rollup', () => {
       return {
         style: style.fontStyle,
         hasLoadedFace: Array.from(document.fonts).some(
-          (face) => face.family === 'Pliant' && face.style === 'italic' && face.status === 'loaded',
+          (face) => face.family === 'Pliant' && face.style === 'normal' && face.status === 'loaded',
         ),
       }
     })
-    expect(italicFont).toEqual({ style: 'italic', hasLoadedFace: true })
+    expect(summaryFont).toEqual({ style: 'normal', hasLoadedFace: true })
 
     await browser.execute(() => {
       const list = document.querySelector('.messages-list')
       if (list) list.scrollTop = 0
     })
     await $('.context-wheel.has-breakdown').waitForDisplayed({ timeout: 15_000 })
-    await saveAppScreenshot('tool-display-rollup-collapsed.png')
+    await saveAppScreenshot('tool-display-rollup-collapsed.png', undefined, async () => {
+      // Capture resize can re-pin the transcript after the earlier scroll.
+      await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Tool rollup transcript is missing')
+        list.scrollTop = 0
+      })
+      await browser.waitUntil(
+        () => browser.execute(() => document.querySelector('.messages-list')?.scrollTop === 0),
+        { timeout: 5_000, timeoutMsg: 'Tool rollup capture must retain its opening prompt' },
+      )
+      const prompt = await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        const text = list?.querySelector('.msg-user .message-text')
+        if (!list || !text) throw new Error('Opening tool-rollup prompt is missing')
+        const bounds = text.getBoundingClientRect()
+        const viewport = list.getBoundingClientRect()
+        return {
+          text: text.textContent,
+          fullyVisible: bounds.top >= viewport.top && bounds.bottom <= viewport.bottom,
+        }
+      })
+      expect(prompt.fullyVisible).toBe(true)
+      expect(prompt.text).toBe(
+        'When I open settings the chat model select flickers away and takes a while to come back. Same for the usage graph buttons — they show the button with no text. If we need to delay, hide the whole button, not just the label.',
+      )
+    })
   })
 
   it('expands the run into one step per message, each with its own reasoning and tools', async () => {
@@ -171,7 +200,7 @@ describe('tool call turn rollup', () => {
       'Reading key files to diagnose the settings flicker and missing button text.',
     )
 
-    // Nesting must preserve the etched surface's inset, including the left
+    // Nesting must preserve the reasoning plate's inset, including the left
     // edge that the old flat-row rule stripped to zero.
     const reasoningLayout = await browser.execute(() => {
       const reasoning = document.querySelector<HTMLElement>(
@@ -191,6 +220,7 @@ describe('tool call turn rollup', () => {
       const textBox = text.getBoundingClientRect()
       return {
         background: style.backgroundImage,
+        backgroundColor: style.backgroundColor,
         borderWidth: style.borderLeftWidth,
         textColor: getComputedStyle(text).color,
         secondaryColor,
@@ -202,10 +232,11 @@ describe('tool call turn rollup', () => {
         textBottom: box.bottom - textBox.bottom,
       }
     })
-    expect(reasoningLayout.background).toContain('linear-gradient')
-    expect(reasoningLayout.background).toContain('radial-gradient')
-    expect(reasoningLayout.background).toContain('repeating-linear-gradient')
-    expect(reasoningLayout.borderWidth).toBe('1px')
+    // One flat raised plate: a fill, no sheen or hatch, and no outline outside
+    // increased contrast (docs/ui-taste.md).
+    expect(reasoningLayout.background).toBe('none')
+    expect(reasoningLayout.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+    expect(reasoningLayout.borderWidth).toBe('0px')
     expect(reasoningLayout.textColor).toBe(reasoningLayout.secondaryColor)
     expect(reasoningLayout.padding).toEqual(['12px', '16px', '12px', '16px'])
     expect(reasoningLayout.summaryLeft).toBeGreaterThanOrEqual(16)
@@ -254,6 +285,63 @@ describe('tool call turn rollup', () => {
     expect(iconColors.failure).toBeTruthy()
     expect(iconColors.success).not.toBe(iconColors.failure)
 
-    await saveAppScreenshot('tool-display-rollup-expanded.png')
+    await saveAppScreenshot('tool-display-rollup-expanded.png', undefined, async () => {
+      // Interaction scrolls the mixed step into view. Restore the overview
+      // after capture resize so the pinned user prompt cannot cover its header.
+      await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Tool rollup transcript is missing')
+        list.scrollTop = 0
+      })
+      await browser.waitUntil(
+        () => browser.execute(() => document.querySelector('.messages-list')?.scrollTop === 0),
+        { timeout: 5_000, timeoutMsg: 'Expanded tool rollup must retain its complete overview' },
+      )
+      await browser.execute(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                resolve()
+              })
+            }),
+          ),
+      )
+      await parkPointer()
+      const targets = await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        if (!list) throw new Error('Tool rollup transcript is missing')
+        const viewport = list.getBoundingClientRect()
+        return [
+          '.msg-user .message-text',
+          '.tool-card-rollup[data-rollup-key="run"] > .tool-card-header .tool-name',
+          '[data-step-message-id="msg-assistant-reads"] .message-reasoning[open]',
+          '.msg > .tool-card[data-status="error"]',
+        ].map((selector) => {
+          const element = list.querySelector(selector)
+          if (!element) throw new Error(`Missing expanded rollup capture target: ${selector}`)
+          const box = element.getBoundingClientRect()
+          const fullyVisible = box.top >= viewport.top && box.bottom <= viewport.bottom
+          const unobscured = [
+            [box.left + 4, box.top + 4],
+            [box.right - 4, box.top + 4],
+            [box.left + 4, box.bottom - 4],
+            [box.right - 4, box.bottom - 4],
+          ].every(([x, y]) => {
+            if (x == null || y == null) return false
+            const hit = document.elementFromPoint(x, y)
+            return hit === element || (hit != null && element.contains(hit))
+          })
+          return { selector, fullyVisible, unobscured }
+        })
+      })
+      for (const target of targets) {
+        expect(target).toEqual({
+          selector: target.selector,
+          fullyVisible: true,
+          unobscured: true,
+        })
+      }
+    })
   })
 })

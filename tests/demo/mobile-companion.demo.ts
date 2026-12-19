@@ -256,7 +256,7 @@ describe('Mobile Companion at phone width', () => {
       await browser.refresh()
       await expect($('.row-title=Polish the onboarding copy')).toBeDisplayed()
       const row = await $('.row-title=Polish the onboarding copy').parentElement()
-      await expect(row.parentElement().$('.group-heading span')).toHaveText('RECENT')
+      await expect(row.parentElement().$('.group-heading span')).toHaveText('Recent')
       await expect($('.state.needs-approval')).toBeDisplayed()
       await browser.execute(async () => {
         await document.fonts.ready
@@ -269,13 +269,109 @@ describe('Mobile Companion at phone width', () => {
         async () => {
           const updatedRow = await $('.row-title=Polish the onboarding copy').parentElement()
           return (
-            (await updatedRow.parentElement().$('.group-heading span').getText()) === 'HAS CHANGES'
+            (await updatedRow.parentElement().$('.group-heading span').getText()) === 'Has changes'
           )
         },
         { timeoutMsg: 'The next Activity poll should show completed dirty status' },
       )
       await expect($('.state.needs-approval')).toBeDisplayed()
       await screenshot('mobile-companion-activity-dirty-refreshed.png')
+    } finally {
+      await browser.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier })
+      await browser.refresh()
+    }
+  })
+
+  it('folds finished threads idle for over 30 days under Recent and keeps the fold open across polls', async () => {
+    await browser.setWindowSize(390, 844)
+    await browser.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true,
+    })
+    await browser.url('/mobile/')
+    await browser.execute(async () => {
+      await fetch('/mobile-fixture/reset')
+      localStorage.setItem('copse-mobile-token', 'visual-test-token')
+      history.replaceState({ mobileView: 'activity' }, '')
+    })
+    // Age three finished threads, plus one thread in each group that still wants
+    // the reader, at the API boundary, and count polls so the test can wait for
+    // the list to be redrawn.
+    const added: unknown = await browser.sendCommandAndGetResult(
+      'Page.addScriptToEvaluateOnNewDocument',
+      {
+        source: `
+          const originalFetch = window.fetch.bind(window)
+          window.fetch = async (...args) => {
+            const response = await originalFetch(...args)
+            if (args[0] !== '/api/activity') return response
+            const data = await response.json()
+            const aged = (id, title, group, state, days) => ({
+              projectId: 'proj-1', projectName: 'Copse', threadId: id, title, group, state,
+              detail: state === 'working'
+                ? 'Agent running · last saved activity shown below'
+                : 'Latest completed output',
+              lastSavedAt: Date.now() - days * 86400000,
+            })
+            data.rows.push(
+              aged('thread-old-1', 'Archived experiment 1', 'recent', 'finished', 45),
+              aged('thread-old-2', 'Archived experiment 2', 'recent', 'finished', 60),
+              aged('thread-old-3', 'Archived experiment 3', 'recent', 'finished', 120),
+              aged('thread-old-4', 'Old question still open', 'needs-you', 'needs-answer', 90),
+              aged('thread-old-5', 'Long backfill still running', 'working', 'working', 50),
+              aged('thread-old-6', 'Uncommitted spike', 'has-changes', 'finished', 75),
+            )
+            const root = document.documentElement
+            root.dataset.activityPolls = String(Number(root.dataset.activityPolls ?? '0') + 1)
+            return new Response(JSON.stringify(data), {
+              status: response.status, headers: response.headers,
+            })
+          }
+        `,
+      },
+    )
+    const identifier = isRecord(added) ? added['identifier'] : undefined
+    if (typeof identifier !== 'string')
+      throw new Error('Chromium did not return a script identifier')
+    const polls = async (): Promise<number> =>
+      Number((await $('html').getAttribute('data-activity-polls')) ?? '0')
+    try {
+      await browser.refresh()
+      const fold = $('.group .older[data-group="recent"]')
+      await fold.waitForExist()
+      await expect(fold).not.toHaveAttribute('open')
+      await expect(fold.$('summary')).toHaveText(expect.stringContaining('Older than 30 days'))
+      await expect(fold.$('summary .group-count')).toHaveText('3')
+      await expect($('.row-title=Document the migration')).toBeDisplayed()
+      await expect($('.row-title=Archived experiment 1')).not.toBeDisplayed()
+      // Only finished threads fold: a waiting decision, a run and uncommitted
+      // work stay in view, however old their thread is.
+      for (const title of [
+        'Old question still open',
+        'Long backfill still running',
+        'Uncommitted spike',
+      ])
+        await expect($(`.row-title=${title}`)).toBeDisplayed()
+      for (const group of ['needs-you', 'working', 'has-changes'])
+        await expect($(`.group .older[data-group="${group}"]`)).not.toExist()
+      await fold.scrollIntoView({ block: 'center' })
+      await screenshot('mobile-companion-activity-older-collapsed.png')
+
+      await fold.$('summary').click()
+      await expect(fold).toHaveAttribute('open')
+      await expect($('.row-title=Archived experiment 3')).toBeDisplayed()
+      // Two more polls guarantee at least one full redraw after the fold opened.
+      const opened = await polls()
+      await browser.waitUntil(async () => (await polls()) >= opened + 2, {
+        timeout: 10_000,
+        timeoutMsg: 'Activity did not poll again',
+      })
+      await expect(fold).toHaveAttribute('open')
+      await expect($('.row-title=Archived experiment 3')).toBeDisplayed()
+      await fold.$('summary').scrollIntoView({ block: 'start' })
+      await screenshot('mobile-companion-activity-older-expanded.png')
     } finally {
       await browser.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier })
       await browser.refresh()
@@ -655,7 +751,9 @@ describe('Mobile Companion at phone width', () => {
       })
       await browser.refresh()
       await expect($('html')).toHaveAttribute('data-theme', theme)
-      await expect($('#pair h1')).toHaveText('See what needs you.')
+      // The heading names the task; no caps eyebrow over it.
+      await expect($('#pair h1')).toHaveText('Pair this phone')
+      await expect($('#pair .eyebrow')).not.toExist()
 
       const appearance = await browser.execute(async () => {
         await document.fonts.ready
@@ -723,10 +821,13 @@ describe('Mobile Companion at phone width', () => {
       await browser.execute(async () => {
         await document.fonts.ready
       })
-      await expect($('#groups')).toHaveText(expect.stringContaining('NEEDS YOU'))
-      await expect($('#groups')).toHaveText(expect.stringContaining('WORKING'))
-      await expect($('#groups')).toHaveText(expect.stringContaining('HAS CHANGES'))
-      await expect($('#groups')).toHaveText(expect.stringContaining('RECENT'))
+      // Group labels are sentence case, like the desktop group headers, and the
+      // page heading stands without an eyebrow over it.
+      await expect($('#groups')).toHaveText(expect.stringContaining('Needs you'))
+      await expect($('#groups')).toHaveText(expect.stringContaining('Working'))
+      await expect($('#groups')).toHaveText(expect.stringContaining('Has changes'))
+      await expect($('#groups')).toHaveText(expect.stringContaining('Recent'))
+      await expect($('#activity .eyebrow')).not.toExist()
       await expect($('.state.needs-approval')).toHaveText('needs approval')
       await expect($('.state.working')).toHaveText('working')
       await expect($('.state.finished')).toHaveText('finished')
@@ -747,6 +848,19 @@ describe('Mobile Companion at phone width', () => {
       // The full thread stays one tap away for anyone who wants more context.
       await $('#inline-decision .open-thread-link').click()
       await expect($('#thread-title')).toHaveText('Review the release')
+      // The project is a quiet line under the title; roles read as words.
+      await expect($('#thread-title + .thread-project-meta')).toBeDisplayed()
+      const roles = await browser.execute(() =>
+        [...document.querySelectorAll('#messages .message-role')].map((role) => [
+          role.textContent,
+          getComputedStyle(role).textTransform,
+        ]),
+      )
+      expect(roles.length).toBeGreaterThan(0)
+      for (const [label, transform] of roles) {
+        expect(['You', 'Agent']).toContain(label)
+        expect(transform).toBe('none')
+      }
       await expect($('#messages')).toHaveText(
         expect.stringContaining('</p><img src=x onerror=alert(1)>'),
       )

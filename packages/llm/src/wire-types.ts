@@ -141,9 +141,9 @@ export interface ThreadUsage {
   /**
    * The part of `inputTokens`/`outputTokens` folded in from subagent runs (the
    * `subagentUsage` chunk). Subagent sessions record their own usage as soon as
-   * they finish, but the fold only lands once the parent loop completes, and
-   * not at all when the loop fails, so the thread-only figure subtracts this
-   * rather than the session totals. Absent on usage recorded before it existed.
+   * they finish; the fold lands before the admitted turn's terminal event,
+   * including failure and cancellation. The thread-only figure subtracts this
+   * rather than live session totals. Absent on usage recorded before it existed.
    */
   subagentInputTokens?: number
   subagentOutputTokens?: number
@@ -207,6 +207,8 @@ export type ProviderStreamChunk =
        * model; display metadata for the transcript (see `ToolCall`).
        */
       appendedReminderLengths?: number[]
+      /** The host held the call back without running it (see `ToolCall.deferred`). */
+      deferred?: true
       /** Images returned by the tool, rendered beside its transcript card. */
       images?: ToolResultImage[]
     }
@@ -266,7 +268,42 @@ export interface MalformedToolCallInfo {
 
 // ── The provider contract ────────────────────────────────────────────────────
 
+/** Aggregate assembly footprint; never contains skill names, paths, or instructions. */
+export interface PromptCatalogFootprint {
+  readonly catalogHash: string
+  readonly advertisedSkills: number
+  readonly userSkills: number
+  readonly utf8Bytes: number
+  /** User-sourced entries only, excluding the shared catalog guidance. */
+  readonly userEntryUtf8Bytes: number
+  readonly approximateTokens: number
+}
+
+/** Transport-owned cost inputs, computed from the final request body. */
+export interface LLMRequestEstimate {
+  /** Absent for opaque content such as images: reserve the catalogue window. */
+  readonly inputTokensUpperBound?: number
+  readonly maxOutputTokens?: number
+}
+
+export interface LLMRequestUsage {
+  /** Total input, including cached and newly cached tokens. */
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens?: number
+  readonly cacheCreationTokens?: number
+}
+
 export interface LLMStreamOptions {
+  /** Local diagnostics only; adapters must never serialize this into a request. */
+  readonly promptCatalog?: PromptCatalogFootprint | undefined
+  /** Awaited before each HTTP attempt by Anthropic; disables SDK-level retries.
+   * The returned receipt settles only this successfully completed attempt.
+   * Missing/partial usage, errors and cancellation must never settle a receipt.
+   * Hosts must refuse providers that do not implement this admission boundary. */
+  readonly beforeRequest?:
+    | ((request: LLMRequestEstimate) => Promise<(usage: LLMRequestUsage) => Promise<void>>)
+    | undefined
   /** Request one named function tool when the provider supports exact tool choice. */
   readonly toolChoice?: { readonly name: string } | undefined
   /**
@@ -277,10 +314,11 @@ export interface LLMStreamOptions {
   readonly compactAtTokens?: number | undefined
   /**
    * Ask the provider to minimise or skip hidden reasoning for this one call. A
-   * best-effort hint: providers with no wire control for it (Anthropic budgets,
-   * LM Studio's native SDK) ignore it, so callers must still bound the stream
-   * themselves. The agent loop sets it on the last-chance reasoning-runaway
-   * recovery turn.
+   * best-effort hint: providers with no wire control for it (Anthropic budgets)
+   * ignore it, so callers must still bound the stream themselves. LM Studio's
+   * native SDK has none either, so it sends such a call through LM Studio's
+   * OpenAI-compatible endpoint. The agent loop sets it on the last-chance
+   * reasoning-runaway recovery turn.
    */
   readonly suppressReasoning?: boolean | undefined
 }

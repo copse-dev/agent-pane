@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { isAbsolute, basename, dirname, join, resolve, sep } from 'node:path'
+import { isAbsolute, dirname, resolve, sep } from 'node:path'
 import { parse as parseShell } from 'shell-quote'
 import {
   commandName,
@@ -19,6 +19,18 @@ import {
   needsMoreThanOutsideAccess,
 } from './shell-scope.ts'
 import { inertOperandIndexes } from './inert-operands.ts'
+import {
+  SENSITIVE_BASENAMES,
+  SENSITIVE_DIR_SEGMENTS,
+  SENSITIVE_PATH_FRAGMENTS,
+  sensitiveTargetReason,
+} from './sensitive-paths.ts'
+export {
+  SENSITIVE_BASENAMES,
+  SENSITIVE_DIR_SEGMENTS,
+  SENSITIVE_PATH_FRAGMENTS,
+  sensitiveTargetReason,
+}
 import {
   READ_ONLY_GIT_SUBCOMMANDS,
   READ_ONLY_SHELL_BASENAMES,
@@ -66,10 +78,12 @@ import {
  * ({@link sensitiveTargetReason}). The whole home directory and the filesystem
  * root are therefore refused outright as targets, but a granted read of a
  * narrower directory is a real (bounded) trust decision, which is what the
- * prompt's warning says. Paths are judged as text and symlinks are not
- * resolved, so a link inside a granted directory reaches whatever it points at.
- * A seatbelt does not stop that either: the read overlay canonicalizes each
- * target with `realpath` and widens `allowRead` to the link's destination.
+ * prompt's warning says. This analyser judges command shape and path text;
+ * this analyser rejects `..` segments before lexical path normalization can
+ * erase a symlink traversal. The standing-grant ledger separately resolves
+ * read destinations before reusing a directory grant, and the per-spawn
+ * overlay rejects symlinked read targets rather than widening the sandbox to
+ * their destination.
  */
 
 /** Read-only heads beyond {@link READ_ONLY_SHELL_BASENAMES} that this shape allows. */
@@ -98,50 +112,6 @@ const WRITING_FLAGS: ReadonlyMap<string, RegExp> = new Map([
   ['tree', /^(?:-o|--output)(?:=|$)/],
   ['git', /^(?:-o|-O|--output|--exec)(?:=|$)/],
 ])
-
-/** Basenames whose contents are credentials by convention. */
-const SENSITIVE_BASENAMES: ReadonlySet<string> = new Set([
-  '.netrc',
-  '_netrc',
-  '.npmrc',
-  '.pypirc',
-  '.git-credentials',
-  '.htpasswd',
-  'shadow',
-  'master.key',
-  'secring.gpg',
-  'id_rsa',
-  'id_dsa',
-  'id_ecdsa',
-  'id_ed25519',
-])
-
-const SENSITIVE_BASENAME_PATTERNS: readonly RegExp[] = [
-  // `.env`, `.env.local`, `.env.production`, `.env*` …
-  /^\.env(?:[.*]|$)/i,
-  // Private keys and keystores in any of their usual suffixes.
-  /\.(?:pem|key|p12|pfx|jks|keystore|ppk|asc)$/i,
-  /^id_[a-z0-9]+$/i,
-  /(?:^|[.\-_])secrets?(?:[.\-_]|$)/i,
-  /(?:^|[.\-_])credentials?(?:[.\-_]|$)/i,
-]
-
-/** Directory names that hold credentials for a whole toolchain. */
-const SENSITIVE_DIR_SEGMENTS: ReadonlySet<string> = new Set([
-  '.ssh',
-  '.aws',
-  '.gnupg',
-  '.gpg',
-  '.password-store',
-  '.kube',
-  '.docker',
-  '.chef',
-  'keychains',
-  'gcloud',
-])
-
-/** Whole-path fragments where only the pairing is sensitive (`.config/gh` holds a token). */
-const SENSITIVE_PATH_FRAGMENTS: readonly string[] = ['/.config/gh/', '/.config/gcloud/']
 
 export interface ReadOutsideProjectAnalysis {
   /** True when the command is a read this module can fully account for. */
@@ -193,6 +163,11 @@ function resolveTarget(token: string, workspaceRoot: string, homeDir: string): s
   return isAbsolute(path) ? resolve(path) : resolve(workspaceRoot, path)
 }
 
+/** A kernel follows a symlink before `..`; `path.resolve` erases that evidence. */
+export function hasParentTraversalSegment(path: string): boolean {
+  return path.split(/[\\/]/u).includes('..')
+}
+
 /**
  * `~name/…` (another user's home) and `~+`/`~-` (the shell's `$PWD`/`$OLDPWD`).
  * The shell expands them; {@link resolveTarget} does not, and resolving one as a
@@ -223,41 +198,6 @@ function looksLikePath(token: string): boolean {
 
 function isInsideProject(resolved: string, workspaceRoot: string): boolean {
   return resolved === workspaceRoot || resolved.startsWith(workspaceRoot + sep)
-}
-
-/**
- * Why this target must never be covered by a blanket grant, or null when it is
- * an ordinary file. Both the token as written and its resolved path are tested,
- * so a glob (`~/.env*`) is caught even though it names no single file.
- */
-export function sensitiveTargetReason(token: string, resolved: string): string | null {
-  const lowerResolved = resolved.toLowerCase()
-  const configured = process.env['COPSE_DIR']?.trim()
-  const lanRoot = resolve(
-    configured && configured.length > 0 ? configured : join(homedir(), '.copse'),
-    'lan',
-  ).toLowerCase()
-  if (
-    lowerResolved === lanRoot ||
-    lowerResolved.startsWith(`${lanRoot}${sep}`) ||
-    lanRoot.startsWith(`${lowerResolved}${sep}`)
-  ) {
-    return `Copse LAN credentials (${token})`
-  }
-  for (const fragment of SENSITIVE_PATH_FRAGMENTS) {
-    if (lowerResolved.includes(fragment)) return `credential store (${token})`
-  }
-  for (const segment of lowerResolved.split(sep)) {
-    if (SENSITIVE_DIR_SEGMENTS.has(segment)) return `credential directory (${token})`
-  }
-  for (const name of [basename(token), basename(resolved)]) {
-    const lower = name.toLowerCase()
-    if (SENSITIVE_BASENAMES.has(lower)) return `credential file (${token})`
-    if (SENSITIVE_BASENAME_PATTERNS.some((pattern) => pattern.test(lower))) {
-      return `credential file (${token})`
-    }
-  }
-  return null
 }
 
 /**
@@ -434,6 +374,8 @@ export function analyzeReadOutsideProject(
   const targets: string[] = []
   const resolvedTargets: string[] = []
   const addTarget = (token: string, resolvedAsWritten: string): void => {
+    if (hasParentTraversalSegment(token))
+      addBlocker('parent path segment hides a symlink traversal')
     const unresolved = UNRESOLVED_TILDE.test(token)
     if (unresolved) addBlocker(`names a home directory that cannot be resolved (${token})`)
     const resolved = otherUserHomeGuess(token, homeDir) ?? resolvedAsWritten
@@ -473,7 +415,11 @@ export function analyzeReadOutsideProject(
       const target = rawArgv[0] === 'cd' ? cdTarget(argv) : null
       if (target === null) {
         addBlocker(`changes to a directory that cannot be resolved (${argv.join(' ')})`)
-      } else if (tracked) {
+      } else {
+        if (hasParentTraversalSegment(target))
+          addBlocker('parent path segment hides a symlink traversal')
+      }
+      if (target !== null && tracked) {
         base = resolveTarget(target, root, homeDir)
         baseToken = target
       }
@@ -498,6 +444,8 @@ export function analyzeReadOutsideProject(
       if (inert.has(offset + 1)) continue
       if (token.startsWith('-')) continue
       if (!looksLikePath(token) && !(tracked && base !== root)) continue
+      if (hasParentTraversalSegment(token))
+        addBlocker('parent path segment hides a symlink traversal')
       operands++
       const resolved = resolveTarget(token, tracked ? base : root, homeDir)
       if (collect || UNRESOLVED_TILDE.test(token)) addTarget(token, resolved)

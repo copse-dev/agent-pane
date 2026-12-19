@@ -8,7 +8,17 @@ import {
   seedAcpUsageUpdateFixture,
   seedStableWorkspace,
 } from './helpers/seed-config.ts'
-import { saveAppScreenshot } from './helpers/screenshot.ts'
+import { saveAppScreenshot, waitForSettledLayout } from './helpers/screenshot.ts'
+
+async function expectComposerFollowUp(): Promise<void> {
+  const changes = $('.follow-up-bubble-changes')
+  await changes.waitForDisplayed({ timeout: 15_000 })
+  await expect(changes).toBeDisplayed()
+  await expect(changes.$('.follow-up-label')).toHaveText('Changes')
+  await expect(changes.$('.follow-up-stat-add')).toHaveText('+2')
+  await expect(changes.$('.follow-up-stat-del')).toHaveText('-0')
+  await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
+}
 
 describe('ACP usage_update context wheel', () => {
   before(async () => {
@@ -49,7 +59,10 @@ describe('ACP usage_update context wheel', () => {
       /^Context 40% used, 80\.0k of 200\.0k tokens; Usage: 829 tokens/,
     )
 
-    await browser.pause(500)
+    // Agent idle, sidebar git status, and composer follow-ups settle separately.
+    // The Changes chip must settle before capturing the composer height/placeholder.
+    await expectComposerFollowUp()
+    await waitForSettledLayout('.input-footer')
     await wheel.moveTo()
     const popover = wheel.$('.context-wheel-popover')
     await expect(popover).toBeDisplayed()
@@ -63,6 +76,14 @@ describe('ACP usage_update context wheel', () => {
       $('.chat-row[data-thread-id="e2e-acp-usage-update-thread"] .chat-changes-status'),
     ).toHaveAttribute('aria-label', 'Uncommitted changes')
 
-    await saveAppScreenshot('acp-usage-update-context.png')
+    // Pinning the shell resizes it under a hovering pointer; capture only if
+    // the popover is still the one asserted above.
+    await saveAppScreenshot('acp-usage-update-context.png', undefined, async () => {
+      await expectComposerFollowUp()
+      await expect(popover).toBeDisplayed()
+      await expect(popover.$('.context-wheel-popover-header')).toHaveText(
+        'Context · 80.0k / 200.0k (40%)',
+      )
+    })
   })
 })

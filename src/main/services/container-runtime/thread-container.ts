@@ -55,11 +55,18 @@ import type {
   UnattendedRunBudgets,
 } from '@shared/types/unattended-run.ts'
 import type { ThreadContainerRecord } from '@shared/types/container-run.ts'
+import type { SubagentMessage } from '@shared/types'
 import { isRecord } from '@shared/unknown-value.ts'
 import { safeJsonParse } from '@shared/safe-json.ts'
 import { z } from 'zod'
 import { decodeWorkerPhase, type WorkerPhase } from './worker-events.ts'
 import { EgressBroker, hostLocalAliasRefusal } from './egress-broker.ts'
+import {
+  attributeUserMessages,
+  HostRunControl,
+  NOBODY_ATTENDS,
+  type RunAttendance,
+} from './run-control.ts'
 import { HostInference } from './host-inference.ts'
 import { HOST_INFERENCE_TARGET } from './host-inference-wire.ts'
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
@@ -89,7 +96,10 @@ import {
 import type { AcpAgentConfig } from '@shared/types/acp.ts'
 import { runSerialized } from '@copse/thread-store/write-queue.ts'
 import { snapshotWorkingTree } from '../git-snapshot.mts'
+import { internalGit, internalGitBundleCreate } from '../security/internal-git-exec.ts'
 import { providerEndpointUrl, type ProviderDescription } from '../providers/provider-description.ts'
+import { errorMessage } from '@shared/errors.ts'
+import { sleep } from '@copse/std/sleep.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -105,6 +115,12 @@ export const MANAGED_LABEL = 'dev.copse.managed'
 /** Identifies which worker build an image was made from; see {@link workerImageFingerprint}. */
 export const FINGERPRINT_LABEL = 'dev.copse.worker-fingerprint'
 export const RUNTIME_LABEL = 'dev.copse.runtime'
+/**
+ * Runtime ids of code mode's containers (`../code-mode/`). They carry the
+ * managed label too; a sweep takes one only once it is stopped and past its
+ * grace ({@link leftoverCodeCellRuntimes}).
+ */
+export const CODE_CELL_RUNTIME_PREFIX = 'cell-'
 export const SANDBOX_RUNTIME_PACKAGE = '@anthropic-ai/sandbox-runtime'
 
 /** What the CLI or a test asks for. */
@@ -600,21 +616,21 @@ async function originUrlOf(cwd: string): Promise<string | null> {
 }
 
 /**
- * Run git and return its stdout. Asynchronous on purpose: this runs in
- * Electron's main process, and the snapshot of a large working tree plus the
+ * Run git on the host checkout and return its trimmed stdout. Every call here
+ * is automatic plumbing on the user's checkout, run in Electron's main process
+ * with no project sandbox, so it takes the internal policy
+ * (`internalGit`): the checkout's fsmonitor, hooks and signer never run.
+ * That includes adoption's `cherry-pick`: a button press is not the
+ * `git_commit` tool's gated `user-command` profile, and the hosted import
+ * adopts without one, so the guest's commits land unsigned and hook-free.
+ * Asynchronous on purpose: the snapshot of a large working tree plus the
  * bundle of its whole history take tens of seconds — done synchronously they
  * froze the entire app until the container started (A14). stderr is captured,
  * not inherited: git's own account of a failure belongs in the thrown error,
  * where the record and the dialog can show it.
  */
-async function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, ...env },
-    maxBuffer: 64 * 1024 * 1024,
-  })
-  return stdout.trim()
+function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
+  return internalGit(cwd, args, env ? { env } : {})
 }
 
 /**
@@ -651,10 +667,7 @@ export async function writeCarryInBundle(
   await git(workspace, ['update-ref', ref, snapshot.sha])
   try {
     if (rebaseOnto) await git(workspace, ['update-ref', `${ref}-base`, rebaseOnto])
-    await git(workspace, [
-      'bundle',
-      'create',
-      bundlePath,
+    await internalGitBundleCreate(workspace, bundlePath, [
       ref,
       ...(rebaseOnto ? [`${ref}-base`] : []),
     ])
@@ -738,10 +751,7 @@ async function adoptOnce(
     } catch {
       // Nothing to abort, or the abort itself failed: the pick error is the one to report.
     }
-    throw new Error(
-      `Could not apply the run's commits: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    )
+    throw new Error(`Could not apply the run's commits: ${errorMessage(error)}`, { cause: error })
   }
   const applied: string[] = []
   for (const sha of pending)
@@ -1087,8 +1097,12 @@ export async function buildWorkerImage(options: BuildImageOptions = {}): Promise
 // Lifecycle
 // ---------------------------------------------------------------------------
 
-/** Every engine operation has a deadline, including preparation and teardown. */
-async function runEngine(
+/**
+ * Every engine operation has a deadline, including preparation and teardown.
+ * Exported for code mode's containers, which share the engines and their
+ * cleanup but not the run lifecycle (`../code-mode/`).
+ */
+export async function runEngine(
   engine: ThreadContainerEngine,
   args: string[],
   options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
@@ -1182,6 +1196,19 @@ export async function teardownRuntime(
     return outcomes.includes('removed') ? 'removed' : 'already-gone'
   }
   return engine === 'apple' ? teardownAppleRuntime(runtimeId) : teardownDockerRuntime(runtimeId)
+}
+
+/**
+ * Clean up after a run whose host process is gone (`run-host.ts`): what the
+ * runner's own `finally` would have removed, the staged copy of the user's
+ * sign-in, and the container, which the sweep leaves alone while it runs.
+ */
+export async function teardownLostRuntime(
+  runtimeId: string,
+  engine?: ThreadContainerEngine,
+): Promise<'removed' | 'already-gone' | 'failed'> {
+  removeStagedLogin(join(copseDataRoot(), 'runtimes', runtimeId))
+  return teardownRuntime(runtimeId, engine)
 }
 
 async function teardownDockerRuntime(
@@ -1341,10 +1368,68 @@ export async function listManagedVolumes(
   return out.split('\n').filter((line) => line.trim().length > 0)
 }
 
+/**
+ * How long a code-cell container may exist without running before a sweep
+ * takes it for left behind. Another process (the turn host, another app
+ * instance) may be between its `create` and its `start`, which takes at most
+ * two engine calls.
+ */
+export const CODE_CELL_SWEEP_GRACE_MS = 10 * 60_000
+
+/** A new code-cell runtime id; it carries its creation time, so a sweep can tell its age. */
+export function newCodeCellRuntimeId(): string {
+  return `${CODE_CELL_RUNTIME_PREFIX}${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+}
+
+/** When a code-cell runtime id was made, or null for one {@link newCodeCellRuntimeId} did not make. */
+export function codeCellRuntimeCreatedAt(runtimeId: string): number | null {
+  const time = /^cell-([0-9a-z]{1,11})-[0-9a-f]{6}$/.exec(runtimeId)?.[1]
+  return time === undefined ? null : parseInt(time, 36)
+}
+
+/**
+ * The code-cell containers a sweep removes: not running, and made more than
+ * {@link CODE_CELL_SWEEP_GRACE_MS} ago. Run containers are not code mode's.
+ */
+export function leftoverCodeCellRuntimes(
+  runtimes: readonly ManagedRuntime[],
+  now: number,
+): string[] {
+  return runtimes
+    .filter((runtime) => {
+      if (runtime.running || !runtime.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX)) return false
+      // An id in no form this app makes is not one that is starting.
+      const createdAt = codeCellRuntimeCreatedAt(runtime.runtimeId)
+      return createdAt === null || now - createdAt >= CODE_CELL_SWEEP_GRACE_MS
+    })
+    .map((runtime) => runtime.runtimeId)
+}
+
+/**
+ * Which managed runtimes a sweep removes: every run container or volume not
+ * running, and the code-cell containers {@link leftoverCodeCellRuntimes}
+ * takes. `running` is the runs it leaves for a later sweep.
+ */
+export function orphanedRuntimes(
+  containers: readonly ManagedRuntime[],
+  volumes: readonly string[],
+  now: number,
+): { running: string[]; candidates: string[] } {
+  const runs = containers.filter((c) => !c.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX))
+  const running = new Set(runs.filter((c) => c.running).map((c) => c.runtimeId))
+  const candidates = new Set([
+    ...[...runs.map((c) => c.runtimeId), ...volumes].filter(
+      (id) => id.length > 0 && !running.has(id) && !id.startsWith(CODE_CELL_RUNTIME_PREFIX),
+    ),
+    ...leftoverCodeCellRuntimes(containers, now),
+  ])
+  return { running: [...running], candidates: [...candidates] }
+}
+
 export interface OrphanSweep {
   /** Runtimes whose container and volume are gone now. */
   removed: string[]
-  /** Runtimes still running — another app instance's, or one this host lost and that is winding itself down. */
+  /** Runtimes still running — another app instance's or run host's, or one whose host is gone and that is winding itself down. */
   skipped: string[]
   /** Runtimes Docker would not let go of. */
   failed: string[]
@@ -1357,20 +1442,19 @@ export interface OrphanSweep {
  * the app sharing this daemon, and one this host abandoned stops on its own
  * once its link closed (decision A8) — and is swept on a later start.
  * Every engine that is up is swept: a run is on whichever engine it was
- * resolved to, and the previous session may have used the other one.
+ * resolved to, and the previous session may have used the other one. Code
+ * mode's containers go too, but only once stopped and past their grace: a
+ * sweep at start-up could otherwise remove the spare code mode is creating.
  */
 export async function sweepOrphanedRuntimes(
   engines?: readonly ThreadContainerEngine[],
 ): Promise<OrphanSweep> {
   const sweep: OrphanSweep = { removed: [], skipped: [], failed: [] }
   for (const engine of engines ?? (await reachableThreadContainerEngines())) {
-    const containers = await listManagedRuntimes(engine)
-    const volumes = await listManagedVolumes(engine)
-    const running = new Set(containers.filter((c) => c.running).map((c) => c.runtimeId))
-    const candidates = new Set(
-      [...containers.map((c) => c.runtimeId), ...volumes].filter(
-        (id) => id.length > 0 && !running.has(id),
-      ),
+    const { running, candidates } = orphanedRuntimes(
+      await listManagedRuntimes(engine),
+      await listManagedVolumes(engine),
+      Date.now(),
     )
     sweep.skipped.push(...running)
     for (const runtimeId of candidates) {
@@ -1478,7 +1562,7 @@ async function untilStarted(
       )
     }
     if (Date.now() > deadline) throw new Error('the container did not start in time')
-    await new Promise((resolveTick) => setTimeout(resolveTick, START_POLL_MS))
+    await sleep(START_POLL_MS)
   }
 }
 
@@ -1600,7 +1684,7 @@ export function waitForContainer(
       void dependencies
         .stop(name)
         .then(() => null)
-        .catch((error: unknown) => (error instanceof Error ? error.message : String(error)))
+        .catch((error: unknown) => errorMessage(error))
         .then((stopError) => {
           if (settled) return
           // Give the wait a bounded chance to observe the stop, then settle
@@ -1619,7 +1703,7 @@ export function waitForContainer(
         settle(null)
       },
       (error: unknown) => {
-        settle(`docker wait failed: ${error instanceof Error ? error.message : String(error)}`)
+        settle(`docker wait failed: ${errorMessage(error)}`)
       },
     )
   })
@@ -1666,7 +1750,7 @@ const appleContainerInspectSchema = z
 
 type AppleContainerInspect = z.infer<typeof appleContainerInspectSchema>[number]
 
-function decodeAppleInspect(inspectJson: string): AppleContainerInspect | null {
+export function decodeAppleInspect(inspectJson: string): AppleContainerInspect | null {
   return safeJsonParse(inspectJson, decodeWithSchema(appleContainerInspectSchema))?.[0] ?? null
 }
 
@@ -1682,7 +1766,7 @@ export function appleContainerStarted(inspectJson: string): boolean {
 }
 
 /** `4g` → bytes, as Apple container records `--memory`. */
-function memoryBytes(limit: string): number | null {
+export function memoryBytes(limit: string): number | null {
   const match = /^(\d+)([kmgt]?)$/i.exec(limit)
   if (!match) return null
   const exponent = ['', 'k', 'm', 'g', 't'].indexOf((match[2] ?? '').toLowerCase())
@@ -1868,9 +1952,34 @@ export interface RunThreadOptions {
   signal?: AbortSignal
   /** Host-side canary value; defaults to a random marker exported to the child env. */
   canary?: string
+  /**
+   * Who answers the guest's questions while the run goes (R5). Without it, or
+   * while nobody attends, the guest defers them.
+   */
+  attendance?: RunAttendance
+  /** What the guest's turn has come to so far, about once a second while it moves (R5). */
+  onTranscript?: (messages: SubagentMessage[]) => void
+  /**
+   * Handed the way to send the running guest a follow-up once its link
+   * exists, and `null` once it is gone (R5 step 3). The sender resolves true
+   * when the guest took it for its next turn.
+   */
+  onFollowUps?: (send: ((text: string) => Promise<boolean>) | null) => void
 }
 
 const STOPPED_BEFORE_START = 'Stopped by you before the container started'
+
+/**
+ * The transcript the guest wrote for a finished run. The guest writes it, so
+ * only the follow-ups the host sent and the guest took show as the user's.
+ */
+export function guestRunTranscript(
+  runDir: string,
+  followUpsTaken: readonly string[],
+): SubagentMessage[] {
+  const written = readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript)
+  return relocateTranscript(attributeUserMessages(written ?? [], followUpsTaken))
+}
 
 /** Provision → carry in → run → carry out → record → tear down. */
 export async function runThreadInContainer(
@@ -2061,6 +2170,7 @@ async function runThreadInContainerLeased(
   let teardown: ThreadContainerRecord['teardown']
   let cleanupError: string | null = null
   let attached: ChildProcess | null = null
+  let control: HostRunControl | null = null
   try {
     if (options.signal?.aborted) throw new Error(STOPPED_BEFORE_START)
     options.onPhase?.('running')
@@ -2104,6 +2214,23 @@ async function runThreadInContainerLeased(
         log(`[guest] ${line}`)
       },
     })
+    // The link exists once the container is attached: say who answers, and
+    // hear what the turn has come to (which is otherwise left unheard).
+    if (broker.attached()) {
+      control = new HostRunControl(
+        (payload) => {
+          broker.control(payload)
+        },
+        options.attendance ?? NOBODY_ATTENDS,
+        log,
+        options.onTranscript,
+      )
+      const host = control
+      broker.listenControl((payload) => {
+        host.receive(payload)
+      })
+      options.onFollowUps?.((text) => host.followUp(text))
+    }
     await untilStarted(engine, containerName(runtimeId), attached)
     const waited = await waitForContainer(
       containerName(runtimeId),
@@ -2115,6 +2242,8 @@ async function runThreadInContainerLeased(
     if (waited.timedOut) log('[thread-container] wall-clock budget reached; container stopped')
     if (cleanupError !== null) log(`[thread-container] cleanup problem: ${cleanupError}`)
   } finally {
+    if (control) options.onFollowUps?.(null)
+    control?.close()
     inference?.stop()
     broker.stop()
     try {
@@ -2152,10 +2281,11 @@ async function runThreadInContainerLeased(
       // The bundle stays in the run directory, so the work is recoverable —
       // but the ref the record advertises does not exist, and saying the
       // commits are back would be a lie.
-      carryOut.error = error instanceof Error ? error.message : String(error)
+      carryOut.error = errorMessage(error)
       log(`[thread-container] carry-out fetch FAILED: ${carryOut.error}`)
     }
   }
+  const followUpsTaken: readonly string[] = control?.takenFollowUps() ?? []
   const record: ThreadContainerRecord = {
     runtimeId,
     threadId: request.threadId ?? guestThreadId,
@@ -2166,9 +2296,8 @@ async function runThreadInContainerLeased(
     attestation,
     egress: broker.log(),
     result,
-    transcript: relocateTranscript(
-      readJsonFile(join(runDir, 'out', 'transcript.json'), decodeGuestTranscript) ?? [],
-    ),
+    transcript: guestRunTranscript(runDir, followUpsTaken),
+    userAttributed: true,
     carryIn: { sha: carryIn.sha, dirty: carryIn.dirty },
     carryOut,
     containerExit,

@@ -1,3 +1,4 @@
+import { clamp } from '@copse/std/clamp.ts'
 import Anthropic from '@anthropic-ai/sdk'
 import { ToolCallRequestError } from '@lmstudio/sdk'
 import OpenAI from 'openai'
@@ -176,6 +177,21 @@ export function isStrictSchemaRejectedError(err: unknown): boolean {
   return /invalid schema for function/i.test(err.message)
 }
 
+/**
+ * A 400 that refuses an object `tool_choice` (`{type: 'function', function: {name}}`).
+ * Some OpenAI-compatible servers accept only the string forms; LM Studio answers
+ * `Invalid tool_choice type: 'object'. Supported string values: none, auto, required`.
+ * The caller retries once with `'required'` over just the named tool, which
+ * forces the same call. Matched on the field name so an unrelated 400 keeps
+ * failing.
+ */
+export function isNamedToolChoiceRejectedError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const status = errorStatus(err)
+  if (status !== 400 && status !== 422) return false
+  return /tool_choice/i.test(err.message)
+}
+
 const OUTPUT_CEILING_FIELD =
   /max_tokens|max_completion_tokens|max_output_tokens|maximum output tokens/i
 
@@ -275,7 +291,7 @@ export function streamRetryDelayMs(err: unknown, attempt: number): number {
     const asNum = Number(raw)
     if (Number.isFinite(asNum) && asNum >= 0) return Math.min(120_000, asNum * 1000)
     const asDate = Date.parse(raw)
-    if (!Number.isNaN(asDate)) return Math.min(120_000, Math.max(0, asDate - Date.now()))
+    if (!Number.isNaN(asDate)) return clamp(asDate - Date.now(), 0, 120_000)
   }
   // OpenRouter's HTTP-200 SSE rate limits have no Retry-After header. The
   // ordinary 1/2/4s delays exhausted all four attempts during live PR reviews

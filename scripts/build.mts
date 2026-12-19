@@ -1,8 +1,7 @@
 import * as esbuild from 'esbuild'
+import { leakedTestScenarios } from './lib/test-scenario-markers.mts'
 import { execSync, spawnSync } from 'node:child_process'
 import {
-  accessSync,
-  cpSync,
   copyFileSync,
   mkdirSync,
   readdirSync,
@@ -11,6 +10,10 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+// Directory trees are copied with the async `cp`: Node's native recursive
+// `cpSync` fails with EACCES on Apple container's virtiofs shares, where
+// Copse Reviewer's cells build a checkout, while `cp` copies the same tree.
+import { cp } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { copyMonacoWorkers, pointHtmlAtMonacoBase } from './copy-monaco-workers.mts'
@@ -20,6 +23,9 @@ import {
   generateApiProtocol,
   serializeApiProtocol,
 } from './lib/api-protocol.mts'
+import { loadWorkerProtocol } from './lib/worker-protocol.mts'
+import { withPayloadTypes } from './lib/worker-protocol-payloads.mts'
+import { copyOptionalBinaries } from './lib/copy-optional-binaries.mts'
 import { markTreeNoindex } from './lib/noindex.mts'
 import { STANDALONE_MAIN_BUNDLES } from './main-bundles.mts'
 import { MAIN_EXTERNALS, MAIN_LOG_OVERRIDE } from './main-externals.mts'
@@ -60,12 +66,13 @@ const sharedAlias = {
  * A standalone bundle's own `external`/`alias` on top of the shared options,
  * with repo-relative alias targets made absolute for esbuild.
  */
-function standaloneOverrides(entry: string): {
+function standaloneOverrides(outfile: string): {
   external?: string[]
   alias: Record<string, string>
   logOverride?: Record<string, 'silent' | 'warning' | 'error'>
 } {
-  const bundle = STANDALONE_MAIN_BUNDLES.find((candidate) => candidate.entry === entry)
+  // By output: two bundles may share an entry (the turn host and the SSH worker).
+  const bundle = STANDALONE_MAIN_BUNDLES.find((candidate) => candidate.outfile === outfile)
   const alias = Object.fromEntries(
     Object.entries(bundle?.alias ?? {}).map(([from, to]) => [from, resolve(to)]),
   )
@@ -182,6 +189,10 @@ function resolveBuildDirty(): boolean | null {
 // apps. The `define` turns the guard into `if (false)`; `minifySyntax` is what
 // actually dead-code-eliminates that dead branch (esbuild keeps it otherwise).
 // Non-release builds keep the scenarios for dev/e2e and stay un-minified.
+// Release builds also drop whitespace: without source maps the shipped bundles
+// gain nothing from it, and it is about a quarter of their size, which keeps
+// the installed app inside its size budget (docs/releasing-macos.md). Names are
+// not mangled, so stack traces stay readable.
 const isRelease = process.env['COPSE_RELEASE'] === '1'
 const define = {
   __COPSE_TEST_SCENARIOS__: String(!isRelease),
@@ -203,6 +214,7 @@ const nodeOpts = {
   alias: sharedAlias,
   define,
   minifySyntax: isRelease,
+  minifyWhitespace: isRelease,
 }
 
 /**
@@ -216,10 +228,15 @@ const metafiles: esbuild.Metafile[] = []
 async function bundle(options: esbuild.BuildOptions): Promise<void> {
   const { metafile } = await esbuild.build({ ...options, metafile: true })
   metafiles.push(metafile)
+  if (isRelease) {
+    for (const [path, output] of Object.entries(metafile.outputs)) {
+      console.log(`[bundle-size] ${path}: ${String(output.bytes)} bytes`)
+    }
+  }
 }
 
 if (!isDemo) {
-  await buildMobileAssets()
+  await buildMobileAssets('dist/mobile', { release: isRelease })
   const bundledCursorSkills = await assertBundledCursorSkillsSnapshot()
   console.log(
     `[build] bundled Cursor skills verified @ ${bundledCursorSkills.commit.slice(0, 12)} ` +
@@ -237,7 +254,7 @@ if (!isDemo) {
       ...nodeOpts,
       entryPoints: [entry],
       outfile,
-      ...standaloneOverrides(entry),
+      ...standaloneOverrides(outfile),
     })
     assertParses(outfile)
     if (manifest) {
@@ -257,19 +274,30 @@ if (!isDemo) {
     entryPoints: ['src/preload/video-decoder.ts'],
     outfile: 'dist/preload/video-decoder.js',
   })
+  await bundle({
+    ...nodeOpts,
+    entryPoints: ['src/preload/protected-prompt.ts'],
+    outfile: 'dist/preload/protected-prompt.js',
+  })
+  await bundle({
+    ...nodeOpts,
+    entryPoints: ['src/preload/protected-confirmation.ts'],
+    outfile: 'dist/preload/protected-confirmation.js',
+  })
 }
 const browserOpts = {
   bundle: true,
   platform: 'browser' as const,
-  // Demo previews are committed to the machine-managed `demo-previews` branch and
-  // fetched by every Secret scan (`gitleaks` with `fetch-depth: 0`). Source maps
-  // there trip high-entropy secret heuristics and fail unrelated PR tips — so the
-  // demo build must not emit them.
+  // Demo previews are committed to the machine-managed `demo-previews` branch.
+  // Source maps there tripped Secret scan's high-entropy heuristics and failed
+  // unrelated PR tips when the scan walked every ref — so the demo build must not
+  // emit them.
   sourcemap: !isDemo && !isRelease,
   loader: { '.ts': 'ts', '.css': 'css', '.ttf': 'file' } as const,
   alias: sharedAlias,
   define,
   minifySyntax: isRelease,
+  minifyWhitespace: isRelease,
 }
 
 const rendererOutDir = isDemo ? 'dist/demo' : 'dist/renderer'
@@ -307,6 +335,21 @@ await bundle({
 if (!isDemo) {
   await bundle({
     ...browserOpts,
+    entryPoints: ['src/renderer/protected-prompt.ts'],
+    outfile: `${rendererOutDir}/protected-prompt.js`,
+  })
+  copyFileSync('src/renderer/protected-prompt.html', `${rendererOutDir}/protected-prompt.html`)
+  await bundle({
+    ...browserOpts,
+    entryPoints: ['src/renderer/protected-confirmation.ts'],
+    outfile: `${rendererOutDir}/protected-confirmation.js`,
+  })
+  copyFileSync(
+    'src/renderer/protected-confirmation.html',
+    `${rendererOutDir}/protected-confirmation.html`,
+  )
+  await bundle({
+    ...browserOpts,
     entryPoints: ['src/renderer/video/decoder.ts'],
     outfile: `${rendererOutDir}/video/decoder.js`,
   })
@@ -334,7 +377,7 @@ copyFileSync('assets/brand-mark.svg', `${rendererOutDir}/brand-mark.svg`)
 copyFileSync('assets/cursor-mark.svg', `${rendererOutDir}/cursor-mark.svg`)
 // Official sign-in asset: https://developers.openai.com/assets/siwc/chatgpt-logo-white.svg
 copyFileSync('assets/chatgpt-logo-white.svg', `${rendererOutDir}/chatgpt-logo-white.svg`)
-cpSync('src/renderer/icon-previews', `${rendererOutDir}/icon-previews`, { recursive: true })
+await cp('src/renderer/icon-previews', `${rendererOutDir}/icon-previews`, { recursive: true })
 
 // Monaco's ESM `vs/` tree is ~34MB of small files, and it is identical for every
 // build pinned to the same monaco-editor version. The shipped app carries its
@@ -347,13 +390,13 @@ cpSync('src/renderer/icon-previews', `${rendererOutDir}/icon-previews`, { recurs
 // packaging byte-identical.
 const monacoBaseUrl = isDemo ? (process.env['MONACO_BASE_URL'] ?? '').trim() : ''
 if (monacoBaseUrl === '') {
-  copyMonacoWorkers(rendererOutDir)
+  await copyMonacoWorkers(rendererOutDir)
 } else {
   console.log(`[build] Monaco served from ${monacoBaseUrl} — not copying the vs/ tree`)
   const indexPath = `${rendererOutDir}/index.html`
   writeFileSync(indexPath, pointHtmlAtMonacoBase(readFileSync(indexPath, 'utf8'), monacoBaseUrl))
 }
-cpSync('node_modules/vscode-material-icons/generated/icons', `${rendererOutDir}/material-icons`, {
+await cp('node_modules/vscode-material-icons/generated/icons', `${rendererOutDir}/material-icons`, {
   recursive: true,
 })
 
@@ -362,7 +405,7 @@ if (isDemo) {
   // Browser panel reads these rather than requiring a model (or reconstructing
   // a site during each static build), and the directory is independently usable
   // as a plain website at /sites/cupcakes/.
-  cpSync('src/shared/demo-sites', `${rendererOutDir}/sites`, { recursive: true })
+  await cp('src/shared/demo-sites', `${rendererOutDir}/sites`, { recursive: true })
   await writeDemoScenarioManifest(`${rendererOutDir}/scenarios.json`)
   // The demo is published under copse.dev/demo/ — as /demo/main/, /demo/release/
   // and a /demo/pr-<n>/ per open PR — so keep every page of it out of search
@@ -392,11 +435,11 @@ if (isDemo) {
   process.exit(0)
 }
 
-cpSync('assets', 'dist/assets', { recursive: true })
-cpSync('src/main/services/simulator-desktop/native', 'dist/resources/apple-simulator', {
+await cp('assets', 'dist/assets', { recursive: true })
+await cp('src/main/services/simulator-desktop/native', 'dist/resources/apple-simulator', {
   recursive: true,
 })
-cpSync('src/main/services/desktop-control/native', 'dist/resources/desktop-control', {
+await cp('src/main/services/desktop-control/native', 'dist/resources/desktop-control', {
   recursive: true,
 })
 buildProcessMemoryHelper()
@@ -405,39 +448,47 @@ buildProcessMemoryHelper()
 // committed manifest carries only channels and arity; the typed schema a
 // transport or external client codes against is regenerated here so it is
 // never stale and never a 500 KB diff.
+const apiProtocol = generateApiProtocol({ version: API_PROTOCOL_VERSION })
 mkdirSync(dirname(API_PROTOCOL_SCHEMA_BUILD_PATH), { recursive: true })
-writeFileSync(
-  API_PROTOCOL_SCHEMA_BUILD_PATH,
-  serializeApiProtocol(generateApiProtocol({ version: API_PROTOCOL_VERSION })),
-)
+writeFileSync(API_PROTOCOL_SCHEMA_BUILD_PATH, serializeApiProtocol(apiProtocol))
 console.log(`[build] wrote ${API_PROTOCOL_SCHEMA_BUILD_PATH}`)
 
-const bundledGortex = resolve('vendor/gortex', bundledGortexName)
-try {
-  accessSync(bundledGortex)
-  // Dereference so a worktree symlink into ~/.copse/cache/gortex becomes a
-  // real binary inside the packaged app (symlinks would escape the bundle).
-  cpSync('vendor/gortex', 'dist/resources/gortex', { recursive: true, dereference: true })
-} catch {
-  // Optional — postinstall may be skipped on unsupported platforms.
+// The harness worker protocol schema (docs/plans/harness-worker-roadmap.md, R2):
+// what a client and a worker say over a worker line, for a worker elsewhere to
+// code against, its pass-through payloads described by the API protocol's types.
+// Its committed manifest is `schemas/worker-protocol.manifest.json`.
+{
+  const workerProtocol = await loadWorkerProtocol()
+  const out = workerProtocol.WORKER_PROTOCOL_SCHEMA_BUILD_PATH
+  mkdirSync(dirname(out), { recursive: true })
+  writeFileSync(
+    out,
+    workerProtocol.serializeWorkerProtocol(
+      withPayloadTypes({ ...workerProtocol.workerProtocolDocument() }, apiProtocol.$defs),
+    ),
+  )
+  console.log(`[build] wrote ${out}`)
 }
 
-cpSync(BUNDLED_CURSOR_SKILLS_VENDOR_DIR, 'dist/resources/bundled-cursor-skills', {
+// Optional — postinstall may be skipped on unsupported platforms.
+await copyOptionalBinaries(
+  'vendor/gortex',
+  resolve('vendor/gortex', bundledGortexName),
+  'dist/resources/gortex',
+)
+
+await cp(BUNDLED_CURSOR_SKILLS_VENDOR_DIR, 'dist/resources/bundled-cursor-skills', {
   recursive: true,
 })
 
-try {
-  accessSync(resolve('vendor/remote-watcher'))
-  // Static per-target binaries uploaded to SSH workspace hosts (see
-  // native/remote-watcher). Dereference for the same worktree-symlink reason
-  // as gortex above.
-  cpSync('vendor/remote-watcher', 'dist/resources/remote-watcher', {
-    recursive: true,
-    dereference: true,
-  })
-} catch {
-  // Optional — without it SSH workspaces fall back to remote file polling.
-}
+// Static per-target binaries uploaded to SSH workspace hosts (see
+// native/remote-watcher). Optional — without them SSH workspaces fall back to
+// remote file polling.
+await copyOptionalBinaries(
+  'vendor/remote-watcher',
+  resolve('vendor/remote-watcher'),
+  'dist/resources/remote-watcher',
+)
 
 // Last of the shipped inputs: the licence report reads every bundle's metafile
 // and fails the build if any shipped component lacks its licence text.
@@ -448,17 +499,8 @@ console.log(
 
 // Verify both sides of the test bridge are removed, along with the scenario runner.
 if (isRelease) {
-  const markers = [
-    'test:setMockScenario',
-    'test:releaseMockScenario',
-    'Mock scenario',
-    'No host-authorized coordination demo run',
-    'Run the scripted coordination demo as the license collector.',
-    'Scripted coordination demo — completed',
-  ]
   for (const file of ['dist/main/index.js', 'dist/preload/index.js']) {
-    const bundle = readFileSync(file, 'utf8')
-    const leaked = markers.filter((marker) => bundle.includes(marker))
+    const leaked = leakedTestScenarios(readFileSync(file, 'utf8'))
     if (leaked.length > 0) {
       throw new Error(`Release build leaked test-only scenarios in ${file}: ${leaked.join(', ')}`)
     }

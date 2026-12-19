@@ -22,11 +22,12 @@ import {
   writeSeedConfig,
   e2eWorkspaceDir,
 } from './helpers/seed-config.ts'
-import { setComposerValue } from './helpers/composer.ts'
+import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { waitForAgentIdle } from './helpers.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 import { E2E_SCREENSHOT_DIR, saveAppScreenshot, pinTextForCapture } from './helpers/screenshot.ts'
+import { waitForTranscriptScrollSettled } from './helpers/scroll-to-bottom.ts'
 
 const PROJECT_ID = 'native-isolated-workers'
 const MODEL = 'scripted-isolated-workers'
@@ -244,7 +245,20 @@ describe('native isolated writable workers', function () {
       for (const [path, name] of capturePaths)
         await pin(path, `/workspace/worktrees/${PROJECT_ID}/${name}`)
       await pin(process.execPath, '/usr/bin/node')
-      await saveAppScreenshot(filename)
+      await saveAppScreenshot(filename, undefined, async () => {
+        if (filename !== 'native-isolated-workers-running.png') return
+        // Opening the terminal changes transcript height. Frame this turn only
+        // after the capture helper has resized the shell, rather than inheriting
+        // whichever scroll anchor the streaming turn reached on this runner.
+        await browser.execute(() => {
+          const prompts = document.querySelectorAll('.msg-user')
+          const prompt = prompts[prompts.length - 1]
+          if (!(prompt instanceof HTMLElement)) throw new Error('Worker prompt missing')
+          prompt.scrollIntoView({ block: 'start', behavior: 'instant' })
+        })
+        await waitForTranscriptScrollSettled()
+        await expect($('.tool-card-subagent')).toBeDisplayed()
+      })
     } finally {
       for (const restore of restores.reverse()) await restore()
     }
@@ -339,7 +353,7 @@ describe('native isolated writable workers', function () {
     await setComposerValue(
       'Run alpha and beta as isolated writable workers. Each should edit same.txt independently.',
     )
-    await $('.submit-btn').click()
+    await submitComposer()
     await browser.waitUntil(() => workerCalls.get('alpha') === 3 && workerCalls.get('beta') === 3, {
       timeout: 30_000,
       timeoutMsg: 'Both isolated workers should finish real native edits',
@@ -385,7 +399,7 @@ describe('native isolated writable workers', function () {
       await setComposerValue(
         'Run alpha and beta as isolated writable workers and wait for my stop.',
       )
-      await $('.submit-btn').click()
+      await submitComposer()
       await browser.waitUntil(
         () =>
           held.size === 2 &&
@@ -434,7 +448,7 @@ describe('native isolated writable workers', function () {
     await setComposerValue(
       'Run alpha in an isolated worker and prepare its worktree; wait for my stop.',
     )
-    await $('.submit-btn').click()
+    await submitComposer()
     const dialog = $('#approval-dialog')
     await dialog.waitForDisplayed({ timeout: 30_000 })
     await expect(dialog.$('.approval-heading')).toHaveText('Prepare this worktree?')

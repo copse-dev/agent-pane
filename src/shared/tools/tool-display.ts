@@ -1,3 +1,4 @@
+import { truncateLine } from '@copse/std/one-line-text.ts'
 import { summarizePatch, type PatchFileSummary } from '../patch/apply-patch.ts'
 import type { ToolCall } from '@shared/types'
 import { isRecord } from '@shared/unknown-value.ts'
@@ -33,6 +34,12 @@ const TOOL_DISPLAY_NAMES: Record<string, DualLabel | string> = {
   explore: { running: 'Exploring files', done: 'Explored files' },
   read_explored: { running: 'Quoting explored lines', done: 'Quoted explored lines' },
   read_file: { running: 'Reading file', done: 'Read file' },
+  read_thread: { running: 'Reading conversation', done: 'Read conversation' },
+  search_project_context: {
+    running: 'Searching project history',
+    done: 'Searched project history',
+  },
+  read_project_context: { running: 'Reading project history', done: 'Read project history' },
   list_dir: { running: 'Listing directory', done: 'Listed directory' },
   search_code: { running: 'Searching code', done: 'Searched code' },
   search_codebase: { running: 'Searching codebase', done: 'Searched codebase' },
@@ -78,6 +85,7 @@ const TOOL_DISPLAY_NAMES: Record<string, DualLabel | string> = {
   make_directory: { running: 'Creating directory', done: 'Created directory' },
   run_shell: { running: 'Running command', done: 'Ran command' },
   run_background: { running: 'Starting background task', done: 'Started background task' },
+  run_code: { running: 'Running code', done: 'Ran code' },
   read_terminal: { running: 'Reading shell', done: 'Read shell' },
   video_frames: { running: 'Reading video', done: 'Read video' },
   ask_user: { running: 'Asking user', done: 'Asked user' },
@@ -294,9 +302,7 @@ const SHELL_LABEL_MAX = 96
 
 /** A compact, single-line command for a tool header: cd-prefix stripped, collapsed, capped. */
 export function shellCommandLabel(command: string): string {
-  const cleaned = stripShellCdPrefix(command).replace(/\s+/g, ' ').trim()
-  if (cleaned.length <= SHELL_LABEL_MAX) return cleaned
-  return `${cleaned.slice(0, SHELL_LABEL_MAX - 1)}…`
+  return truncateLine(stripShellCdPrefix(command), SHELL_LABEL_MAX)
 }
 
 function shellCommandArg(args: unknown): string | null {
@@ -316,12 +322,21 @@ export function shellCommandsFromToolCalls(toolCalls: ToolCall[]): string[] {
   return commands
 }
 
+/** `Deferred <path>`: a held-back edit names what it would have changed, never `Edited`. */
+function deferredCallLabel(tc: ToolCall): string {
+  const patchFiles = copseToolCallName(tc) === 'apply_patch' ? getApplyPatchFiles(tc) : []
+  if (patchFiles.length > 1) return `Deferred ${String(patchFiles.length)} files`
+  const path = getToolEditPath(tc)
+  return path ? `Deferred ${path}` : 'Deferred edit'
+}
+
 /**
  * Human label for a tool card — file edits show `Edited <path>` (or progressive
  * while running) and shell commands surface the actual (cd-stripped) command
  * instead of a generic name, so the user can see what ran without expanding.
  */
 export function getToolCallLabel(tc: ToolCall): string {
+  if (tc.deferred === true) return deferredCallLabel(tc)
   const tense = tenseFromStatus(tc.status)
   // ACP can repeat the raw MCP identifier as its title. That is an identity,
   // not a human description, and must follow the same formatting as `name`.
@@ -332,6 +347,9 @@ export function getToolCallLabel(tc: ToolCall): string {
       : undefined
   const name = copseToolCallName({ ...tc, name: mcpTitle ?? tc.name })
   const title = tc.title && !mcpTitle && !/^MCP\s*:\s*tool$/i.test(tc.title) ? tc.title : undefined
+  if (name === 'run_background' && tc.commandPhase?.state === 'not_started') {
+    return 'Did not start background task'
+  }
   if (name === 'read_skill') {
     const skillName = stringArg(tc.args, 'name')
     if (skillName) {
@@ -446,12 +464,17 @@ function bucketKey(groupKey: string, isError: boolean): string {
   return isError ? `${groupKey}${ERROR_BUCKET_SUFFIX}` : groupKey
 }
 
+/** A deferred call did none of its group's work, so it never joins or counts toward one. */
+function displayGroupKey(tc: ToolCall): string | null {
+  return tc.deferred === true ? null : getToolGroupKey(tc.programmaticName ?? tc.name, tc.kind)
+}
+
 function buildGroupedDisplayItems(toolCalls: ToolCall[]): ToolCallDisplayItem[] {
   if (toolCalls.length === 0) return []
 
   const groupMembers = new Map<string, ToolCall[]>()
   for (const tc of toolCalls) {
-    const groupKey = getToolGroupKey(tc.programmaticName ?? tc.name, tc.kind)
+    const groupKey = displayGroupKey(tc)
     if (!groupKey) continue
     const key = bucketKey(groupKey, tc.status === 'error')
     const members = groupMembers.get(key) ?? []
@@ -463,7 +486,7 @@ function buildGroupedDisplayItems(toolCalls: ToolCall[]): ToolCallDisplayItem[] 
   const emittedGroups = new Set<string>()
 
   for (const tc of toolCalls) {
-    const groupKey = getToolGroupKey(tc.programmaticName ?? tc.name, tc.kind)
+    const groupKey = displayGroupKey(tc)
     if (!groupKey) {
       result.push({ type: 'individual', toolCall: tc, label: getToolCallLabel(tc) })
       continue
@@ -524,7 +547,7 @@ export function summarizeToolTurn(toolCalls: ToolCall[], items: ToolCallDisplayI
 export interface ToolDisplayOptions {
   /**
    * Wrap even a single regular tool so a co-located reasoning trail can nest
-   * inside the italic summary (rather than floating above it).
+   * inside the rollup summary (rather than floating above it).
    */
   forceRollup?: boolean
   /**
@@ -549,7 +572,7 @@ function isSurfacedFailure(tc: ToolCall, opts: ToolDisplayOptions | undefined): 
  * failures stay visible beside the rollup, so it would be empty.
  *
  * `forceRollup` wraps even a single regular tool so a co-located reasoning trail
- * can nest inside the italic summary (rather than floating above it).
+ * can nest inside the rollup summary (rather than floating above it).
  */
 export function buildToolCallDisplayItems(
   toolCalls: ToolCall[],

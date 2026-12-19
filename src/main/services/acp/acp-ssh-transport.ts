@@ -19,10 +19,11 @@ import {
 } from '../ssh-workspace/remote-env.ts'
 import { leaseSshAskpassEnv } from '../ssh-workspace/askpass.ts'
 import {
+  peekRemoteProcessMeta,
   registerRemoteProcessMeta,
   takeRemoteProcessMeta,
 } from '../ssh-workspace/remote-process-meta.ts'
-import { terminateProcessTree } from '../exec/subprocess-kill.ts'
+import { terminateLocalProcessTree } from '../exec/subprocess-kill.ts'
 import { killRemoteProcessGroup } from '../exec/remote-process-kill.ts'
 import { approveRemoteAcpInstall } from './acp-remote-install-approval.ts'
 import { reportRemoteAcpSetupProgress } from './acp-remote-setup-progress.ts'
@@ -267,6 +268,11 @@ export async function resolveCachedRemoteAgentPath(
   return value
 }
 
+function cachedRemoteAgentPath(hostId: string, loginShell: string, command: string): string | null {
+  const cached = remoteAgentPathCache.get(remoteAgentPathCacheKey(hostId, loginShell, command))
+  return cached && cached.expiresAt > Date.now() ? cached.value : null
+}
+
 /** Test seam; production entries naturally expire and are process-local. */
 export function clearRemoteAgentPathCacheForTests(): void {
   remoteAgentPathCache.clear()
@@ -353,11 +359,10 @@ export function formatRemoteAcpInstallApproval(input: {
  * One deliberate divergence from the local plan: it does NOT gate on
  * `requiresClient`. Locally that gate keeps auto-setup quiet at settings-open
  * time, when nobody asked for this agent. Here the user has explicitly started
- * a turn on it, and a missing client is recoverable rather than fatal — the
- * adapter still spawns and serves ACP, and the first sign-in failure hands off
- * to the re-auth terminal, which reports the missing client itself (see
- * {@link buildRemoteAcpLoginScript}). Applying the gate would trade that guided
- * path for a dead-end "not found" error.
+ * a turn on it, and the adapter's bundled Claude CLI can authenticate without
+ * a standalone native install. The first sign-in failure hands off to the
+ * re-auth terminal (see {@link buildRemoteAcpLoginScript}). Applying the gate
+ * would trade that guided path for a dead-end "not found" error.
  *
  * Returns whether the install succeeded; the caller re-runs detection.
  */
@@ -448,6 +453,29 @@ async function resolveRemoteAgentPath(
 ): Promise<string | null> {
   const conn = getSshConnectionManager().getConnection(hostId)
   if (!conn) return null // connect() was called just above; if it's gone, let the spawn surface it.
+  return await resolveAgentPathOn(
+    conn,
+    command,
+    remoteHostLabel(hostId),
+    loginShell,
+    allowInstall,
+    signal,
+  )
+}
+
+/**
+ * {@link resolveRemoteAgentPath} on any machine `conn` runs commands on: the
+ * SSH host from the app, or the host itself from Copse's worker there
+ * (`acp-host-agent-path.ts`).
+ */
+export async function resolveAgentPathOn(
+  conn: Pick<SshConnection, 'execArgv'>,
+  command: string,
+  hostLabel: string,
+  loginShell: string,
+  allowInstall = true,
+  signal?: AbortSignal,
+): Promise<string | null> {
   const script = remoteAgentProbeScript(command)
   const attempts: string[][] = [
     [loginShell, '-lc', script],
@@ -495,9 +523,8 @@ async function resolveRemoteAgentPath(
   // npm on a server — which is exactly the step auto-setup performs for them on
   // a local agent — offer to install it here, then re-detect once.
   if (allowInstall) {
-    const hostLabel = remoteHostLabel(hostId)
     if (await installRemoteAcpAgent(conn, command, hostLabel, loginShell, signal)) {
-      return await resolveRemoteAgentPath(command, hostId, loginShell, false, signal)
+      return await resolveAgentPathOn(conn, command, hostLabel, loginShell, false, signal)
     }
   }
 
@@ -609,8 +636,9 @@ export function buildRemoteAcpCommand(
 
 /**
  * The line typed into a re-auth terminal for an agent on an SSH host: the
- * agent's login command, preceded by a hint when the client CLI is missing so
- * the shell's own "command not found" that follows arrives already explained.
+ * agent's login command. Use the PATH already found for the remote ACP agent
+ * when available: it may live under a non-default Node version invisible to
+ * the interactive terminal. Otherwise provide a hint for a missing command.
  *
  * No ssh and no shell wrapper, deliberately. On an SSH workspace the Shells
  * pane's tab IS a pty on the host (`spawnPtyInProjectSandbox` routes it through
@@ -622,9 +650,13 @@ export function buildRemoteAcpCommand(
  * shells and fish (`command -v`, `||`, `;`, redirection), because the tab runs
  * whatever login shell the remote account uses.
  */
-export function buildRemoteAcpLoginScript(loginCommand: string): string {
+export function buildRemoteAcpLoginScript(
+  loginCommand: string,
+  remotePath?: string | null,
+): string {
+  if (remotePath) return `env PATH=${posixQuote(remotePath)} ${loginCommand}`
   const client = loginCommand.trim().split(/\s+/)[0] ?? ''
-  const hint = `${client} is not installed on this host. Install the agent's CLI here first, then rerun this command.`
+  const hint = `${client} is not on this host's terminal PATH. Check the agent installation and retry.`
   return `command -v ${client} >/dev/null || echo ${posixQuote(hint)}; ${loginCommand}`
 }
 
@@ -644,7 +676,14 @@ export function buildRemoteAcpLoginCommand(
 ): string | null {
   const host = findConfiguredSshHost(target.hostId)
   if (!host) return null
-  return buildRemoteAcpLoginScript(loginCommand)
+  const client = loginCommand.trim().split(/\s+/)[0] ?? ''
+  const loginShell = resolveRemoteLoginShell(
+    getSshConnectionManager().getConnection(target.hostId)?.capabilities?.shell,
+  )
+  return buildRemoteAcpLoginScript(
+    loginCommand,
+    cachedRemoteAgentPath(target.hostId, loginShell, client),
+  )
 }
 
 /**
@@ -711,8 +750,10 @@ export async function spawnRemoteAcpTransport(
     label: `Starting ${input.command} on ${hostLabel}…`,
   })
   const wrapped = buildRemoteAcpCommand(input, target.remoteRoot, loginShell, remotePath)
+  // Build argv before leasing askpass: a refused destination throws here.
+  const args = sshExecArgs(host, wrapped)
   const askpass = leaseSshAskpassEnv(process.env, target.hostId)
-  const child = spawn('ssh', sshExecArgs(host, wrapped), {
+  const child = spawn('ssh', args, {
     env: askpass.env,
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: process.platform !== 'win32',
@@ -745,19 +786,39 @@ export async function spawnRemoteAcpTransport(
   const writable = nodeWritableStream(child.stdin)
   const readable = nodeReadableStream(stdout)
   let disposal: Promise<void> | null = null
+  // The local client is signalled once: a retried remote kill must not keep
+  // signalling a pid this machine may since have given to another process.
+  let localClientStopped = false
+  const stopLocalClient = (): void => {
+    if (localClientStopped) return
+    localClientStopped = true
+    terminateLocalProcessTree(child)
+  }
   return {
     stream: ndJsonStream(writable, readable),
+    // A finished or in-flight teardown is shared; a failed one is not. Until a
+    // kill reaches the remote process group the agent may still be writing its
+    // session on the host, so the group stays registered and the next dispose
+    // tries again, reporting its own reason rather than the first one.
     dispose: (): Promise<void> => {
       if (disposal) return disposal
-      const remote = takeRemoteProcessMeta(child)
+      const remote = peekRemoteProcessMeta(child)
       if (!remote) {
-        terminateProcessTree(child)
+        stopLocalClient()
         disposal = Promise.resolve()
         return disposal
       }
-      disposal = killRemoteProcessGroup(remote.hostId, remote.pgid).finally(() => {
-        terminateProcessTree(child)
-      })
+      disposal = killRemoteProcessGroup(remote.hostId, remote.pgid).then(
+        () => {
+          takeRemoteProcessMeta(child)
+          stopLocalClient()
+        },
+        (error: unknown) => {
+          disposal = null
+          stopLocalClient()
+          throw error
+        },
+      )
       return disposal
     },
     resourceFault: faults.current,

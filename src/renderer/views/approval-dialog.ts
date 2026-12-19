@@ -1,9 +1,14 @@
+import { renderMarkdown } from '@copse/streaming-markdown'
 import { el, qsRequired } from '../dom/helpers.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
-import type { AppStore } from '@shared/store/store.ts'
-import { isSettingsDialogOpen, onSettingsDialogClose } from './settings-dialog.ts'
+import { sameItems, type AppStore } from '@shared/store/store.ts'
+import {
+  closeSettingsDialog,
+  isSettingsDialogOpen,
+  onSettingsDialogClose,
+} from './settings-dialog.ts'
 import { setAttentionThreads } from '../controller/attention.ts'
-import { attentionThreadId, proposingThreadId } from '../controller/projects.ts'
+import { attentionThreadId, proposingThreadId, threadRelationsKey } from '../controller/projects.ts'
 import { sideChatPromptOrigin } from '../controller/side-chat.ts'
 import { getThreadById } from '@shared/store/thread-helpers.ts'
 import { uiActions } from '../ui/actions.ts'
@@ -80,6 +85,30 @@ function approvalCopyElement(className: string, text: string): HTMLElement {
 }
 
 /**
+ * The dynamic part of a request body (a PR/comment description) rendered as
+ * real markdown instead of literal `#`/`*` characters. Nested inside the same
+ * `.approval-body` scroll box as the plain-text header lines above it, rather
+ * than a second box, so the request still reads — and scrolls — as one thing.
+ */
+function approvalMarkdownBody(markdown: string): HTMLElement {
+  const host = el('div', { class: 'approval-body-markdown streaming-markdown' })
+  host.innerHTML = renderMarkdown(markdown)
+  return host
+}
+
+/** The plain header lines plus, when present, the rendered markdown body — as the
+ * single child list of one `.approval-body` box. */
+function approvalBodyChildren(req: {
+  body: string
+  bodyMarkdown: string | undefined
+}): (Node | string)[] {
+  const children: (Node | string)[] = []
+  if (req.body.trim()) children.push(req.body)
+  if (req.bodyMarkdown?.trim()) children.push(approvalMarkdownBody(req.bodyMarkdown))
+  return children
+}
+
+/**
  * One request exactly as a single-request prompt presents it, fully expanded:
  * the advice, the whole body (monospaced for shell), then the footer. Shared
  * with the Activity panel so a request is never approved from a view that shows
@@ -87,18 +116,20 @@ function approvalCopyElement(className: string, text: string): HTMLElement {
  */
 export function approvalRequestDetails(req: {
   body: string
+  bodyMarkdown: string | undefined
   bodyAdvice: string | undefined
   bodyFooter: string | undefined
   type: string
 }): HTMLElement[] {
   const parts: HTMLElement[] = []
   if (req.bodyAdvice) parts.push(approvalCopyElement('approval-advice', req.bodyAdvice))
-  if (req.body.trim())
+  const children = approvalBodyChildren(req)
+  if (children.length > 0)
     parts.push(
       el(
         'div',
         { class: req.type === 'shell' ? 'approval-body approval-body-code' : 'approval-body' },
-        req.body,
+        ...children,
       ),
     )
   if (req.bodyFooter) parts.push(approvalCopyElement('approval-footer', req.bodyFooter))
@@ -161,9 +192,11 @@ export interface PendingApprovalSummary {
   threadId: string | undefined
   title: string
   body: string
+  bodyMarkdown: string | undefined
   bodyAdvice: string | undefined
   bodyFooter: string | undefined
   type: string
+  protectedGrantReview?: boolean
   /** Renderer clock when the request arrived — how long it has been waiting. */
   receivedAt: number
 }
@@ -178,7 +211,7 @@ export interface ApprovalRequests {
   pending(): PendingApprovalSummary[]
   /**
    * Answer one request with the narrowest decision the prompt offers: approve
-   * this request once (no remembered grant, no task lease), or reject it.
+   * this request once, open protected scope review when available, or reject it.
    *
    * Returns false, and sends nothing, when the request is no longer pending —
    * it was answered here or on the prompt already, or main cancelled it. That is
@@ -203,6 +236,20 @@ export function mountApprovalDialog(
     { class: 'approval-remember' },
     el('input', { type: 'checkbox', class: 'approval-remember-input' }),
     'Always allow this tool',
+  )
+  // Shown when workspace trust is the only reason a shell prompt is asking, so
+  // the user can see why and fix the cause instead of answering every command.
+  const trustOfferText = el('span', { class: 'approval-trust-offer-text' })
+  const trustOfferButton = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary approval-trust-offer-btn' },
+    'Trust project…',
+  )
+  const trustOffer = el(
+    'div',
+    { class: 'approval-trust-offer', hidden: '' },
+    trustOfferText,
+    trustOfferButton,
   )
   const turnTreeLeaseLabel = el(
     'label',
@@ -246,6 +293,7 @@ export function mountApprovalDialog(
     heading,
     origin,
     items,
+    trustOffer,
     rememberLabel,
     turnTreeLeaseLabel,
     uiActions(approveOnceButton, approveButton, rejectButton, {
@@ -259,6 +307,18 @@ export function mountApprovalDialog(
   // isolation have no app shell, so body is the harmless fallback host.
   const chatPane = document.getElementById('pane-chat') ?? document.body
   chatPane.append(chatScrim, dialog)
+  const settingsPending = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary approval-settings-pending', hidden: '' },
+    'Review approval',
+  )
+  const settingsDialog = document.getElementById('settings-dialog')
+  settingsDialog
+    ?.querySelector('.settings-header')
+    ?.insertBefore(settingsPending, settingsDialog.querySelector('#settings-close'))
+  settingsPending.addEventListener('click', () => {
+    closeSettingsDialog()
+  })
 
   const rememberInput = qsRequired<HTMLInputElement>(rememberLabel, '.approval-remember-input')
   const turnTreeLeaseInput = qsRequired<HTMLInputElement>(
@@ -278,20 +338,25 @@ export function mountApprovalDialog(
     threadId: string | undefined
     title: string
     body: string
+    bodyMarkdown: string | undefined
     bodyAdvice: string | undefined
     bodyFooter: string | undefined
     type: string
     allowRemember: boolean | undefined
     rememberLabel: string | undefined
+    rememberDefault: boolean | undefined
+    rememberSubject: string | undefined
     approveLabel: string | undefined
     collapseDetails: boolean | undefined
     approveOnceLabel: string | undefined
+    protectedGrantReview: boolean | undefined
     showWhileSettingsOpen: boolean | undefined
     standalone: boolean | undefined
     allowTurnTreeLease: boolean | undefined
     turnTreeLeaseLabel: string | undefined
     turnTreeLeaseDefault: boolean | undefined
     turnTreeLeaseSubject: string | undefined
+    workspaceTrustOffer: { root: string } | undefined
     receivedAt: number
     /** Arrival order; the clock alone ties within a millisecond. */
     arrival: number
@@ -306,6 +371,8 @@ export function mountApprovalDialog(
   const queue: PendingApproval[] = []
   let batch: PendingApproval[] = []
   let active = false
+  let openingProtected: string | null = null
+  let focusEpoch = 0
   // True between scheduling the opening delay and its callback firing, so a burst
   // of arrivals shares one timer (the delay counts from the *first* request, not
   // the last) and other surfacing paths don't double-open.
@@ -315,6 +382,10 @@ export function mountApprovalDialog(
   let cancelSettle: (() => void) | null = null
   /** Whether the user expanded a collapsed body on the open prompt. */
   let detailsExpanded = false
+  /** Project roots trusted from a prompt in this window, so the offer turns into a confirmation. */
+  const trustedFromPrompt = new Set<string>()
+  /** True while a trust-from-prompt request is in flight. */
+  let trustingFromPrompt = false
   function closeDialog(): void {
     dialog.close()
     chatScrim.hidden = true
@@ -334,7 +405,7 @@ export function mountApprovalDialog(
   // queued and is surfaced as a sidebar attention indicator until the user
   // switches to that thread or restores the window.
   function isShowable(req: PendingApproval): boolean {
-    if (isWindowHidden()) return false
+    if (isWindowHidden() || (req.protectedGrantReview && !document.hasFocus())) return false
     if (isSettingsDialogOpen() && !req.showWhileSettingsOpen) return false
     if (!req.threadId) return true
     const activeThreadId = store.getState().activeThreadId
@@ -374,11 +445,31 @@ export function mountApprovalDialog(
   function syncAttention(): void {
     const activeThreadId = store.getState().activeThreadId
     const hidden = isWindowHidden()
+    const focused = document.hasFocus()
     // A side chat's request flags its parent: the side chat has no sidebar row.
-    const waiting = queue
-      .map((req) => (req.threadId ? attentionThreadId(store, req.threadId) : undefined))
-      .filter((id): id is string => !!id && (hidden || id !== activeThreadId))
+    const waiting = queue.flatMap((req) => {
+      const id = req.threadId ? attentionThreadId(store, req.threadId) : undefined
+      return id &&
+        (hidden ||
+          isSettingsDialogOpen() ||
+          id !== activeThreadId ||
+          (req.protectedGrantReview && !focused))
+        ? [id]
+        : []
+    })
     setAttentionThreads(store, 'approval', waiting)
+    // Requests that would surface over the thread on screen (see isShowable),
+    // including those from a thread it proposed, but Settings is holding back.
+    const hiddenBySettings = queue.filter(
+      (req) =>
+        !req.showWhileSettingsOpen &&
+        (!req.threadId ||
+          attentionThreadId(store, req.threadId) === activeThreadId ||
+          (activeThreadId !== null && proposingThreadId(store, req.threadId) === activeThreadId)),
+    ).length
+    settingsPending.hidden = !isSettingsDialogOpen() || hiddenBySettings === 0
+    settingsPending.textContent =
+      hiddenBySettings === 1 ? 'Review approval' : `Review ${String(hiddenBySettings)} approvals`
     // Every queue/batch mutation ends here, so this is the one place the
     // pending set is announced to other surfaces.
     for (const listener of [...changeListeners]) listener()
@@ -390,7 +481,9 @@ export function mountApprovalDialog(
     // A consent with its own scope and controls must never inherit a batch's
     // answer. Give it priority, one at a time, while preserving ordinary work.
     if (batch.some((req) => req.standalone)) return 0
-    const standaloneIndex = queue.findIndex((req) => req.standalone && isShowable(req))
+    const standaloneIndex = queue.findIndex(
+      (req) => req.standalone && !req.protectedGrantReview && isShowable(req),
+    )
     if (batch.length === 0 && standaloneIndex >= 0) {
       const [request] = queue.splice(standaloneIndex, 1)
       if (request) batch.push(request)
@@ -399,7 +492,7 @@ export function mountApprovalDialog(
     let moved = 0
     for (let i = 0; i < queue.length;) {
       const req = queue[i]
-      if (req && !req.standalone && isShowable(req)) {
+      if (req && !req.standalone && !req.protectedGrantReview && isShowable(req)) {
         queue.splice(i, 1)
         batch.push(req)
         moved++
@@ -420,7 +513,12 @@ export function mountApprovalDialog(
     if (batch.length === 0) return null
     if (!batch.every((req) => req.allowRemember)) return null
     const label = batch[0]?.rememberLabel
-    if (!label || !batch.every((req) => req.rememberLabel === label)) return null
+    const subject = batch[0]?.rememberSubject
+    if (
+      !label ||
+      !batch.every((req) => req.rememberLabel === label && req.rememberSubject === subject)
+    )
+      return null
     return label
   }
 
@@ -437,7 +535,9 @@ export function mountApprovalDialog(
 
   /** Label for the secondary approve button, or '' when this prompt has none. */
   function approveOnceGrant(): string {
-    return soloRequest()?.approveOnceLabel ?? ''
+    return batch.some((req) => req.protectedGrantReview)
+      ? ''
+      : (soloRequest()?.approveOnceLabel ?? '')
   }
 
   /** Disclosure control for a collapsed body; re-renders so the buttons follow it. */
@@ -507,8 +607,9 @@ export function mountApprovalDialog(
       // Shell commands stay monospaced; other prompts (PR targets, origins) use the
       // interface font so they don't read as a raw JSON dump in a <pre>.
       const bodyClass = req.type === 'shell' ? 'approval-body approval-body-code' : 'approval-body'
-      const body = el('div', { class: bodyClass }, req.body)
-      if (!req.body.trim() || (collapseDetails && !detailsExpanded)) body.hidden = true
+      const children = approvalBodyChildren(req)
+      const body = el('div', { class: bodyClass }, ...children)
+      if (children.length === 0 || (collapseDetails && !detailsExpanded)) body.hidden = true
       return body
     }
 
@@ -549,8 +650,14 @@ export function mountApprovalDialog(
       }),
     )
 
-    approveButton.textContent =
-      count > 1 ? `Approve all (${String(count)})` : (soloRequest()?.approveLabel ?? 'Approve')
+    const protectedReview = batch.some((req) => req.protectedGrantReview)
+    approveButton.textContent = protectedReview
+      ? count > 1
+        ? `Review permissions (${String(count)})`
+        : 'Review permission'
+      : count > 1
+        ? `Approve all (${String(count)})`
+        : (soloRequest()?.approveLabel ?? 'Approve')
     rejectButton.textContent = count > 1 ? `Reject all (${String(count)})` : 'Reject'
 
     // The narrower answer is offered alongside the details it refers to: with the
@@ -560,11 +667,19 @@ export function mountApprovalDialog(
     const showOnce = onceLabel !== '' && (!collapseDetails || detailsExpanded)
     approveOnceButton.hidden = !showOnce
     if (showOnce) approveOnceButton.textContent = onceLabel
+    // When both scopes are visible, emphasize the narrower, once-only answer.
+    // Collapsed read-access prompts keep their sole visible action primary.
+    approveOnceButton.classList.toggle('ui-btn-primary', showOnce)
+    approveOnceButton.classList.toggle('ui-btn-secondary', !showOnce)
+    approveButton.classList.toggle('ui-btn-primary', !showOnce)
+    approveButton.classList.toggle('ui-btn-secondary', showOnce)
+
+    renderTrustOffer()
 
     // A two-tier prompt owns the remember channel through its buttons, so the
     // checkbox stays out of the way rather than offering a second, conflicting
     // way to answer the same question.
-    const grant = onceLabel !== '' ? null : rememberGrant()
+    const grant = protectedReview || onceLabel !== '' ? null : rememberGrant()
     rememberLabel.hidden = grant === null
     if (grant === null) rememberInput.checked = false
     else rememberLabelText.textContent = grant
@@ -578,6 +693,7 @@ export function mountApprovalDialog(
     const leaseLabel = batch[0]?.turnTreeLeaseLabel
     const leaseSubject = batch[0]?.turnTreeLeaseSubject
     const offersTurnTreeLease =
+      !protectedReview &&
       batch.length > 0 &&
       leaseLabel !== undefined &&
       leaseSubject !== undefined &&
@@ -594,6 +710,60 @@ export function mountApprovalDialog(
       // Sandboxed approval includes bounded retries by default. Outside-sandbox
       // retries remain explicit, and mixed-command batches hide the grant above.
       turnTreeLeaseInput.checked = batch.every((request) => request.turnTreeLeaseDefault === true)
+    }
+  }
+
+  /**
+   * The offer to trust a project is shown only when every request on screen
+   * carries it for the same root: one button trusts one project, and a mixed
+   * batch would otherwise imply trusting fixes prompts it does not.
+   */
+  function sharedTrustOffer(): { id: string; root: string } | null {
+    const first = batch[0]
+    const root = first?.workspaceTrustOffer?.root
+    if (!first || root === undefined) return null
+    return batch.every((req) => req.workspaceTrustOffer?.root === root)
+      ? { id: first.id, root }
+      : null
+  }
+
+  function renderTrustOffer(): void {
+    const offer = sharedTrustOffer()
+    trustOffer.hidden = offer === null
+    if (offer === null) return
+    const trusted = trustedFromPrompt.has(offer.root)
+    trustOfferText.textContent = trusted
+      ? 'Project trusted. Commands like this will run without asking from now on; approve or reject this one.'
+      : "Copse is asking because this project isn't trusted. In a trusted project, commands like this run without asking."
+    trustOfferButton.hidden = trusted
+    trustOfferButton.disabled = trustingFromPrompt
+  }
+
+  async function trustFromPrompt(): Promise<void> {
+    const offer = sharedTrustOffer()
+    if (offer === null || trustingFromPrompt) return
+    // Main reads the name and `sandbox: false` hooks from the root this prompt
+    // would trust, not from whichever project another window last opened.
+    const details = await api.workspace.trustOfferDetails(offer.id).catch(() => null)
+    if (details === null) return
+    const { confirmProjectTrust } = await import('./workspace-trust-consent.ts')
+    const confirmed = await confirmProjectTrust({
+      projectName: details.name,
+      unsandboxedHooks: details.unsandboxedHooks,
+      lead: 'Only trust a folder whose contents you wrote or have reviewed.',
+    })
+    if (!confirmed) return
+    trustingFromPrompt = true
+    renderTrustOffer()
+    try {
+      // Main trusts the root it attached to this prompt; the prompt stays open.
+      await api.workspace.trustFromApproval(offer.id)
+      trustedFromPrompt.add(offer.root)
+    } catch {
+      // The prompt was answered or withdrawn meanwhile; nothing was trusted.
+    } finally {
+      trustingFromPrompt = false
+      if (active) renderTrustOffer()
     }
   }
 
@@ -626,17 +796,49 @@ export function mountApprovalDialog(
     }, settleMs)
   }
 
+  /** This proposal opens the main-owned chooser; it cannot grant shell access. */
+  function openProtected(req: PendingApproval): void {
+    if (openingProtected !== null) return
+    openingProtected = req.id
+    const openedAtFocus = focusEpoch
+    void api.approval.openProtected(req.id).then(
+      (result) => {
+        if (result !== 'deferred' || openingProtected !== req.id) return
+        openingProtected = null
+        syncAttention()
+        // A focus event can arrive while the main process is still replying.
+        // Retry only on a new event, not on every refusal to open.
+        if (focusEpoch !== openedAtFocus) scheduleShow()
+      },
+      (error: unknown) => {
+        if (openingProtected === req.id) {
+          openingProtected = null
+          syncAttention()
+        }
+        console.error('Could not open protected shell approval', error)
+      },
+    )
+  }
+
   /** Pop the dialog with whatever is showable now (no-op if nothing/blocked). */
   function show(): void {
     // isShowable() keeps ordinary requests queued behind Settings (issue #501),
     // while Settings-owned provider-host approvals may intentionally stack above
     // it so the save flow can finish without first closing Settings.
-    if (active) return
+    if (active || openingProtected !== null) return
     if (cancelCoalesce) {
       cancelCoalesce()
       cancelCoalesce = null
     }
     coalesceScheduled = false
+    const next = queue.find((req) => req.standalone && isShowable(req)) ?? queue.find(isShowable)
+    if (next?.protectedGrantReview) {
+      // The isolated view is the only dialog for eligible shell requests. Keep
+      // the request queued until main settles it; never mix it into a batch.
+      openProtected(next)
+      syncAttention()
+      return
+    }
     if (drainShowableIntoBatch() === 0) {
       syncAttention()
       return
@@ -644,7 +846,8 @@ export function mountApprovalDialog(
     // Fresh prompt the user is reading for the first time: Approve is live. The
     // settle guard only applies to appends onto an already-open prompt.
     clearSettle()
-    rememberInput.checked = false
+    rememberInput.checked =
+      rememberGrant() !== null && batch.every((req) => req.rememberDefault === true)
     // Each prompt starts collapsed; expanding is a per-prompt decision.
     detailsExpanded = false
     renderBatch()
@@ -675,7 +878,7 @@ export function mountApprovalDialog(
 
   /** First request of a burst: wait a beat for siblings, then pop once. */
   function scheduleShow(): void {
-    if (active || coalesceScheduled) return
+    if (active || openingProtected !== null || coalesceScheduled) return
     if (!queue.some(isShowable)) {
       syncAttention()
       return
@@ -744,6 +947,10 @@ export function mountApprovalDialog(
   function removeCancelled(id: string): void {
     const queueIdx = queue.findIndex((req) => req.id === id)
     if (queueIdx >= 0) queue.splice(queueIdx, 1)
+    if (openingProtected === id) {
+      openingProtected = null
+      show()
+    }
     const wasStandalone = batch.some((req) => req.id === id && req.standalone)
     const wasInBatch = batch.some((req) => req.id === id)
     batch = batch.filter((req) => req.id !== id)
@@ -796,20 +1003,25 @@ export function mountApprovalDialog(
       threadId,
       title,
       body,
+      bodyMarkdown,
       bodyAdvice,
       bodyFooter,
       type,
       allowRemember,
       rememberLabel,
+      rememberDefault,
+      rememberSubject,
       approveLabel,
       collapseDetails,
       approveOnceLabel,
+      protectedGrantReview,
       showWhileSettingsOpen,
       standalone,
       allowTurnTreeLease,
       turnTreeLeaseLabel,
       turnTreeLeaseDefault,
       turnTreeLeaseSubject,
+      workspaceTrustOffer,
     }) => {
       if (queue.some((request) => request.id === id) || batch.some((request) => request.id === id))
         return
@@ -818,20 +1030,25 @@ export function mountApprovalDialog(
         threadId,
         title,
         body,
+        bodyMarkdown,
         bodyAdvice,
         bodyFooter,
         type,
         allowRemember,
         rememberLabel,
+        rememberDefault,
+        rememberSubject,
         approveLabel,
         collapseDetails,
         approveOnceLabel,
+        protectedGrantReview,
         showWhileSettingsOpen,
         standalone,
         allowTurnTreeLease,
         turnTreeLeaseLabel,
         turnTreeLeaseDefault,
         turnTreeLeaseSubject,
+        workspaceTrustOffer,
         receivedAt: Date.now(),
         arrival: arrivals++,
       }
@@ -883,13 +1100,17 @@ export function mountApprovalDialog(
   // When the user switches threads, the prompt on screen has to follow the
   // focus: requests for the thread just left are withdrawn, and a
   // previously-backgrounded request for the now-focused thread surfaces.
-  // `threads_changed` also fires on project switches, so this covers
-  // cross-project focus changes too.
-  store.on('threads_changed', () => {
-    withdrawUnshowable()
-    if (active) appendToOpen()
-    else show()
-  })
+  // A project switch changes the active thread too. A request's showability
+  // also depends on which thread it surfaces over (side-chat parent, proposer).
+  store.select(
+    (s) => [s.activeThreadId, threadRelationsKey(s.threads)] as const,
+    () => {
+      withdrawUnshowable()
+      if (active) appendToOpen()
+      else show()
+    },
+    sameItems,
+  )
 
   // Restoring a minimized window makes deferred requests showable again; surface
   // them immediately so the user never has to switch threads to un-stick a prompt
@@ -903,6 +1124,16 @@ export function mountApprovalDialog(
     } else show()
   })
 
+  window.addEventListener('focus', () => {
+    focusEpoch += 1
+    show()
+  })
+
+  settingsDialog?.addEventListener('settings-open', () => {
+    withdrawUnshowable()
+    syncAttention()
+  })
+
   // Requests that arrived while the user was in Settings were held back by the
   // settings guard; surface them now that settings is closed.
   onSettingsDialogClose(() => {
@@ -913,8 +1144,8 @@ export function mountApprovalDialog(
     // The settle guard disables the button, but honour it defensively in case a
     // click is dispatched anyway (e.g. keyboard activation during the window).
     if (approveButton.disabled) return
-    // On a two-tier prompt the primary button IS the grant — the checkbox is
-    // hidden there, and the secondary button carries the once-only answer.
+    // On a two-tier prompt this explicit scope action IS the grant; the checkbox
+    // is hidden, and the separate once-only action never remembers consent.
     resolve(true, approveOnceGrant() !== '' ? true : rememberInput.checked)
   })
   approveOnceButton.addEventListener('click', () => {
@@ -923,6 +1154,9 @@ export function mountApprovalDialog(
   })
   rejectButton.addEventListener('click', () => {
     resolve(false, false)
+  })
+  trustOfferButton.addEventListener('click', () => {
+    void trustFromPrompt()
   })
 
   return {
@@ -934,13 +1168,21 @@ export function mountApprovalDialog(
           threadId: req.threadId,
           title: req.title,
           body: req.body,
+          bodyMarkdown: req.bodyMarkdown,
           bodyAdvice: req.bodyAdvice,
           bodyFooter: req.bodyFooter,
           type: req.type,
           receivedAt: req.receivedAt,
+          ...(req.protectedGrantReview ? { protectedGrantReview: true } : {}),
         })),
     answerOnce: (id, approved): boolean => {
-      if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false
+      const request = [...batch, ...queue].find((req) => req.id === id)
+      if (!request) return false
+      if (approved && request.protectedGrantReview) {
+        if (openingProtected !== null && openingProtected !== id) return false
+        openProtected(request)
+        return true
+      }
       // Taken off the dialog first, exactly as a cancellation would be: an open
       // prompt that still holds siblings re-renders and re-arms its settle
       // guard, and an emptied one closes and surfaces whatever waited behind it.

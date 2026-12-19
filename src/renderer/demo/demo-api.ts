@@ -580,6 +580,11 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
   )
 
   const api: ApiClient = {
+    remote: {
+      publish: async () => {},
+      watched: () => Promise.resolve([]),
+      onWatchedChanged: () => () => {},
+    },
     clientActions: {
       claim: () => Promise.resolve(false),
       publish: async () => {},
@@ -587,9 +592,26 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       onInvoke: () => () => {},
     },
     threadPrompts: {
+      // Demo scenarios never dispatch native delegated work.
+      activateGrant: () => resolved('rejected' as const),
+      canDispatch: () => resolved(false),
+      canSubmit: () => resolved(true),
       onPrompt: () => () => {},
       reply: async () => {},
-      revokeAccess: async () => {},
+      revokeAccess: (threadId, access) => {
+        const key =
+          access === 'read'
+            ? 'threadReadAccess'
+            : access === 'send'
+              ? 'threadSendAccess'
+              : 'threadSubthreadAccess'
+        const grants = settings.get(key)
+        settings.set(
+          key,
+          Array.isArray(grants) ? grants.filter((id: unknown) => id !== threadId) : [],
+        )
+        return resolvedVoid()
+      },
     },
     mobile: {
       getState: () =>
@@ -634,6 +656,9 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       registerName: () => resolvedVoid(),
       removeName: () => resolvedVoid(),
       recheckNameDns: () => resolvedVoid(),
+      setRelayEnabled: () => resolvedVoid(),
+      createShellPairing: () => resolvedVoid(),
+      clearShellPairing: () => resolvedVoid(),
       onChat: () => () => {},
       reply: async () => {},
     },
@@ -658,6 +683,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       },
       isTrusted: () => resolved(true),
       setTrusted: emptyArray,
+      trustFromApproval: () => resolved<true>(true),
+      trustOfferDetails: () => resolved(null),
       unsandboxedProjectHooks: emptyArray,
       // The demo bundle is browser-targeted (no `node:path`), and demo paths are
       // display-only POSIX strings, so join by hand rather than importing path.
@@ -692,6 +719,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
             portBindingAllowed: false,
           },
         ),
+      revokeProjectPortBinding: () => resolved(undefined),
       enableGuardedYolo: (threadId) => updateGuardedYolo(threadId, 'armed'),
       disableGuardedYolo: (threadId) => updateGuardedYolo(threadId, 'off'),
       onGuardedYoloChanged: (listener) => {
@@ -725,6 +753,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           continuedFrom: request.continueFrom ?? null,
         }),
       stopRun: () => resolved(null),
+      attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () =>
         resolved({
           applied: [
@@ -827,13 +857,13 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         replay?.abort()
         return resolvedVoid()
       },
+      steer: () => resolved({ state: 'held' }),
       // A fixture thread seeded as running IS the live run in the demo world.
       // Answering [] here would have resumePendingQueues flip it to idle as a
       // crash leftover the moment the project loads (#1406's reconciliation).
       runningThreadIds: () =>
         resolved(threads.filter((t) => t.status === 'running').map((t) => t.id)),
       retryReview: resolvedVoid,
-      clearHistory: resolvedVoid,
       refreshModelContext: resolvedVoid,
       suggestTitle: () => resolved(null),
       suggestTerminalTitle: () => resolved(null),
@@ -911,12 +941,13 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       },
       onConflict: subscribe,
     },
-    approval: { respond: resolvedVoid },
+    approval: { respond: resolvedVoid, openProtected: () => Promise.resolve(undefined) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },
     deepLinks: { ready: resolvedVoid, onOpenThread: subscribe },
     sshPrompt: {
+      onDismissed: subscribe,
       respond: resolvedVoid,
       onRequest: subscribe,
     },
@@ -947,6 +978,11 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      hostUsesOwnKeys: () => resolved(false),
+      setHostUsesOwnKeys: () => resolved('missing' as const),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -1060,6 +1096,15 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         thread.updatedAt = Date.now()
         return resolved(true)
       },
+      actionState: () =>
+        resolved({
+          entries: [],
+          assessed: 0,
+          total: 0,
+          pending: 0,
+          assessing: false,
+          budgetLimited: false,
+        }),
       onAutoArchived: () => () => {},
       storageSize: () => resolved({ bytes: 24_576, truncated: false }),
       archive: (_projectId, threadId) => {
@@ -1106,6 +1151,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           incomplete: false,
         }),
       cancelRequestSearch: () => resolvedVoid(),
+      // Demo transcripts carry their images inline; there is no thread store.
+      storedToolImage: () => Promise.resolve(null),
       loadMessages: (_projectId: string, threadId: string) =>
         scenario.holdThreadHydration === true
           ? new Promise<never>(() => undefined)
@@ -1143,6 +1190,16 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         const thread = threads.find((candidate) => candidate.id === threadId)
         if (thread && !thread.messages.some((candidate) => candidate.id === message.id)) {
           thread.messages.push(message)
+        }
+        return resolvedVoid()
+      },
+      deleteQueuedMessage: (_projectId: string, threadId: string, messageId: string) => {
+        const thread = threads.find((candidate) => candidate.id === threadId)
+        if (thread) {
+          thread.messages = thread.messages.filter((message) => message.id !== messageId)
+          const pending = thread.pendingMessages?.filter((item) => item.messageId !== messageId)
+          if (pending?.length) thread.pendingMessages = pending
+          else delete thread.pendingMessages
         }
         return resolvedVoid()
       },
@@ -1211,6 +1268,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
           })),
         ),
       listOrphans: emptyArray,
+      listExternalSessions: () => resolved({ sessions: [], sourcesFound: [] }),
+      importExternalSessions: () => resolved({ imported: [], alreadyImported: [], failed: [] }),
     },
     openRouter: { models: emptyArray },
     models: {
@@ -1304,6 +1363,25 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       onUiScaleZoomIn: subscribe,
       onUiScaleZoomOut: subscribe,
       onUiScaleReset: subscribe,
+    },
+    copseMachines: {
+      view: () =>
+        resolved({ enabled: false, docker: false, machines: [], orphans: [], scaleway: null }),
+      start: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      setScaleway: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      stop: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      resume: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      teardown: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      forget: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      refusals: () => resolved([]),
+      allow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      disallow: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      threadPlacements: () => resolved([]),
+      moveThread: () => resolved({ ok: false as const, error: 'Not available in the demo' }),
+      bringThreadBack: () => resolved({ ok: true as const }),
+      letThreadGo: () => resolved({ ok: true as const }),
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {},
     },
     machines: {
       state: () =>
@@ -1399,6 +1477,27 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         return resolvedVoid()
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on: boolean) => {
+        settings.set('schedulesRunWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      setMobileConnectedWhileClosed: (on: boolean) => {
+        settings.set('mobileConnectedWhileClosed', on)
+        return resolved('saved' as const)
+      },
+      revokeSandboxReadFolder: (projectRoot: string, folder: string) => {
+        const key = 'sandboxReadProjectFolders'
+        const current = settings.get(key)
+        if (current && typeof current === 'object' && !Array.isArray(current)) {
+          const entries = Object.entries(current).flatMap(([root, folders]) => {
+            if (!Array.isArray(folders)) return []
+            const kept = root === projectRoot ? folders.filter((path) => path !== folder) : folders
+            return kept.length > 0 ? [[root, kept] as const] : []
+          })
+          settings.set(key, Object.fromEntries(entries))
+        }
+        return resolvedVoid()
+      },
       // The demo stands in for a configured install: the provider behind the
       // scenario's model reads as available, so the footer names the model that
       // answered instead of labelling it "(no key)".
@@ -1447,40 +1546,6 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       },
       getThreadClassifierUse: () => resolved({ calls: 0, rows: [] }),
       getPlanUsage: () => resolved({ providers: [], checkedAt: DEMO_TIME }),
-      getPlanWorthIt: () =>
-        resolved({
-          worthIt: {
-            verdict: 'insufficient_history',
-            reason:
-              'Need a couple of completed weekly windows — keep Copse signed into Claude and reopen Usage after resets.',
-            apiEquivalentBurnPerWeek: null,
-            planFeePerWeek: null,
-            monthlyFeeUsd: null,
-            feeHint: null,
-            completedWeeklyCount: 0,
-            inferenceFrontierNote: null,
-          },
-          windowExhaustion: [],
-          historySampleCount: 0,
-          completedWeeklyCount: 0,
-        }),
-      setClaudePlanMonthlyFee: () =>
-        resolved({
-          worthIt: {
-            verdict: 'insufficient_history',
-            reason:
-              'Need a couple of completed weekly windows — keep Copse signed into Claude and reopen Usage after resets.',
-            apiEquivalentBurnPerWeek: null,
-            planFeePerWeek: null,
-            monthlyFeeUsd: null,
-            feeHint: null,
-            completedWeeklyCount: 0,
-            inferenceFrontierNote: null,
-          },
-          windowExhaustion: [],
-          historySampleCount: 0,
-          completedWeeklyCount: 0,
-        }),
     },
     index: {
       query: (pattern: string) =>
@@ -1643,6 +1708,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       list: () => resolved(structuredClone(automationSchedules)),
       permissionOptions: () =>
         resolved(showAutomationPermissions ? structuredClone(DEMO_AUTOMATION_PERMISSIONS) : []),
+      reviewPreparation: unsupported,
       upsert: unsupported,
       remove: unsupported,
       runNow: unsupported,
@@ -1761,6 +1827,8 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
         currentBranch = branch
         return resolvedVoid()
       },
+      setPathStaged: () => resolved({ ok: false, message: 'The demo has no git checkout.' }),
+      setLinesStaged: () => resolved({ ok: false, message: 'The demo has no git checkout.' }),
       listBranches: () =>
         resolved([
           { name: currentBranch, lastCommitDate: DEMO_TIME },
@@ -1801,11 +1869,15 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       rerunFailedRuns: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       approvePr: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
+      replyToReviewThread: () =>
+        resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
+      setReviewThreadResolved: () =>
+        resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       markPrReady: () => resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
       enableAutoMerge: () =>
         resolved({ ok: false, message: 'Unavailable in demo', backend: 'mock' }),
     },
-    shell: { openExternal: resolvedVoid, openWorkspaceFileInBrowser: resolvedVoid },
+    shell: { openExternal: resolvedVoid },
     editors: {
       list: () => resolved({ editors: [], lastUsedId: null }),
       open: resolvedVoid,

@@ -50,6 +50,10 @@ describe('ACP bridge tool presentation', () => {
   it('names the running wrapped command in concise activity', async () => {
     await browser.url('/?scenario=bridged-tools-concise')
     await expect($('.agent-activity-label')).toHaveText('Running pnpm test greetings…')
-    await saveAppScreenshot('bridged-tools-concise.png')
+    await saveAppScreenshot('bridged-tools-concise.png', undefined, async () => {
+      await expect($('.agent-activity-label')).toHaveText('Running pnpm test greetings…')
+      await expect($('.stop-btn')).toBeDisplayed()
+      await expect($('.submit-btn')).toHaveText('Queue')
+    })
   })
 })

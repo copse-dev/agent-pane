@@ -1,4 +1,5 @@
 import { attachMobileChat } from './controller/mobile-chat.ts'
+import { attachRemotePublisher } from './controller/remote-publisher.ts'
 import './styles/tokens.css'
 // Shared markdown styling lives in the renderer package; agent-pane maps its
 // theme tokens onto the sheet's `--sm-*` knobs (see the bridge in
@@ -15,16 +16,14 @@ import { nextThreadId, prevThreadId, switchThread } from '@shared/store/thread-h
 import { mountWelcome } from './views/welcome.ts'
 import { mountTitlebar } from './views/titlebar.ts'
 import { mountProjectsPane } from './views/projects-pane.ts'
-import { mountConversation } from './views/conversation.ts'
+import { mountChatSurface } from './views/chat-surface.ts'
 import { mountFileTree } from './views/file-tree.ts'
-import { mountInputBar } from './views/input-bar.ts'
 import { mountContextPanel } from './views/context-panel.ts'
 import { mountRightPanelLayout } from './views/right-panel-layout.ts'
 import { mountTerminalsPane } from './views/terminals-pane.ts'
 import { mountAgentTasks } from './views/agent-tasks.ts'
 import { mountSupervisedTasks } from './views/supervised-tasks.ts'
-import { mountGitChangesPane } from './views/git-changes-pane.ts'
-import { mountPrPane } from './views/pr-pane.ts'
+import { mountReviewPane } from './views/review-pane.ts'
 import { mountMemoriesPane } from './views/memories-pane.ts'
 import { mountThreadContextPane } from './views/thread-context-panel.ts'
 import { mountSideChatPane } from './views/side-chat-panel.ts'
@@ -110,6 +109,8 @@ import {
   markNavigationRestored,
   suspendNavigationWrites,
 } from './controller/persistence.ts'
+import { deleteThreadAfterNativeReview } from './controller/delete-thread.ts'
+import { ipcErrorMessage } from './ipc-error-message.ts'
 import { begin as perfBegin, mark as perfMark } from './perf.ts'
 import { startPerfAutopilot } from './perf-autopilot.ts'
 import { attachThreadHydration } from './controller/thread-hydration.ts'
@@ -132,6 +133,7 @@ import {
   openCanvasArtefact,
   showCanvasArtefact,
 } from './controller/panels.ts'
+import { selectActiveWorkspace } from './controller/active-workspace.ts'
 import type { RightPanelMode } from '@shared/types/state.ts'
 import {
   getArtefactContent,
@@ -380,6 +382,8 @@ async function boot(): Promise<void> {
   }
   applyExternalLinkMarks()
   store.on('settings_changed', applyExternalLinkMarks)
+  // Hand-rolled deferred: the public demo runs boot() in ordinary browsers,
+  // some older than `Promise.withResolvers` (see main.test.ts).
   let mobileRestored: () => void = () => {}
   const mobileReady = new Promise<void>((resolve) => {
     mobileRestored = resolve
@@ -393,6 +397,7 @@ async function boot(): Promise<void> {
     startAgentController(store, api)
     attachAutosave(store, api)
     attachMobileChat(store, api, mobileReady)
+    attachRemotePublisher(store, api)
     attachBestValueDefaultResolver(store, api)
     attachProviderInvalidationWarning(store, api, {
       warn: showConfirmDialog,
@@ -452,7 +457,7 @@ async function boot(): Promise<void> {
   })
   api.menu.onShowTerminal(() => {
     ensureLayout()
-    openRightPanelWithWorkspace(store, api, 'terminal')
+    store.emit('request_full_access_terminal')
   })
   api.menu.onShowChanges(() => {
     ensureLayout()
@@ -557,7 +562,7 @@ async function boot(): Promise<void> {
     // Mount the panel immediately rather than waiting for restoreProject() to
     // finish — a large project's thread load (or a slow SSH connect) can take a
     // while, and every mounted pane already renders its own empty/loading state
-    // and updates reactively once workspace_changed/threads_changed fire below.
+    // and updates reactively once the restore below selects the workspace.
     ensureLayout()
     perfMark('renderer:layout-mounted')
     const endRestore = perfBegin('renderer:restore-project')
@@ -575,7 +580,7 @@ async function boot(): Promise<void> {
   } else {
     endBoot({ projects: 0 })
     const unmountWelcome = mountWelcome(requireElement('welcome'), store, api)
-    const unsubWelcome = store.on('workspace_changed', () => {
+    const unsubWelcome = selectActiveWorkspace(store, () => {
       unsubWelcome()
       unmountWelcome()
       ensureLayout()
@@ -657,13 +662,12 @@ function mountFullLayout(): void {
   const monacoReady = loadMonaco()
   mountProjectsPane(requireElement('pane-projects'), store, api)
   const inputRoot = requireElement('input-bar')
-  const inputBar = mountInputBar(inputRoot, store, api, {
+  const conversationRoot = requireElement('conversation')
+  const inputBar = mountChatSurface(conversationRoot, inputRoot, store, api, {
     portraitPanelHost: requireElement('pane-chat'),
   })
   handleStopShortcut = inputBar.handleStopShortcut
   focusThreadModelPicker = inputBar.openModelPicker
-  const conversationRoot = requireElement('conversation')
-  mountConversation(conversationRoot, store, api)
   mountConversationSearch(conversationRoot)
   if (!inputRoot.querySelector('.prompt-input')) {
     throw new Error('Chat composer failed to mount (#input-bar missing .prompt-input)')
@@ -724,20 +728,7 @@ function mountFullLayout(): void {
     api,
   )
   void monacoReady.then((monaco) => {
-    mountGitChangesPane(
-      requireElement('git-changes-host'),
-      requireElement('git-diff-viewer-host'),
-      store,
-      api,
-      monaco,
-    )
-    mountPrPane(
-      requireElement('pr-list-host'),
-      requireElement('pr-viewer-host'),
-      store,
-      api,
-      monaco,
-    )
+    mountReviewPane(requireElement('pane-files'), store, api, monaco)
     mountContextPanel(requireElement('file-viewer'), store, api, monaco)
   })
 
@@ -874,18 +865,13 @@ async function confirmDeleteThread(): Promise<void> {
   ) {
     return
   }
-  void api.agent.clearHistory(activeProjectId, activeThreadId)
-  const index = threads.findIndex((t) => t.id === activeThreadId)
-  const remaining = threads.filter((t) => t.id !== activeThreadId)
-  const newActive = remaining[Math.min(index, remaining.length - 1)]?.id ?? null
-  store.setState({
-    threads: remaining,
-    activeThreadId: newActive,
-    openFile: null,
-    activeDiff: null,
-    stagedDiffs: [],
-  })
-  store.emit('threads_changed')
+  try {
+    await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId)
+  } catch (error) {
+    if (!ipcErrorMessage(error, 'Deletion failed').toLowerCase().includes('cancelled')) {
+      showErrorToast('Could not delete conversation', error)
+    }
+  }
 }
 
 function switchToPrevThread(): void {

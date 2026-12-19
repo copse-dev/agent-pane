@@ -39,6 +39,18 @@ export const experimentalMarkup = `
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -61,10 +73,69 @@ export const experimentalMarkup = `
                 Create a worktree only when the agent needs to write
               </label>
               <p class="field-hint">
-                Applies across Copse to new threads using automatic checkout. Eligible agents
-                start by reading your checkout without changing it, then get an isolated worktree
-                before writing. Explicit worktree choices and agents installed on this device still create one up front.
-                Projects with worktrees disabled and existing threads keep their checkout behavior.
+                Applies across Copse to new threads using automatic checkout: eligible agents read
+                your checkout first and get an isolated worktree before writing. Explicit worktree
+                choices and agents installed on this device still create one up front. Existing
+                threads, and projects with worktrees off, keep their checkout.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Brokered GitHub credentials</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="githubCredentialBrokerEnabled" />
+                Keep your GitHub token out of agent commands
+              </label>
+              <p class="field-hint">
+                Agent shell commands and background tasks on this computer no longer receive
+                <code>GH_TOKEN</code> or <code>GITHUB_TOKEN</code>. Inside the sandbox, their
+                <code>gh</code> calls can only read and go through Copse instead, which adds your
+                GitHub login for <code>api.github.com</code> only. Not covered: <code>git</code>
+                over HTTPS, SSH workspaces, and Linux commands inside the sandbox.
+                A command you approve outside the sandbox does not go through Copse: its
+                <code>gh</code> uses your gh login from disk.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Review before sending</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="protectedConfirmationsEnabled" />
+                Review desktop messages in a separate window before sending
+              </label>
+              <p class="field-hint">
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>SSH projects' turns</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="sshTurnsRunOnHost" />
+                Run an SSH project's turns on its host, so they keep going while this computer
+                sleeps
+              </label>
+              <p class="field-hint">
+                Copse installs a small helper on each SSH host and runs those projects' turns
+                there. Background commands started by those turns do not run yet. Needs "Run each
+                turn in a background process" in Settings → Agent. Takes effect when Copse next
+                starts.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Copse machines</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="copseMachinesEnabled" />
+                Let Copse start machines for threads to run on
+              </label>
+              <p class="field-hint">
+                Adds "Copse machines" to Settings → Machines. A Copse machine is a container that
+                Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
+                run there like on any SSH host. It reaches the internet only through Copse's
+                gateway, which admits GitHub, destinations you allow for the machine, and the
+                model providers of keys you let its turns take.
               </p>
             </fieldset>
 
@@ -76,12 +147,27 @@ export const experimentalMarkup = `
               </label>
               <p class="field-hint">
                 Adds "Run unattended in a container" to the message box menu. The run works on a
-                snapshot of the thread's checkout with no prompts and brings its commits back for
-                you to apply. Built-in models infer on the desktop; their keys and sign-in tokens stay there. When the run
-                installs dependencies (on by default, per run), it can reach the npm registry, GitHub and
-                Electron's download hosts. Needs Apple container or Docker; the first run builds the worker image.
-                External coding agents run in the container with their selected API key, or, if you opt in
-                per run, your Codex or Gemini sign-in copied into the container.
+                snapshot of the thread's checkout without prompts and brings its commits back for
+                you to apply. Built-in models still infer on the desktop, so their keys and sign-in
+                tokens stay there. Installing dependencies (on by default, per run) lets it reach
+                the npm registry, GitHub and Electron's download hosts. Needs Apple container or
+                Docker; the first run builds the worker image. External coding agents use their
+                selected API key, or your Codex or Gemini sign-in copied in if you opt in per run.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Code mode</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="codeModeEnabled" />
+                Let the agent run TypeScript in a container
+              </label>
+              <p class="field-hint">
+                Gives the agent a run_code tool. Each thread gets its own container with no network
+                and none of your files; code there reads the thread's files only through Copse's
+                read-only tools, which still ask wherever they normally would. Cells run without
+                asking. One spare container stays running while this is on. Needs Apple container
+                or Docker; turning it on builds a small image the first time.
               </p>
             </fieldset>
 
@@ -93,8 +179,8 @@ export const experimentalMarkup = `
               </label>
               <p class="field-hint">
                 Breaks a task into a living plan with explicit steps and acceptance criteria before
-                the agent starts. Coding agents and container, remote, or plugin-hosted agents can't
-                run while a plan is active, and a step's "done" is the agent's own report, not a
+                the agent starts. While a plan is active, coding agents and container, remote or
+                plugin-hosted agents can't run, and a step's "done" is the agent's word, not a
                 verified check.
               </p>
             </fieldset>
@@ -106,9 +192,11 @@ export const experimentalMarkup = `
                 Let the agent get a best-fit model recommendation for a task
               </label>
               <p class="field-hint">
-                Lets the agent judge how hard a task is and name a model that suits it, so simple
-                work goes to a cheap, fast model and the hard problems get a top one. Advice only:
-                it never switches the model you are using.
+                Lets the agent judge how hard a task is and name one of your configured models that
+                suits it, so simple work goes to a cheap, fast model and the hard problems get a top
+                one. To judge, it sends the task description to your Background questions or Small
+                tasks model, or to your chat model when those can't answer, which can add a little
+                usage. Advice only: it never switches the model you are using.
               </p>
             </fieldset>
 
@@ -119,10 +207,9 @@ export const experimentalMarkup = `
                 Let the agent hand implementation steps to a cheaper model
               </label>
               <p class="field-hint">
-                The opposite of the advisor: your chat model plans the work and passes each step,
-                with the context it needs, to a cheaper and faster model that does the editing.
-                Every step comes back with a report and a summary of what changed, so the chat
-                model can review it before moving on.
+                The opposite of the advisor: your chat model plans, then hands each step and its
+                context to a cheaper, faster model that edits. Each step returns a report and a
+                summary of changes for the chat model to review.
               </p>
               <label class="field-label" for="orchestrationWorkerModel">Worker model</label>
               <select id="orchestrationWorkerModel" name="orchestrationWorkerModel">
@@ -162,12 +249,19 @@ export const experimentalMarkup = `
 `
 
 export const experimentalFields: readonly SettingField[] = [
+  // Moved into the Mobile Companion section, which shows it only while that is on.
+  { name: 'mobileConnectedWhileClosed', kind: 'checkbox', default: false, save: false },
   { name: 'remoteSystemOneModelsEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'vncEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'modelClassifierEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'deferredWorktreesEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'containerRunsEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'copseMachinesEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'sshTurnsRunOnHost', kind: 'checkbox', default: false, save: true },
+  { name: 'codeModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: false },
   { name: 'orchestrationStrategyEnabled', kind: 'checkbox', default: false, save: true },
   { name: DEVELOPER_MODE_SETTING, kind: 'checkbox', default: false, save: true },
 ]

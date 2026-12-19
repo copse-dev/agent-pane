@@ -56,10 +56,6 @@ const BASELINE: Readonly<Record<string, SyncReadBaselineEntry>> = {
     calls: 1,
     reason: 'Small serialized preference record; candidate for an async store migration.',
   },
-  'src/main/services/mobile/mobile-server.ts': {
-    calls: 1,
-    reason: 'Local mobile HTTP server loads a bounded packaged asset on request.',
-  },
   'src/main/services/providers/env-key-detection.ts': {
     calls: 1,
     reason: 'Provider setup probe synchronously samples small user-owned environment files.',
@@ -80,7 +76,7 @@ const BASELINE: Readonly<Record<string, SyncReadBaselineEntry>> = {
   'src/main/services/security/git-remotes.ts': {
     calls: 3,
     reason:
-      'Security-sensitive Git indirection/config parser performs bounded reads before validation.',
+      'Security-sensitive Git indirection/config parser performs bounded reads before validation. Its readSmallGitFile also serves git-network-facts.ts (network-scope gate, run per scoped command): candidate for node:fs/promises.',
   },
   'src/main/services/security/git-signing-broker.ts': {
     calls: 1,

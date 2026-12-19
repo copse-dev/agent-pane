@@ -2,6 +2,7 @@ import { createServer } from 'node:http'
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
+import { sleep } from '@copse/std/sleep.ts'
 
 export const CHATGPT_RESOURCE = 'https://api.openai.com/v1'
 const ISSUER = 'https://auth.openai.com'
@@ -228,12 +229,11 @@ export async function authorizeChatGpt(
   const nonce = randomBytes(32).toString('base64url')
   const verifier = randomBytes(32).toString('base64url')
   const challenge = createHash('sha256').update(verifier).digest('base64url')
-  let accept: (value: { code: string; clientId: string }) => void = () => {}
-  let reject: (reason: Error) => void = () => {}
-  const callback = new Promise<{ code: string; clientId: string }>((resolve, fail) => {
-    accept = resolve
-    reject = fail
-  })
+  const {
+    promise: callback,
+    resolve: accept,
+    reject,
+  } = Promise.withResolvers<{ code: string; clientId: string }>()
   // Attach the rejection handler before opening the browser or starting the listener.
   void callback.catch(() => {})
   let consumed = false
@@ -394,7 +394,7 @@ export async function revokeChatGptTokens(
     } catch {
       if (signal.aborted) return false
     }
-    if (attempt < 2) await new Promise<void>((resolve) => setTimeout(resolve, 250 * 2 ** attempt))
+    if (attempt < 2) await sleep(250 * 2 ** attempt)
   }
   return false
 }

@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ensureTauriShell } from './tauri-shell.mts'
+import { shellInstanceId } from './lib/tauri-shell-instance.mts'
 
 const RENDERER = 'dist/renderer'
 const SIDECAR = 'dist/sidecar/index.js'
@@ -41,6 +42,9 @@ const child = spawn(shell, [], {
     // .app wrapper ensureTauriShell() builds, because AppKit reads the plist
     // before any of our code runs.
     TAURI_SHELL_APP_NAME: 'Copse',
+    // One per profile: a second launch on this profile is handed to this
+    // window (as `second-launch`), and one on another profile runs apart.
+    TAURI_SHELL_INSTANCE_ID: process.env['TAURI_SHELL_INSTANCE_ID'] ?? shellInstanceId(),
   },
 })
 child.on('exit', (code, signal) => {

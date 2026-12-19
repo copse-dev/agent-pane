@@ -13,6 +13,7 @@ import type {
 import { withAppAttribution } from './app-attribution.ts'
 import {
   isImageUnsupportedError,
+  isNamedToolChoiceRejectedError,
   isOutputCeilingRejectedError,
   isStrictSchemaRejectedError,
   yieldStreamWithRetry,
@@ -25,7 +26,7 @@ import { toolCallIdOrSynthesized } from './tool-call-id.ts'
 import { dropImageContent, toolResultImageFollowUp } from './tool-result-images.ts'
 import { openAiParameterFields, type ModelParameters } from './model-parameters.ts'
 import { markOpenRouterCacheBreakpoints } from './openrouter-prompt-cache.ts'
-import { PromptCacheDiagnostics } from './prompt-cache-diagnostics.ts'
+import { PromptCacheDiagnostics, type PromptAttemptOutcome } from './prompt-cache-diagnostics.ts'
 
 /** A function tool as sent on Chat Completions, plus OpenRouter's block-cache marker. */
 type WireFunctionTool = ChatCompletionFunctionTool & { cache_control?: { type: 'ephemeral' } }
@@ -93,6 +94,15 @@ export class OpenAIProvider implements LLMProvider {
       openRouterCache?: boolean
       /** First-party OpenAI only: send `strict: true` on tools whose schema qualifies. */
       strictTools?: boolean
+      /**
+       * How a call-scoped `toolChoice` is sent. `'named'` (the default) is
+       * OpenAI's `{ type: 'function', function: { name } }`. `'only-tool'`
+       * offers just that tool with `tool_choice: 'required'`, which forces
+       * the same call, for servers that reject the named form (LM Studio does
+       * with reasoning on, answering HTTP 400). A server that refuses the
+       * named form switches this provider to `'only-tool'` for good.
+       */
+      forcedToolChoice?: 'named' | 'only-tool'
     } = {},
   ) {
     this.model = model
@@ -110,6 +120,7 @@ export class OpenAIProvider implements LLMProvider {
     this.maxOutputTokens = opts.maxOutputTokens
     this.openRouterCache = opts.openRouterCache ?? false
     this.strictTools = opts.strictTools ?? false
+    this.forcedToolChoice = opts.forcedToolChoice ?? 'named'
     // Already sanitized for the selected model by the caller; empty unless the
     // user tuned this model, so an untouched request body is unchanged.
     this.tuned = openAiParameterFields(opts.params ?? {})
@@ -129,6 +140,7 @@ export class OpenAIProvider implements LLMProvider {
   private readonly cacheDiagnostics: PromptCacheDiagnostics
   private readonly openRouterCache: boolean
   private strictTools: boolean
+  private forcedToolChoice: 'named' | 'only-tool'
   private readonly extraBody: Record<string, unknown> | undefined
   private readonly reasoningSuppressionBody: Record<string, unknown> | undefined
   private readonly promptCacheKey: string | undefined
@@ -182,7 +194,7 @@ export class OpenAIProvider implements LLMProvider {
             : undefined
           return { mapped, restore: strictSet?.restoreArgs }
         }
-        // Two request-changing retries, each taken at most once. Deliberately
+        // Request-changing retries, each taken at most once. Deliberately
         // not part of `isRetryableStreamError`: those are blind replays, and
         // these send something different.
         //
@@ -193,15 +205,38 @@ export class OpenAIProvider implements LLMProvider {
         //  - A published output ceiling the endpoint won't accept: drop it and
         //    let the server's own default stand. Nothing the user chose is lost;
         //    the ceiling was ours to offer, not theirs to set.
+        //  - A named `tool_choice` the endpoint won't parse: force the same
+        //    call with `required` over only the named tool (`'only-tool'`).
         let outbound = sendable
         let ceiling = self.maxOutputTokens
         let droppedImages = false
         let droppedCeiling = false
         let stream
-        let reportCache: ((usage: ModelUsage | null) => void) | undefined
+        let reportCache: ReturnType<PromptCacheDiagnostics['begin']> | undefined
         let mappedTools = buildTools()
+        const forced = options?.toolChoice?.name
+        // Only the requested tool, when the server forces a call with
+        // `required` rather than by name; unchanged when it is not offered.
+        const offered = (): WireFunctionTool[] | undefined => {
+          const only =
+            forced !== undefined && self.forcedToolChoice === 'only-tool'
+              ? mappedTools.mapped?.filter((tool) => tool.function.name === forced)
+              : undefined
+          return only?.length ? only : mappedTools.mapped
+        }
+        const chosenToolChoice = ():
+          | 'required'
+          | { type: 'function'; function: { name: string } }
+          | undefined =>
+          forced === undefined
+            ? undefined
+            : self.forcedToolChoice === 'only-tool' && offered()?.length === 1
+              ? 'required'
+              : { type: 'function', function: { name: forced } }
         for (;;) {
           try {
+            const tools = offered()
+            const toolChoice = chosenToolChoice()
             const request = {
               model,
               stream: true as const,
@@ -209,7 +244,7 @@ export class OpenAIProvider implements LLMProvider {
                 ? markOpenRouterCacheBreakpoints(toOpenAIMessages(outbound))
                 : toOpenAIMessages(outbound),
               ...(self.includeUsage ? { stream_options: { include_usage: true } } : {}),
-              ...(mappedTools.mapped ? { tools: mappedTools.mapped } : {}),
+              ...(tools ? { tools } : {}),
               ...(self.promptCacheKey ? { prompt_cache_key: self.promptCacheKey } : {}),
               ...serviceTierBody(self.serviceTier),
               ...(ceiling === undefined ? {} : { max_tokens: ceiling }),
@@ -219,27 +254,31 @@ export class OpenAIProvider implements LLMProvider {
               ...self.tuned,
               ...(self.extraBody ?? {}),
               ...(options?.suppressReasoning ? (self.reasoningSuppressionBody ?? {}) : {}),
-              ...(options?.toolChoice
-                ? {
-                    tool_choice: {
-                      type: 'function' as const,
-                      function: { name: options.toolChoice.name },
-                    },
-                  }
-                : {}),
+              ...(toolChoice === undefined ? {} : { tool_choice: toolChoice }),
             }
             const leading = request.messages[0]
             reportCache = self.cacheDiagnostics.begin(
               leading?.role === 'system' || leading?.role === 'developer' ? leading : null,
               request.tools,
+              request.messages,
+              options?.promptCatalog,
             )
             stream = await client.chat.completions.create(request, { signal })
             break
           } catch (err) {
+            reportCache?.(null, signal?.aborted ? 'cancelled' : 'failed')
             if (strictOn && isStrictSchemaRejectedError(err)) {
               strictOn = false
               self.strictTools = false
               mappedTools = buildTools()
+              continue
+            }
+            if (
+              forced !== undefined &&
+              self.forcedToolChoice === 'named' &&
+              isNamedToolChoiceRejectedError(err)
+            ) {
+              self.forcedToolChoice = 'only-tool'
               continue
             }
             if (!droppedImages && isImageUnsupportedError(err)) {
@@ -261,102 +300,109 @@ export class OpenAIProvider implements LLMProvider {
         let streamUsage: ModelUsage | null = null
         let responseServiceTier: ServiceTier | undefined
         let hostingProvider: string | undefined
-
-        for await (const event of stream) {
-          // OpenRouter adds `provider` outside the OpenAI SDK's declared shape.
-          // Accept only a bounded label, never arbitrary response/error bodies.
-          const reportedHost: unknown = Reflect.get(event, 'provider')
-          if (
-            typeof reportedHost === 'string' &&
-            /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,79}$/.test(reportedHost)
-          ) {
-            hostingProvider = reportedHost.trim()
-          }
-          if (typeof event.service_tier === 'string' && isServiceTier(event.service_tier)) {
-            responseServiceTier = event.service_tier
-          }
-          if (event.usage) {
-            const cacheReadTokens = event.usage.prompt_tokens_details?.cached_tokens
-            const details = event.usage.prompt_tokens_details
-            const cacheCreationTokens =
-              details && 'cache_write_tokens' in details ? details.cache_write_tokens : undefined
-            streamUsage = {
-              inputTokens: event.usage.prompt_tokens,
-              outputTokens: event.usage.completion_tokens,
-              ...(typeof cacheReadTokens === 'number' ? { cacheReadTokens } : {}),
-              ...(typeof cacheCreationTokens === 'number' &&
-              Number.isFinite(cacheCreationTokens) &&
-              cacheCreationTokens >= 0
-                ? { cacheCreationTokens }
-                : {}),
+        let outcome: PromptAttemptOutcome = 'interrupted'
+        try {
+          for await (const event of stream) {
+            // OpenRouter adds `provider` outside the OpenAI SDK's declared shape.
+            // Accept only a bounded label, never arbitrary response/error bodies.
+            const reportedHost: unknown = Reflect.get(event, 'provider')
+            if (
+              typeof reportedHost === 'string' &&
+              /^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,79}$/.test(reportedHost)
+            ) {
+              hostingProvider = reportedHost.trim()
             }
-            self.lastUsage = streamUsage
-          }
-          const delta = event.choices[0]?.delta
-          if (!delta) continue
-
-          // Reasoning ("thinking") tokens. Not part of the OpenAI schema, but
-          // widely emitted by OpenAI-compatible servers under one of these field
-          // names: `reasoning_content` (DeepSeek, vLLM, LM Studio) or `reasoning`
-          // (OpenRouter). Surfaced as a separate chunk so it never leaks into the
-          // answer text or the history sent back upstream.
-          const reasoning = readReasoningDelta(delta)
-          if (reasoning) yield { type: 'reasoning', text: reasoning }
-
-          if (delta.content) yield { type: 'text', text: delta.content }
-
-          if (delta.tool_calls) {
-            for (const tc of delta.tool_calls) {
-              const idx = toolCallSlot(toolCallBuilders, tc)
-              let builder = toolCallBuilders.get(idx)
-              if (!builder) {
-                builder = {
-                  id: tc.id ?? '',
-                  name: tc.function?.name ?? '',
-                  argsJson: '',
-                }
-                toolCallBuilders.set(idx, builder)
+            if (typeof event.service_tier === 'string' && isServiceTier(event.service_tier)) {
+              responseServiceTier = event.service_tier
+            }
+            if (event.usage) {
+              const cacheReadTokens = event.usage.prompt_tokens_details?.cached_tokens
+              const details = event.usage.prompt_tokens_details
+              const cacheCreationTokens =
+                details && 'cache_write_tokens' in details ? details.cache_write_tokens : undefined
+              streamUsage = {
+                inputTokens: event.usage.prompt_tokens,
+                outputTokens: event.usage.completion_tokens,
+                ...(typeof cacheReadTokens === 'number' ? { cacheReadTokens } : {}),
+                ...(typeof cacheCreationTokens === 'number' &&
+                Number.isFinite(cacheCreationTokens) &&
+                cacheCreationTokens >= 0
+                  ? { cacheCreationTokens }
+                  : {}),
               }
-              if (tc.id) builder.id = tc.id
-              if (tc.function?.name) builder.name = tc.function.name
-              if (tc.function?.arguments) builder.argsJson += tc.function.arguments
+              self.lastUsage = streamUsage
+            }
+            const delta = event.choices[0]?.delta
+            if (!delta) continue
+
+            // Reasoning ("thinking") tokens. Not part of the OpenAI schema, but
+            // widely emitted by OpenAI-compatible servers under one of these field
+            // names: `reasoning_content` (DeepSeek, vLLM, LM Studio) or `reasoning`
+            // (OpenRouter). Surfaced as a separate chunk so it never leaks into the
+            // answer text or the history sent back upstream.
+            const reasoning = readReasoningDelta(delta)
+            if (reasoning) yield { type: 'reasoning', text: reasoning }
+
+            if (delta.content) yield { type: 'text', text: delta.content }
+
+            if (delta.tool_calls) {
+              for (const tc of delta.tool_calls) {
+                const idx = toolCallSlot(toolCallBuilders, tc)
+                let builder = toolCallBuilders.get(idx)
+                if (!builder) {
+                  builder = {
+                    id: tc.id ?? '',
+                    name: tc.function?.name ?? '',
+                    argsJson: '',
+                  }
+                  toolCallBuilders.set(idx, builder)
+                }
+                if (tc.id) builder.id = tc.id
+                if (tc.function?.name) builder.name = tc.function.name
+                if (tc.function?.arguments) builder.argsJson += tc.function.arguments
+              }
+            }
+
+            const reason = event.choices[0]?.finish_reason
+            if (reason) finishReason = reason
+
+            if (reason === 'tool_calls') {
+              yield* yieldAssembledToolCalls(toolCallBuilders, mappedTools.restore)
+              toolCallBuilders.clear()
             }
           }
-
-          const reason = event.choices[0]?.finish_reason
-          if (reason) finishReason = reason
-
-          if (reason === 'tool_calls') {
+          // Some OpenAI-compatible servers finish with `stop` while still streaming tool deltas.
+          if (toolCallBuilders.size > 0) {
             yield* yieldAssembledToolCalls(toolCallBuilders, mappedTools.restore)
             toolCallBuilders.clear()
           }
-        }
-        // Some OpenAI-compatible servers finish with `stop` while still streaming tool deltas.
-        if (toolCallBuilders.size > 0) {
-          yield* yieldAssembledToolCalls(toolCallBuilders, mappedTools.restore)
-          toolCallBuilders.clear()
-        }
-        // Emit usage per-stream so consumers attribute it to this exact stream
-        // rather than racing on the shared lastUsage field (#112).
-        if (streamUsage && (streamUsage.inputTokens || streamUsage.outputTokens)) {
-          yield {
-            type: 'usage',
-            model,
-            ...(hostingProvider === undefined ? {} : { hostingProvider }),
-            inputTokens: streamUsage.inputTokens,
-            outputTokens: streamUsage.outputTokens,
-            ...(streamUsage.cacheReadTokens !== undefined
-              ? { cacheReadTokens: streamUsage.cacheReadTokens }
-              : {}),
-            ...(streamUsage.cacheCreationTokens !== undefined
-              ? { cacheCreationTokens: streamUsage.cacheCreationTokens }
-              : {}),
-            ...(self.serviceTier !== undefined ? { requestedServiceTier: self.serviceTier } : {}),
-            ...(responseServiceTier !== undefined ? { responseServiceTier } : {}),
+          // Emit usage per-stream so consumers attribute it to this exact stream
+          // rather than racing on the shared lastUsage field (#112).
+          if (streamUsage && (streamUsage.inputTokens || streamUsage.outputTokens)) {
+            yield {
+              type: 'usage',
+              model,
+              ...(hostingProvider === undefined ? {} : { hostingProvider }),
+              inputTokens: streamUsage.inputTokens,
+              outputTokens: streamUsage.outputTokens,
+              ...(streamUsage.cacheReadTokens !== undefined
+                ? { cacheReadTokens: streamUsage.cacheReadTokens }
+                : {}),
+              ...(streamUsage.cacheCreationTokens !== undefined
+                ? { cacheCreationTokens: streamUsage.cacheCreationTokens }
+                : {}),
+              ...(self.serviceTier !== undefined ? { requestedServiceTier: self.serviceTier } : {}),
+              ...(responseServiceTier !== undefined ? { responseServiceTier } : {}),
+            }
           }
+          outcome = 'completed'
+          yield finishReason ? { type: 'done', stopReason: finishReason } : { type: 'done' }
+        } catch (error) {
+          outcome = 'failed'
+          throw error
+        } finally {
+          reportCache(streamUsage, signal?.aborted ? 'cancelled' : outcome)
         }
-        reportCache(streamUsage)
-        yield finishReason ? { type: 'done', stopReason: finishReason } : { type: 'done' }
       },
       { ...(signal ? { signal } : {}) },
     )

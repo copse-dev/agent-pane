@@ -94,13 +94,16 @@ function fixture(
     },
     recoverUnpersisted: async () => null,
     branchExists: async () => true,
+    defaultBranchResolves: async () => true,
     checkoutBranch: async (branch) => {
       checkouts.push(branch)
     },
+    rebaseInProgress: async () => false,
     validate: async ({ worktree }) => ({ branch: worktree.branch }),
     retire: async () => undefined,
     serialize: async (_key, task) => task(),
     warmupModel: async () => undefined,
+    preflightModel: async () => undefined,
     ...overrides,
   }
   return { dependencies, getThread: () => thread, allocations, checkouts }

@@ -2,11 +2,18 @@ import { takeSendNowAbort } from './send-now-aborts.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '@shared/store/store.ts'
-import type { Message, Thread, ThreadReviewReport } from '@shared/types'
+import type {
+  Message,
+  ProtectedHumanTurnDisplay,
+  QueuedUserMessage,
+  Thread,
+  ThreadReviewReport,
+} from '@shared/types'
 import { at } from '@shared/array-utils.ts'
 import {
   addMessage,
   createThread,
+  getThreadById,
   setMessageReviewReport,
   setQueuePaused,
   setThreadStatus,
@@ -27,17 +34,163 @@ import {
   queuedPayloadText,
   releaseHeldMessage,
   removeQueuedMessage,
+  deleteQueuedMessage,
   resumePendingQueues,
   sendQueuedMessageNow,
   startHumanTurnTree,
   updateQueuedMessageModel,
   updateQueuedMessageText,
 } from './message-queue.ts'
-import { DEFAULT_CONTINUATION_BUDGET } from '@copse/agent/hooks/continuation-budget.ts'
+import {
+  DEFAULT_CONTINUATION_BUDGET,
+  DEFAULT_CROSS_THREAD_PROMPT_BUDGET,
+} from '@copse/agent/hooks/continuation-budget.ts'
 import type { QueuedMessageOrigin } from '@shared/types/thread.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 import { expectRecord, parseJsonUnknown } from '@shared/unknown-value.ts'
 import { DEFAULT_APP_CHAT_MODEL } from '@shared/lm-studio-defaults.ts'
+import { SubthreadPromptHeldError } from '@shared/thread-prompt.ts'
+
+test('revoked persisted subthread prompts are held at dispatch and refund budget', async () => {
+  const store = createProjectStore()
+  const child = createThread(store)
+  const api = fakeApi()
+  let checks = 0
+  api.threadPrompts.canDispatch = async (projectId, parentId, childId): Promise<boolean> => {
+    assert.equal(projectId, 'project-1')
+    assert.equal(parentId, 'parent')
+    assert.equal(childId, child)
+    checks++
+    return false
+  }
+  enqueueUserMessage(store, child, {
+    messageId: 'persisted',
+    payload: { content: 'Continue' },
+    createdAt: 1,
+    origin: { kind: 'machine', operationId: 'subthread:parent' },
+  })
+  drainMessageQueue(store, api, child)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const held = store.getState().threads.find((entry) => entry.id === child)
+  assert.equal(checks, 1)
+  assert.equal(api.runs.length, 0)
+  assert.ok(held)
+  assert.equal(held.status, 'idle')
+  assert.equal(held.continuationUsed, 0)
+  assert.equal(held.pendingMessages?.[0]?.autoDispatch, false)
+  drainMessageQueue(store, api, child)
+  assert.equal(checks, 1)
+})
+
+test('a subthread prompt main holds at dispatch is restored like a failed pre-check', async () => {
+  // The renderer's pre-check passes, then a revoke reaches main before
+  // `agent:run` does; main rejects the run as held across IPC.
+  const heldByMain = new Error(
+    `Error invoking remote method 'agent:run': ${String(new SubthreadPromptHeldError('child'))}`,
+  )
+  async function drainRevoked(revokedBeforePreCheck: boolean): Promise<{
+    thread: {
+      status: Thread['status']
+      continuationUsed: Thread['continuationUsed']
+      pendingMessages: Thread['pendingMessages']
+    }
+    events: string[]
+    runs: unknown[][]
+  }> {
+    const store = createProjectStore()
+    const child = createThread(store)
+    const api = fakeApi()
+    const runs: unknown[][] = []
+    api.threadPrompts.canDispatch = (): Promise<boolean> => Promise.resolve(!revokedBeforePreCheck)
+    api.agent.run = (projectId, threadId, payload, delegation): Promise<void> => {
+      runs.push([projectId, threadId, payload, delegation])
+      return Promise.reject(heldByMain)
+    }
+    enqueueUserMessage(store, child, {
+      messageId: 'delegated',
+      payload: { content: 'Continue' },
+      createdAt: 1,
+      origin: { kind: 'machine', operationId: 'subthread:parent' },
+    })
+    const events: string[] = []
+    store.on('message_queued', (_threadId, messageId) => events.push(`queued:${messageId}`))
+    store.on('threads_changed', () => events.push('threads_changed'))
+    drainMessageQueue(store, api, child)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    // Held means held: a later drain neither dispatches nor rechecks it.
+    drainMessageQueue(store, api, child)
+    const { status, continuationUsed, pendingMessages } = getThread(store, child)
+    return { thread: { status, continuationUsed, pendingMessages }, events, runs }
+  }
+
+  const preCheck = await drainRevoked(true)
+  const atDispatch = await drainRevoked(false)
+  assert.deepEqual(preCheck.runs, [])
+  assert.equal(atDispatch.runs.length, 1)
+  assert.deepEqual(atDispatch.runs[0]?.[3], { parentThreadId: 'parent' })
+  assert.deepEqual(atDispatch.thread, preCheck.thread)
+  assert.deepEqual(atDispatch.events, preCheck.events)
+  assert.equal(atDispatch.thread.status, 'idle')
+  assert.equal(atDispatch.thread.continuationUsed, 0)
+  assert.deepEqual(
+    atDispatch.thread.pendingMessages?.map(({ messageId, autoDispatch }) => ({
+      messageId,
+      autoDispatch,
+    })),
+    [{ messageId: 'delegated', autoDispatch: false }],
+  )
+  assert.ok(atDispatch.events.includes('queued:delegated'))
+})
+
+test('only delegated subthread prompts mark their run for main to recheck', async () => {
+  const store = createProjectStore()
+  const threadId = createThread(store)
+  // Peer prompts currently carry no epoch; their supported authorization path
+  // still dispatches into a destination with an existing human task.
+  setCurrentEpoch(store, threadId, 'destination-task')
+  const api = fakeApi()
+  const delegations: unknown[] = []
+  api.agent.run = (_projectId, _threadId, _payload, delegation): Promise<void> => {
+    delegations.push(delegation)
+    return Promise.resolve()
+  }
+  enqueueUserMessage(store, threadId, {
+    messageId: 'peer',
+    payload: { content: 'From a peer thread' },
+    createdAt: 1,
+    origin: { kind: 'machine', operationId: 'thread:source' },
+  })
+  drainMessageQueue(store, api, threadId)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.deepEqual(delegations, [undefined])
+})
+
+test('a delegated subthread prompt forwards only its opaque Main grant', async () => {
+  const store = createProjectStore()
+  const threadId = createThread(store)
+  const api = fakeApi()
+  api.threadPrompts.canDispatch = (): Promise<boolean> => Promise.resolve(true)
+  const delegations: unknown[] = []
+  api.agent.run = (_projectId, _threadId, _payload, delegation): Promise<void> => {
+    delegations.push(delegation)
+    return Promise.resolve()
+  }
+  enqueueUserMessage(store, threadId, {
+    messageId: 'child',
+    payload: { content: 'Inspect the build.' },
+    createdAt: 1,
+    origin: { kind: 'machine', operationId: 'subthread:parent' },
+    threadPromptGrantId: '4ea18b6c-aac5-477a-8603-85a943631e93',
+  })
+  drainMessageQueue(store, api, threadId)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.deepEqual(delegations, [
+    {
+      parentThreadId: 'parent',
+      promptGrantId: '4ea18b6c-aac5-477a-8603-85a943631e93',
+    },
+  ])
+})
 
 const HOOK_ORIGIN: QueuedMessageOrigin = { kind: 'hook', hookId: 'todo-closeout', event: 'stop' }
 
@@ -439,6 +592,260 @@ test('dispatchAgentRun marks the thread running and sends payload', () => {
   assert.equal(api.runs.length, 1)
 })
 
+test('composer dispatch identifies only its exact optimistic image prompt', async () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  const threadId = createThread(store)
+  const image = 'data:image/png;base64,abc'
+  const attachment = { kind: 'file' as const, label: 'report.txt', content: 'exact bytes' }
+  const messageId = addMessage(store, threadId, 'user', 'visible review', [image], [attachment])
+  let display: ProtectedHumanTurnDisplay | undefined
+  api.agent.run = (_projectId, _threadId, _payload, _delegation, candidate): Promise<void> => {
+    display = candidate
+    return Promise.resolve()
+  }
+
+  dispatchAgentRun(
+    store,
+    api,
+    threadId,
+    {
+      content: [
+        { type: 'image', dataUrl: image },
+        { type: 'text', text: 'expanded model prompt\n\n```\nexact bytes\n```' },
+      ],
+    },
+    {
+      messageId,
+      payload: {
+        content: [
+          { type: 'image', dataUrl: image },
+          { type: 'text', text: 'expanded model prompt\n\n```\nexact bytes\n```' },
+        ],
+      },
+      createdAt: 1,
+    },
+  )
+  await new Promise<void>((resolve) => setImmediate(resolve))
+
+  assert.deepEqual(display, {
+    messageId,
+    snapshot: {
+      content: 'visible review',
+      attachments: [attachment],
+    },
+  })
+})
+
+test('cancelling protected entry returns the optimistic prompt as held', async () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  api.agent.run = (): Promise<unknown> => Promise.resolve('cancelled')
+  const threadId = createThread(store)
+  const item: QueuedUserMessage = {
+    messageId: 'review-me',
+    payload: { content: 'Do not run yet' },
+    createdAt: 1,
+  }
+
+  dispatchAgentRun(store, api, threadId, item.payload, item)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+
+  const thread = getThreadById(store, threadId)
+  assert.equal(thread?.status, 'idle')
+  assert.deepEqual(thread.pendingMessages, [{ ...item, autoDispatch: false }])
+})
+
+test('a rejected protected grant is held without reusable authority', async () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  api.agent.run = (): Promise<unknown> => Promise.resolve('cancelled')
+  const threadId = createThread(store)
+  const item: QueuedUserMessage = {
+    messageId: 'phone-message',
+    payload: { content: 'Phone prompt' },
+    createdAt: 1,
+    mobilePromptGrantId: 'expired-grant',
+    threadPromptGrantId: 'expired-thread-grant',
+  }
+
+  dispatchAgentRun(store, api, threadId, item.payload, item)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+
+  const thread = getThreadById(store, threadId)
+  assert.equal(thread?.status, 'idle')
+  assert.deepEqual(thread.pendingMessages, [
+    {
+      messageId: 'phone-message',
+      payload: { content: 'Phone prompt' },
+      createdAt: 1,
+      autoDispatch: false,
+    },
+  ])
+})
+
+for (const scope of [undefined, JSON.stringify(['source', 'sender-turn'])]) {
+  test(`cancelled protected peer entry refunds only its ${scope === undefined ? 'legacy' : 'scoped'} charge`, async () => {
+    const store = createProjectStore()
+    const api = fakeApi()
+    let calls = 0
+    api.agent.run = (): Promise<unknown> => {
+      calls += 1
+      return Promise.resolve('cancelled')
+    }
+    const threadId = createThread(store)
+    store.setState({
+      threads: store.getState().threads.map((thread) => ({
+        ...thread,
+        continuationUsed: 3,
+        crossThreadPromptsUsed: 2,
+        crossThreadPromptCounts: { [scope ?? 'unused']: 2, otherSender: 4 },
+      })),
+    })
+    const messageId = addMessage(store, threadId, 'user', 'Review this peer prompt')
+    enqueueUserMessage(store, threadId, {
+      messageId,
+      payload: { content: 'Review this peer prompt' },
+      createdAt: 1,
+      origin: {
+        kind: 'machine',
+        operationId: 'thread:source',
+        ...(scope === undefined ? {} : { crossThreadScope: scope }),
+      },
+      mobilePromptGrantId: 'expired-mobile',
+      threadPromptGrantId: 'expired-thread',
+    })
+    drainMessageQueue(store, api, threadId)
+    const charged = getThread(store, threadId)
+    assert.equal(charged.continuationUsed, 3)
+    assert.equal(charged.crossThreadPromptsUsed, scope === undefined ? 3 : 2)
+    assert.equal(charged.crossThreadPromptCounts?.[scope ?? 'unused'], scope === undefined ? 2 : 3)
+    await settle()
+
+    const held = getThread(store, threadId)
+    assert.equal(held.continuationUsed, 3)
+    assert.equal(held.crossThreadPromptsUsed, 2)
+    assert.deepEqual(held.crossThreadPromptCounts, { [scope ?? 'unused']: 2, otherSender: 4 })
+    assert.equal(held.pendingMessages?.[0]?.autoDispatch, false)
+    assert.equal(held.pendingMessages[0].mobilePromptGrantId, undefined)
+    assert.equal(held.pendingMessages[0].threadPromptGrantId, undefined)
+    drainMessageQueue(store, api, threadId)
+    await settle()
+    assert.equal(calls, 1, 'cancelled review remains held rather than draining again')
+  })
+}
+
+for (const failure of ['cancelled', 'busy']) {
+  test(`direct manual ${failure} dispatch cannot refund unspent machine budgets`, async () => {
+    const origins: NonNullable<QueuedUserMessage['origin']>[] = [
+      HOOK_ORIGIN,
+      { kind: 'machine', operationId: 'thread:source' },
+      {
+        kind: 'machine',
+        operationId: 'thread:source',
+        crossThreadScope: JSON.stringify(['source', 'sender-turn']),
+      },
+    ]
+    for (const origin of origins) {
+      const store = createProjectStore()
+      const api = failure === 'busy' ? busyOnceApi() : fakeApi()
+      if (failure === 'cancelled')
+        api.agent.run = (): Promise<unknown> => Promise.resolve('cancelled')
+      const threadId = createThread(store)
+      const counters = {
+        continuationUsed: 3,
+        crossThreadPromptsUsed: 2,
+        crossThreadPromptCounts: { [JSON.stringify(['source', 'sender-turn'])]: 2, otherSender: 4 },
+      }
+      store.setState({
+        threads: store.getState().threads.map((thread) => ({ ...thread, ...counters })),
+      })
+      const item: QueuedUserMessage = {
+        messageId: addMessage(store, threadId, 'user', 'A manual retry'),
+        payload: { content: 'A manual retry' },
+        createdAt: 1,
+        origin,
+        autoDispatch: false,
+      }
+      dispatchAgentRun(store, api, threadId, item.payload, item)
+      await settle()
+      const current = getThread(store, threadId)
+      assert.equal(current.continuationUsed, counters.continuationUsed)
+      assert.equal(current.crossThreadPromptsUsed, counters.crossThreadPromptsUsed)
+      assert.deepEqual(current.crossThreadPromptCounts, counters.crossThreadPromptCounts)
+      assert.equal(current.pendingMessages?.[0]?.messageId, item.messageId)
+    }
+  })
+}
+
+test('cancelled protected hook entry returns only its recorded continuation charge', async () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  api.agent.run = (): Promise<unknown> => Promise.resolve('cancelled')
+  const threadId = createThread(store)
+  store.setState({
+    threads: store.getState().threads.map((thread) => ({
+      ...thread,
+      continuationUsed: 2,
+      crossThreadPromptsUsed: 4,
+      crossThreadPromptCounts: { otherSender: 5 },
+    })),
+  })
+  enqueueUserMessage(store, threadId, {
+    messageId: addMessage(store, threadId, 'user', 'A hook follow-up'),
+    payload: { content: 'A hook follow-up' },
+    createdAt: 1,
+    origin: HOOK_ORIGIN,
+  })
+  drainMessageQueue(store, api, threadId)
+  assert.equal(getThread(store, threadId).continuationUsed, 3)
+  await settle()
+  const thread = getThread(store, threadId)
+  assert.equal(thread.continuationUsed, 2)
+  assert.equal(thread.crossThreadPromptsUsed, 4)
+  assert.deepEqual(thread.crossThreadPromptCounts, { otherSender: 5 })
+  assert.equal(thread.pendingMessages?.[0]?.autoDispatch, false)
+})
+
+test('late protected cancellation does not refund a replacement epoch or changed scoped count', async () => {
+  const origins: NonNullable<QueuedUserMessage['origin']>[] = [
+    HOOK_ORIGIN,
+    { kind: 'machine', operationId: 'thread:source', crossThreadScope: 'sender-turn' },
+  ]
+  for (const origin of origins) {
+    const store = createProjectStore()
+    const api = fakeApi()
+    let complete: ((result: string) => void) | undefined
+    api.agent.run = (): Promise<string> =>
+      new Promise((resolve) => {
+        complete = resolve
+      })
+    const threadId = createThread(store)
+    enqueueUserMessage(store, threadId, {
+      messageId: addMessage(store, threadId, 'user', 'Review this follow-up'),
+      payload: { content: 'Review this follow-up' },
+      createdAt: 1,
+      origin,
+    })
+    drainMessageQueue(store, api, threadId)
+    await settle()
+    assert.ok(complete)
+    store.setState({
+      threads: store.getState().threads.map((thread) => ({
+        ...thread,
+        currentEpoch: 'replacement-epoch',
+        continuationUsed: 2,
+        crossThreadPromptCounts: { 'sender-turn': 4, otherSender: 5 },
+      })),
+    })
+    complete('cancelled')
+    await settle()
+    const thread = getThread(store, threadId)
+    assert.equal(thread.continuationUsed, 2)
+    assert.deepEqual(thread.crossThreadPromptCounts, { 'sender-turn': 4, otherSender: 5 })
+  }
+})
+
 test('resumePendingQueues drains idle threads with pending messages', async () => {
   const store = createProjectStore()
   const api = fakeApi()
@@ -503,14 +910,67 @@ test('updateQueuedMessageText edits the payload text and the displayed bubble', 
     messageId,
     payload: { content: 'original', invokedSkills: [] },
     createdAt: 1,
+    mobilePromptGrantId: 'phone-grant',
+    threadPromptGrantId: 'thread-grant',
   })
 
   updateQueuedMessageText(store, threadId, messageId, 'edited prompt')
 
   const thread = getThread(store, threadId)
   assert.equal(thread.pendingMessages?.[0]?.payload.content, 'edited prompt')
+  assert.equal(thread.pendingMessages[0].mobilePromptGrantId, undefined)
+  assert.equal(thread.pendingMessages[0].threadPromptGrantId, undefined)
   assert.equal(thread.messages.find((m) => m.id === messageId)?.content, 'edited prompt')
 })
+
+for (const targetPosition of ['first', 'second'] as const) {
+  test(`updateQueuedMessageText scopes duplicate message IDs when target thread is ${targetPosition}`, () => {
+    const store = createProjectStore()
+    const firstThreadId = createThread(store)
+    const firstOriginalId = addMessage(store, firstThreadId, 'user', 'first original')
+    const secondThreadId = createThread(store)
+    const secondOriginalId = addMessage(store, secondThreadId, 'user', 'second original')
+    const targetThreadId = targetPosition === 'first' ? firstThreadId : secondThreadId
+    const otherThreadId = targetPosition === 'first' ? secondThreadId : firstThreadId
+    const targetOriginalId = targetPosition === 'first' ? firstOriginalId : secondOriginalId
+    const otherOriginalId = targetPosition === 'first' ? secondOriginalId : firstOriginalId
+    const targetOriginal = targetPosition === 'first' ? 'first original' : 'second original'
+    const otherOriginal = targetPosition === 'first' ? 'second original' : 'first original'
+    const sharedMessageId = 'duplicate-loaded-message-id'
+    store.setState({
+      threads: store.getState().threads.map((thread) => ({
+        ...thread,
+        messages: thread.messages.map((message) =>
+          message.id === targetOriginalId || message.id === otherOriginalId
+            ? { ...message, id: sharedMessageId }
+            : message,
+        ),
+      })),
+    })
+    enqueueUserMessage(store, targetThreadId, {
+      messageId: sharedMessageId,
+      payload: { content: targetOriginal },
+      createdAt: 1,
+    })
+
+    updateQueuedMessageText(store, targetThreadId, sharedMessageId, 'target reviewed draft')
+
+    assert.equal(
+      getThread(store, targetThreadId).messages.find((message) => message.id === sharedMessageId)
+        ?.content,
+      'target reviewed draft',
+    )
+    assert.equal(
+      getThread(store, targetThreadId).pendingMessages?.[0]?.payload.content,
+      'target reviewed draft',
+    )
+    assert.equal(
+      getThread(store, otherThreadId).messages.find((message) => message.id === sharedMessageId)
+        ?.content,
+      otherOriginal,
+    )
+  })
+}
 
 test('removeQueuedMessage drops the pending entry and user bubble', () => {
   const store = createProjectStore()
@@ -879,12 +1339,13 @@ test('stale-epoch-never-aborts (decision 16): a stale hook send-now downgrades t
   assert.equal(api.runs.length, 0, 'the downgraded item never auto-submits')
 })
 
-test('stale-epoch-never-aborts (decision 16): a current-epoch hook send-now takes the abort path', () => {
+test('stale-epoch-never-aborts (decision 16): a current-epoch hook send-now retains its task', () => {
   const store = createProjectStore()
   const api = fakeApi()
   const threadId = createThread(store)
   setThreadStatus(store, threadId, 'running')
   setCurrentEpoch(store, threadId, 'epoch-current')
+  setContinuationUsed(store, threadId, 2)
 
   enqueueHookMessage(store, api, threadId, {
     text: 'current hook output',
@@ -900,6 +1361,104 @@ test('stale-epoch-never-aborts (decision 16): a current-epoch hook send-now take
     false,
     'current item is not held',
   )
+  assert.equal(thread.currentEpoch, 'epoch-current')
+  setThreadStatus(store, threadId, 'idle')
+  drainMessageQueue(store, api, threadId)
+  const payload = expectRecord(parseJsonUnknown(firstRun(api)[1]))
+  assert.equal(payload['turnTreeId'], 'epoch-current')
+  assert.equal(payload['continuationBudgetUsed'], 3)
+})
+
+test('human send-now starts a new task and holds machine messages queued under the old task', async () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  const threadId = createThread(store)
+  setThreadStatus(store, threadId, 'running')
+  setCurrentEpoch(store, threadId, 'old-task')
+  setContinuationUsed(store, threadId, 2)
+  enqueueHookMessage(store, api, threadId, {
+    text: 'Old task follow-up',
+    origin: HOOK_ORIGIN,
+    epoch: 'old-task',
+    sendNow: false,
+  })
+  const messageId = addMessage(store, threadId, 'user', 'A different task')
+  enqueueUserMessage(store, threadId, {
+    messageId,
+    payload: { content: 'A different task' },
+    createdAt: 1,
+  })
+  assert.equal(
+    getThread(store, threadId).currentEpoch,
+    'old-task',
+    'queuing leaves active work alone',
+  )
+  assert.equal(getThread(store, threadId).continuationUsed, 2)
+
+  sendQueuedMessageNow(store, api, threadId, messageId)
+  assert.deepEqual(api.aborts, [threadId])
+  setThreadStatus(store, threadId, 'idle')
+  drainMessageQueue(store, api, threadId)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const payload = expectRecord(parseJsonUnknown(firstRun(api)[1]))
+  assert.notEqual(payload['turnTreeId'], 'old-task')
+  assert.equal(payload['turnTreeId'], getThread(store, threadId).currentEpoch)
+  assert.equal(payload['continuationBudgetUsed'], 0)
+
+  setThreadStatus(store, threadId, 'idle')
+  drainMessageQueue(store, api, threadId)
+  assert.equal(api.runs.length, 1, 'the previous task cannot follow the new human task')
+  const oldHook = at(getThread(store, threadId).pendingMessages ?? [], 0)
+  assert.equal(oldHook.epoch, 'old-task')
+  assert.equal(isHeldMessage(oldHook), true)
+})
+
+test('human send-now of a machine message authorizes only that item in a fresh task', () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  const threadId = createThread(store)
+  setThreadStatus(store, threadId, 'running')
+  setCurrentEpoch(store, threadId, 'old-task')
+  setContinuationUsed(store, threadId, DEFAULT_CONTINUATION_BUDGET)
+  enqueueHookMessage(store, api, threadId, {
+    text: 'Chosen follow-up',
+    origin: HOOK_ORIGIN,
+    epoch: 'old-task',
+    sendNow: false,
+  })
+  const item = at(getThread(store, threadId).pendingMessages ?? [], 0)
+  sendQueuedMessageNow(store, api, threadId, item.messageId)
+  assert.deepEqual(api.aborts, [threadId])
+  setThreadStatus(store, threadId, 'idle')
+  drainMessageQueue(store, api, threadId)
+  const payload = expectRecord(parseJsonUnknown(firstRun(api)[1]))
+  assert.notEqual(payload['turnTreeId'], 'old-task')
+  assert.equal(payload['turnTreeId'], getThread(store, threadId).currentEpoch)
+  assert.equal(payload['continuationBudgetUsed'], 1)
+  assert.deepEqual(
+    getThread(store, threadId).messages.find((message) => message.id === item.messageId)?.origin,
+    HOOK_ORIGIN,
+  )
+})
+
+test('a previously queued hook is held when another human entry point changes the epoch', () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  const threadId = createThread(store)
+  setThreadStatus(store, threadId, 'running')
+  setCurrentEpoch(store, threadId, 'old-task')
+  enqueueHookMessage(store, api, threadId, {
+    text: 'Old follow-up',
+    origin: HOOK_ORIGIN,
+    epoch: 'old-task',
+    sendNow: false,
+  })
+  startHumanTurnTree(store, threadId)
+  setThreadStatus(store, threadId, 'idle')
+  drainMessageQueue(store, api, threadId)
+  assert.equal(api.runs.length, 0)
+  assert.equal(isHeldMessage(at(getThread(store, threadId).pendingMessages ?? [], 0)), true)
+  assert.equal(getThread(store, threadId).continuationUsed, 0)
 })
 
 test('isStaleEpoch: no current epoch (no newer turn tree) is never stale; a differing epoch is', () => {
@@ -1119,10 +1678,12 @@ test('held-on-exhaustion (decision 5): a human item behind an over-budget machin
   assert.equal(isHeldMessage(at(thread.pendingMessages ?? [], 0)), true)
 })
 
-test('budget (decision 5): a human-authored queued message never consumes budget', () => {
+test('a waiting human message starts a fresh task and budget only when dispatched', () => {
   const store = createProjectStore()
   const api = fakeApi()
   const threadId = createThread(store)
+  setThreadStatus(store, threadId, 'running')
+  setCurrentEpoch(store, threadId, 'old-task')
   setContinuationUsed(store, threadId, 3)
   const messageId = addMessage(store, threadId, 'user', 'human follow-up')
   enqueueUserMessage(store, threadId, {
@@ -1132,13 +1693,23 @@ test('budget (decision 5): a human-authored queued message never consumes budget
   })
 
   drainMessageQueue(store, api, threadId)
+  assert.equal(api.runs.length, 0)
+  assert.equal(getThread(store, threadId).currentEpoch, 'old-task')
+  assert.equal(getThread(store, threadId).continuationUsed, 3)
+  setThreadStatus(store, threadId, 'idle')
+
+  drainMessageQueue(store, api, threadId)
 
   assert.equal(api.runs.length, 1)
   assert.equal(
     getThread(store, threadId).continuationUsed,
-    3,
-    'a human message does not spend the machine-turn budget',
+    0,
+    'a human message starts its own machine-turn budget',
   )
+  const payload = expectRecord(parseJsonUnknown(firstRun(api)[1]))
+  assert.notEqual(payload['turnTreeId'], 'old-task')
+  assert.equal(payload['turnTreeId'], getThread(store, threadId).currentEpoch)
+  assert.equal(payload['continuationBudgetUsed'], 0)
 })
 
 test('budget reset (decision 5): startHumanTurnTree resets continuationUsed to 0', () => {
@@ -1315,6 +1886,120 @@ test('a busy rejection that lands after the blocking turn ended sends the messag
   assert.equal(getThread(store, threadId).status, 'running')
 })
 
+test('cross-thread prompts share a separate bounded allowance across senders and human release resets both', async () => {
+  const store = createProjectStore()
+  const api = fakeApi()
+  const threadId = createThread(store)
+  setContinuationUsed(store, threadId, DEFAULT_CONTINUATION_BUDGET)
+  setCurrentEpoch(store, threadId, 'existing')
+  for (let i = 0; i <= DEFAULT_CROSS_THREAD_PROMPT_BUDGET; i++) {
+    const messageId = addMessage(store, threadId, 'user', 'Check progress')
+    enqueueUserMessage(store, threadId, {
+      messageId,
+      payload: { content: 'Check progress' },
+      createdAt: i,
+      origin: { kind: 'machine', operationId: `thread:sender-${String(i)}` },
+    })
+    drainMessageQueue(store, api, threadId)
+    await settle()
+    assert.equal(getThread(store, threadId).continuationUsed, DEFAULT_CONTINUATION_BUDGET)
+    assert.equal(getThread(store, threadId).currentEpoch, 'existing')
+    setThreadStatus(store, threadId, 'idle')
+  }
+  assert.equal(api.runs.length, DEFAULT_CROSS_THREAD_PROMPT_BUDGET)
+  const exhausted = getThread(store, threadId)
+  assert.equal(exhausted.crossThreadPromptsUsed, DEFAULT_CROSS_THREAD_PROMPT_BUDGET)
+  const held = exhausted.pendingMessages?.[0]
+  assert.ok(held)
+  assert.equal(held.autoDispatch, false)
+  assert.match(exhausted.messages.at(-1)?.content ?? '', /Cross-thread prompt allowance reached/)
+  releaseHeldMessage(store, api, threadId, held.messageId)
+  assert.equal(api.runs.length, DEFAULT_CROSS_THREAD_PROMPT_BUDGET + 1)
+  assert.equal(getThread(store, threadId).continuationUsed, 0)
+  assert.equal(getThread(store, threadId).crossThreadPromptsUsed, 1)
+  assert.notEqual(getThread(store, threadId).currentEpoch, 'existing')
+  startHumanTurnTree(store, threadId)
+  assert.equal(getThread(store, threadId).crossThreadPromptsUsed, 0)
+})
+
+test('exhausted cross-thread allowance does not block other machine continuations or human prompts', async () => {
+  for (const origin of [
+    HOOK_ORIGIN,
+    { kind: 'machine' as const, operationId: 'background-task' },
+    undefined,
+  ]) {
+    const store = createProjectStore()
+    const api = fakeApi()
+    const threadId = createThread(store)
+    store.setState({
+      threads: store
+        .getState()
+        .threads.map((t) => ({ ...t, crossThreadPromptsUsed: DEFAULT_CROSS_THREAD_PROMPT_BUDGET })),
+    })
+    enqueueUserMessage(store, threadId, {
+      messageId: 'cross',
+      payload: { content: 'Check progress' },
+      createdAt: 1,
+      origin: { kind: 'machine', operationId: 'thread:source' },
+    })
+    enqueueUserMessage(store, threadId, {
+      messageId: 'next',
+      payload: { content: 'Continue' },
+      createdAt: 2,
+      ...(origin ? { origin } : {}),
+    })
+    drainMessageQueue(store, api, threadId)
+    assert.equal(api.runs.length, 1)
+    assert.equal(getThread(store, threadId).pendingMessages?.[0]?.autoDispatch, false)
+    // A human prompt starts its own turn tree when the queue selects it, which
+    // resets both destination counters; the held prompt still needs Release.
+    assert.equal(getThread(store, threadId).continuationUsed, origin ? 1 : 0)
+    assert.equal(
+      getThread(store, threadId).crossThreadPromptsUsed,
+      origin ? DEFAULT_CROSS_THREAD_PROMPT_BUDGET : 0,
+    )
+    await settle()
+  }
+})
+
+test('a busy cross-thread dispatch refunds its own allowance without refunding self-continuations', async () => {
+  const store = createProjectStore()
+  const api = busyOnceApi()
+  const threadId = createThread(store)
+  setContinuationUsed(store, threadId, 3)
+  enqueueUserMessage(store, threadId, {
+    messageId: 'cross',
+    payload: { content: 'Continue' },
+    createdAt: 1,
+    origin: { kind: 'machine', operationId: 'thread:source' },
+  })
+  drainMessageQueue(store, api, threadId)
+  assert.equal(getThread(store, threadId).crossThreadPromptsUsed, 1)
+  await settle()
+  assert.equal(getThread(store, threadId).crossThreadPromptsUsed, 0)
+  assert.equal(getThread(store, threadId).continuationUsed, 3)
+  assert.equal(getThread(store, threadId).pendingMessages?.[0]?.messageId, 'cross')
+})
+
+test('a busy scoped cross-thread dispatch refunds only its sender user turn', async () => {
+  const store = createProjectStore()
+  const api = busyOnceApi()
+  const threadId = createThread(store)
+  const scope = JSON.stringify(['source', 'user-turn'])
+  const messageId = addMessage(store, threadId, 'user', 'Continue')
+  enqueueUserMessage(store, threadId, {
+    messageId,
+    payload: { content: 'Continue' },
+    createdAt: 1,
+    origin: { kind: 'machine', operationId: 'thread:source', crossThreadScope: scope },
+  })
+  drainMessageQueue(store, api, threadId)
+  assert.equal(getThread(store, threadId).crossThreadPromptCounts?.[scope], 1)
+  await settle()
+  assert.equal(getThread(store, threadId).crossThreadPromptCounts?.[scope], 0)
+  assert.equal(getThread(store, threadId).pendingMessages?.[0]?.messageId, messageId)
+})
+
 test('a busy rejection refunds the continuation unit its drain charged', async () => {
   const store = createProjectStore()
   const api = busyOnceApi()
@@ -1335,5 +2020,91 @@ test('a busy rejection refunds the continuation unit its drain charged', async (
   assert.deepEqual(
     thread.pendingMessages?.map((entry) => entry.messageId),
     ['hook-1'],
+  )
+})
+
+test('deleteQueuedMessage holds synchronously and removes the bubble only after durable acknowledgement', async () => {
+  const store = createProjectStore()
+  const tid = createThread(store)
+  const mid = addMessage(store, tid, 'user', 'queued')
+  enqueueUserMessage(store, tid, { messageId: mid, payload: { content: 'queued' }, createdAt: 1 })
+  const api = fakeApi()
+  let release = (): void => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let called = false
+  api.threads.deleteQueuedMessage = (pid, threadId, messageId): Promise<void> => {
+    assert.deepEqual([pid, threadId, messageId], ['project-1', tid, mid])
+    called = true
+    return gate
+  }
+  const deleting = deleteQueuedMessage(store, api, tid, mid)
+  assert.equal(getThread(store, tid).pendingMessages?.[0]?.autoDispatch, false)
+  drainMessageQueue(store, api, tid)
+  assert.equal(api.runs.length, 0)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(called, true)
+  assert.equal(
+    getThread(store, tid).messages.some((message) => message.id === mid),
+    true,
+  )
+  release()
+  await deleting
+  assert.equal(getThread(store, tid).pendingMessages, undefined)
+  assert.equal(
+    getThread(store, tid).messages.some((message) => message.id === mid),
+    false,
+  )
+})
+
+test('failed durable queued deletion keeps the note held and visible', async () => {
+  const store = createProjectStore()
+  const tid = createThread(store)
+  const mid = addMessage(store, tid, 'user', 'queued')
+  enqueueUserMessage(store, tid, { messageId: mid, payload: { content: 'queued' }, createdAt: 1 })
+  const api = fakeApi()
+  api.threads.deleteQueuedMessage = (): Promise<void> =>
+    Promise.reject(new Error('disk unavailable'))
+  await assert.rejects(deleteQueuedMessage(store, api, tid, mid), /disk unavailable/)
+  drainMessageQueue(store, api, tid)
+  assert.equal(api.runs.length, 0)
+  assert.equal(getThread(store, tid).pendingMessages?.[0]?.autoDispatch, false)
+  assert.equal(
+    getThread(store, tid).messages.some((message) => message.id === mid),
+    true,
+  )
+})
+
+test('late queued deletion only patches its original project after a switch', async () => {
+  const store = createProjectStore()
+  const tid = createThread(store)
+  const mid = addMessage(store, tid, 'user', 'queued')
+  enqueueUserMessage(store, tid, { messageId: mid, payload: { content: 'queued' }, createdAt: 1 })
+  const api = fakeApi()
+  let release = (): void => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  api.threads.deleteQueuedMessage = (): Promise<void> => gate
+  const deleting = deleteQueuedMessage(store, api, tid, mid)
+  const original = getThread(store, tid)
+  const other: Thread = {
+    ...original,
+    title: 'other project',
+    pendingMessages: [...(original.pendingMessages ?? [])],
+  }
+  store.setState({
+    activeProjectId: 'other-project',
+    threads: [other],
+    backgroundThreads: [{ projectId: 'project-1', thread: original }],
+  })
+  release()
+  await deleting
+  assert.equal(store.getState().threads[0], other)
+  assert.equal(store.getState().backgroundThreads[0]?.thread.pendingMessages, undefined)
+  assert.equal(
+    store.getState().backgroundThreads[0]?.thread.messages.some((message) => message.id === mid),
+    false,
   )
 })

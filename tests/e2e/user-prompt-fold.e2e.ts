@@ -35,6 +35,8 @@ describe('user prompt mid-fold accordion', () => {
     await expect(bubble.$('.msg-user-fold-head')).toHaveText(/Session notes/)
     await expect(bubble.$('.msg-user-fold-tail')).toHaveText(/What I saw/)
     await expect(bubble.$('.msg-user-fold-middle')).not.toBeDisplayed()
+    // A disclosure takes the kit corner; only primary actions are pills.
+    await expect(toggle).toHaveStyle({ 'border-top-left-radius': '6px' })
 
     await saveElementScreenshot(
       '[data-message-id="msg-user-fold"]',
@@ -53,10 +55,10 @@ describe('user prompt mid-fold accordion', () => {
       () =>
         browser.execute(() =>
           [...document.querySelectorAll('.msg-actions')].every(
-            (actions) => getComputedStyle(actions).opacity === '0',
+            (actions) => !actions.classList.contains('is-open'),
           ),
         ),
-      { timeout: 2_000, timeoutMsg: 'Prompt actions did not leave their hover state' },
+      { timeout: 2_000, timeoutMsg: 'Prompt actions menu stayed open' },
     )
 
     await saveElementScreenshot(

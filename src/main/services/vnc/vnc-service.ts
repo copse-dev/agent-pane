@@ -22,6 +22,8 @@ import {
 import type { SshTransport } from '../ssh-workspace/transport.ts'
 import { scanListeningPorts, type PortScan } from '../ports/host-scan.ts'
 import { dedupePorts, scanCandidates, type ListeningPort } from '../ports/port-scan.ts'
+import { errorMessage } from '@shared/errors.ts'
+import { withTimeout } from '@copse/std/with-timeout.ts'
 
 export interface VncConnectionOwner {
   id: number
@@ -142,21 +144,15 @@ export async function resolveVncSshHostAddresses(
   if (!host) return []
   if (isIP(host) !== 0) return [addressForPolicy(host)]
 
-  let timeout: ReturnType<typeof setTimeout> | undefined
   try {
-    const resolved = await Promise.race([
+    const resolved = await withTimeout(
       lookupHost(host, { all: true, verbatim: true }),
-      new Promise<Array<{ address: string; family: number }>>((resolve) => {
-        timeout = setTimeout(() => {
-          resolve([])
-        }, timeoutMs)
-      }),
-    ])
+      timeoutMs,
+      (): Array<{ address: string; family: number }> => [],
+    )
     return [...new Set(resolved.map((entry) => addressForPolicy(entry.address)).filter(Boolean))]
   } catch {
     return []
-  } finally {
-    if (timeout !== undefined) clearTimeout(timeout)
   }
 }
 
@@ -352,7 +348,7 @@ export class VncService {
         localPort = opened.localPort
         forward = { transport: connection.transport, localPort }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessage(error)
         throw new Error(`Could not open the SSH tunnel: ${message}`, { cause: error })
       }
     } else if (target.kind === 'network') {

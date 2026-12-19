@@ -7,6 +7,8 @@ import type {
   AutomationProblem,
   AutomationCleanupResult,
   AutomationPermissionOption,
+  AutomationPreparationInput,
+  AutomationPreparationReview,
   AutomationRetainedWorktree,
   AutomationSchedule,
   AutomationScheduleInput,
@@ -16,24 +18,35 @@ import type {
 } from '@shared/types'
 import { AUTOMATION_RETAINED_REASONS, automationPermissionKey } from '@shared/types'
 import { automationRunBlock } from '@shared/automation-run-state.ts'
-import { classifyAutomationFailureMessage } from '@shared/automation-failure.ts'
+import {
+  classifyAutomationCheckoutFailure,
+  classifyAutomationFailureMessage,
+} from '@shared/automation-failure.ts'
 import type { AgentHost } from '@copse/agent/agent-host.ts'
 import type { AgentDispatchRequest } from '../agent-dispatcher.ts'
 import { getPluginService } from '../plugins/plugin-service.ts'
 import { storageGet, storageUpdate } from '../storage/storage.ts'
 import {
+  appendScheduledFirstUserMessage,
   createThread,
   deleteProjectThread,
+  getLatestThreadPlan,
+  getProjectThread,
   getThreadMeta,
+  loadAgentHistory,
   loadProjectThreadMetas,
   updateMetaOrThrow,
 } from '../thread-store.ts'
-import { getActiveProjectId } from '../workspace.ts'
 import {
   prepareThreadCheckout,
   renameThreadWorktreeBranchAfterTitle,
 } from '../thread-checkout-transaction.ts'
 import { createHeadlessAutomationRun } from './headless-message-assembler.ts'
+import {
+  automationRunBlocksAdmission,
+  reconcileInterruptedAutomationRuns,
+  type AutomationRunLiveness,
+} from './automation-run-recovery.ts'
 import {
   releaseCompletedAutomationWorktree,
   type AutomationWorktreeRelease,
@@ -43,12 +56,17 @@ import { listMcpPermissionCandidates } from '../mcp/mcp-registry.ts'
 import { parseMcpToolName } from '../mcp/mcp-config.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { cronMatches, validateCronExpression } from './cron.ts'
+import { runPromptDigest } from './run-prompt-digest.ts'
+import { reviewAutomationPreparation } from './preparation-permission.ts'
+import { createAutomationBudget } from './automation-budget.ts'
 import {
   getTaskSupervisor,
   type EnqueueSupervisedTaskInput,
   type SupervisedTaskHandler,
 } from '../supervisor/task-supervisor.ts'
 import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
+import { errorMessage } from '@shared/errors.ts'
+import { withTimeout } from '@copse/std/with-timeout.ts'
 
 const STORAGE_KEY = `plugin.${AUTOMATIONS_PLUGIN_ID}.storage`
 const SCHEDULER_HANDLER = 'automation_scheduler_tick'
@@ -119,6 +137,16 @@ const COPSE_AUTOMATION_ACTIONS: readonly CopseAutomationAction[] = [
 
 function isAutomationPermission(value: unknown): boolean {
   if (!isRecord(value)) return false
+  if (value['kind'] === 'worktree-preparation') {
+    return (
+      value['toolName'] === 'prepare_worktree' &&
+      typeof value['directory'] === 'string' &&
+      value['directory'].length > 0 &&
+      typeof value['planFingerprint'] === 'string' &&
+      /^[a-f0-9]{64}$/.test(value['planFingerprint']) &&
+      typeof value['offline'] === 'boolean'
+    )
+  }
   return (
     (value['kind'] === 'copse-action' || value['kind'] === 'mcp-tool') &&
     typeof value['toolName'] === 'string' &&
@@ -175,6 +203,7 @@ function permissionOptions(): AutomationPermissionOption[] {
 
 function canGrantPermissionFromPrompt(permission: AutomationPermission): boolean {
   if (!isAutomationPermission(permission)) return false
+  if (permission.kind === 'worktree-preparation') return true
   if (permission.kind === 'copse-action') {
     return COPSE_AUTOMATION_ACTIONS.some((action) => action.toolName === permission.toolName)
   }
@@ -210,6 +239,8 @@ function isSchedule(value: unknown): value is AutomationSchedule {
   const permissions = value['permissions']
   const lastProblem = value['lastProblem']
   const blockedBy = value['lastWorktreeLimitBlockedBy']
+  const lastRunPromptDigest = value['lastRunPromptDigest']
+  const lastRunGrantClaimed = value['lastRunGrantClaimed']
   return (
     typeof value['id'] === 'string' &&
     typeof value['projectId'] === 'string' &&
@@ -218,6 +249,14 @@ function isSchedule(value: unknown): value is AutomationSchedule {
     typeof value['prompt'] === 'string' &&
     typeof value['model'] === 'string' &&
     typeof value['enabled'] === 'boolean' &&
+    (lastRunPromptDigest === undefined ||
+      (typeof lastRunPromptDigest === 'string' && /^[a-f0-9]{64}$/.test(lastRunPromptDigest))) &&
+    (lastRunGrantClaimed === undefined || typeof lastRunGrantClaimed === 'boolean') &&
+    (value['maxRunCostUsd'] === undefined ||
+      (typeof value['maxRunCostUsd'] === 'number' &&
+        Number.isFinite(value['maxRunCostUsd']) &&
+        value['maxRunCostUsd'] >= 0.01 &&
+        value['maxRunCostUsd'] <= 10_000)) &&
     (maxLiveWorktrees === undefined ||
       maxLiveWorktrees === 'unlimited' ||
       (typeof maxLiveWorktrees === 'number' &&
@@ -269,12 +308,26 @@ function minuteStamp(timestamp: number): number {
 export interface AutomationService {
   list(projectId: string): AutomationSchedule[]
   permissionOptions(): AutomationPermissionOption[]
+  reviewPreparation(
+    projectId: string,
+    input: AutomationPreparationInput,
+  ): AutomationPreparationReview
   /** Main-owned proof that a thread is the latest run created by this schedule. */
   ownsRunThread(
     projectId: string,
     threadId: string,
     automation: NonNullable<Thread['automation']>,
   ): boolean
+  /** Atomically consume the one unattended grant scope for the frozen first turn. */
+  claimRunGrant(
+    projectId: string,
+    threadId: string,
+    automation: NonNullable<Thread['automation']>,
+    prompt: string,
+    model: string,
+  ): Promise<boolean>
+  /** Fail closed when the latest pending run thread is intentionally deleted. */
+  retireRunGrant(projectId: string, threadId: string): Promise<void>
   permissionPreferenceForThread(
     projectId: string,
     threadId: string,
@@ -288,7 +341,11 @@ export interface AutomationService {
   ): Promise<boolean>
   upsert(projectId: string, input: AutomationScheduleInput): Promise<AutomationSchedule>
   remove(projectId: string, scheduleId: string): Promise<void>
-  runNow(projectId: string, scheduleId: string): Promise<AutomationTriggerEvent>
+  runNow(
+    projectId: string,
+    scheduleId: string,
+    reviewed?: AutomationSchedule,
+  ): Promise<AutomationTriggerEvent>
   /**
    * Release every finished run's checkout that is safe to remove, through the
    * same path the scheduler uses, and report the runs that must stay.
@@ -305,7 +362,40 @@ export interface AutomationService {
   ): Promise<boolean>
   health(): AutomationSchedulerHealth
   onHealthChange(listener: (health: AutomationSchedulerHealth) => void): () => void
-  start(notify: (event: AutomationTriggerEvent) => void, dispatch: DispatchHeadlessTurn): void
+  /**
+   * `shownProjectId` is the project the window that receives `notify` shows
+   * (or null when there is none): only that renderer starts a draft thread, so
+   * a schedule in any other project is driven headlessly. Named by the caller
+   * that owns the window, never read from the process-global active project
+   * (#3958).
+   */
+  start(
+    notify: (event: AutomationTriggerEvent) => void,
+    dispatch: DispatchHeadlessTurn,
+    shownProjectId: () => string | null,
+    isRunActive?: AutomationRunLiveness,
+    ownsAgentWork?: AutomationRunLiveness,
+  ): void
+  /**
+   * Run schedules with no window and no task supervisor: in the turn host while
+   * the app is closed (`harness-worker-roadmap.md`, R6 step 2). Every run is
+   * headless, and the caller drives `tick` on its own minute clock.
+   */
+  startWithoutWindow(
+    dispatch: DispatchHeadlessTurn,
+    isRunActive?: AutomationRunLiveness,
+    ownsAgentWork?: AutomationRunLiveness,
+    /** Why a schedule's model cannot run here, or null; such a schedule is skipped. */
+    modelCannotRun?: (model: string) => string | null,
+  ): void
+  /** Whether any project has an enabled schedule. */
+  hasEnabledSchedules(): boolean
+  /**
+   * Run no schedule until `ready` settles: the profile's turn host may hold
+   * the records of runs it fired while the app was closed (R6), and a schedule
+   * read before they are saved could run the same minute again.
+   */
+  holdTicksUntil(ready: Promise<unknown>): void
   sync(): Promise<void>
   stop(): void
   /**
@@ -353,8 +443,6 @@ export interface AutomationServiceDependencies {
   supervisor?: () => AutomationTaskSupervisor
   /** Pause before replacing a scheduler task that died, so a task that dies instantly cannot spin. */
   recoveryDelayMs?: number
-  /** Project currently focused in the renderer, or none/unknown. */
-  getActiveProjectId(): string | null
   prepareCheckout?: typeof prepareThreadCheckout
 }
 
@@ -369,13 +457,32 @@ export interface AutomationServiceDependencies {
 export type DispatchHeadlessTurn = (
   request: AgentDispatchRequest,
   host: AgentHost<StreamChunk>,
-) => Promise<void>
+  claim: () => Promise<boolean>,
+) => Promise<boolean>
 
 export function createAutomationService(
   dependencies: AutomationServiceDependencies,
 ): AutomationService {
   let notify: ((event: AutomationTriggerEvent) => void) | null = null
+  let ticksHeldUntil: Promise<void> = Promise.resolve()
+  let notifiedWindowProjectId: (() => string | null) | null = null
   let dispatchHeadlessTurn: DispatchHeadlessTurn | null = null
+  let isRunActive: AutomationRunLiveness | undefined
+  let ownsAgentWork: AutomationRunLiveness | undefined
+  let modelCannotRun: ((model: string) => string | null) | undefined
+  /**
+   * Running with no window, as the turn host does, a run's one-use grant is
+   * held here in memory rather than left armed in the shared record: the run is
+   * recorded already claimed, and only this process can spend the grant.
+   */
+  let windowless = false
+  const heldGrants = new Map<string, { projectId: string; threadId: string }>()
+  const grantKey = (
+    projectId: string,
+    scheduleId: string,
+    triggeredAt: number,
+    threadId: string,
+  ): string => JSON.stringify([projectId, scheduleId, triggeredAt, threadId])
   let disposeSupervisorHandler: (() => void) | null = null
   let disposeSupervisorSubscription: (() => void) | null = null
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null
@@ -448,7 +555,7 @@ export function createAutomationService(
   }
 
   async function logTriggerFailure(schedule: AutomationSchedule, error: unknown): Promise<void> {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessage(error)
     console.error(`[automations] Failed to create task for “${schedule.name}”: ${message}`)
     await recordProblem(schedule, {
       at: dependencies.now(),
@@ -460,7 +567,32 @@ export function createAutomationService(
 
   async function replaceSchedule(next: AutomationSchedule): Promise<void> {
     await updateSchedules((schedules) => {
-      return [...schedules.filter((schedule) => schedule.id !== next.id), next]
+      const latest = schedules.find(
+        (schedule) => schedule.id === next.id && schedule.projectId === next.projectId,
+      )
+      // An edit may have read the row before the first turn consumed its grant.
+      // Carry the run record from the serialized write, not the edit's snapshot.
+      const merged: AutomationSchedule = latest
+        ? {
+            ...next,
+            ...(latest.lastRunAt !== undefined ? { lastRunAt: latest.lastRunAt } : {}),
+            ...(latest.lastCreatedThreadId !== undefined
+              ? { lastCreatedThreadId: latest.lastCreatedThreadId }
+              : {}),
+            ...(latest.lastRunPromptDigest !== undefined
+              ? { lastRunPromptDigest: latest.lastRunPromptDigest }
+              : {}),
+            ...(latest.lastRunGrantClaimed !== undefined
+              ? { lastRunGrantClaimed: latest.lastRunGrantClaimed }
+              : {}),
+          }
+        : next
+      return [
+        ...schedules.filter(
+          (schedule) => schedule.id !== next.id || schedule.projectId !== next.projectId,
+        ),
+        merged,
+      ]
     })
   }
 
@@ -518,8 +650,17 @@ export function createAutomationService(
     scheduleId: string,
     triggeredAt: number,
     threadId: string,
+    prompt: string,
+    model: string,
     signal?: AbortSignal,
   ): Promise<void> {
+    const digest = runPromptDigest(prompt, model)
+    if (windowless) {
+      heldGrants.set(grantKey(projectId, scheduleId, triggeredAt, threadId), {
+        projectId,
+        threadId,
+      })
+    }
     await updateSchedules((schedules) => {
       signal?.throwIfAborted()
       return schedules.map((schedule) => {
@@ -529,6 +670,8 @@ export function createAutomationService(
           updatedAt: Math.max(schedule.updatedAt, triggeredAt),
           lastRunAt: triggeredAt,
           lastCreatedThreadId: threadId,
+          lastRunPromptDigest: digest,
+          lastRunGrantClaimed: windowless,
         }
         delete updated.lastWorktreeLimitAt
         delete updated.lastWorktreeLimitBlockedBy
@@ -613,10 +756,7 @@ export function createAutomationService(
       recoveryTimer = null
       void ensureSupervisorTask().catch((error: unknown) => {
         console.error('[automations] Scheduler recovery failed:', error)
-        setHealth(
-          'stopped',
-          `Scheduled triggers are not firing: ${error instanceof Error ? error.message : String(error)}`,
-        )
+        setHealth('stopped', `Scheduled triggers are not firing: ${errorMessage(error)}`)
       })
     }, dependencies.recoveryDelayMs ?? SCHEDULER_RECOVERY_DELAY_MS)
     recoveryTimer.unref()
@@ -674,12 +814,12 @@ export function createAutomationService(
           current.automation.triggeredAt !== automation.triggeredAt
         )
           return
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessage(error)
         await updateMetaOrThrow(projectId, threadId, {
           automation: { ...automation, startFailedAt: dependencies.now() },
         })
         await service.reportStartFailure(projectId, threadId, {
-          code: 'worktree-failed',
+          code: classifyAutomationCheckoutFailure(message),
           message,
         })
         console.error(`[automations] Headless checkout failed for thread ${threadId}:`, error)
@@ -694,9 +834,9 @@ export function createAutomationService(
           pending.automation.triggeredAt !== automation.triggeredAt
         )
           return
-        await run.appendUserMessage(prompt)
+        await appendScheduledFirstUserMessage(projectId, threadId, prompt, automation)
         await updateMetaOrThrow(projectId, threadId, { status: 'running', draftPrompt: '' })
-        await dispatch(
+        const accepted = await dispatch(
           {
             projectId,
             threadId,
@@ -711,9 +851,33 @@ export function createAutomationService(
               priorTodos: [],
               model,
             },
+            // The pristine transcript was committed above by main. This is a
+            // first turn, so freeze empty prior provider context; the scheduled
+            // prompt remains the separately protected outgoing `userContent`.
+            protectedHistory: [],
+            protectedPlan: null,
           },
           run.host,
+          async () => {
+            const [thread, history, plan] = await Promise.all([
+              getProjectThread(projectId, threadId),
+              loadAgentHistory(projectId, threadId),
+              getLatestThreadPlan(projectId, threadId),
+            ])
+            if (
+              !thread ||
+              thread.messages.length !== 1 ||
+              thread.messages[0]?.role !== 'user' ||
+              thread.messages[0].content !== prompt ||
+              history.length !== 0 ||
+              plan !== null
+            ) {
+              return false
+            }
+            return service.claimRunGrant(projectId, threadId, automation, prompt, model)
+          },
         )
+        if (!accepted) throw new Error('The scheduled first-turn grant is no longer available')
         await run.flush()
         const current = await getThreadMeta(projectId, threadId)
         if (
@@ -832,14 +996,21 @@ export function createAutomationService(
     triggerAttempts.set(schedule.id, attempt)
     const { signal } = attempt
     try {
-      const scheduleThreads = (await loadThreadMetas(schedule.projectId)).filter(
-        (thread) => thread.automation?.scheduleId === schedule.id,
+      const scheduleThreads = await reconcileInterruptedAutomationRuns(
+        schedule.projectId,
+        (await loadThreadMetas(schedule.projectId)).filter(
+          (thread) => thread.automation?.scheduleId === schedule.id,
+        ),
+        (projectId, threadId) => isRunActive?.(projectId, threadId) ?? null,
+        () => dependencies.now(),
       )
       signal.throwIfAborted()
       const previous = schedule.lastCreatedThreadId
         ? (scheduleThreads.find((thread) => thread.id === schedule.lastCreatedThreadId) ?? null)
         : null
-      const busy = scheduleThreads.find((thread) => automationRunBlock(thread) !== null)
+      const busy = scheduleThreads.find((thread) =>
+        automationRunBlocksAdmission(schedule.projectId, thread, ownsAgentWork),
+      )
 
       if (busy) {
         if (automationRunBlock(busy) === 'pending-start') {
@@ -946,6 +1117,11 @@ export function createAutomationService(
         createdAt: triggeredAt,
         updatedAt: triggeredAt,
       }
+      // Persist before publishing the draft: both renderer and headless starts
+      // must find the same allowance, including Run now and later continuations.
+      if (schedule.maxRunCostUsd !== undefined) {
+        await createAutomationBudget(schedule.projectId, threadId, schedule.maxRunCostUsd)
+      }
       await dependencies.createProjectThread(schedule.projectId, thread)
       if (signal.aborted) {
         await abandonLateRun(schedule.projectId, threadId, provenance)
@@ -954,7 +1130,15 @@ export function createAutomationService(
       // The user may edit or delete the schedule while the filesystem work
       // above is pending. Merge only the run metadata into the current row;
       // never restore the stale snapshot that started this run.
-      await recordScheduleRun(schedule.projectId, schedule.id, triggeredAt, threadId, signal)
+      await recordScheduleRun(
+        schedule.projectId,
+        schedule.id,
+        triggeredAt,
+        threadId,
+        schedule.prompt,
+        schedule.model,
+        signal,
+      )
       signal.throwIfAborted()
       const event = {
         projectId: schedule.projectId,
@@ -968,8 +1152,9 @@ export function createAutomationService(
       // firing against any other project would otherwise sit unsent until the
       // user happens to reopen it. Drive the turn from here instead when that
       // would happen; `notify` below still fires either way so an open
-      // renderer sees the thread appear.
-      if (dependencies.getActiveProjectId() !== schedule.projectId) {
+      // renderer sees the thread appear. "Focused" is judged by the window
+      // `notify` reaches, the only renderer that could start it.
+      if (notifiedWindowProjectId?.() !== schedule.projectId) {
         void runHeadlessAutomationTurn(
           schedule.projectId,
           threadId,
@@ -997,6 +1182,7 @@ export function createAutomationService(
         .sort((a, b) => a.createdAt - b.createdAt)
     },
     permissionOptions,
+    reviewPreparation: reviewAutomationPreparation,
     ownsRunThread(projectId, threadId, automation) {
       return service
         .list(projectId)
@@ -1006,6 +1192,53 @@ export function createAutomationService(
             schedule.lastCreatedThreadId === threadId &&
             schedule.lastRunAt === automation.triggeredAt,
         )
+    },
+    async claimRunGrant(projectId, threadId, automation, prompt, model) {
+      let claimed = false
+      const digest = runPromptDigest(prompt, model)
+      if (windowless) {
+        const key = grantKey(projectId, automation.scheduleId, automation.triggeredAt, threadId)
+        const recorded = service
+          .list(projectId)
+          .some(
+            (schedule) =>
+              schedule.id === automation.scheduleId &&
+              schedule.lastCreatedThreadId === threadId &&
+              schedule.lastRunAt === automation.triggeredAt &&
+              schedule.lastRunPromptDigest === digest,
+          )
+        return recorded && heldGrants.delete(key)
+      }
+      await updateSchedules((schedules) =>
+        schedules.map((schedule) => {
+          if (
+            schedule.projectId !== projectId ||
+            schedule.id !== automation.scheduleId ||
+            schedule.lastCreatedThreadId !== threadId ||
+            schedule.lastRunAt !== automation.triggeredAt ||
+            schedule.lastRunPromptDigest !== digest ||
+            schedule.lastRunGrantClaimed !== false
+          )
+            return schedule
+          claimed = true
+          return { ...schedule, lastRunGrantClaimed: true }
+        }),
+      )
+      return claimed
+    },
+    async retireRunGrant(projectId, threadId) {
+      for (const [key, held] of heldGrants) {
+        if (held.projectId === projectId && held.threadId === threadId) heldGrants.delete(key)
+      }
+      await updateSchedules((schedules) =>
+        schedules.map((schedule) =>
+          schedule.projectId === projectId &&
+          schedule.lastCreatedThreadId === threadId &&
+          schedule.lastRunGrantClaimed === false
+            ? { ...schedule, lastRunGrantClaimed: true }
+            : schedule,
+        ),
+      )
     },
     permissionPreferenceForThread(projectId, threadId, automation, permission) {
       const schedule = service
@@ -1048,6 +1281,15 @@ export function createAutomationService(
     },
     async upsert(projectId, input) {
       validateCronExpression(input.cron)
+      if (
+        input.maxRunCostUsd !== undefined &&
+        input.maxRunCostUsd !== null &&
+        (!Number.isFinite(input.maxRunCostUsd) ||
+          input.maxRunCostUsd < 0.01 ||
+          input.maxRunCostUsd > 10_000)
+      ) {
+        throw new Error('Model allowance must be between $0.01 and $10,000')
+      }
       const existing = input.id
         ? readSchedules().find(
             (schedule) => schedule.id === input.id && schedule.projectId === projectId,
@@ -1055,6 +1297,8 @@ export function createAutomationService(
         : undefined
       if (input.id && !existing) throw new Error('Automation schedule not found in this project')
       const now = dependencies.now()
+      const maxRunCostUsd =
+        input.maxRunCostUsd === undefined ? existing?.maxRunCostUsd : input.maxRunCostUsd
       const maxLiveWorktrees = input.maxLiveWorktrees ?? existing?.maxLiveWorktrees ?? 1
       const permissions = normalizePermissions(input.permissions ?? existing?.permissions ?? [])
       const selectable = new Set(
@@ -1065,7 +1309,14 @@ export function createAutomationService(
       )
       const unavailable = permissions.find((permission) => {
         const key = automationPermissionKey(permission)
-        return !selectable.has(key) && !retained.has(key)
+        if (selectable.has(key) || retained.has(key)) return false
+        if (permission.kind !== 'worktree-preparation') return true
+        // A newly selected plan must still describe this project's exact
+        // setup at save time. Retained grants remain removable when stale.
+        const current = reviewAutomationPreparation(projectId, permission)
+        if (automationPermissionKey(current.permission) !== key)
+          throw new Error('Worktree setup has changed. Review it again before saving.')
+        return false
       })
       if (unavailable) {
         throw new Error(`Automation permission is not available: ${unavailable.toolName}`)
@@ -1078,6 +1329,7 @@ export function createAutomationService(
         prompt: input.prompt.trim(),
         model: input.model.trim(),
         enabled: input.enabled,
+        ...(maxRunCostUsd != null ? { maxRunCostUsd } : {}),
         maxLiveWorktrees,
         ...(permissions.length > 0 ? { permissions } : {}),
         createdAt: existing?.createdAt ?? now,
@@ -1085,6 +1337,12 @@ export function createAutomationService(
         ...(existing?.lastRunAt !== undefined ? { lastRunAt: existing.lastRunAt } : {}),
         ...(existing?.lastCreatedThreadId !== undefined
           ? { lastCreatedThreadId: existing.lastCreatedThreadId }
+          : {}),
+        ...(existing?.lastRunPromptDigest !== undefined
+          ? { lastRunPromptDigest: existing.lastRunPromptDigest }
+          : {}),
+        ...(existing?.lastRunGrantClaimed !== undefined
+          ? { lastRunGrantClaimed: existing.lastRunGrantClaimed }
           : {}),
         ...(existing?.lastWorktreeLimitAt !== undefined &&
         maxLiveWorktrees === (existing.maxLiveWorktrees ?? 1)
@@ -1138,10 +1396,13 @@ export function createAutomationService(
         healthListeners.delete(listener)
       }
     },
-    async runNow(projectId, scheduleId) {
+    async runNow(projectId, scheduleId, reviewed) {
       if (!dependencies.isPluginEnabled()) throw new Error('Enable the automations plugin first')
       const schedule = service.list(projectId).find((candidate) => candidate.id === scheduleId)
       if (!schedule) throw new Error('Automation schedule not found in this project')
+      if (reviewed && JSON.stringify(schedule) !== JSON.stringify(reviewed)) {
+        throw new Error('Automation changed during confirmation; review it again')
+      }
       return trigger(schedule, dependencies.now(), 'manual')
     },
     async cleanupRuns(projectId, scheduleId) {
@@ -1152,8 +1413,13 @@ export function createAutomationService(
       if (inFlight.has(schedule.id)) throw new Error('This automation is already creating a task')
       inFlight.add(schedule.id)
       try {
-        const threads = (await loadThreadMetas(projectId)).filter(
-          (thread) => thread.automation?.scheduleId === schedule.id,
+        const threads = await reconcileInterruptedAutomationRuns(
+          projectId,
+          (await loadThreadMetas(projectId)).filter(
+            (thread) => thread.automation?.scheduleId === schedule.id,
+          ),
+          (ownerProjectId, threadId) => isRunActive?.(ownerProjectId, threadId) ?? null,
+          () => dependencies.now(),
         )
         // A pending or running run owns its checkout; leave it alone.
         const idle = threads.filter((thread) => automationRunBlock(thread) === null)
@@ -1171,9 +1437,14 @@ export function createAutomationService(
         inFlight.delete(schedule.id)
       }
     },
-    start(sender, dispatch) {
+    start(sender, dispatch, shownProjectId, runtimeIsActive, runtimeOwnsAgentWork) {
+      windowless = false
       notify = sender
+      notifiedWindowProjectId = shownProjectId
+      modelCannotRun = undefined
       dispatchHeadlessTurn = dispatch
+      isRunActive = runtimeIsActive
+      ownsAgentWork = runtimeOwnsAgentWork
       disposeSupervisorHandler ??= (dependencies.supervisor ?? getTaskSupervisor)().registerHandler(
         SCHEDULER_HANDLER,
         async (task) => {
@@ -1199,6 +1470,24 @@ export function createAutomationService(
         console.error('[automations] Scheduler registration failed:', error)
       })
     },
+    startWithoutWindow(dispatch, runtimeIsActive, runtimeOwnsAgentWork, runtimeModelCannotRun) {
+      modelCannotRun = runtimeModelCannotRun
+      notify = null
+      notifiedWindowProjectId = null
+      dispatchHeadlessTurn = dispatch
+      isRunActive = runtimeIsActive
+      ownsAgentWork = runtimeOwnsAgentWork
+      windowless = true
+    },
+    hasEnabledSchedules() {
+      return readSchedules().some((schedule) => schedule.enabled)
+    },
+    holdTicksUntil(ready) {
+      ticksHeldUntil = ready.then(
+        () => undefined,
+        () => undefined,
+      )
+    },
     sync() {
       return ensureSupervisorTask()
     },
@@ -1211,8 +1500,13 @@ export function createAutomationService(
       recoveryTimer = null
       healthListeners.clear()
       notify = null
+      notifiedWindowProjectId = null
+      isRunActive = undefined
+      ownsAgentWork = undefined
+      modelCannotRun = undefined
     },
     async tick(scheduledFor) {
+      await ticksHeldUntil
       if (!dependencies.isPluginEnabled()) return
       const clock = dependencies.now()
       // Matching against the wall clock alone skips a schedule whenever the timer
@@ -1243,6 +1537,13 @@ export function createAutomationService(
           continue
         }
         attemptedMinutes.set(schedule.id, currentMinute)
+        const cannotRun = modelCannotRun?.(schedule.model) ?? null
+        if (cannotRun !== null) {
+          console.warn(
+            `[automations] Skipped schedule ${schedule.id} here: its model cannot run (${cannotRun})`,
+          )
+          continue
+        }
         due.push(schedule)
       }
       // Run due schedules side by side: each one does git worktree work, and a
@@ -1251,30 +1552,28 @@ export function createAutomationService(
       await Promise.all(
         due.map(async (schedule) => {
           const attempt = new AbortController()
-          let timer: ReturnType<typeof setTimeout> | undefined
-          const timedOut = new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => {
-              const error = new Error(
-                `Trigger timed out after ${String(SCHEDULER_TRIGGER_TIMEOUT_MS)}ms; any unfinished creation will not start a turn`,
-              )
-              attempt.abort(error)
-              if (triggerAttempts.get(schedule.id) === attempt) {
-                triggerAttempts.delete(schedule.id)
-                inFlight.delete(schedule.id)
-              }
-              reject(error)
-            }, SCHEDULER_TRIGGER_TIMEOUT_MS)
-          })
           try {
-            await Promise.race([trigger(schedule, now, 'schedule', attempt), timedOut])
+            await withTimeout(
+              trigger(schedule, now, 'schedule', attempt),
+              SCHEDULER_TRIGGER_TIMEOUT_MS,
+              () => {
+                const error = new Error(
+                  `Trigger timed out after ${String(SCHEDULER_TRIGGER_TIMEOUT_MS)}ms; any unfinished creation will not start a turn`,
+                )
+                attempt.abort(error)
+                if (triggerAttempts.get(schedule.id) === attempt) {
+                  triggerAttempts.delete(schedule.id)
+                  inFlight.delete(schedule.id)
+                }
+                throw error
+              },
+            )
           } catch (error) {
             // Isolate failures — including a hang, which would otherwise block this
             // Promise.all and take the whole tick past its own duration budget — so
             // one project cannot prevent other matching schedules from running.
             // Do not retry repeatedly in the same minute.
             await logTriggerFailure(schedule, error)
-          } finally {
-            clearTimeout(timer)
           }
         }),
       )
@@ -1293,7 +1592,6 @@ export function getAutomationService(): AutomationService {
     canReusePreviousRun: (projectId, threadId) =>
       getAutomationWorktreeReuse().canReusePreviousRun(projectId, threadId),
     isPluginEnabled: () => getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
-    getActiveProjectId,
   })
   return singleton
 }

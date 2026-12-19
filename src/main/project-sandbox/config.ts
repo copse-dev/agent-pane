@@ -1,19 +1,21 @@
 import { execFileSync } from 'node:child_process'
-import { accessSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime'
-import { getApplySeccompBinaryPath } from '@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js'
+import { hasParentTraversalSegment } from '@copse/shell-guard/read-outside-project.ts'
+import { isPathWithin, relativeWithin } from '@copse/std/path-containment.ts'
 import { expandScratchPath } from '@shared/acp-scratch-paths.ts'
 import type { AcpAgentSandboxConfig } from '@shared/types/acp.ts'
 import { getSetting } from '../services/storage/settings.ts'
-import {
-  copseManagedPreparationCacheDirs,
-  copseWorkspaceTmpDir,
-} from '../services/storage/copse-paths.ts'
+import { copseManagedPreparationCacheDirs } from '../services/storage/copse-paths.ts'
 import { sanctionedAgentScratchEntries } from './agent-scratch-roots.ts'
+import { applySeccompBinaryPath, linuxSandboxBinaryPaths } from './sandbox-binaries.ts'
 import { canonicalizePathCached } from './canonical-path-cache.ts'
+import { createToolchainReadGuard, toolchainReadExceptions } from './toolchain-read-guard.ts'
+import { ensureWorkspaceTmpDir } from './workspace-tmp.ts'
+export { ensureWorkspaceTmpDir, workspaceTmpDir } from './workspace-tmp.ts'
 import { DANGEROUS_CONFIG_DIR_NAMES, DANGEROUS_CONFIG_FILENAMES } from './mandatory-write-deny.ts'
 import {
   getChatStoreRootSync,
@@ -21,6 +23,15 @@ import {
   type InternalWorkspaceRootRegistration,
 } from '../services/workspace.ts'
 import { activeThreadReadRoots } from '../services/security/thread-read-roots.ts'
+import {
+  currentReadGrantProjectRoot,
+  projectReadFolders,
+} from '../services/security/project-read-grants.ts'
+import {
+  approvedFolderReadPlan,
+  currentStandingReadRoots,
+  sandboxReadAccessPolicy,
+} from './sandbox-read-access.ts'
 import { threadChatReadRoots } from '../services/security/thread-access.ts'
 import {
   WEB_ALLOWED_ORIGINS_SETTING,
@@ -193,11 +204,9 @@ function gitCredentialDenyReadPaths(): string[] {
  * cannot create a new sibling between enumeration and execution.
  */
 function nestedCheckoutSiblingDenyPaths(checkoutRoot: string, executionRoot: string): string[] {
-  const relativeRoot = relative(checkoutRoot, executionRoot)
+  const relativeRoot = relativeWithin(checkoutRoot, executionRoot)
+  if (!relativeRoot) return []
   const segments = relativeRoot.split(sep).filter(Boolean)
-  if (segments.length === 0 || relativeRoot.startsWith(`..${sep}`) || relativeRoot === '..') {
-    return []
-  }
 
   const denyPaths: string[] = []
   let cursor = checkoutRoot
@@ -270,8 +279,8 @@ export function readOnlyTreeExcluding(root: string, carveOuts: readonly string[]
   const carved = new Set<string>()
   const chainDirs = new Set<string>()
   for (const carveOut of carveOuts) {
-    const rel = relative(root, carveOut)
-    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue
+    const rel = relativeWithin(root, carveOut)
+    if (!rel) continue
     carved.add(rel)
     const segments = rel.split(sep)
     for (let i = 1; i < segments.length; i++) chainDirs.add(segments.slice(0, i).join(sep))
@@ -391,48 +400,8 @@ export function uncoveredSiblingDenyPaths(
   const denyRoot = canonicalizeWorkspaceRoot(broadReadDenyRoot)
   return siblingRoots.flatMap((siblingRoot) => {
     const sibling = canonicalizeWorkspaceRoot(siblingRoot)
-    const rel = relative(denyRoot, sibling)
-    const covered = rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
-    return covered ? [] : [sibling, `${sibling}/**`]
+    return isPathWithin(denyRoot, sibling) ? [] : [sibling, `${sibling}/**`]
   })
-}
-
-/**
- * A workspace-owned scratch directory the sandbox permits writes to, used to
- * redirect $TMPDIR away from the system temp dir.
- *
- * Commands that write to the OS temp dir (`/tmp`, `$TMPDIR`, `/var/folders/...`)
- * get blocked by the workspace-scoped seatbelt, whose only writable roots are the
- * project and this dir (issue #481). Routing temp writes here keeps them on the
- * allow-list without widening it to all of `/tmp`. Lives under `~/.copse/` next
- * to the memories store rather than inside the repo so scratch files never dirty
- * the user's working tree.
- */
-export function workspaceTmpDir(): string {
-  return copseWorkspaceTmpDir()
-}
-
-/**
- * Create {@link workspaceTmpDir} if missing and return its canonical path.
- *
- * `$COPSE_DIR` may itself be a symlink. macOS seatbelt checks the symlink vnode
- * while resolving a path through it, before the more-specific allow for the
- * target can apply; that traversal fails under the broad home read-deny. Giving
- * `$TMPDIR` the canonical spelling avoids crossing the link at all and makes the
- * path the child uses identical to the path seatbelt evaluates.
- *
- * Best-effort: if creation or canonicalization fails (for example, a read-only
- * home), the resolved configured path is returned so callers retain the prior
- * fallback behaviour.
- */
-export function ensureWorkspaceTmpDir(): string {
-  const dir = workspaceTmpDir()
-  try {
-    mkdirSync(dir, { recursive: true })
-  } catch {
-    // Best-effort: a missing dir only means the redirect is a no-op this run.
-  }
-  return canonicalizePathCached(dir)
 }
 
 /**
@@ -531,7 +500,11 @@ export function containedSandboxNetworkConfig(): NonNullable<SandboxRuntimeConfi
   }
 }
 
-/** Base ASRT config; workspace-specific paths are passed per spawn via `customConfig`. */
+/**
+ * Base ASRT config; workspace-specific paths are passed per spawn via
+ * `customConfig`. On Linux it names bubblewrap and socat by absolute path
+ * ({@link linuxSandboxBinaryPaths}).
+ */
 export function baseSandboxConfig(): SandboxRuntimeConfig {
   return {
     network: containedSandboxNetworkConfig(),
@@ -541,21 +514,14 @@ export function baseSandboxConfig(): SandboxRuntimeConfig {
       denyWrite: [],
       allowGitConfig: true,
     },
+    ...linuxSandboxBinaryPaths(),
   }
-}
-
-/** Whether `dir` is `target` itself or one of its ancestors. */
-function coversPath(dir: string, target: string): boolean {
-  const rel = relative(dir, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
 /** Where `path` sits relative to `home`: covering it (home or an ancestor), inside it, or apart. */
 function placeAgainstHome(path: string, home: string): 'covers' | 'inside' | 'apart' {
-  const toHome = relative(path, home)
-  if (toHome === '' || (!toHome.startsWith('..') && !isAbsolute(toHome))) return 'covers'
-  const fromHome = relative(home, path)
-  return !fromHome.startsWith('..') && !isAbsolute(fromHome) ? 'inside' : 'apart'
+  if (isPathWithin(path, home)) return 'covers'
+  return isPathWithin(home, path) ? 'inside' : 'apart'
 }
 
 /**
@@ -775,9 +741,97 @@ export function resolveRustToolchainAllowRead(
   return allow
 }
 
+/**
+ * Interpreter installs under home that a project's `.venv/bin/python` symlinks
+ * into, or that put `bun` on PATH. Worktree preparation reads the same roots.
+ */
+export const HOME_INTERPRETER_TOOLCHAIN_DIRS = [
+  '.bun/bin',
+  '.pyenv/versions',
+  '.local/share/uv/python',
+] as const
+
+/**
+ * Corepack's package-manager cache, resolved the way Corepack does: `$COREPACK_HOME`,
+ * else `${XDG_CACHE_HOME:-~/.cache}/node/corepack`. macOS also gets
+ * `~/Library/Caches/node/corepack`, where some installs keep it.
+ */
+function corepackCacheCandidates(env: NodeJS.ProcessEnv, home: string): string[] {
+  const absolute = (value: string | undefined): string | null =>
+    value !== undefined && isAbsolute(value) ? value : null
+  const explicit = env['COREPACK_HOME']
+  if (explicit !== undefined && explicit !== '') {
+    const path = absolute(explicit)
+    return path ? [path] : []
+  }
+  const cacheHome = absolute(env['XDG_CACHE_HOME']) ?? join(home, '.cache')
+  return [
+    join(cacheHome, 'node', 'corepack'),
+    ...(process.platform === 'darwin' ? [join(home, 'Library', 'Caches', 'node', 'corepack')] : []),
+  ]
+}
+
+/**
+ * fnm's Node installs and version aliases, resolved the way fnm does: `$FNM_DIR`, else
+ * `${XDG_DATA_HOME:-~/.local/share}/fnm`, plus macOS's `~/Library/Application Support/fnm`.
+ * `fnm exec --using=<version> <cmd>` lists `node-versions` and reads `aliases` before it
+ * runs anything, so without them it cannot start contained. Only those two subtrees: the
+ * data root is never granted, and `fnm env`'s multishell links under `~/.local/state` stay
+ * unwritable (a writable PATH directory would outlive the sandbox).
+ */
+function fnmDataCandidates(env: NodeJS.ProcessEnv, home: string): string[] {
+  const explicit = env['FNM_DIR']
+  const roots =
+    explicit !== undefined && explicit !== ''
+      ? isAbsolute(explicit)
+        ? [explicit]
+        : []
+      : [
+          join(
+            env['XDG_DATA_HOME'] !== undefined && isAbsolute(env['XDG_DATA_HOME'])
+              ? env['XDG_DATA_HOME']
+              : join(home, '.local', 'share'),
+            'fnm',
+          ),
+          ...(process.platform === 'darwin'
+            ? [join(home, 'Library', 'Application Support', 'fnm')]
+            : []),
+        ]
+  return roots.flatMap((root) => [join(root, 'node-versions'), join(root, 'aliases')])
+}
+
+/**
+ * Resolve the user's installed package-manager and interpreter caches so contained
+ * commands can start them: Corepack's cache (pinned pnpm/yarn), fnm's Node installs, `~/.bun/bin`, and
+ * the pyenv and uv Python installs a `.venv` links into.
+ *
+ * Read-only: a writable shim directory on PATH would let a contained command
+ * plant code that later runs unsandboxed. Only existing directories are added,
+ * and a root is dropped when it, or its canonical target, is home, an ancestor of
+ * home, or contains or sits inside a credential path such as `~/.npmrc`,
+ * `~/.config/uv`, or `~/.pypirc`.
+ */
+export function resolveInterpreterToolchainAllowRead(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string[] {
+  const readTarget = createToolchainReadGuard(env, home)
+  const allow: string[] = []
+  for (const path of [
+    ...corepackCacheCandidates(env, home),
+    ...fnmDataCandidates(env, home),
+    ...HOME_INTERPRETER_TOOLCHAIN_DIRS.map((dir) => join(home, dir)),
+  ]) {
+    const canonical = readTarget(path, true)
+    if (canonical === null || allow.includes(canonical)) continue
+    allow.push(canonical, `${canonical}/**`)
+  }
+  return allow
+}
+
 /** ASRT native helpers that must remain executable inside a denied home tree. */
 export function sandboxRuntimeHelperAllowReadPaths(
-  seccompPath: string | null = process.platform === 'linux' ? getApplySeccompBinaryPath() : null,
+  seccompPath: string | null = applySeccompBinaryPath(),
 ): string[] {
   if (!seccompPath) return []
   const helper = resolve(seccompPath)
@@ -790,7 +844,7 @@ export function sandboxRuntimeHelperAllowReadPaths(
 /** Paths bundled workers and ASRT itself must read from inside a denied home tree. */
 export function electronRuntimeAllowReadPaths(
   execPath: string = process.execPath,
-  seccompPath: string | null = process.platform === 'linux' ? getApplySeccompBinaryPath() : null,
+  seccompPath: string | null = applySeccompBinaryPath(),
 ): string[] {
   const invokedExec = resolve(execPath)
   let canonicalExec = invokedExec
@@ -972,11 +1026,8 @@ export function gitBackupSandboxOverlay(workspaceRoot: string): Partial<SandboxR
   if (!fs) throw new Error('readOnlyWorkspaceSandboxOverlay must define a filesystem config')
   const registration = getInternalWorkspaceRootRegistration(root)
   const commonGitDir = realpathSync.native(registration?.commonGitDir ?? join(root, '.git'))
-  const commonRelative = relative(root, commonGitDir)
-  if (
-    !registration &&
-    (isAbsolute(commonRelative) || commonRelative === '..' || commonRelative.startsWith(`..${sep}`))
-  ) {
+  const commonInsideRoot = isPathWithin(root, commonGitDir)
+  if (!registration && !commonInsideRoot) {
     throw new Error('Backup Git metadata escapes its allowed directory')
   }
   const gitWrites = ['objects', 'refs', 'logs'].map((entry) => join(commonGitDir, entry))
@@ -985,8 +1036,7 @@ export function gitBackupSandboxOverlay(workspaceRoot: string): Partial<SandboxR
   for (const path of gitWrites) {
     const entry = lstatSync(path, { throwIfNoEntry: false })
     const canonical = entry ? realpathSync.native(path) : path
-    const rel = relative(commonGitDir, canonical)
-    if (entry?.isSymbolicLink() || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
+    if (entry?.isSymbolicLink() || !isPathWithin(commonGitDir, canonical)) {
       throw new Error('Backup Git metadata escapes its allowed directory')
     }
   }
@@ -997,16 +1047,13 @@ export function gitBackupSandboxOverlay(workspaceRoot: string): Partial<SandboxR
       ...fs,
       // On Linux a read bind of the checkout would shadow the writable Git
       // subdirectories. Split that read tree around the metadata carve-outs.
-      allowRead:
-        commonRelative !== '..' &&
-        !commonRelative.startsWith(`..${sep}`) &&
-        !isAbsolute(commonRelative)
-          ? [
-              ...(fs.allowRead ?? []).filter((path) => path !== root && path !== `${root}/**`),
-              ...readOnlyTreeExcluding(root, gitWrites),
-              ...gitWrites.flatMap((path) => [path, `${path}/**`]),
-            ]
-          : fs.allowRead,
+      allowRead: commonInsideRoot
+        ? [
+            ...(fs.allowRead ?? []).filter((path) => path !== root && path !== `${root}/**`),
+            ...readOnlyTreeExcluding(root, gitWrites),
+            ...gitWrites.flatMap((path) => [path, `${path}/**`]),
+          ]
+        : fs.allowRead,
       allowWrite: [scratch, `${scratch}/**`, ...gitWrites.flatMap((path) => [path, `${path}/**`])],
     },
   }
@@ -1092,12 +1139,36 @@ export function acpAgentSandboxOverlay(
      */
     readonlyCheckout?: boolean
     /**
+     * Chat-store directories the agent may read, resolved for its thread in
+     * the main process (`chatReadRootsForThread`). Absent means none: the
+     * overlay is often built in the session-host worker, which has no active
+     * run, and the ambient no-run answer is the whole store, so an agent never
+     * falls back to it.
+     */
+    chatReadRoots?: readonly string[]
+    /**
      * Directories Copse created for this agent's own state, such as the
      * thread-scoped `CLAUDE_CONFIG_DIR`. They sit in the chat store, which is
      * otherwise read-only to the agent, so grant them read and write and keep
      * the store's read-only mounts off them.
      */
     stateDirs?: readonly string[]
+    /**
+     * The agent's own executable, as an absolute path where the sandboxed
+     * shell finds it on PATH. Granted read-only, file by file, with the file
+     * one symlink hop away (see {@link executableReadPaths}): an installer
+     * such as Cursor's puts the command in `~/.local/bin`, under the home deny,
+     * so the agent could not even start. Its directory stays unreadable, and
+     * nothing in it becomes writable.
+     */
+    executables?: readonly string[]
+    /**
+     * The stdio relay an agent without http MCP spawns to reach the native-tool
+     * bridge (`acp-bridge-stdio-relay.ts`). The agent runs it under Copse's own
+     * executable, so the Electron runtime and the relay script become readable,
+     * nothing writable. Only meaningful together with `allowLocalhost`.
+     */
+    nativeToolRelay?: { scriptPath: string }
   },
 ): Partial<SandboxRuntimeConfig> {
   const overlay = acpAgentSandboxOverlayWithCheckoutWrites(workspaceRoot, sandbox, opts)
@@ -1107,10 +1178,21 @@ export function acpAgentSandboxOverlay(
 function acpAgentSandboxOverlayWithCheckoutWrites(
   workspaceRoot: string,
   sandbox: AcpAgentSandboxConfig,
-  opts: { allowLocalhost?: boolean; stateDirs?: readonly string[] } | undefined,
+  opts:
+    | {
+        allowLocalhost?: boolean
+        chatReadRoots?: readonly string[]
+        stateDirs?: readonly string[]
+        executables?: readonly string[]
+        nativeToolRelay?: { scriptPath: string }
+      }
+    | undefined,
 ): Partial<SandboxRuntimeConfig> {
   const stateDirs = grantableStateDirs(opts?.stateDirs ?? [])
-  const base = workspaceSandboxOverlay(workspaceRoot, { chatStoreCarveOuts: stateDirs })
+  const base = workspaceSandboxOverlay(workspaceRoot, {
+    chatReadRoots: opts?.chatReadRoots ?? [],
+    chatStoreCarveOuts: stateDirs,
+  })
   const fs = base.filesystem
   if (!fs) throw new Error('workspaceSandboxOverlay must define a filesystem config')
   const home = homedir()
@@ -1133,11 +1215,46 @@ function acpAgentSandboxOverlayWithCheckoutWrites(
     sandbox.allowMacOsKeychain === true && process.platform === 'darwin'
       ? [join(home, 'Library', 'Keychains'), join(home, 'Library', 'Keychains', '**')]
       : []
-  const homeReadPaths = [...keychainReadPaths, ...configuredHomePaths]
   const scratchPaths = [
     ...(sandbox.scratchPaths ?? []).flatMap(expandScratchPath),
     ...stateDirs,
   ].flatMap((abs) => [abs, `${abs}/**`])
+  // Where the agent or the repository can write, and so can already read.
+  const writableRoots = [
+    workspaceRoot,
+    ...fs.allowWrite,
+    ...configuredHomePaths,
+    ...scratchPaths,
+  ].map(patternRoot)
+  // Exact files, never their directories, and only absolute paths.
+  const executables = (opts?.executables ?? [])
+    .filter((path) => isAbsolute(path))
+    .flatMap((path) => {
+      try {
+        return executableReadPaths(path, writableRoots)
+      } catch {
+        // A path the read-target canonicalizer refuses (unresolvable, or a
+        // dangling link) loses its grant rather than aborting the sandbox:
+        // the spawn then fails naming the command, as with no grant.
+        return []
+      }
+    })
+  // The relay's script and the `package.json` beside it, which stops Node's
+  // ancestor walk inside the grant (see `StandaloneMainBundle.manifest`).
+  const relayReadPaths =
+    opts?.allowLocalhost === true && opts.nativeToolRelay
+      ? [
+          ...electronRuntimeAllowReadPaths(),
+          opts.nativeToolRelay.scriptPath,
+          join(dirname(opts.nativeToolRelay.scriptPath), 'package.json'),
+        ]
+      : []
+  const homeReadPaths = [
+    ...keychainReadPaths,
+    ...configuredHomePaths,
+    ...executables,
+    ...relayReadPaths,
+  ]
   const localDomains = opts?.allowLocalhost ? ['localhost', '127.0.0.1', '::1'] : []
   return {
     ...base,
@@ -1157,6 +1274,53 @@ function acpAgentSandboxOverlayWithCheckoutWrites(
   }
 }
 
+/** The directory a sandbox path pattern covers: everything before its first glob segment. */
+function patternRoot(pattern: string): string {
+  const glob = pattern.search(/[*?[\]{}]/)
+  if (glob === -1) return pattern
+  const prefix = pattern.slice(0, glob)
+  return prefix.endsWith(sep) ? prefix.slice(0, -1) || sep : dirname(prefix)
+}
+
+/**
+ * The read grants for an agent executable at `found`: that file, and when it is
+ * a symlink, the file one hop away. Only regular files are granted. ASRT
+ * renders an `allowRead` entry as `(subpath …)` on macOS and a read bind on
+ * Linux, so a directory here would open its whole tree.
+ *
+ * A link under `writableRoots` (the workspace, the agent's home dirs, its
+ * scratch paths) is never followed: the repository or the agent could point
+ * it anywhere. The executable is readable there already, so nothing is granted
+ * at all. One hop, not `realpath`, for the same reason: a further link may sit
+ * where the agent can write. A target that is already readable, because it is
+ * under `writableRoots` (Cursor's install tree is one of its home dirs), is
+ * not granted again.
+ */
+function executableReadPaths(found: string, writableRoots: readonly string[]): string[] {
+  const writable = (path: string): boolean => writableRoots.some((root) => isPathWithin(root, path))
+  const linkDir = canonicalizeReadTarget(dirname(found))
+  if (writable(found) || writable(join(linkDir, basename(found)))) return []
+  const kind = (path: string): 'file' | 'link' | 'other' => {
+    try {
+      const stats = lstatSync(path)
+      return stats.isFile() ? 'file' : stats.isSymbolicLink() ? 'link' : 'other'
+    } catch {
+      return 'other'
+    }
+  }
+  const foundKind = kind(found)
+  if (foundKind === 'file') return [found]
+  if (foundKind !== 'link') return []
+  let target: string
+  try {
+    target = resolve(linkDir, readlinkSync(found))
+  } catch {
+    return []
+  }
+  if (kind(target) !== 'file') return []
+  return writable(target) || writable(canonicalizeReadTarget(target)) ? [found] : [found, target]
+}
+
 /**
  * The agent state dirs an ACP overlay may grant: each spelled the way the
  * kernel sees it, so a symlinked `COPSE_DIR` still matches the chat store's
@@ -1168,8 +1332,17 @@ function grantableStateDirs(stateDirs: readonly string[]): string[] {
   const chatStoreRoot = stateDirs.length > 0 ? getChatStoreRootSync() : undefined
   if (!chatStoreRoot) return []
   return stateDirs.flatMap((dir) => {
-    const canonical = canonicalizeReadTarget(dir)
-    return canonical !== chatStoreRoot && coversPath(chatStoreRoot, canonical) ? [canonical] : []
+    try {
+      const canonical = canonicalizeReadTarget(dir)
+      return canonical !== chatStoreRoot && isPathWithin(chatStoreRoot, canonical)
+        ? [canonical]
+        : []
+    } catch {
+      // The agent id contributes to this path but is not fully validated.
+      // A malformed or dangling state-dir alias must lose its carve-out rather
+      // than aborting the entire agent sandbox.
+      return []
+    }
   })
 }
 
@@ -1211,17 +1384,51 @@ export function portBindingSandboxOverlay(workspaceRoot: string): Partial<Sandbo
  * is canonicalized instead and the leaf re-joined.
  */
 function canonicalizeReadTarget(target: string): string {
+  if (hasParentTraversalSegment(target)) {
+    throw new Error('Read target contains a parent path segment; retry with its canonical path.')
+  }
   const resolved = resolve(target)
-  try {
-    return realpathSync.native(resolved)
-  } catch {
-    // Leaf missing: canonicalize the deepest existing ancestor instead.
+  let existing = resolved
+  const missing: string[] = []
+  for (;;) {
+    try {
+      return resolve(realpathSync.native(existing), ...missing)
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !Object.hasOwn(error, 'code') ||
+        Reflect.get(error, 'code') !== 'ENOENT'
+      )
+        throw new Error(`Cannot resolve read target: ${target}`, { cause: error })
+      try {
+        if (lstatSync(existing).isSymbolicLink()) {
+          throw new Error(`Read target traverses a dangling symlink: ${target}`, { cause: error })
+        }
+      } catch (linkError) {
+        if (
+          !(linkError instanceof Error) ||
+          !Object.hasOwn(linkError, 'code') ||
+          Reflect.get(linkError, 'code') !== 'ENOENT'
+        )
+          throw linkError
+      }
+      const parent = dirname(existing)
+      if (parent === existing)
+        throw new Error(`Cannot resolve read target: ${target}`, { cause: error })
+      missing.unshift(basename(existing))
+      existing = parent
+    }
   }
-  try {
-    return join(realpathSync.native(dirname(resolved)), basename(resolved))
-  } catch {
-    return resolved
+}
+
+/** macOS's fixed /var, /tmp and /etc aliases are not user-controlled links. */
+function canonicalSystemAlias(target: string): string {
+  if (process.platform !== 'darwin') return target
+  for (const alias of ['/var', '/tmp', '/etc']) {
+    if (target !== alias && !target.startsWith(`${alias}${sep}`)) continue
+    return resolve(realpathSync.native(alias), relative(alias, target))
   }
+  return target
 }
 
 function isDirectoryPath(path: string): boolean {
@@ -1271,6 +1478,12 @@ export function readAllowedSandboxOverlay(
     // guessing a base here could widen a path the analysis never approved.
     if (!isAbsolute(target)) continue
     const canonical = canonicalizeReadTarget(target)
+    // The prompt names the path the agent supplied, not a link's destination.
+    // Reject a target that acquires a different read authority through a link,
+    // including one planted between permission and this per-spawn overlay.
+    if (canonical !== canonicalSystemAlias(resolve(target))) {
+      throw new Error('Read target traverses a symlink; retry with its canonical path.')
+    }
     grantedRead.push(canonical)
     if (isDirectoryPath(canonical)) grantedRead.push(`${canonical}/**`)
   }
@@ -1285,17 +1498,56 @@ export function readAllowedSandboxOverlay(
   }
 }
 
+/** Whether `path` is the chat store itself or lies beneath it. */
+function isChatStorePath(chatStoreRoot: string, path: string): boolean {
+  if (!isAbsolute(path)) return false
+  return isPathWithin(chatStoreRoot, path)
+}
+
 export function workspaceSandboxOverlay(
   workspaceRoot: string,
   opts?: {
+    /**
+     * Chat-store directories to mount read-only, used instead of resolving the
+     * ambient run's (see `threadChatReadRoots`). A process spawned outside its
+     * turn's async chain, such as an ACP agent in its session host, has no run
+     * to resolve, so its spawner resolves the roots in the main process and
+     * passes them here. Entries outside the chat store are dropped: this
+     * narrows the chat-store mount and can never widen the sandbox.
+     */
+    chatReadRoots?: readonly string[]
     /** Paths inside the chat store that keep their own grants, not its read-only mount. */
     chatStoreCarveOuts?: readonly string[]
   },
 ): Partial<SandboxRuntimeConfig> {
   const root = canonicalizeWorkspaceRoot(workspaceRoot)
   const internalRoot = getInternalWorkspaceRootRegistration(root)
-  const toolchainRead = [...resolveNodeToolchainAllowRead(), ...resolveRustToolchainAllowRead()]
+  const toolchainRead = [
+    ...resolveNodeToolchainAllowRead(),
+    ...resolveRustToolchainAllowRead(),
+    ...resolveInterpreterToolchainAllowRead(),
+  ]
   const sandboxRuntimeRead = sandboxRuntimeHelperAllowReadPaths()
+  // Settings → Permissions → Sandbox read access. Default groups (toolchains,
+  // caches) and the folders this project approved are readable, never
+  // writable; credentials inside an approved folder stay denied. The
+  // classifier lists the same roots as contained reads (shell-guard-environment.ts).
+  const readPolicy = sandboxReadAccessPolicy()
+  const standingRead = currentStandingReadRoots().flatMap((entry) => [
+    entry.canonical,
+    `${entry.canonical}/**`,
+  ])
+  const approvedFolders = readPolicy.approvedFolders
+    ? projectReadFolders(currentReadGrantProjectRoot())
+    : []
+  // On Linux a folder whose credential walk failed is left out, never allowed
+  // without its denies (see approvedFolderReadPlan).
+  const approvedFolderPlan = approvedFolderReadPlan(approvedFolders)
+  const approvedFolderRead = approvedFolderPlan.readable.flatMap((folder) => [
+    folder,
+    `${folder}/**`,
+  ])
+  const approvedFolderSecretDeny = approvedFolderPlan.deny
   // Prepared worktrees link dependencies and native runtimes into these fixed,
   // Copse-owned caches. Routine tests/builds need only read them; preparation is
   // the sole path that receives write access after one explicit approval.
@@ -1324,7 +1576,11 @@ export function workspaceSandboxOverlay(
   // more-specific allow. NOT added to allowWrite — the sandbox denies chat-store
   // writes too, matching the workspace-only path guards.
   const chatStoreRoot = getChatStoreRootSync()
-  const chatStores = chatStoreRoot ? threadChatReadRoots(chatStoreRoot) : []
+  const chatStores = !chatStoreRoot
+    ? []
+    : opts?.chatReadRoots
+      ? opts.chatReadRoots.filter((path) => isChatStorePath(chatStoreRoot, path))
+      : threadChatReadRoots(chatStoreRoot)
   // Linux read binds shadow writable descendants. The store contains scratch
   // and may also contain the active checkout; those retain their own grants.
   const chatStoreRead = chatStores.flatMap((chatStore) =>
@@ -1421,6 +1677,11 @@ export function workspaceSandboxOverlay(
     ? [
         join(internalRoot.commonGitDir, 'config'),
         join(internalRoot.commonGitDir, 'config.worktree'),
+        // With `extensions.worktreeConfig` git also reads the linked worktree's
+        // own layer, from its otherwise writable git dir.
+        ...(internalRoot.gitDir !== internalRoot.commonGitDir
+          ? [join(internalRoot.gitDir, 'config.worktree')]
+          : []),
         join(internalRoot.commonGitDir, 'hooks'),
         join(internalRoot.commonGitDir, 'hooks/**'),
         ...(linuxAtomicGitAdminWrite
@@ -1438,6 +1699,39 @@ export function workspaceSandboxOverlay(
           : []),
       ]
     : []
+  const existingRead = [
+    root,
+    `${root}/**`,
+    tmpDir,
+    `${tmpDir}/**`,
+    ...sandboxRuntimeRead,
+    ...preparationCacheRead,
+    ...gitConfigReadPaths(),
+    ...chatStoreRead,
+    ...worktreeDiscoveryRead,
+    ...gitAdminRead,
+    ...primaryCheckoutRead,
+    ...agentScratch,
+    ...threadReadRootAllowEntries(),
+  ]
+  const deniedRead = [
+    homedir(),
+    ...gitCredentialDenyReadPaths(),
+    ...siblingDeny,
+    ...nestedCheckoutDeny,
+  ]
+  const allowRead = [
+    ...existingRead,
+    ...toolchainReadExceptions(
+      [...toolchainRead, ...standingRead, ...approvedFolderRead],
+      deniedRead,
+      existingRead,
+    ),
+  ]
+  // Folders outside home are readable already (only home is denied), so the
+  // approved-folder entries above may have been dropped as unnecessary; their
+  // credential denies apply either way.
+  const finalDeniedRead = [...deniedRead, ...approvedFolderSecretDeny]
   return {
     // Auto-run, sandbox-contained commands get NO network (see
     // containedSandboxNetworkConfig); only user-approved commands run with
@@ -1446,24 +1740,8 @@ export function workspaceSandboxOverlay(
     filesystem: {
       // Deny home reads, re-allow only this project plus the user's git config
       // files (ASRT deny-then-allow; a more-specific allow overrides the deny).
-      denyRead: [homedir(), ...gitCredentialDenyReadPaths(), ...siblingDeny, ...nestedCheckoutDeny],
-      allowRead: [
-        root,
-        `${root}/**`,
-        tmpDir,
-        `${tmpDir}/**`,
-        ...toolchainRead,
-        ...sandboxRuntimeRead,
-        ...preparationCacheRead,
-        ...gitConfigReadPaths(),
-        ...chatStoreRead,
-        ...worktreeDiscoveryRead,
-        ...gitAdminRead,
-        ...primaryCheckoutRead,
-        ...agentScratch,
-        // Read-only roots the active thread earned (invoked skill directories).
-        ...threadReadRootAllowEntries(),
-      ],
+      denyRead: finalDeniedRead,
+      allowRead,
       allowWrite: [
         root,
         `${root}/**`,

@@ -25,16 +25,27 @@ async function clickThreadByTitle(title: string): Promise<void> {
 }
 
 describe('todo plan display', () => {
+  let planThreadTitle: string
   let noPlanThreadTitle: string
   let allCancelledThreadTitle: string
   let workspaceParent = ''
+
+  async function expectSeededThreads(): Promise<void> {
+    // Sidebar hydration is independent of the selected thread's plugin panel.
+    await expect($('.chats-list').$$('.chat-row')).toBeElementsArrayOfSize(3)
+    for (const title of [planThreadTitle, allCancelledThreadTitle, noPlanThreadTitle]) {
+      await expect($('.chats-list')).toHaveText(title, { containing: true })
+    }
+  }
 
   before(async () => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
     const workspace = createTodoWorkspace()
     workspaceParent = workspace.parent
-    ;({ noPlanThreadTitle, allCancelledThreadTitle } = seedTodoPlanFixtures(workspace.root))
+    ;({ planThreadTitle, noPlanThreadTitle, allCancelledThreadTitle } = seedTodoPlanFixtures(
+      workspace.root,
+    ))
     seedE2eThreePaneLayout()
     await browser.reloadSession()
   })
@@ -45,6 +56,7 @@ describe('todo plan display', () => {
   })
 
   it('shows inline todo panel with statuses (rendered as the copse.todos plugin panel)', async () => {
+    await expect($('.chat-row.selected .chat-title')).toHaveText(planThreadTitle)
     // P4: the plan panel is now a level-2 declarative plugin contribution from
     // `copse.todos`. The renderer feeds `thread.todos` (still the durable
     // history state, decision 17) into `createPluginPanelEl`, so the DOM shape
@@ -79,7 +91,7 @@ describe('todo plan display', () => {
     // Cancelled items remain in thread state but are not part of the plan UI.
     await expect(inlinePanel.$('.plugin-panel-row[data-row-id="todo-cancelled"]')).not.toExist()
 
-    await saveAppScreenshot('todo-inline-panel.png')
+    await saveAppScreenshot('todo-inline-panel.png', undefined, expectSeededThreads)
   })
 
   it('applies expected padding to the todo panel card', async () => {
@@ -117,7 +129,7 @@ describe('todo plan display', () => {
     expect(padding.rowPaddingTop).toBe('2px')
     expect(padding.rowPaddingBottom).toBe('2px')
 
-    await saveAppScreenshot('todo-inline-panel.png')
+    await saveAppScreenshot('todo-inline-panel.png', undefined, expectSeededThreads)
   })
 
   it('hides inline todo panel when every todo is cancelled', async () => {

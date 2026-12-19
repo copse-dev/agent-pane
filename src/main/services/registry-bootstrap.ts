@@ -49,8 +49,11 @@ import { updateTodosTool } from '../tools/todo-tool.ts'
 import { askUserTool } from '../tools/ask-user-tool.ts'
 import { reviewerInputTool } from '../tools/reviewer-input-tool.ts'
 import { REVIEWER_INPUT_PLUGIN_ID } from '@copse/agent/plugins/reviewer-input-plugin.ts'
+import { PROJECT_CONTEXT_PLUGIN_ID } from '@copse/agent/plugins/project-context-plugin.ts'
 import { proposeThreadTool } from '../tools/propose-thread-tool.ts'
-import { listThreadsTool, sendThreadPromptTool } from '../tools/thread-tools.ts'
+import { listThreadsTool, readThreadTool, sendThreadPromptTool } from '../tools/thread-tools.ts'
+import { subthreadsTool } from '../tools/subthreads-tool.ts'
+import { searchProjectContextTool, readProjectContextTool } from '../tools/project-context-tools.ts'
 import { webSearchTool, fetchUrlTool } from '../tools/web-tools.ts'
 import { askClassifierTool } from '../tools/classifier-tool.ts'
 import { registerBrowserTools } from '../tools/browser-tools.ts'
@@ -74,6 +77,8 @@ import { ADVISOR_STRATEGY_PLUGIN_ID } from '@copse/agent/plugins/advisor-strateg
 import { advisorTool } from '../tools/advisor-tool.ts'
 import { ORCHESTRATION_STRATEGY_ENABLED_SETTING } from './orchestration-strategy.ts'
 import { delegateStepTool } from '../tools/delegate-step-tool.ts'
+import { createRunCodeTool, RUN_CODE_TOOL_NAME } from '../tools/run-code-tool.ts'
+import { CODE_MODE_ENABLED_SETTING, stopCodeCellsIfOff } from './code-mode/code-mode-service.ts'
 import { reviewChangesTool } from '../tools/review-changes-tool.ts'
 import { getDefaultPluginRegistry } from '@copse/agent/plugins/default-plugin-registry.ts'
 import { REVIEW_PLUGIN_ID } from '@copse/agent/plugins/review-plugin.ts'
@@ -149,8 +154,7 @@ export function createRegistry(): ToolRegistry {
   registry.register(isolatedWorkersTool)
   // Experimental CI investigator subagent (off by default). Gated by the
   // `copse.ci-investigator` first-party plugin — the plugin toggle in Settings >
-  // Plugins is the atomic master switch. Registration also requires `gh` (the
-  // entry tool and its deep-log gh_run_* helpers shell out to it), so the sync
+  // Plugins is the atomic master switch. Registration also requires `gh`, so the sync
   // ANDs plugin enablement with `gh` availability. Live toggles route through
   // {@link syncCiInvestigatorTools} on `plugins:set-enabled`.
   syncCiInvestigatorTools(registry)
@@ -185,6 +189,11 @@ export function createRegistry(): ToolRegistry {
   // running as a subagent, with the parent observing between steps. Live
   // toggles route through {@link syncOrchestrationStrategyTools} on `settings:set`.
   syncOrchestrationStrategyTools(registry)
+  // Experimental code mode (off by default): `run_code` runs a TypeScript cell
+  // in a container kept for the thread, and the cell calls read-only tools back
+  // through this registry. Live toggles route through
+  // {@link syncCodeModeTools} on `settings:set`.
+  syncCodeModeTools(registry)
   // Copse Reviewer on demand (docs/plans/copse-reviewer.md, Phase 3). Gated by
   // the `copse.review` first-party plugin — the plugin toggle in Settings >
   // Plugins is the atomic master switch. Live toggles route through
@@ -247,7 +256,10 @@ export function createRegistry(): ToolRegistry {
   // (see `propose-thread-tool.ts`), so there is nothing to gate.
   registry.register(proposeThreadTool)
   registry.register(listThreadsTool)
+  registry.register(readThreadTool)
+  syncProjectContextTools(registry)
   registry.register(sendThreadPromptTool)
+  registry.register(subthreadsTool)
   // Always-on setup health check ("doctor"). Read-only — gathers diagnostics and
   // returns a report; the agent proposes any fixes for the user to approve.
   registry.register(runCheckupTool)
@@ -309,7 +321,7 @@ export function syncComputerUseTools(
  * Register or unregister the experimental OKF memory tools to match the current
  * enablement of the `copse.okf-memories` first-party plugin. Called at startup
  * (via createRegistry) and again whenever the plugin is toggled from Settings >
- * Plugins (see `ipc/register-handlers.ts` `plugins:set-enabled`), so the tools appear
+ * Plugins (see `ipc/plugin-handlers.ts` `plugins:set-enabled`), so the tools appear
  * or disappear live without an app restart. This keeps the registry in sync with
  * the memory system-prompt block, which is rebuilt every turn from the same plugin
  * enablement (`agent-system-prompt.ts`) — otherwise enabling the feature
@@ -330,7 +342,7 @@ export function syncOkfMemoryTools(registry: ToolRegistry): void {
  * Register or unregister the experimental `roadmap_plan` tool to match the
  * current enablement of the `copse.roadmap-plans` first-party plugin (issue #556).
  * Called at startup (via createRegistry) and again whenever the plugin is toggled
- * from Settings > Plugins (see `ipc/register-handlers.ts` `plugins:set-enabled`), so
+ * from Settings > Plugins (see `ipc/plugin-handlers.ts` `plugins:set-enabled`), so
  * enabling the feature (e.g. to use the Roadmap pane) also gives the agent its
  * tool without an app restart — the atomic plugin disable drops the tool from the
  * model tool list in the same flag flip that drops the plugin's
@@ -353,11 +365,22 @@ export function syncReviewerInputTools(registry: ToolRegistry): void {
   }
 }
 
+/** Explicit retrieval stays out of native tool schemas until the user opts in. */
+export function syncProjectContextTools(registry: ToolRegistry): void {
+  if (getDefaultPluginRegistry().isEnabled(PROJECT_CONTEXT_PLUGIN_ID)) {
+    if (!registry.has(searchProjectContextTool.name)) registry.register(searchProjectContextTool)
+    if (!registry.has(readProjectContextTool.name)) registry.register(readProjectContextTool)
+  } else {
+    registry.unregister(searchProjectContextTool.name)
+    registry.unregister(readProjectContextTool.name)
+  }
+}
+
 /**
  * Register or unregister the `review_changes` tool to match the current
  * enablement of the `copse.review` first-party plugin. Called at startup (via
  * createRegistry) and again whenever the plugin is toggled from Settings >
- * Plugins (see `ipc/register-handlers.ts` `plugins:set-enabled`), so the tool
+ * Plugins (see `ipc/plugin-handlers.ts` `plugins:set-enabled`), so the tool
  * appears or disappears live — the atomic plugin disable drops the tool from
  * the model tool list in the same flag flip that drops the plugin's bubble,
  * its `activeToolNames()` entry, and the Changes view's "Review" button.
@@ -374,7 +397,7 @@ export function syncReviewTools(registry: ToolRegistry): void {
  * Register or unregister the experimental `track_long_task` tool to match the
  * current enablement of the `copse.long-horizon-tasks` first-party plugin (issue
  * #558). Called at startup (via createRegistry) and again whenever the plugin is
- * toggled from Settings > Plugins (see `ipc/register-handlers.ts`
+ * toggled from Settings > Plugins (see `ipc/plugin-handlers.ts`
  * `plugins:set-enabled`), so the tool appears or disappears live — the atomic plugin
  * disable drops the tool from the model tool list in the same flag flip that
  * drops the plugin's `activeToolNames()` entry from the Settings plugin list.
@@ -391,7 +414,7 @@ export function syncLongHorizonTasksTools(registry: ToolRegistry): void {
  * Register or unregister the experimental `advisor` tool to match the current
  * enablement of the `copse.advisor-strategy` first-party plugin (issue #566).
  * Called at startup (via createRegistry) and again whenever the plugin is toggled
- * from Settings > Plugins (see `ipc/register-handlers.ts` `plugins:set-enabled`), so
+ * from Settings > Plugins (see `ipc/plugin-handlers.ts` `plugins:set-enabled`), so
  * the tool appears or disappears live — the atomic plugin disable drops the tool
  * from the model tool list in the same flag flip that drops the plugin's
  * `activeToolNames()` entry from the Settings plugin list. The orthogonal
@@ -429,6 +452,8 @@ export function syncGhTools(registry: ToolRegistry): void {
     if (!registry.has('gh_pr_view')) registry.register(ghPrViewTool)
     if (!registry.has('gh_pr_files')) registry.register(ghPrFilesTool)
     if (!registry.has('gh_api_read')) registry.register(ghApiReadTool)
+    if (!registry.has('gh_run_list')) registry.register(ghRunListTool)
+    if (!registry.has('gh_run_view')) registry.register(ghRunViewTool)
     if (!registry.has('get_ci_status')) registry.register(getCiStatusTool)
     if (!registry.has('wait_for_ci_checks')) registry.register(waitForCiChecksTool)
     if (!registry.has('get_ci_failure_logs')) registry.register(getCiFailureLogsTool)
@@ -437,6 +462,8 @@ export function syncGhTools(registry: ToolRegistry): void {
     registry.unregister('gh_pr_view')
     registry.unregister('gh_pr_files')
     registry.unregister('gh_api_read')
+    registry.unregister('gh_run_list')
+    registry.unregister('gh_run_view')
     registry.unregister('get_ci_status')
     registry.unregister('wait_for_ci_checks')
     registry.unregister('get_ci_failure_logs')
@@ -457,34 +484,16 @@ export function syncGhTools(registry: ToolRegistry): void {
 }
 
 /**
- * Register or unregister the experimental CI investigator tools — the
- * `investigate_ci` entry tool and its deep-log `gh_run_list` / `gh_run_view`
- * helpers — to match the current enablement of the `copse.ci-investigator`
- * first-party plugin. Called at startup (via createRegistry) and again whenever
- * the plugin is toggled from Settings > Plugins (see `ipc/register-handlers.ts`
- * `plugins:set-enabled`), so the tools appear or disappear live — the atomic plugin
- * disable drops them from the model tool list in the same flag flip that drops
- * the plugin's `activeToolNames()` entries from the Settings plugin list.
- *
- * The register direction additionally requires `gh`: the entry tool and the
- * gh_run_* helpers shell out to it, so advertising them without a usable `gh`
- * would just surface "gh is not available" on every call. `gh` availability is
- * recomputed here via the same `isGhAvailable()` probe `createRegistry` uses, so
- * a live plugin enable respects the probed environment.
- *
- * `parentTools` additionally withholds `investigate_ci` while subagents are off
- * or read-only mode is on;
- * `isInvestigateCiOffered` is the combined predicate the prompt and the
- * CI follow-up read.
+ * The experimental investigator's entry point follows plugin enablement and gh
+ * availability. Workflow listing and log reads are core tools in syncGhTools;
+ * plugin changes must not remove them. Existing subagent and read-only gates
+ * further restrict the investigator when parentTools offers a turn's tool list.
+ * Live toggles route through ipc/plugin-handlers.ts (plugins:set-enabled).
  */
 export function syncCiInvestigatorTools(registry: ToolRegistry): void {
   if (ciInvestigatorToolsRegistrable()) {
-    if (!registry.has('gh_run_list')) registry.register(ghRunListTool)
-    if (!registry.has('gh_run_view')) registry.register(ghRunViewTool)
     if (!registry.has(INVESTIGATE_CI_TOOL_NAME)) registry.register(investigateCiTool)
   } else {
-    registry.unregister('gh_run_list')
-    registry.unregister('gh_run_view')
     registry.unregister(INVESTIGATE_CI_TOOL_NAME)
   }
 }
@@ -493,7 +502,7 @@ export function syncCiInvestigatorTools(registry: ToolRegistry): void {
  * Register or unregister the experimental `reveal_pii` tool to match the current
  * enablement of the `copse.pii-redaction` first-party plugin. Called at startup
  * (via createRegistry) and again whenever the plugin is toggled from Settings >
- * Plugins (see `ipc/register-handlers.ts` `plugins:set-enabled`), so the tool appears
+ * Plugins (see `ipc/plugin-handlers.ts` `plugins:set-enabled`), so the tool appears
  * or disappears live — and stays in sync with the redaction system-prompt block
  * (`agent-system-prompt.ts`) and the input rewrite (`pii-redactor.ts`), which
  * are gated on the same plugin enablement. The atomic plugin disable drops the tool
@@ -512,7 +521,7 @@ export function syncPiiTools(registry: ToolRegistry): void {
  * Register or unregister the stable `run_background` tool to match the
  * current enablement of the `copse.background-tasks` first-party plugin (issue
  * #691). Called at startup (via createRegistry) and again whenever the plugin is
- * toggled from Settings > Plugins (see `ipc/register-handlers.ts`
+ * toggled from Settings > Plugins (see `ipc/plugin-handlers.ts`
  * `plugins:set-enabled`), so the tool appears or disappears live — the atomic plugin
  * disable drops the tool from the model tool list in the same flag flip that
  * drops the plugin's `activeToolNames()` entry from the Settings plugin list AND
@@ -576,6 +585,31 @@ export function syncOrchestrationStrategyTools(registry: ToolRegistry): void {
   } else {
     registry.unregister(delegateStepTool.name)
   }
+}
+
+/**
+ * Register or unregister `run_code` to match the experimental code-mode
+ * setting. Registration only: the containers follow the same setting through
+ * `syncCodeCellPool`, called at start-up and on `settings:set`.
+ */
+export function syncCodeModeTools(registry: ToolRegistry): void {
+  if (getSetting<boolean>(CODE_MODE_ENABLED_SETTING, false)) {
+    if (!registry.has(RUN_CODE_TOOL_NAME)) registry.register(createRunCodeTool(registry))
+  } else {
+    registry.unregister(RUN_CODE_TOOL_NAME)
+  }
+}
+
+/**
+ * Follow the code-mode setting in the turn host, which reads the profile again
+ * before its next turn instead of getting `settings:set`. `run_code` is
+ * registered or unregistered before this returns its promise, so that turn
+ * sees it; when code mode is off the host's containers then go, since a turn
+ * that ran on the earlier profile may have started cells.
+ */
+export async function followCodeModeSettingInHost(registry: ToolRegistry): Promise<void> {
+  syncCodeModeTools(registry)
+  await stopCodeCellsIfOff()
 }
 
 /** Register skill tools after the skills registry has been populated. */

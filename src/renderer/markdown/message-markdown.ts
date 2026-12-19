@@ -7,7 +7,12 @@ import { createInputSmoother, type InputSmoother } from '@copse/streaming-markdo
 import { attachCodeBlockCopyButtons } from './code-block-copy.ts'
 import { renderMermaidIn } from './mermaid.ts'
 import { attachTableCopyButtons } from './table-copy.ts'
+import { captureReplyHighlight } from '../dom/selection-quote.ts'
 import { fillUserPromptFold, splitUserPromptForFold } from '../views/user-prompt-fold.ts'
+import {
+  userPromptFoldMarkdownPieces,
+  type UserPromptFoldPiece,
+} from './user-prompt-fold-markdown.ts'
 
 /**
  * Chat message rendering shared by every transcript: the main conversation, side
@@ -76,6 +81,14 @@ function streamSmootherFor(
   return smoother
 }
 
+function enhanceSettledMessage(el: HTMLElement, host: MessageMarkdownHost): void {
+  // Tables only on the committed final render — during streaming they are
+  // patched with pending rows, so wrapping them then would fight the DOM sync.
+  attachTableCopyButtons(el)
+  host.decorate?.(el)
+  void renderMermaidIn(el)
+}
+
 /** Committed render: the finished markdown with every settled-message enhancement. */
 export function renderSettledMessageMarkdown(
   el: HTMLElement,
@@ -86,17 +99,77 @@ export function renderSettledMessageMarkdown(
   streamingRenderers.delete(el)
   el.innerHTML = renderMarkdown(markdown, host.renderOptions)
   attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
-  // Tables only on the committed final render — during streaming they are
-  // patched with pending rows, so wrapping them then would fight the DOM sync.
-  attachTableCopyButtons(el)
-  host.decorate?.(el)
-  void renderMermaidIn(el)
+  enhanceSettledMessage(el, host)
+}
+
+function settlePacedMarkdown(el: HTMLElement, markdown: string, host: MessageMarkdownHost): void {
+  // Keep the at-rest renderer as the source of truth, including its EOF
+  // behavior. Compare complete blocks only, excluding the provisional EOF line.
+  const complete = el.querySelector(':scope > .stream-complete')
+  if (!complete) {
+    renderSettledMessageMarkdown(el, markdown, host)
+    return
+  }
+  const final = el.ownerDocument.createElement('template')
+  final.innerHTML = renderMarkdown(markdown, host.renderOptions)
+  // The live host has already wrapped completed fences. Compare the entire
+  // decorated shell, including the controls that this host allows.
+  attachCodeBlockCopyButtons(final.content, { runCommands: host.runCommands === true })
+  const children = [...final.content.childNodes]
+  const old = [...complete.childNodes]
+  const tail = old.at(-1)
+  if (tail instanceof Element && tail.classList.contains('stream-pending-block')) old.pop()
+  const retained = new Set<Node>()
+  for (let i = 0; i < children.length; i++) {
+    const previous = old[i]
+    if (!previous?.isEqualNode(children[i] ?? null)) {
+      // A changed reference need not invalidate later same-slot blocks.
+      // When block counts differ, keep only the exact prefix: no guessing.
+      if (old.length !== children.length) break
+      continue
+    }
+    children[i] = previous
+    retained.add(previous)
+  }
+  const restoreHighlight = captureReplyHighlight(el)
+  const selection = el.ownerDocument.getSelection()
+  const anchor = selection?.anchorNode
+  const focus = selection?.focusNode
+  const contains = (node: Node): boolean => {
+    for (const top of retained) if (top.contains(node)) return true
+    return false
+  }
+  const saved =
+    selection &&
+    selection.rangeCount === 1 &&
+    anchor &&
+    focus &&
+    contains(anchor) &&
+    contains(focus)
+      ? { anchor, focus, anchorOffset: selection.anchorOffset, focusOffset: selection.focusOffset }
+      : null
+
+  el.classList.remove('is-streaming')
+  streamingRenderers.delete(el)
+  // Unwrap the scaffold without detaching a retained subtree. Passing even
+  // identical nodes to replaceChildren would first move them into a fragment.
+  const scaffold = [...el.childNodes]
+  for (const child of children) {
+    if (retained.has(child) && typeof el.moveBefore === 'function') el.moveBefore(child, null)
+    else el.append(child)
+  }
+  for (const node of scaffold) node.remove()
+  enhanceSettledMessage(el, host)
+  restoreHighlight?.()
+  if (saved && el.contains(saved.anchor) && el.contains(saved.focus)) {
+    selection?.setBaseAndExtent(saved.anchor, saved.anchorOffset, saved.focus, saved.focusOffset)
+  }
 }
 
 /**
  * Paint an assistant message. While `streaming`, text is paced through the
  * incremental renderer; once it stops, the reveal catches up and the element
- * takes {@link renderSettledMessageMarkdown}. `onSettled` runs after a paced
+ * takes its at-rest shape. `onSettled` runs after a paced
  * stream's final render (not after a direct settled render).
  */
 export function paintAssistantMarkdown(
@@ -113,14 +186,14 @@ export function paintAssistantMarkdown(
   }
   const smoother = streamSmoothers.get(el)
   if (smoother) {
-    // Let the reveal catch up before the final render replaces the scaffold,
+    // Let the reveal catch up before the final render reconciles the scaffold,
     // so the end of the answer doesn't arrive in one pop. A later call pushes
     // again, which voids this settle in favour of its own content.
     smoother.push(display)
     smoother.finish(() => {
       smoother.dispose()
       streamSmoothers.delete(el)
-      renderSettledMessageMarkdown(el, display, host)
+      settlePacedMarkdown(el, display, host)
       onSettled?.()
       el.dispatchEvent(new CustomEvent(STREAM_SETTLED_EVENT, { bubbles: true }))
     })
@@ -168,6 +241,29 @@ export function paintUserMarkdown(
   attachCodeBlockCopyButtons(el)
 }
 
+function isRootFenceContext(source: string, code: string): boolean {
+  const context = document.createElement('div')
+  context.innerHTML = renderMarkdown(source, { htmlPolicy: 'escape-all', codeHighlighter: null })
+  const matches = [...context.querySelectorAll('pre > code')].filter(
+    (candidate) => candidate.textContent === code,
+  )
+  return matches.length === 1 && matches[0]?.parentElement?.parentElement === context
+}
+
+function paintUserPromptPieces(
+  el: HTMLElement,
+  pieces: readonly UserPromptFoldPiece[],
+  renderOptions?: MarkdownConfig,
+): void {
+  // Keep references, lists and footnotes in one document. Only prose gets
+  // composer hard breaks; complete and clipped code retains its exact bytes.
+  const markdown = pieces
+    .map((piece) => (piece.kind === 'code' ? piece.source : userPromptMarkdown(piece.source)))
+    .join('')
+  el.innerHTML = renderMarkdown(markdown, { ...renderOptions, htmlPolicy: 'escape-all' })
+  attachCodeBlockCopyButtons(el)
+}
+
 /**
  * Settled user prompt: markdown like assistant replies. Long prompts get a
  * mid-fold accordion — opening and closing stay visible; the middle collapses.
@@ -182,7 +278,17 @@ export function renderUserPromptMarkdown(
     paintUserMarkdown(el, content, renderOptions)
     return
   }
-  fillUserPromptFold(el, parts, (region, text) => {
-    paintUserMarkdown(region, text, renderOptions)
+  const pieces = userPromptFoldMarkdownPieces(content, parts, isRootFenceContext)
+  if (pieces?.kind === 'full') {
+    el.classList.remove('msg-user-fold', 'is-expanded')
+    paintUserPromptPieces(el, pieces.pieces, renderOptions)
+    return
+  }
+  fillUserPromptFold(el, parts, (region, text, name) => {
+    if (!pieces) {
+      paintUserMarkdown(region, text, renderOptions)
+      return
+    }
+    paintUserPromptPieces(region, pieces.pieces[name], renderOptions)
   })
 }

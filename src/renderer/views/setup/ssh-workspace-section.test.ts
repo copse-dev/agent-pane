@@ -51,6 +51,11 @@ function mockApi(initial: {
   return { api, sets, forgotten }
 }
 
+/** Let pending promise work run until `done`, without timers. */
+async function drained(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 100 && !done(); i++) await Promise.resolve()
+}
+
 describe('createSshWorkspaceSection', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
@@ -132,7 +137,9 @@ describe('createSshWorkspaceSection', () => {
       assert.ok(node, name)
       return node
     }
-    for (const name of ['sshHostId', 'sshHostLabel', 'sshHostHost', 'sshHostUser', 'sshHostPort']) {
+    // Nobody types a host id any more: it comes from the label.
+    assert.equal(section.root.querySelector('input[name="sshHostId"]'), null)
+    for (const name of ['sshHostLabel', 'sshHostHost', 'sshHostUser', 'sshHostPort']) {
       assert.equal(input(name).getAttribute('type'), 'text', `${name} names its type`)
     }
     const type = (name: string, value: string): void => {
@@ -150,6 +157,40 @@ describe('createSshWorkspaceSection', () => {
     assert.equal(input('sshHostHost').hasAttribute('aria-invalid'), false)
     type('sshHostPort', '2222')
     assert.equal(input('sshHostPort').hasAttribute('aria-invalid'), false)
+  })
+
+  it('gives a new host a unique id from its label, and keeps an edited host its own', async () => {
+    const existing = { id: 'studio-mac', label: 'Studio Mac', host: 'old.local' }
+    const { api, sets } = mockApi({ hosts: [existing] })
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const input = (name: string): HTMLInputElement => {
+      const node = section.root.querySelector<HTMLInputElement>(`input[name="${name}"]`)
+      assert.ok(node, name)
+      return node
+    }
+    const save = async (): Promise<void> => {
+      section.root.querySelector<HTMLButtonElement>('.ssh-host-save')?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    input('sshHostLabel').value = 'Studio Mac'
+    input('sshHostHost').value = 'studio.local'
+    input('sshHostForwardAgent').checked = true
+    await save()
+    assert.deepEqual(sets.at(-1)?.value, [
+      existing,
+      { id: 'studio-mac-2', label: 'Studio Mac', host: 'studio.local', forwardAgent: true },
+    ])
+
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-edit')?.click()
+    assert.equal(input('sshHostHost').value, 'old.local')
+    input('sshHostLabel').value = 'Renamed'
+    await save()
+    const hosts = sets.at(-1)?.value
+    assert.ok(Array.isArray(hosts))
+    assert.deepEqual(hosts[0], { id: 'studio-mac', label: 'Renamed', host: 'old.local' })
   })
 
   it('shows and deletes OS-keychain authentication without removing the host', async () => {
@@ -185,6 +226,199 @@ describe('createSshWorkspaceSection', () => {
 
     assert.deepEqual(forgotten, ['dev'])
     assert.deepEqual(sets.at(-1), { key: 'sshWorkspaceHosts', value: [] })
+  })
+
+  it('removes a host from the list as saved now, not as last shown', async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const machineHost = {
+      id: 'copse-machine-abcdef123456',
+      label: 'Copse machine (Docker)',
+      host: '127.0.0.1',
+      copseMachineId: 'abcdef123456',
+    }
+    const { api, sets } = mockApi({ hosts: [host] })
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    // A Copse machine adds its host after this list was drawn.
+    await api.settings.set('sshWorkspaceHosts', [host, machineHost])
+
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-delete')?.click()
+    await drained(() => sets.length > 1)
+    assert.deepEqual(sets.at(-1), { key: 'sshWorkspaceHosts', value: [machineHost] })
+  })
+
+  it('gives a Copse machine’s host its keys and switch, off by default, but no Remove', async () => {
+    const machineHost = {
+      id: 'copse-machine-abcdef123456',
+      label: 'Copse machine (Docker)',
+      host: '127.0.0.1',
+      copseMachineId: 'abcdef123456',
+    }
+    const { api } = mockApi({ hosts: [machineHost] })
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const row = section.root.querySelector('.ssh-host-row')
+    assert.ok(row)
+    assert.ok(row.querySelector('.ssh-host-keys'))
+    const ownKeys = row.querySelector<HTMLInputElement>('input.ssh-host-own-keys')
+    assert.ok(ownKeys)
+    assert.equal(ownKeys.checked, false)
+    assert.equal(row.querySelector('.ssh-host-delete'), null)
+    assert.match(row.querySelector('.ssh-host-machine-note')?.textContent ?? '', /model providers/)
+  })
+
+  it("saves and removes a key made for one host, and forgets the host's keys with it", async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const { api: base } = mockApi({ hosts: [host] })
+    const keys = new Map<string, string>()
+    const saved: string[] = []
+    const forgotKeys: string[] = []
+    let listed = Promise.withResolvers<undefined>()
+    const api: ApiClient = {
+      ...base,
+      sshWorkspace: {
+        ...base.sshWorkspace,
+        listHostKeyProviders: async (hostId: string): Promise<string[]> => {
+          await Promise.resolve()
+          listed.resolve(undefined)
+          return hostId === 'dev' ? [...keys.keys()] : []
+        },
+        setHostKey: async (hostId: string, provider: string, key: string): Promise<boolean> => {
+          saved.push(`${hostId} ${provider} ${key === '' ? '(cleared)' : 'set'}`)
+          if (key === '') keys.delete(provider)
+          else keys.set(provider, key)
+          return true
+        },
+        forgetHostKeys: async (hostId: string): Promise<void> => {
+          forgotKeys.push(hostId)
+        },
+      },
+    }
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+
+    const input = section.root.querySelector<HTMLInputElement>('.ssh-host-key-input')
+    const provider = section.root.querySelector<HTMLSelectElement>('.ssh-host-key-provider')
+    assert.ok(input && provider)
+    assert.equal(input.type, 'password')
+    provider.value = 'openai'
+    input.value = ' sk-host '
+    listed = Promise.withResolvers<undefined>()
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-key-save')?.click()
+    await listed.promise
+    await drained(() => section.root.querySelector('.ssh-host-key') !== null)
+    assert.deepEqual(saved, ['dev openai set'])
+    assert.equal(keys.get('openai'), 'sk-host')
+    assert.match(section.root.querySelector('.ssh-host-key')?.textContent ?? '', /OpenAI key saved/)
+
+    listed = Promise.withResolvers<undefined>()
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-key-remove')?.click()
+    await listed.promise
+    await drained(
+      () =>
+        section.root.querySelector('.ssh-host-row') !== null &&
+        section.root.querySelector('.ssh-host-key') === null,
+    )
+    assert.deepEqual(saved, ['dev openai set', 'dev openai (cleared)'])
+
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-delete')?.click()
+    await drained(() => forgotKeys.length > 0)
+    assert.deepEqual(forgotKeys, ['dev'])
+  })
+
+  it('opts a host in to keep running with this computer closed', async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const other = { id: 'ci', label: 'CI Box', host: 'ci.example' }
+    const { api: base } = mockApi({ hosts: [host, other] })
+    let ownKeys = false
+    const toggles: boolean[] = []
+    const api: ApiClient = {
+      ...base,
+      sshWorkspace: {
+        ...base.sshWorkspace,
+        listHostKeyProviders: async (): Promise<string[]> => [],
+        hostUsesOwnKeys: async (): Promise<boolean> => ownKeys,
+        setHostUsesOwnKeys: async (
+          _hostId: string,
+          on: boolean,
+        ): Promise<'saved' | 'declined' | 'missing'> => {
+          toggles.push(on)
+          ownKeys = on
+          return 'saved'
+        },
+      },
+    }
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const summary = (): string =>
+      section.root.querySelector('.ssh-host-keys-summary')?.textContent ?? ''
+    assert.equal(summary(), 'Runs while this computer is closed: off')
+    const toggle = section.root.querySelector<HTMLInputElement>('.ssh-host-own-keys')
+    assert.ok(toggle && !toggle.checked)
+    toggle.click()
+    await drained(() => summary().endsWith('on, with your keys'))
+    assert.deepEqual(toggles, [true])
+    assert.equal(summary(), 'Runs while this computer is closed: on, with your keys')
+    // Two quick toggles re-render twice at once; each host is still listed once.
+    const toggles2 = section.root.querySelectorAll<HTMLInputElement>('.ssh-host-own-keys')
+    toggles2[0]?.click()
+    toggles2[1]?.click()
+    await drained(() => toggles.length === 3)
+    await drained(() => section.root.querySelectorAll('.ssh-host-row').length === 2)
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    assert.equal(section.root.querySelectorAll('.ssh-host-row').length, 2)
+  })
+
+  it('puts the switch back when the main process declines, lost the host or failed', async () => {
+    const host = { id: 'dev', label: 'Dev Server', host: 'dev.example' }
+    const { api: base } = mockApi({ hosts: [host] })
+    const answers: Array<'declined' | 'missing' | Error> = ['declined', 'missing', new Error('ipc')]
+    const api: ApiClient = {
+      ...base,
+      sshWorkspace: {
+        ...base.sshWorkspace,
+        listHostKeyProviders: async (): Promise<string[]> => [],
+        hostUsesOwnKeys: async (): Promise<boolean> => false,
+        setHostUsesOwnKeys: async (): Promise<'saved' | 'declined' | 'missing'> => {
+          const answer = answers.shift()
+          if (answer instanceof Error) throw answer
+          return answer ?? 'saved'
+        },
+        setHostKey: async (): Promise<boolean> => false,
+      },
+    }
+    const section = createSshWorkspaceSection(api)
+    document.body.append(section.root)
+    await section.refresh()
+    const toggle = section.root.querySelector<HTMLInputElement>('.ssh-host-own-keys')
+    assert.ok(toggle)
+    const status = (): string => section.root.querySelector('.ssh-host-status')?.textContent ?? ''
+
+    toggle.click()
+    await drained(() => !toggle.disabled && answers.length === 2)
+    assert.equal(toggle.checked, false)
+
+    toggle.click()
+    await drained(() => status().includes('was removed'))
+    assert.equal(toggle.checked, false)
+    assert.match(status(), /“Dev Server” was removed\./)
+
+    toggle.click()
+    await drained(() => status().includes('not saved'))
+    assert.equal(toggle.checked, false)
+    assert.match(status(), /The setting was not saved: Error: ipc/)
+
+    const input = section.root.querySelector<HTMLInputElement>('.ssh-host-key-input')
+    assert.ok(input)
+    input.value = 'sk-host'
+    section.root.querySelector<HTMLButtonElement>('.ssh-host-key-save')?.click()
+    await drained(() => status().includes('no keychain'))
+    assert.match(status(), /The key was not saved: it was declined, this computer has no keychain/)
+    assert.equal(input.value, '')
   })
 
   it('imports colliding SSH aliases as separate hosts', async () => {

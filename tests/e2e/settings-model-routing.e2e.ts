@@ -8,7 +8,9 @@ import { resetUserData, seedEmptyProject } from './helpers/seed-config.ts'
 import { assertLegendInsideCard } from './helpers/settings-geometry.ts'
 
 const LOCAL_MODELS = ['qwen/qwen3.6-35b-a3b', 'google/gemma-4-e4b', 'qwen/qwen3-4b-2507'] as const
-const LM_STUDIO_FIXTURE_PORT = 51234
+// The real endpoint appears in the connection screenshot. Keep it stable and
+// outside Linux's default dynamic allocation range; a persistent owner still fails.
+const LM_STUDIO_FIXTURE_PORT = 18181
 
 async function startLmStudioModelServer(): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((req, res) => {
@@ -28,10 +30,24 @@ async function startLmStudioModelServer(): Promise<{ url: string; close: () => P
   })
 
   const url = await new Promise<string>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(LM_STUDIO_FIXTURE_PORT, '127.0.0.1', () => {
+    const deadline = Date.now() + 2_000
+    const listen = (): void => {
+      server.listen(LM_STUDIO_FIXTURE_PORT, '127.0.0.1')
+    }
+    const onError = (error: NodeJS.ErrnoException): void => {
+      if (error.code === 'EADDRINUSE' && Date.now() + 100 <= deadline) {
+        setTimeout(listen, 100)
+        return
+      }
+      server.off('error', onError)
+      reject(error)
+    }
+    server.on('error', onError)
+    server.once('listening', () => {
+      server.off('error', onError)
       resolve(`http://127.0.0.1:${String(LM_STUDIO_FIXTURE_PORT)}/v1`)
     })
+    listen()
   })
 
   return {

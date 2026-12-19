@@ -56,7 +56,7 @@ Record observable acceptance criteria before editing; hand off exact results and
 ([convention](docs/agent-development.md#task-brief-and-completion-evidence)). A related
 implementation alone does not close an owning issue. Use the lowest useful tier, starting with
 `pnpm test -- <name>` and `pnpm run oracle`, and read its confidence. The post-edit hook formats and
-runs type-unaware ESLint; re-read any file it rewrites.
+runs type-aware oxlint (ESLint stays the lint gate); re-read any file it rewrites.
 
 ### Before committing
 
@@ -90,3 +90,12 @@ A mandatory full check is satisfied by _no new failures_, not by a literal zero:
 against [`docs/host-environment-test-noise.md`](docs/host-environment-test-noise.md) before calling
 it green or calling it blocking, and name which you saw in the Validation section. Run it through
 `run_background`, not a foreground call — it routinely outruns a silent shell's timeout.
+
+### Before opening a PR
+
+Run the [duration inventory advisory](docs/studio-pr-preflight.md#before-opening-a-pr) from a
+trusted Copse tools checkout against the refreshed exact base and committed head, or report why
+it is unavailable. Include the identities and any missing-duration filenames or unavailable reason
+in the PR's Validation notes. Continue the standard checks above for every advisory outcome;
+this is not a new gate or permission to skip validation. Use duration-only mode, without the
+optional sender audit; never execute candidate code for this advisory.

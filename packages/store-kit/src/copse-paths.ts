@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
+import { isPathWithin } from '@copse/std/path-containment.ts'
 
 function nonEmpty(value: string | undefined): string | undefined {
   const trimmed = value?.trim()
@@ -79,14 +80,14 @@ export function copseWorkspaceDir(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 /**
- * The workspace-owned scratch directory the sandbox points `$TMPDIR` at (#481).
+ * The namespace for workspace-owned scratch (#481). The sandbox allocator
+ * assigns a host or thread leaf below it and points `$TMPDIR` at that leaf.
  *
  * A leaf resolver here rather than only in the seatbelt overlay because three
- * parties must name the same directory or the contract silently splits: the
- * overlay that allows writes to it, the spawn that sets `$TMPDIR`, and the eval
- * scorer that decides whether an agent's scratch file landed somewhere
- * sanctioned. `project-sandbox/config.ts` re-exports it as `workspaceTmpDir`
- * together with the best-effort `mkdir`; callers that must not drag in the
+ * parties must agree on scratch ownership: the overlay that allows writes,
+ * the spawn that sets `$TMPDIR`, and the classifier use the assigned leaf;
+ * the eval scorer checks this namespace. `project-sandbox/config.ts` exposes
+ * `workspaceTmpDir` and its best-effort `mkdir`; callers that must not drag in the
  * seatbelt's dependency graph (the eval harness, notably) import it from here.
  */
 export function copseWorkspaceTmpDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -107,8 +108,7 @@ export function copseWorktreesDir(env: NodeJS.ProcessEnv = process.env): string 
 export function projectStoreDir(projectId: string, env: NodeJS.ProcessEnv = process.env): string {
   const root = resolve(copseWorkspaceDir(env))
   const candidate = resolve(root, projectId)
-  const rel = relative(root, candidate)
-  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+  if (!isPathWithin(root, candidate, { allowSelf: false })) {
     throw new Error('Project id resolves outside the workspace store')
   }
   return candidate

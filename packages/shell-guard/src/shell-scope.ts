@@ -1,7 +1,10 @@
 import { homedir } from 'node:os'
 import { resolve, sep } from 'node:path'
 import { parse as parseShell } from 'shell-quote'
+import { classifyGhSegment } from './gh-argv.ts'
 import { inertOperandIndexes } from './inert-operands.ts'
+import { gitWords, releaseActionReasons, releaseCommandReasons } from './release-actions.ts'
+import { sensitiveTargetReason } from './sensitive-paths.ts'
 import {
   CODE_INTERPRETERS,
   INLINE_CODE_FLAGS,
@@ -12,9 +15,12 @@ import {
   inlineLeadingLiteralAssignments,
   isInertReadArgv,
   isStructurallyReadOnlyShellCommand,
+  READ_ONLY_GIT_SUBCOMMANDS,
   parsedShellSegments,
+  shellRedirects,
   shellSegmentsQuoteAware,
   unwrapWrappers,
+  wrapperChain,
 } from './shell-argv.ts'
 
 export type ScopeVerdict = 'sandbox' | 'external' | 'ambiguous'
@@ -24,15 +30,22 @@ export interface ShellScopeAnalysis {
   reasons: string[]
 }
 
+export interface SymlinkScopeRequest {
+  readonly target: string
+  readonly linkPath: string
+  readonly workspaceRoot: string
+  readonly noDereference: boolean
+}
+
 /**
- * Host-provided facts the classifier cannot know on its own. Both are optional and
+ * Host-provided facts the classifier cannot know on its own. These are optional and
  * default to "nothing sanctioned", which is the strictest reading: every absolute
  * path outside the workspace is an escape.
  *
  * Copse installs its own values at startup (`shell-guard-environment.ts` in the
- * app): the chat store it mounts read-only into the seatbelt, and the scratch
- * directories a configured ACP agent declares. The hooks are functions rather than
- * values because both roots come from settings that can change at runtime, and
+ * app): read-only mounts, assigned scratch and literal symbolic-link path facts.
+ * The hooks are functions rather than values because roots and thread identity
+ * can change at runtime, and
  * `analyzeShellCommand` runs several times per approval — one read per scan, not
  * one per token.
  */
@@ -48,15 +61,29 @@ export interface ShellScopeEnvironment {
    */
   containedReadRoots?: () => readonly string[]
   /**
+   * Absolute roots every sandboxed process may read (installed toolchains,
+   * package caches, folders the person approved), but none may write. A path
+   * under one is contained whatever role it plays: the program being run, a
+   * value assigned to a variable (`DEVELOPER_DIR=/Applications/Xcode.app/…`),
+   * or an operand of any command (`plutil … /Applications/Xcode.app/…/Info.plist`).
+   * It never counts when it is a redirect target or an operand of a command
+   * that writes files, and a credential path inside one never counts at all.
+   */
+  standingReadRoots?: () => readonly string[]
+  /**
    * Predicate over absolute paths for scratch directories the host sanctions
    * (masked out before the outside-path rules run), or null when there are none.
    */
   sanctionedScratchMatcher?: () => ((absPath: string) => boolean) | null
+  /** Filesystem proof for the actual destination and target of a supported literal ln. */
+  isContainedSymlink?: (request: SymlinkScopeRequest) => boolean
 }
 
 const DEFAULT_ENVIRONMENT: Required<ShellScopeEnvironment> = {
   containedReadRoots: () => [],
+  standingReadRoots: () => [],
   sanctionedScratchMatcher: () => null,
+  isContainedSymlink: () => false,
 }
 
 let environment: Required<ShellScopeEnvironment> = DEFAULT_ENVIRONMENT
@@ -85,9 +112,11 @@ export function configureShellScopeEnvironment(next: ShellScopeEnvironment = {})
  * `commandWord` (it names a program — `ssh`, `curl`, `pnpm install`) whose word
  * appears only as text in inert reads (`grep -rn ssh src`, `sed -n 1p
  * services/exec/a.ts`) or as a project script's argument (`pnpm test -- ssh`)
- * reports an ambiguous reason instead. That decision uses
- * only the shell parser's own reading and fails closed to the hard verdict
- * whenever the parser cannot give one (see `textOnlyMentionTest`). Ambiguous
+ * reports an ambiguous reason instead. A word found only inside a compound name
+ * in a file path operand (`mkdir src/ssh-config`, `cd ~/agent-exec-test`) is
+ * not a signal at all. Those decisions use
+ * only the shell parser's own reading and fail closed to the hard verdict
+ * whenever the parser cannot give one (see `wordMentionTest`). Ambiguous
  * still prompts without an OS sandbox and still blocks deterministic
  * auto-approval, which requires `sandbox`.
  */
@@ -191,9 +220,23 @@ const EXTERNAL_PATTERNS: Array<{
     reason: 'ephemeral package runner (npx/dlx/bunx/uvx/pipx — may fetch & run unpinned code)',
     ambiguous: true,
   },
+  // Corepack runs the package manager a project pins. The project sandbox re-allows
+  // Corepack's cache read-only (`resolveInterpreterToolchainAllowRead`), so a pinned
+  // pnpm or yarn that is already downloaded starts contained, and one that is not is
+  // blocked from the network and escalates like `npx`. Hard-external here made
+  // `corepack pnpm test` prompt while `pnpm test` ran contained. Only a package
+  // manager named directly after `corepack` (or its version or help) is ambiguous; Corepack's own commands
+  // (enable, install, prepare…), however spelled or preceded by options, stay
+  // hard-external.
+  {
+    re: /\bcorepack[ \t]+(?!(?:(?:pnpm|pnpx|yarn|yarnpkg|npm|npx)(?:@[\w.+-]*)?|-v|--version|-h|--help)(?:\s|$))[^\s;&|)]/i,
+    reason: 'corepack (downloads package-manager binaries)',
+    commandWord: true,
+  },
   {
     re: /\bcorepack\b/i,
     reason: 'corepack (downloads package-manager binaries)',
+    ambiguous: true,
     commandWord: true,
   },
   {
@@ -243,7 +286,14 @@ const EXTERNAL_PATTERNS: Array<{
   // its own alternative. `fetch` and read-only `submodule` are deliberately absent
   // here — see the dedicated matchers below.
   {
-    re: /\bgit\s+(?:-c\s+\S+\s+|--?\S+\s+)*(push|pull|clone|remote|archive)\b/i,
+    re: /\bgit\s+(?:-c\s+\S+\s+|--?\S+\s+)*(push|pull|clone|archive)\b/i,
+    reason: 'git network operation',
+    commandWord: true,
+  },
+  // Listing configured remote URLs opens no network connection. Every other
+  // remote shape, including show/update and configuration writes, stays external.
+  {
+    re: /\bgit\s+(?:-c\s+\S+\s+|--?\S+\s+)*remote\b(?!\s*(?:(?:-v|--verbose)\s*)?(?:$|[;|&\n]))/i,
     reason: 'git network operation',
     commandWord: true,
   },
@@ -360,7 +410,9 @@ const EXTERNAL_PATTERNS: Array<{
     // `find -exec` and container exec. Package-manager subcommands alone, global
     // options included (`pnpm -s exec`), are tried inside the OS sandbox.
     re: new RegExp(
-      String.raw`(?<!\b(?:npm|yarn|pnpm|bun)${PKG_GLOBAL_OPTIONS}[ \t]+)\bexec\b`,
+      // `fnm exec --using=24 cmd` selects a Node version and runs `cmd`, which is judged on its
+      // own (`unwrapWrappers` looks through it): the exec is fnm's subcommand, not the builtin.
+      String.raw`(?<!\b(?:npm|yarn|pnpm|bun)${PKG_GLOBAL_OPTIONS}[ \t]+)(?<!\bfnm[ \t]+)\bexec\b`,
       'i',
     ),
     reason: 'dynamic execution / encoding',
@@ -672,18 +724,121 @@ function runsItsInput(argv: readonly string[]): boolean {
 }
 
 /**
- * A test for whether a matcher's word appears in this command only as text, or
- * null when no such judgement is safe: the parser cannot give a reading
- * (`parsedShellSegments`), a variable decides which program a segment runs
- * (`$x host`), or a pipe feeds an interpreter or `xargs`, where
- * `echo ssh host | sh` turns the echoed text into a command.
- *
- * The word counts as text when at least one parsed segment contains it and every
- * one that does is an inert read (`isInertReadArgv`) or hands it to a project
- * script as an argument (`runsProjectScript`). A match the segments cannot
- * account for keeps the hard verdict.
+ * How a `commandWord` matcher's word appears in a command, by the parser's reading:
+ * - `name-fragment`: only inside a compound name in a file path argument
+ *   (`src/curl-helpers.ts`, `cd ~/agent-exec-test`), where it is no more a
+ *   program than any other file name;
+ * - `text`: as text an inert read prints or a project script receives;
+ * - `command`: anywhere else, including where the segments cannot account for it.
  */
-function textOnlyMentionTest(command: string): ((re: RegExp) => boolean) | null {
+type WordMention = 'name-fragment' | 'text' | 'command'
+
+// An operand that is plainly a file path: a slash and only name characters. No
+// option (`-exec`), space, `=`, `:` or `$`, all of which can hand a word on to
+// something that runs it (`--rsh=ssh`, `host:dir`, `bash -c "ssh host"`). A bare
+// name is not enough, even with an extension: `xargs curl-wrapper.sh` runs it
+// from PATH.
+const PATH_OPERAND = /^(?!-)[\w.~+-]*(?:\/[\w.~+-]*)+$/
+// A path component joining two or more name parts (`agent-exec-test`,
+// `curl-helpers.ts`). A bare component (`/usr/bin/curl`, `services/exec/`) or a
+// dotfile (`.ssh`) is left as it is: it can still be the program itself.
+const COMPOUND_NAME = /\w[-.]\w/
+
+/** `operand` with every compound name in it blanked, when it is a file path. */
+function withoutCompoundNames(operand: string): string {
+  if (!PATH_OPERAND.test(operand)) return operand
+  return operand
+    .split('/')
+    .map((part) => (COMPOUND_NAME.test(part) ? '_' : part))
+    .join('/')
+}
+
+/**
+ * `argv` with `blankOperand` applied to each operand except the program that
+ * runs: `argv[0]` and the command a wrapper runs (`env ./bin/ssh-x`,
+ * `timeout 5 ./a/ssh-b`, `xargs -I{} ./a/ssh-x {}`).
+ */
+function withoutOperandCompoundNames(
+  argv: readonly string[],
+  blankOperand: (operand: string) => string,
+): string[] {
+  const program = argv.length - unwrapWrappers(argv).length
+  return argv.map((word, index) => (index === 0 || index === program ? word : blankOperand(word)))
+}
+
+// `xargs` options that set a replace string. Fed text then lands wherever that
+// string appears, the program word included. Short options may be combined (`-0I{}`).
+const XARGS_REPLACE_OPTION = /^-(?:-replace|[^-]*[IiJ])/
+
+/**
+ * Whether this segment can run text as code: a shell, an interpreter, `source`,
+ * `.`, `eval` or `parallel` (`… > f; sh f`, `| sh`), or `xargs` in front of
+ * anything but a plain read (`| xargs env`, bare `| xargs`). The one `xargs` that
+ * cannot is `xargs wc -l`: what it is fed only becomes that read's operands.
+ */
+function runsTextAsCode(argv: readonly string[]): boolean {
+  const program = unwrapWrappers(argv)
+  const chain = wrapperChain(argv)
+  if (chain.includes('xargs')) {
+    const options = argv.slice(1, argv.length - program.length)
+    const plainRead =
+      chain.length === 1 &&
+      commandName(argv[0]) === 'xargs' &&
+      program.length > 0 &&
+      !options.some((option) => XARGS_REPLACE_OPTION.test(option)) &&
+      isInertReadArgv(program)
+    return !plainRead
+  }
+  return [argv[0], program[0]].some((word) => {
+    const name = commandName(word)
+    return CODE_INTERPRETERS.has(name) || STDIN_EXECUTORS.has(name)
+  })
+}
+
+/**
+ * `text` with each blanked operand replaced, but only when the parser accounts
+ * for every place the operand's text appears. Text the parser drops (a
+ * here-string, a redirect target, a comment) keeps its original spelling, so a
+ * matcher still finds the word there.
+ */
+function withBlankedOperands(text: string, blanked: ReadonlyMap<string, BlankedOperand>): string {
+  let result = text
+  const longestFirst = [...blanked].sort(([a], [b]) => b.length - a.length)
+  for (const [operand, { blank, count }] of longestFirst) {
+    const parts = result.split(operand)
+    if (parts.length - 1 === count) result = parts.join(blank)
+  }
+  return result
+}
+
+interface BlankedOperand {
+  blank: string
+  /** How many times the parsed segments hold this operand. */
+  count: number
+}
+
+/**
+ * A test for how a matcher's word appears in this command ({@link WordMention}),
+ * or null when no such judgement is safe: the parser cannot give a reading
+ * (`parsedShellSegments`) or a variable decides which program a segment runs
+ * (`$x host`).
+ *
+ * A segment holds the word when its argv matches once compound names in its path
+ * operands are blanked; the program a segment runs is never blanked
+ * ({@link withoutOperandCompoundNames}). The word is a name fragment only when it
+ * is confirmed as one: some segment matches before blanking and none after, the
+ * whole command no longer matches with those operands blanked (so text the parser
+ * drops still counts), and nothing in the line runs text as code
+ * ({@link runsTextAsCode}), where a pipeline or a file could turn `x/ssh-y` into
+ * `ssh y`. Otherwise the word is judged as if there were no name fragments.
+ *
+ * It is text when at least one segment holds it and every one that does is an
+ * inert read (`isInertReadArgv`) or hands it to a project script as an argument
+ * (`runsProjectScript`), and no pipe feeds an interpreter or `xargs`, where
+ * `echo ssh host | sh` turns the echoed text into a command. A match the segments
+ * cannot account for keeps the hard verdict.
+ */
+function wordMentionTest(command: string): ((re: RegExp) => WordMention) | null {
   const segments = parsedShellSegments(command)
   if (segments === null) return null
   const unknownProgram = segments.some(
@@ -694,17 +849,45 @@ function textOnlyMentionTest(command: string): ((re: RegExp) => boolean) | null 
     (segment) =>
       segment.after !== null && PIPE_OPERATORS.has(segment.after) && runsItsInput(segment.argv),
   )
-  if (feedsExecution) return null
-  const texts = segments.map((segment) => {
-    const text = rewriteLocalPnpmExec(segment.argv.join(' '))
-    return { argv: segment.argv, variants: [text, normalizeShellCommandForAnalysis(text)] }
-  })
+  const readings = (argv: readonly string[]): string[] => {
+    const text = rewriteLocalPnpmExec(argv.join(' '))
+    return [text, normalizeShellCommandForAnalysis(text)]
+  }
+  const blankedOperands = new Map<string, BlankedOperand>()
+  const blankOperand = (operand: string): string => {
+    const blank = withoutCompoundNames(operand)
+    if (blank !== operand) {
+      const count = (blankedOperands.get(operand)?.count ?? 0) + 1
+      blankedOperands.set(operand, { blank, count })
+    }
+    return blank
+  }
+  const texts = segments.map(({ argv }) => ({
+    argv,
+    variants: readings(argv),
+    blanked: readings(withoutOperandCompoundNames(argv, blankOperand)),
+  }))
+  const confirmable = !segments.some(({ argv }) => runsTextAsCode(argv))
+  const wholeText = withBlankedOperands(command, blankedOperands)
+  const wholeBlanked = [wholeText, normalizeShellCommandForAnalysis(wholeText)].map(
+    rewriteLocalPnpmExec,
+  )
   return (re) => {
-    const holding = texts.filter(({ variants }) => variants.some((text) => re.test(text)))
-    return (
-      holding.length > 0 &&
-      holding.every(({ argv }) => isInertReadArgv(argv) || runsProjectScript(argv))
-    )
+    const matches = (variants: readonly string[]): boolean => variants.some((t) => re.test(t))
+    // A line that can run text as code is judged without fragments, whichever
+    // other segments still mention the word (`bash a/ssh-x.sh; grep ssh f`).
+    let holding = confirmable ? texts.filter(({ blanked }) => matches(blanked)) : []
+    if (holding.length === 0) {
+      holding = texts.filter(({ variants }) => matches(variants))
+      if (holding.length > 0 && confirmable && !matches(wholeBlanked)) {
+        return 'name-fragment'
+      }
+      if (holding.length === 0) return 'command'
+    }
+    if (feedsExecution) return 'command'
+    return holding.every(({ argv }) => isInertReadArgv(argv) || runsProjectScript(argv))
+      ? 'text'
+      : 'command'
   }
 }
 
@@ -738,13 +921,16 @@ function collectExternalReasons(command: string): { reasons: ScopeReason[]; hasH
     rewriteLocalPnpmExec,
   )
   // Built on first use: most commands match no `commandWord` matcher at all.
-  let textOnly: ((re: RegExp) => boolean) | null | undefined
+  let mention: ((re: RegExp) => WordMention) | null | undefined
   for (const text of variants) {
     for (const { re, reason, ambiguous, commandWord } of EXTERNAL_PATTERNS) {
       if (!re.test(text) || reasons.includes(reason)) continue
       if (commandWord && !ambiguous) {
-        if (textOnly === undefined) textOnly = textOnlyMentionTest(shellCommand)
-        if (textOnly?.(re)) {
+        if (mention === undefined) mention = wordMentionTest(shellCommand)
+        const how = mention?.(re) ?? 'command'
+        // Part of a file's name, like any other: no signal at all.
+        if (how === 'name-fragment') continue
+        if (how === 'text') {
           namedAsText = true
           continue
         }
@@ -821,8 +1007,102 @@ function containedReadRoots(command: string): string[] {
   return environment.containedReadRoots().map((root) => resolve(root))
 }
 
+/**
+ * Heads that create, change or remove files named by their operands. A
+ * standing read root named on such a line keeps its outside-path reason: the
+ * sandbox would refuse the write, so calling it contained would only trade
+ * the prompt for an EPERM and a retry offer.
+ */
+const FILE_WRITING_HEADS: ReadonlySet<string> = new Set([
+  'cp',
+  'mv',
+  'rm',
+  'rmdir',
+  'touch',
+  'mkdir',
+  'ln',
+  'tee',
+  'install',
+  'rsync',
+  'chmod',
+  'chown',
+  'chgrp',
+  'chflags',
+  'truncate',
+  'dd',
+  'shred',
+  'unlink',
+  'ditto',
+  'patch',
+  'tar',
+  'unzip',
+  'xattr',
+])
+
+/**
+ * Whether one unwrapped segment keeps a standing root's outside-path reason:
+ * it writes files (a file-writing head, `sed -i`, a git subcommand that is not
+ * a read), publishes (`gh` other than a read), or is release work a person must
+ * see up front (signing, a release entry point, a tag push). For these the
+ * sandbox would only block the step and offer a retry outside, so the person
+ * would meet a must-ask command one step late.
+ */
+function keepsOutsideReason(argv: readonly string[]): boolean {
+  const head = commandName(argv[0])
+  if (head === '') return false
+  if (FILE_WRITING_HEADS.has(head)) return true
+  if (
+    head === 'sed' &&
+    argv.some((arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith('--in-place'))
+  )
+    return true
+  if (head === 'git') {
+    const [subcommand = ''] = gitWords(argv).words
+    if (!READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) return true
+  }
+  if (head === 'gh' && classifyGhSegment(argv) !== 'read') return true
+  return releaseActionReasons(argv).length > 0
+}
+
+/**
+ * The standing read roots that apply to `command`: none when a segment
+ * {@link keepsOutsideReason}, when the line carries release or
+ * dangerous-in-sandbox reasons, or when it cannot be parsed. Redirect targets
+ * are excluded per token by {@link maskContainedReadPaths}.
+ */
+let standingReadRootsSuspended = false
+
+function standingReadRoots(command: string): string[] {
+  if (standingReadRootsSuspended) return []
+  const roots = environment.standingReadRoots()
+  if (roots.length === 0) return []
+  const segments = parsedShellSegments(command)
+  if (segments === null) return []
+  if (releaseCommandReasons(command).length > 0) return []
+  if (dangerousInSandboxReasons(command).length > 0) return []
+  for (const segment of segments) {
+    const words = [...segment.argv]
+    while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] ?? '')) words.shift()
+    if (keepsOutsideReason(unwrapWrappers(words))) return []
+  }
+  return roots.map((root) => resolve(root))
+}
+
 function isInsideRoot(absPath: string, root: string): boolean {
   return absPath === root || absPath.startsWith(root + sep)
+}
+
+/**
+ * Whether a read of `absPath` is contained by one of `roots`. A credential path
+ * never is, even inside a root: the sandbox denies `.env` files, keys and
+ * credential folders inside an approved folder, so calling such a read
+ * contained would only trade a prompt for an EPERM and a retry offer.
+ */
+function isContainedReadPath(absPath: string, roots: readonly string[]): boolean {
+  return (
+    roots.some((root) => isInsideRoot(absPath, root)) &&
+    sensitiveTargetReason(absPath, absPath) === null
+  )
 }
 
 /** An absolute path token, with the shell separator that introduced it. */
@@ -842,8 +1122,48 @@ function maskAgentScratchPaths(command: string): string {
   const isScratch = environment.sanctionedScratchMatcher()
   if (!isScratch) return command
   return command.replace(ABSOLUTE_PATH_TOKENS, (match, lead: string, path: string) =>
-    isScratch(resolve(path)) ? `${lead}agent-scratch` : match,
+    isScratch(path) ? `${lead}agent-scratch` : match,
   )
+}
+
+/**
+ * Only a single direct literal ln with the common -s/-f/-n flags has known path
+ * semantics. Compounds, redirects, expansions and other flags retain the usual
+ * conservative outside-path scan. The host proves filesystem containment.
+ */
+function maskContainedSymlink(command: string, workspaceRoot: string | null): string {
+  if (workspaceRoot === null || /[\n\r$`\\*?[{]/.test(command)) return command
+  let tokens: ReturnType<typeof parseShell>
+  try {
+    tokens = parseShell(command)
+  } catch {
+    return command
+  }
+  if (!tokens.every((token) => typeof token === 'string')) return command
+  const [head, ...args] = tokens
+  if (head !== 'ln' && head !== '/bin/ln' && head !== '/usr/bin/ln') return command
+  let symbolic = false
+  let noDereference = false
+  let optionsTerminated = false
+  while (args[0]?.startsWith('-')) {
+    const flag = args.shift()
+    if (flag === '--') {
+      optionsTerminated = true
+      break
+    }
+    if (flag === undefined || !/^-[sfn]+$/.test(flag)) return command
+    symbolic ||= flag.includes('s')
+    noDereference ||= flag.includes('n')
+  }
+  // GNU ln also reads options after operands. Only an explicit -- makes a
+  // later dash-leading word a literal target/link path. Unsupported positions
+  // must retain the original scan rather than receive filesystem proof.
+  if (!optionsTerminated && args.some((arg) => arg.startsWith('-'))) return command
+  const [target, linkPath] = args
+  if (!symbolic || args.length !== 2 || !target || !linkPath) return command
+  return environment.isContainedSymlink({ target, linkPath, workspaceRoot, noDereference })
+    ? 'ln -s contained-target contained-link'
+    : command
 }
 
 /**
@@ -855,10 +1175,12 @@ function maskAgentScratchPaths(command: string): string {
  * their private `/tmp` tree. Only structurally read-only commands receive roots,
  * so writes keep the original path and still prompt.
  */
-function maskContainedReadPaths(command: string, readRoots: readonly string[]): string {
-  if (readRoots.length === 0) return command
+function maskContainedReadPaths(
+  command: string,
+  isContainedRead: (absPath: string) => boolean,
+): string {
   return command.replace(ABSOLUTE_PATH_TOKENS, (match, lead: string, path: string) =>
-    readRoots.some((root) => isInsideRoot(resolve(path), root)) ? `${lead}contained-read` : match,
+    isContainedRead(resolve(path)) ? `${lead}contained-read` : match,
   )
 }
 
@@ -889,6 +1211,37 @@ const TEXT_TO_ACTION_HEADS: ReadonlySet<string> = new Set([
 
 /** Text no expansion can change: no variable, substitution or brace expansion. */
 const UNEXPANDED_TEXT = /^[^$`{}]*$/
+
+/** Literal single-quoted spans, respecting double quotes and shell escapes. */
+function singleQuotedRanges(command: string): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = []
+  let quote: 'single' | 'double' | null = null
+  let start = 0
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index]
+    if (quote === 'single') {
+      if (char === "'") {
+        ranges.push({ start, end: index })
+        quote = null
+      }
+      continue
+    }
+    if (char === '\\') {
+      index++
+      continue
+    }
+    if (quote === 'double') {
+      if (char === '"') quote = null
+      continue
+    }
+    if (char === '"') quote = 'double'
+    else if (char === "'") {
+      quote = 'single'
+      start = index + 1
+    }
+  }
+  return ranges
+}
 
 /**
  * A backslash escaping anything but `/`, or ending the token. `/etc/x\ y` splits
@@ -964,14 +1317,23 @@ function maskInertOperandPaths(command: string): string {
   }
   if (!flush(false)) return command
   if (inert.length === 0) return command
-  const masked = command.replace(ABSOLUTE_PATH_TOKENS, (match, lead: string, path: string) => {
-    if (!UNEXPANDED_TEXT.test(path) || NON_SLASH_ESCAPE.test(path)) return match
-    const unescaped = unescapeShellText(path)
-    return inert.some((word) => word.includes(path)) &&
-      !live.some((word) => word.includes(path) || word.includes(unescaped))
-      ? `${lead}inert-operand`
-      : match
-  })
+  const literalRanges = singleQuotedRanges(command)
+  const masked = command.replace(
+    ABSOLUTE_PATH_TOKENS,
+    (match, lead: string, path: string, offset: number) => {
+      const start = offset + lead.length
+      const literalBraces =
+        /^[^$`]*$/.test(path) &&
+        literalRanges.some((range) => start >= range.start && start + path.length <= range.end)
+      if ((!UNEXPANDED_TEXT.test(path) && !literalBraces) || NON_SLASH_ESCAPE.test(path))
+        return match
+      const unescaped = unescapeShellText(path)
+      return inert.some((word) => word.includes(path)) &&
+        !live.some((word) => word.includes(path) || word.includes(unescaped))
+        ? `${lead}inert-operand`
+        : match
+    },
+  )
   // `../` is only text when no word the command opens climbs out at all. The
   // parser expands `$x` and `${x:-../..}` away, so any `$` keeps the traversal.
   const climbsOnlyInText =
@@ -1030,13 +1392,28 @@ function referencesOutsideWorkspace(
   // Read against the raw text: masking only removes already-sanctioned paths,
   // and the read-only shape of the command is unchanged by it.
   const readRoots = containedReadRoots(rawCommand)
+  // Standing roots apply to any role a path plays except a write: a redirect
+  // target, or any operand of a file-writing head (see standingReadRoots).
+  const standingRoots = standingReadRoots(rawCommand)
+  const redirectTargets = new Set(
+    standingRoots.length === 0
+      ? []
+      : shellRedirects(rawCommand).map(({ target }) =>
+          target === '~' || target.startsWith('~/')
+            ? resolve(home, `.${target.slice(1)}`)
+            : resolve(target),
+        ),
+  )
   const isContainedRead = (absPath: string): boolean =>
-    readRoots.some((root) => isInsideRoot(absPath, root))
+    isContainedReadPath(absPath, readRoots) ||
+    (!redirectTargets.has(absPath) && isContainedReadPath(absPath, standingRoots))
   const command = maskPathAssignments(
     maskInertOperandPaths(
       maskContainedReadPaths(
-        maskSystemExecutableHeads(maskAgentScratchPaths(rawCommand)),
-        readRoots,
+        maskSystemExecutableHeads(
+          maskAgentScratchPaths(maskContainedSymlink(rawCommand, workspaceRoot)),
+        ),
+        isContainedRead,
       ),
     ),
   )
@@ -1237,6 +1614,22 @@ export function dangerousInSandboxReasons(command: string): string[] {
   }
   if (pipesIntoInterpreter(command)) reasons.push(REASON_PIPE_TO_INTERPRETER)
   return reasons
+}
+
+/**
+ * Whether `command` stays out of the `external` verdict only because a path in
+ * it sits under a standing read root (toolchains, caches, approved folders).
+ * Such a run was contained on the strength of a read-only grant, so a sandbox
+ * block in it must never earn an unprompted outside retry.
+ */
+export function reliesOnStandingReadRoots(command: string, workspaceRoot: string | null): boolean {
+  if (analyzeShellCommand(command, workspaceRoot).verdict === 'external') return false
+  standingReadRootsSuspended = true
+  try {
+    return analyzeShellCommand(command, workspaceRoot).verdict === 'external'
+  } finally {
+    standingReadRootsSuspended = false
+  }
 }
 
 export function analyzeShellCommand(

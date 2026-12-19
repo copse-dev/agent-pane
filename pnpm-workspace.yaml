@@ -33,10 +33,11 @@ overrides:
   brace-expansion: 5.0.12
   minimatch: 10.2.5
   deepmerge-ts: 8.0.0
-  dompurify: ^3.4.13
+  dompurify: ^3.5.1
   js-yaml@4: 4.3.2
   serialize-javascript: ^7.0.7
-  tar: ^7.5.22
+  # Only electron-builder and node-gyp still request tar 7.
+  tar@7: 8.0.5
   sharp: 0.35.5
   fast-xml-parser: 5.10.1
   fast-uri: 3.1.8
@@ -49,6 +50,7 @@ overrides:
   source-map-js@<1.2.2: 1.2.2
   body-parser@2: 2.4.0
   node-forge: 1.4.2
+  cross-spawn@7: 7.1.2
 
 # Dependabot's `cooldown.default-days: 7` (.github/dependabot.yml) runs pnpm
 # with --config.minimumReleaseAge=10080, which makes pnpm refuse to resolve
@@ -80,13 +82,14 @@ minimumReleaseAgeExclude:
   - source-map-js
   - body-parser
   - node-forge
+  - cross-spawn
 
 # adm-zip 0.6.1 fixes the declared-size allocation advisory and includes the
 # destination-symlink protections previously carried as a local patch. The
 # regression test in scripts/adm-zip-symlink-patch.test.ts keeps that protection
 # pinned if a future release regresses it.
 
-# Five patches to @anthropic-ai/sandbox-runtime, all in one patch file. Drop
+# Six patches to @anthropic-ai/sandbox-runtime, all in one patch file. Drop
 # each once upstream does the same; the named test fails loudly if a version
 # bump silently drops the patch.
 #
@@ -122,8 +125,28 @@ minimumReleaseAgeExclude:
 #    needs trustd for TLS verification, but enabling it globally would also
 #    relax unrelated commands. Honor the overlay, retaining the global fallback.
 #    Guarded by `project-sandbox/acp-trustd.test.ts`.
+#
+# 6. Linux starts the in-namespace proxy listeners as unqualified `TCP-LISTEN`,
+#    which opens an AF_INET6 socket and exits at once on a kernel booted with
+#    `ipv6.disable=1` (Claude Code cloud containers), so no sandboxed command
+#    reaches the network. The patch uses `TCP4-LISTEN` when
+#    `/proc/net/if_inet6` is absent and keeps dual-stack otherwise (#4409).
+#    Guarded by `project-sandbox/sandbox-socat-ipv6.test.ts`.
 patchedDependencies:
+  # Remove when the packaging toolchain ships node-gyp with tar 8 stream support.
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch
   '@anthropic-ai/sandbox-runtime@0.0.74': patches/@anthropic-ai__sandbox-runtime@0.0.74.patch
+  # electron-store -> conf -> atomically -> when-exit hooks a copy of signal-exit's list when main
+  # loads. That list includes SIGABRT, SIGIOT, SIGTRAP and SIGSYS, which the kernel raises in the
+  # thread that faulted. A JS listener makes libuv install a handler that queues the signal and
+  # returns. After Chromium's arm64 `brk #0` (CHECK failures, PartitionAlloc OOM), returning
+  # re-runs the trap, so main spun at 100% CPU for minutes instead of crashing and never wrote a
+  # crash report. abort() still dies (libc re-raises with the default action), but the hooks add
+  # nothing there, and their SIGIOT alias swallowed the re-raise after an external `kill -ABRT`.
+  # The patch drops those four. SIGINT/SIGTERM/SIGHUP and `exit` keep atomically's temp-file
+  # cleanup. Remove it once when-exit stops hooking them.
+  # Guarded by src/main/services/storage/fault-signal-listeners.test.ts.
+  when-exit@2.1.5: patches/when-exit@2.1.5.patch
   # 2.7.0 drops test-build defaults, misreports exports, hides profile errors,
   # and ignores MCP cancellation in native commands. Remove when upstream fixes
   # these plus the silently ignored profile-creation flag without a profile.
@@ -140,12 +163,12 @@ patchedDependencies:
 #
 # GHSA-vfj7-8cjw-p6xm (braces <=3.0.3, recursive AST walkers can exhaust the
 # stack on deeply nested patterns) also has no patched npm release as of
-# 2026-10-03. Copse uses micromatch's matching/isMatch APIs, which call
-# picomatch directly, not braces' parse/compile/expand walkers. The remaining
-# consumers are Mocha's chokidar watch mode and type-coverage's fast-glob,
-# which process developer-controlled watch/source patterns. Reassess before
-# using micromatch.parse/braces/braceExpand or passing untrusted patterns to
-# those build tools, and remove the exception when a patched release exists.
+# 2026-10-03. Copse matches globs with picomatch, which does not depend on
+# braces, so no shipped code reaches it. The only remaining consumer is
+# micromatch under type-coverage's fast-glob, a build tool that processes
+# developer-controlled source patterns. Reassess before adding a dependency
+# on micromatch or braces, or passing untrusted patterns to that build tool,
+# and remove the exception when a patched release exists.
 #
 # GHSA-mrhx-c7xc-m3w5 (zod <4.6.6, validating oversized constrained
 # collections can exhaust memory) is fixed only in zod 4. Copse's own zod is
@@ -156,8 +179,30 @@ patchedDependencies:
 # worst case is that server exhausting the main process's memory (denial of
 # service); it grants no code execution or data access. Remove this once
 # @lmstudio/sdk moves to zod >=4.6.6 or zod 3 gets a patched release.
+#
+# GHSA-fc5q-39xc-vjpf (picomatch <=4.0.7, single-branch repeated extglobs such
+# as `+(*a)` compile to nested quantifiers that backtrack exponentially) has no
+# patched npm release as of 2026-11-18; upstream PR micromatch/picomatch#194 is
+# still open and leaves `+(*a)` exponential. It IS reachable in production:
+# Copse's own picomatch 4.0.7 matches globs from model tool arguments
+# (find_files, search_code's file_glob in the no-ripgrep fallback) and from
+# repository files (.gitignore in that fallback, .cursor/rules/*.mdc globs,
+# hooks.json afterFileEdit globs). Raw groups such as `(a|*a)+` compile to the
+# same shape without an extglob, so `noextglob` is no defence. Those callers
+# match under the @copse/std/bounded-regex.ts wall-clock budget
+# (src/main/services/search/bounded-glob.ts and
+# packages/hooks-dialects/src/after-file-edit-glob.ts), so a pathological glob
+# costs at most one budget instead of freezing the main process. index:query
+# only accepts [\w.\-/+$@ ] around a fixed `**/*…*`. Every other copy is build
+# or test tooling fed developer-controlled patterns: tinyglobby under
+# typescript-eslint and electron-builder's node-gyp, WebdriverIO, and
+# type-coverage's micromatch -> picomatch 2.3.2. Any new picomatch caller fed a
+# non-developer pattern must go through the bounded helpers. Remove this once a
+# patched picomatch release replaces every copy in the lockfile.
+#
 auditConfig:
   ignoreGhsas:
     - GHSA-ch52-4w7c-c8xp
     - GHSA-vfj7-8cjw-p6xm
     - GHSA-mrhx-c7xc-m3w5
+    - GHSA-fc5q-39xc-vjpf

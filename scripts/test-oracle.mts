@@ -49,8 +49,10 @@
 import { isDirectExecution } from './lib/direct-execution.mts'
 import { execFileSync } from 'node:child_process'
 import { manifestChangedPaths } from './lib/screenshot-git.mts'
-import { SCREENSHOT_MANIFEST } from './lib/screenshot-manifest.mts'
+import { parseScreenshotManifest, SCREENSHOT_MANIFEST } from './lib/screenshot-manifest.mts'
+import { producerPatterns } from './lib/screenshot-producers.mts'
 import { nativeScreenshotOutputs } from './lib/native-screenshot-outputs.mts'
+import { parseSmokeInventory } from './lib/smoke-inventory.mts'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { safeJsonParse } from './lib/safe-json.mts'
@@ -71,6 +73,7 @@ export const BROAD_PATTERNS: readonly RegExp[] = [
   /^tests\/e2e\/electron-shell\//,
   /^tests\/e2e\/fixtures\//,
   /^tests\/e2e\/scenarios\//,
+  /^tests\/e2e\/smoke-inventory\.json$/,
   /^tests\/demo\//,
   /^package(-lock)?\.json$/,
   // pnpm resolves dependencies from these, not package-lock.json. A pin through
@@ -652,9 +655,36 @@ function resolveImport(fromRel: string, spec: string, tree: OracleFiles): string
 // are computed once. Without this every `reachableFiles` walk re-read and
 // re-resolved the whole shared graph: `check:oracle`, which calls
 // `computeSelection` once per invariant, took ~3 minutes of every CI precheck.
-const directImportsCaches = new WeakMap<OracleFiles, Map<string, string[]>>()
+const directImportsCaches = new WeakMap<OracleFiles, Map<string, ModuleImports>>()
 
-function directImports(rel: string, tree: OracleFiles): string[] {
+/**
+ * `import type …` and `export type … from`: erased before the code runs, so the
+ * module they name is not loaded. `import { type A }` is not matched: with no
+ * value names it can still compile to a side-effect import. Nor is a default
+ * import named `type` (`import type from …`), since `from` must follow the names.
+ */
+const TYPE_ONLY_MODULE_STATEMENT =
+  /\b(?:import|export)\s+type\s+(?:\{[^}]*\}|\*\s+as\s+[\w$]+|\*|[\w$]+)\s*from\s*['"][^'"]+['"]/g
+const MODULE_SPECIFIER = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]([^'"]+)['"]/g
+
+type ModuleImports = {
+  /** Modules this file loads when it runs. */
+  runtime: string[]
+  /** Modules it names only in `import type` / `export type … from`. */
+  typeOnly: string[]
+}
+
+function resolvedSpecifiers(rel: string, source: string, tree: OracleFiles): string[] {
+  const out: string[] = []
+  for (const m of source.matchAll(MODULE_SPECIFIER)) {
+    if (m[1] === undefined) continue
+    const resolved = resolveImport(rel, m[1], tree)
+    if (resolved) out.push(resolved)
+  }
+  return out
+}
+
+function directImports(rel: string, tree: OracleFiles): ModuleImports {
   let directImportsCache = directImportsCaches.get(tree)
   if (!directImportsCache) {
     directImportsCache = new Map()
@@ -662,24 +692,40 @@ function directImports(rel: string, tree: OracleFiles): string[] {
   }
   const cached = directImportsCache.get(rel)
   if (cached) return cached
-  const body = tree.read(rel)
-  const out: string[] = []
-  for (const m of body.matchAll(
-    /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"]([^'"]+)['"]/g,
-  )) {
-    if (m[1] === undefined) continue
-    const resolved = resolveImport(rel, m[1], tree)
-    if (resolved) out.push(resolved)
+  const typeOnlyStatements: string[] = []
+  const runtimeSource = tree.read(rel).replace(TYPE_ONLY_MODULE_STATEMENT, (statement) => {
+    typeOnlyStatements.push(statement)
+    return ' '.repeat(statement.length)
+  })
+  const imports = {
+    runtime: resolvedSpecifiers(rel, runtimeSource, tree),
+    typeOnly: resolvedSpecifiers(rel, typeOnlyStatements.join('\n'), tree),
   }
-  directImportsCache.set(rel, out)
-  return out
+  directImportsCache.set(rel, imports)
+  return imports
 }
 
-/** Transitive set of local files reachable from `entry` (excluding itself). */
+/**
+ * Transitive set of local files reachable from `entry` (excluding itself).
+ *
+ * `followTypeImports: false` is for a unit test: it runs exactly what it
+ * imports, and a module it reaches only through another module's `import type`
+ * is never loaded, so a change there cannot change its result. Following those
+ * tied a shared types file, and whatever a barrel re-exports, to hundreds of
+ * unit tests. The test's own type-only imports are still followed: a test that
+ * names a type is usually about it, and a pure types file would otherwise map
+ * to no test and fall back to the full suite.
+ *
+ * An e2e spec tests the running app instead, and its imports, type-only ones
+ * included, stand in for the app code it observes (the classifier settings spec
+ * names `classifier-service.ts` only as a type), so spec selection and
+ * screenshot identity follow them all.
+ */
 export function reachableFiles(
   entry: string,
   cache: Map<string, Set<string>>,
   tree: OracleFiles = workingTree,
+  followTypeImports = true,
 ): Set<string> {
   const cached = cache.get(entry)
   if (cached) return cached
@@ -688,7 +734,12 @@ export function reachableFiles(
   while (stack.length) {
     const cur = stack.pop()
     if (cur === undefined) break
-    for (const dep of directImports(cur, tree)) {
+    const imports = directImports(cur, tree)
+    const deps =
+      followTypeImports || cur === entry
+        ? [...imports.runtime, ...imports.typeOnly]
+        : imports.runtime
+    for (const dep of deps) {
       if (!seen.has(dep)) {
         seen.add(dep)
         stack.push(dep)
@@ -750,6 +801,80 @@ export function listSourceFiles(tree: OracleFiles = workingTree): string[] {
 }
 
 /**
+ * Unit tests that read specs, fixtures or the CI spec list from disk instead of
+ * importing them, so the import graph cannot tie a changed input to them. A PR
+ * adding a spec beside a source edit got a unit subset without them, and the
+ * unweighted-spec limit failed only in the full suite. They join a subset the
+ * graph already chose; a change the graph cannot see at all still runs
+ * everything. `tests/demo/` and `tests/e2e/{helpers,fixtures,scenarios}/` are
+ * broad, so they are not listed.
+ */
+const E2E_SPEC = /^tests\/e2e\/.+\.e2e\.ts$/
+const SCREENSHOT_MANIFEST_FILE = /^tests\/e2e\/screenshots\/manifest\.json$/
+const E2E_SCREENSHOT_DIR = 'tests/e2e/screenshots'
+const DISK_READERS: readonly {
+  what: string
+  tests: readonly string[]
+  inputs: readonly RegExp[]
+}[] = [
+  {
+    what: 'area-specific smoke selection and resize evidence',
+    tests: ['scripts/test-oracle.test.ts'],
+    inputs: [
+      /^tests\/e2e\/smoke-inventory\.json$/,
+      /^tests\/e2e\/acp-inline-visualization\.e2e\.ts$/,
+    ],
+  },
+  {
+    what: 'the CI spec list',
+    tests: ['scripts/ci-workflow-invariants.test.ts', 'scripts/small-gate.test.ts'],
+    inputs: [
+      E2E_SPEC,
+      /^scripts\/e2e-shard-weights\.json$/,
+      /^tests\/e2e\/(exclusions|smoke-inventory)\.json$/,
+    ],
+  },
+  {
+    what: 'the screenshots specs save',
+    tests: ['scripts/screenshot-producers.test.ts', 'scripts/readme-screenshots.test.ts'],
+    inputs: [E2E_SPEC, SCREENSHOT_MANIFEST_FILE],
+  },
+  {
+    what: 'the README screenshots',
+    tests: ['scripts/readme-screenshots.test.ts'],
+    inputs: [/^README\.md$/],
+  },
+  {
+    what: 'the executable mock fixtures',
+    tests: ['scripts/check-mock-fixtures.test.ts'],
+    inputs: [
+      /^tests\/e2e\/.+\.(?:[mc]?[jt]s|json)$/,
+      /^src\/main\/services\/acp\/.+\.test\.ts$/,
+      /^benchmarks\/.+\.json$/,
+    ],
+  },
+]
+
+/**
+ * Whether a changed file can select a spec by its selector vocabulary. Only
+ * shipped source: test files carry selector strings of their own that would
+ * otherwise pull in unrelated specs by coincidence.
+ */
+function isSelectorHost(f: string): boolean {
+  return (
+    /\.(ts|tsx|css|html)$/.test(f) &&
+    f.startsWith('src/') &&
+    !f.endsWith('.test.ts') &&
+    !f.endsWith('.e2e.ts')
+  )
+}
+
+/** A spec's selector tokens that `body` contains, minus the generic ones. */
+function selectorHits(body: string, tokens: Token[]): Token[] {
+  return tokens.filter((tok) => fileContainsToken(body, tok) && !SELECTOR_STOPLIST.has(tok.value))
+}
+
+/**
  * Map a set of changed files to the affected e2e specs and unit tests. `null`
  * (see {@link changedFiles}) means the change set is unknown: select everything.
  */
@@ -768,8 +893,10 @@ export function computeSelection(
   const importCache = new Map<string, Set<string>>()
   const specImports = new Map<string, Set<string>>()
   for (const s of specs) specImports.set(s, reachableFiles(s, importCache, tree))
+  // Unit tests run what they import, so type-only imports are not edges for them.
+  const unitImportCache = new Map<string, Set<string>>()
   const unitImports = new Map<string, Set<string>>()
-  for (const t of unitTests) unitImports.set(t, reachableFiles(t, importCache, tree))
+  for (const t of unitTests) unitImports.set(t, reachableFiles(t, unitImportCache, tree, false))
 
   const broadHits = changed.filter((f) => BROAD_PATTERNS.some((re) => re.test(f)))
   const broad = baseUnknown || broadHits.length > 0
@@ -787,6 +914,20 @@ export function computeSelection(
   // about the e2e subset specifically, since that's the tier we want to thin —
   // a backend file covered only by unit tests is still an e2e blind spot.
   const e2eMappedFiles = new Set<string>()
+
+  const inventoryPath = 'tests/e2e/smoke-inventory.json'
+  const smokeAreas = tree.exists(inventoryPath)
+    ? parseSmokeInventory(tree.read(inventoryPath)).areas
+    : []
+  for (const area of smokeAreas)
+    for (const spec of area.affectedSmoke ?? []) {
+      if (!specs.includes(spec)) throw new Error(`Unknown area smoke spec: ${spec}`)
+      for (const file of changed)
+        if (file.startsWith(area.prefix))
+          addReason(e2eReasons, spec, `area smoke ${area.prefix} for ${file}`)
+    }
+  // A smoke is useful coverage, not evidence that every path in an area is
+  // exercised. Preserve unmapped files and the existing LOW/full fallback.
 
   for (const f of changed) {
     // A changed test file selects itself.
@@ -807,19 +948,10 @@ export function computeSelection(
       if (unitImports.get(t)?.has(f) ?? false) addReason(unitReasons, t, `imports ${f}`)
 
     // Selector vocabulary: which specs' selectors appear in this changed file?
-    // Only shipped source — test files carry selector strings of their own that
-    // would otherwise pull in unrelated specs by coincidence.
-    const isSelectorHost =
-      /\.(ts|tsx|css|html)$/.test(f) &&
-      f.startsWith('src/') &&
-      !f.endsWith('.test.ts') &&
-      !f.endsWith('.e2e.ts')
-    if (isSelectorHost) {
+    if (isSelectorHost(f)) {
       const body = tree.read(f)
       for (const s of specs) {
-        const hits = (specTokens.get(s) ?? []).filter(
-          (tok) => fileContainsToken(body, tok) && !SELECTOR_STOPLIST.has(tok.value),
-        )
+        const hits = selectorHits(body, specTokens.get(s) ?? [])
         if (hits.length) {
           addReason(
             e2eReasons,
@@ -831,6 +963,32 @@ export function computeSelection(
       }
     }
   }
+
+  // A changed reference hash selects the specs that save that shot, so the
+  // branch renders it and the candidate filter can compare. Without this, a
+  // hash edited in a commit that touches nothing else the spec reaches was
+  // never rendered on its PR and merged unchecked (#4435).
+  const changedShots = new Set(
+    changed
+      .filter((f) => f.startsWith(`${E2E_SCREENSHOT_DIR}/`) && f.endsWith('.png'))
+      .map((f) => f.slice(`${E2E_SCREENSHOT_DIR}/`.length)),
+  )
+  if (changedShots.size > 0)
+    for (const [spec, names] of specScreenshots(tree))
+      for (const name of names)
+        if (changedShots.has(name)) {
+          addReason(e2eReasons, spec, `saves changed reference ${name}`)
+          e2eMappedFiles.add(`${E2E_SCREENSHOT_DIR}/${name}`)
+        }
+
+  if (unitReasons.size > 0)
+    for (const reader of DISK_READERS) {
+      const inputs = changed.filter((f) => reader.inputs.some((re) => re.test(f)))
+      if (inputs.length === 0) continue
+      for (const t of reader.tests)
+        if (unitTests.includes(t))
+          addReason(unitReasons, t, `reads ${reader.what} from disk (${inputs.join(', ')})`)
+    }
 
   const selectedE2e = broad ? specs : [...e2eReasons.keys()].sort()
   const selectedUnit = broad ? unitTests : [...unitReasons.keys()].sort()
@@ -864,13 +1022,12 @@ export function computeSelection(
 }
 
 // ── Reference-screenshot gate ────────────────────────────────────────────────
-const E2E_SCREENSHOT_DIR = 'tests/e2e/screenshots'
 
 /** spec → the reference-screenshot filenames it (re)generates. */
-export function specScreenshots(): Map<string, string[]> {
+export function specScreenshots(tree: OracleFiles = workingTree): Map<string, string[]> {
   const m = new Map<string, string[]>()
-  for (const s of listSpecs()) {
-    const source = read(s)
+  for (const s of listSpecs(tree)) {
+    const source = tree.read(s)
     const screenshots = extractSpecScreenshots(source)
     // Preserve existing helper discovery and add hash-audited native outputs.
     // Helpers such as saveSettingsSection do not match save*Screenshot calls.
@@ -884,6 +1041,104 @@ export function specScreenshots(): Map<string, string[]> {
 export function affectedScreenshots(sel: Selection, map = specScreenshots()): string[] {
   const out = new Set<string>()
   for (const s of sel.selectedE2e) for (const png of map.get(s) ?? []) out.add(png)
+  return [...out].sort()
+}
+
+// ── Browser demo screenshots ─────────────────────────────────────────────────
+const DEMO_DIR = 'tests/demo'
+
+/** Browser demo specs (the wdio.demo.conf.ts glob). They save reference shots too. */
+export function listDemoSpecs(tree: OracleFiles = workingTree): string[] {
+  return tree
+    .paths(DEMO_DIR)
+    .filter((f) => f.endsWith('.demo.ts'))
+    .sort()
+}
+
+/**
+ * Fixture pages a demo bundles with esbuild rather than importing: a quoted
+ * `tests/demo/helpers/….ts` entry point, or the name passed to
+ * `buildDemoFixturePage`. Their imports are what the demo's page renders, so
+ * they count as import roots alongside the spec.
+ */
+function demoFixtureEntries(src: string, tree: OracleFiles): string[] {
+  const entries = new Set<string>()
+  for (const m of src.matchAll(/['"`](tests\/demo\/helpers\/[\w./-]+\.ts)['"`]/g)) {
+    if (m[1] !== undefined) entries.add(m[1])
+  }
+  for (const m of src.matchAll(/\bbuildDemoFixturePage\(\s*['"`]([\w-]+)['"`]/g)) {
+    if (m[1] !== undefined) entries.add(`${DEMO_DIR}/helpers/${m[1]}.ts`)
+  }
+  return [...entries].filter((entry) => tree.exists(entry)).sort()
+}
+
+/**
+ * Demo specs whose shots a change owns, by the rules computeSelection applies to
+ * e2e specs: the spec itself changed, its imports reach a changed file, or one
+ * of its selectors appears in changed shipped source. A broad change owns them
+ * all. They stay out of `computeSelection` itself: `tests/demo/` is broad for
+ * test selection, and CI renders every demo whenever the e2e tier runs, so
+ * this only decides which demo shots the change owns.
+ */
+export function selectDemoSpecs(
+  changed: string[],
+  broad: boolean,
+  tree: OracleFiles = workingTree,
+): string[] {
+  const demos = listDemoSpecs(tree)
+  if (broad) return demos
+  const importCache = new Map<string, Set<string>>()
+  const hosts = changed.filter(isSelectorHost).map((f) => tree.read(f))
+  return demos.filter((spec) => {
+    if (changed.includes(spec)) return true
+    const roots = [spec, ...demoFixtureEntries(tree.read(spec), tree)]
+    if (roots.some((root) => changed.includes(root))) return true
+    const imports = roots.map((root) => reachableFiles(root, importCache, tree))
+    if (changed.some((f) => imports.some((reached) => reached.has(f)))) return true
+    const tokens = extractSpecTokens(tree.read(spec))
+    return hosts.some((body) => selectorHits(body, tokens).length > 0)
+  })
+}
+
+/** Committed reference-screenshot names; none when the manifest is unreadable. */
+function committedScreenshots(tree: OracleFiles): string[] {
+  try {
+    return Object.keys(parseScreenshotManifest(tree.read(SCREENSHOT_MANIFEST)).screenshots)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Reference shots the given demo specs save, sorted & unique. Demos capture
+ * through local helpers and per-theme template names that
+ * `extractSpecScreenshots` cannot read (mobile-companion passes each theme's
+ * name to its own screenshot() helper), so a demo also owns the committed names
+ * the producer rule (lib/screenshot-producers.mts) matches in its source. That
+ * rule is loose, so a match never takes a name that another spec saves by its
+ * exact filename: an e2e spec in `exactShots` (spec → names), or another demo.
+ */
+export function demoScreenshots(
+  demos: string[],
+  exactShots: ReadonlyMap<string, readonly string[]>,
+  tree: OracleFiles = workingTree,
+): string[] {
+  if (demos.length === 0) return []
+  const exact = new Map<string, readonly string[]>(exactShots)
+  for (const spec of listDemoSpecs(tree)) exact.set(spec, extractSpecScreenshots(tree.read(spec)))
+  const writers = new Map<string, Set<string>>()
+  for (const [spec, names] of exact)
+    for (const name of names) writers.set(name, (writers.get(name) ?? new Set()).add(spec))
+  const committed = committedScreenshots(tree)
+  const out = new Set<string>()
+  for (const spec of demos) {
+    for (const name of exact.get(spec) ?? extractSpecScreenshots(tree.read(spec))) out.add(name)
+    const patterns = producerPatterns(tree.read(spec))
+    for (const name of committed) {
+      const savedElsewhere = [...(writers.get(name) ?? [])].some((writer) => writer !== spec)
+      if (!savedElsewhere && patterns.some((re) => re.test(name))) out.add(name)
+    }
+  }
   return [...out].sort()
 }
 
@@ -906,8 +1161,10 @@ export type ScreenshotGate = {
  * labeled PR always passes. This static gate never reruns the e2e tier itself.
  *
  * Only files that can influence rendered output drive the gate: shipped source
- * (`src/**` and the workspace packages it bundles, `packages/**`) and the e2e
- * harness/fixtures/specs (`tests/e2e/**`). Root-level infra — a lockfile bump,
+ * (`src/**` and the workspace packages it bundles, `packages/**`), the e2e
+ * harness/fixtures/specs (`tests/e2e/**`) and the browser demo specs and their
+ * helpers (`tests/demo/**`), which own only the demo shots they reach (see
+ * {@link selectDemoSpecs}). Root-level infra — a lockfile bump,
  * tsconfig, build scripts, wdio config — is broad for *test selection* but
  * cannot change a pixel, so it must not demand a full screenshot regen. (A
  * genuinely visual broad change like the shared base stylesheets or index.html
@@ -918,16 +1175,37 @@ export type ScreenshotGate = {
  * selects specs for, such as the weekly intellect sync in
  * `packages/llm/src/model-intellect.generated.ts`, must own those specs' shots:
  * otherwise its re-render is held on its own PR, merges unreviewed, and shows up
- * as drift on every later PR that does own them.
+ * as drift on every later PR that does own them. Demo specs save reference
+ * shots into the same directory, so they own theirs by the same rules: on
+ * #3949 a `src/mobile/app.css` change owned 193 e2e shots and none of the
+ * mobile companion demo's.
  */
 export function computeScreenshotGate(changed: string[], labeled: boolean): ScreenshotGate {
+  // A reference screenshot's hash cannot change a pixel. computeSelection maps
+  // a changed reference to its producer spec so the e2e plan renders it, but
+  // here that would make the PR own every sibling shot the spec saves, and
+  // their unrelated drift would reach review as candidates. A hand-committed
+  // shot is owned through the filter's branch check instead.
   const renderAffecting = changed.filter(
     (f) =>
       (f.startsWith('src/') || f.startsWith('packages/') || f.startsWith(`${E2E_DIR}/`)) &&
+      !f.startsWith(`${E2E_SCREENSHOT_DIR}/`) &&
       !f.endsWith('.test.ts'),
   )
   const sel = computeSelection(renderAffecting)
-  const affected = affectedScreenshots(sel)
+  const shots = specScreenshots()
+  // Demo specs and their helpers live under tests/demo/, which owns only the
+  // demos it reaches (see selectDemoSpecs), never every e2e shot.
+  const demoChanged = [
+    ...renderAffecting,
+    ...changed.filter((f) => f.startsWith(`${DEMO_DIR}/`) && !f.endsWith('.test.ts')),
+  ]
+  const affected = [
+    ...new Set([
+      ...affectedScreenshots(sel, shots),
+      ...demoScreenshots(selectDemoSpecs(demoChanged, sel.broad), shots),
+    ]),
+  ].sort()
   const updated = new Set(
     changed
       .filter((f) => f.startsWith(`${E2E_SCREENSHOT_DIR}/`) && f.endsWith('.png'))

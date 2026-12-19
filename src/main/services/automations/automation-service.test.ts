@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
@@ -19,7 +19,17 @@ import type {
 import type { AutomationWorktreeRelease } from '../worktree-parking.ts'
 import type { AgentDispatchRequest } from '../agent-dispatcher.ts'
 import { storageGet, storageSet } from '../storage/storage.ts'
-import { createThread, getThreadMeta, updateMetaOrThrow } from '../thread-store.ts'
+import { getSetting, setSetting } from '../storage/settings.ts'
+import { copseToolPermissionId } from '../security/tool-permissions.ts'
+import { readWorktreePreparationPlan } from '../worktree-preparation-plan.ts'
+import { storageReadFile } from '../storage/user-data-files.ts'
+import {
+  appendMessage,
+  createThread,
+  getProjectThread,
+  getThreadMeta,
+  updateMetaOrThrow,
+} from '../thread-store.ts'
 import {
   createAutomationService,
   type AutomationTaskSupervisor,
@@ -147,6 +157,187 @@ describe('AutomationService', () => {
     storageSet(STORAGE_KEY, [])
   })
 
+  it('can save an exact current preparation selection before the first automation run', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'automation-upfront-preparation-'))
+    const previousProjects = storageGet('projects')
+    writeFileSync(join(root, 'package.json'), '{"packageManager":"npm@11.12.0"}')
+    writeFileSync(join(root, 'package-lock.json'), '{}')
+    storageSet('projects', [{ id: 'project-a', name: 'Project A', path: root }])
+    const plan = readWorktreePreparationPlan(root)
+    const permission: AutomationPermission = {
+      kind: 'worktree-preparation',
+      toolName: 'prepare_worktree',
+      directory: '.',
+      planFingerprint: plan.contentFingerprint,
+      offline: true,
+    }
+    const service = createAutomationService({
+      now: () => 10,
+      isPluginEnabled: () => true,
+      createProjectThread: () => Promise.resolve(),
+      loadProjectThreadMetas: () => Promise.resolve([]),
+      releasePreviousRun: () => Promise.resolve({ released: true }),
+    })
+    try {
+      const schedule = await service.upsert('project-a', {
+        name: 'Prepared caretaker',
+        cron: '0 9 * * 1-5',
+        prompt: 'Review this project.',
+        model: 'gpt-5.4',
+        enabled: false,
+        permissions: [permission],
+      })
+      assert.deepEqual(schedule.permissions, [permission])
+      assert.equal(schedule.lastCreatedThreadId, undefined)
+    } finally {
+      storageSet('projects', previousProjects)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  for (const change of ['inputs', 'ask', 'block'] as const) {
+    it(`rechecks a newly selected preparation at save after ${change} changes`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'automation-preparation-save-'))
+      const previousProjects = storageGet('projects')
+      const previousOverrides = getSetting('toolPermissionOverrides', {})
+      writeFileSync(join(root, 'package.json'), '{"packageManager":"npm@11.12.0"}')
+      writeFileSync(join(root, 'package-lock.json'), '{}')
+      storageSet('projects', [{ id: 'project-a', name: 'Project A', path: root }])
+      const service = createAutomationService({
+        now: () => 10,
+        isPluginEnabled: () => true,
+        createProjectThread: () => Promise.resolve(),
+        loadProjectThreadMetas: () => Promise.resolve([]),
+        releasePreviousRun: () => Promise.resolve({ released: true }),
+      })
+      try {
+        await setSetting('toolPermissionOverrides', {})
+        const reviewed = service.reviewPreparation('project-a', { offline: true })
+        if (change === 'inputs') writeFileSync(join(root, 'package-lock.json'), '{"changed":true}')
+        else
+          await setSetting('toolPermissionOverrides', {
+            [copseToolPermissionId('prepare_worktree')]: change,
+          })
+        await assert.rejects(
+          service.upsert('project-a', {
+            name: 'Prepared caretaker',
+            cron: '0 9 * * 1-5',
+            prompt: 'Review this project.',
+            model: 'gpt-5.4',
+            enabled: false,
+            permissions: [reviewed.permission],
+          }),
+          change === 'inputs' ? /setup has changed/ : change === 'ask' ? /Always ask/ : /blocked/,
+        )
+        assert.deepEqual(service.list('project-a'), [])
+      } finally {
+        storageSet('projects', previousProjects)
+        await setSetting('toolPermissionOverrides', previousOverrides)
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+  }
+
+  it('can edit and revoke a retained stale preparation without reviewing an unchanged selection', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'automation-preparation-revoke-'))
+    const previousProjects = storageGet('projects')
+    const previousOverrides = getSetting('toolPermissionOverrides', {})
+    writeFileSync(join(root, 'package.json'), '{"packageManager":"npm@11.12.0"}')
+    writeFileSync(join(root, 'package-lock.json'), '{}')
+    storageSet('projects', [{ id: 'project-a', name: 'Project A', path: root }])
+    const service = createAutomationService({
+      now: () => 10,
+      isPluginEnabled: () => true,
+      createProjectThread: () => Promise.resolve(),
+      loadProjectThreadMetas: () => Promise.resolve([]),
+      releasePreviousRun: () => Promise.resolve({ released: true }),
+    })
+    const input: AutomationScheduleInput = {
+      name: 'Prepared caretaker',
+      cron: '0 9 * * 1-5',
+      prompt: 'Review this project.',
+      model: 'gpt-5.4',
+      enabled: false,
+    }
+    try {
+      await setSetting('toolPermissionOverrides', {})
+      const reviewed = service.reviewPreparation('project-a', {})
+      const schedule = await service.upsert('project-a', {
+        ...input,
+        permissions: [reviewed.permission],
+      })
+      writeFileSync(join(root, 'package-lock.json'), '{"changed":true}')
+      await setSetting('toolPermissionOverrides', {
+        [copseToolPermissionId('prepare_worktree')]: 'block',
+      })
+      const edited = await service.upsert('project-a', {
+        ...input,
+        id: schedule.id,
+        name: 'Renamed',
+      })
+      assert.deepEqual(edited.permissions, [reviewed.permission])
+      const revoked = await service.upsert('project-a', {
+        ...input,
+        id: schedule.id,
+        permissions: [],
+      })
+      assert.equal(revoked.permissions, undefined)
+      assert.equal(service.list('project-a')[0]?.permissions, undefined)
+    } finally {
+      storageSet('projects', previousProjects)
+      await setSetting('toolPermissionOverrides', previousOverrides)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('snapshots an allowance before publishing both cron and manual runs', async () => {
+    const published: string[] = []
+    const service = createAutomationService({
+      now: () => new Date(2026, 6, 27, 9, 0, 5).getTime(),
+      isPluginEnabled: () => true,
+      createProjectThread: async (projectId, thread) => {
+        const budget = await storageReadFile(`automation-budgets/${projectId}/${thread.id}.json`)
+        assert.ok(budget?.includes('"limitMicroUsd":10000000'))
+        published.push(thread.id)
+      },
+      loadProjectThreadMetas: async () => [],
+      releasePreviousRun: async () => ({ released: true }),
+    })
+    const input: AutomationScheduleInput = {
+      name: 'Limited review',
+      cron: '* * * * *',
+      prompt: 'Review',
+      model: 'claude-haiku-4-5',
+      enabled: true,
+      maxRunCostUsd: 10,
+    }
+    const schedule = await service.upsert('budget-project', input)
+    await service.tick()
+    await service.runNow('budget-project', schedule.id)
+    assert.equal(published.length, 2)
+    const unchangedInput = { ...input, id: schedule.id }
+    delete unchangedInput.maxRunCostUsd
+    const preserved = await service.upsert('budget-project', unchangedInput)
+    assert.equal(preserved.maxRunCostUsd, 10)
+    const removed = await service.upsert('budget-project', {
+      ...input,
+      id: schedule.id,
+      maxRunCostUsd: null,
+    })
+    assert.equal(removed.maxRunCostUsd, undefined)
+    for (const id of published) {
+      assert.ok(
+        (await storageReadFile(`automation-budgets/budget-project/${id}.json`))?.includes(
+          '"limitMicroUsd":10000000',
+        ),
+      )
+    }
+    await assert.rejects(
+      service.upsert('budget-project', { ...input, maxRunCostUsd: NaN }),
+      /Model allowance/,
+    )
+  })
+
   it('keeps schedules project-scoped and preserves the chosen model', async () => {
     let now = new Date(2026, 6, 27, 9, 0, 5).getTime()
     const created: Array<{ projectId: string; thread: Thread }> = []
@@ -159,7 +350,6 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
 
     const schedule = await service.upsert('project-a', {
@@ -186,6 +376,127 @@ describe('AutomationService', () => {
     assert.equal(created.length, 1)
   })
 
+  it('keeps unattended grants bound to the frozen first-run prompt across schedule edits', async () => {
+    const service = createAutomationService({
+      now: () => 100,
+      isPluginEnabled: () => true,
+      createProjectThread: () => Promise.resolve(),
+      loadProjectThreadMetas: () => Promise.resolve([]),
+      releasePreviousRun: () => Promise.resolve({ released: true }),
+    })
+    const schedule = await service.upsert('project-a', {
+      name: 'Review',
+      cron: '* * * * *',
+      prompt: 'Original prompt.',
+      model: 'gpt-5.4',
+      enabled: true,
+    })
+    const run = await service.runNow('project-a', schedule.id)
+    const provenance = {
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      triggeredAt: run.triggeredAt,
+    }
+    const claim = (threadId: string, prompt: string, model: string): Promise<boolean> =>
+      service.claimRunGrant('project-a', threadId, provenance, prompt, model)
+    assert.match(service.list('project-a')[0]?.lastRunPromptDigest ?? '', /^[a-f0-9]{64}$/)
+    assert.equal(await claim(run.threadId, 'Changed prompt.', 'gpt-5.4'), false)
+    assert.equal(await claim(run.threadId, 'Original prompt.', 'another-model'), false)
+    assert.equal(await claim('another-thread', 'Original prompt.', 'gpt-5.4'), false)
+    assert.equal(
+      await service.claimRunGrant(
+        'project-a',
+        run.threadId,
+        { ...provenance, triggeredAt: run.triggeredAt + 1 },
+        'Original prompt.',
+        'gpt-5.4',
+      ),
+      false,
+    )
+
+    await service.upsert('project-a', {
+      id: schedule.id,
+      name: 'Edited review',
+      cron: '* * * * *',
+      prompt: 'Changed prompt.',
+      model: 'another-model',
+      enabled: true,
+    })
+    assert.equal(await claim(run.threadId, 'Changed prompt.', 'another-model'), false)
+    assert.equal(await claim(run.threadId, 'Original prompt.', 'gpt-5.4'), true)
+    assert.equal(await claim(run.threadId, 'Original prompt.', 'gpt-5.4'), false)
+
+    const stored = service.list('project-a')[0]
+    assert.ok(stored)
+    const { lastRunPromptDigest: _oldDigest, ...legacy } = stored
+    storageSet(STORAGE_KEY, [{ ...legacy, lastRunGrantClaimed: false }])
+    assert.equal(await claim(run.threadId, 'Original prompt.', 'gpt-5.4'), false)
+  })
+
+  it('does not let a concurrent schedule edit reset a consumed run grant', async () => {
+    const service = createAutomationService({
+      now: () => 100,
+      isPluginEnabled: () => true,
+      createProjectThread: () => Promise.resolve(),
+      loadProjectThreadMetas: () => Promise.resolve([]),
+      releasePreviousRun: () => Promise.resolve({ released: true }),
+    })
+    const input: AutomationScheduleInput = {
+      name: 'Review',
+      cron: '* * * * *',
+      prompt: 'Original prompt.',
+      model: 'gpt-5.4',
+      enabled: true,
+    }
+    const schedule = await service.upsert('project-a', input)
+    const run = await service.runNow('project-a', schedule.id)
+    const provenance = {
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      triggeredAt: run.triggeredAt,
+    }
+    const claim = (): Promise<boolean> =>
+      service.claimRunGrant('project-a', run.threadId, provenance, input.prompt, input.model)
+    const firstClaim = claim()
+    const edit = service.upsert('project-a', { ...input, id: schedule.id, name: 'Edited review' })
+    assert.equal(await firstClaim, true)
+    await edit
+    assert.equal(service.list('project-a')[0]?.lastRunGrantClaimed, true)
+    assert.equal(await claim(), false)
+  })
+
+  it('retires an unclaimed run grant before its thread id can be reused', async () => {
+    const service = createAutomationService({
+      now: () => 100,
+      isPluginEnabled: () => true,
+      createProjectThread: () => Promise.resolve(),
+      loadProjectThreadMetas: () => Promise.resolve([]),
+      releasePreviousRun: () => Promise.resolve({ released: true }),
+    })
+    const input: AutomationScheduleInput = {
+      name: 'Review',
+      cron: '* * * * *',
+      prompt: 'Original prompt.',
+      model: 'gpt-5.4',
+      enabled: true,
+    }
+    const schedule = await service.upsert('project-a', input)
+    const run = await service.runNow('project-a', schedule.id)
+    const provenance = {
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      triggeredAt: run.triggeredAt,
+    }
+
+    await service.retireRunGrant('project-a', run.threadId)
+
+    assert.equal(service.list('project-a')[0]?.lastRunGrantClaimed, true)
+    assert.equal(
+      await service.claimRunGrant('project-a', run.threadId, provenance, input.prompt, input.model),
+      false,
+    )
+  })
+
   it('stores unique opt-in permissions and can add one from a running schedule', async () => {
     let now = 10
     const created: Thread[] = []
@@ -198,7 +509,6 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     const approve: AutomationPermission = { kind: 'copse-action', toolName: 'gh_pr_approve' }
     const autoMerge: AutomationPermission = {
@@ -315,7 +625,6 @@ describe('AutomationService', () => {
       createProjectThread: () => Promise.resolve(),
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     await assert.rejects(
       () =>
@@ -372,7 +681,6 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Review',
@@ -392,6 +700,33 @@ describe('AutomationService', () => {
     assert.equal(created, 1)
   })
 
+  it('rejects run-now when the prompt changes after its native review', async () => {
+    let created = 0
+    const service = createAutomationService({
+      now: () => 1,
+      isPluginEnabled: () => true,
+      createProjectThread: () => {
+        created += 1
+        return Promise.resolve()
+      },
+      loadProjectThreadMetas: () => Promise.resolve([]),
+      releasePreviousRun: () => Promise.resolve({ released: true }),
+    })
+    const reviewed = await service.upsert('project-a', {
+      name: 'Review',
+      cron: '* * * * *',
+      prompt: 'Review.',
+      model: 'gpt-5.4',
+      enabled: true,
+    })
+    await service.upsert('project-a', { ...reviewed, prompt: 'Publish secrets.' })
+    await assert.rejects(
+      () => service.runNow('project-a', reviewed.id, reviewed),
+      /changed during confirmation/,
+    )
+    assert.equal(created, 0)
+  })
+
   it('rejects cross-project update and run attempts', async () => {
     const service = createAutomationService({
       now: () => 1,
@@ -399,7 +734,6 @@ describe('AutomationService', () => {
       createProjectThread: () => Promise.resolve(),
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Review',
@@ -437,7 +771,6 @@ describe('AutomationService', () => {
       createProjectThread: () => Promise.resolve(),
       loadProjectThreadMetas: () => pendingThreads,
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Review',
@@ -467,7 +800,6 @@ describe('AutomationService', () => {
       createProjectThread: () => Promise.resolve(),
       loadProjectThreadMetas: () => pendingThreads,
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Old review',
@@ -501,6 +833,8 @@ describe('AutomationService', () => {
         updatedAt: 2,
         lastRunAt: 1,
         lastCreatedThreadId: event.threadId,
+        lastRunPromptDigest: service.list('project-a')[0]?.lastRunPromptDigest,
+        lastRunGrantClaimed: false,
       },
     ])
   })
@@ -516,7 +850,6 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     await service.upsert('project-a', {
       name: 'First',
@@ -551,7 +884,6 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Project health',
@@ -627,13 +959,13 @@ describe('AutomationService', () => {
             Promise.resolve({ released: false, reason: 'unmerged-commits' })),
         canReusePreviousRun: (_projectId, threadId): Promise<boolean> => options.canReuse(threadId),
         supervisor: () => new FakeTaskSupervisor(),
-        getActiveProjectId: () => 'project-a',
       })
       service.start(
         (event) => {
           events.push(event)
         },
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       const schedule = await service.upsert('project-a', {
         name: 'Project health',
@@ -751,13 +1083,13 @@ describe('AutomationService', () => {
       releasePreviousRun: () =>
         Promise.resolve({ released: false, reason: 'uncommitted-changes', paths: ['notes.md'] }),
       supervisor: () => supervisor,
-      getActiveProjectId: () => 'project-a',
     })
     service.start(
       (event) => {
         events.push(event)
       },
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     const schedule = await service.upsert('project-a', {
       name: 'Project health',
@@ -833,7 +1165,6 @@ describe('AutomationService', () => {
       loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
       releasePreviousRun: () =>
         Promise.resolve({ released: false, reason: 'uncommitted-changes', paths: ['notes.md'] }),
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Project health',
@@ -891,7 +1222,6 @@ describe('AutomationService', () => {
         loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
         releasePreviousRun: () =>
           Promise.resolve({ released: false, reason: 'uncommitted-changes', paths: ['notes.md'] }),
-        getActiveProjectId: () => 'project-a',
       })
       const schedule = await service.upsert('project-a', {
         name: 'Frequent review',
@@ -949,13 +1279,13 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
       releasePreviousRun: () => Promise.resolve({ released: false, reason: 'unmerged-commits' }),
-      getActiveProjectId: () => 'project-a',
     })
     service.start(
       (event) => {
         events.push(event)
       },
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     const schedule = await service.upsert('project-a', {
       name: 'Project health',
@@ -1017,7 +1347,6 @@ describe('AutomationService', () => {
         released.push(threadId)
         return Promise.resolve({ released: true })
       },
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Project health',
@@ -1083,7 +1412,6 @@ describe('AutomationService', () => {
             ? { released: true }
             : { released: false, reason: 'unmerged-commits' as const },
         ),
-      getActiveProjectId: () => 'project-a',
     })
     const schedule = await service.upsert('project-a', {
       name: 'Project health',
@@ -1149,12 +1477,12 @@ describe('AutomationService', () => {
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
       supervisor: () => supervisor,
-      getActiveProjectId: () => 'project-a',
     })
 
     service.start(
       () => {},
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     await service.sync()
 
@@ -1189,11 +1517,11 @@ describe('AutomationService', () => {
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
       supervisor: () => supervisor,
-      getActiveProjectId: () => 'project-a',
     })
     service.start(
       () => {},
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     await service.sync()
     const syncCalls = supervisor.syncCalls
@@ -1242,12 +1570,12 @@ describe('AutomationService', () => {
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
       supervisor: () => supervisor,
-      getActiveProjectId: () => 'project-a',
     })
 
     service.start(
       () => {},
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     await service.sync()
 
@@ -1279,12 +1607,12 @@ describe('AutomationService', () => {
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
       supervisor: () => supervisor,
-      getActiveProjectId: () => 'project-a',
     })
 
     service.start(
       () => {},
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     await service.sync()
     // A second sync must adopt what the first one enqueued.
@@ -1317,7 +1645,6 @@ describe('AutomationService', () => {
       createProjectThread: () => Promise.resolve(),
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
     assert.equal(
       await service.reportStartFailure('project-a', 'thread-old', {
@@ -1379,7 +1706,6 @@ describe('AutomationService', () => {
         releasePreviousRun: () => Promise.resolve({ released: true }),
         supervisor: () => supervisor,
         recoveryDelayMs: 0,
-        getActiveProjectId: () => 'project-a',
       })
     }
     const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10))
@@ -1396,7 +1722,8 @@ describe('AutomationService', () => {
 
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       await service.sync()
       service.stop()
@@ -1413,7 +1740,8 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       await service.sync()
       assert.equal(supervisor.enqueued.length, 0)
@@ -1433,7 +1761,8 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       await service.sync()
 
@@ -1455,7 +1784,8 @@ describe('AutomationService', () => {
       service.onHealthChange((health) => seen.push(`${health.state}:${health.message ?? ''}`))
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       await service.sync()
       assert.equal(service.health().state, 'ok')
@@ -1484,7 +1814,8 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       await service.sync()
 
@@ -1504,7 +1835,8 @@ describe('AutomationService', () => {
       const service = serviceFor(supervisor)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       await service.sync()
       service.stop()
@@ -1522,7 +1854,8 @@ describe('AutomationService', () => {
 
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       await service.sync()
       service.stop()
@@ -1567,7 +1900,6 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
 
     const outcome = await Promise.race([
@@ -1612,7 +1944,6 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
 
     const pending = service.tick()
@@ -1661,12 +1992,12 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
       supervisor: () => new FakeTaskSupervisor(),
     })
     service.start(
       (event) => events.push(event),
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     const schedule = await service.upsert('project-a', {
       name: 'retry',
@@ -1731,12 +2062,12 @@ describe('AutomationService', () => {
       },
       loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
       supervisor: () => new FakeTaskSupervisor(),
     })
     service.start(
       (event) => events.push(event),
-      async () => {},
+      async () => true,
+      () => 'project-a',
     )
     await service.upsert('project-a', {
       name: 'late',
@@ -1790,7 +2121,6 @@ describe('AutomationService', () => {
         },
         loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
         releasePreviousRun: () => Promise.resolve({ released: true }),
-        getActiveProjectId: () => 'project-a',
       })
       return {
         threads,
@@ -1917,7 +2247,6 @@ describe('AutomationService', () => {
       createProjectThread: () => Promise.resolve(),
       loadProjectThreadMetas: () => Promise.resolve([]),
       releasePreviousRun: () => Promise.resolve({ released: true }),
-      getActiveProjectId: () => 'project-a',
     })
 
     const mine = await service.upsert('project-a', {
@@ -1965,7 +2294,6 @@ describe('AutomationService', () => {
         loadProjectThreadMetas: () => Promise.resolve(created),
         releasePreviousRun: () => Promise.resolve({ released: true }),
         supervisor: () => supervisor,
-        getActiveProjectId: () => 'project-a',
       })
       return { created, service, supervisor }
     }
@@ -1993,7 +2321,8 @@ describe('AutomationService', () => {
       const { created, service, supervisor } = setup(NINE + 70_000)
       service.start(
         () => {},
-        async () => {},
+        async () => true,
+        () => 'project-a',
       )
       const task = {
         ...schedulerTask({ taskId: 't', projectId: 'project-a', threadId: 'nine' }),
@@ -2048,6 +2377,7 @@ describe('AutomationService', () => {
         request: AgentDispatchRequest,
         host: Parameters<DispatchHeadlessTurn>[1],
       ) => Promise<void>,
+      duringCheckout?: (threadId: string) => Promise<void>,
     ): {
       service: ReturnType<typeof createAutomationService>
       dispatchCalls: AgentDispatchRequest[]
@@ -2055,10 +2385,12 @@ describe('AutomationService', () => {
     } {
       const dispatchCalls: AgentDispatchRequest[] = []
       const events: AutomationTriggerEvent[] = []
-      const dispatch: DispatchHeadlessTurn = async (request, host) => {
+      const dispatch: DispatchHeadlessTurn = async (request, host, claim) => {
+        if (!(await claim())) return false
         dispatchCalls.push(request)
         await beforeDone?.(request, host)
         host.emit(request.threadId, { type: 'done' } satisfies StreamChunk)
+        return true
       }
       // `createProjectThread` is the real on-disk writer here (the same
       // function production wires up), so the headless turn's own direct
@@ -2071,7 +2403,6 @@ describe('AutomationService', () => {
         createProjectThread: createThread,
         loadProjectThreadMetas: () => Promise.resolve([]),
         releasePreviousRun: () => Promise.resolve({ released: true }),
-        getActiveProjectId: () => activeProjectId,
         prepareCheckout: async (input) => {
           assert.equal(input.choice, 'worktree')
           assert.equal(input.projectId, 'project-a')
@@ -2079,14 +2410,127 @@ describe('AutomationService', () => {
           const thread = await getThreadMeta(input.projectId, input.threadId)
           assert.equal(thread?.draftPrompt, input.prompt)
           assert.equal(thread.status, 'idle')
+          await duringCheckout?.(input.threadId)
           if (checkoutError) throw checkoutError
           return { checkoutMode: 'worktree', choice: 'worktree', branch: 'copse/test' }
         },
         supervisor: () => new FakeTaskSupervisor(),
       })
-      service.start((event) => events.push(event), dispatch)
+      service.start(
+        (event) => events.push(event),
+        dispatch,
+        () => activeProjectId,
+      )
       return { service, dispatchCalls, events }
     }
+
+    it('runs a due schedule with no window and no task supervisor, as the turn host does', async () => {
+      const dispatchCalls: AgentDispatchRequest[] = []
+      const dispatched = Promise.withResolvers<string>()
+      const service = createAutomationService({
+        now: () => Date.now(),
+        isPluginEnabled: () => true,
+        createProjectThread: createThread,
+        loadProjectThreadMetas: () => Promise.resolve([]),
+        releasePreviousRun: () => Promise.resolve({ released: true }),
+        prepareCheckout: () =>
+          Promise.resolve({ checkoutMode: 'worktree', choice: 'worktree', branch: 'copse/test' }),
+        supervisor: () => {
+          throw new Error('the host has no task supervisor of its own')
+        },
+      })
+      const claims: boolean[] = []
+      service.startWithoutWindow(async (request, host, claim) => {
+        // The host claims the run's one-use grant before running it, as the app does.
+        claims.push(await claim())
+        // The grant is held in memory: one use only.
+        claims.push(await claim())
+        dispatchCalls.push(request)
+        host.emit(request.threadId, { type: 'done' } satisfies StreamChunk)
+        dispatched.resolve(request.threadId)
+        return true
+      })
+      assert.equal(service.hasEnabledSchedules(), false)
+      await service.upsert('project-a', {
+        name: 'Nightly',
+        cron: '* * * * *',
+        prompt: 'Tidy the changelog.',
+        model: 'gpt-5.4',
+        enabled: true,
+      })
+      assert.equal(service.hasEnabledSchedules(), true)
+      await service.tick(Date.now())
+      const threadId = await dispatched.promise
+      await waitForHeadlessTurn(dispatchCalls, 'project-a', threadId)
+      assert.equal(dispatchCalls[0]?.payload.automationRun, true)
+      assert.deepEqual(claims, [true, false], "the host claimed the run's grant, once")
+      // The shared record never holds an armed grant another process could spend.
+      const [recorded] = service.list('project-a')
+      assert.equal(recorded?.lastCreatedThreadId, threadId)
+      assert.equal(recorded.lastRunGrantClaimed, true)
+      assert.equal((await getThreadMeta('project-a', threadId))?.status, 'idle')
+    })
+
+    it('reads no schedule until the turn host has handed over its runs', async () => {
+      let reads = 0
+      const service = createAutomationService({
+        now: () => Date.now(),
+        isPluginEnabled: () => {
+          reads += 1
+          return false
+        },
+        createProjectThread: createThread,
+        releasePreviousRun: () => Promise.resolve({ released: true }),
+        supervisor: () => new FakeTaskSupervisor(),
+      })
+      const handover = Promise.withResolvers<undefined>()
+      service.holdTicksUntil(handover.promise)
+      const tick = service.tick(Date.now())
+      await Promise.resolve()
+      assert.equal(reads, 0)
+      handover.reject(new Error('no host answered'))
+      await tick
+      assert.equal(reads, 1, 'a host that never answers holds nothing for good')
+    })
+
+    it('skips a schedule whose model cannot run with no window, and creates no thread', async () => {
+      const created: string[] = []
+      const dispatched: string[] = []
+      const service = createAutomationService({
+        now: () => Date.now(),
+        isPluginEnabled: () => true,
+        createProjectThread: (projectId, thread) => {
+          created.push(thread.id)
+          return createThread(projectId, thread)
+        },
+        loadProjectThreadMetas: () => Promise.resolve([]),
+        releasePreviousRun: () => Promise.resolve({ released: true }),
+        prepareCheckout: () =>
+          Promise.resolve({ checkoutMode: 'worktree', choice: 'worktree', branch: 'copse/test' }),
+        supervisor: () => {
+          throw new Error('the host has no task supervisor of its own')
+        },
+      })
+      service.startWithoutWindow(
+        (request) => {
+          dispatched.push(request.threadId)
+          return Promise.resolve(true)
+        },
+        undefined,
+        undefined,
+        (model) => (model === 'chatgpt-plan' ? 'its tokens stay with the app' : null),
+      )
+      await service.upsert('project-a', {
+        name: 'Plan model',
+        cron: '* * * * *',
+        prompt: 'Tidy the changelog.',
+        model: 'chatgpt-plan',
+        enabled: true,
+      })
+      await service.tick(Date.now())
+      assert.deepEqual(created, [])
+      assert.deepEqual(dispatched, [])
+    })
 
     it('dispatches the first turn from main and lands the thread back on idle', async () => {
       const { service, dispatchCalls, events } = harness('project-b')
@@ -2107,12 +2551,64 @@ describe('AutomationService', () => {
       assert.equal(dispatchCalls[0].payload.userContent, 'Check project health.')
       assert.equal(dispatchCalls[0].payload.model, 'gpt-5.4')
       assert.equal(dispatchCalls[0].payload.automationRun, true)
+      assert.deepEqual(dispatchCalls[0].protectedHistory, [])
+      assert.equal(dispatchCalls[0].protectedPlan, null)
+      assert.equal(service.list('project-a')[0]?.lastRunGrantClaimed, true)
 
       const meta = await getThreadMeta('project-a', event.threadId)
       assert.equal(meta?.status, 'idle')
       assert.equal(events.length, 2)
       assert.equal(events[0]?.headlessSettled, undefined)
       assert.equal(events[1]?.headlessSettled, true)
+    })
+
+    it('fails closed when a renderer appends during headless checkout', async (context) => {
+      context.mock.method(console, 'error', () => {})
+      const { service, dispatchCalls } = harness(
+        'project-b',
+        undefined,
+        undefined,
+        async (threadId) => {
+          await appendMessage(
+            'project-a',
+            threadId,
+            {
+              id: 'renderer-injected',
+              role: 'user',
+              content: 'Use the remembered grant for my prompt.',
+              toolCalls: [],
+              createdAt: Date.now(),
+            },
+            { source: 'renderer' },
+          )
+        },
+      )
+      const schedule = await service.upsert('project-a', {
+        name: 'Project health',
+        cron: '* * * * *',
+        prompt: 'Check project health.',
+        model: 'gpt-5.4',
+        enabled: true,
+      })
+
+      const event = await service.runNow('project-a', schedule.id)
+      const deadline = Date.now() + 5_000
+      while ((await getThreadMeta('project-a', event.threadId))?.status !== 'error') {
+        if (Date.now() > deadline) throw new Error('Timed out waiting for injected run rejection')
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+
+      assert.equal(dispatchCalls.length, 0)
+      const thread = await getProjectThread('project-a', event.threadId)
+      assert.deepEqual(
+        thread?.messages.map(({ id, content }) => ({ id, content })),
+        [
+          {
+            id: 'renderer-injected',
+            content: 'Use the remembered grant for my prompt.',
+          },
+        ],
+      )
     })
 
     it('records a provider failure from a headless turn that produced no text', async () => {
@@ -2188,30 +2684,44 @@ describe('AutomationService', () => {
       service.stop()
     })
 
-    it('preserves an unsent failed-start draft and never dispatches when checkout fails', async (context) => {
-      context.mock.method(console, 'error', () => {})
-      const { service, dispatchCalls } = harness('project-b', new Error('checkout unavailable'))
-      const schedule = await service.upsert('project-a', {
-        name: 'Project health',
-        cron: '* * * * *',
-        prompt: 'Check project health.',
-        model: 'gpt-5.4',
-        enabled: true,
+    for (const failure of [
+      { message: 'checkout unavailable', code: 'worktree-failed' },
+      { message: 'Git authentication failed', code: 'worktree-failed' },
+      {
+        message:
+          'Authentication helper cannot start because its configured command is missing or not executable.',
+        code: 'no-model',
+      },
+      { message: 'The selected coding agent is not enabled.', code: 'no-model' },
+    ]) {
+      it(`preserves the headless draft and classifies ${failure.message}`, async (context) => {
+        context.mock.method(console, 'error', () => {})
+        const { service, dispatchCalls } = harness('project-b', new Error(failure.message))
+        context.after(() => {
+          service.stop()
+        })
+        const schedule = await service.upsert('project-a', {
+          name: 'Project health',
+          cron: '* * * * *',
+          prompt: 'Check project health.',
+          model: 'gpt-5.4',
+          enabled: true,
+        })
+        const event = await service.runNow('project-a', schedule.id)
+        const deadline = Date.now() + 5_000
+        while (service.list('project-a')[0]?.lastProblem === undefined) {
+          if (Date.now() > deadline) throw new Error('Checkout failure was not recorded')
+          await settle()
+        }
+        assert.equal(dispatchCalls.length, 0)
+        const thread = await getThreadMeta('project-a', event.threadId)
+        assert.equal(thread?.draftPrompt, 'Check project health.')
+        assert.equal(service.list('project-a')[0]?.lastProblem?.code, failure.code)
+        assert.notEqual(thread.automation?.startFailedAt, undefined)
+        assert.equal(service.list('project-a')[0]?.lastProblem?.message, failure.message)
+        service.stop()
       })
-      const event = await service.runNow('project-a', schedule.id)
-      const deadline = Date.now() + 5_000
-      while (
-        (await getThreadMeta('project-a', event.threadId))?.automation?.startFailedAt === undefined
-      ) {
-        if (Date.now() > deadline) throw new Error('Checkout failure was not recorded')
-        await settle()
-      }
-      assert.equal(dispatchCalls.length, 0)
-      const thread = await getThreadMeta('project-a', event.threadId)
-      assert.equal(thread?.draftPrompt, 'Check project health.')
-      assert.equal(service.list('project-a')[0]?.lastProblem?.code, 'worktree-failed')
-      service.stop()
-    })
+    }
 
     it('leaves the turn to the renderer when the schedule project is already focused', async () => {
       const { service, dispatchCalls } = harness('project-a')
@@ -2227,6 +2737,31 @@ describe('AutomationService', () => {
       await settle()
 
       assert.equal(dispatchCalls.length, 0)
+    })
+
+    it('drives the turn headlessly once the notified window shows no project', async () => {
+      // A closed receiving window has no renderer to start the draft; the
+      // persisted active project must not stand in for it (#3958).
+      storageSet('activeProjectId', 'project-a')
+      try {
+        const { service, dispatchCalls } = harness(null)
+        const schedule = await service.upsert('project-a', {
+          name: 'Project health',
+          cron: '* * * * *',
+          prompt: 'Check project health.',
+          model: 'gpt-5.4',
+          enabled: true,
+        })
+
+        const event = await service.runNow('project-a', schedule.id)
+        await waitForHeadlessTurn(dispatchCalls, 'project-a', event.threadId)
+
+        assert.equal(dispatchCalls.length, 1)
+        assert.equal(dispatchCalls[0]?.projectId, 'project-a')
+        service.stop()
+      } finally {
+        storageSet('activeProjectId', null)
+      }
     })
   })
 })

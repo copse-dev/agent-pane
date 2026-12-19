@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import electronBinary from 'electron'
 import { z } from 'zod'
+import { MAIN_EXTERNALS } from './main-externals.mts'
 
 // Bundle inside the project tree so the spawned Electron resolves `electron`.
 const outDir = resolve('node_modules/.cache/copse-browser-validate')
@@ -22,12 +23,32 @@ const resultFile = join(outDir, 'result.json')
 const screenshotOut = resolve('tests/e2e/screenshots/browser-tools-live.png')
 
 const entrySource = `
-import { app } from 'electron'
+import { app, BrowserWindow, nativeImage } from 'electron'
 import { createServer } from 'node:http'
-import { writeFileSync, copyFileSync } from 'node:fs'
-import { getBrowserSession, shutdownBrowserSession } from ${JSON.stringify(
-  resolve('src/main/services/browser/session-manager.ts'),
-)}
+import { writeFileSync } from 'node:fs'
+import {
+  getBrowserSession,
+  setBrowserSessionPlatform,
+  shutdownBrowserSession,
+} from ${JSON.stringify(resolve('src/main/services/browser/session-manager.ts'))}
+import {
+  authorizeBrowserPartitionPreview,
+  browserPartitionHasPreview,
+  getAgentBrowserSession,
+} from ${JSON.stringify(resolve('src/main/windows/browser-web-contents.ts'))}
+
+// The session manager takes its Electron surface by injection (src/main/index.ts
+// installs it at startup); install the same one, minus the app window it shows
+// tabs and artefacts in, which this headless check does not have.
+setBrowserSessionPlatform({
+  createWindow: (options) => new BrowserWindow(options),
+  getAgentSession: (scope) => getAgentBrowserSession(scope),
+  authorizePreview: authorizeBrowserPartitionPreview,
+  hasPreview: browserPartitionHasPreview,
+  showUrl: () => {},
+  showArtefact: () => {},
+  decodeImage: (dataUrl) => nativeImage.createFromDataURL(dataUrl),
+})
 
 const PAGE = \`<!doctype html><html><head><title>Copse Browser Test</title></head>
 <body>
@@ -64,8 +85,9 @@ async function main() {
     if (buttonRef) result.click = await session.click(buttonRef)
     result.afterSnapshot = await session.snapshot()
 
+    // screenshot() returns the PNG bytes; it no longer writes a file of its own.
     const shot = await session.screenshot()
-    copyFileSync(shot.path, ${JSON.stringify(screenshotOut)})
+    writeFileSync(${JSON.stringify(screenshotOut)}, shot.png)
     result.screenshot = ${JSON.stringify(screenshotOut)}
     result.ok = true
   } catch (err) {
@@ -89,7 +111,17 @@ await esbuild.build({
   platform: 'node',
   format: 'cjs',
   target: 'node24',
-  external: ['electron'],
+  // Same externals as the real main bundle: @anthropic-ai/sandbox-runtime reads
+  // import.meta.url at load, which is undefined once folded into CJS and crashed
+  // the entry with `fileURLToPath(undefined)` before any check ran (#4387).
+  external: [...MAIN_EXTERNALS],
+  // The build-time constants scripts/build.mts defines (src/shared/build-constants.d.ts);
+  // left undefined, the first module that reads one throws at load.
+  define: {
+    __COPSE_TEST_SCENARIOS__: 'false',
+    __COPSE_BUILD_COMMIT__: JSON.stringify(''),
+    __COPSE_BUILD_DIRTY__: 'null',
+  },
   alias: { '@shared': resolve('./src/shared') },
 })
 
@@ -97,7 +129,12 @@ const childEnv = { ...process.env }
 delete childEnv['ELECTRON_RUN_AS_NODE'] // ensure full Electron runtime (app, BrowserWindow)
 if (typeof electronBinary !== 'string')
   throw new TypeError('electron package did not export a binary path')
-const proc = spawnSync(electronBinary, [entryFile], {
+// The same GPU switches as the e2e harness (wdio.conf.ts). On a hosted Linux
+// runner under Xvfb the offscreen agent tab otherwise never presents a frame
+// for Page.captureScreenshot, and the screenshot step times out.
+const electronArgs =
+  process.platform === 'linux' ? ['--disable-gpu', '--disable-dev-shm-usage'] : []
+const proc = spawnSync(electronBinary, [...electronArgs, entryFile], {
   stdio: 'inherit',
   env: childEnv,
 })
@@ -109,7 +146,7 @@ if (!existsSync(resultFile)) {
 
 interface BrowserValidationResult {
   ok?: boolean | undefined
-  navigate?: string | undefined
+  navigate?: { viewId: string; title: string; url: string } | undefined
   snapshot?: string | undefined
   type?: string | undefined
   click?: string | undefined
@@ -120,7 +157,7 @@ interface BrowserValidationResult {
 
 const browserValidationResultSchema: z.ZodType<BrowserValidationResult> = z.object({
   ok: z.boolean().optional(),
-  navigate: z.string().optional(),
+  navigate: z.object({ viewId: z.string(), title: z.string(), url: z.string() }).optional(),
   snapshot: z.string().optional(),
   type: z.string().optional(),
   click: z.string().optional(),

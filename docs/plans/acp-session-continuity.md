@@ -100,6 +100,11 @@ same from Copse's point of view.
    client also wrote to.
 5. **One writer.** The old process is disposed before the new one reattaches.
    Two processes never hold one agent session.
+   The replacement mounts a fresh native bridge with its own nonce. Every
+   Copse-managed prompt identifies the current exact bridge after listing and
+   before any observed tool loss, superseding identities retained in provider
+   history. Reattachment carries conversation memory, not authority from a
+   retired server. Exact provenance and per-call permissions remain unchanged.
 6. **When it cannot carry over, say what was lost.** The new session receives
    the existing Copse-transcript preamble, which contains user and assistant
    text only. The turn opens with a note, sent through the caller's sink so it
@@ -356,6 +361,15 @@ client-name branch.
 This phase delivers the central promise for agents that can resume or load while
 keeping the existing history-preamble fallback for all others.
 
+Imported CLI sessions (implemented) reuse this binding with
+`createdBy: "external"`: the thread is created from the CLI's own session file,
+its provider history is seeded with a labelled text record and a
+`transcriptCheckpoint`, so resuming sends nothing the agent already holds. See
+`importedSession` and `acp-session.json` in
+[thread-store-format.md](../thread-store-format.md) for the guards that keep a
+resume off the user's original Claude Code session and off a Codex session the
+CLI has carried on since.
+
 ### Phase 2 — Replay reconciliation
 
 - Add replay mode to the update adapter.
@@ -477,3 +491,9 @@ ACP-agent role. It supersedes the session-store/resume portions of
 [`acp-client-support.md`](acp-client-support.md). SSH transport remains owned by
 [`acp-over-ssh.md`](acp-over-ssh.md), and protocol-v2 migration remains owned by
 [`../acp-v2-readiness.md`](../acp-v2-readiness.md).
+
+## Turns from another provider
+
+A reused agent session knows only the prompts it received. Switching to another provider and back must deliver the intervening user requests and partial progress before forwarding the new prompt, including an explicit retry. The pool keeps a hashed transcript-prefix checkpoint, carries it across an in-process resume/load, and sends only the tail beginning at the first unknown user turn. Ordinary consecutive ACP turns do not replay their own answers. If history was edited or trimmed, or no checkpoint is available, the existing bounded transcript is supplied conservatively. This is prompt context, not tool-call replay or an automatic continuation. A genuinely fresh session still receives the full available transcript.
+
+Only a settled, non-cancelled prompt advances the in-memory transcript checkpoint. Stop can interrupt model/config selection before dispatch; cancellation and transport failure retain the previous confirmed prefix so recovery conservatively resends the available context.

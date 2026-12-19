@@ -103,3 +103,39 @@ describe('parseThreadMetaValue usage', () => {
     assert.deepEqual(parseThreadMetaValue(meta(usage))?.usage, usage)
   })
 })
+
+describe('persisted Cursor launch history', () => {
+  it('keeps bounded string IDs and drops malformed histories', () => {
+    const base = meta({ inputTokens: 0, outputTokens: 0 })
+    assert.deepEqual(
+      parseThreadMetaValue({ ...base, cursorAgentIds: ['bc-1', 'bc-2'] })?.cursorAgentIds,
+      ['bc-1', 'bc-2'],
+    )
+    for (const invalid of [['bc-1', 3], [''], Array.from({ length: 129 }, () => 'bc')]) {
+      const parsed = parseThreadMetaValue({ ...base, cursorAgentIds: invalid })
+      assert.ok(parsed)
+      assert.equal(Object.hasOwn(parsed, 'cursorAgentIds'), false)
+    }
+  })
+})
+
+describe('an imported session link', () => {
+  it('keeps a well-formed link and drops a malformed one', () => {
+    const base = meta({ inputTokens: 0, outputTokens: 0 })
+    const link = { source: 'codex', key: 'a'.repeat(32), importedAt: 1 }
+    assert.deepEqual(
+      parseThreadMetaValue({ ...base, importedSession: link })?.importedSession,
+      link,
+    )
+    for (const invalid of [
+      { ...link, source: 'cursor' },
+      { ...link, key: '' },
+      { source: 'codex' },
+      'codex',
+    ]) {
+      const parsed = parseThreadMetaValue({ ...base, importedSession: invalid })
+      assert.ok(parsed)
+      assert.equal(Object.hasOwn(parsed, 'importedSession'), false)
+    }
+  })
+})

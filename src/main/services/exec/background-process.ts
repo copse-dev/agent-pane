@@ -1,7 +1,17 @@
 import { createThreadResource } from '../thread-resource-fence.ts'
 import { randomUUID } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
-import { isProjectSandboxEnabled, spawnBackgroundProcess } from '../../project-sandbox/index.ts'
+import {
+  integrityNoteForCommand,
+  type IntegrityReport,
+  isProjectSandboxEnabled,
+  sandboxViolationCountForBackgroundProcess,
+  spawnBackgroundProcess,
+  workspaceIntegrityOutcome,
+} from '../../project-sandbox/index.ts'
+import { spawnRunsOnSshTarget } from '../../project-sandbox/spawn.ts'
+import { detectSandboxFailure } from '../security/sandbox-failure.ts'
+import { sandboxDenialRetryClassification } from '../security/sandbox-denial-signatures.ts'
 import { currentAgentRoots, getAgentExecutionRoot } from '../execution-root.ts'
 import { isActiveSshWorkspace } from '../ssh-workspace/execution-target.ts'
 import { envForRendererChildProcess } from './child-process-env.ts'
@@ -15,12 +25,17 @@ import {
   requireThreadExecutionOwner,
   type ThreadExecutionOwner,
 } from '../thread-execution-context.ts'
-import { currentRunUsesGuardedYolo } from '../security/guarded-yolo.ts'
-import { shellRunsOutsideSandbox } from '../security/command-routing-config.ts'
+import {
+  guardedYoloContainsShellCommand,
+  shellReadGrantTargets,
+  shellRunsOutsideSandbox,
+} from '../security/command-routing-config.ts'
 import { notifyThreadResourceFinished } from '../worktree-parking-events.ts'
 import { worktreePreparationShellEnvironment } from '../worktree-preparation.ts'
 import { beginWorktreeWriter } from '../worktree-writers.ts'
 import { captureBackgroundEditAdoption } from '../diff-queue.ts'
+import { packageFirewallLauncher } from '../security/package-firewall-launcher.ts'
+import { prepareShellCommand } from './prepare-shell-command.ts'
 
 // The `run_background` tool is gated by the `copse.background-tasks` first-party
 // plugin (Settings > Plugins), which also DECLARES the `loopback-bind` sandbox
@@ -61,6 +76,10 @@ interface BackgroundProcess {
   onCancelled?: (info: BackgroundProcessInfo) => void
   /** True when the process runs without the local project sandbox. */
   unsandboxed: boolean
+  violationId: string | null
+  violationCount: number
+  retryAllowed: boolean
+  retryUsed: boolean
   owner: ThreadExecutionOwner
 }
 
@@ -171,6 +190,41 @@ function ownedProcess(
   return entry && sameOwner(entry.owner, owner) ? entry : null
 }
 
+/**
+ * How long completion waits for a contained task's integrity check. The check
+ * runs when the task's output closes, which a daemon it left behind can hold
+ * open; the check before any unsandboxed launch still covers that case.
+ */
+const INTEGRITY_SETTLE_MS = 10_000
+
+/**
+ * Wait for a contained task's integrity check, so whoever is told it finished
+ * does not act before a reverted change is undone, and add its note to the logs.
+ */
+function settleIntegrity(entry: BackgroundProcess): Promise<void> | null {
+  const outcome = entry.unsandboxed ? null : workspaceIntegrityOutcome(entry.proc)
+  return outcome ? appendIntegrityNote(entry, outcome) : null
+}
+
+async function appendIntegrityNote(
+  entry: BackgroundProcess,
+  outcome: Promise<IntegrityReport>,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const report = await Promise.race([
+    outcome.catch(() => null),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(null)
+      }, INTEGRITY_SETTLE_MS)
+      timer.unref()
+    }),
+  ])
+  clearTimeout(timer)
+  const note = integrityNoteForCommand(report)
+  if (note) entry.output.append(note)
+}
+
 function onOutput(entry: BackgroundProcess, chunk: Buffer): void {
   entry.output.append(chunk.toString())
   // Only a port-binding task is a server we should surface a URL for; a plain
@@ -186,6 +240,10 @@ function onOutput(entry: BackgroundProcess, chunk: Buffer): void {
 
 export interface StartBackgroundProcessOptions {
   command: string
+  /** Host-owned, set only after an explicit escape approval. */
+  unsandboxed?: boolean
+  /** A declined up-front escape must not immediately ask again on failure. */
+  suppressSandboxRetry?: boolean
   cwd?: string
   /** Escalate the sandbox to allow binding a loopback port, and detect the URL. */
   allowPortBinding?: boolean
@@ -231,6 +289,10 @@ export function adoptBackgroundProcess(opts: AdoptBackgroundProcessOptions): Bac
     output: new CappedOutputAccumulator(BACKGROUND_OUTPUT_MAX_BYTES, { evidence: true }),
     portBinding: false,
     unsandboxed: opts.unsandboxed,
+    violationId: null,
+    violationCount: 0,
+    retryAllowed: false,
+    retryUsed: false,
     url: null,
     urlRemote: false,
     exited: false,
@@ -259,12 +321,20 @@ export function adoptBackgroundProcess(opts: AdoptBackgroundProcessOptions): Bac
   opts.proc.stderr?.on('data', (chunk: Buffer) => {
     onOutput(entry, chunk)
   })
+  let finishing = false
   const finish = (code: number | null): void => {
-    if (entry.exited) return
-    entry.exited = true
-    entry.exitCode = code
-    notifyCompletion(entry)
-    notifyThreadResourceFinished(entry.owner.threadId)
+    if (finishing) return
+    finishing = true
+    const complete = (): void => {
+      if (entry.exited) return
+      entry.exited = true
+      entry.exitCode = code
+      notifyCompletion(entry)
+      notifyThreadResourceFinished(entry.owner.threadId)
+    }
+    const settling = settleIntegrity(entry)
+    if (settling) void settling.then(complete)
+    else complete()
   }
   opts.proc.once('close', finish)
   opts.proc.once('error', () => {
@@ -320,10 +390,31 @@ export async function startBackgroundProcess(
   if (!cwd) throw new Error('No workspace open.')
   const portBinding = opts.allowPortBinding === true
   const owner = opts.owner ?? requireThreadExecutionOwner()
-  const unsandboxed =
+  // The tool gate already obtained shell consent for this raw command. Use the
+  // same routing as run_shell: an approved outside command does not require
+  // Guarded YOLO as well. A read-access answer remains narrower than an escape.
+  const roots = currentAgentRoots()
+  let unsandboxed =
+    opts.unsandboxed === true ||
     !isProjectSandboxEnabled() ||
-    (currentRunUsesGuardedYolo(owner.threadId) &&
-      shellRunsOutsideSandbox(command, currentAgentRoots()))
+    shellRunsOutsideSandbox(command, roots, 'run_background')
+  const readGrantTargets =
+    unsandboxed && opts.unsandboxed !== true
+      ? shellReadGrantTargets(command, roots, cwd, 'run_background')
+      : null
+  if (readGrantTargets) unsandboxed = false
+  // Guarded YOLO's contain-first setting starts an untrusted external command
+  // inside the sandbox, as run_shell does. Leaving it takes `retry_of` after a
+  // reported block, which always asks.
+  if (
+    unsandboxed &&
+    opts.unsandboxed !== true &&
+    !spawnRunsOnSshTarget(cwd) &&
+    guardedYoloContainsShellCommand(command, roots, 'run_background', owner.threadId)
+  )
+    unsandboxed = false
+  const prepared = prepareShellCommand(command, cwd, packageFirewallLauncher)
+  if ('refused' in prepared) throw new Error(prepared.refused)
 
   const adoptEdits = await captureBackgroundEditAdoption(cwd, owner).catch((error: unknown) => {
     console.warn('[background-process] edit ownership snapshot failed:', error)
@@ -340,15 +431,19 @@ export async function startBackgroundProcess(
     return settleEdits
   }
   const entry = await createThreadResource(owner, async () => {
-    const proc = await spawnBackgroundProcess(command, {
+    const id = nextBackgroundOperationId()
+    const violationId = !unsandboxed && !spawnRunsOnSshTarget(cwd) ? id : null
+    const proc = await spawnBackgroundProcess(prepared.command, {
       cwd,
-      env: worktreePreparationShellEnvironment(cwd, envForRendererChildProcess()),
+      env: worktreePreparationShellEnvironment(cwd, envForRendererChildProcess(prepared.env)),
       allowPortBinding: portBinding,
       unsandboxed,
+      ...(violationId ? { violationId } : {}),
+      ...(readGrantTargets ? { readGrantTargets } : {}),
     })
 
     const entry: BackgroundProcess = {
-      id: nextBackgroundOperationId(),
+      id,
       command,
       cwd,
       proc,
@@ -356,6 +451,12 @@ export async function startBackgroundProcess(
       output: new CappedOutputAccumulator(BACKGROUND_OUTPUT_MAX_BYTES, { evidence: true }),
       portBinding,
       unsandboxed,
+      violationId,
+      violationCount: 0,
+      // A read-only approval must never become an outside-sandbox retry after
+      // a contained task fails, even when the runner records a violation.
+      retryAllowed: opts.suppressSandboxRetry !== true && readGrantTargets === null,
+      retryUsed: false,
       url: null,
       urlRemote: false,
       exited: false,
@@ -369,6 +470,7 @@ export async function startBackgroundProcess(
       ...(opts.onCancelled ? { onCancelled: opts.onCancelled } : {}),
       owner,
     }
+    if (prepared.banner) entry.output.append(prepared.banner)
     processes.set(entry.id, entry)
 
     if (opts.timeoutMs !== undefined) {
@@ -405,10 +507,16 @@ export async function startBackgroundProcess(
       if (entry.url !== null) done()
     })
     const finish = (code: number | null): void => {
+      if (entry.violationId) {
+        entry.violationCount = Math.max(
+          entry.violationCount,
+          sandboxViolationCountForBackgroundProcess(entry.proc, entry.violationId),
+        )
+      }
       // Cancelled/timed-out work has no complete result to attribute. Release
       // first so even an ownership audit already in flight fails its epoch guard.
       if (entry.cancelled || entry.timedOut || code === null) releaseWriter()
-      void finishEdits().then(() => {
+      void Promise.all([finishEdits(), settleIntegrity(entry)]).then(() => {
         if (entry.exited) return
         entry.exited = true
         entry.exitCode = code
@@ -430,6 +538,59 @@ export async function startBackgroundProcess(
 function observe(entry: BackgroundProcess): BackgroundProcess {
   if (entry.exited) entry.exitObserved = true
   return entry
+}
+
+/** Evidence only: a failed task never restarts itself or authorizes an escape. */
+export function backgroundSandboxRetryReasons(
+  id: string,
+  command: string,
+  cwd: string,
+  owner: ThreadExecutionOwner = requireThreadExecutionOwner(),
+): string[] | null {
+  const entry = ownedProcess(id, owner)
+  if (
+    !entry ||
+    entry.command !== command.trim() ||
+    entry.cwd !== cwd ||
+    !entry.exited ||
+    entry.exitCode === null ||
+    entry.exitCode === 0 ||
+    entry.cancelled ||
+    entry.timedOut ||
+    entry.unsandboxed ||
+    !entry.violationId ||
+    !entry.retryAllowed ||
+    entry.retryUsed ||
+    !isProjectSandboxEnabled() ||
+    spawnRunsOnSshTarget(cwd)
+  )
+    return null
+  entry.violationCount = Math.max(
+    entry.violationCount,
+    sandboxViolationCountForBackgroundProcess(entry.proc, entry.violationId),
+  )
+  const detection = detectSandboxFailure({
+    exitCode: entry.exitCode,
+    violationCount: entry.violationCount,
+    spawnFailed: false,
+  })
+  if (detection.likely) return detection.reasons
+  const signature = sandboxDenialRetryClassification(entry.output.toString(), entry.command)
+  return signature ? [signature.advice] : null
+}
+
+/** Claim after consent, synchronously: concurrent approvals cannot replay one failed task twice. */
+export function claimBackgroundSandboxRetry(
+  id: string,
+  command: string,
+  cwd: string,
+  owner: ThreadExecutionOwner,
+): boolean {
+  if (!backgroundSandboxRetryReasons(id, command, cwd, owner)) return false
+  const entry = ownedProcess(id, owner)
+  if (!entry) return false
+  entry.retryUsed = true
+  return true
 }
 
 /** The owner's tasks. Reading an exited task here counts as observing its exit. */
@@ -559,8 +720,42 @@ export async function stopBackgroundProcessesForThread(
   return entries.map((entry) => entry.id)
 }
 
+/**
+ * Watch a thread's process exit, from before it is stopped: settles true once
+ * it has exited, or false if it still runs after the kill grace (the stop
+ * sends SIGKILL at its end), as `stopBackgroundProcessesForThread` waits. Null
+ * when there is no such process. Call it before the stop, which forgets the
+ * process at once.
+ */
+export function watchBackgroundProcessExit(
+  id: string,
+  owner: ThreadExecutionOwner,
+): Promise<boolean> | null {
+  const entry = ownedProcess(id, owner)
+  if (!entry) return null
+  const gone = (): boolean =>
+    entry.exited || entry.proc.exitCode !== null || entry.proc.signalCode !== null
+  if (gone()) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timeout)
+      entry.proc.off('exit', finish)
+      entry.proc.off('close', finish)
+      resolve(gone())
+    }
+    entry.proc.once('exit', finish)
+    entry.proc.once('close', finish)
+    const timeout = setTimeout(finish, SUBPROCESS_KILL_GRACE_MS + 250)
+  })
+}
+
 export function hasBackgroundProcessesForThread(owner: ThreadExecutionOwner): boolean {
   return [...processes.values()].some((entry) => !entry.exited && sameOwner(entry.owner, owner))
+}
+
+/** Read-only presence, including exited records whose completion callback may still be settling. */
+export function hasBackgroundProcessRecord(owner: ThreadExecutionOwner): boolean {
+  return [...processes.values()].some((entry) => sameOwner(entry.owner, owner))
 }
 
 /** Kill every tracked process — called on app shutdown. */

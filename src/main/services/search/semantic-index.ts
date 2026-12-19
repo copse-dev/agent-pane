@@ -1,5 +1,6 @@
+import { clamp } from '@copse/std/clamp.ts'
 import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { cpus, setPriority } from 'node:os'
 import { detachForGroupKill } from '../../project-sandbox/sandbox-argv.ts'
 import { envForRendererChildProcess } from '../exec/child-process-env.ts'
@@ -29,6 +30,9 @@ import { getElectronUserDataPath } from '../electron-app-runtime.ts'
 import { semanticIndexAllowed, semanticIndexPending } from './workspace-index-gate.ts'
 import { isNonNull } from '@shared/nullish.ts'
 import { isNonEmptyString } from '@shared/nullish.ts'
+import { sleep } from '@copse/std/sleep.ts'
+import { withTimeout } from '@copse/std/with-timeout.ts'
+import { writeFileAtomic } from '@copse/std/write-file-atomic.ts'
 
 /**
  * Hard ceiling on semantic-index worker threads. Without a cap the native
@@ -87,7 +91,7 @@ export function gortexIndexKillTimeoutMs(): number {
 /** Number of worker threads the indexer may use, capped for CPU fairness (#517). */
 export function semanticThreadCap(): number {
   const cores = Math.max(1, cpus().length)
-  return Math.max(1, Math.min(SEMANTIC_MAX_THREADS, Math.floor(cores / 2)))
+  return clamp(Math.floor(cores / 2), 1, SEMANTIC_MAX_THREADS)
 }
 
 /**
@@ -358,7 +362,7 @@ async function ensureGortexDaemon(workspaceRoot: string): Promise<boolean> {
         owned.abort()
         return false
       }
-      await delay(DAEMON_READY_POLL_MS)
+      await sleep(DAEMON_READY_POLL_MS)
     }
   })()
 
@@ -366,10 +370,6 @@ async function ensureGortexDaemon(workspaceRoot: string): Promise<boolean> {
   const ready = await startup.catch(() => false)
   if (!ready && gortexDaemonReady === startup) gortexDaemonReady = null
   return ready
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 /**
@@ -456,17 +456,11 @@ function runDaemonSpawningCommand(
 
 async function abortGortexRuns(runs: readonly DaemonSpawningRun[]): Promise<void> {
   for (const run of runs) run.abort()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    await Promise.race([
-      Promise.allSettled(runs.map((run) => run.settled)),
-      new Promise<void>((resolve_) => {
-        timer = setTimeout(resolve_, DAEMON_SPAWN_SETTLE_MS)
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
+  await withTimeout(
+    Promise.allSettled(runs.map((run) => run.settled)),
+    DAEMON_SPAWN_SETTLE_MS,
+    () => undefined,
+  )
 }
 
 async function probeWithOpts(
@@ -697,9 +691,7 @@ async function pruneRedundantGortexExcludes(): Promise<number> {
   }
   const redundant = new Set(redundantExcludePatterns(parseGortexExcludes(raw)))
   if (redundant.size === 0) return 0
-  const tmpPath = `${configPath}.copse-prune`
-  await writeFile(tmpPath, removeGortexExcludes(raw, redundant), 'utf8')
-  await rename(tmpPath, configPath)
+  await writeFileAtomic(configPath, removeGortexExcludes(raw, redundant))
   return redundant.size
 }
 
@@ -778,9 +770,7 @@ export async function repairCorruptGortexConfig(): Promise<boolean> {
     if (!gortexConfigNeedsRepair(raw)) return false
 
     const repaired = repairGortexConfigYaml(raw)
-    const tmpPath = `${configPath}.copse-repair`
-    await writeFile(tmpPath, repaired, 'utf8')
-    await rename(tmpPath, configPath)
+    await writeFileAtomic(configPath, repaired)
     console.info('[copse-panel] repaired corrupt gortex config.yaml')
 
     // A live daemon may still be serving the torn config from memory. Prefer
@@ -1165,7 +1155,7 @@ export async function reapOversizedGortexDaemon(): Promise<void> {
     // A wedged/oversized daemon may not honor SIGTERM promptly; escalate to
     // SIGKILL so we never leave the memory resident and lose the OOM-killer race.
     for (let i = 0; i < 20; i++) {
-      await delay(100)
+      await sleep(100)
       if (!pidIsAlive(pid)) return
     }
     // Re-check after the grace window: the old daemon may have exited and its
@@ -1262,7 +1252,7 @@ export async function reclaimBloatedGortexStore(): Promise<boolean> {
       const info = await pidRssAndCommand(pid)
       if (!info || !isGortexDaemonCommand(info.command)) return false
       process.kill(pid, 'SIGTERM')
-      for (let i = 0; i < 30 && pidIsAlive(pid); i++) await delay(100)
+      for (let i = 0; i < 30 && pidIsAlive(pid); i++) await sleep(100)
       if (pidIsAlive(pid) && (await pidBelongsToGortex(pid))) process.kill(pid, 'SIGKILL')
     }
     await rm(storeDir, { recursive: true, force: true })

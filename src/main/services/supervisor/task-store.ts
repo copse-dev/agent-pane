@@ -1,16 +1,8 @@
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
-import { randomUUID } from 'node:crypto'
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { isPathWithin } from '@copse/std/path-containment.ts'
+import { writeFileAtomicSync } from '@copse/std/write-file-atomic.ts'
 import {
   parseSupervisedTaskMeta,
   serializeSupervisedTaskAuditEvent,
@@ -24,10 +16,26 @@ import {
 import { copseWorkspaceDir, projectStoreDir } from '../storage/copse-paths.ts'
 import { runSerialized } from '../storage/write-queue.ts'
 
-const TASKS_DIR = 'tasks'
 const META_FILE = 'meta.json'
 const AUDIT_FILE = 'audit.jsonl'
-const ARCHIVE_DIR = 'task-history'
+
+/** Where in each project's store a supervisor keeps its live tasks and their archive. */
+export interface TaskStoreLayout {
+  tasks: string
+  archive: string
+}
+
+/** The app's own tasks. */
+const APP_TASK_STORE: TaskStoreLayout = { tasks: 'tasks', archive: 'task-history' }
+
+/**
+ * The turn host's tasks (`desktop-shell-client.md`, step 2): beside the
+ * app's, so neither supervisor loads, settles or compacts the other's.
+ */
+export const TURN_HOST_TASK_STORE: TaskStoreLayout = {
+  tasks: 'host-tasks',
+  archive: 'host-task-history',
+}
 
 export interface TaskLoadDiagnostic {
   path: string
@@ -61,27 +69,35 @@ function safeRead(path: string): string | null {
   }
 }
 
-function containedTaskDir(projectId: string, taskId: string, env: NodeJS.ProcessEnv): string {
+function containedTaskDir(
+  projectId: string,
+  taskId: string,
+  env: NodeJS.ProcessEnv,
+  layout: TaskStoreLayout,
+): string {
   if (taskId.includes('/') || taskId.includes('\\')) {
     throw new Error('Task id must not contain path separators')
   }
-  const root = resolve(projectStoreDir(projectId, env), TASKS_DIR)
+  const root = resolve(projectStoreDir(projectId, env), layout.tasks)
   const candidate = resolve(root, taskId)
-  const rel = relative(root, candidate)
-  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+  if (!isPathWithin(root, candidate, { allowSelf: false })) {
     throw new Error('Task id resolves outside the project task store')
   }
   return candidate
 }
 
-function containedArchivePath(projectId: string, taskId: string, env: NodeJS.ProcessEnv): string {
+function containedArchivePath(
+  projectId: string,
+  taskId: string,
+  env: NodeJS.ProcessEnv,
+  layout: TaskStoreLayout,
+): string {
   if (taskId.includes('/') || taskId.includes('\\')) {
     throw new Error('Task id must not contain path separators')
   }
-  const root = resolve(projectStoreDir(projectId, env), ARCHIVE_DIR)
+  const root = resolve(projectStoreDir(projectId, env), layout.archive)
   const candidate = resolve(root, `${taskId}.json`)
-  const rel = relative(root, candidate)
-  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+  if (!isPathWithin(root, candidate, { allowSelf: false })) {
     throw new Error('Task id resolves outside the project task archive')
   }
   return candidate
@@ -109,21 +125,17 @@ function archiveTask(task: SupervisedTaskMeta): SupervisedTaskArchive | null {
   })
 }
 
-function atomicWrite(path: string, data: string): void {
-  const temporary = `${path}.copse-${String(process.pid)}-${randomUUID()}.tmp`
-  writeFileSync(temporary, data, 'utf8')
-  renameSync(temporary, path)
-}
-
 function queueKey(projectId: string, taskId: string): string {
   return `supervised-task:${projectId}:${taskId}`
 }
 
 export class FileSupervisedTaskStore implements SupervisedTaskStore {
   private readonly env: NodeJS.ProcessEnv
+  private readonly layout: TaskStoreLayout
 
-  constructor(env: NodeJS.ProcessEnv = process.env) {
+  constructor(env: NodeJS.ProcessEnv = process.env, layout: TaskStoreLayout = APP_TASK_STORE) {
     this.env = env
+    this.layout = layout
   }
 
   loadAll(): Promise<LoadedSupervisedTasks> {
@@ -149,7 +161,7 @@ export class FileSupervisedTaskStore implements SupervisedTaskStore {
 
   get(projectId: string, taskId: string): Promise<SupervisedTaskMeta | null> {
     return runSerialized(queueKey(projectId, taskId), () => {
-      const path = join(containedTaskDir(projectId, taskId, this.env), META_FILE)
+      const path = join(containedTaskDir(projectId, taskId, this.env, this.layout), META_FILE)
       const raw = safeRead(path)
       if (raw === null) return null
       try {
@@ -165,8 +177,8 @@ export class FileSupervisedTaskStore implements SupervisedTaskStore {
     taskId: string,
   ): Promise<SupervisedTaskMeta | SupervisedTaskArchive | null> {
     return runSerialized(queueKey(projectId, taskId), () => {
-      const archivePath = containedArchivePath(projectId, taskId, this.env)
-      const dir = containedTaskDir(projectId, taskId, this.env)
+      const archivePath = containedArchivePath(projectId, taskId, this.env, this.layout)
+      const dir = containedTaskDir(projectId, taskId, this.env, this.layout)
       if (!existsSync(archivePath) && !existsSync(dir)) return null
       const record = existsSync(archivePath)
         ? safeJsonParse(
@@ -194,9 +206,9 @@ export class FileSupervisedTaskStore implements SupervisedTaskStore {
       return Promise.reject(new Error('Task transition audit does not match task metadata'))
     }
     return runSerialized(queueKey(meta.projectId, meta.taskId), () => {
-      const dir = containedTaskDir(meta.projectId, meta.taskId, this.env)
+      const dir = containedTaskDir(meta.projectId, meta.taskId, this.env, this.layout)
       mkdirSync(dir, { recursive: true })
-      atomicWrite(join(dir, META_FILE), `${JSON.stringify(validatedMeta, null, 2)}\n`)
+      writeFileAtomicSync(join(dir, META_FILE), `${JSON.stringify(validatedMeta, null, 2)}\n`)
       appendFileSync(
         join(dir, AUDIT_FILE),
         `${serializeSupervisedTaskAuditEvent(validatedAudit)}\n`,
@@ -217,12 +229,17 @@ export class FileSupervisedTaskStore implements SupervisedTaskStore {
           if (task.updatedAt >= before) continue
           const archive = archiveTask(task)
           if (!archive) continue
-          const archivePath = containedArchivePath(task.projectId, task.taskId, this.env)
-          mkdirSync(join(projectStoreDir(task.projectId, this.env), ARCHIVE_DIR), {
+          const archivePath = containedArchivePath(
+            task.projectId,
+            task.taskId,
+            this.env,
+            this.layout,
+          )
+          mkdirSync(join(projectStoreDir(task.projectId, this.env), this.layout.archive), {
             recursive: true,
           })
-          atomicWrite(archivePath, `${JSON.stringify(archive, null, 2)}\n`)
-          rmSync(containedTaskDir(task.projectId, task.taskId, this.env), {
+          writeFileAtomicSync(archivePath, `${JSON.stringify(archive, null, 2)}\n`)
+          rmSync(containedTaskDir(task.projectId, task.taskId, this.env, this.layout), {
             recursive: true,
             force: true,
           })
@@ -235,7 +252,7 @@ export class FileSupervisedTaskStore implements SupervisedTaskStore {
 
   loadTaskArchive(projectId: string): Promise<SupervisedTaskArchive[]> {
     return runSerialized(`supervised-tasks:archive:${projectId}`, () => {
-      const root = join(projectStoreDir(projectId, this.env), ARCHIVE_DIR)
+      const root = join(projectStoreDir(projectId, this.env), this.layout.archive)
       if (!existsSync(root)) return []
       const archived: SupervisedTaskArchive[] = []
       for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -254,7 +271,7 @@ export class FileSupervisedTaskStore implements SupervisedTaskStore {
   }
 
   private loadProjectSync(projectId: string): LoadedSupervisedTasks {
-    const tasksRoot = join(projectStoreDir(projectId, this.env), TASKS_DIR)
+    const tasksRoot = join(projectStoreDir(projectId, this.env), this.layout.tasks)
     if (!existsSync(tasksRoot)) return { tasks: [], diagnostics: [] }
     const tasks: SupervisedTaskMeta[] = []
     const diagnostics: TaskLoadDiagnostic[] = []
@@ -262,7 +279,7 @@ export class FileSupervisedTaskStore implements SupervisedTaskStore {
       if (!entry.isDirectory()) continue
       let dir: string
       try {
-        dir = containedTaskDir(projectId, entry.name, this.env)
+        dir = containedTaskDir(projectId, entry.name, this.env, this.layout)
       } catch (error) {
         diagnostics.push({
           path: join(tasksRoot, entry.name),

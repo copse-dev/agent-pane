@@ -5,7 +5,13 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { internalGitEnv, internalGitTransport, withGitInvocationArgs } from './git-invocation.ts'
+import {
+  filterOffArgs,
+  internalGitEnv,
+  internalGitTransport,
+  withGitInvocationArgs,
+} from './git-invocation.ts'
+import { internalGit } from './internal-git-exec.ts'
 import { runCommand } from '../exec/command-runner.ts'
 import {
   initProjectSandbox,
@@ -74,6 +80,145 @@ describe('internal Git policy', () => {
     }
   })
 
+  it('admits a content filter turned off, and no filter program', () => {
+    const off = filterOffArgs(['lfs', 'a.b'])
+    assert.deepEqual(off.slice(0, 8), [
+      '-c',
+      'filter.lfs.smudge=',
+      '-c',
+      'filter.lfs.clean=',
+      '-c',
+      'filter.lfs.process=',
+      '-c',
+      'filter.lfs.required=false',
+    ])
+    assert.ok(withGitInvocationArgs([...off, 'read-tree', 'HEAD']).includes('filter.a.b.smudge='))
+    for (const setting of ['filter.x.smudge=touch /tmp/p', 'filter.x.required=true'])
+      assert.throws(
+        () => withGitInvocationArgs(['-c', setting, 'read-tree', 'HEAD']),
+        /Unsupported internal Git command/,
+      )
+    assert.throws(() => filterOffArgs(['x=y']), /cannot be turned off/)
+  })
+
+  it('admits cherry-pick and bundle only in the shapes run adoption and transfer use', () => {
+    const sha = 'a'.repeat(40)
+    for (const args of [
+      ['cherry-pick', '--abort'],
+      ['cherry-pick', '--no-edit', '--allow-empty-message', sha, 'b'.repeat(64)],
+      ['cherry-pick', '--no-edit', sha],
+    ]) {
+      assert.deepEqual(withGitInvocationArgs(args).slice(-args.length), args)
+    }
+    for (const args of [
+      ['cherry-pick', sha],
+      ['cherry-pick', '--no-edit'],
+      // A strategy names an external `git-merge-<strategy>` program.
+      ['cherry-pick', '--no-edit', '-s', 'payload', sha],
+      ['cherry-pick', '--no-edit', '--strategy=payload', sha],
+      ['cherry-pick', '--no-edit', '-S', sha],
+      ['cherry-pick', '--edit', sha],
+      ['cherry-pick', '--no-edit', 'HEAD~1'],
+    ]) {
+      assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git cherry-pick/)
+    }
+    for (const subcommand of ['create', 'verify', 'list-heads']) {
+      assert.ok(withGitInvocationArgs(['bundle', subcommand, 'x.bundle']).includes(subcommand))
+    }
+    for (const args of [['bundle'], ['bundle', 'unbundle', 'x.bundle']]) {
+      assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git bundle/)
+    }
+  })
+
+  it('admits apply only to the index, with the patch on stdin', () => {
+    for (const args of [
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '-'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '--reverse', '-'],
+    ]) {
+      assert.deepEqual(withGitInvocationArgs(args).slice(-args.length), args)
+    }
+    for (const args of [
+      // Without --cached the patch would write working-tree files.
+      ['apply', '--unidiff-zero', '--whitespace=nowarn', '-'],
+      ['apply', '--index', '--unidiff-zero', '--whitespace=nowarn', '-'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', 'patch.diff'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '-', 'extra.diff'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=fix', '-'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '--directory=x', '-'],
+    ]) {
+      assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git apply/)
+    }
+  })
+
+  it('admits grep only in the LFS-scan shapes the hosted transfer uses', () => {
+    const sha = 'a'.repeat(40)
+    for (const args of [
+      // The two calls in `prepareGitTransfer`.
+      [
+        'grep',
+        '-I',
+        '-E',
+        'filter[=[:space:]]+lfs',
+        sha,
+        '--',
+        '.gitattributes',
+        '**/.gitattributes',
+      ],
+      ['grep', '-I', '-l', '-E', '^version https://git-lfs.github.com/spec/v1$', sha],
+      ['grep', '-I', '-E', 'lfs', 'b'.repeat(64)],
+      ['grep', '-E', 'lfs', '--', 'a.txt'],
+      ['grep', 'lfs'],
+    ]) {
+      const [, ...rest] = args
+      const prepared = withGitInvocationArgs(args)
+      assert.deepEqual(prepared.slice(prepared.indexOf('grep')), ['grep', '--no-textconv', ...rest])
+    }
+    for (const args of [
+      // Git accepts unambiguous abbreviations of `--open-files-in-pager`.
+      ['grep', '--open=/payload', 'x', sha],
+      ['grep', '--open-files=/payload', 'x', sha],
+      ['grep', '--open-files-in-pager=/payload', 'x', sha],
+      // A bundled short flag carries the pager program after `-O`.
+      ['grep', '-IO/payload', 'x', sha],
+      ['grep', '-O/payload', 'x', sha],
+      ['grep', '-O', '/payload', 'x', sha],
+      // After the injected `--no-textconv`, this would run textconv drivers.
+      ['grep', '-I', '-E', '--textconv', 'x', sha],
+      ['grep', '-I', '-E', 'x', sha, '--textconv'],
+      ['grep', '-IE', 'x', sha],
+      ['grep', '-e', 'x', sha],
+      ['grep', '-I', '-E'],
+      ['grep', '-I', '-E', 'x', 'HEAD'],
+      ['grep', '-I', '-E', 'x', sha, 'a.txt'],
+    ]) {
+      assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git grep/)
+    }
+  })
+
+  it('never runs a grep pager or textconv program on the host runner', async () => {
+    const { repo, marker, script, git } = await fixture()
+    git(['config', 'diff.untrusted.textconv', script])
+    await writeFile(join(repo, '.gitattributes'), '*.txt diff=untrusted\n')
+    git(['add', '.gitattributes'])
+    git(['commit', '-q', '-m', 'attributes'])
+    const head = git(['rev-parse', 'HEAD']).trim()
+    // `token` is the textconv output, so that search matches and exits 0.
+    for (const args of [
+      [`--open=${script}`, 'before'],
+      ['--textconv', 'token', head],
+    ]) {
+      git(['grep', ...args])
+      assert.equal(existsSync(marker), true, 'fixture must execute without the policy')
+      await rm(marker)
+      await assert.rejects(internalGit(repo, ['grep', ...args]), /Unsupported internal Git grep/)
+    }
+    assert.equal(
+      await internalGit(repo, ['grep', '-I', '-l', '-E', '^before$', head, '--', 'tracked.txt']),
+      `${head}:tracked.txt`,
+    )
+    assert.equal(existsSync(marker), false)
+  })
+
   it('admits clone only as a local, checkout-free, template-free submodule copy', () => {
     const exact = [
       'clone',
@@ -111,6 +256,43 @@ describe('internal Git policy', () => {
     )
   })
 
+  it('admits check-attr only as the conversion-attribute read', () => {
+    const read = [
+      'check-attr',
+      '-z',
+      '--stdin',
+      'filter',
+      'text',
+      'crlf',
+      'eol',
+      'ident',
+      'working-tree-encoding',
+    ]
+    assert.deepEqual(withGitInvocationArgs(read).slice(-read.length), read)
+    for (const args of [
+      read.filter((arg) => arg !== 'crlf'),
+      ['check-attr', '-z', '--stdin', 'filter'],
+      ['check-attr', '-z', '--stdin', '--all'],
+      [...read, 'diff'],
+      ['check-attr', 'filter', '--', 'a.txt'],
+      ['check-attr'],
+    ]) {
+      assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git check-attr/)
+    }
+  })
+
+  it('admits no hash-object: the only-copy audit hashes files itself', () => {
+    for (const args of [
+      ['hash-object', '--stdin-paths'],
+      ['hash-object', '-w', 'file.txt'],
+    ]) {
+      assert.throws(
+        () => withGitInvocationArgs(args),
+        /Unsupported internal Git command: hash-object/,
+      )
+    }
+  })
+
   it('strips config/executable injection while retaining backup index and identity', () => {
     const env = internalGitEnv({
       GIT_CONFIG_COUNT: '1',
@@ -127,6 +309,11 @@ describe('internal Git policy', () => {
       SSH_ASKPASS: '/payload/askpass',
       SSH_ASKPASS_REQUIRE: 'force',
       GIT_DIR: '/other-repo',
+      GIT_COMMON_DIR: '/other-common-dir',
+      GIT_WORK_TREE: '/other-work-tree',
+      GIT_NAMESPACE: 'other-namespace',
+      GIT_OBJECT_DIRECTORY: '/other-objects',
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: '/alternate-objects',
       GIT_INDEX_FILE: '/scratch/index',
       GIT_AUTHOR_NAME: 'Copse',
     })
@@ -142,6 +329,11 @@ describe('internal Git policy', () => {
     assert.equal(env['SSH_ASKPASS'], undefined)
     assert.equal(env['SSH_ASKPASS_REQUIRE'], undefined)
     assert.equal(env['GIT_DIR'], undefined)
+    assert.equal(env['GIT_COMMON_DIR'], undefined)
+    assert.equal(env['GIT_WORK_TREE'], undefined)
+    assert.equal(env['GIT_NAMESPACE'], undefined)
+    assert.equal(env['GIT_OBJECT_DIRECTORY'], undefined)
+    assert.equal(env['GIT_ALTERNATE_OBJECT_DIRECTORIES'], undefined)
     assert.equal(env['GIT_INDEX_FILE'], '/scratch/index')
     assert.equal(env['GIT_AUTHOR_NAME'], 'Copse')
     assert.equal(env['GIT_ALLOW_PROTOCOL'], '')

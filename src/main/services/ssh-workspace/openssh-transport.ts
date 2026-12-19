@@ -2,19 +2,22 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { mkdir, rename, rm } from 'node:fs/promises'
+import { connect as connectSocket } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { pipeline } from 'node:stream/promises'
 import type { SshWorkspaceHost, SshExecResult } from '@shared/types/ssh-workspace.ts'
+import { sshDestinationProblem } from '@shared/ssh-destination.ts'
 import { getSetting } from '../storage/settings.ts'
 import type { SshStrictHostKeys } from './git-ssh-env.ts'
 import { leaseSshAskpassEnv } from './askpass.ts'
 import { controlSocketPath } from './ssh-paths.ts'
 import { buildRemoteArgvCommand, buildRemoteShellCommand } from './remote-exec.ts'
-import type { SshExecOptions, SshTransport } from './transport.ts'
+import type { SshConnectOptions, SshExecOptions, SshTransport } from './transport.ts'
 import {
   appendFlatCapped,
+  FlatCappedText,
   COMMAND_OUTPUT_MAX_BYTES,
   COMMAND_RUNNER_DEFAULT_TIMEOUT_MS,
 } from '../exec/subprocess-output-cap.ts'
@@ -32,6 +35,10 @@ const CONTROL_PERSIST_SECONDS = 14_400
 // reconnects cleanly.
 const SERVER_ALIVE_INTERVAL_SECONDS = 30
 const SERVER_ALIVE_COUNT_MAX = 3
+/** `ssh -O check` only asks the local control socket, so it answers at once or not at all. */
+const LIVENESS_CHECK_TIMEOUT_MS = 10_000
+/** How long a reconnect nobody asked for may wait on an unreachable host. */
+const QUIET_CONNECT_TIMEOUT_S = '10'
 /** A media transfer is bounded by the caller's size check, but may outlast a normal command. */
 const FILE_TRANSFER_TIMEOUT_MS = 5 * 60_000
 
@@ -45,9 +52,20 @@ function keepaliveArgs(): string[] {
   ]
 }
 
+/**
+ * The destination argument for every ssh invocation Copse builds. A host or
+ * user that ssh would read as an option, or that is not a usable host name, is
+ * refused here rather than at entry alone, so a value already in storage is
+ * stopped at connect.
+ */
 function resolveTarget(host: SshWorkspaceHost): string {
   const hostname = host.host.trim()
-  if (host.user && !hostname.includes('@')) return `${host.user}@${hostname}`
+  // A host that carries its own `user@` is used as it is, so the separate user
+  // field never reaches the command line and is not checked.
+  const user = hostname.includes('@') ? undefined : host.user
+  const problem = sshDestinationProblem(host.host, user)
+  if (problem) throw new Error(`Cannot use SSH host “${host.id}”: ${problem.message}`)
+  if (user) return `${user}@${hostname}`
   return hostname
 }
 
@@ -58,6 +76,26 @@ function supportsControlMaster(): boolean {
 function strictHostKeyOption(): string {
   const mode = getSetting<SshStrictHostKeys>('sshStrictHostKeys', 'accept-new')
   return mode === 'strict' ? 'yes' : 'accept-new'
+}
+
+/**
+ * Host-key options. A host with its own pinned `known_hosts` file (a Copse
+ * machine, whose host key Copse made) is checked strictly against that file
+ * alone, and offers only its own identity.
+ */
+export function hostKeyArgs(host: SshWorkspaceHost): string[] {
+  if (!host.knownHostsFile) return ['-o', `StrictHostKeyChecking=${strictHostKeyOption()}`]
+  // OpenSSH re-parses `-o` values as config lines, so a path with spaces is quoted.
+  return [
+    '-o',
+    'StrictHostKeyChecking=yes',
+    '-o',
+    `UserKnownHostsFile="${host.knownHostsFile.replaceAll('"', '')}"`,
+    '-o',
+    'GlobalKnownHostsFile=none',
+    '-o',
+    'IdentitiesOnly=yes',
+  ]
 }
 
 /** argv for `ssh … host <remoteCommand>` (local OpenSSH client). */
@@ -74,7 +112,7 @@ export function sshPtyArgs(host: SshWorkspaceHost, remoteCommand: string): strin
 }
 
 function baseSshArgs(host: SshWorkspaceHost, controlPath: string): string[] {
-  const args = ['-o', `StrictHostKeyChecking=${strictHostKeyOption()}`, ...keepaliveArgs()]
+  const args = [...hostKeyArgs(host), ...keepaliveArgs()]
   if (supportsControlMaster()) {
     // Use `-S` (separate argv) for the socket path — never `-o ControlPath=…`.
     // OpenSSH re-parses `-o` values as config lines and splits on whitespace, so
@@ -92,6 +130,7 @@ function baseSshArgs(host: SshWorkspaceHost, controlPath: string): string[] {
   if (host.port) args.push('-p', String(host.port))
   if (host.identityFile) args.push('-i', host.identityFile)
   if (host.forwardAgent) args.push('-o', 'ForwardAgent=yes')
+  // The destination is validated in resolveTarget.
   args.push(resolveTarget(host))
   return args
 }
@@ -124,8 +163,8 @@ async function runLocalSsh(
       return
     }
 
-    let stdout = ''
-    let stderr = ''
+    const stdout = new FlatCappedText(maxBytes)
+    const stderr = new FlatCappedText(maxBytes)
     let settled = false
 
     const settle = (fn: () => void): void => {
@@ -168,10 +207,10 @@ async function runLocalSsh(
     const stdoutDecoder = new StringDecoder('utf8')
     const stderrDecoder = new StringDecoder('utf8')
     proc.stdout?.on('data', (chunk: Buffer) => {
-      stdout = appendFlatCapped(stdout, stdoutDecoder.write(chunk), maxBytes)
+      stdout.append(stdoutDecoder.write(chunk))
     })
     proc.stderr?.on('data', (chunk: Buffer) => {
-      stderr = appendFlatCapped(stderr, stderrDecoder.write(chunk), maxBytes)
+      stderr.append(stderrDecoder.write(chunk))
     })
 
     proc.on('close', (code) => {
@@ -181,10 +220,10 @@ async function runLocalSsh(
       askpass.release()
       if (settled) return
       settled = true
-      stdout = appendFlatCapped(stdout, stdoutDecoder.end(), maxBytes)
-      stderr = appendFlatCapped(stderr, stderrDecoder.end(), maxBytes)
+      stdout.append(stdoutDecoder.end())
+      stderr.append(stderrDecoder.end())
       settle(() => {
-        resolve({ stdout, stderr, code: code ?? 1 })
+        resolve({ stdout: stdout.text(), stderr: stderr.text(), code: code ?? 1 })
       })
     })
 
@@ -333,11 +372,30 @@ async function runLocalSshToFile(
   }
 }
 
+/**
+ * Whether a socket file is left over from a process that died: nothing
+ * listens on it, so connecting is refused. OpenSSH uses the same test before
+ * it unlinks a stale control socket.
+ */
+function isDeadSocket(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connectSocket(path)
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(false)
+    })
+    socket.once('error', (error) => {
+      resolve('code' in error && error.code === 'ECONNREFUSED')
+    })
+  })
+}
+
 export class OpenSshTransport implements SshTransport {
   private connected = false
   private readonly host: SshWorkspaceHost
   private readonly controlPath: string
-  private readonly forwards = new Map<number, SshForwardSpec>()
+  /** Open forwards by local port, or by local socket path. */
+  private readonly forwards = new Map<number | string, SshForwardSpec>()
 
   constructor(host: SshWorkspaceHost, controlPath = controlSocketPath(host.id)) {
     this.host = host
@@ -348,22 +406,48 @@ export class OpenSshTransport implements SshTransport {
     return this.connected
   }
 
-  async connect(): Promise<void> {
+  async checkAlive(): Promise<boolean> {
+    // Without a control master there is nothing to ask that would not open a
+    // new connection, and a new connection can prompt. Report what we know.
+    if (!supportsControlMaster()) return this.connected
+    // `-O check` only talks to the local control socket: it tells us whether
+    // the master process is still there, without touching the network or
+    // authenticating. A master whose peer vanished exits on its own once the
+    // keepalives above give up, so a dead link shows up here within ~90s. It
+    // asks even after a failed check: a command can rebuild the master on its
+    // own (`ControlMaster=auto`), and only asking notices that.
+    this.connected = await this.masterAnswers(LIVENESS_CHECK_TIMEOUT_MS)
+    return this.connected
+  }
+
+  /** Whether a control master answers on this host's socket. */
+  private async masterAnswers(timeoutMs: number): Promise<boolean> {
+    const check = await runLocalSsh(
+      this.host.id,
+      ['-O', 'check', '-S', this.controlPath, resolveTarget(this.host)],
+      { timeoutMs },
+    )
+    return check.code === 0
+  }
+
+  async connect(options: SshConnectOptions = {}): Promise<void> {
     const target = resolveTarget(this.host)
     if (supportsControlMaster()) {
       // These control commands must stay asynchronous. Authentication prompts
       // are answered by the askpass socket in this Electron main process; a
       // spawnSync here blocks that socket and deadlocks password/passphrase
       // connections before the first remote command can run.
-      const check = await runLocalSsh(
-        this.host.id,
-        ['-O', 'check', '-S', this.controlPath, target],
-        { timeoutMs: 15_000 },
-      )
-      if (check.code === 0) {
+      if (await this.masterAnswers(15_000)) {
         this.connected = true
         return
       }
+      // A master that died without cleaning up (SIGKILL, a crash) leaves its
+      // socket file behind, and `-O check` leaves it there. A new master that
+      // finds the path taken gives up multiplexing: it backgrounds as a plain
+      // connection and still exits 0, so every retry would leave one more
+      // `ssh` running. Clear the dead socket first, as OpenSSH's own
+      // `ControlMaster=auto` client does.
+      if (await isDeadSocket(this.controlPath)) await rm(this.controlPath, { force: true })
 
       // `-S` alone sets ControlPath; see baseSshArgs for why `-o ControlPath=` is unsafe.
       const masterArgs = [
@@ -372,13 +456,18 @@ export class OpenSshTransport implements SshTransport {
         this.controlPath,
         '-o',
         `ControlPersist=${String(CONTROL_PERSIST_SECONDS)}`,
-        '-o',
-        `StrictHostKeyChecking=${strictHostKeyOption()}`,
+        ...hostKeyArgs(this.host),
         ...keepaliveArgs(),
       ]
       if (this.host.port) masterArgs.push('-p', String(this.host.port))
       if (this.host.identityFile) masterArgs.push('-i', this.host.identityFile)
       if (this.host.forwardAgent) masterArgs.push('-o', 'ForwardAgent=yes')
+      // BatchMode makes OpenSSH fail instead of asking for a password, a key
+      // passphrase or a host-key decision, and the bounded connect keeps an
+      // unreachable host from holding the attempt open.
+      if (options.quiet) {
+        masterArgs.push('-o', 'BatchMode=yes', '-o', `ConnectTimeout=${QUIET_CONNECT_TIMEOUT_S}`)
+      }
       masterArgs.push(target)
 
       const master = await runLocalSsh(this.host.id, masterArgs, { timeoutMs: 30_000 })
@@ -387,8 +476,18 @@ export class OpenSshTransport implements SshTransport {
           master.stderr.trim() || master.stdout.trim() || 'SSH control connection failed',
         )
       }
+      // `-fNM` also exits 0 when it could not take the socket (above), so only
+      // a master that answers on it is a connection the rest of Copse can use.
+      if (!(await this.masterAnswers(15_000))) {
+        throw new Error(
+          master.stderr.trim() || 'SSH connected, but its control socket did not answer',
+        )
+      }
       this.connected = true
     } else {
+      // Every command authenticates afresh here, so there is no way to probe
+      // without risking a prompt.
+      if (options.quiet) throw new Error('A quiet SSH reconnect needs ControlMaster support')
       // Windows OpenSSH lacks ControlMaster — verify reachability with a no-op exec.
       const probe = await this.execArgv(['true'], { timeoutMs: 15_000 })
       if (probe.code !== 0) {
@@ -438,6 +537,36 @@ export class OpenSshTransport implements SshTransport {
       await this.runForwardControl('cancel', spec)
     } finally {
       this.forwards.delete(localPort)
+    }
+  }
+
+  async openSocketForward(localPath: string, remotePath: string): Promise<void> {
+    if (!supportsControlMaster()) {
+      throw new Error('SSH socket forwarding requires ControlMaster support on this platform')
+    }
+    if (!this.connected) throw new Error('SSH transport is not connected')
+    await this.closeSocketForward(localPath)
+    const spec = { localSocket: localPath, remoteSocket: remotePath }
+    // A master that outlived an earlier run of the app may still hold this
+    // very forward, whose socket file is about to go: asked for again, it
+    // answers that it has it, and binds nothing. Cancelled first, so the
+    // forward below binds the path afresh.
+    await this.runForwardControl('cancel', spec)
+    // A socket file left by an earlier forward would make the bind fail.
+    await rm(localPath, { force: true })
+    await mkdir(dirname(localPath), { recursive: true, mode: 0o700 })
+    await this.runForwardControl('forward', spec)
+    this.forwards.set(localPath, spec)
+  }
+
+  async closeSocketForward(localPath: string): Promise<void> {
+    const spec = this.forwards.get(localPath)
+    if (!spec) return
+    try {
+      await this.runForwardControl('cancel', spec)
+    } finally {
+      this.forwards.delete(localPath)
+      await rm(localPath, { force: true })
     }
   }
 

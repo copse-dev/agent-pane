@@ -11,8 +11,9 @@ import {
   type ContextPanelModel,
   type ContextPanelMonaco,
 } from './context-panel.ts'
-import type { GitDiffEditor } from '../monaco/git-diff-viewer.ts'
+import type { GitDiffCodeEditor, GitDiffEditor } from '../monaco/git-diff-viewer.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
+import { inertCommentSurface } from '../monaco/commentable-editor.test-support.ts'
 
 // The file viewer's "Changes" view (uncommitted HEAD → working-tree diff for
 // the open file). These tests cover the toolbar/visibility logic in happy-dom;
@@ -31,11 +32,13 @@ function makeModel(value: string): ContextPanelModel {
   }
 }
 
-function makeCodeEditorStub(): ContextPanelEditor {
+function makeCodeEditorStub(): ContextPanelEditor & GitDiffCodeEditor {
   let model: ContextPanelModel | null = null
   return {
+    ...inertCommentSurface(),
     addCommand(): void {},
     onKeyDown: () => ({ dispose(): void {} }),
+    onDidFocusEditorText: () => ({ dispose(): void {} }),
     getSelection: () => null,
     getModel: () => model,
     setModel(next: ContextPanelModel | null): void {
@@ -99,7 +102,6 @@ type FsChangedHandler = (
 interface ContextPanelCapture {
   fsChanged?: FsChangedHandler
   previewRequests?: Array<{ projectId: string; threadId: string; path: string }>
-  externalRequests?: Array<{ projectId: string; threadId: string; path: string }>
   openedBrowserUrls?: string[]
 }
 
@@ -132,12 +134,6 @@ function makeApi(
         workspaceFileUrl: async (projectId, threadId, path): Promise<string> => {
           capture?.previewRequests?.push({ projectId, threadId, path })
           return `http://localhost:4173/${path}`
-        },
-      },
-      shell: {
-        ...base['shell'],
-        openWorkspaceFileInBrowser: async (projectId, threadId, path): Promise<void> => {
-          capture?.externalRequests?.push({ projectId, threadId, path })
         },
       },
     } satisfies ApiClient
@@ -276,8 +272,8 @@ describe('file viewer Changes view', () => {
     assert.deepEqual(capture.openedBrowserUrls, ['http://localhost:4173/docs/guide.html'])
   })
 
-  it('uses the default browser when built-in link opening is disabled', async () => {
-    const capture: ContextPanelCapture = { externalRequests: [], openedBrowserUrls: [] }
+  it('keeps workspace previews in Copse when external link opening is selected', async () => {
+    const capture: ContextPanelCapture = { previewRequests: [], openedBrowserUrls: [] }
     const root = mount(
       {},
       openFileState('docs/guide.html', '<h1>Guide</h1>\n', 'html'),
@@ -290,10 +286,10 @@ describe('file viewer Changes view', () => {
     query(document.body, '.context-menu-item').click()
     await flushAsync()
 
-    assert.deepEqual(capture.externalRequests, [
+    assert.deepEqual(capture.previewRequests, [
       { projectId: 'project-1', threadId: 'thread-1', path: 'docs/guide.html' },
     ])
-    assert.deepEqual(capture.openedBrowserUrls, [])
+    assert.deepEqual(capture.openedBrowserUrls, ['http://localhost:4173/docs/guide.html'])
   })
 
   it('does not offer a local browser action for an SSH workspace file', () => {

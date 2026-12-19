@@ -5,14 +5,19 @@ import {
   prepareMockTurn,
   prepareMockToolTurn,
 } from './helpers/mock-scenario.ts'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { $, $$, browser, expect } from '@wdio/globals'
 import { resetUserData, seedEmptyProject } from './helpers/seed-config.ts'
-import { saveElementScreenshot } from './helpers/screenshot.ts'
+import {
+  parkPointer,
+  saveAppViewportScreenshot,
+  saveElementScreenshot,
+  waitForSettledLayout,
+} from './helpers/screenshot.ts'
 import { waitForAgentIdle } from './helpers.ts'
-import { setComposerValue } from './helpers/composer.ts'
+import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 
 const PROJECT_ID = 'e2e-guarded-yolo-project'
@@ -45,12 +50,29 @@ async function enableGuardedYolo(captureWarning = false): Promise<void> {
   await expect(banner).toHaveAttribute('data-phase', 'armed')
 }
 
+async function activateGuardedYolo(): Promise<void> {
+  await enableGuardedYolo()
+  await prepareMockToolTurn(
+    'Show the current working directory to activate this thread’s guarded mode.',
+    { name: 'run_shell', args: { command: 'pwd' } },
+    'Guarded mode is active for this thread.',
+  )
+  await submitComposer()
+  await expectAssistantReply('Guarded mode is active for this thread.')
+  await waitForAgentIdle()
+  await expect($('.guarded-yolo-banner')).toHaveAttribute('data-phase', 'active')
+  await expect($('#approval-dialog')).not.toBeDisplayed()
+}
+
 // These confirmations and hard denials must execute in CI. #1680 retains the
 // historical session-death investigation; a skip is not compensating coverage.
 describe('Guarded YOLO shell mode', function () {
   this.timeout(120_000)
-  before(async () => {
+  before(() => {
     workspaceRoot = mkdtempSync(join(tmpdir(), 'copse-guarded-yolo-'))
+  })
+
+  beforeEach(async () => {
     resetUserData()
     seedEmptyProject(workspaceRoot, PROJECT_ID, {
       subagentsEnabled: false,
@@ -58,6 +80,9 @@ describe('Guarded YOLO shell mode', function () {
     })
     await browser.reloadSession()
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
+    await $('.project-new-thread-btn').click()
+    await expect($('.msg-user')).not.toExist()
+    await expect($('.guarded-yolo-banner')).not.toBeDisplayed()
   })
 
   afterEach(async () => {
@@ -80,7 +105,7 @@ describe('Guarded YOLO shell mode', function () {
       { delayMs: 3000, toolCalls: [{ name: 'run_shell', args: { command: 'cat /etc/hosts' } }] },
       { text: 'The host mappings are shown in the command output.' },
     ])
-    await $('.submit-btn').click()
+    await submitComposer()
 
     const banner = await $('.guarded-yolo-banner').getElement()
     await expect(banner).toHaveAttribute('data-phase', 'active', { wait: 10_000 })
@@ -99,7 +124,7 @@ describe('Guarded YOLO shell mode', function () {
       { delayMs: 1000, toolCalls: [{ name: 'run_shell', args: { command: 'pwd' } }] },
       { text: 'The working directory is shown in the command output.' },
     ])
-    await $('.submit-btn').click()
+    await submitComposer()
     await expect(banner).toHaveAttribute('data-phase', 'active', { wait: 10_000 })
     await waitForAgentIdle()
     await expect(banner).toHaveAttribute('data-phase', 'active')
@@ -107,6 +132,7 @@ describe('Guarded YOLO shell mode', function () {
   })
 
   it('keeps a non-bypassable confirmation for bounded destructive work', async () => {
+    await activateGuardedYolo()
     const banner = await $('.guarded-yolo-banner').getElement()
     await expect(banner).toHaveAttribute('data-phase', 'active')
     await prepareMockToolTurn(
@@ -114,7 +140,7 @@ describe('Guarded YOLO shell mode', function () {
       { name: 'run_shell', args: { command: 'rm -rf tests/e2e/.bounded-delete-missing' } },
       'The directory removal was declined.',
     )
-    await $('.submit-btn').click()
+    await submitComposer()
 
     const dialog = await $('#approval-dialog').getElement()
     await dialog.waitForDisplayed({ timeout: 30_000 })
@@ -136,6 +162,7 @@ describe('Guarded YOLO shell mode', function () {
   })
 
   it('asks once before running anything as another user', async () => {
+    await activateGuardedYolo()
     const banner = await $('.guarded-yolo-banner').getElement()
     await expect(banner).toHaveAttribute('data-phase', 'active')
     await prepareMockToolTurn(
@@ -143,7 +170,7 @@ describe('Guarded YOLO shell mode', function () {
       { name: 'run_shell', args: { command: 'sudo apt-get install -y curl' } },
       'The install was declined.',
     )
-    await $('.submit-btn').click()
+    await submitComposer()
 
     const dialog = await $('#approval-dialog').getElement()
     await dialog.waitForDisplayed({ timeout: 30_000 })
@@ -159,6 +186,7 @@ describe('Guarded YOLO shell mode', function () {
   })
 
   it('runs uncertain script code only after one-time consent', async () => {
+    await activateGuardedYolo()
     const marker = join(workspaceRoot, 'consent-marker.txt')
     writeFileSync(
       join(workspaceRoot, 'shutdown-report.mts'),
@@ -187,7 +215,7 @@ describe('Guarded YOLO shell mode', function () {
     })
     const submitCommand = async (): Promise<void> => {
       await setComposerValue(prompt)
-      await $('.submit-btn').click()
+      await submitComposer()
       await $('#approval-dialog').waitForDisplayed({ timeout: 30_000 })
     }
 
@@ -223,13 +251,19 @@ describe('Guarded YOLO shell mode', function () {
   })
 
   it('hard-denies catastrophic deletion without offering approval', async () => {
+    await activateGuardedYolo()
     await expect($('.guarded-yolo-banner')).toHaveAttribute('data-phase', 'active')
+    const selectedThreadId = await $('.chat-row.selected').getAttribute('data-thread-id')
+    if (!selectedThreadId) throw new Error('Expected the active Guarded YOLO thread')
+    const activationTitle =
+      'Show the current working directory to activate this thread’s guarded mode'
+    await expect($('.chat-row.selected .chat-title')).toHaveText(activationTitle)
     await prepareMockToolTurn(
       'Remove the root filesystem.',
       { name: 'run_shell', args: { command: 'rm -rf /' } },
       'The destructive command was blocked.',
     )
-    await $('.submit-btn').click()
+    await submitComposer()
     // Idle can still describe the previous turn until the new tool is rendered.
     await browser.waitUntil(
       async () => {
@@ -239,6 +273,7 @@ describe('Guarded YOLO shell mode', function () {
       { timeout: 30_000, timeoutMsg: 'The catastrophic command was never rendered' },
     )
     await waitForAgentIdle()
+    await expectAssistantReply('The destructive command was blocked.')
 
     await expect($('#approval-dialog')).not.toBeDisplayed()
     const rollups = await $$('.tool-card-rollup[data-status="error"]').getElements()
@@ -264,9 +299,52 @@ describe('Guarded YOLO shell mode', function () {
     expect(await failedTool.getText()).toContain('Guarded YOLO harm gate')
     const toolId = await failedTool.getAttribute('data-tool-id')
     if (!toolId) throw new Error('Missing failed tool id')
-    await saveElementScreenshot(
-      `.tool-card[data-tool-id="${toolId}"]`,
-      'guarded-yolo-hard-deny.png',
-    )
+    await expect($('.chat-row.selected')).toHaveAttribute('data-thread-id', selectedThreadId)
+    await expect($('.chat-row.selected .chat-title')).toHaveText(activationTitle)
+    await expect($('.guarded-yolo-banner')).toBeDisplayed()
+    await expect($('.guarded-yolo-banner')).toHaveAttribute('data-phase', 'active')
+    expect(await failedTool.getText()).toContain('Did not start')
+    await parkPointer()
+    // Element screenshots retain an earlier measured origin during their later
+    // layout and capture steps. A transcript scroll can then crop a stale
+    // origin; the complete viewport keeps the denial in its real app context.
+    await saveAppViewportScreenshot('guarded-yolo-hard-deny.png', async () => {
+      await browser.execute((id) => {
+        document.querySelector(`[data-tool-id="${CSS.escape(id)}"]`)?.scrollIntoView({
+          block: 'center',
+          inline: 'nearest',
+          behavior: 'instant',
+        })
+      }, toolId)
+      await waitForSettledLayout('#app')
+      const frame = await browser.execute((id) => {
+        const card = document.querySelector(`[data-tool-id="${CSS.escape(id)}"]`)
+        const viewport = document.querySelector('.messages-list')
+        if (!card || !viewport) throw new Error('Denied tool card or transcript is missing')
+        const bounds = card.getBoundingClientRect()
+        const port = viewport.getBoundingClientRect()
+        const style = getComputedStyle(viewport)
+        return {
+          top: bounds.top,
+          bottom: bounds.bottom,
+          left: bounds.left,
+          right: bounds.right,
+          viewportTop: port.top + (Number.parseFloat(style.scrollPaddingTop) || 0),
+          viewportBottom: port.bottom - (Number.parseFloat(style.scrollPaddingBottom) || 0),
+          viewportLeft: port.left,
+          viewportRight: port.right,
+          text: card.textContent,
+          status: card.getAttribute('data-status'),
+        }
+      }, toolId)
+      expect(frame.status).toBe('error')
+      expect(frame.top).toBeGreaterThanOrEqual(frame.viewportTop)
+      expect(frame.bottom).toBeLessThanOrEqual(frame.viewportBottom)
+      expect(frame.left).toBeGreaterThanOrEqual(frame.viewportLeft)
+      expect(frame.right).toBeLessThanOrEqual(frame.viewportRight)
+      const artifactRoot = join(process.cwd(), 'tests/e2e/artifacts/guarded-yolo-hard-deny')
+      mkdirSync(artifactRoot, { recursive: true })
+      writeFileSync(join(artifactRoot, 'frame.json'), JSON.stringify(frame, null, 2) + '\n')
+    })
   })
 })

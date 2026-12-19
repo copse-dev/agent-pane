@@ -32,6 +32,10 @@ const ALLOWED_UNLINKED: Record<string, string> = {
     'esbuild entry that scripts/run-thread-container.mts bundles by path (pnpm run thread:container)',
   'src/main/services/container-runtime/worker-entry-harbor.ts':
     'benchmark-only esbuild entry that scripts/build-harbor-container.mts bundles by path into dist-test/ (never dist/)',
+  'src/preload/protected-prompt.ts':
+    'standalone protected-prompt BrowserWindow preload entry bundled by scripts/build.mts and loaded by path',
+  'src/renderer/protected-prompt.ts':
+    'standalone protected-prompt BrowserWindow renderer entry bundled by scripts/build.mts and loaded from its HTML page',
 }
 
 // Product modules intentionally exercised only by tests/scripts. Prefer wiring
@@ -61,6 +65,8 @@ const ALLOWED_SUPPORT_ONLY: Record<string, string> = {
     'container integration-test fixture',
   'src/main/services/providers/test-response.ts': 'shared provider test response fixture',
   'src/main/services/ssh-workspace/fake-ssh-transport.ts': 'SSH integration-test transport',
+  'src/main/services/worker-protocol/worker-protocol-document.ts':
+    'generates the worker protocol schema and manifest at build time (scripts/gen-worker-protocol.mts, build.mts)',
   'src/shared/agent/doctrine-compliance.ts': 'nightly and local doctrine evaluation support',
   'src/shared/types/cursor-hooks.ts': 'documented compatibility re-export for hook dialect types',
 }
@@ -97,6 +103,9 @@ const productRoots = [
   ...STANDALONE_MAIN_BUNDLES.map((bundle) => bundle.entry),
   'src/preload/index.ts',
   'src/preload/video-decoder.ts',
+  // Separate preload and page bundles loaded by the shell approval WebContentsView.
+  'src/preload/protected-confirmation.ts',
+  'src/renderer/protected-confirmation.ts',
   // Tauri sidecar bundle entries — keep in sync with scripts/build-tauri.mts.
   'src/sidecar/index.ts',
   'src/sidecar/ws-bridge/entry.ts',
@@ -107,6 +116,10 @@ const productRoots = [
   'src/sidecar/ws-bridge/electron.ts',
   'src/renderer/main.ts',
   'src/renderer/demo/main.ts',
+  // Paired browser entries and Electron replacement bundled by mobile-build.mts.
+  'src/mobile/app.js',
+  'src/renderer/remote/entry.ts',
+  'src/renderer/remote/electron.ts',
   // Standalone bundle injected lazily at runtime (not imported by product code).
   'src/renderer/monaco/monaco-global.ts',
   // Hidden video-decoder window's page bundle (main/services/video opens it).

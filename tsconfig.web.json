@@ -3,7 +3,7 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": ["ES2022", "ES2024.Promise", "DOM", "DOM.Iterable"],
     "outDir": "dist-types/web",
     "rootDir": ".",
     "strict": true,
@@ -33,9 +33,6 @@
     "src/renderer/**/*",
     "src/shared/**/*",
     "tests/setup-dom.ts",
-    "src/sidecar/ws-bridge/electron.ts",
-    "src/sidecar/ws-bridge/entry.ts",
-    "src/sidecar/ws-bridge/perf-env.ts",
-    "src/sidecar/ws-bridge/servo-polyfills.ts"
+    "src/sidecar/ws-bridge/**/*"
   ]
 }

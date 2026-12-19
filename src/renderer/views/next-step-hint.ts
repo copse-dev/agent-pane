@@ -1,7 +1,8 @@
-import type { AppStore } from '@shared/store/store.ts'
+import { sameItems, type AppStore } from '@shared/store/store.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
-import { getThreadById } from '@shared/store/thread-helpers.ts'
+import { getThreadById, getThreadProjectId } from '@shared/store/thread-helpers.ts'
 import { lastExchange } from './last-exchange.ts'
+import { activeThreadOf, sameThreadBesidesDraft } from '../controller/active-thread-owner.ts'
 
 /**
  * The composer's Tab-completable next step, enabled by default.
@@ -55,6 +56,8 @@ export function mountNextStepHint(
   }
 
   async function maybeFetchHint(threadId: string): Promise<void> {
+    const projectId = getThreadProjectId(store, threadId)
+    if (!projectId) return
     const exchange = lastExchange(store, threadId)
     if (!exchange) {
       hintsByThread.delete(threadId)
@@ -75,7 +78,11 @@ export function mountNextStepHint(
 
     const token = nextFetchToken(threadId)
     try {
-      const text = await api.agent.suggestNextStep(JSON.stringify(exchange.context))
+      const text = await api.agent.suggestNextStep(
+        JSON.stringify(exchange.context),
+        projectId,
+        threadId,
+      )
       if (token !== fetchTokens.get(threadId)) return
       hintsByThread.set(threadId, { turnKey: exchange.turnKey, text })
     } catch {
@@ -83,6 +90,23 @@ export function mountNextStepHint(
       // Record the failure against the turn: a hint is a bonus, not something
       // worth re-billing on every threads_changed until it succeeds.
       hintsByThread.set(threadId, { turnKey: exchange.turnKey, text: null })
+    }
+    refreshDisplayed()
+  }
+
+  /**
+   * Covers switching to a thread whose finished turn was never asked (e.g.
+   * restored on reload). Only an idle thread qualifies — a running one has a
+   * half-streamed assistant message as its "last exchange".
+   */
+  function syncActiveThread(): void {
+    const activeId = store.getState().activeThreadId
+    if (activeId && getThreadById(store, activeId)?.status === 'idle') {
+      const exchange = lastExchange(store, activeId)
+      if (exchange && hintsByThread.get(activeId)?.turnKey !== exchange.turnKey) {
+        void maybeFetchHint(activeId)
+        return
+      }
     }
     refreshDisplayed()
   }
@@ -97,20 +121,17 @@ export function mountNextStepHint(
       }
       if (status === 'idle') void maybeFetchHint(tid)
     }),
-    store.on('threads_changed', () => {
-      // Covers switching to a thread whose finished turn was never asked (e.g.
-      // restored on reload). Only an idle thread qualifies — a running one has
-      // a half-streamed assistant message as its "last exchange".
-      const activeId = store.getState().activeThreadId
-      if (activeId && getThreadById(store, activeId)?.status === 'idle') {
-        const exchange = lastExchange(store, activeId)
-        if (exchange && hintsByThread.get(activeId)?.turnKey !== exchange.turnKey) {
-          void maybeFetchHint(activeId)
-          return
-        }
-      }
-      refreshDisplayed()
-    }),
+    // Only a switch, or the transcript landing after one, can start a fetch.
+    // Sending a message changes the thread while it is still idle; asking then
+    // would bill a hint for the message just sent.
+    store.select(
+      (s) => [s.activeThreadId, activeThreadOf(s)?.messagesLoaded] as const,
+      syncActiveThread,
+      sameItems,
+    ),
+    // Any other change to the active thread only re-checks what is shown: a
+    // new or edited message retires a hint for the previous exchange.
+    store.select(activeThreadOf, refreshDisplayed, sameThreadBesidesDraft),
   ]
 
   return {

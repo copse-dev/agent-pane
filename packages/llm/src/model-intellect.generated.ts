@@ -3,7 +3,7 @@
 // cross-version equating maps. Source of truth: scripts/data/intellect-scores.json.
 // Absent models mean "no sourced measurement yet", not zero.
 // Intelligence Index data from Artificial Analysis (https://artificialanalysis.ai)
-// Last synced: 2026-11-03
+// Last synced: 2026-12-15
 
 import type { EquatingMap } from './intellect-equating.ts'
 
@@ -42,10 +42,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 18.7,
+      value: 19,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-12-01",
+      asOf: '2026-12-01',
     },
   ],
   'QwQ-32B-Preview': [
@@ -74,6 +74,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'a-x-k2', fetched 2026-10-06",
       asOf: '2026-10-06',
+    },
+    {
+      value: 9,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'a-x-k2', fetched 2026-11-24",
+      asOf: '2026-11-24',
     },
   ],
   'agnes-2-5-pro-alpha': [
@@ -108,12 +114,28 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'agnes-2-5-pro-theta': [
+    {
+      value: 24,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'agnes-3-0-flash': [
     {
       value: 35.5,
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'agnes-3-0-flash', fetched 2026-09-15",
       asOf: '2026-09-15',
+    },
+  ],
+  'amazon-ergo': [
+    {
+      value: 38,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'amazon-ergo', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'apertus-70b-instruct': [
@@ -160,6 +182,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'apodex-1-1', fetched 2026-10-06",
       asOf: '2026-10-06',
+    },
+    {
+      value: 14,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'apodex-1-1', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'apriel-v1-5-15b-thinker': [
@@ -425,6 +453,13 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
         "Artificial Analysis API (index v4.3), model 'claude-4-5-haiku-reasoning', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 7,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'claude-4-5-haiku-reasoning', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'claude-4-5-sonnet': [
     {
@@ -540,8 +575,8 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
     {
       value: 49,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-fable-5-1-high': [
@@ -556,8 +591,8 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       value: 47,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-fable-5-1-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-fable-5-1-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-fable-5-1-low': [
@@ -569,11 +604,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 38.5,
+      value: 39,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-fable-5-1-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-fable-5-1-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-fable-5-1-medium': [
@@ -588,8 +623,8 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       value: 43,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-fable-5-1-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-fable-5-1-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-fable-5-1-xhigh': [
@@ -601,11 +636,55 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
     {
-      value: 49.7,
+      value: 50,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-fable-5-1-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-fable-5-1-xhigh', fetched 2026-11-10",
+      asOf: '2026-11-10',
+    },
+  ],
+  'claude-fable-5-2': [
+    {
+      value: 65,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'claude-fable-5-2-high': [
+    {
+      value: 62,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'claude-fable-5-2-low': [
+    {
+      value: 54,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'claude-fable-5-2-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'claude-fable-5-2-medium': [
+    {
+      value: 56,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'claude-fable-5-2-xhigh': [
+    {
+      value: 62,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'claude-fable-5-2-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-haiku-4-5': [
@@ -625,10 +704,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-13',
     },
     {
-      value: 36.2,
+      value: 37,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-haiku-5-5-high': [
@@ -640,11 +719,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-13',
     },
     {
-      value: 29.6,
+      value: 30,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-12-01",
+      asOf: '2026-12-01',
     },
   ],
   'claude-haiku-5-5-low': [
@@ -656,11 +735,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-13',
     },
     {
-      value: 18.6,
+      value: 19,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-haiku-5-5-medium': [
@@ -672,11 +751,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-13',
     },
     {
-      value: 24.6,
+      value: 25,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-haiku-5-5-xhigh': [
@@ -688,11 +767,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-13',
     },
     {
-      value: 34.3,
+      value: 35,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-haiku-5-5-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-instant': [
@@ -833,6 +912,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'claude-opus-5', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 44,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'claude-opus-5', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'claude-opus-5-5': [
     {
@@ -842,10 +927,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 58.4,
+      value: 59,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'claude-opus-5-5', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'claude-opus-5-5', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-opus-5-5-high': [
@@ -857,11 +942,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 51.7,
+      value: 52,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-opus-5-5-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-opus-5-5-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-opus-5-5-low': [
@@ -873,10 +958,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 34.5,
+      value: 35,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-opus-5-5-medium': [
@@ -888,11 +973,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 48.1,
+      value: 48,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-opus-5-5-xhigh': [
@@ -904,11 +989,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 57,
+      value: 58,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-opus-5-high': [
@@ -1041,10 +1126,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 54.2,
+      value: 55,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-sonnet-5-5-high': [
@@ -1056,11 +1141,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 41.1,
+      value: 41,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-sonnet-5-5-low': [
@@ -1072,11 +1157,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 25.3,
+      value: 26,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-sonnet-5-5-medium': [
@@ -1088,11 +1173,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 30.3,
+      value: 31,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-sonnet-5-5-xhigh': [
@@ -1104,11 +1189,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 49.6,
+      value: 50,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'claude-sonnet-5-high': [
@@ -1191,10 +1276,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 6.2,
+      value: 6,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'command-a-plus', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'command-a-plus', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'command-r-03-2024': [
@@ -1657,29 +1742,29 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-20',
     },
     {
-      value: 32.5,
+      value: 32,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'deepseek-v4-1-flash-1017-high': [
     {
-      value: 28.5,
+      value: 29,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-11-03",
-      asOf: '2026-11-03',
+        "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'deepseek-v4-1-flash-1017-non-reasoning': [
     {
-      value: 18.5,
+      value: 19,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-non-reasoning', fetched 2026-11-03",
-      asOf: '2026-11-03',
+        "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-non-reasoning', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'deepseek-v4-1-flash-non-reasoning': [
@@ -1792,10 +1877,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 23.1,
+      value: 23,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'deepseek-v4-pro-0424': [
@@ -1846,6 +1931,15 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'deepseek-v4-pro-high': [
+    {
+      value: 21,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'deepseek-v4-pro-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'deepseek-v4-pro-non-reasoning': [
     {
       value: 20.4,
@@ -1853,6 +1947,13 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source:
         "Artificial Analysis API (index v4.3), model 'deepseek-v4-pro-non-reasoning', fetched 2026-10-06",
       asOf: '2026-10-06',
+    },
+    {
+      value: 13,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'deepseek-v4-pro-non-reasoning', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'deepseek/deepseek-coder-v2-lite': [
@@ -2003,6 +2104,14 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source:
         "Artificial Analysis API (index v4.3), model 'ernie-5-0-thinking-preview', fetched 2026-09-11",
       asOf: '2026-09-11',
+    },
+  ],
+  'ernie-5-5-flash': [
+    {
+      value: 31,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'ernie-5-5-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'exaone-4-0-1-2b': [
@@ -2554,6 +2663,13 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
         "Artificial Analysis API (index v4.3), model 'gemini-3-1-flash-lite-preview', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 6,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gemini-3-1-flash-lite-preview', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'gemini-3-1-pro-preview': [
     {
@@ -2601,11 +2717,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 11.7,
+      value: 12,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'gemini-3-5-flash-lite', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'gemini-3-5-flash-lite', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemini-3-5-flash-medium': [
@@ -2708,10 +2824,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 30.5,
+      value: 31,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemini-3-8-flash-low': [
@@ -2723,11 +2839,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 22.3,
+      value: 22,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'gemini-3-8-flash-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'gemini-3-8-flash-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemini-3-8-flash-medium': [
@@ -2742,8 +2858,8 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       value: 30,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'gemini-3-8-flash-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'gemini-3-8-flash-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemini-3-flash': [
@@ -2812,35 +2928,112 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 50.4,
+      value: 51,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-argon-medium': [
+    {
+      value: 48,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemini-4-carbon': [
     {
-      value: 59.4,
+      value: 60,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemini-4-carbon-low': [
     {
-      value: 53.7,
+      value: 54,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-low', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemini-4-carbon-medium': [
     {
-      value: 57.7,
+      value: 58,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-11-03",
-      asOf: '2026-11-03',
+        "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-hydrogen': [
+    {
+      value: 54,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-hydrogen-high': [
+    {
+      value: 51,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-12-01",
+      asOf: '2026-12-01',
+    },
+  ],
+  'gemini-4-hydrogen-low': [
+    {
+      value: 27,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-hydrogen-medium': [
+    {
+      value: 41,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-neon': [
+    {
+      value: 62,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-neon-high': [
+    {
+      value: 60,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-neon-low': [
+    {
+      value: 44,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemini-4-neon-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gemini-4-neon-medium': [
+    {
+      value: 55,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gemini-4-neon-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemma-3-1b': [
@@ -2956,6 +3149,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'gemma-4-12b', fetched 2026-09-11",
       asOf: '2026-09-11',
     },
+    {
+      value: 3,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemma-4-12b', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
   ],
   'gemma-4-12b-non-reasoning': [
     {
@@ -2986,6 +3185,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'gemma-4-26b-a4b', fetched 2026-09-11",
       asOf: '2026-09-11',
     },
+    {
+      value: 4,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemma-4-26b-a4b', fetched 2026-12-01",
+      asOf: '2026-12-01',
+    },
   ],
   'gemma-4-26b-a4b-non-reasoning': [
     {
@@ -3015,6 +3220,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'gemma-4-31b', fetched 2026-10-06",
       asOf: '2026-10-06',
+    },
+    {
+      value: 4,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemma-4-31b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gemma-4-31b-non-reasoning': [
@@ -3329,10 +3540,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 31.7,
+      value: 32,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'glm-5-3-flash': [
@@ -3349,10 +3560,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 27.8,
+      value: 28,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'glm-5-3-low': [
@@ -3363,10 +3574,34 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 23.1,
+      value: 23,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'glm-5-3-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'glm-5-3-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'glm-5-4': [
+    {
+      value: 42,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'glm-5-4', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'glm-5-4-high': [
+    {
+      value: 36,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'glm-5-4-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'glm-5-4-low': [
+    {
+      value: 31,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'glm-5-4-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'glm-5-non-reasoning': [
@@ -3439,6 +3674,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'gemma-4-e4b', fetched 2026-09-11",
       asOf: '2026-09-11',
+    },
+    {
+      value: 5,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gemma-4-e4b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-35-turbo': [
@@ -4188,6 +4429,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'gpt-5-6-terra', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 32,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'gpt-5-6-terra-high': [
     {
@@ -4454,6 +4701,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'gpt-5-6-luna', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 24,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-5-6-luna', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'gpt-5.6-sol': [
     {
@@ -4482,10 +4735,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-30',
     },
     {
-      value: 54.5,
+      value: 55,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-sol-high': [
@@ -4497,10 +4750,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-30',
     },
     {
-      value: 50.2,
+      value: 50,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-sol-low': [
@@ -4512,10 +4765,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-30',
     },
     {
-      value: 34.5,
+      value: 35,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-sol-medium': [
@@ -4527,10 +4780,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-30',
     },
     {
-      value: 46.1,
+      value: 46,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-sol-xhigh': [
@@ -4542,10 +4795,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-30',
     },
     {
-      value: 52.3,
+      value: 52,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-terra': [
@@ -4558,8 +4811,8 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
     {
       value: 51,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-terra-high': [
@@ -4571,10 +4824,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-27',
     },
     {
-      value: 42.3,
+      value: 43,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-terra-low': [
@@ -4585,10 +4838,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-27',
     },
     {
-      value: 29.2,
+      value: 29,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-terra-medium': [
@@ -4600,11 +4853,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-27',
     },
     {
-      value: 38.1,
+      value: 38,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-terra-non-reasoning': [
@@ -4616,11 +4869,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-27',
     },
     {
-      value: 30.4,
+      value: 30,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'gpt-6-1-terra-non-reasoning', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'gpt-6-1-terra-non-reasoning', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-1-terra-xhigh': [
@@ -4634,8 +4887,139 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
     {
       value: 45,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-astra': [
+    {
+      value: 62,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-astra-high': [
+    {
+      value: 60,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-astra-low': [
+    {
+      value: 46,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-astra-medium': [
+    {
+      value: 57,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gpt-6-2-astra-medium', fetched 2026-11-24",
+      asOf: '2026-11-24',
+    },
+  ],
+  'gpt-6-2-astra-xhigh': [
+    {
+      value: 62,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-sol': [
+    {
+      value: 57,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-sol-high': [
+    {
+      value: 55,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-sol-low': [
+    {
+      value: 41,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-sol-medium': [
+    {
+      value: 52,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-2-sol-xhigh': [
+    {
+      value: 56,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'gpt-6-3-astra': [
+    {
+      value: 64,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'gpt-6-3-astra-high': [
+    {
+      value: 61,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-high', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'gpt-6-3-astra-low': [
+    {
+      value: 43,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-low', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'gpt-6-3-astra-medium': [
+    {
+      value: 57,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gpt-6-3-astra-medium', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'gpt-6-3-astra-persistent': [
+    {
+      value: 63,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'gpt-6-3-astra-persistent', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'gpt-6-3-astra-xhigh': [
+    {
+      value: 62,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-xhigh', fetched 2026-12-15",
+      asOf: '2026-12-15',
     },
   ],
   'gpt-6-astra': [
@@ -4646,10 +5030,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 56.9,
+      value: 57,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-astra', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-astra', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-astra-high': [
@@ -4660,10 +5044,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 54.8,
+      value: 55,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-astra-low': [
@@ -4676,8 +5060,8 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
     {
       value: 43,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-astra-medium': [
@@ -4689,10 +5073,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 51.5,
+      value: 52,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-astra-non-reasoning': [
@@ -4712,10 +5096,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 55.3,
+      value: 55,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-luna': [
@@ -4726,10 +5110,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 27.8,
+      value: 28,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-luna', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-luna', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-luna-high': [
@@ -4740,10 +5124,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 21.4,
+      value: 21,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-luna-low': [
@@ -4754,10 +5138,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 9.7,
+      value: 10,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-luna-medium': [
@@ -4768,10 +5152,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 18.3,
+      value: 18,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-luna-non-reasoning': [
@@ -4783,11 +5167,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 9.4,
+      value: 9,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'gpt-6-luna-non-reasoning', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'gpt-6-luna-non-reasoning', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-luna-xhigh': [
@@ -4798,10 +5182,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 23.3,
+      value: 23,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-xhigh', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-luna-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-sol': [
@@ -4810,6 +5194,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'gpt-6-sol', fetched 2026-10-06",
       asOf: '2026-10-06',
+    },
+    {
+      value: 44,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-6-sol-high': [
@@ -4865,6 +5255,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'gpt-oss-120b', fetched 2026-09-22",
       asOf: '2026-09-22',
+    },
+    {
+      value: 4,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'gpt-oss-120b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'gpt-oss-120b-low': [
@@ -5071,6 +5467,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'granite-4-2-30b', fetched 2026-10-13",
       asOf: '2026-10-13',
+    },
+    {
+      value: 5.5,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'granite-4-2-30b', fetched 2026-11-24",
+      asOf: '2026-11-24',
     },
   ],
   'granite-4-2-3b': [
@@ -5402,6 +5804,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'grok-4-6-xhigh', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 31,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'grok-4-6-xhigh', fetched 2026-11-10",
+      asOf: '2026-11-10',
+    },
   ],
   'grok-4-7': [
     {
@@ -5411,10 +5819,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 35.3,
+      value: 35,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'grok-4-7-high': [
@@ -5427,8 +5835,8 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
     {
       value: 35,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'grok-4-7-high', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'grok-4-7-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'grok-4-7-low': [
@@ -5439,10 +5847,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 30.9,
+      value: 31,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'grok-4-7-low', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'grok-4-7-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'grok-4-fast': [
@@ -5699,10 +6107,34 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 12.5,
+      value: 13,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'inkling', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'inkling', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'inkling-2-mini': [
+    {
+      value: 20,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'inkling-2-mini', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'inkling-2-small': [
+    {
+      value: 31,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'inkling-high': [
+    {
+      value: 11,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'inkling-high', fetched 2026-11-24",
+      asOf: '2026-11-24',
     },
   ],
   'inkling-small': [
@@ -5719,10 +6151,18 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 12.9,
+      value: 13,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'inkling-small', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'inkling-small', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'inkling-small-high': [
+    {
+      value: 10,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'inkling-small-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'intellect-3': [
@@ -5839,6 +6279,14 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'joyai-vl': [
+    {
+      value: 28,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'jt-35b-flash': [
     {
       value: 29,
@@ -5867,6 +6315,13 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source:
         "Artificial Analysis API (index v4.3), model 'jt-4-1-flash-236b-a21b', fetched 2026-10-06",
       asOf: '2026-10-06',
+    },
+    {
+      value: 19,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'jt-4-1-flash-236b-a21b', fetched 2026-11-17",
+      asOf: '2026-11-17',
     },
   ],
   'jt-4-1-flash-236b-a21b-non-reasoning': [
@@ -5906,6 +6361,14 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'k-exaone-2-0': [
+    {
+      value: 8,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'k-exaone-2-0', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'k-exaone-2-0-0803': [
     {
       value: 31,
@@ -5918,6 +6381,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'k-exaone-2-0-0803', fetched 2026-09-11",
       asOf: '2026-09-11',
+    },
+    {
+      value: 7.6,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'k-exaone-2-0-0803', fetched 2026-11-10",
+      asOf: '2026-11-10',
     },
   ],
   'k-exaone-non-reasoning': [
@@ -5967,6 +6436,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'k2-horizon-0-9b', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 3,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'k2-horizon-0-9b', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'k2-horizon-3-7b': [
     {
@@ -5974,6 +6449,20 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'k2-horizon-3-7b', fetched 2026-09-22",
       asOf: '2026-09-22',
+    },
+    {
+      value: 8,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'k2-horizon-3-7b', fetched 2026-11-24",
+      asOf: '2026-11-24',
+    },
+  ],
+  'k2-horizon-32b': [
+    {
+      value: 14,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'k2-horizon-32b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'k2-horizon-375b-a23b': [
@@ -5985,11 +6474,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 17.8,
+      value: 18,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'k2-horizon-375b-a23b', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'k2-horizon-375b-a23b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'k2-horizon-7b': [
@@ -5999,6 +6488,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'k2-horizon-7b', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 11,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'k2-horizon-7b', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'k2-horizon-mova-36b-a4b': [
     {
@@ -6007,6 +6502,13 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source:
         "Artificial Analysis API (index v4.3), model 'k2-horizon-mova-36b-a4b', fetched 2026-09-22",
       asOf: '2026-09-22',
+    },
+    {
+      value: 14,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'k2-horizon-mova-36b-a4b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'k2-mova-36b-mid5': [
@@ -6219,10 +6721,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-27',
     },
     {
-      value: 46,
+      value: 47,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'kimi-k3-low': [
@@ -6239,10 +6741,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 17.4,
+      value: 17,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'kimi-k3-low', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'kimi-k3-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'kimi-linear-48b-a3b-instruct': [
@@ -6405,6 +6907,22 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'lfm3-1-7b': [
+    {
+      value: 6,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'lfm3-1-7b', fetched 2026-11-24",
+      asOf: '2026-11-24',
+    },
+  ],
+  'lfm3-vl-2b': [
+    {
+      value: 2,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'lfm3-vl-2b', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'ling-1t': [
     {
       value: 12.7,
@@ -6499,6 +7017,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'ling-3-1-flash', fetched 2026-10-06",
       asOf: '2026-10-06',
     },
+    {
+      value: 30,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'ling-3-1-flash-1019': [
     {
@@ -6509,10 +7033,26 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-27',
     },
     {
-      value: 29.5,
+      value: 29.6,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'ling-3-1-flash-1019', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'ling-3-1-flash-1019', fetched 2026-11-10",
+      asOf: '2026-11-10',
+    },
+  ],
+  'ling-3-2-air': [
+    {
+      value: 23,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'ling-3-2-air', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'ling-3-2-flash': [
+    {
+      value: 33,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'ling-3-2-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'ling-flash-2-0': [
@@ -7041,6 +7581,14 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'midm-k-3-0-pro': [
+    {
+      value: 11,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'midm-k-3-0-pro', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'mimo-v2-0206': [
     {
       value: 34,
@@ -7107,10 +7655,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 26.7,
+      value: 27,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'mimo-v2-6-pro': [
@@ -7121,10 +7669,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 29.9,
+      value: 30,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'mimo-v2-6-pro', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'mimo-v2-6-pro', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'mimo-v2-flash': [
@@ -7211,6 +7759,14 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'minicpm-v4-6-1-3b', fetched 2026-09-11",
       asOf: '2026-09-11',
+    },
+  ],
+  'minicpm5-15b-a2-5b': [
+    {
+      value: 11,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'minicpm5-15b-a2-5b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'minicpm5-1b': [
@@ -7344,10 +7900,50 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-20',
     },
     {
-      value: 28.9,
+      value: 29,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'minimax-m3-1-flash', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'minimax-m3-1-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'minimax-m4': [
+    {
+      value: 47,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'minimax-m4', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'minimax-m4-high': [
+    {
+      value: 40,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'minimax-m4-high', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'minimax-m4-low': [
+    {
+      value: 40,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'minimax-m4-low', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'minimax-m4-medium': [
+    {
+      value: 41,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'minimax-m4-medium', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'minimax-m4-xhigh': [
+    {
+      value: 42,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'minimax-m4-xhigh', fetched 2026-12-15",
+      asOf: '2026-12-15',
     },
   ],
   'ministral-3-14b': [
@@ -7492,26 +8088,26 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
     {
       value: 26,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'mistral-large-4', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'mistral-large-4', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'mistral-large-4-medium': [
     {
-      value: 23.1,
+      value: 23,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'mistral-large-4-medium', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'mistral-large-4-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'mistral-large-4-preview': [
     {
-      value: 25.3,
+      value: 25,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'mistral-medium': [
@@ -7572,6 +8168,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source:
         "Artificial Analysis API (index v4.3), model 'mistral-medium-3-5', fetched 2026-09-22",
       asOf: '2026-09-22',
+    },
+    {
+      value: 5,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'mistral-medium-3-5', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'mistral-saba': [
@@ -7646,10 +8248,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 4.3,
+      value: 4,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'mistral-small-4', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'mistral-small-4', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'mistral-small-4-non-reasoning': [
@@ -7803,6 +8405,30 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'muse-ember': [
+    {
+      value: 36,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'muse-ember-1-1': [
+    {
+      value: 41,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'muse-ember-1-1', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'muse-ember-xhigh': [
+    {
+      value: 34,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'muse-glimmer': [
     {
       value: 35.1,
@@ -7817,10 +8443,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 6.3,
+      value: 6,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'muse-glimmer', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'muse-glimmer', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'muse-spark': [
@@ -7873,10 +8499,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 36.4,
+      value: 37,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'muse-spark-1-3', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'muse-spark-1-3', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'muse-spark-1-3-xhigh': [
@@ -7896,10 +8522,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-20',
     },
     {
-      value: 24.7,
+      value: 25,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'muse-spark-open', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'muse-spark-open', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'muse-wonder': [
@@ -7910,10 +8536,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-13',
     },
     {
-      value: 43.3,
+      value: 44,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'muse-wonder-full': [
@@ -7924,10 +8550,18 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-13',
     },
     {
-      value: 49.7,
+      value: 50,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'muse-wonder-high': [
+    {
+      value: 41,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'muse-wonder-high', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'nanbeige4-1-3b': [
@@ -7946,10 +8580,18 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
   ],
   'nanbeige4-3-33b': [
     {
-      value: 20.4,
+      value: 20,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'nanbeige4-3-33b', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'nanbeige4-3-33b', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'nanbeige4-3-3b': [
+    {
+      value: 15,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'nanbeige4-3-3b', fetched 2026-12-15",
+      asOf: '2026-12-15',
     },
   ],
   'nemotron-3-5-bolt-74b-a9b': [
@@ -7977,11 +8619,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 5.5,
+      value: 6,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'nemotron-3-5-lightning', fetched 2026-11-03",
-      asOf: '2026-11-03',
+        "Artificial Analysis API (index v5), model 'nemotron-3-5-lightning', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'nemotron-3-5-super-vl': [
@@ -7993,11 +8635,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-20',
     },
     {
-      value: 13.6,
+      value: 14,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'nemotron-3-5-super-vl', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'nemotron-3-5-super-vl', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'nemotron-3-nano-omni-30b-a3b': [
@@ -8046,6 +8688,15 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'nex-n3-flash-preview': [
+    {
+      value: 30,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'nex-n3-flash-preview', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
   'north-mini-code': [
     {
       value: 20.2,
@@ -8058,6 +8709,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       indexVersion: 'v4.3',
       source: "Artificial Analysis API (index v4.3), model 'north-mini-code', fetched 2026-09-22",
       asOf: '2026-09-22',
+    },
+    {
+      value: 3,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'north-mini-code', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'nova-2-0-lite': [
@@ -8318,11 +8975,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-06',
     },
     {
-      value: 1.8,
+      value: 2,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-nano-4b', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-nano-4b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'nvidia-nemotron-3-super-120b-a12b': [
@@ -8357,11 +9014,11 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 11.8,
+      value: 12,
       indexVersion: 'v5',
       source:
-        "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-ultra-550b-a55b', fetched 2026-10-29",
-      asOf: '2026-10-29',
+        "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-ultra-550b-a55b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'nvidia-nemotron-nano-12b-v2-vl': [
@@ -8742,6 +9399,14 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source:
         "Artificial Analysis API (index v4.3), model 'pixtral-large-2411', fetched 2026-09-11",
       asOf: '2026-09-11',
+    },
+  ],
+  'quasar-1-2-358b': [
+    {
+      value: 23,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'quasar-1-2-358b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'quasar-438b': [
@@ -9634,10 +10299,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 20.1,
+      value: 20,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'qwen3-8-27b', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'qwen3-8-27b', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'qwen3-8-27b-low': [
@@ -9654,10 +10319,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 15.7,
+      value: 16,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-low', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-low', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'qwen3-8-27b-medium': [
@@ -9676,10 +10341,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 17.5,
+      value: 18,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-medium', fetched 2026-11-03",
-      asOf: '2026-11-03',
+      source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-medium', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'qwen3-8-27b-non-reasoning': [
@@ -9720,6 +10385,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
         "Artificial Analysis API (index v4.3), model 'qwen3-8-flash-next', fetched 2026-09-22",
       asOf: '2026-09-22',
     },
+    {
+      value: 28,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   'qwen3-8-max': [
     {
@@ -9735,10 +10406,10 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 33.6,
+      value: 34,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'qwen3-8-max', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'qwen3-8-max', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'qwen3-8-max-0803': [
@@ -10109,6 +10780,47 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'qwen4-35b-a3b': [
+    {
+      value: 25,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'qwen4-35b-a3b-high': [
+    {
+      value: 23,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-high', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'qwen4-35b-a3b-low': [
+    {
+      value: 23,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-low', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'qwen4-35b-a3b-non-reasoning': [
+    {
+      value: 14,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-non-reasoning', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
+  'qwen4-max': [
+    {
+      value: 43,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
   'qwq-32b': [
     {
       value: 13.4,
@@ -10145,10 +10857,19 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-10-20',
     },
     {
-      value: 17.7,
+      value: 18,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'reflection-beam', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'reflection-beam', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'reflection-beam-2-0-pre-rl-checkpoint': [
+    {
+      value: 31,
+      indexVersion: 'v5',
+      source:
+        "Artificial Analysis API (index v5), model 'reflection-beam-2-0-pre-rl-checkpoint', fetched 2026-12-15",
+      asOf: '2026-12-15',
     },
   ],
   'reka-flash': [
@@ -10295,6 +11016,14 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-11',
     },
   ],
+  'solar-mini-4-5': [
+    {
+      value: 24,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'solar-mini-4-5', fetched 2026-12-15",
+      asOf: '2026-12-15',
+    },
+  ],
   'solar-mini4': [
     {
       value: 24.1,
@@ -10422,6 +11151,12 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       source: "Artificial Analysis API (index v4.3), model 'solar-pro4', fetched 2026-10-20",
       asOf: '2026-10-20',
     },
+    {
+      value: 14,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'solar-pro4', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
   ],
   sonar: [
     {
@@ -10547,10 +11282,34 @@ export const MODEL_INTELLECT_RAW: Record<string, IntellectMeasurement[]> = {
       asOf: '2026-09-22',
     },
     {
-      value: 28.5,
+      value: 40,
       indexVersion: 'v5',
-      source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-10-29",
-      asOf: '2026-10-29',
+      source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'step-5-preview': [
+    {
+      value: 29,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'step-5-preview', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'tencent-hy4': [
+    {
+      value: 35,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'tencent-hy4', fetched 2026-12-08",
+      asOf: '2026-12-08',
+    },
+  ],
+  'tencent-hy4-flash': [
+    {
+      value: 24,
+      indexVersion: 'v5',
+      source: "Artificial Analysis API (index v5), model 'tencent-hy4-flash', fetched 2026-12-08",
+      asOf: '2026-12-08',
     },
   ],
   'tiny-aya-global': [

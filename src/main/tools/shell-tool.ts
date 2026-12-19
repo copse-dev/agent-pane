@@ -1,17 +1,26 @@
-import { runShellOnce, type ShellRunResult } from '../services/exec/foreground-shell-process.ts'
-import { homedir } from 'node:os'
+import {
+  runShellOnce,
+  type ShellRunResult,
+  type ShellYieldOptions,
+} from '../services/exec/foreground-shell-process.ts'
+import type { AutoApprovalTier } from '@shared/auto-approval.ts'
+import { homedir, tmpdir } from 'node:os'
 import { z } from 'zod'
 import { defineTool } from '@shared/types'
-import { errorMessage } from '@shared/errors.ts'
 import { currentAgentRoots, getAgentExecutionRoot } from '../services/execution-root.ts'
-import { isThreadCheckoutDeferred } from '../services/thread-execution-context.ts'
+import {
+  getThreadExecutionContext,
+  isThreadCheckoutDeferred,
+} from '../services/thread-execution-context.ts'
 import { REQUEST_WRITE_ACCESS_TOOL } from '@shared/tools/readonly-tools.ts'
 import {
   isProjectSandboxEnabled,
   sandboxViolationCountForCommand,
+  sandboxViolationsAreNetworkOnlyForCommand,
 } from '../project-sandbox/index.ts'
-import { spawnRunsOnSshTarget } from '../project-sandbox/spawn.ts'
 import {
+  guardedYoloContainsFirst,
+  guardedYoloContainsShellCommand,
   shellReadGrantTargets,
   shellRunsOutsideSandbox,
 } from '../services/security/command-routing-config.ts'
@@ -28,6 +37,7 @@ import {
   SANDBOX_DENIAL_RETRY_NOTE,
   sandboxDenialRetryClassification,
   sandboxForwardEscalationMaySkipApproval,
+  sandboxRetryEvidence,
   sandboxRetryMaySkipApproval,
 } from '../services/security/sandbox-denial-signatures.ts'
 import {
@@ -35,13 +45,19 @@ import {
   recordApprovedDeniedOperation,
 } from '../services/security/denied-operations.ts'
 import {
+  consumeScopedNetworkApproval,
   promptExpectedSandboxBlock,
   promptUnsandboxedShell,
+  scopedNetworkRunFor,
 } from '../services/security/permission-gate.ts'
+import type { ScopedNetworkPlan } from '../services/security/network-scoped-shell.ts'
+import { resolveProgramOutsideRoots } from '../services/security/program-resolution.ts'
+import { resolveGitHubApiToken } from '../services/github/backend/github-token.ts'
 import {
   shellExpectedBlockEscalation,
   shellSandboxFailureShouldOfferUnsandboxedRetry,
 } from '../services/security/permission-policy.ts'
+import { reliesOnStandingReadRoots } from '../services/security/shell-scope.ts'
 import { envForRendererChildProcess } from '../services/exec/child-process-env.ts'
 import {
   isSigpipeOnlyFailure,
@@ -53,23 +69,28 @@ import {
   isActiveSshWorkspace,
   resolveSshExecutionTargetForCwd,
 } from '../services/ssh-workspace/execution-target.ts'
-import { getSetting } from '../services/storage/settings.ts'
-import { detectPackageInstall, wrapWithPackageFirewall } from '../services/security/safe-install.ts'
-import {
-  packageFirewallLauncher,
-  type PackageFirewallLauncher,
-} from '../services/security/package-firewall-launcher.ts'
+import { packageFirewallLauncher } from '../services/security/package-firewall-launcher.ts'
+import { prepareShellCommand } from '../services/exec/prepare-shell-command.ts'
 import { stripTerminalControlSequences } from '../services/exec/subprocess-output-cap.ts'
 import { adoptWorktreeChangesSince, captureWorktreeBaseline } from '../services/diff-queue.ts'
 import { beginWorktreeWriter } from '../services/worktree-writers.ts'
 import { emitShellOutput } from '../services/exec/shell-output-context.ts'
-import { getActiveRunThread } from '../services/thread-models.ts'
+import { getActiveRunThread, getActiveRunTurnTreeId } from '../services/thread-models.ts'
 import { currentRunUsesGuardedYolo } from '../services/security/guarded-yolo.ts'
 import { currentRunIsUnattendedContainer } from '../services/security/unattended-run.ts'
 import { recordDecision } from '../services/security/decision-log-store.ts'
 import { SHELL_DECISION_SUBJECT } from '@shared/threads/decision-log.ts'
 import { recordCreatedPullRequest } from '../services/worktree-parking.ts'
 import { worktreePreparationShellEnvironment } from '../services/worktree-preparation.ts'
+import { BACKGROUND_TASKS_PLUGIN_ID } from '@copse/agent/plugins/background-tasks-plugin.ts'
+import { getDefaultPluginRegistry } from '@copse/agent/plugins/default-plugin-registry.ts'
+import { hasBackgroundProcessSupervisor } from '../services/exec/supervised-background-process.ts'
+import { isBackgroundExitObserved } from '../services/exec/background-process.ts'
+import {
+  requestBackgroundCompletionWake,
+  resolveBackgroundCompletionWakeHandler,
+} from '../services/exec/background-completion-wake.ts'
+import { resolveToolPermission } from '../services/security/tool-permissions.ts'
 
 /** Shortest foreground timeout a caller may request. */
 export const RUN_SHELL_MIN_TIMEOUT_MS = 1_000
@@ -89,6 +110,56 @@ const RUN_SHELL_TIMEOUT_TOO_LARGE =
   `timeout_ms may not exceed ${String(RUN_SHELL_MAX_TIMEOUT_MS)}ms (` +
   `${String(RUN_SHELL_MAX_TIMEOUT_MS / 60_000)} minutes). For dev servers, watchers, or ` +
   `intentionally unbounded work, use run_background instead of a longer foreground timeout.`
+
+function prepareShellYield(
+  yieldAfterMs: number | undefined,
+  timeoutMs: number,
+): ShellYieldOptions | string | undefined {
+  if (yieldAfterMs === undefined) return undefined
+  if (yieldAfterMs >= timeoutMs) return 'yield_after_ms must be less than timeout_ms.'
+  if (!getDefaultPluginRegistry().isEnabled(BACKGROUND_TASKS_PLUGIN_ID)) {
+    return 'Background tasks are disabled. Enable them in Settings before requesting a foreground yield.'
+  }
+  const backgroundPolicy = resolveToolPermission('run_background')?.policy
+  if (backgroundPolicy === 'ask' || backgroundPolicy === 'block') {
+    return 'Foreground yielding cannot bypass the explicit background-task permission setting. Use an ordinary foreground call or the background tool with its required approval; the command was not started.'
+  }
+  if (!hasBackgroundProcessSupervisor()) {
+    return 'Background task supervision is unavailable; the command was not started.'
+  }
+  const owner = getThreadExecutionContext()
+  const turnTreeId = getActiveRunTurnTreeId()
+  const wakeHandler = resolveBackgroundCompletionWakeHandler()
+  if (!owner || getActiveRunThread() !== owner.threadId || !turnTreeId || !wakeHandler) {
+    return 'A foreground yield requires an active owning turn and its completion handler; the command was not started.'
+  }
+  return {
+    yieldAfterMs,
+    onCompletion: async ({ info: completed }): Promise<void> => {
+      await requestBackgroundCompletionWake(
+        {
+          operationId: completed.id,
+          owner,
+          turnTreeId,
+          exitCode: completed.exitCode,
+          timedOut: completed.timedOut,
+          alreadyObserved: () => isBackgroundExitObserved(completed.id, owner),
+        },
+        wakeHandler,
+      )
+    },
+  }
+}
+
+/** Approvals and workspace preparation can outlast the background settings they read. */
+function revalidateShellYield(
+  options: ShellYieldOptions | undefined,
+  timeoutMs: number,
+): ShellYieldOptions | undefined {
+  const refreshed = prepareShellYield(options?.yieldAfterMs, timeoutMs)
+  if (typeof refreshed === 'string') throw new Error(refreshed)
+  return refreshed
+}
 
 /**
  * Record which predicate withheld an unsandboxed retry from a failure that named
@@ -117,8 +188,24 @@ interface UnsandboxedRetryResult {
 
 interface UnsandboxedRetryOptions {
   readonly guardedYolo: boolean
+  /**
+   * Guarded YOLO's contain-first setting is on for this thread: a retry outside
+   * the sandbox always asks, whatever the evidence.
+   */
+  readonly containFirst: boolean
+  /**
+   * Contain-first moved this command, which would otherwise have run outside,
+   * into the sandbox. Any block the sandbox reports is then a real one worth
+   * asking about, whatever the static verdict says about the command.
+   */
+  readonly containedByContainFirst: boolean
   readonly unattendedContainer: boolean
-  readonly readGrantApplied: boolean
+  /**
+   * The run was contained only because its outside paths sit under standing
+   * read roots (`reliesOnStandingReadRoots`). Its retry is never answered
+   * without the user, Guarded YOLO's runner-evidence path included.
+   */
+  readonly standingReadRootRun: boolean
   readonly outsideRootPath: string | null
   /** Whether the failed attempt itself was already run outside the project sandbox. */
   readonly ranOutsideSandbox: boolean
@@ -147,10 +234,14 @@ async function maybeRetryUnsandboxed(
   env: NodeJS.ProcessEnv,
   options: UnsandboxedRetryOptions,
   onDetach: () => () => Promise<void>,
+  yieldOptions?: ShellYieldOptions,
 ): Promise<UnsandboxedRetryResult | 'declined' | null> {
   const { rawCommand, executedCommand } = commandText
   if (!isProjectSandboxEnabled()) return null
-  if (!shellSandboxFailureShouldOfferUnsandboxedRetry(rawCommand, cwd, options.ranOutsideSandbox)) {
+  if (
+    !options.containedByContainFirst &&
+    !shellSandboxFailureShouldOfferUnsandboxedRetry(rawCommand, cwd, options.ranOutsideSandbox)
+  ) {
     if (options.outsideRootPath !== null && !options.ranOutsideSandbox) {
       recordRetryWithheld(RETRY_WITHHELD_REASONS.notEligible)
     }
@@ -184,12 +275,40 @@ async function maybeRetryUnsandboxed(
     }
     return null
   }
-  const evidence = runnerDetection.likely ? 'runner' : 'signature'
+  const evidence = sandboxRetryEvidence({
+    likely: runnerDetection.likely,
+    spawnFailed: result.spawnFailed ?? false,
+  })
+  const READ_TIER: AutoApprovalTier = 'read'
+  // Command-shape auto-approval judges what the command looks like, not what
+  // the sandbox refused it. A network denial of a read-tier shape (`git fetch
+  // origin`) is the reach that shape is rated for, so only the read tier may
+  // answer it: a local-write shape (`git commit`) runs repository hooks the
+  // sandbox was containing. A refused write always asks, at any tier: outside
+  // the sandbox nothing would contain it.
+  const networkOnlyViolation =
+    evidence === 'violation' &&
+    (result.sandboxViolationsNetworkOnly ??
+      sandboxViolationsAreNetworkOnlyForCommand(executedCommand))
   const approved =
-    sandboxRetryMaySkipApproval(evidence, options.guardedYolo, options.unattendedContainer) ||
+    (!options.standingReadRootRun &&
+      sandboxRetryMaySkipApproval(
+        evidence,
+        options.guardedYolo && !options.containFirst,
+        options.unattendedContainer,
+      )) ||
     (await promptUnsandboxedShell(rawCommand, detection.reasons, signal, {
-      readGrantApplied: options.readGrantApplied,
-      requireInteractiveApproval: evidence === 'signature',
+      // Contain-first promises a person answers every escape, and so does a run
+      // contained only by standing read roots: the auto-approval level and a
+      // replay lease do not answer either.
+      requireInteractiveApproval:
+        options.containFirst ||
+        options.standingReadRootRun ||
+        evidence === 'signature' ||
+        (evidence === 'violation' && !networkOnlyViolation),
+      ...(evidence === 'violation' && !options.containFirst && !options.standingReadRootRun
+        ? { autoApproveUpToTier: READ_TIER }
+        : {}),
     }))
   if (signatureMatch) {
     // The output signature is forgeable. It becomes useful cache evidence only
@@ -214,59 +333,26 @@ async function maybeRetryUnsandboxed(
     env,
     [],
     onDetach,
+    false,
+    revalidateShellYield(yieldOptions, timeout_ms),
   )
   return { result: retryResult, retryNote: signatureMatch ? SANDBOX_DENIAL_RETRY_NOTE : null }
 }
 
-const SHELL_INVOCATION =
-  process.platform === 'win32' ? { path: 'cmd', cArg: '/c' } : { path: '/bin/sh', cArg: '-c' }
-
-const winQuote = (value: string): string => `"${value.replace(/"/g, '""')}"`
-
-type PreparedCommand =
-  | { command: string; env: NodeJS.ProcessEnv; banner: string }
-  | { refused: string }
-
 /**
- * When a command performs a package install, run the whole command behind the
- * package firewall so every package manager it invokes is proxied and listed
- * malicious packages are refused. JS managers additionally get
- * `npm_config_ignore_scripts` to block install lifecycle scripts, which the
- * banner states. Download checks are not announced: a refusal speaks for
- * itself. Non-install commands pass through untouched. A command bound for an
- * SSH workspace runs on the remote host, where this machine's proxy cannot
- * reach, so it is left unwrapped.
+ * Whether every program a network plan names resolves to the same file on the
+ * child's PATH as on main's, the PATH the plan was checked against.
  */
-function prepareCommand(command: string, cwd: string): PreparedCommand {
-  const baseEnv = process.env
-  if (!getSetting<boolean>('safeInstallEnabled', true)) {
-    return { command, env: baseEnv, banner: '' }
-  }
-
-  const detection = detectPackageInstall(command)
-  if (!detection.isInstall) return { command, env: baseEnv, banner: '' }
-
-  const env: NodeJS.ProcessEnv = detection.jsManager
-    ? { ...baseEnv, npm_config_ignore_scripts: 'true' }
-    : baseEnv
-  const banner = detection.jsManager
-    ? '[safe-install] install scripts disabled (npm_config_ignore_scripts)\n'
-    : ''
-  if (banner) emitShellOutput(banner)
-  if (spawnRunsOnSshTarget(cwd)) return { command, env, banner }
-
-  let launcher: PackageFirewallLauncher
-  try {
-    launcher = packageFirewallLauncher()
-  } catch (error) {
-    return { refused: `Package install cancelled: ${errorMessage(error)}.` }
-  }
-  const quote = process.platform === 'win32' ? winQuote : undefined
-  return {
-    command: wrapWithPackageFirewall(command, SHELL_INVOCATION, launcher, quote),
-    env,
-    banner,
-  }
+function scopedProgramsResolveAlike(
+  plan: ScopedNetworkPlan,
+  childPath: string | undefined,
+  cwd: string,
+): boolean {
+  const roots = [cwd, tmpdir(), '/tmp']
+  return plan.programs.every((program) => {
+    const main = resolveProgramOutsideRoots(program, process.env['PATH'] ?? '', roots)
+    return main !== null && main === resolveProgramOutsideRoots(program, childPath ?? '', roots)
+  })
 }
 
 function formatShellSuccess(result: ShellRunResult): string {
@@ -290,6 +376,7 @@ export const runShellTool = defineTool({
     'Run a shell command for tests, builds, installs, and other tasks not covered by a dedicated tool — not for reading files or searching code (use read_file/search tools or explore). Commands run in the working directory named in your system prompt, which is also the only directory the sandbox lets them reach; do not `cd` to an absolute path you inferred, and prefer paths relative to that directory. In worktree mode it is the checkout for this thread rather than the main clone — the same files by a different path. Prefer dedicated tools over shell for GitHub/CI (`gh_pr_*`, `gh_run_*`, `get_ci_status`, `get_ci_failure_logs`) and for git status/diff/log/show/commit (`git_*`). Never drive `gh` or network `git fetch`/`push`/`pull` through run_shell when those tools exist. Do not use `git reset --hard` or `git clean -fd` for routine branch setup. ' +
     'Output is streamed to the conversation. ' +
     'Commands contained within the sandbox auto-run; network or outside-workspace access (e.g. gh, curl, git push) prompts for approval and runs outside the sandbox when the macOS project sandbox is active. ' +
+    'Exception: `git fetch`/`ls-remote`/`push` to a configured remote, `git clone` from github.com or a configured remote host, and `gh` read commands, when auto-approved, run inside the sandbox with network to their own host only, with no prompt; expects_sandbox_block is not needed for them. `git pull` is not one of them: run `git fetch` and merge locally instead. ' +
     'If a sandbox-contained command fails because the sandbox blocks filesystem/process access (e.g. Playwright), the user may approve running it once outside the sandbox. ' +
     'A sandbox-contained failure recognized as one of a known set of sandbox denials (e.g. gh reading its own config, a package install unable to download from inside the sandbox) may be retried once with elevation, subject to the same approval as expects_sandbox_block; the result is prefixed with a one-line note when that happens, and the denial is remembered for that specific operation for the rest of this thread — a denied `git fetch` never implies `git push` or anything else is blocked too. ' +
     'If you already expect a command to need the network or files outside the workspace (e.g. gh, cloud CLIs), set expects_sandbox_block so the user is asked up front instead of after a failed sandboxed attempt. ' +
@@ -297,6 +384,7 @@ export const runShellTool = defineTool({
     'Package-manager installs (npm/pnpm/yarn/pip/uv/cargo/npx) run with install lifecycle scripts disabled, and a download of a package on a known-malware list is refused with a 403. ' +
     'Versions published to the public npm, PyPI and crates.io registries in the last 48 hours are not offered to these installs: a version range resolves to an older version, and an exact pin to a newer one fails as not found. ' +
     'A foreground command may run up to 30 minutes (timeout_ms). Use run_background for dev servers and watchers, and for bounded work expected to leave you waiting (long builds, test suites, evals, data generation, migrations, and similar jobs); arm wake_on_completion and end the turn instead of polling. ' +
+    'For an already-authorized command that must use run_shell, set yield_after_ms to return a still-running task handle after a short foreground wait. The SAME process continues until timeout_ms; it is not restarted and no permission is widened. Its completion wakes this task once. Send a yielding call as the only tool in its response. End the turn after a running receipt, and wait for the result before dependent edits or success claims. ' +
     "Piping a command through `tail`/`head` normally masks the earlier command's exit code; run_shell enables pipefail so a failing pipeline is still reported as failed, while a producer that only stopped because `head` closed the pipe early still counts as success.",
   parameters: z.object({
     command: z.string().describe('Shell command to run'),
@@ -314,6 +402,15 @@ export const runShellTool = defineTool({
           `Use run_background for dev servers, watchers, and bounded work expected to leave you ` +
           `waiting (long builds, test suites, evals, data generation, or migrations).`,
       ),
+    yield_after_ms: z
+      .number()
+      .int()
+      .min(RUN_SHELL_MIN_TIMEOUT_MS)
+      .max(RUN_SHELL_MAX_TIMEOUT_MS)
+      .optional()
+      .describe(
+        'Optional foreground wait before transferring the same command to a supervised background task. Must be less than timeout_ms, which remains the total hard deadline. For a long bounded command use, for example, timeout_ms: 1800000 and yield_after_ms: 1000. Send this call alone. A still-running receipt is not success; end the turn and wait for the completion wake rather than polling or starting dependent work.',
+      ),
     expects_sandbox_block: z
       .boolean()
       .optional()
@@ -324,9 +421,11 @@ export const runShellTool = defineTool({
           'might reach outside the sandbox; fully local commands run sandboxed regardless of this flag.',
       ),
   }),
-  async execute({ command, timeout_ms, expects_sandbox_block }, signal) {
+  async execute({ command, timeout_ms, yield_after_ms, expects_sandbox_block }, signal) {
     const cwd = getAgentExecutionRoot()
     if (!cwd) return 'No workspace open.'
+    const yieldOptions = prepareShellYield(yield_after_ms, timeout_ms)
+    if (typeof yieldOptions === 'string') return yieldOptions
     // A deferred-worktree thread reads the user's own checkout. The registry
     // allocates a worktree before any command that could leave the sandbox, so
     // one reaching here is contained; it runs with the checkout read-only and
@@ -334,7 +433,7 @@ export const runShellTool = defineTool({
     // unsandboxed in that checkout.
     const readonlyCheckout = isThreadCheckoutDeferred()
 
-    const prepared = prepareCommand(command, cwd)
+    const prepared = prepareShellCommand(command, cwd, packageFirewallLauncher)
     if ('refused' in prepared) return prepared.refused
     const { command: finalCommand, env, banner } = prepared
     const withBanner = (output: string): string => (banner ? `${banner}\n${output}` : output)
@@ -369,6 +468,8 @@ export const runShellTool = defineTool({
     const unattendedContainer = currentRunIsUnattendedContainer(threadId)
     const agentRoots = currentAgentRoots()
     let outsideSandbox = shellRunsOutsideSandbox(command, agentRoots)
+    // Guarded YOLO's opt-in contain-first setting (`guardedYoloContainsFirst`).
+    const containFirst = guardedYoloContainsFirst(threadId)
 
     // Advisory only, and derived from the RAW model-authored command — the same
     // input the routing decision above reads, never the command's own output
@@ -407,6 +508,35 @@ export const runShellTool = defineTool({
       })
     }
 
+    // Per-command network scope (`network-scoped-shell.ts`): a recognised network
+    // shape the gate allowed runs contained in its own sandbox host, reaching only
+    // its own hosts, instead of asking to leave the sandbox. Decided from the RAW
+    // command by the same function the gate used. If the gate approved this
+    // command only because it would be scoped, it must never run outside the
+    // sandbox, even should the plan no longer hold here.
+    const gateApprovedScope = consumeScopedNetworkApproval(command, cwd)
+    let networkPlan =
+      !isRemote &&
+      sandboxEnabled &&
+      !guardedYolo &&
+      !unattendedContainer &&
+      !readonlyCheckout &&
+      readGrantTargets === null &&
+      resolveToolPermission('run_shell')?.policy !== 'ask'
+        ? scopedNetworkRunFor(command, cwd)
+        : null
+    if (networkPlan || gateApprovedScope) outsideSandbox = false
+
+    // Contain-first: an external command the user did not list as trusted
+    // starts inside the sandbox. The permission gate made the same call on the
+    // same RAW command, so its "runs inside" audit and this run agree. Only a
+    // block the sandbox reports below can take it outside, and that asks.
+    const containedByContainFirst =
+      outsideSandbox &&
+      !isRemote &&
+      guardedYoloContainsShellCommand(command, agentRoots, 'run_shell', threadId)
+    if (containedByContainFirst) outsideSandbox = false
+
     // A denial confirmed earlier THIS thread for the same operation (issue #1436
     // point 2) pulls the same escalation forward the agent's own
     // `expects_sandbox_block` hint would — so the second attempt at an
@@ -426,11 +556,24 @@ export const runShellTool = defineTool({
     // must still earn its escape from a runner-verified block, never this hint.
     // Analyze the same RAW command as the outsideSandbox decision above, so the
     // hint can never escalate a command whose real verdict is fully-contained.
-    let suppressUnsandboxedRetry = false
+    // A read-only grant never authorizes a host execution. A wrapper failure or
+    // sandbox denial under this overlay must not turn into an outside retry,
+    // including Guarded YOLO's runner-evidence auto-approval path.
+    let suppressUnsandboxedRetry = readGrantTargets !== null
     let skippedProbeViaCache = false
     if (readonlyCheckout) {
       suppressUnsandboxedRetry = true
-    } else if (!outsideSandbox && (expects_sandbox_block === true || cachedAdvice !== null)) {
+    } else if (
+      readGrantTargets === null &&
+      networkPlan === null &&
+      !gateApprovedScope &&
+      !outsideSandbox &&
+      // Contain-first asks only after a block the sandbox reports, so the
+      // agent's own hint does not pull an escape (or a prompt) forward. A
+      // denial remembered earlier in the thread was already approved by a
+      // person, and still asks again before it is reused.
+      ((expects_sandbox_block === true && !containFirst) || cachedAdvice !== null)
+    ) {
       const escalation = shellExpectedBlockEscalation(command, cwd, sandboxEnabled)
       if (escalation.eligible) {
         const reasons =
@@ -445,6 +588,8 @@ export const runShellTool = defineTool({
           (await promptExpectedSandboxBlock(command, reasons, signal, {
             source: cachedAdvice === null ? 'agent' : 'prior-denial',
             executionRoot: cwd,
+            // No replay lease answers it either under contain-first.
+            ...(containFirst ? { requireInteractiveApproval: true } : {}),
           }))
         ) {
           outsideSandbox = true
@@ -469,11 +614,29 @@ export const runShellTool = defineTool({
 
     // Strip LLM API keys (and other secrets) from the child env so a compromised
     // command — especially an unsandboxed retry with full network — cannot exfiltrate
-    // them (issue #108). prepareCommand's own additions (e.g. npm_config_ignore_scripts)
+    // them (issue #108). prepareShellCommand's additions (e.g. npm_config_ignore_scripts)
     // are preserved on top. Git-over-SSH askpass vars are merged so `sh -c "git push"`
     // can prompt for passphrases / host keys instead of failing in BatchMode.
     const gitSsh = leaseGitSshEnv(envForRendererChildProcess(env))
     const childEnv = worktreePreparationShellEnvironment(cwd, gitSsh.env)
+    // The plan resolved git/gh on main's PATH; the child's PATH must find the same.
+    if (networkPlan && !scopedProgramsResolveAlike(networkPlan, childEnv['PATH'], cwd)) {
+      networkPlan = null
+    }
+    const scopedNetwork = networkPlan
+      ? {
+          domains: networkPlan.domains,
+          git: {
+            githubToken: networkPlan.github ? await resolveGitHubApiToken('github.com') : null,
+            disableGitHooks: networkPlan.disableGitHooks,
+            hooksPath: networkPlan.hooksPath,
+            usesGh: networkPlan.programs.includes('gh'),
+            githubRepos: networkPlan.githubRepos,
+          },
+          freshGhConfig: networkPlan.programs.includes('gh'),
+          trustEvaluation: networkPlan.trustEvaluation,
+        }
+      : undefined
 
     // Bracket the run so any file this agent-triggered command changes (e.g. a
     // formatter rewriting a file Copse just edited) is adopted as Copse-owned —
@@ -504,7 +667,10 @@ export const runShellTool = defineTool({
       }
     }
     const backgroundResult = (id: string): string =>
-      `Command continues as background task ${id}. Inspect its output with run_background logs; do not rerun it.`
+      `Command is still running as background task ${id}; it has not completed. ` +
+      (yieldOptions
+        ? 'Completion wake is armed. End this turn now. Wait for completion before dependent work or success claims; do not poll or rerun the command.'
+        : 'Inspect its output with run_background logs; do not rerun it.')
     try {
       const result = await runShellOnce(
         executedCommand,
@@ -516,6 +682,8 @@ export const runShellTool = defineTool({
         readGrantTargets ?? [],
         onDetach,
         readonlyCheckout,
+        revalidateShellYield(yieldOptions, timeout_ms),
+        scopedNetwork,
       )
 
       if (result.backgroundId) return backgroundResult(result.backgroundId)
@@ -546,13 +714,17 @@ export const runShellTool = defineTool({
           childEnv,
           {
             guardedYolo,
+            containFirst,
+            containedByContainFirst,
             unattendedContainer,
-            readGrantApplied: readGrantTargets !== null,
+            standingReadRootRun:
+              !outsideSandbox && reliesOnStandingReadRoots(command, agentRoots.executionRoot),
             outsideRootPath: cdTarget,
             ranOutsideSandbox: outsideSandbox,
             threadId,
           },
           onDetach,
+          yieldOptions,
         )
         if (retry === 'declined') return 'User declined to run outside the sandbox.'
         if (retry) {

@@ -1,5 +1,6 @@
 import { acceptThreadPrompt } from './thread-prompts.ts'
 import type { AppStore } from '@shared/store/store.ts'
+import { selectActiveWorkspace } from './active-workspace.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
 import {
   findToolCall,
@@ -19,7 +20,12 @@ import { shellCommandMayChangeBranch } from '@shared/git/sync-thread-branch.ts'
 import { getToolCallLabel, shellCommandsFromToolCalls } from '@shared/tools/tool-display.ts'
 import { toolRunForMessage } from '@shared/tools/tool-runs.ts'
 import { syncAgentActivity, CONTEXT_TRIM_ACTIVITY, promptProgressLabel } from '../agent-activity.ts'
-import { drainMessageQueue, enqueueHookMessage, foldBackContinuationUsed } from './message-queue.ts'
+import {
+  drainMessageQueue,
+  enqueueHookMessage,
+  foldBackContinuationUsed,
+  hasPendingDispatch,
+} from './message-queue.ts'
 import { attachDiffState } from './diff-state.ts'
 import { maybeNameThread, maybeRenameThreadBranch } from './thread-naming.ts'
 import { takeQuietRun } from './quiet-runs.ts'
@@ -31,7 +37,13 @@ import {
 import { takeSendNowAbort } from './send-now-aborts.ts'
 import { backgroundProjectOf, dropBackgroundThread } from './background-threads.ts'
 import { applyRuntimeOwnedChunk, isRuntimeOwnedMessage } from './runtime-transcript.ts'
-import type { Message, TranscriptAnnotation } from '@shared/types'
+import type {
+  Message,
+  StreamChunk,
+  Thread,
+  TranscriptAnnotation,
+  TranscriptStamp,
+} from '@shared/types'
 import { mark as perfMark } from '../perf.ts'
 
 export function startAgentController(store: AppStore, api: ApiClient): () => void {
@@ -198,6 +210,8 @@ export function startAgentController(store: AppStore, api: ApiClient): () => voi
             title: finished.title,
             pendingMessages: finished.pendingMessages ?? [],
             continuationUsed: finished.continuationUsed ?? 0,
+            crossThreadPromptsUsed: finished.crossThreadPromptsUsed ?? 0,
+            crossThreadPromptCounts: finished.crossThreadPromptCounts ?? {},
             ...(finished.currentEpoch !== undefined ? { currentEpoch: finished.currentEpoch } : {}),
             ...(finished.todos !== undefined ? { todos: finished.todos } : {}),
           })
@@ -233,54 +247,78 @@ export function startAgentController(store: AppStore, api: ApiClient): () => voi
   const detachDiffState = attachDiffState(store, api, { revealOnShowDiff: true })
 
   const attached = new Set<string>()
-  const unsubSnapshot = api.agent.onTranscriptSnapshot(({ projectId, thread, checkpoint }) => {
-    if (getThreadProjectId(store, thread.id) !== projectId) return
-    applyRuntimeOwnedChunk(
-      thread.messages.map((message) => message.id),
-      () => {
-        patchThreadAnywhere(store, thread.id, (current) => {
-          return {
-            ...current,
-            ...transcriptMeta(thread),
-            // Queue recovery may already have proven the persisted run died.
-            // An idle attachment's disk snapshot must not resurrect that stale
-            // running flag after recovery has offered an explicit retry.
-            ...(current.interruptedTurnAt !== undefined &&
-            checkpoint.stream === null &&
-            checkpoint.pendingTurn === null
-              ? { status: current.status }
-              : {}),
-            messages: mergeRuntimeMessages(current.messages, thread.messages),
-          }
-        })
-        reducer.restore(thread.id, checkpoint)
-        attached.add(thread.id)
-        const current = getThreadById(store, thread.id)
-        if (current) acceptRuntimeThreadMeta(projectId, current)
-        store.emit('threads_changed')
-        syncAgentActivity(store, thread.id, checkpoint.stream?.writing ?? false)
-      },
-    )
-  })
+  const unsubSnapshot = api.agent.onTranscriptSnapshot(
+    ({ projectId, source, thread, checkpoint }) => {
+      if (getThreadProjectId(store, thread.id) !== projectId) return
+      const previous = getThreadById(store, thread.id)
+      const beforeMeta = previous ? transcriptMeta(previous) : undefined
+      applyRuntimeOwnedChunk(
+        thread.messages.map((message) => message.id),
+        () => {
+          patchThreadAnywhere(store, thread.id, (current) => {
+            const { nativeSteeringRunId: _staleRunId, ...runtimeBase } = current
+            return {
+              ...(source === 'runtime' ? runtimeBase : current),
+              ...transcriptMeta(thread),
+              ...(source === 'runtime' && thread.nativeSteeringRunId !== undefined
+                ? { nativeSteeringRunId: thread.nativeSteeringRunId }
+                : {}),
+              // A cold read can arrive while a queued dispatch awaits its grant,
+              // or after that dispatch has been denied and restored as held.
+              // Preserve that local status/interruption decision against an
+              // old running read. A completed disk snapshot may carry a main
+              // turn's removal of the old interruption. A runtime snapshot is
+              // authoritative even before its first chunk creates a checkpoint.
+              ...(source === 'disk' &&
+              ((current.interruptedTurnAt !== undefined && thread.status === 'running') ||
+                hasPendingDispatch(store, thread.id) ||
+                (current.status === 'idle' &&
+                  thread.status === 'running' &&
+                  (current.pendingMessages?.length ?? 0) > 0))
+                ? { status: current.status, interruptedTurnAt: current.interruptedTurnAt }
+                : {}),
+              messages: mergeRuntimeMessages(current.messages, thread.messages),
+            }
+          })
+          reducer.restore(thread.id, checkpoint)
+          attached.add(thread.id)
+          const current = getThreadById(store, thread.id)
+          // A read must not acknowledge unchanged local values as a new main
+          // write: that can rewrite the target of an in-flight status save and
+          // prevent the later held/idle state from reaching disk.
+          if (current)
+            acceptRuntimeThreadMeta(projectId, current, source === 'disk' ? beforeMeta : undefined)
+          store.emit('threads_changed')
+          syncAgentActivity(store, thread.id, checkpoint.stream?.writing ?? false)
+        },
+      )
+    },
+  )
+  // Attaching a thread makes main read it whole from disk and send it back, and
+  // each snapshot repaints the sidebar and transcript. Listing every thread in
+  // the project reloaded its entire history on each attach. Only a thread whose
+  // window copy can be behind main needs it; main adds any turn it is running,
+  // and a turn that starts later sends its own snapshot before its output.
   const attach = (): void => {
     const { activeProjectId, threads } = store.getState()
     if (!activeProjectId) return
     void api.agent
       .attachTranscripts(
         activeProjectId,
-        threads.map((thread) => thread.id),
+        threads.filter((thread) => mayBeBehindMain(store, thread)).map((thread) => thread.id),
       )
       .catch((error: unknown) => {
         console.error('[threads] could not attach transcripts:', error)
       })
   }
-  const unsubWorkspace = store.on('workspace_changed', attach)
+  const unsubWorkspace = selectActiveWorkspace(store, attach)
   attach()
 
   const unsub = api.agent.onChunk((threadId, chunk, stamp) => {
     // A new turn sends its snapshot before its first chunk. A reloaded window
     // ignores missed-prefix chunks until attachment restores that checkpoint.
-    if (stamp && !attached.has(threadId)) return
+    if (stamp && !attached.has(threadId) && !lateUpdateApplies(store, threadId, chunk, stamp))
+      return
     const st = get(threadId)
     const firstVisibleActivity =
       chunk.type === 'tool_call' ||
@@ -408,7 +446,10 @@ function maybeSummarizeCommands(
   void (async (): Promise<void> => {
     let summary: string | null
     try {
-      summary = await api.agent.suggestCommandSummary(commands)
+      const projectId = getThreadProjectId(store, threadId)
+      summary = projectId
+        ? await api.agent.suggestCommandSummary(commands, projectId, threadId)
+        : null
     } catch {
       summary = null
     }
@@ -442,7 +483,10 @@ function maybeSummarizeToolTurn(
   void (async (): Promise<void> => {
     let summary: string | null
     try {
-      summary = await api.agent.suggestToolTurnSummary(actions)
+      const projectId = getThreadProjectId(store, threadId)
+      summary = projectId
+        ? await api.agent.suggestToolTurnSummary(actions, projectId, threadId)
+        : null
     } catch {
       summary = null
     }
@@ -479,7 +523,10 @@ function maybeSummarizeToolRun(
   void (async (): Promise<void> => {
     let summary: string | null
     try {
-      summary = await api.agent.suggestToolTurnSummary(actions)
+      const projectId = getThreadProjectId(store, threadId)
+      summary = projectId
+        ? await api.agent.suggestToolTurnSummary(actions, projectId, threadId)
+        : null
     } catch {
       summary = null
     }
@@ -492,6 +539,48 @@ function maybeSummarizeToolRun(
       applySummary(store, api, threadId, run.anchorId, { runSummary: summary.trim() })
     }
   })()
+}
+
+/**
+ * Whether this window's copy of `thread` can be behind main, so attaching must
+ * reconcile it: the window believes it is running, holds queued or interrupted
+ * work, awaits a dispatch, or has its transcript loaded. An idle thread whose
+ * transcript was never read here is drawn from the same disk state main has.
+ */
+function mayBeBehindMain(store: AppStore, thread: Thread): boolean {
+  return (
+    thread.status === 'running' ||
+    thread.messagesLoaded !== false ||
+    thread.interruptedTurnAt !== undefined ||
+    (thread.pendingMessages?.length ?? 0) > 0 ||
+    hasPendingDispatch(store, thread.id)
+  )
+}
+
+/**
+ * Whether a stamped chunk for a thread this window has not attached can land
+ * anyway. Attach skips threads drawn from the same disk state main has, so a
+ * thread opened later is read from disk but never attached. Outside a turn,
+ * main writes and forwards one kind of update: a command's stage, such as a
+ * background command exiting after its turn ended. Once this window has read
+ * the thread whole and no turn is running in it, that update is as current as
+ * the copy it patches. Every other stamped chunk is turn output, which follows
+ * that turn's own snapshot, so it still waits for attachment.
+ */
+function lateUpdateApplies(
+  store: AppStore,
+  threadId: string,
+  chunk: StreamChunk,
+  stamp: TranscriptStamp,
+): boolean {
+  if (chunk.type !== 'tool_call_update' || chunk.commandPhase === undefined) return false
+  if (stamp.messageIds.length > 0) return false
+  const thread = getThreadById(store, threadId)
+  return (
+    thread?.messagesLoaded === true &&
+    thread.status !== 'running' &&
+    !hasPendingDispatch(store, threadId)
+  )
 }
 
 /** A seed read must not undo the window's queue placement or pending labels. */

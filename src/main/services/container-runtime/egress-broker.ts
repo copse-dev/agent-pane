@@ -39,6 +39,7 @@ import {
   parseEgressTarget,
   type EgressRule,
 } from './egress-rules.ts'
+import { errorMessage } from '@shared/errors.ts'
 
 export type { EgressLogEntry } from '@shared/types/container-run.ts'
 export type { EgressRule } from './egress-rules.ts'
@@ -259,6 +260,24 @@ export class EgressBroker {
     })
   }
 
+  /**
+   * The run's control channel on the same link (`run-control.ts`). Messages
+   * sent before the guest attached are dropped: the caller starts talking
+   * once {@link attach} has run.
+   */
+  /** Whether a guest's link is attached. */
+  attached(): boolean {
+    return this.link !== null
+  }
+
+  control(payload: string): void {
+    this.link?.control(payload)
+  }
+
+  listenControl(listener: (payload: string) => void): void {
+    this.link?.listenControl(listener)
+  }
+
   /** Decide, then either bridge or refuse. */
   private open(id: number, target: string): void {
     const link = this.link
@@ -418,7 +437,7 @@ export class EgressBroker {
       (error: unknown) => {
         // The origin never answered, after the retries a transient fault
         // gets: the guest is still waiting, so tell it, then record it.
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessage(error)
         if (this.link === link && !link.isClosed) {
           link.refuse(id, `DENY origin unreachable: ${message}`)
         }

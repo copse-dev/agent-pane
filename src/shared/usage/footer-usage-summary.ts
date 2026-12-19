@@ -1,3 +1,4 @@
+import { ellipsize } from '@copse/std/one-line-text.ts'
 import { formatThreadUsageCost } from '@copse/llm/estimate-cost.ts'
 import type {
   ContextBreakdown,
@@ -81,11 +82,7 @@ function subagentRunLabel(session: SubagentSession): string {
       : SUBAGENT_KIND_LABEL[session.kind]
   const firstLine = session.prompt.trim().split('\n')[0] ?? ''
   if (!firstLine) return kind
-  const prompt =
-    firstLine.length > RUN_PROMPT_MAX_CHARS
-      ? `${firstLine.slice(0, RUN_PROMPT_MAX_CHARS - 1).trimEnd()}…`
-      : firstLine
-  return `${kind} · ${prompt}`
+  return `${kind} · ${ellipsize(firstLine, RUN_PROMPT_MAX_CHARS, { trimEnd: true })}`
 }
 
 function collectSubagentRuns(toolCalls: ToolCall[], runs: SubagentRunSummary[]): void {
@@ -116,8 +113,8 @@ export function listSubagentRuns(messages: Message[]): SubagentRunSummary[] {
  * Total tokens spent by subagents in a thread, at every nesting depth.
  *
  * A session records its usage as soon as it finishes, but the main process
- * only folds it into the thread total once the parent loop completes
- * (`subagent-usage.ts`), and not at all when that loop fails. So this is how
+ * folds it into the thread total before the admitted turn completes
+ * (`subagent-usage.ts`), including failure and cancellation. So this is how
  * much work was delegated, not how much of the thread total it accounts for;
  * `ThreadUsage.subagentInputTokens` records that.
  */

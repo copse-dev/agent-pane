@@ -10,6 +10,7 @@ import {
   appendReasoning,
   appendToken,
   addToolCall,
+  findToolCall,
   findToolCallOwner,
   getThreadById,
   setMessageTurnOutcome,
@@ -36,7 +37,7 @@ import { appendMessage } from '../thread-store.ts'
 export interface HeadlessAutomationRun {
   host: AgentHost<StreamChunk>
   /** Add and persist the prompt that starts this turn. */
-  appendUserMessage(prompt: string): Promise<void>
+  appendUserMessage(prompt: string, images?: string[]): Promise<void>
   /** Resolve once every `appendMessage` call queued by the run has settled. */
   flush(): Promise<void>
   /** Why the turn failed, from its `turn_outcome`; null when it did not fail. */
@@ -162,7 +163,11 @@ export function createHeadlessAutomationRun(
           } else {
             // Match the shared reducer: only a repeated ACP message id continues
             // text across a tool event.
-            if (chunk.messageId !== undefined && chunk.messageId === previousId) {
+            if (
+              chunk.messageId !== undefined &&
+              chunk.messageId === previousId &&
+              acpOwner('message', chunk.messageId) === msgId
+            ) {
               toolSinceText = false
             }
             appendText(chunk.content.text)
@@ -236,6 +241,8 @@ export function createHeadlessAutomationRun(
         case 'tool_result': {
           const ownerId = findToolCallOwner(store, threadId, chunk.toolCallId) ?? msgId
           if (!ownerId) return
+          const call = findToolCall(store, ownerId, chunk.toolCallId)
+          if (call && chunk.deferred !== true) delete call.deferred
           updateToolCall(store, ownerId, chunk.toolCallId, {
             status: chunk.isError ? 'error' : 'done',
             result: chunk.result,
@@ -244,6 +251,7 @@ export function createHeadlessAutomationRun(
             ...(chunk.appendedReminderLengths
               ? { appendedReminderLengths: chunk.appendedReminderLengths }
               : {}),
+            ...(chunk.deferred ? { deferred: chunk.deferred } : {}),
             ...(chunk.images ? { images: chunk.images } : {}),
           })
           return
@@ -279,8 +287,8 @@ export function createHeadlessAutomationRun(
 
   return {
     host,
-    async appendUserMessage(prompt: string): Promise<void> {
-      const id = addMessage(store, threadId, 'user', prompt)
+    async appendUserMessage(prompt: string, images?: string[]): Promise<void> {
+      const id = addMessage(store, threadId, 'user', prompt, images)
       persist(id)
       await pending
     },

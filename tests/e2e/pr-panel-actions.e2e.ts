@@ -1,3 +1,4 @@
+import { openReviewPr, openReviewPicker } from './helpers/review-pane.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
@@ -46,7 +47,7 @@ describe('PR panel lifecycle actions (mock gh)', () => {
 
       await pane.waitForDisplayed({ timeout: 10_000 })
     }
-    await $('[aria-label="Open pull requests"]').click()
+    await openReviewPr()
     await browser.pause(800)
   }
 
@@ -64,9 +65,8 @@ describe('PR panel lifecycle actions (mock gh)', () => {
     const action = await $(`button.pr-action-btn*=${label}`).getElement()
     if (!(await action.isDisplayed())) await $('.pr-more-toggle').click()
     await action.click()
-    const confirm = await $('#confirm-dialog .confirm-dialog-confirm').getElement()
-    await confirm.waitForDisplayed({ timeout: 10_000 })
-    await confirm.click()
+    // Main's mandatory decision is simulated by the existing WDIO fixture.
+    await expect(await $('#confirm-dialog').getElement()).not.toBeDisplayed()
   }
 
   it('runs each PR lifecycle action against the mock backend', async function () {
@@ -152,6 +152,8 @@ describe('PR panel lifecycle actions (mock gh)', () => {
     assert.ok(automerge, 'expected the Auto-merge badge')
     assert.equal(automerge.color, await tokenColour('--text-secondary'))
     assert.equal(automerge.border, await tokenColour('--border', 'border-top-color'))
+    // The PR list rows live in the review subject picker.
+    await openReviewPicker()
     await expect(
       await $('.pr-list-status[aria-label="PR #42 open; CI passing"]').getElement(),
     ).toBeDisplayed()
@@ -178,7 +180,8 @@ describe('PR panel lifecycle actions (mock gh)', () => {
     ).toBeDisplayed()
     await expect(await $('.pr-list-ci').getElement()).not.toBeExisting()
 
-    // Switch to the failing workspace PR (#88) and re-run its failed CI.
+    // Switch to the failing workspace PR (#88), from the still-open picker, and
+    // re-run its failed CI.
     await $('.pr-list-title*=Tidy up workspace status polling').click()
     await waitForViewer('Tidy up workspace status polling')
     await clickPrAction('Rerun CI')

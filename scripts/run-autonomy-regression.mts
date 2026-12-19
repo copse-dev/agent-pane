@@ -19,6 +19,11 @@ if (ui) {
     env: {
       ...process.env,
       COPSE_EVAL_SCENARIO: scenario,
+      // The headless path below fails on a contract violation
+      // (autonomy-regression-agent.mts); the UI path only reported it, because
+      // the driver asserts the autonomy report only under COPSE_EVAL_ENFORCE,
+      // which nothing set (#4387). Both paths now fail the same way.
+      COPSE_EVAL_ENFORCE: '1',
     },
   })
   process.exit(result.status ?? 1)

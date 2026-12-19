@@ -1,6 +1,26 @@
 import { el } from './helpers.ts'
 import { trimSelectionText } from './markdown-quote.ts'
 
+/**
+ * After reply autofocus the passage belongs to a live Range, independent of
+ * document.getSelection(). Even a connected moveBefore can collapse that
+ * Range. Repair the same object used for painting, copying and positioning.
+ */
+export function captureReplyHighlight(root: HTMLElement): (() => void) | undefined {
+  const highlights = typeof CSS === 'undefined' ? undefined : CSS.highlights
+  const [range] = highlights?.get('transcript-reply-selection') ?? []
+  if (!range || !(range instanceof Range)) return
+  const { startContainer, endContainer, startOffset, endOffset } = range
+  if (!(startContainer instanceof Text) || !(endContainer instanceof Text)) return
+  if (!root.contains(startContainer) || !root.contains(endContainer)) return
+  return () => {
+    if (!root.contains(startContainer) || !root.contains(endContainer)) return
+    if (startOffset > startContainer.length || endOffset > endContainer.length) return
+    range.setStart(startContainer, startOffset)
+    range.setEnd(endContainer, endOffset)
+  }
+}
+
 /** Keep a selected passage as context while the reader composes a reply beside it. */
 export function bindSelectionQuote(
   transcript: HTMLElement,

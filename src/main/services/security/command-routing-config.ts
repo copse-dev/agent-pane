@@ -14,6 +14,10 @@ import {
 } from './command-routing.ts'
 import { shellRequiresOutsideSandbox } from './permission-policy.ts'
 import { readOutsideProjectGrantTargets } from './read-outside-project.ts'
+import { safeCanonicalReadTarget, standingCanonicalReadTargets } from './read-outside-grant.ts'
+import { isGuardedYoloActive } from './guarded-yolo.ts'
+import { getActiveRunThread } from '../active-run-identity.ts'
+import type { ToolPermissionPolicy } from '@shared/types/tool-permissions.ts'
 
 export { TRUSTED_COMMANDS_SETTING } from '@shared/command-routing.ts'
 
@@ -21,6 +25,9 @@ export { TRUSTED_COMMANDS_SETTING } from '@shared/command-routing.ts'
 // getSetting validates+returns a fresh array each call, so key the cache on the
 // serialized value rather than reference identity.
 let cache: { key: string; set: Set<string> } | null = null
+
+/** The native shell tools whose own per-tool setting decides trusted-command routing. */
+export type ShellRoutingTool = 'run_shell' | 'run_background'
 
 function trustedCommandSet(): Set<string> {
   const list = sanitizeTrustedCommands(getSetting<unknown>(TRUSTED_COMMANDS_SETTING, []))
@@ -43,7 +50,26 @@ function trustedCommandSet(): Set<string> {
  * same roots the gate uses, so a worktree or background thread is not judged
  * against whichever checkout the window happens to show.
  */
-export function routeShellCommand(command: string, roots: AgentRoots): CommandRouting {
+export function routeShellCommand(
+  command: string,
+  roots: AgentRoots,
+  toolName: ShellRoutingTool = 'run_shell',
+): CommandRouting {
+  // The gate suppresses trusted auto-approval for Always ask. The runner must
+  // suppress the same outside routing, or its contained prompt would authorize
+  // a different execution boundary. Each shell tool owns its own override, so
+  // the gate and the runner must both pass the tool actually being run.
+  // These two fixed native ids need no MCP identity or custom-tool resolution.
+  // Keep this settings-only path independent of the full tool registry:
+  // tool-permissions.ts reaches tool-registry.ts, and this module is part of
+  // the preload/renderer type graph through background-process.ts.
+  const toolPolicy = getSetting<Record<string, ToolPermissionPolicy>>(
+    'toolPermissionOverrides',
+    {},
+  )[`copse:${toolName}`]
+  if (toolPolicy === 'ask') {
+    return { outcome: 'defer', reasons: ['tool permission requires approval for every invocation'] }
+  }
   if (!getSetting<boolean>('autoRunSandboxCommands', true)) {
     return { outcome: 'defer', reasons: ['auto-run disabled'] }
   }
@@ -59,9 +85,59 @@ export function routeShellCommand(command: string, roots: AgentRoots): CommandRo
  * that, for a command the static heuristic flags as needing network / outside
  * access. Single source of truth for run_shell and todo verification.
  */
-export function shellRunsOutsideSandbox(command: string, roots: AgentRoots): boolean {
-  if (routeShellCommand(command, roots).outcome === 'allow') return true
+export function shellRunsOutsideSandbox(
+  command: string,
+  roots: AgentRoots,
+  toolName: ShellRoutingTool = 'run_shell',
+): boolean {
+  if (routeShellCommand(command, roots, toolName).outcome === 'allow') return true
   return shellRequiresOutsideSandbox(command, roots.executionRoot, isProjectSandboxEnabled())
+}
+
+/** Opt-in: Guarded YOLO runs external commands in the project sandbox first. Off by default. */
+export const GUARDED_YOLO_CONTAIN_FIRST_SETTING = 'guardedYoloContainFirst'
+
+/**
+ * Whether this thread's Guarded YOLO keeps every command in the project sandbox
+ * until a person approves leaving it: the opt-in setting is on, the thread is in
+ * Guarded YOLO, and there is a project sandbox to contain it.
+ *
+ * With it on, a command the harm gate lets through that would otherwise run
+ * outside the sandbox runs inside it instead, and only a block the sandbox
+ * actually reported (runner violation, or a known denial signature) can lead to
+ * running it outside, always through a prompt. The agent's own
+ * `expects_sandbox_block` hint no longer moves a command outside unasked.
+ */
+export function guardedYoloContainsFirst(threadId: string | null): boolean {
+  return isProjectSandboxEnabled() && guardedYoloContainFirstRequested(threadId)
+}
+
+/**
+ * The contain-first setting is on and this thread is in Guarded YOLO, whether
+ * or not a sandbox is there to honour it. With no project sandbox (Windows, or
+ * one that failed to start) the permission gate fails safe on this: a command
+ * that would reach outside the project asks instead of running unasked.
+ */
+export function guardedYoloContainFirstRequested(threadId: string | null): boolean {
+  if (threadId === null || !isGuardedYoloActive(threadId)) return false
+  return getSetting<boolean>(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
+}
+
+/**
+ * Whether contain-first moves THIS command's first attempt into the sandbox:
+ * {@link guardedYoloContainsFirst} holds and the command is not one the user put
+ * on the trusted-command list. A trusted command keeps its unsandboxed routing;
+ * the user listed it precisely so it runs outside with no prompt. Callers apply
+ * this only to a command `shellRunsOutsideSandbox` routed outside.
+ */
+export function guardedYoloContainsShellCommand(
+  command: string,
+  roots: AgentRoots,
+  toolName: ShellRoutingTool,
+  threadId: string | null,
+): boolean {
+  if (!guardedYoloContainsFirst(threadId)) return false
+  return routeShellCommand(command, roots, toolName).outcome !== 'allow'
 }
 
 /**
@@ -87,10 +163,35 @@ export function shellReadGrantTargets(
   command: string,
   roots: AgentRoots,
   executionRoot: string | null,
+  toolName: ShellRoutingTool = 'run_shell',
 ): string[] | null {
   if (!isProjectSandboxEnabled()) return null
-  if (routeShellCommand(command, roots).outcome === 'allow') return null
-  return readOutsideProjectGrantTargets(command, executionRoot)
+  if (routeShellCommand(command, roots, toolName).outcome === 'allow') return null
+  const targets = readOutsideProjectGrantTargets(command, executionRoot)
+  if (targets === null) return null
+  // A standing grant pins each target's identity and destination. Use that
+  // canonical destination in the per-spawn overlay, so ordinary symlinked
+  // paths work without allowing a link swapped after the gate to widen reads.
+  // Guarded YOLO has no ledger entry, but the permission gate already resolved
+  // and rejected sensitive destinations for this command. Canonicalize again
+  // immediately before spawning so an ordinary system link remains usable
+  // without widening to a credential or broad filesystem root.
+  // One-command approvals have no pinned identity and keep the conservative
+  // link refusal in readAllowedSandboxOverlay.
+  const threadId = getActiveRunThread()
+  // Contain-first: only a read the user explicitly granted widens the seatbelt.
+  // Any other read meets the ordinary sandbox boundary, and leaving it asks.
+  if (guardedYoloContainFirstRequested(threadId)) {
+    return standingCanonicalReadTargets(threadId, targets)
+  }
+  return targets.map((target) => {
+    const standing = standingCanonicalReadTargets(threadId, [target])?.[0]
+    if (standing !== undefined) return standing
+    if (threadId !== null && isGuardedYoloActive(threadId)) {
+      return safeCanonicalReadTarget(target) ?? target
+    }
+    return target
+  })
 }
 
 /**

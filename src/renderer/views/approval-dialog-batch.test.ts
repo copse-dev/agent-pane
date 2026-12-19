@@ -7,6 +7,7 @@ import '../../../tests/setup-dom.ts'
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '@shared/store/store.ts'
+import { projectPortBindingApproval } from '@shared/approval-copy.ts'
 import { mountApprovalDialog } from './approval-dialog.ts'
 import { mountSettingsDialog } from './settings-dialog.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
@@ -26,8 +27,11 @@ interface EmitReq {
   showWhileSettingsOpen?: boolean
   allowRemember?: boolean
   rememberLabel?: string
+  rememberDefault?: boolean
+  rememberSubject?: string
   collapseDetails?: boolean
   approveOnceLabel?: string
+  protectedGrantReview?: boolean
   approveLabel?: string
   allowTurnTreeLease?: boolean
   turnTreeLeaseLabel?: string
@@ -46,10 +50,12 @@ function makeApi(): {
   emit: (req: EmitReq) => void
   cancel: (id: string) => void
   responses: Responded[]
+  deferNext: () => void
 } {
   let handler: (req: Record<string, unknown>) => void = () => {}
   let cancelHandler: (req: { id: string }) => void = () => {}
   const responses: Responded[] = []
+  let defer = false
   const overrides = {
     'agent.onApprovalRequest': (h: (req: Record<string, unknown>) => void): (() => void) => {
       handler = h
@@ -73,6 +79,12 @@ function makeApi(): {
       })
       return Promise.resolve()
     },
+    'approval.openProtected': (id: string): Promise<undefined | 'deferred'> => {
+      responses.push({ id, approved: true, remember: false })
+      const result = defer ? 'deferred' : undefined
+      defer = false
+      return Promise.resolve(result)
+    },
   }
   return {
     api: createPendingApi(overrides),
@@ -89,8 +101,11 @@ function makeApi(): {
         showWhileSettingsOpen: req.showWhileSettingsOpen,
         allowRemember: req.allowRemember,
         rememberLabel: req.rememberLabel,
+        rememberDefault: req.rememberDefault,
+        rememberSubject: req.rememberSubject,
         collapseDetails: req.collapseDetails,
         approveOnceLabel: req.approveOnceLabel,
+        protectedGrantReview: req.protectedGrantReview,
         approveLabel: req.approveLabel,
         allowTurnTreeLease: req.allowTurnTreeLease,
         turnTreeLeaseLabel:
@@ -108,6 +123,9 @@ function makeApi(): {
       cancelHandler({ id })
     },
     responses,
+    deferNext: (): void => {
+      defer = true
+    },
   }
 }
 
@@ -145,12 +163,21 @@ function shimDialog(dialog: HTMLDialogElement): { showCalls: number } {
 const COALESCE_MS = 120
 const SETTLE_MS = 500
 
+function projectPreviewRequest(id: string, root = '/projects/harbor-board'): EmitReq {
+  return {
+    id,
+    type: 'shell',
+    ...projectPortBindingApproval(root, 'npm run dev'),
+  }
+}
+
 describe('approval dialog coalescing', () => {
   let dialog: HTMLDialogElement
   let spy: { showCalls: number }
   let emit: (req: EmitReq) => void
   let cancel: (id: string) => void
   let responses: Responded[]
+  let deferNext: () => void
   // Scheduled timers, tagged by their delay so a test can fire the coalesce
   // (opening) window and the settle (Approve re-enable) window independently.
   let timers: { fn: () => void; ms: number }[]
@@ -174,6 +201,7 @@ describe('approval dialog coalescing', () => {
     emit = made.emit
     cancel = made.cancel
     responses = made.responses
+    deferNext = made.deferNext
     const store = createStore({ activeThreadId: 'focused' })
     mountSettingsDialog(store, made.api)
     mountApprovalDialog(made.api, store, {
@@ -660,6 +688,208 @@ describe('approval dialog coalescing', () => {
     assert.ok(responses.every((r) => r.remember))
   })
 
+  it('emphasizes one-time consent while keeping the project grant explicit and Reject focused', () => {
+    emit(projectPreviewRequest('preview'))
+    fireWindow()
+
+    const once = qsRequired<HTMLButtonElement>(dialog, '.approval-approve-once')
+    assert.equal(once.hidden, false)
+    assert.equal(once.classList.contains('ui-btn-primary'), true)
+    assert.equal(once.classList.contains('ui-btn-secondary'), false)
+    assert.equal(approve().classList.contains('ui-btn-secondary'), true)
+    assert.equal(approve().classList.contains('ui-btn-primary'), false)
+    assert.equal(document.activeElement, qsRequired(dialog, '.approval-reject'))
+  })
+
+  it('emphasizes the narrower command only when its read-access details are visible', () => {
+    emit({
+      id: 'read-access',
+      title: 'Read outside the project?',
+      body: 'cat ../notes.txt',
+      collapseDetails: true,
+      approveOnceLabel: 'Approve this command',
+      approveLabel: 'Allow reads for this chat',
+    })
+    fireWindow()
+    const once = qsRequired<HTMLButtonElement>(dialog, '.approval-approve-once')
+    assert.equal(once.hidden, true)
+    assert.equal(approve().classList.contains('ui-btn-primary'), true)
+
+    qsRequired<HTMLButtonElement>(dialog, '.approval-details-toggle').click()
+    assert.equal(once.hidden, false)
+    assert.equal(once.classList.contains('ui-btn-primary'), true)
+    assert.equal(approve().classList.contains('ui-btn-secondary'), true)
+    once.click()
+    assert.deepEqual(responses, [{ id: 'read-access', approved: true, remember: false }])
+  })
+
+  for (const choice of [
+    { button: '.approval-approve', approved: true, remember: true },
+    { button: '.approval-approve-once', approved: true, remember: false },
+    { button: '.approval-reject', approved: false, remember: false },
+  ]) {
+    it(`offers explicit project preview choices and settles ${choice.button} with its stated scope`, () => {
+      emit(projectPreviewRequest('preview'))
+      fireWindow()
+
+      assert.equal(approve().textContent, 'Allow for this project')
+      const once = qsRequired<HTMLButtonElement>(dialog, '.approval-approve-once')
+      assert.equal(once.hidden, false)
+      assert.equal(once.textContent, 'Allow once')
+      assert.equal(qsRequired(dialog, '.approval-remember').hidden, true)
+      assert.equal(qsRequired(dialog, '.approval-body').hidden, false)
+      assert.deepEqual(bodies(), ['npm run dev'])
+
+      qsRequired<HTMLButtonElement>(dialog, choice.button).click()
+      assert.deepEqual(responses, [
+        { id: 'preview', approved: choice.approved, remember: choice.remember },
+      ])
+    })
+  }
+
+  it('keeps a project preview grant out of a mixed-command batch', () => {
+    emit(projectPreviewRequest('preview'))
+    emit({ id: 'other', title: 'Run command?', body: 'npm test' })
+    fireWindow()
+
+    assert.equal(approve().textContent, 'Approve all (2)')
+    assert.equal(qsRequired(dialog, '.approval-approve-once').hidden, true)
+    assert.equal(qsRequired(dialog, '.approval-remember').hidden, true)
+    approve().click()
+    assert.deepEqual(responses, [
+      { id: 'preview', approved: true, remember: false },
+      { id: 'other', approved: true, remember: false },
+    ])
+  })
+
+  it('offers one checkbox only for previews sharing the same project grant', () => {
+    emit(projectPreviewRequest('first'))
+    emit(projectPreviewRequest('second'))
+    fireWindow()
+
+    assert.equal(qsRequired(dialog, '.approval-approve-once').hidden, true)
+    assert.equal(qsRequired(dialog, '.approval-remember').hidden, false)
+    assert.equal(qsRequired<HTMLInputElement>(dialog, '.approval-remember-input').checked, false)
+    approve().click()
+    assert.equal(responses.length, 2)
+    assert.ok(responses.every((response) => !response.remember))
+  })
+
+  it('does not offer one ambiguous remember checkbox for different project previews', () => {
+    emit(projectPreviewRequest('first', '/projects/harbor-board'))
+    emit(projectPreviewRequest('second', '/projects/market-desk'))
+    fireWindow()
+
+    assert.equal(qsRequired(dialog, '.approval-remember').hidden, true)
+    approve().click()
+    assert.equal(responses.length, 2)
+    assert.ok(responses.every((response) => !response.remember))
+  })
+
+  it('defaults automation remembering on and preserves an explicit opt-out on append', () => {
+    const request = {
+      allowRemember: true,
+      rememberLabel: 'Remember for this automation',
+      rememberDefault: true,
+      rememberSubject: 'schedule/plan',
+    }
+    emit({ id: 'a', ...request })
+    fireWindow()
+    const input = qsRequired<HTMLInputElement>(dialog, '.approval-remember-input')
+    assert.equal(input.checked, true)
+    input.checked = false
+    emit({ id: 'b', ...request })
+    fireSettle()
+    assert.equal(input.checked, false)
+    approve().click()
+    assert.ok(responses.every((response) => !response.remember))
+  })
+
+  it('leaves an opt-in automation grant unticked', () => {
+    emit({
+      id: 'a',
+      type: 'mcp',
+      allowRemember: true,
+      rememberLabel: 'Remember for this automation',
+      rememberDefault: false,
+      rememberSubject: 'schedule/gh_pr_approve',
+    })
+    fireWindow()
+    assert.equal(qsRequired(dialog, '.approval-remember').hidden, false)
+    assert.equal(qsRequired<HTMLInputElement>(dialog, '.approval-remember-input').checked, false)
+    approve().click()
+    assert.deepEqual(
+      responses.map((response) => response.remember),
+      [false],
+    )
+  })
+
+  it('does not tick remembering when a preparation plan batches with an opt-in grant', () => {
+    // Both automation offers share one label; only preparation starts ticked.
+    const label = 'Remember for this automation'
+    emit({
+      id: 'prep',
+      allowRemember: true,
+      rememberLabel: label,
+      rememberDefault: true,
+      rememberSubject: 'schedule/plan',
+    })
+    emit({
+      id: 'mcp',
+      type: 'mcp',
+      allowRemember: true,
+      rememberLabel: label,
+      rememberDefault: false,
+      rememberSubject: 'schedule/mcp-tool',
+    })
+    fireWindow()
+    assert.equal(qsRequired(dialog, '.approval-remember').hidden, true)
+    assert.equal(qsRequired<HTMLInputElement>(dialog, '.approval-remember-input').checked, false)
+    approve().click()
+    assert.ok(responses.every((response) => !response.remember))
+  })
+
+  it('unticks a preparation offer when an opt-in grant joins the open prompt', () => {
+    const label = 'Remember for this automation'
+    emit({
+      id: 'prep',
+      allowRemember: true,
+      rememberLabel: label,
+      rememberDefault: true,
+      rememberSubject: 'schedule/plan',
+    })
+    fireWindow()
+    const input = qsRequired<HTMLInputElement>(dialog, '.approval-remember-input')
+    assert.equal(input.checked, true)
+    emit({
+      id: 'mcp',
+      type: 'mcp',
+      allowRemember: true,
+      rememberLabel: label,
+      rememberDefault: false,
+      rememberSubject: 'schedule/mcp-tool',
+    })
+    fireSettle()
+    assert.equal(qsRequired(dialog, '.approval-remember').hidden, true)
+    assert.equal(input.checked, false)
+    approve().click()
+    assert.ok(responses.every((response) => !response.remember))
+  })
+
+  it('does not batch remembering for different automation plans with the same label', () => {
+    const request = {
+      allowRemember: true,
+      rememberLabel: 'Remember for this automation',
+      rememberDefault: true,
+    }
+    emit({ id: 'a', ...request, rememberSubject: 'schedule/plan-a' })
+    emit({ id: 'b', ...request, rememberSubject: 'schedule/plan-b' })
+    fireWindow()
+    assert.equal(qsRequired(dialog, '.approval-remember').hidden, true)
+    approve().click()
+    assert.ok(responses.every((response) => !response.remember))
+  })
+
   it('hides the remember checkbox for a mixed-grant batch', () => {
     const remember = qsRequired(dialog, '.approval-remember')
     emit({ id: 'a', allowRemember: true, rememberLabel: 'Always allow Codex terminal commands' })
@@ -718,5 +948,86 @@ describe('approval dialog coalescing', () => {
     emit({ id: 'b' })
     // The delay counts from the first request, so the burst shares one timer.
     assert.equal(timers.length, 1)
+  })
+
+  it('opens the protected chooser directly and never displays the renderer grant preview', (t) => {
+    t.mock.method(document, 'hasFocus', () => true)
+    emit({
+      id: 'protected-shell',
+      protectedGrantReview: true,
+      approveOnceLabel: 'Approve only this command',
+      allowRemember: true,
+      rememberLabel: 'Remember choice',
+      rememberDefault: true,
+      allowTurnTreeLease: true,
+      turnTreeLeaseDefault: true,
+    })
+    fireWindow()
+    assert.equal(spy.showCalls, 0)
+    assert.deepEqual(responses, [{ id: 'protected-shell', approved: true, remember: false }])
+
+    emit({ id: 'other-shell', protectedGrantReview: true })
+    fireWindow()
+    assert.equal(responses.length, 1, 'another request must wait for the active chooser')
+    cancel('protected-shell')
+    assert.equal(spy.showCalls, 0)
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['protected-shell', 'other-shell'],
+    )
+  })
+
+  it('does not open a chooser from an unfocused window or a different thread', (t) => {
+    let focused = false
+    t.mock.method(document, 'hasFocus', () => focused)
+    emit({ id: 'foreground', protectedGrantReview: true, threadId: 'focused' })
+    emit({ id: 'background', protectedGrantReview: true, threadId: 'other' })
+    fireWindow()
+    assert.equal(responses.length, 0)
+    assert.equal(spy.showCalls, 0)
+    focused = true
+    window.dispatchEvent(new window.Event('focus'))
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['foreground'],
+    )
+    cancel('foreground')
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['foreground'],
+    )
+    assert.equal(spy.showCalls, 0)
+  })
+
+  it('retries a deferred chooser on the next focus without displaying a preview', async (t) => {
+    t.mock.method(document, 'hasFocus', () => true)
+    deferNext()
+    emit({ id: 'deferred-shell', protectedGrantReview: true, threadId: 'focused' })
+    fireWindow()
+    await Promise.resolve()
+    assert.equal(responses.length, 1, 'do not retry immediately after deferral')
+    window.dispatchEvent(new window.Event('focus'))
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['deferred-shell', 'deferred-shell'],
+    )
+    assert.equal(spy.showCalls, 0)
+    cancel('deferred-shell')
+  })
+
+  it('does not mix protected shell requests into an ordinary batch', (t) => {
+    t.mock.method(document, 'hasFocus', () => true)
+    emit({ id: 'ordinary', type: 'mcp' })
+    emit({ id: 'shell', protectedGrantReview: true })
+    fireWindow()
+    assert.equal(spy.showCalls, 1)
+    assert.deepEqual(bodies(), ['body-ordinary'])
+    assert.deepEqual(responses, [])
+    approve().click()
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['ordinary', 'shell'],
+    )
+    assert.equal(spy.showCalls, 1)
   })
 })

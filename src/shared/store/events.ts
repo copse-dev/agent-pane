@@ -62,7 +62,6 @@ export interface StoreEvents {
   // provider-reported model context windows so the new chat reflects current limits.
   new_thread_opened: []
   explorer_reveal: [path: string]
-  workspace_changed: []
   projects_changed: []
   // Request the Changes panel to reveal a specific workspace-relative file diff.
   git_change_navigate: [path: string]
@@ -113,6 +112,7 @@ export interface StoreEvents {
   // Open a Shells tab (switching the right panel to terminal mode) and run a
   // command in it. Used by the Usage panel's "Sign in to Claude" button to
   // launch `claude /login` in a real interactive terminal.
+  request_full_access_terminal: []
   request_terminal_command: [command: string, options?: { executionTarget: 'local' }]
   // A runnable assistant code block was explicitly started by the user. The
   // Shells pane owns execution; completion returns a scrollback snapshot that

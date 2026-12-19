@@ -1,10 +1,12 @@
 import { realpath } from 'node:fs/promises'
+import { withAutomationBudget } from './automations/automation-budget.ts'
 import type { Project } from '@shared/types/state.ts'
 import type { Thread } from '@shared/types/thread.ts'
 import { DEFAULT_GIT_BRANCH } from '@shared/types/git.ts'
 import type {
   PreparedThreadCheckout,
   ThreadCheckoutPreview,
+  ThreadBaseFallback,
   ThreadDeferredWorktree,
   ThreadWorktree,
   ThreadWorktreeChoice,
@@ -14,6 +16,7 @@ import { isRemoteAgentModel } from '@shared/remote-agent.ts'
 import { isAcpModel } from '@shared/acp.ts'
 import { getSetting } from './storage/settings.ts'
 import { acpModelCanDeferCheckout } from './acp/acp-deferred-checkout.ts'
+import { preflightLocalAcpModel } from './acp/acp-command-preflight.ts'
 import { storageGet } from './storage/storage.ts'
 import { runSerialized } from './storage/write-queue.ts'
 import { getProjectThread, updateMetaOrThrow } from './thread-store.ts'
@@ -22,6 +25,7 @@ import { isRecord } from '@shared/unknown-value.ts'
 import { warmupLmStudioModel } from './providers/lm-studio-warmup.ts'
 import {
   allocateThreadWorktree,
+  defaultBranchResolves,
   expectedThreadWorktreePath,
   listProjectWorktrees,
   projectCheckoutBehindDefaultBranch,
@@ -38,8 +42,13 @@ import {
   getDefaultBranch,
   getGitStatus,
   isInsideGitWorkTree,
+  isRebaseInProgress,
   localBranchExists,
 } from './github/git-service.ts'
+
+/** Shown in the composer, which keeps the prompt for Retry. */
+const SHARED_CHECKOUT_REBASING =
+  'This checkout is in the middle of a rebase. Finish or abort it (git rebase --continue or --abort), then send again.'
 
 export interface PrepareThreadCheckoutInput {
   projectId: string
@@ -54,6 +63,13 @@ export interface PrepareThreadCheckoutInput {
    * base of the new worktree, or as a switch of the shared checkout.
    */
   baseBranch?: string
+  /**
+   * Where the worktree starts when `baseBranch` is absent. Defaults to
+   * `default-branch`: only the desktop composer, which shows the project branch
+   * in its picker whenever it cannot offer the default, asks for
+   * `project-branch`. See {@link ThreadBaseFallback}.
+   */
+  baseFallback?: ThreadBaseFallback
 }
 
 export interface PreviewThreadCheckoutInput {
@@ -70,40 +86,83 @@ interface CheckoutInspection {
 }
 
 /**
- * The blank-thread branch picker's selection is the worktree base, and the live
- * checkout's branch is the base when the user never touched it — but either is
- * only usable once the repository is known to hold it. A picked branch that
- * has since been deleted fails the send outright, exactly as the shared path's
- * `git switch` would: the user named that branch on purpose, and quietly
- * cutting the worktree from wherever the checkout happens to be would start
- * the thread somewhere they never asked for. Only the untouched picker falls
- * through — to a remote default, with `main` as the conventional final fallback.
+ * The worktree base for a thread's first message.
  *
- * The existence check on `currentBranch` is load-bearing rather than
- * defensive. It is a *reported* name, and a report is not a ref: the e2e suite
- * replaces it wholesale via `COPSE_PANEL_MOCK_BRANCH` so the branch chip stays
- * stable, and allocation rejects a base that resolves to nothing. Handing that
- * name straight to the allocator turns every isolated checkout into "Base
- * branch … does not exist in this repository" and strands the thread with no
- * transcript — which is exactly how the automation specs fail. In a real
- * checkout the name always resolves, so this costs one `show-ref` and changes
- * nothing.
+ * An explicitly requested branch — the blank-thread picker's selection — wins,
+ * but only once the repository is known to hold it. A picked branch that has
+ * since been deleted fails the send outright, exactly as the shared path's
+ * `git switch` would: the user named that branch on purpose, and quietly
+ * cutting the worktree from somewhere else would start the thread where they
+ * never asked.
+ *
+ * With nothing requested, `fallback` decides (see {@link ThreadBaseFallback}).
+ * `default-branch` returns the repository default, which allocation recognizes
+ * and cuts from `origin/<default>` after a best-effort fetch (a failed fetch
+ * leaves the last fetched tip): a proposed, delegated or scheduled thread must
+ * not inherit whatever branch the project checkout happens to be parked on.
+ * `project-branch` keeps the composer's rule: the branch its picker displayed.
+ * Either falls back to the other source. A repository that reports no default
+ * at all (a fresh `git init` with no remote) then starts from `main`; one whose
+ * reported default was refused fails the send and asks for a base, rather than
+ * returning the name that was just rejected.
+ *
+ * Both sources are names, not refs, so each is checked before it is used.
+ * `getDefaultBranch` reports whatever `refs/remotes/origin/HEAD` names even
+ * when that symref dangles, as it does once origin renames its default and a
+ * pruning fetch drops the tracking ref. Allocation would then cut from a stale
+ * local branch of that name, or fail if there is none; `defaultBranchResolves`
+ * refuses such a default. The check on `currentBranch` is just as
+ * load-bearing: that is a *reported* name, and the e2e suite replaces it
+ * wholesale via `COPSE_PANEL_MOCK_BRANCH`. Handing it straight to the
+ * allocator would fail with "Base branch … does not exist in this repository"
+ * and strand the thread with no transcript.
  */
 async function checkoutBaseBranch(
-  branchExists: (branch: string) => Promise<boolean>,
+  refs: {
+    branchExists: (branch: string) => Promise<boolean>
+    defaultBranchResolves: (branch: string) => Promise<boolean>
+  },
   inspection: CheckoutInspection,
   requested: string | undefined,
+  fallback: ThreadBaseFallback,
 ): Promise<string> {
   if (requested) {
-    if (await branchExists(requested)) return requested
+    if (await refs.branchExists(requested)) return requested
     throw new Error(
       `Branch "${requested}" no longer exists in this repository. Pick another branch to start from.`,
     )
   }
-  if (inspection.currentBranch && (await branchExists(inspection.currentBranch))) {
-    return inspection.currentBranch
+  const reportedDefault = inspection.defaultBranch
+  let defaultResolves: boolean | undefined
+  const usableDefault = async (): Promise<string | null> => {
+    if (!reportedDefault) return null
+    defaultResolves ??= await refs.defaultBranchResolves(reportedDefault)
+    return defaultResolves ? reportedDefault : null
   }
-  return inspection.defaultBranch ?? DEFAULT_GIT_BRANCH
+  if (fallback === 'default-branch') {
+    const verified = await usableDefault()
+    if (verified) return verified
+  }
+  // A thread that asked for the default must not get it back through the
+  // checkout: a project parked on the stale local branch the dangling default
+  // names would hand over the very base just refused. The composer's
+  // `project-branch` keeps the checkout's branch, since that is what its picker
+  // showed the user.
+  const current = inspection.currentBranch
+  const currentIsRefusedDefault = fallback === 'default-branch' && current === reportedDefault
+  if (current && !currentIsRefusedDefault && (await refs.branchExists(current))) {
+    return current
+  }
+  const verified = await usableDefault()
+  if (verified) return verified
+  if (!reportedDefault) return DEFAULT_GIT_BRANCH
+  // The reported default was refused: its `origin/HEAD` dangles. Handing the
+  // same name to the allocator anyway would cut the worktree from a stale
+  // local branch of that name (or fail with no transcript), so stop and let the
+  // user name the base instead.
+  throw new Error(
+    `The repository's default branch "${reportedDefault}" no longer exists on origin, so Copse can't tell where to start this thread. Pick a branch to start from, or run \`git remote set-head origin --auto\` in the project.`,
+  )
 }
 
 export interface ThreadCheckoutTransactionDependencies {
@@ -119,6 +178,8 @@ export interface ThreadCheckoutTransactionDependencies {
   ) => Promise<void>
   /** Speculative model loading, started alongside first-message checkout setup. */
   warmupModel: (model?: string) => Promise<void>
+  /** Cheap local prerequisite check before consuming a first prompt or changing its checkout. */
+  preflightModel: (model: string | undefined, cwd: string) => Promise<void>
   inspect: (project: Project, isLocal: boolean) => Promise<CheckoutInspection>
   allocate: (input: {
     projectId: string
@@ -159,8 +220,15 @@ export interface ThreadCheckoutTransactionDependencies {
   checkoutBehindDefaultBranch?: (projectRoot: string, branch: string) => Promise<boolean>
   /** Whether the repository holds this branch, checked against its refs. */
   branchExists: (projectRoot: string, branch: string) => Promise<boolean>
+  /**
+   * Whether the reported default branch still resolves to a commit a thread
+   * can start from; false for one named only by a dangling `origin/HEAD`.
+   */
+  defaultBranchResolves: (projectRoot: string, branch: string) => Promise<boolean>
   /** Switch the shared checkout, for a shared thread that picked a branch. */
   checkoutBranch: (branch: string, projectRoot: string) => Promise<void>
+  /** Whether a `git rebase` is stopped in the project checkout. */
+  rebaseInProgress: (projectRoot: string) => Promise<boolean>
   validate: (input: {
     projectId: string
     threadId: string
@@ -298,13 +366,16 @@ const defaultDependencies: ThreadCheckoutTransactionDependencies = {
   getThread: getProjectThread,
   updateMeta: updateMetaOrThrow,
   warmupModel: warmupLmStudioModel,
+  preflightModel: preflightLocalAcpModel,
   inspect: inspectProject,
   allocate: allocateThreadWorktree,
   reuseAutomationWorktree: (input) => getAutomationWorktreeReuse().reuseFor(input),
   recoverUnpersisted: recoverUnpersistedWorktree,
   checkoutBehindDefaultBranch: projectCheckoutBehindDefaultBranch,
   branchExists: localBranchExists,
+  defaultBranchResolves,
   checkoutBranch: checkoutGitBranch,
+  rebaseInProgress: isRebaseInProgress,
   validate: validateThreadWorktree,
   retire: retireThreadWorktree,
   serialize: runSerialized,
@@ -382,6 +453,12 @@ export function createThreadCheckoutTransaction(
       // behavior. Only a genuinely blank thread enters the first-message policy.
       if (thread.messages.length > 0) return persistedResult('shared', thread.gitBranch)
 
+      // SSH agents run on the other machine. Never diagnose their installation
+      // from this device, and never start an authentication/model probe here.
+      if (!project.sshHost) {
+        await dependencies.preflightModel(input.model ?? thread.model, project.path)
+      }
+
       // Loading a local model can overlap every Git probe and the allocation.
       // Do not await it: unavailable/older model servers must not delay checkout.
       void dependencies.warmupModel(input.model ?? thread.model).catch(() => undefined)
@@ -415,6 +492,17 @@ export function createThreadCheckoutTransaction(
           inspection.currentBranch !== input.baseBranch
             ? input.baseBranch
             : null
+        // A stopped rebase leaves the checkout on no branch. Starting there
+        // would put the agent's commits into the branch being rewritten at
+        // `git rebase --continue`, and Git refuses a switch anyway. Keep the
+        // prompt in the composer until the user finishes or aborts it.
+        if (
+          inspection.isGitRepository &&
+          inspection.currentBranch === null &&
+          (await dependencies.rebaseInProgress(project.path))
+        ) {
+          throw new Error(SHARED_CHECKOUT_REBASING)
+        }
         if (switched) await dependencies.checkoutBranch(switched, project.path)
         const branch = switched ?? inspection.currentBranch
         try {
@@ -447,9 +535,14 @@ export function createThreadCheckoutTransaction(
       // default and then fetches/uses the latest upstream tip instead of a
       // stale local commit.
       const baseBranch = await checkoutBaseBranch(
-        (branch) => dependencies.branchExists(project.path, branch),
+        {
+          branchExists: (branch) => dependencies.branchExists(project.path, branch),
+          defaultBranchResolves: (branch) =>
+            dependencies.defaultBranchResolves(project.path, branch),
+        },
         inspection,
         input.baseBranch,
+        input.baseFallback ?? 'default-branch',
       )
       // A deferred thread reads the project checkout until its first write, and
       // only allocation fetches the upstream default. Defer only when that read
@@ -734,7 +827,11 @@ const defaultBranchRenameDependencies: ThreadWorktreeBranchRenameDependencies = 
   restore: restoreThreadWorktreeBranch,
 }
 
-export const prepareThreadCheckout = createThreadCheckoutTransaction(defaultDependencies)
+const prepareCheckout = createThreadCheckoutTransaction(defaultDependencies)
+export const prepareThreadCheckout = (
+  input: PrepareThreadCheckoutInput,
+): Promise<PreparedThreadCheckout> =>
+  withAutomationBudget(input.projectId, input.threadId, () => prepareCheckout(input))
 export const previewThreadCheckout = createThreadCheckoutPreview(defaultDependencies)
 export const allocateDeferredThreadWorktree = createDeferredWorktreeAllocation(defaultDependencies)
 export const renameThreadWorktreeBranchAfterTitle = createThreadWorktreeBranchRename(

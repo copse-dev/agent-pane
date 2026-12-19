@@ -35,11 +35,28 @@ import {
   promptExpectedSandboxBlock,
   promptUnsandboxedShell,
 } from './permission-gate.ts'
-import { decideMcpPermission, describeMcpAnnotations } from './permission-policy.ts'
+import {
+  decideMcpPermission,
+  describeMcpAnnotations,
+  GITHUB_WRITE_TOOLS,
+} from './permission-policy.ts'
 import { runWithWorkspaceRoot, setWorkspaceRootForTest } from '../workspace.ts'
 import { spawnRunsOnSshTarget } from '../../project-sandbox/spawn.ts'
 import { runWithAgentRunReadonly } from '../agent-run-readonly.ts'
-import { setApprovalHandler, supportsInteractiveClientApproval } from '../approval.ts'
+import {
+  ApprovalPendingError,
+  discardApprovalsForThread,
+  pendingApprovalCountForThread,
+  setApprovalHandler,
+  supportsInteractiveClientApproval,
+  type ApprovalRequest,
+  type ApprovalResponse,
+} from '../approval.ts'
+import { runWithBridgeExecutionId } from '../approval-tool-call-context.ts'
+import {
+  createAgentInitiatedTurnLease,
+  type AgentInitiatedTurnClaim,
+} from '../acp/agent-initiated-turn.ts'
 import { darwinUserTempDir } from '../../project-sandbox/config.ts'
 import { clearReadOutsideProjectGrants, grantReadOutsideProject } from './read-outside-grant.ts'
 import { SHELL_DECISION_SUBJECT, type DecisionEvent } from '@shared/threads/decision-log.ts'
@@ -53,14 +70,27 @@ import {
 import { createFirstPartyPluginRegistry } from '@copse/agent/plugins/first-party-plugins.ts'
 import { setDefaultPluginRegistry } from '@copse/agent/plugins/default-plugin-registry.ts'
 import { BACKGROUND_TASKS_PLUGIN_ID } from '@copse/agent/plugins/background-tasks-plugin.ts'
-import { setSetting, getSetting, setApiKey, deleteApiKey } from '../storage/settings.ts'
+import {
+  setSetting,
+  getSetting,
+  setApiKey,
+  deleteApiKey,
+  deleteSetting,
+} from '../storage/settings.ts'
+import {
+  SANDBOX_READ_APPROVED_FOLDERS_SETTING,
+  SANDBOX_READ_PROJECT_FOLDERS_SETTING,
+  SANDBOX_READ_WORKSPACE_ONLY_SETTING,
+} from '@shared/sandbox-read-access.ts'
+import { revokeProjectReadFolder, storedProjectReadFolders } from './project-read-grants.ts'
 import { storageSet } from '../storage/storage.ts'
-import { drainWriteQueue } from '../storage/write-queue.ts'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { drainWriteQueue, runSerialized, SETTINGS_WRITE_QUEUE } from '../storage/write-queue.ts'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { quote } from 'shell-quote'
 import { AUTO_APPROVAL_LEVEL_SETTING, type AutoApprovalLevel } from '@shared/auto-approval.ts'
-import { setWorkspaceTrusted } from './workspace-trust.ts'
+import { runWithWorkspaceTrust, setWorkspaceTrusted } from './workspace-trust.ts'
 import { clearGitRemotesCache } from './git-remotes.ts'
 import { asTurnTreeId } from '@copse/agent/hooks/turn-tree.ts'
 import {
@@ -69,12 +99,19 @@ import {
 } from '../thread-execution-context.ts'
 import { runWithActiveRunIdentity, setActiveRunTurnTreeId } from '../thread-models.ts'
 import { threadExecutionContextStorage } from '../thread-execution-context-store.ts'
-import { shellReplayLeaseStore } from './capability-lease.ts'
+import {
+  SHELL_REPLAY_LEASE_SANDBOX_MAX_REPLAYS,
+  shellReplayLeaseStore,
+} from './capability-lease.ts'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
 import type { AutomationPermission } from '@shared/types'
 import { getAutomationService } from '../automations/automation-service.ts'
 import { isMcpToolRemembered } from '../mcp/mcp-registry.ts'
 import { installInMemorySecretCipher } from '../storage/secret-cipher.test-support.ts'
+import { execFileSync } from 'node:child_process'
+import { runWithToolAvailability } from '../tool-availability.ts'
+import { clearRunDeadline, registerRunDeadline } from '../hooks/run-deadline.ts'
+import { runWithAutomationGrantScope } from './automation-grant-scope.ts'
 
 installInMemorySecretCipher()
 
@@ -99,13 +136,17 @@ function seedAutomationSchedule(permissions: AutomationPermission[] = []): void 
   ])
 }
 
-function underAutomation<T>(fn: () => T): T {
+function underAutomation<T>(
+  fn: () => Promise<T>,
+  root = '/tmp/automation-project',
+  verifiedFirstTurn = true,
+): Promise<T> {
   return runWithThreadExecutionContext(
     {
       projectId: 'project-1',
       threadId: 'automation-thread-1',
-      projectRoot: '/tmp/automation-project',
-      root: '/tmp/automation-project',
+      projectRoot: root,
+      root,
       checkoutMode: 'worktree',
       branch: 'copse/automation-thread-1',
       automation: {
@@ -114,7 +155,7 @@ function underAutomation<T>(fn: () => T): T {
         triggeredAt: 1,
       },
     },
-    fn,
+    () => (verifiedFirstTurn ? runWithAutomationGrantScope(fn) : fn()),
   )
 }
 
@@ -256,6 +297,115 @@ describe('package command approval scope', () => {
 })
 
 describe('prepare_worktree permission', () => {
+  it('remembers only an automation’s reviewed preparation across worktrees and supports revocation', async () => {
+    setPermissionGateForTests(null)
+    await setSetting('toolPermissionOverrides', {})
+    const roots = [
+      mkdtempSync(join(tmpdir(), 'prepare-automation-')),
+      mkdtempSync(join(tmpdir(), 'prepare-automation-')),
+    ]
+    for (const root of roots) {
+      writeFileSync(join(root, 'package.json'), '{"packageManager":"npm@11.12.0"}')
+      writeFileSync(join(root, 'package-lock.json'), '{}')
+    }
+    const first = roots[0]
+    const second = roots[1]
+    assert.ok(first && second)
+    seedAutomationSchedule()
+    let prompts = 0
+    let remember = false
+    setApprovalHandler(async (request) => {
+      prompts++
+      assert.equal(request.allowRemember, true)
+      assert.equal(request.rememberDefault, true)
+      assert.match(request.rememberLabel ?? '', /Remember for this automation/)
+      assert.ok(request.rememberSubject)
+      return { approved: true, remember }
+    })
+    const check = (root: string, offline = false): Promise<boolean> =>
+      underAutomation(
+        () =>
+          ensureToolPermitted({
+            toolName: 'prepare_worktree',
+            args: { planFingerprint: readWorktreePreparationPlan(root).fingerprint, offline },
+          }),
+        root,
+      )
+    try {
+      assert.equal(await check(first), true)
+      remember = true
+      assert.equal(await check(first), true)
+      assert.equal(prompts, 2, 'unchecking remember leaves approval one-time')
+      const firstPlan = readWorktreePreparationPlan(first)
+      const secondPlan = readWorktreePreparationPlan(second)
+      assert.notEqual(firstPlan.fingerprint, secondPlan.fingerprint)
+      assert.equal(firstPlan.contentFingerprint, secondPlan.contentFingerprint)
+      assert.equal(await check(second), true)
+      assert.equal(prompts, 2, 'a fresh worktree reuses the content-scoped grant')
+      const saved = getAutomationService().list('project-1')[0]?.permissions ?? []
+      assert.equal(saved.length, 1)
+      assert.equal(saved[0]?.kind, 'worktree-preparation')
+      setApprovalHandler(async (request) => {
+        prompts++
+        assert.equal(request.allowRemember, false)
+        return { approved: false, remember: true }
+      })
+      assert.equal(
+        await runWithThreadExecutionContext(
+          {
+            projectId: 'project-1',
+            threadId: 'ordinary-preparation-thread',
+            projectRoot: first,
+            root: first,
+            checkoutMode: 'shared',
+            branch: null,
+          },
+          () =>
+            ensureToolPermitted({
+              toolName: 'prepare_worktree',
+              args: { planFingerprint: firstPlan.fingerprint },
+            }),
+        ),
+        false,
+      )
+      assert.equal(prompts, 3, 'ordinary threads cannot reuse the automation grant')
+      await setSetting('toolPermissionOverrides', {
+        [copseToolPermissionId('prepare_worktree')]: 'block',
+      })
+      assert.equal(await check(first), false)
+      assert.equal(prompts, 3, 'Blocked denies without prompting')
+      await setSetting('toolPermissionOverrides', {})
+      setApprovalHandler(async () => {
+        prompts++
+        return { approved: true, remember: true }
+      })
+      assert.equal(await check(second, true), true)
+      assert.equal(prompts, 4, 'network scope is exact')
+      writeFileSync(join(second, 'package-lock.json'), '{"changed":true}')
+      assert.equal(await check(second), true)
+      assert.equal(prompts, 5, 'changed dependency inputs require approval')
+      await setSetting('toolPermissionOverrides', {
+        [copseToolPermissionId('prepare_worktree')]: 'ask',
+      })
+      setApprovalHandler(async (request) => {
+        prompts++
+        assert.equal(request.allowRemember, prompts !== 6)
+        return { approved: true, remember: false }
+      })
+      assert.equal(await check(first), true)
+      assert.equal(prompts, 6, 'Always ask overrides the saved grant')
+      await setSetting('toolPermissionOverrides', {})
+      seedAutomationSchedule()
+      assert.equal(await check(first), true)
+      assert.equal(prompts, 7, 'revocation is effective immediately')
+    } finally {
+      setApprovalHandler(null)
+      await setSetting('toolPermissionOverrides', {})
+      storageSet(AUTOMATIONS_STORAGE_KEY, [])
+      for (const root of roots) rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('asks once for the bounded preparation capability', async () => {
     const root = mkdtempSync(join(tmpdir(), 'prepare-permission-'))
     writeFileSync(join(root, 'package.json'), '{"packageManager":"npm@11.12.0"}')
@@ -597,6 +747,42 @@ describe('ensureToolPermitted', () => {
     }
   })
 
+  it('resolves an implicit publication target at the active turn boundary', async () => {
+    setPermissionGateForTests(null)
+    const root = mkdtempSync(join(tmpdir(), 'copse-publication-target-'))
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/widgets.git'], {
+      cwd: root,
+    })
+    let prompts = 0
+    setApprovalHandler(async (request) => {
+      prompts++
+      assert.match(request.body, /Repository: acme\/widgets/)
+      assert.equal(request.bodyMarkdown, '## Complete description\n\nPublish exactly this.')
+      return { approved: false, remember: false }
+    })
+    try {
+      assert.equal(
+        await runWithToolAvailability({ git: true, gh: false, rg: false }, () =>
+          runWithWorkspaceRoot(root, () =>
+            ensureToolPermitted({
+              toolName: 'gh_pr_create',
+              args: {
+                title: 'Fix the parser',
+                body: '## Complete description\n\nPublish exactly this.',
+              },
+            }),
+          ),
+        ),
+        false,
+      )
+      assert.equal(prompts, 1)
+    } finally {
+      setApprovalHandler(null)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('prompts for every host GUI launch even with a stale allow override', async () => {
     setPermissionGateForTests(null)
     await setSetting('toolPermissionOverrides', {
@@ -733,6 +919,26 @@ describe('ensureToolPermitted', () => {
     }
   })
 
+  it('does not reuse a schedule grant for a later message in the same thread', async () => {
+    setPermissionGateForTests(null)
+    seedAutomationSchedule([{ kind: 'copse-action', toolName: 'gh_pr_approve' }])
+    let prompts = 0
+    setApprovalHandler(async () => {
+      prompts += 1
+      return { approved: false, remember: false }
+    })
+    const action = (): Promise<boolean> =>
+      ensureToolPermitted({ toolName: 'gh_pr_approve', args: { number: 1 } })
+    try {
+      assert.equal(await underAutomation(action), true)
+      assert.equal(await underAutomation(action, '/tmp/automation-project', false), false)
+      assert.equal(prompts, 1)
+    } finally {
+      setApprovalHandler(null)
+      storageSet(AUTOMATIONS_STORAGE_KEY, [])
+    }
+  })
+
   for (const toolName of [
     'git_push',
     'gh_pr_merge',
@@ -806,6 +1012,8 @@ describe('ensureToolPermitted', () => {
     let rememberLabel = ''
     setApprovalHandler(async (request) => {
       rememberLabel = request.rememberLabel ?? ''
+      assert.equal(request.rememberDefault, false, 'a GitHub action grant stays opt-in')
+      assert.ok(request.rememberSubject)
       return { approved: true, remember: true }
     })
     try {
@@ -815,7 +1023,7 @@ describe('ensureToolPermitted', () => {
         ),
         true,
       )
-      assert.match(rememberLabel, /future “Morning caretaker” runs/)
+      assert.match(rememberLabel, /Remember for this automation.*Morning caretaker/)
       assert.equal(
         getAutomationService().permissionPreferenceForThread(
           'project-1',
@@ -850,6 +1058,35 @@ describe('ensureToolPermitted', () => {
     }
   })
 
+  it('offers every automation GitHub action grant unticked', async () => {
+    setPermissionGateForTests(null)
+    seedAutomationSchedule()
+    const offers: [string, boolean | undefined][] = []
+    setApprovalHandler(async (request) => {
+      assert.equal(request.allowRemember, true)
+      offers.push([request.subject ?? '', request.rememberDefault])
+      return { approved: false, remember: false }
+    })
+    try {
+      for (const toolName of GITHUB_WRITE_TOOLS) {
+        assert.equal(
+          await underAutomation(() => ensureToolPermitted({ toolName, args: { number: 1 } })),
+          false,
+        )
+      }
+      // Approve, auto-merge and PR creation included: one click must not save a
+      // grant that lets future unattended runs act without asking.
+      assert.deepEqual(
+        offers,
+        [...GITHUB_WRITE_TOOLS].map((toolName) => [toolName, false]),
+      )
+      assert.deepEqual(getAutomationService().list('project-1')[0]?.permissions, [])
+    } finally {
+      setApprovalHandler(null)
+      storageSet(AUTOMATIONS_STORAGE_KEY, [])
+    }
+  })
+
   it('adds an exact MCP tool approval to the automation instead of the global grants', async () => {
     setPermissionGateForTests(null)
     const toolName = 'mcp__automation_fixture__publish_report'
@@ -858,6 +1095,8 @@ describe('ensureToolPermitted', () => {
     let rememberLabel = ''
     setApprovalHandler(async (request) => {
       rememberLabel = request.rememberLabel ?? ''
+      assert.equal(request.rememberDefault, false, 'an MCP tool grant stays opt-in')
+      assert.ok(request.rememberSubject)
       return { approved: true, remember: true }
     })
     try {
@@ -865,7 +1104,7 @@ describe('ensureToolPermitted', () => {
         await underAutomation(() => ensureToolPermitted({ toolName, args: { report: 1 } })),
         true,
       )
-      assert.match(rememberLabel, /Allow this tool for future “Morning caretaker” runs/)
+      assert.match(rememberLabel, /Remember for this automation.*Morning caretaker/)
       assert.equal(
         getAutomationService().permissionPreferenceForThread(
           'project-1',
@@ -1407,6 +1646,66 @@ describe('ensureShellCommandPermitted — auto-approval classifier', () => {
   })
 })
 
+describe('ensureShellCommandPermitted — workspace trust offer', () => {
+  /** Run the gate in an untrusted repo and return the prompt it raised. */
+  async function promptFor(
+    command: string,
+    opts: { level?: AutoApprovalLevel; sandboxEnabled?: boolean } = {},
+  ): Promise<ApprovalRequest | null> {
+    setPermissionGateForTests(null)
+    const root = mkdtempSync(join(tmpdir(), 'copse-gate-trust-offer-'))
+    mkdirSync(join(root, '.git'))
+    writeFileSync(
+      join(root, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://example.com/x.git\n',
+    )
+    clearGitRemotesCache()
+    const restore = setWorkspaceRootForTest(root)
+    await setSetting(AUTO_APPROVAL_LEVEL_SETTING, opts.level ?? 'remote-write')
+    await setSetting('safetyClassifierEnabled', false)
+    const seen: { request: ApprovalRequest | null } = { request: null }
+    setApprovalHandler((request) => {
+      seen.request = request
+      return Promise.resolve({ approved: false, remember: false })
+    })
+    try {
+      await runWithWorkspaceRoot(root, () =>
+        ensureShellCommandPermitted(command, {
+          sandboxEnabled: opts.sandboxEnabled ?? true,
+          autoRun: true,
+          executionRoot: root,
+        }),
+      )
+      const { request } = seen
+      if (request) assert.equal(request.workspaceTrustOffer?.root ?? root, root)
+      return request
+    } finally {
+      setApprovalHandler(null)
+      await setSetting(AUTO_APPROVAL_LEVEL_SETTING, 'off')
+      restore()
+      clearGitRemotesCache()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  it('offers trust on a prompt the tiers would have skipped in a trusted project', async () => {
+    const request = await promptFor('git push origin main')
+    assert.ok(request?.workspaceTrustOffer, 'untrusted is the only reason this prompt exists')
+  })
+
+  it('does not offer trust when the prompt would remain after trusting', async () => {
+    assert.equal(
+      (await promptFor('git push origin main', { level: 'read' }))?.workspaceTrustOffer,
+      undefined,
+    )
+    assert.equal(
+      (await promptFor('git push origin main', { sandboxEnabled: false }))?.workspaceTrustOffer,
+      undefined,
+    )
+    assert.equal((await promptFor('curl https://example.com'))?.workspaceTrustOffer, undefined)
+  })
+})
+
 describe('custom tool permission', () => {
   it('auto-allows a remembered tool without requiresApproval (no prompt)', async () => {
     setPermissionGateForTests(null)
@@ -1723,6 +2022,155 @@ describe('run_background permission', () => {
     }
   })
 
+  it('offers explicit project and once actions for the first local preview', async () => {
+    setPermissionGateForTests(null)
+    const root = '/tmp/preview-action-project'
+    const restore = setWorkspaceRootForTest(root)
+    await setSetting('safetyClassifierEnabled', false)
+    await setSetting('portBindingAllowedRoots', [])
+    let portPrompts = 0
+    let portRequest: ApprovalRequest | undefined
+    setApprovalHandler(async (request) => {
+      if (request.cause !== 'shell-port-binding') return { approved: true, remember: false }
+      portPrompts++
+      portRequest = request
+      return { approved: false, remember: false }
+    })
+    try {
+      assert.equal(
+        await runWithThreadExecutionContext(
+          {
+            projectId: root,
+            projectRoot: root,
+            threadId: 'preview-first',
+            root,
+            checkoutMode: 'shared',
+            branch: null,
+          },
+          () =>
+            ensureToolPermitted({
+              toolName: 'run_background',
+              args: { action: 'start', command: 'npm run dev', allow_port_binding: true },
+            }),
+        ),
+        false,
+      )
+      assert.equal(portPrompts, 1)
+      assert.ok(portRequest)
+      assert.equal(portRequest.approveLabel, 'Allow for this project')
+      assert.equal(portRequest.approveOnceLabel, 'Allow once')
+      assert.equal(portRequest.allowRemember, true)
+      assert.equal(
+        portRequest.rememberLabel,
+        `Always allow local port binding in this project: ${root}`,
+      )
+      assert.ok(portRequest.bodyAdvice?.includes(`Project: ${root}`))
+      assert.ok(portRequest.bodyFooter?.includes('localhost'))
+      assert.ok(portRequest.bodyFooter?.includes('future tasks and chats in this project'))
+      assert.ok(portRequest.bodyFooter?.includes('Context → Permissions → Project'))
+      assert.doesNotMatch(portRequest.bodyFooter ?? '', /Allow once|Allow for this project/)
+      assert.deepEqual(getSetting('portBindingAllowedRoots', []), [])
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
+  it('preserves a pending port-binding approval when its ACP turn completes normally', async () => {
+    setPermissionGateForTests(null)
+    const projectRoot = '/tmp/port-binding-turn-completion'
+    const threadId = 'port-binding-turn-completion'
+    const restore = setWorkspaceRootForTest(projectRoot)
+    await setSetting('safetyClassifierEnabled', false)
+    await setSetting('portBindingAllowedRoots', [])
+    const context: ThreadExecutionContext = {
+      projectId: projectRoot,
+      projectRoot,
+      threadId,
+      root: projectRoot,
+      checkoutMode: 'shared',
+      branch: 'main',
+    }
+    let turnSignal: AbortSignal | null = null
+    let binding: Promise<ThreadExecutionContext | null> | null = null
+    const lease = createAgentInitiatedTurnLease<ThreadExecutionContext>({
+      projectId: projectRoot,
+      threadId,
+      bridge: {
+        setExecutionContext: () => {},
+        setTurnSignal: (signal) => {
+          turnSignal = signal
+        },
+        setPendingExecutionContext: (pending) => {
+          binding = pending
+        },
+      },
+      resolveContext: async () => context,
+      confirmContinue: async () => false,
+      beginWriter: (): (() => void) => (): void => {},
+      getAuthority: () => ({
+        claimAgentInitiatedTurn: async (): Promise<AgentInitiatedTurnClaim> => ({
+          status: 'granted',
+          turnTreeId: 'tree-current',
+          release: async (): Promise<void> => {},
+        }),
+      }),
+    })
+    let portPrompts = 0
+    let promptSignal: AbortSignal | undefined
+    let answer: (response: ApprovalResponse) => void = () => {}
+    const prompted = Promise.withResolvers<undefined>()
+    setApprovalHandler((request, signal) => {
+      // The ordinary shell gate can also prompt on hosts without a sandbox.
+      if (request.cause !== 'shell-port-binding') {
+        return Promise.resolve({ approved: true, remember: false })
+      }
+      portPrompts++
+      assert.equal(request.title, 'Allow this project to bind a local port?')
+      promptSignal = signal
+      prompted.resolve(undefined)
+      return new Promise<ApprovalResponse>((resolve) => {
+        answer = resolve
+      })
+    })
+    const args = { action: 'start', command: 'npm run dev', allow_port_binding: true }
+    const start = (signal: AbortSignal): Promise<boolean> =>
+      runWithActiveRunIdentity(threadId, () =>
+        runWithThreadExecutionContext(context, () =>
+          runWithBridgeExecutionId(
+            'port-binding-call',
+            () => ensureToolPermitted({ toolName: 'run_background', args }, signal),
+            { toolName: 'run_background', arguments: args },
+          ),
+        ),
+      )
+    try {
+      lease.begin()
+      const currentBinding = (): Promise<ThreadExecutionContext | null> | null => binding
+      await currentBinding()
+      assert.ok(turnSignal)
+      const pending = start(turnSignal)
+      const detached = assert.rejects(pending, ApprovalPendingError)
+      await prompted.promise
+      lease.end()
+      await detached
+      assert.equal(promptSignal?.aborted, false, 'completion must keep the human prompt alive')
+      assert.equal(portPrompts, 1)
+      answer({ approved: true, remember: false })
+      // Drain the handler resolution before the next tool request.
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.equal(await start(new AbortController().signal), true)
+      assert.equal(portPrompts, 1, 'the exact retry must consume the retained human answer')
+    } finally {
+      lease.end('stopped')
+      discardApprovalsForThread(threadId, 'stopped')
+      setApprovalHandler(null)
+      restore()
+      await setSetting('portBindingAllowedRoots', [])
+    }
+  })
+
   it('remembers port binding across sibling worktrees but not other projects', async () => {
     setPermissionGateForTests(null)
     const restore = setWorkspaceRootForTest('/tmp/port-binding-project')
@@ -1774,6 +2222,88 @@ describe('run_background permission', () => {
       setApprovalHandler(null)
       restore()
       await setSetting('safetyClassifierEnabled', false)
+    }
+  })
+
+  it('asks again after each one-time local-preview approval without saving project consent', async () => {
+    setPermissionGateForTests(null)
+    const root = '/tmp/preview-once-project'
+    const restore = setWorkspaceRootForTest(root)
+    await setSetting('safetyClassifierEnabled', false)
+    await setSetting('portBindingAllowedRoots', [])
+    let portPrompts = 0
+    setApprovalHandler(async (request) => {
+      if (request.cause === 'shell-port-binding') portPrompts++
+      return { approved: true, remember: false }
+    })
+    const start = (): Promise<boolean> =>
+      runWithThreadExecutionContext(
+        {
+          projectId: root,
+          projectRoot: root,
+          threadId: 'preview-once',
+          root,
+          checkoutMode: 'shared',
+          branch: null,
+        },
+        () =>
+          ensureToolPermitted({
+            toolName: 'run_background',
+            args: { action: 'start', command: 'pwd', allow_port_binding: true },
+          }),
+      )
+    try {
+      assert.equal(await start(), true)
+      assert.equal(await start(), true)
+      assert.equal(portPrompts, 2)
+      assert.deepEqual(getSetting('portBindingAllowedRoots', []), [])
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
+  it('retains Always ask and Blocked for a background start with saved project consent', async () => {
+    setPermissionGateForTests(null)
+    const root = '/tmp/preview-explicit-policy'
+    const restore = setWorkspaceRootForTest(root)
+    await setSetting('safetyClassifierEnabled', false)
+    await setSetting('portBindingAllowedRoots', [root])
+    let prompts = 0
+    setApprovalHandler(async () => {
+      prompts++
+      return { approved: false, remember: false }
+    })
+    const start = (): Promise<boolean> =>
+      runWithThreadExecutionContext(
+        {
+          projectId: root,
+          projectRoot: root,
+          threadId: 'preview-explicit',
+          root,
+          checkoutMode: 'shared',
+          branch: null,
+        },
+        () =>
+          ensureToolPermitted({
+            toolName: 'run_background',
+            args: { action: 'start', command: 'pwd', allow_port_binding: true },
+          }),
+      )
+    try {
+      const id = copseToolPermissionId('run_background')
+      await setSetting('toolPermissionOverrides', { [id]: 'ask' })
+      assert.equal(await start(), false)
+      assert.equal(await start(), false)
+      assert.equal(prompts, 2)
+      await setSetting('toolPermissionOverrides', { [id]: 'block' })
+      assert.equal(await start(), false)
+      assert.equal(prompts, 2, 'Blocked must refuse without prompting')
+    } finally {
+      await setSetting('toolPermissionOverrides', {})
+      await setSetting('portBindingAllowedRoots', [])
+      setApprovalHandler(null)
+      restore()
     }
   })
 
@@ -2038,6 +2568,63 @@ describe('ensureTerminalPermitted', () => {
     }
   })
 
+  it('uses a single protected local decision and preserves denial and the sandbox warning', async () => {
+    const restore = setWorkspaceRootForTest('/tmp/project')
+    let legacyCalls = 0
+    setApprovalHandler(async () => {
+      legacyCalls += 1
+      return { approved: true, remember: false }
+    })
+    try {
+      for (const answer of [false, true]) {
+        const warnings: string[] = []
+        const allowed = await ensureTerminalPermitted({
+          projectRoot: '/tmp/project',
+          sandboxEnabled: false,
+          sandboxPlatform: true,
+          sandboxFailure: 'sandbox is unavailable',
+          remoteTarget: false,
+          confirmUnconfinedLocal: async (warning) => {
+            warnings.push(warning)
+            return answer
+          },
+        })
+        assert.equal(allowed, answer)
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0] ?? '', /sandbox is unavailable/)
+        assert.match(warnings[0] ?? '', /full user account, filesystem, and network/)
+      }
+      assert.equal(legacyCalls, 0)
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
+  it('does not reuse a local decision for a remote terminal', async () => {
+    const restore = setWorkspaceRootForTest('/tmp/project')
+    const prompts: string[] = []
+    setApprovalHandler(async (request) => {
+      prompts.push(request.title)
+      return { approved: false, remember: false }
+    })
+    try {
+      const allowed = await ensureTerminalPermitted({
+        projectRoot: '/tmp/project',
+        sandboxEnabled: false,
+        remoteTarget: true,
+        confirmUnconfinedLocal: async () => {
+          assert.fail('the SSH terminal must not ask for a local grant')
+        },
+      })
+      assert.equal(allowed, false)
+      assert.deepEqual(prompts, ['Open remote terminal?'])
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
   it('throws when the requesting project does not resolve, whatever the window workspace', async () => {
     const restore = setWorkspaceRootForTest('/tmp/project')
     try {
@@ -2087,6 +2674,181 @@ describe('turn-tree shell replay leases', () => {
     )
   }
 
+  for (const path of ['contained', 'expected-escape', 'sandbox-retry'] as const) {
+    it(`rejects ${path} when cancellation follows approval settlement`, async () => {
+      shellReplayLeaseStore.clear()
+      const controller = new AbortController()
+      const epoch = `tree-late-approval-${path}`
+      const command = path === 'contained' ? 'npm test' : './local-runner'
+      const previousTrusted = getSetting<string[]>('trustedShellCommands', [])
+      await setSetting('trustedShellCommands', [])
+      let prompts = 0
+      let resumed = 0
+      const deadline = {
+        pauseForHostWait: (): void => {},
+        resumeForHostWait: (): void => {
+          // The real broker has already settled approved and removed its abort
+          // listener. Cancelling here cannot turn that answer into DENIED;
+          // the gate's own post-await guard must reject it.
+          resumed++
+          assert.equal(controller.signal.aborted, false)
+          controller.abort()
+        },
+      }
+      registerRunDeadline(context.threadId, deadline)
+      setApprovalHandler(async (request) => {
+        prompts++
+        assert.equal(request.allowTurnTreeLease, true)
+        if (path === 'sandbox-retry') assert.equal(request.allowRemember, true)
+        return {
+          approved: true,
+          remember: path === 'sandbox-retry',
+          grantScope: 'turn-tree',
+        }
+      })
+      try {
+        const permitted = await runWithWorkspaceTrust(root, true, () =>
+          runInTree(epoch, () => {
+            switch (path) {
+              case 'contained':
+                return ensureShellCommandPermitted(command, {
+                  sandboxEnabled: true,
+                  autoRun: false,
+                  executionRoot: root,
+                  signal: controller.signal,
+                })
+              case 'expected-escape':
+                return promptExpectedSandboxBlock(command, [], controller.signal, {
+                  executionRoot: root,
+                })
+              case 'sandbox-retry':
+                return promptUnsandboxedShell(command, [], controller.signal)
+            }
+          }),
+        )
+        assert.equal(prompts, 1)
+        assert.equal(resumed, 1, 'cancellation occurs after the approval wait settles')
+        assert.equal(permitted, false)
+        assert.equal(
+          shellReplayLeaseStore.consume(
+            {
+              projectId: context.projectId,
+              threadId: context.threadId,
+              turnTreeId: asTurnTreeId(epoch),
+              executionRoot: root,
+              containment: path === 'contained' ? 'project-sandbox' : 'external',
+            },
+            command,
+            () => false,
+          ).matched,
+          false,
+          'the settled approval cannot create retry authority after cancellation',
+        )
+        assert.deepEqual(getSetting<string[]>('trustedShellCommands', []), [])
+      } finally {
+        clearRunDeadline(context.threadId, deadline)
+        shellReplayLeaseStore.clear()
+        setApprovalHandler(null)
+        await setSetting('trustedShellCommands', previousTrusted)
+      }
+    })
+  }
+
+  it('rechecks cancellation after awaited trusted-command persistence', async () => {
+    shellReplayLeaseStore.clear()
+    const previousTrusted = getSetting<string[]>('trustedShellCommands', [])
+    await setSetting('trustedShellCommands', [])
+    const controller = new AbortController()
+    const epoch = 'tree-cancel-during-remember'
+    const command = './local-runner'
+    const writeBarrier = Promise.withResolvers<undefined>()
+    const blocker = runSerialized(SETTINGS_WRITE_QUEUE, () => writeBarrier.promise)
+    let prompts = 0
+    let settled = false
+    setApprovalHandler(async (request) => {
+      prompts++
+      assert.equal(request.allowRemember, true)
+      assert.equal(request.allowTurnTreeLease, true)
+      return { approved: true, remember: true, grantScope: 'turn-tree' }
+    })
+    const pending = runWithWorkspaceTrust(root, true, () =>
+      runInTree(epoch, () => promptUnsandboxedShell(command, [], controller.signal)),
+    ).then((permitted) => {
+      settled = true
+      return permitted
+    })
+    try {
+      // Drain the ready promise continuations while the real settings queue
+      // holds the approved grant's persistence. No timer or mock gate is used.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.equal(prompts, 1)
+      assert.equal(settled, false)
+      assert.deepEqual(getSetting<string[]>('trustedShellCommands', []), [])
+      controller.abort()
+      writeBarrier.resolve(undefined)
+      const permitted = await pending
+      assert.deepEqual(getSetting<string[]>('trustedShellCommands', []), ['local-runner'])
+      assert.equal(
+        permitted,
+        false,
+        'persisting the already-approved setting cannot resume the call',
+      )
+      assert.equal(
+        shellReplayLeaseStore.consume(
+          {
+            projectId: context.projectId,
+            threadId: context.threadId,
+            turnTreeId: asTurnTreeId(epoch),
+            executionRoot: root,
+            containment: 'external',
+          },
+          command,
+          () => false,
+        ).matched,
+        false,
+        'cancellation while persisting cannot issue a replay lease',
+      )
+    } finally {
+      writeBarrier.resolve(undefined)
+      await Promise.allSettled([blocker, pending])
+      shellReplayLeaseStore.clear()
+      setApprovalHandler(null)
+      await setSetting('trustedShellCommands', previousTrusted)
+    }
+  })
+
+  it('refuses aborted outside retries without spending the task grant', async () => {
+    shellReplayLeaseStore.clear()
+    const controller = new AbortController()
+    controller.abort()
+    let prompts = 0
+    setApprovalHandler(async () => {
+      prompts++
+      return { approved: true, remember: false, grantScope: 'turn-tree' }
+    })
+    try {
+      await runInTree('tree-aborted', async () => {
+        const options = { executionRoot: root }
+        const command = 'node check.mjs'
+        assert.equal(await promptExpectedSandboxBlock(command, [], undefined, options), true)
+        assert.equal(
+          await promptExpectedSandboxBlock(command, [], controller.signal, options),
+          false,
+        )
+        assert.equal(await promptUnsandboxedShell(command, [], controller.signal), false)
+        for (let count = 0; count < 10; count++) {
+          assert.equal(await promptExpectedSandboxBlock(command, [], undefined, options), true)
+        }
+        assert.equal(prompts, 1, 'aborted calls preserve all ten live retries')
+        assert.equal(await promptExpectedSandboxBlock(command, [], undefined, options), true)
+      })
+      assert.equal(prompts, 2, 'exhaustion asks again')
+    } finally {
+      shellReplayLeaseStore.clear()
+      setApprovalHandler(null)
+    }
+  })
+
   it('fails closed when a run has no explicit human turn-tree epoch', async () => {
     shellReplayLeaseStore.clear()
     setApprovalHandler(async (request) => {
@@ -2127,6 +2889,71 @@ describe('turn-tree shell replay leases', () => {
         assert.equal(await ensureShellCommandPermitted('npm test | rg failed', options), true)
       })
       assert.equal(prompts, 1)
+    } finally {
+      shellReplayLeaseStore.clear()
+      setApprovalHandler(null)
+    }
+  })
+
+  it('shares one retry budget across callers answered by one approval', async () => {
+    shellReplayLeaseStore.clear()
+    let prompts = 0
+    const opened = Promise.withResolvers<undefined>()
+    const answer = Promise.withResolvers<ApprovalResponse>()
+    setApprovalHandler(async () => {
+      prompts++
+      if (prompts === 1) {
+        opened.resolve(undefined)
+        return answer.promise
+      }
+      return { approved: false, remember: false }
+    })
+    try {
+      await runInTree('tree-coalesced-budget', async () => {
+        const options = { sandboxEnabled: true, autoRun: false, executionRoot: root }
+        const first = ensureShellCommandPermitted('npm test', options)
+        const second = ensureShellCommandPermitted('npm test', options)
+        await opened.promise
+        assert.equal(pendingApprovalCountForThread(context.threadId), 2)
+        answer.resolve({ approved: true, remember: false, grantScope: 'turn-tree' })
+        assert.deepEqual(await Promise.all([first, second]), [true, true])
+        assert.equal(prompts, 1)
+
+        for (let index = 0; index < SHELL_REPLAY_LEASE_SANDBOX_MAX_REPLAYS; index++) {
+          assert.equal(await ensureShellCommandPermitted('npm test', options), true)
+        }
+        assert.equal(await ensureShellCommandPermitted('npm test', options), false)
+        assert.equal(prompts, 2, 'the shared budget is exhausted after ten retries')
+      })
+    } finally {
+      answer.resolve({ approved: false, remember: false })
+      shellReplayLeaseStore.clear()
+      setApprovalHandler(null)
+    }
+  })
+
+  it('issues a fresh budget for a new approval even when the handler reuses its response', async () => {
+    shellReplayLeaseStore.clear()
+    let prompts = 0
+    const approved: ApprovalResponse = { approved: true, remember: false, grantScope: 'turn-tree' }
+    setApprovalHandler(async () => {
+      prompts++
+      return prompts <= 2 ? approved : { approved: false, remember: false }
+    })
+    try {
+      await runInTree('tree-renewed-budget', async () => {
+        const options = { sandboxEnabled: true, autoRun: false, executionRoot: root }
+        for (let decision = 1; decision <= 2; decision++) {
+          assert.equal(await ensureShellCommandPermitted('npm test', options), true)
+          assert.equal(prompts, decision)
+          for (let index = 0; index < SHELL_REPLAY_LEASE_SANDBOX_MAX_REPLAYS; index++) {
+            assert.equal(await ensureShellCommandPermitted('npm test', options), true)
+          }
+          assert.equal(prompts, decision, 'fresh approval covers its full replay budget')
+        }
+        assert.equal(await ensureShellCommandPermitted('npm test', options), false)
+        assert.equal(prompts, 3)
+      })
     } finally {
       shellReplayLeaseStore.clear()
       setApprovalHandler(null)
@@ -2316,7 +3143,8 @@ describe('turn-tree shell replay leases', () => {
       assert.deepEqual(requests, [
         {
           lease: true,
-          label: 'Allow retries outside the sandbox (up to 10, for 2 hours)',
+          label:
+            'Allow retries outside the sandbox (up to 10, for 2 hours). This exact command only; Stop revokes retries. Changed scripts can change what it does.',
           subject: demo,
         },
       ])
@@ -2379,7 +3207,8 @@ describe('turn-tree shell replay leases', () => {
       assert.deepEqual(requests, [
         {
           lease: true,
-          label: 'Allow retries outside the sandbox (up to 10, for 2 hours)',
+          label:
+            'Allow retries outside the sandbox (up to 10, for 2 hours). This exact command only; Stop revokes retries. Changed scripts can change what it does.',
           subject: command,
         },
       ])
@@ -2439,10 +3268,25 @@ describe('turn-tree shell replay leases', () => {
             }),
             true,
           )
+          assert.equal(
+            await promptExpectedSandboxBlock(command, ['runs a local script'], undefined, {
+              executionRoot: root,
+              requireInteractiveApproval: true,
+            }),
+            true,
+          )
         }
+        await setSetting('toolPermissionOverrides', { 'copse:run_shell': 'ask' })
+        assert.equal(
+          await promptExpectedSandboxBlock(command, ['runs a local script'], undefined, {
+            executionRoot: root,
+          }),
+          true,
+        )
       })
-      assert.deepEqual(offered, [true, false, false])
+      assert.deepEqual(offered, [true, false, false, false, false, false])
     } finally {
+      await setSetting('toolPermissionOverrides', {})
       shellReplayLeaseStore.clear()
       setApprovalHandler(null)
     }
@@ -2809,6 +3653,44 @@ describe('formatGithubWritePrompt', () => {
       assert.equal(formatGithubWritePrompt('git_push', args).body, JSON.stringify(args, null, 2))
     }
   })
+  it('shows the full merge guard, review thread and literal comment without a JSON envelope', () => {
+    const ref = { owner: 'acme', repo: 'widgets', number: 42 }
+    const sha = '0123456789abcdef0123456789abcdef01234567'
+    const merge = formatGithubWritePrompt('gh_pr_merge', { ...ref, expected_head_sha: sha })
+    assert.equal(merge.body, `acme/widgets#42\nExpected head commit: ${sha}`)
+    assert.equal(merge.approveLabel, 'Request merge')
+    const comment = 'Hi "there"\n\n[read](https://example.org) <!-- note -->'
+    const post = formatGithubWritePrompt('gh_pr_comment', { ...ref, body: comment })
+    assert.equal(post.body, `acme/widgets#42\nComment:\n${comment}`)
+    assert.equal(post.bodyMarkdown, undefined)
+    assert.equal(post.approveLabel, 'Post comment')
+    const resolve = formatGithubWritePrompt('gh_pr_resolve_review_thread', {
+      number: 42,
+      owner: 'other',
+      thread_id: 'PRRT_demo-7',
+    })
+    assert.equal(resolve.body, 'other/(current repository)#42\nReview thread: PRRT_demo-7')
+    assert.equal(resolve.approveLabel, 'Resolve thread')
+    const partial = formatGithubWritePrompt(
+      'gh_pr_comment',
+      { number: 42, repo: 'fork', body: comment },
+      'acme/widgets',
+    )
+    assert.equal(partial.body, `acme/fork#42\nComment:\n${comment}`)
+  })
+  it('never omits unexpected or malformed maintenance arguments', () => {
+    for (const [tool, args] of [
+      ['gh_pr_merge', { number: 42, expected_head_sha: 'abc' }],
+      ['gh_pr_comment', { number: 42, body: 'hello', extra: true }],
+      ['gh_pr_comment', { number: 42, body: 'hello\0world' }],
+      ['gh_pr_comment', { number: 42, body: 'hello\rworld' }],
+      ['gh_pr_comment', { number: 42, body: 'hello\u001bworld' }],
+      ['gh_pr_comment', { number: 42, owner: 'one\ntwo', body: 'hello' }],
+      ['gh_pr_resolve_review_thread', { number: 42, thread_id: '' }],
+    ] as const) {
+      assert.equal(formatGithubWritePrompt(tool, args).body, JSON.stringify(args, null, 2))
+    }
+  })
   it('names concrete effects while keeping the PR target visible', () => {
     const ready = formatGithubWritePrompt('gh_pr_mark_ready', { number: 1478 })
     assert.equal(ready.title, 'Mark pull request ready for review on GitHub?')
@@ -2847,20 +3729,36 @@ describe('formatGithubWritePrompt', () => {
       owner: 'acme',
       repo: 'widgets',
     })
-    for (const value of [
-      'acme/widgets',
-      'Fix the parser',
-      'Review all changes',
-      'fix/parser',
-      'develop',
-      'Draft: yes',
-    ])
+    for (const value of ['acme/widgets', 'Fix the parser', 'fix/parser', 'develop', 'Draft: yes'])
       assert.ok(prompt.body.includes(value))
+    assert.equal(prompt.bodyMarkdown, 'Review all changes')
     assert.match(prompt.bodyAdvice, /people with access/)
     assert.match(prompt.bodyFooter, /once/)
     const implicit = formatGithubWritePrompt('gh_pr_create', { title: 'Fix' })
     assert.match(implicit.body, /current branch \(will be pushed\)/)
     assert.match(implicit.body, /repository default branch/)
+  })
+  it('fills only omitted target halves using the repository resolved by main', () => {
+    const implicit = formatGithubWritePrompt('gh_pr_create', { title: 'Fix' }, 'acme/widgets')
+    assert.match(implicit.body, /Repository: acme\/widgets/)
+    const otherOwner = formatGithubWritePrompt(
+      'gh_pr_create',
+      { title: 'Fix', owner: 'another-owner' },
+      'acme/widgets',
+    )
+    assert.match(otherOwner.body, /Repository: another-owner\/widgets/)
+    const otherRepo = formatGithubWritePrompt(
+      'gh_pr_create',
+      { title: 'Fix', repo: 'another-repo' },
+      'acme/widgets',
+    )
+    assert.match(otherRepo.body, /Repository: acme\/another-repo/)
+    const explicit = formatGithubWritePrompt(
+      'gh_pr_create',
+      { title: 'Fix', owner: 'other', repo: 'target' },
+      'acme/widgets',
+    )
+    assert.match(explicit.body, /Repository: other\/target/)
   })
 })
 
@@ -3159,9 +4057,15 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
     bodyAdvice: string
     bodyFooter: string
     collapseDetails: boolean
+    approveLabel: string
     approveOnceLabel: string
+    /** The "keep for this project" tick box, when offered. */
+    projectLabel: string | null
     reasons: string[]
   }
+
+  /** The primary button with the project box ticked. */
+  const KEEP_FOR_PROJECT = { approved: true, remember: true, grantScope: 'turn-tree' } as const
 
   /**
    * Drive the real gate against a throwaway execution root, capturing the prompt
@@ -3170,7 +4074,7 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
    */
   async function runGate(
     command: string,
-    answer: { approved: boolean; remember: boolean },
+    answer: { approved: boolean; remember: boolean; grantScope?: 'once' | 'turn-tree' },
     root: string,
   ): Promise<{ permitted: boolean; prompt: Prompt | null }> {
     setPermissionGateForTests(null)
@@ -3182,7 +4086,10 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
         bodyAdvice: request.bodyAdvice ?? '',
         bodyFooter: request.bodyFooter ?? '',
         collapseDetails: request.collapseDetails ?? false,
+        approveLabel: request.approveLabel ?? '',
         approveOnceLabel: request.approveOnceLabel ?? '',
+        projectLabel:
+          request.allowTurnTreeLease === true ? (request.turnTreeLeaseLabel ?? '') : null,
         reasons: request.reasons ?? [],
       }
       return answer
@@ -3201,9 +4108,11 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
 
   async function withRoot<T>(fn: (root: string, readDir: string) => Promise<T>): Promise<T> {
     const root = mkdtempSync(join(tmpdir(), 'copse-read-outside-'))
-    // On macOS the per-user temp tree is already exempt from read prompts.
-    // Exercise explicit grants outside that tree, while keeping all fixtures disposable.
-    const readTargetRoot = process.platform === 'darwin' ? '/private/tmp' : tmpdir()
+    // The target must be outside both the simulated workspace and Darwin's
+    // exempt per-user temp tree. The checkout is writable even inside Copse's
+    // sandbox; global /private/tmp is not. No command executes these reads.
+    const readTargetRoot = join(process.cwd(), '.tmp')
+    mkdirSync(readTargetRoot, { recursive: true })
     const readDir = mkdtempSync(join(readTargetRoot, 'copse-read-target-'))
     writeFileSync(join(readDir, 'note.txt'), 'ordinary note')
     writeFileSync(join(readDir, 'other.txt'), 'another note')
@@ -3228,6 +4137,8 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
       // follow the next test's COPSE_WORKSPACE_DIR and contaminate its log.
       await drainWriteQueue()
       await setSetting('safetyClassifierEnabled', false)
+      await deleteSetting(SANDBOX_READ_PROJECT_FOLDERS_SETTING)
+      await deleteSetting(SANDBOX_READ_APPROVED_FOLDERS_SETTING)
       restore()
       clearReadOutsideProjectGrants()
       if (previousStore === undefined) delete process.env['COPSE_WORKSPACE_DIR']
@@ -3272,8 +4183,21 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
         const temp = (darwinUserTempDir() ?? '').replace(/^\/private(?=\/)/, '')
         const log = `${temp}/rbe.log`
         const slice = String.raw`tr -d '\000' < "$L" | sed 's/\x1b\[[0-9;]*m//g' | sed -n '1770,1850p' | cut -c1-300`
-        const { permitted, prompt } = await runWithActiveRunIdentity('thread-temp-read', () =>
-          runGate(`L=${log}; ${slice}`, { approved: false, remember: false }, root),
+        // The decision log resolves its project from the turn (#4077); a run
+        // identity alone records nothing.
+        const { permitted, prompt } = await threadExecutionContextStorage.run(
+          {
+            projectId: 'proj-read-outside',
+            threadId: 'thread-temp-read',
+            projectRoot: root,
+            root,
+            checkoutMode: 'shared',
+            branch: null,
+          },
+          () =>
+            runWithActiveRunIdentity('thread-temp-read', () =>
+              runGate(`L=${log}; ${slice}`, { approved: false, remember: false }, root),
+            ),
         )
         assert.equal(permitted, true)
         assert.equal(prompt, null)
@@ -3298,13 +4222,13 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
   it('grants later reads under the approved directory, but asks for unrelated paths', async () => {
     await withRoot(async (root, readDir) => {
       const granted = await runWithActiveRunIdentity('thread-read-grant', () =>
-        runGate(`ls -la ${readDir}`, { approved: true, remember: true }, root),
+        runGate(`ls -la ${quote([readDir])}`, { approved: true, remember: true }, root),
       )
       assert.equal(granted.permitted, true)
 
       const nested = await runWithActiveRunIdentity('thread-read-grant', () =>
         runGate(
-          `cat ${join(readDir, 'nested', 'deep.txt')}`,
+          `cat ${quote([join(readDir, 'nested', 'deep.txt')])}`,
           { approved: false, remember: false },
           root,
         ),
@@ -3323,7 +4247,7 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
         const siblingFile = join(prefixSibling, 'note.txt')
         writeFileSync(siblingFile, 'outside the granted directory')
         const sibling = await runWithActiveRunIdentity('thread-read-grant', () =>
-          runGate(`cat ${siblingFile}`, { approved: false, remember: false }, root),
+          runGate(`cat ${quote([siblingFile])}`, { approved: false, remember: false }, root),
         )
         assert.equal(sibling.permitted, false)
         assert.ok(sibling.prompt, 'a path with the same string prefix must still ask')
@@ -3336,14 +4260,14 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
   it('asks again when shell expansion could step out of the approved directory', async () => {
     await withRoot(async (root, readDir) => {
       await runWithActiveRunIdentity('thread-read-expand', () =>
-        runGate(`ls -la ${readDir}`, { approved: true, remember: true }, root),
+        runGate(`ls -la ${quote([readDir])}`, { approved: true, remember: true }, root),
       )
       // bash expands `{..,nested}` to `${readDir}/../private.txt`, a sibling of
       // the granted directory, although the literal token sits beneath it.
       for (const command of [
-        `cat ${readDir}/{..,nested}/private.txt`,
-        `cat ${readDir}/.*/private.txt`,
-        `cat ${readDir}/[.][.]/private.txt`,
+        `cat ${quote([readDir])}/{..,nested}/private.txt`,
+        `cat ${quote([readDir])}/.*/private.txt`,
+        `cat ${quote([readDir])}/[.][.]/private.txt`,
       ]) {
         const expanded = await runWithActiveRunIdentity('thread-read-expand', () =>
           runGate(command, { approved: false, remember: false }, root),
@@ -3354,36 +4278,109 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
     })
   })
 
+  it('asks again when a descendant symlink steps out of the approved directory', async () => {
+    await withRoot(async (root, readDir) => {
+      const outside = mkdtempSync(`${readDir}-outside-`)
+      try {
+        const secret = join(outside, 'note.txt')
+        writeFileSync(secret, 'outside the approved directory')
+        const link = join(readDir, 'linked-note.txt')
+        symlinkSync(secret, link)
+        await runWithActiveRunIdentity('thread-read-link', () =>
+          runGate(`ls -la ${readDir}`, { approved: true, remember: true }, root),
+        )
+        const linked = await runWithActiveRunIdentity('thread-read-link', () =>
+          runGate(`cat ${link}`, { approved: false, remember: false }, root),
+        )
+        assert.equal(linked.permitted, false)
+        assert.equal(linked.prompt?.title, 'Allow read access outside of the project?')
+      } finally {
+        rmSync(outside, { recursive: true, force: true })
+      }
+    })
+  })
+
+  it('shows a linked read destination and refuses a narrow grant for a disguised credential', async () => {
+    await withRoot(async (root, readDir) => {
+      const note = join(readDir, 'note.txt')
+      const noteLink = join(readDir, 'current.txt')
+      symlinkSync(note, noteLink)
+      const normal = await runGate(`cat ${noteLink}`, { approved: false, remember: false }, root)
+      assert.equal(normal.prompt?.title, 'Allow read access outside of the project?')
+      assert.match(normal.prompt.bodyAdvice, /→/)
+      assert.ok(normal.prompt.bodyAdvice.includes('note.txt'))
+
+      const secret = join(readDir, '.env')
+      const secretLink = join(readDir, 'innocent.txt')
+      writeFileSync(secret, 'private')
+      symlinkSync(secret, secretLink)
+      const disguised = await runGate(
+        `cat ${secretLink}`,
+        { approved: false, remember: false },
+        root,
+      )
+      assert.equal(disguised.permitted, false)
+      assert.ok(disguised.prompt)
+      assert.notEqual(disguised.prompt.title, 'Allow read access outside of the project?')
+    })
+  })
+
+  it('does not reuse a directory grant through a symlink followed by dot-dot', async () => {
+    await withRoot(async (root, readDir) => {
+      const outside = mkdtempSync(`${readDir}-outside-`)
+      try {
+        const sub = join(outside, 'sub')
+        mkdirSync(sub)
+        const note = join(outside, 'note.txt')
+        writeFileSync(note, 'outside the approved directory')
+        symlinkSync(sub, join(readDir, 'link'))
+        const rawPath = `${readDir}/link/../note.txt`
+        await runWithActiveRunIdentity('thread-read-parent-link', () =>
+          runGate(`ls -la ${readDir}`, { approved: true, remember: true }, root),
+        )
+        const linked = await runWithActiveRunIdentity('thread-read-parent-link', () =>
+          runGate(`cat ${rawPath}`, { approved: false, remember: false }, root),
+        )
+        assert.equal(linked.permitted, false)
+        assert.ok(linked.prompt, 'the raw traversal must require its own approval')
+      } finally {
+        rmSync(outside, { recursive: true, force: true })
+      }
+    })
+  })
+
   it('limits a file grant to that file and requires every target in a command to be covered', async () => {
     await withRoot(async (root, readDir) => {
       const note = join(readDir, 'note.txt')
       const other = join(readDir, 'other.txt')
       await runWithActiveRunIdentity('thread-file-grant', () =>
-        runGate(`cat ${note}`, { approved: true, remember: true }, root),
+        runGate(`cat ${quote([note])}`, { approved: true, remember: true }, root),
       )
 
       const sameFile = await runWithActiveRunIdentity('thread-file-grant', () =>
-        runGate(`cat ${note}`, { approved: false, remember: false }, root),
+        runGate(`cat ${quote([note])}`, { approved: false, remember: false }, root),
       )
       assert.equal(sameFile.permitted, true)
       assert.equal(sameFile.prompt, null)
 
       const sibling = await runWithActiveRunIdentity('thread-file-grant', () =>
-        runGate(`cat ${other}`, { approved: false, remember: false }, root),
+        runGate(`cat ${quote([other])}`, { approved: false, remember: false }, root),
       )
       assert.equal(sibling.permitted, false)
       assert.ok(sibling.prompt)
 
       const mixed = await runWithActiveRunIdentity('thread-file-grant', () =>
-        runGate(`cat ${note} ${other}`, { approved: false, remember: false }, root),
+        runGate(`cat ${quote([note, other])}`, { approved: false, remember: false }, root),
       )
       assert.equal(mixed.permitted, false)
       assert.ok(mixed.prompt)
     })
   })
 
-  it('keeps the grant to one thread', async () => {
+  it('keeps the chat grant to one thread', async () => {
     await withRoot(async (root) => {
+      // With project folders off, the directory grant is the chat-only one.
+      await setSetting(SANDBOX_READ_APPROVED_FOLDERS_SETTING, false)
       await runWithActiveRunIdentity('thread-a', () =>
         runGate('ls -la ~/.copse/workspace', { approved: true, remember: true }, root),
       )
@@ -3393,6 +4390,170 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
       assert.equal(other.permitted, false)
       assert.ok(other.prompt)
       assert.equal(other.prompt.title, 'Allow read access outside of the project?')
+    })
+  })
+
+  it('remembers an approved folder for the project, so other threads read it without asking', async () => {
+    await withRoot(async (root, readDir) => {
+      const first = await runWithActiveRunIdentity('thread-project-a', () =>
+        runGate(`ls -la ${quote([readDir])}`, KEEP_FOR_PROJECT, root),
+      )
+      assert.equal(first.permitted, true)
+      // The chat grant stays primary; the project grant is the unticked box.
+      assert.equal(first.prompt?.approveLabel, 'Allow reads for this chat')
+      assert.equal(
+        first.prompt.projectLabel,
+        'Keep this folder readable in every chat in this project',
+      )
+      assert.match(first.prompt.bodyFooter, /every chat in this project/)
+      assert.match(first.prompt.bodyFooter, /Settings → Permissions → Sandbox read access/)
+      assert.deepEqual(storedProjectReadFolders(root), [realpathSync(readDir)])
+
+      const other = await runWithActiveRunIdentity('thread-project-b', () =>
+        runGate(
+          `cat ${quote([join(readDir, 'nested', 'deep.txt')])}`,
+          { approved: false, remember: false },
+          root,
+        ),
+      )
+      assert.equal(other.permitted, true)
+      assert.equal(other.prompt, null, 'another thread of the project reads it without a prompt')
+
+      // Another project keeps asking.
+      const elsewhere = mkdtempSync(join(tmpdir(), 'copse-read-outside-other-'))
+      try {
+        const foreign = await runWithWorkspaceRoot(elsewhere, () =>
+          runWithActiveRunIdentity('thread-project-c', () =>
+            runGate(
+              `cat ${quote([join(readDir, 'note.txt')])}`,
+              { approved: false, remember: false },
+              elsewhere,
+            ),
+          ),
+        )
+        assert.equal(foreign.permitted, false)
+        assert.ok(foreign.prompt)
+      } finally {
+        rmSync(elsewhere, { recursive: true, force: true })
+      }
+
+      // Turning the group off stops the standing grant at once.
+      await setSetting(SANDBOX_READ_APPROVED_FOLDERS_SETTING, false)
+      const off = await runWithActiveRunIdentity('thread-project-d', () =>
+        runGate(
+          `cat ${quote([join(readDir, 'note.txt')])}`,
+          { approved: false, remember: false },
+          root,
+        ),
+      )
+      assert.equal(off.permitted, false)
+      assert.equal(off.prompt?.projectLabel, null)
+    })
+  })
+
+  it('keeps the folder for the project with the box ticked, whichever approve button is used', async () => {
+    await withRoot(async (root, readDir) => {
+      const once = await runWithActiveRunIdentity('thread-tick-once', () =>
+        runGate(
+          `ls -la ${quote([readDir])}`,
+          { approved: true, remember: false, grantScope: 'turn-tree' },
+          root,
+        ),
+      )
+      assert.equal(once.permitted, true)
+      assert.match(once.prompt?.bodyFooter ?? '', /whichever approve button you press/)
+      assert.deepEqual(storedProjectReadFolders(root), [realpathSync(readDir)])
+    })
+  })
+
+  it('stops the approving thread too when the folder is removed or locked down', async () => {
+    await withRoot(async (root, readDir) => {
+      const note = join(readDir, 'note.txt')
+      await runWithActiveRunIdentity('thread-revoke', () =>
+        runGate(`ls -la ${quote([readDir])}`, KEEP_FOR_PROJECT, root),
+      )
+      const covered = await runWithActiveRunIdentity('thread-revoke', () =>
+        runGate(`cat ${quote([note])}`, { approved: false, remember: false }, root),
+      )
+      assert.equal(covered.permitted, true)
+
+      await revokeProjectReadFolder(root, realpathSync(readDir))
+      const revoked = await runWithActiveRunIdentity('thread-revoke', () =>
+        runGate(`cat ${quote([note])}`, { approved: false, remember: false }, root),
+      )
+      assert.equal(revoked.permitted, false, 'no chat grant was left behind')
+      assert.ok(revoked.prompt)
+
+      await runWithActiveRunIdentity('thread-revoke', () =>
+        runGate(`ls -la ${quote([readDir])}`, KEEP_FOR_PROJECT, root),
+      )
+      await setSetting(SANDBOX_READ_WORKSPACE_ONLY_SETTING, true)
+      try {
+        const locked = await runWithActiveRunIdentity('thread-revoke', () =>
+          runGate(`cat ${quote([note])}`, { approved: false, remember: false }, root),
+        )
+        assert.equal(locked.permitted, false)
+        assert.ok(locked.prompt)
+      } finally {
+        await deleteSetting(SANDBOX_READ_WORKSPACE_ONLY_SETTING)
+      }
+    })
+  })
+
+  it('never lets a read grant answer an outside-sandbox retry', async () => {
+    await withRoot(async (root, readDir) => {
+      await runWithActiveRunIdentity('thread-escape-a', () =>
+        runGate(`ls -la ${quote([readDir])}`, KEEP_FOR_PROJECT, root),
+      )
+      await runWithActiveRunIdentity('thread-escape-b', () =>
+        runGate(`ls -la ~/.copse/workspace`, { approved: true, remember: true }, root),
+      )
+      const titles: string[] = []
+      setApprovalHandler(async (request) => {
+        titles.push(request.title)
+        return { approved: false, remember: false }
+      })
+      try {
+        for (const [thread, command] of [
+          // Another thread, covered only by the project folder.
+          ['thread-escape-c', `grep -r TOKEN ${quote([readDir])}`],
+          // The thread that holds the chat grant.
+          ['thread-escape-b', 'ls -la ~/.copse/workspace'],
+        ] as const) {
+          const approved = await runWithWorkspaceRoot(root, () =>
+            runWithActiveRunIdentity(thread, () =>
+              promptUnsandboxedShell(command, ['sandbox violation']),
+            ),
+          )
+          assert.equal(approved, false, command)
+        }
+        assert.deepEqual(titles, ['Run outside sandbox?', 'Run outside sandbox?'])
+      } finally {
+        setApprovalHandler(null)
+      }
+    })
+  })
+
+  it('offers only the chat grant for a file, or when project folders are off', async () => {
+    await withRoot(async (root, readDir) => {
+      const file = await runWithActiveRunIdentity('thread-project-file', () =>
+        runGate(
+          `cat ${quote([join(readDir, 'note.txt')])}`,
+          { approved: true, remember: true },
+          root,
+        ),
+      )
+      assert.equal(file.prompt?.approveLabel, 'Allow reads for this chat')
+      assert.equal(file.prompt.projectLabel, null)
+      assert.match(file.prompt.bodyFooter, /for the rest of this thread/)
+      assert.deepEqual(storedProjectReadFolders(root), [])
+
+      await setSetting(SANDBOX_READ_APPROVED_FOLDERS_SETTING, false)
+      const off = await runWithActiveRunIdentity('thread-project-off', () =>
+        runGate(`ls -la ${quote([readDir])}`, KEEP_FOR_PROJECT, root),
+      )
+      assert.equal(off.prompt?.projectLabel, null)
+      assert.deepEqual(storedProjectReadFolders(root), [])
     })
   })
 
@@ -3443,12 +4604,16 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
           () => runWithActiveRunIdentity('thread-audit', fn),
         )
       const granted = await inTurn(() =>
-        runGate(`ls -la ${readDir}`, { approved: true, remember: true }, root),
+        runGate(`ls -la ${quote([readDir])}`, KEEP_FOR_PROJECT, root),
       )
       assert.deepEqual(granted.prompt?.reasons, [`reads outside the project: ${readDir}`])
 
       await inTurn(() =>
-        runGate(`cat ${join(readDir, 'note.txt')}`, { approved: false, remember: false }, root),
+        runGate(
+          `cat ${quote([join(readDir, 'note.txt')])}`,
+          { approved: false, remember: false },
+          root,
+        ),
       )
 
       const events = await recordedDecisions()
@@ -3463,7 +4628,7 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
         })),
         [
           // The grant itself: who made it, over which paths, and that it was
-          // made sticky for the thread.
+          // made sticky.
           {
             actor: 'user',
             verdict: 'approved',
@@ -3472,6 +4637,15 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
             threadId: 'thread-audit',
             source: undefined,
           },
+          // A folder is kept for the project, which outlives the thread.
+          {
+            actor: 'user',
+            verdict: 'allowed',
+            remembered: true,
+            reasons: [`project read access granted: ${realpathSync(readDir)}`],
+            threadId: 'thread-audit',
+            source: 'project-read-grant',
+          },
           // …and the command that ran under it without asking again.
           {
             actor: 'user',
@@ -3479,7 +4653,7 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
             remembered: undefined,
             reasons: [`reads outside the project: ${join(readDir, 'note.txt')}`],
             threadId: 'thread-audit',
-            source: 'read-outside-grant',
+            source: 'project-read-grant',
           },
         ],
       )
@@ -3524,56 +4698,29 @@ describe('ensureShellCommandPermitted — reads outside the project', () => {
     })
   })
 
-  /**
-   * Drive the post-failure escalation the shell tool reaches when a sandboxed
-   * run hit a violation, capturing the title of whatever prompt (if any) it puts
-   * up. `readGrantApplied` is the tool saying "this run already had the read
-   * relaxation and still failed".
-   */
-  async function captureEscalation(
-    command: string,
-    readGrantApplied: boolean,
-  ): Promise<{ approved: boolean; title: string | null }> {
-    setPermissionGateForTests(null)
-    let title: string | null = null
-    setApprovalHandler(async (request) => {
-      title = request.title
-      return { approved: false, remember: false }
-    })
-    try {
-      const approved = await promptUnsandboxedShell(command, ['sandbox violation'], undefined, {
-        readGrantApplied,
-      })
-      return { approved, title }
-    } finally {
-      setApprovalHandler(null)
-    }
-  }
-
-  it('spends the read grant on containment, not also on a full sandbox escape', async () => {
+  it('asks before a chat-granted read leaves the sandbox after a block', async () => {
     await withRoot(async (root, readDir) => {
       const note = join(readDir, 'note.txt')
       await runWithActiveRunIdentity('thread-spent', () =>
-        runGate(`ls -la ${readDir}`, { approved: true, remember: true }, root),
+        runGate(`ls -la ${quote([readDir])}`, { approved: true, remember: true }, root),
       )
-
-      // A command the grant covers that has NOT yet been given the relaxation is
-      // still answered by the grant — that is how the read question stays a
-      // once-per-thread question.
-      const covered = await runWithActiveRunIdentity('thread-spent', () =>
-        captureEscalation(`cat ${note}`, false),
-      )
-      assert.equal(covered.approved, true)
-      assert.equal(covered.title, null, 'the standing grant answers it without asking')
-
-      // But once the seatbelt has already been widened to exactly the paths the
-      // grant named and the command STILL hit the sandbox, the grant is spent: it
-      // must not silently approve the full escape it never covered.
-      const spent = await runWithActiveRunIdentity('thread-spent', () =>
-        captureEscalation(`cat ${note}`, true),
-      )
-      assert.equal(spent.approved, false)
-      assert.equal(spent.title, 'Run outside sandbox?')
+      setPermissionGateForTests(null)
+      let title: string | null = null
+      setApprovalHandler(async (request) => {
+        title = request.title
+        return { approved: false, remember: false }
+      })
+      try {
+        // The grant covers the read, but the retry would run outside the
+        // sandbox, which the grant never covered.
+        const approved = await runWithActiveRunIdentity('thread-spent', () =>
+          promptUnsandboxedShell(`cat ${quote([note])}`, ['sandbox violation']),
+        )
+        assert.equal(approved, false)
+        assert.equal(title, 'Run outside sandbox?')
+      } finally {
+        setApprovalHandler(null)
+      }
     })
   })
 

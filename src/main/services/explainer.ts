@@ -1,7 +1,9 @@
+import { clamp } from '@copse/std/clamp.ts'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { sha256Hex } from '@copse/std/sha256.ts'
 import { sceneObject, explainerScene, validateScenes } from './explainer-scenes.ts'
 
 /** Narration stays inert; optional drawing code runs only in a disposable browser worker. */
@@ -171,7 +173,7 @@ export function prepareExplainer(input: unknown): PreparedExplainer {
   const beats = story.scenes ?? story.beats ?? []
   const weights = beats.map((beat) => Math.max(4, beat.caption.split(/\s+/).length / 2.5 + 1))
   const sum = weights.reduce((a, b) => a + b, 0)
-  const duration = Math.min(60, Math.max(story.duration, Math.ceil(sum)))
+  const duration = clamp(Math.ceil(sum), story.duration, 60)
   return {
     ...story,
     beats,
@@ -198,7 +200,6 @@ export function createExplainerPreviews(): {
     string,
     { hash: string; at: number; html: string; story: PreparedExplainer | undefined }
   >()
-  const hash = (html: string): string => createHash('sha256').update(html).digest('hex')
   return {
     record(html: string, story?: PreparedExplainer): string {
       for (const [key, value] of entries) if (Date.now() - value.at > 600_000) entries.delete(key)
@@ -207,7 +208,7 @@ export function createExplainerPreviews(): {
         if (oldest !== undefined) entries.delete(oldest)
       }
       const id = randomUUID()
-      entries.set(id, { hash: hash(html), at: Date.now(), html, story })
+      entries.set(id, { hash: sha256Hex(html), at: Date.now(), html, story })
       return id
     },
     get(id): { html: string; story: PreparedExplainer } {
@@ -220,7 +221,7 @@ export function createExplainerPreviews(): {
     },
     assertReviewed(id: string | undefined, html: string): void {
       const entry = id ? entries.get(id) : undefined
-      if (!entry || Date.now() - entry.at > 600_000 || entry.hash !== hash(html))
+      if (!entry || Date.now() - entry.at > 600_000 || entry.hash !== sha256Hex(html))
         throw new Error(
           'Preview these exact scenes with preview_explainer first, inspect the returned frames, then pass its previewId. Changed stories need a new preview.',
         )

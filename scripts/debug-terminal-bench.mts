@@ -215,7 +215,6 @@ async function validateArchive(path: string): Promise<void> {
   let entries = 0
   await listTar({
     file: path,
-    gzip: true,
     strict: true,
     onentry: (entry) => {
       entries += 1
@@ -294,7 +293,6 @@ async function extractCapsule(
     await extractTar({
       cwd: extraction,
       file: archivePath,
-      gzip: true,
       preservePaths: false,
       strict: true,
       filter: (path, entry) => archiveEntryAllowed(path, 'type' in entry ? entry.type : 'unknown'),

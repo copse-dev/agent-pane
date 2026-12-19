@@ -101,7 +101,19 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/code-mode/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/container-runtime/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/copse-machines/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/credential-broker/",
       "smoke": null
     },
     {
@@ -126,6 +138,14 @@
     },
     {
       "prefix": "src/main/services/exec/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/execution-runtime/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/external-sessions/",
       "smoke": null
     },
     {
@@ -189,6 +209,10 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/ssh-worker/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/ssh-workspace/",
       "smoke": null
     },
@@ -208,6 +232,14 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/turn-host/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/turn-worker/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/video/",
       "smoke": null
     },
@@ -224,8 +256,17 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/worker-protocol/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/workspace-fs/",
       "smoke": null
+    },
+    {
+      "prefix": "src/renderer/drawing/",
+      "smoke": null,
+      "affectedSmoke": ["tests/e2e/acp-inline-visualization.e2e.ts"]
     },
     {
       "prefix": "src/renderer/main.ts",
@@ -252,14 +293,15 @@
     },
     {
       "prefix": "src/renderer/views/activity-panel.ts",
-      "smoke": ["tests/e2e/activity-panel.e2e.ts"],
+      "smoke": ["tests/e2e/activity-answer.e2e.ts"],
       "evidence": {
-        "tests/e2e/activity-panel.e2e.ts": "selector id:activity-panel in src/renderer/views/activity-panel.ts"
+        "tests/e2e/activity-answer.e2e.ts": "selector id:activity-panel in src/renderer/views/activity-panel.ts"
       }
     },
     {
       "prefix": "src/renderer/views/browser-pane.ts",
       "smoke": ["tests/e2e/browser-display.e2e.ts"],
+      "affectedSmoke": ["tests/e2e/acp-inline-visualization.e2e.ts"],
       "evidence": {
         "tests/e2e/browser-display.e2e.ts": "selector cls:browser-url-input, cls:browser-tabs-list-header, cls:browser-tabs-tab, cls:browser-tabs-tab-label, cls:browser-toolbar, cls:browser-nav-btn, txt:Back, cls:browser-tab-panel, cls:browser-webview-host, cls:browser-tabs-new-btn in src/renderer/views/browser-pane.ts"
       }
@@ -297,7 +339,7 @@
       "prefix": "src/renderer/views/pr-pane.ts",
       "smoke": ["tests/e2e/pr-panel-activity.e2e.ts"],
       "evidence": {
-        "tests/e2e/pr-panel-activity.e2e.ts": "selector txt:Open pull requests, cls:pr-detail-section, txt:comments, cls:pr-viewer-title, cls:pr-open-external-btn, cls:pr-activity, cls:code-block-copy, cls:pr-section-count, cls:pr-viewer-description, cls:pr-viewer-files, txt:checks, cls:pr-list-title, cls:pr-pane-refresh-btn in src/renderer/views/pr-pane.ts"
+        "tests/e2e/pr-panel-activity.e2e.ts": "selector cls:pr-detail-section, txt:comments, cls:pr-viewer-title, cls:pr-activity, cls:pr-open-external-btn, cls:code-block-copy, cls:pr-section-count, cls:pr-viewer-description, cls:pr-viewer-files, txt:checks, cls:pr-list-title, cls:pr-pane-refresh-btn in src/renderer/views/pr-pane.ts"
       }
     },
     {

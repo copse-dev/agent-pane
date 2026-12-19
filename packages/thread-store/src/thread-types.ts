@@ -74,8 +74,13 @@ export type { QueuedMessageOrigin } from '@copse/agent/hooks/hook-outcome.ts'
 /** Provenance for a host-native continuation that started without a human submit. */
 export interface MachineMessageOrigin {
   kind: 'machine'
-  /** Durable background/supervisor operation that requested the continuation. */
+  /** Durable operation that requested the continuation; thread:<sourceId> identifies cross-thread prompts. */
   operationId: string
+  /**
+   * Main's per-destination cross-thread allowance scope: JSON
+   * `[senderThreadId, senderTurnTreeId]`, `null` for a sender run without a user turn.
+   */
+  crossThreadScope?: string
 }
 
 /** Authorship marker persisted on transcript messages. */
@@ -86,6 +91,17 @@ export interface QueuedUserMessage {
   messageId: string
   payload: AgentRunPayload
   createdAt: number
+  /**
+   * One-use main-process grant for a prompt entered through an authenticated
+   * Mobile Companion control session. Renderer state may carry this opaque id,
+   * but only main can mint it and it is bound to the exact target and content.
+   */
+  mobilePromptGrantId?: string
+  /**
+   * One-use Main-process grant for an exact model-authored subthread prompt.
+   * The renderer may carry this id, but cannot mint or broaden its scope.
+   */
+  threadPromptGrantId?: string
   /**
    * Model selected for this prompt when it was queued. Human-authored queued
    * prompts keep this snapshot so a later footer-model change does not retarget
@@ -115,6 +131,8 @@ export interface QueuedUserMessage {
    * C3 — when an over-budget hook message arrives.
    */
   autoDispatch?: false
+  /** A human requested delivery at this run's next native step boundary. */
+  steeringRequested?: string
   /**
    * Emitting turn-tree epoch (decision 16) for hook-originated items. Compared
    * against the thread's current turn tree to detect a stale late output; a
@@ -327,6 +345,26 @@ export interface ThreadLink {
   target: string
 }
 
+/** A coding tool whose saved sessions Copse can import as threads. */
+export type ExternalSessionSource = 'claude-code' | 'codex'
+
+/** Provenance of a thread imported from {@link ExternalSessionSource}. */
+export interface ImportedSessionLink {
+  source: ExternalSessionSource
+  /**
+   * One-way key of the source session, so the same session is not imported
+   * twice. Never the raw session id, which stays in the private ACP binding.
+   */
+  key: string
+  importedAt: number
+  /**
+   * The thread was linked to the user's own session file, which its turns then
+   * add to (Codex has no per-thread home that keeps its sign-in). Absent when
+   * the thread only holds a copy of the transcript, or of the file.
+   */
+  sharesOriginal?: true
+}
+
 export interface Thread {
   id: string
   title: string
@@ -428,6 +466,14 @@ export interface Thread {
    * renderer; the per-project `agent-pr-index.jsonl` is derived from it.
    */
   remoteAgentLink?: RemoteAgentLink
+  /** Recent Cursor agent IDs launched for this thread, recorded only by main. */
+  cursorAgentIds?: string[]
+  /**
+   * Set when this thread was imported from another coding tool's saved session
+   * (a Claude Code or Codex CLI transcript). Recorded only by main. The earlier
+   * messages and tool calls ran outside Copse, without its sandbox or approvals.
+   */
+  importedSession?: ImportedSessionLink
   /** Prompts submitted while the agent is running; drained FIFO when idle. */
   pendingMessages?: QueuedUserMessage[]
   /**
@@ -452,6 +498,10 @@ export interface Thread {
    * counter per turn tree.
    */
   continuationUsed?: number
+  /** Legacy unscoped incoming prompts dispatched in the destination turn tree. */
+  crossThreadPromptsUsed?: number
+  /** Dispatched prompts by sender/user-turn scope; destination human turns do not reset it. */
+  crossThreadPromptCounts?: Record<string, number>
   /** True while a queued message is being edited; suspends FIFO draining. */
   queuePaused?: boolean
   /** Unsubmitted composer text; keeps blank threads visible across switches. */
@@ -469,6 +519,8 @@ export interface Thread {
    * Absent on threads written before this was captured.
    */
   resolvedModel?: string
+  /** Ephemeral native-loop nonce; stale persisted values cannot authorize delivery. */
+  nativeSteeringRunId?: string
   /**
    * Per-chat reasoning dial, set from the composer footer. Overrides the level
    * saved against the model in Settings for this chat's turns only, so "this
@@ -476,6 +528,13 @@ export interface Thread {
    * means the model's own saved level applies.
    */
   reasoning?: ReasoningLevel
+  /**
+   * Named agent profile this chat was started from or switched to
+   * (`src/shared/agent-profiles.ts`). Its instructions join every turn; its
+   * model and effort were copied onto {@link model} and {@link reasoning} when
+   * it was chosen. A deleted profile leaves the id behind with no effect.
+   */
+  profileId?: string
   /**
    * Answers to the {@link ThreadProposal}s the agent offered in this thread —
    * one row per proposal, keyed by the offering tool call's id (see
@@ -572,6 +631,12 @@ export interface Thread {
 export interface ForkedHistoryResult {
   source: 'copied' | 'rebuilt' | 'empty'
   messageCount: number
+  /**
+   * The fork as Main stored it. Its messages are Main's canonical copies, which
+   * can differ from a live window's optimistic chip-bearing prompt bubbles, so
+   * the window inserts this thread rather than the one it sent.
+   */
+  thread?: Thread
 }
 
 /**
@@ -615,6 +680,14 @@ export interface ThreadCatalogHit extends ThreadCatalogEntry {
 export interface TranscriptAttachment {
   kind: 'paste' | 'file' | 'thread' | 'shell' | 'video' | 'archive'
   label: string
+  /** The composer placed this paste/thread chip at an exact text position. */
+  placement?: 'inline'
+  /**
+   * Main verified that this paste snapshot is represented by its exact
+   * generated block in canonical protected prompt content. Display-only;
+   * renderer IPC cannot set it.
+   */
+  projection?: 'canonical-block' | 'canonical-thread-label'
   /**
    * Exact text snapshot represented by a text-like chip. Persisted out-of-line
    * in the thread store so the sent attachment remains inspectable even when a
@@ -635,6 +708,8 @@ export interface Message {
   id: string
   role: 'user' | 'assistant' | 'error'
   content: string // accumulated text (appended during streaming)
+  /** Main accepted `content` as the exact validated bytes before dispatch policy. */
+  promptRepresentation?: 'canonical-provider'
   /** Display-only attachment chips for user messages (see {@link TranscriptAttachment}). */
   attachments?: TranscriptAttachment[]
   /**

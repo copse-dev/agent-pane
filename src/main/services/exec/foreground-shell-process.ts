@@ -1,22 +1,33 @@
 import { errorMessage } from '@shared/errors.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:os'
 import {
   afterSandboxedCommand,
+  integrityNoteForCommand,
   isProjectSandboxEnabled,
-  sandboxViolationCountForCommand,
+  sandboxViolationCountForBackgroundProcess,
+  sandboxViolationsAreNetworkOnlyForCommand,
+  settledSandboxViolationCount,
   spawnShellInProjectSandbox,
+  type ScopedSpawnNetwork,
+  workspaceIntegrityOutcome,
 } from '../../project-sandbox/index.ts'
 import {
   CappedOutputAccumulator,
   COMMAND_OUTPUT_MAX_BYTES,
   stripTerminalControlSequences,
 } from './subprocess-output-cap.ts'
-import { terminateProcessTree } from './subprocess-kill.ts'
+import { isPidAlive, terminateProcessTree } from './subprocess-kill.ts'
 import { currentShellRunObserver, mirrorShellOutput } from './shell-output-context.ts'
-import { adoptSupervisedBackgroundProcess } from './supervised-background-process.ts'
+import {
+  adoptSupervisedBackgroundProcess,
+  stopSupervisedBackgroundProcess,
+} from './supervised-background-process.ts'
+import type { BackgroundProcessCompletion } from './background-process.ts'
 import { getThreadExecutionContext } from '../thread-execution-context.ts'
 import { captureCommandPhaseReport, captureLateCommandPhaseReport } from './command-phase.ts'
+import { sleep } from '@copse/std/sleep.ts'
 
 /** Tells the model how to reach output dropped from the middle of an over-cap run. */
 const RUN_SHELL_TRUNCATION_HINT =
@@ -45,6 +56,11 @@ export interface ShellRunResult {
   output: string
   exitCode: number
   sandboxViolationCount?: number
+  /**
+   * Every violation counted in `sandboxViolationCount` was a network denial.
+   * False when there were none or any was a file denial.
+   */
+  sandboxViolationsNetworkOnly?: boolean
   backgroundId?: string
   /** The sandbox wrapper process itself failed to start (child 'error' event). */
   spawnFailed?: boolean
@@ -58,10 +74,29 @@ export interface ForegroundShellProcess {
   projectId: string
 }
 
+/** An explicit short foreground wait within the command's unchanged total deadline. */
+export interface ShellYieldOptions {
+  yieldAfterMs: number
+  onCompletion?: (completion: BackgroundProcessCompletion) => void | Promise<void>
+}
+
 // Unlike background tasks these have no id or handle: they end with the tool
 // call. The Process Manager needs them anyway, because they run as direct
 // children of main and would otherwise read as Shared.
 const liveForegroundShells = new Set<ForegroundShellProcess>()
+const shutdownStops = new Set<() => Promise<void>>()
+const pendingShellStarts = new Set<AbortController>()
+let closing = false
+
+/** Drain owned commands before the desktop services and their abort signals disappear. */
+export async function stopAllForegroundShellProcesses(): Promise<void> {
+  closing = true
+  // Authentication and sandbox setup can outlast the quit deadline. Cancel
+  // admission now; the spawn boundaries recheck the signal after their awaits.
+  // Existing command trees must not wait for a pending remote connection.
+  for (const controller of pendingShellStarts) controller.abort()
+  await Promise.all([...shutdownStops].map((stop) => stop()))
+}
 
 /** Every running run_shell command across threads; detached ones move to the background registry. */
 export function listForegroundShellProcesses(): ForegroundShellProcess[] {
@@ -78,20 +113,36 @@ export async function runShellOnce(
   readGrantTargets: readonly string[] = [],
   onDetach?: () => () => Promise<void>,
   readonlyCheckout = false,
+  yieldOptions?: ShellYieldOptions,
+  scopedNetwork?: ScopedSpawnNetwork,
 ): Promise<ShellRunResult> {
   signal.throwIfAborted()
+  if (closing) throw new Error('Copse is closing; the command was not started.')
   const owner = getThreadExecutionContext()
+  if (yieldOptions && !owner) throw new Error('A yielding command requires an owning thread.')
+  if (
+    yieldOptions &&
+    (!Number.isInteger(yieldOptions.yieldAfterMs) ||
+      yieldOptions.yieldAfterMs <= 0 ||
+      yieldOptions.yieldAfterMs >= timeout_ms)
+  ) {
+    throw new Error('The foreground yield must be positive and earlier than the command deadline.')
+  }
   const reportPhase = captureCommandPhaseReport()
   // Captured once: child stream callbacks need not run in the caller's context.
   const observer = currentShellRunObserver()
   return new Promise<ShellRunResult>((resolve, reject) => {
     void (async (): Promise<void> => {
       const spawnController = new AbortController()
+      pendingShellStarts.add(spawnController)
       const cancelSpawn = (): void => {
         if (signal.reason !== 'send_now') spawnController.abort(signal.reason)
       }
       signal.addEventListener('abort', cancelSpawn, { once: true })
       reportPhase('starting')
+      // Each sandboxed attempt gets its own attribution, so violations from an
+      // earlier run of the same command text never count toward this one.
+      const violationId = unsandboxed ? undefined : randomUUID()
       let proc
       try {
         proc = await spawnShellInProjectSandbox(command, {
@@ -104,6 +155,8 @@ export async function runShellOnce(
           unsandboxed,
           readGrantTargets,
           ...(readonlyCheckout ? { readonlyCheckout } : {}),
+          ...(scopedNetwork ? { scopedNetwork } : {}),
+          ...(violationId ? { violationId } : {}),
           signal: spawnController.signal,
         })
       } catch (err) {
@@ -119,6 +172,7 @@ export async function runShellOnce(
         }
         return
       } finally {
+        pendingShellStarts.delete(spawnController)
         signal.removeEventListener('abort', cancelSpawn)
       }
 
@@ -150,6 +204,7 @@ export async function runShellOnce(
       let detached = false
       let releaseDetached: (() => Promise<void>) | undefined
       let cancelKill: (() => void) | undefined
+      let yieldTimer: ReturnType<typeof setTimeout> | undefined
       const stream = (data: Buffer): void => {
         const text = data.toString()
         observer?.output(text)
@@ -159,19 +214,40 @@ export async function runShellOnce(
       proc.stdout?.on('data', stream)
       proc.stderr?.on('data', stream)
 
-      const onAbort = AsyncLocalStorage.bind((): void => {
-        if (detached) return
-        if (signal.reason === 'send_now' && owner) {
-          detached = true
-          settled = true
-          cleanup()
-          proc.stdout?.removeListener('data', stream)
-          proc.stderr?.removeListener('data', stream)
+      const detach = AsyncLocalStorage.bind((): void => {
+        if (settled || detached || !owner) return
+        detached = true
+        settled = true
+        cleanup()
+        // Adoption writes the supervised task record asynchronously. Keep
+        // Stop/quit able to cancel the child until the receipt is delivered.
+        shutdownStops.add(stopForShutdown)
+        const stopDuringAdoption = (): void => {
+          if (signal.reason === 'send_now') return
+          stopped = true
+          cancelKill = terminateProcessTree(proc)
+        }
+        signal.addEventListener('abort', stopDuringAdoption, { once: true })
+        const failAdoption = (error: unknown): void => {
+          signal.removeEventListener('abort', stopDuringAdoption)
+          shutdownStops.delete(stopForShutdown)
+          reportPhase('cancelled')
+          cancelKill = terminateProcessTree(proc)
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+        proc.stdout?.removeListener('data', stream)
+        proc.stderr?.removeListener('data', stream)
+        try {
           releaseDetached = onDetach?.()
-          // The detached task now ends on its own schedule: that ending lands on
-          // this command's card, as a `run_background` task's does (#3956).
-          const reportEnd = captureLateCommandPhaseReport(owner)
-          void adoptSupervisedBackgroundProcess({
+        } catch (error) {
+          failAdoption(error)
+          return
+        }
+        // The detached task now ends on its own schedule: that ending lands on
+        // this command's card, as a `run_background` task's does (#3956).
+        const reportEnd = captureLateCommandPhaseReport(owner)
+        void adoptSupervisedBackgroundProcess(
+          {
             command,
             cwd,
             proc,
@@ -180,39 +256,72 @@ export async function runShellOnce(
             startedAt,
             output: outputAcc.toString(),
             timeoutMs: Math.max(1, timeout_ms - (Date.now() - startedAt)),
+            completionWakeArmed: yieldOptions?.onCompletion !== undefined,
             onCancelled: ({ id }) => {
               void reportEnd('cancelled', { backgroundTaskId: id })
             },
-            onCompletion: async ({ info: completed }) => {
+            onCompletion: async (completion) => {
+              if (stopped) return
+              const completed = completion.info
               await reportEnd(completed.timedOut ? 'timed_out' : 'exited', {
                 backgroundTaskId: completed.id,
                 ...(completed.exitCode !== null ? { exitCode: completed.exitCode } : {}),
               })
+              await yieldOptions?.onCompletion?.(completion)
             },
-          }).then(
-            (info) => {
-              reportPhase('running', { backgroundTaskId: info.id })
-              resolve({ output: outputAcc.toString(), exitCode: 0, backgroundId: info.id })
-            },
-            (error: unknown) => {
+          },
+          () => stopped || closing,
+        )
+          .then(async (info) => {
+            signal.removeEventListener('abort', stopDuringAdoption)
+            shutdownStops.delete(stopForShutdown)
+            if (stopped || closing || (signal.aborted && signal.reason !== 'send_now')) {
+              await stopSupervisedBackgroundProcess(info.id, owner)
               reportPhase('cancelled')
-              cancelKill = terminateProcessTree(proc)
-              reject(error instanceof Error ? error : new Error(String(error)))
-            },
-          )
+              reject(new Error('Command was cancelled while moving to the background.'))
+              return
+            }
+            reportPhase('running', { backgroundTaskId: info.id })
+            resolve({ output: outputAcc.toString(), exitCode: 0, backgroundId: info.id })
+          })
+          .catch(failAdoption)
+      })
+
+      const onAbort = AsyncLocalStorage.bind((): void => {
+        if (detached) return
+        if (signal.reason === 'send_now' && owner) {
+          detach()
           return
         }
         clearTimeout(timer)
+        clearTimeout(yieldTimer)
         stopped = true
         cancelKill = terminateProcessTree(proc)
       })
 
       const cleanup = (): void => {
         if (live) liveForegroundShells.delete(live)
+        shutdownStops.delete(stopForShutdown)
         clearTimeout(timer)
+        clearTimeout(yieldTimer)
         cancelKill?.()
         signal.removeEventListener('abort', onAbort)
       }
+
+      const stopForShutdown = async (): Promise<void> => {
+        stopped = true
+        const cancel = terminateProcessTree(proc)
+        const deadline = Date.now() + 3_000
+        while (Date.now() < deadline) {
+          const leaderAlive = proc.exitCode === null && proc.signalCode === null
+          const groupAlive =
+            proc.pid !== undefined && process.platform !== 'win32' && isPidAlive(-proc.pid)
+          if (!leaderAlive && !groupAlive) break
+          await sleep(20)
+        }
+        cancel()
+      }
+      shutdownStops.add(stopForShutdown)
 
       const timer = setTimeout(() => {
         cancelKill = terminateProcessTree(proc)
@@ -223,9 +332,12 @@ export async function runShellOnce(
           reject(timeoutError(timeout_ms, outputAcc.toString()))
         }
       }, timeout_ms)
+      if (yieldOptions) yieldTimer = setTimeout(detach, yieldOptions.yieldAfterMs)
 
       const sandboxViolationCount = (): number =>
-        unsandboxed ? 0 : sandboxViolationCountForCommand(command)
+        violationId ? sandboxViolationCountForBackgroundProcess(proc, violationId) : 0
+      const sandboxViolationsNetworkOnly = (): boolean =>
+        violationId ? sandboxViolationsAreNetworkOnlyForCommand(violationId) : false
 
       const finish = (): void => {
         if (!unsandboxed) afterSandboxedCommand()
@@ -241,6 +353,7 @@ export async function runShellOnce(
       proc.on('error', (err) => {
         cleanup()
         const violationCount = sandboxViolationCount()
+        const networkOnly = sandboxViolationsNetworkOnly()
         finish()
         if (settled) return
         settled = true
@@ -255,6 +368,7 @@ export async function runShellOnce(
             output: message,
             exitCode: -1,
             sandboxViolationCount: violationCount,
+            sandboxViolationsNetworkOnly: networkOnly,
             spawnFailed: true,
           })
           return
@@ -267,22 +381,38 @@ export async function runShellOnce(
         // terminal is still waiting for the process to actually exit.
         if (!detached) observer?.exit({ exitCode: code, signal: closeSignal })
         cleanup()
-        const violationCount = sandboxViolationCount()
         finish()
         if (settled) return
-        settled = true
         const exitCode = exitCodeFor(code, closeSignal)
-        if (stopped) reportPhase('cancelled')
-        else reportPhase('exited', { exitCode })
-        resolve({
-          output: outputAcc.toString(),
-          exitCode,
-          sandboxViolationCount: violationCount,
+        // A denial can reach the store a few ms after the close: give a failed
+        // attempt that long before judging whether the sandbox blocked it.
+        // A contained run's result also waits for its integrity check, so the
+        // model learns about a reverted change before it acts on the next step.
+        const integrity = unsandboxed ? null : workspaceIntegrityOutcome(proc)
+        void Promise.all([
+          violationId && exitCode !== 0
+            ? settledSandboxViolationCount(violationId)
+            : Promise.resolve(sandboxViolationCount()),
+          integrity ? integrity.catch(() => null) : Promise.resolve(null),
+        ]).then(([violationCount, report]) => {
+          if (settled) return
+          settled = true
+          if (stopped) reportPhase('cancelled')
+          else reportPhase('exited', { exitCode })
+          resolve({
+            output: outputAcc.toString() + integrityNoteForCommand(report),
+            exitCode,
+            sandboxViolationCount: violationCount,
+            // Read after the settle above, so a late denial counted there is
+            // also judged here.
+            sandboxViolationsNetworkOnly: sandboxViolationsNetworkOnly(),
+          })
         })
       })
 
       signal.addEventListener('abort', onAbort, { once: true })
       if (signal.aborted) onAbort()
+      if (closing) await stopForShutdown()
     })()
   })
 }

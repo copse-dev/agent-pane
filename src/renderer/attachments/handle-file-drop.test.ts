@@ -7,6 +7,7 @@ import type {
   PromptVideoAttachment,
 } from './prompt-attachments.ts'
 import {
+  MAX_TEXT_ATTACHMENT_BYTES,
   UNSUPPORTED_IMAGE_MESSAGE,
   WORKSPACE_PATH_MIME,
   attachFiles,
@@ -62,6 +63,28 @@ const api: FileDropApi = {
 
 function fakeFile(name: string, type: string): File {
   return new File([new Uint8Array([1, 2, 3])], name, { type })
+}
+
+/** The toast now showing, removed so the next test starts clean. */
+function takeToast(): string {
+  const toast = document.querySelector('.toast')
+  toast?.remove()
+  return toast?.textContent ?? ''
+}
+
+function utf8(text: string): number[] {
+  return [...new TextEncoder().encode(text)]
+}
+
+/** UTF-16 bytes of text, one code unit at a time. */
+function utf16(text: string, littleEndian: boolean): number[] {
+  const bytes: number[] = []
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    const [low, high] = [unit & 0xff, unit >> 8]
+    bytes.push(...(littleEndian ? [low, high] : [high, low]))
+  }
+  return bytes
 }
 
 function workspacePathDrop(path: string): FileDropEvent {
@@ -145,6 +168,304 @@ describe('attaching dropped files', () => {
       )
     } finally {
       delete window.copseFiles
+    }
+  })
+
+  it('reads a picker file outside the workspace from its File blob', async () => {
+    const outside = new File(['%AI-3.0 illustrator data'], 'artwork.ai', {
+      type: 'application/postscript',
+    })
+    window.copseFiles = { pathForFile: (): string => '/Users/me/Downloads/artwork.ai' }
+    try {
+      const { handlers, recorded } = recordingHandlers()
+      const readApi: FileDropApi = {
+        fs: {
+          readFile: (): Promise<string> => Promise.reject(new Error('outside workspace')),
+          readImage: (): Promise<string> => Promise.resolve(''),
+        },
+      }
+      await attachFiles([outside], handlers, readApi, '/repo', { projectId: 'p', threadId: 't' })
+      assert.deepEqual(recorded.files, [
+        { path: '/Users/me/Downloads/artwork.ai', content: '%AI-3.0 illustrator data' },
+      ])
+    } finally {
+      delete window.copseFiles
+    }
+  })
+
+  it('refuses a binary file from outside the workspace instead of inlining its bytes', async () => {
+    // A current Illustrator file is a PDF container: a text header, then binary streams.
+    const streams = Array.from({ length: 512 }, (_, i) => 0x80 + (i % 0x80))
+    const outside = new File([new Uint8Array([...utf8('%PDF-1.6\n'), ...streams])], 'artwork.ai', {
+      type: 'application/postscript',
+    })
+    window.copseFiles = { pathForFile: (): string => '/Users/me/Downloads/artwork.ai' }
+    try {
+      const { handlers, recorded } = recordingHandlers()
+      await attachFiles([outside], handlers, api, '/repo', { projectId: 'p', threadId: 't' })
+      assert.deepEqual(recorded.files, [])
+      assert.match(
+        takeToast(),
+        /^Can't attach artwork\.ai — it isn't a text file\. Attach it inside a \.zip, or copy it into the project/,
+      )
+    } finally {
+      delete window.copseFiles
+    }
+  })
+
+  it('keeps a Latin-1 text file with a few undecodable accents as text', async () => {
+    const latin1 = new Uint8Array([
+      ...utf8('name,city\nRen'),
+      0xe9,
+      ...utf8(',Paris\nJos'),
+      0xe9,
+      ...utf8(',Lyon\n'),
+    ])
+    const { handlers, recorded } = recordingHandlers()
+    await attachFiles([new File([latin1], 'people.csv', { type: 'text/csv' })], handlers, api, null)
+    assert.equal(recorded.files.length, 1)
+    assert.match(recorded.files[0]?.content ?? '', /^name,city\nRen\uFFFD,Paris/)
+  })
+
+  it('attaches valid UTF-8 full of U+FFFD it really contains, but refuses the same undecodable bytes', async () => {
+    // A log of an earlier bad decode can hold U+FFFD as its own characters.
+    const text = `bad rows:\n${'\uFFFD,\n'.repeat(12)}`
+    const undecodable = new Uint8Array(
+      [...utf8(text)].flatMap((byte, i, all) =>
+        // Each EF BF BD (one U+FFFD) becomes a lone 0xFF, which cannot decode.
+        byte === 0xef && all[i + 1] === 0xbf && all[i + 2] === 0xbd
+          ? [0xff]
+          : (byte === 0xbf && all[i - 1] === 0xef) || (byte === 0xbd && all[i - 2] === 0xef)
+            ? []
+            : [byte],
+      ),
+    )
+    const { handlers, recorded } = recordingHandlers()
+    await attachFiles(
+      [
+        new File([new Uint8Array(utf8(text))], 'rows.log', { type: 'text/plain' }),
+        new File([undecodable], 'mangled.log', { type: 'text/plain' }),
+      ],
+      handlers,
+      api,
+      null,
+    )
+    assert.deepEqual(recorded.files, [{ path: 'rows.log', content: text }])
+    assert.match(takeToast(), /^Can't attach mangled\.log \u2014 it isn't a text file\./)
+  })
+
+  it('attaches a picked UTF-16 text file, as Excel and Notepad save one, as its text', async () => {
+    const csv = 'name,size\nCaf\u00E9,A3\n'
+    const picks = [
+      new File([new Uint8Array(utf16(`\uFEFF${csv}`, true))], 'sizes-le.csv', { type: 'text/csv' }),
+      new File([new Uint8Array(utf16(`\uFEFF${csv}`, false))], 'sizes-be.csv', {
+        type: 'text/csv',
+      }),
+    ]
+    const { handlers, recorded } = recordingHandlers()
+    await attachFiles(picks, handlers, api, null)
+    assert.equal(takeToast(), '')
+    assert.deepEqual(recorded.files, [
+      { path: 'sizes-le.csv', content: csv },
+      { path: 'sizes-be.csv', content: csv },
+    ])
+  })
+
+  it('refuses a picked text file over the cap as too large to save, not too much for a model', async () => {
+    const big = new File([new Uint8Array(MAX_TEXT_ATTACHMENT_BYTES + 1).fill(0x61)], 'server.log', {
+      type: 'text/plain',
+    })
+    const { handlers, recorded } = recordingHandlers()
+    await attachFiles([big], handlers, api, null)
+    assert.deepEqual(recorded.files, [])
+    // The prompt only ever carries a head-and-tail preview, so the cap is about
+    // the full copy the conversation keeps, not what a model can take in.
+    assert.match(
+      takeToast(),
+      /^Can't attach server\.log — at 4\.0 MB it's too large to save with the conversation\. Copy it into the project/,
+    )
+  })
+
+  it('lets main decide whether an oversized pick outside the textual project root is a project file', async () => {
+    // On a case-insensitive macOS volume the picker can report a project file
+    // with different case from the stored root, or through a symlinked root.
+    const log = 'a'.repeat(MAX_TEXT_ATTACHMENT_BYTES + 1)
+    const picked = new Map<File, string>()
+    const recased = new File([log], 'server.log', { type: 'text/plain' })
+    const outside = new File([log], 'other.log', { type: 'text/plain' })
+    picked.set(recased, '/Users/me/project/logs/server.log')
+    picked.set(outside, '/Users/me/Downloads/other.log')
+    window.copseFiles = { pathForFile: (file): string => picked.get(file) ?? '' }
+    try {
+      const reads: string[] = []
+      const readApi: FileDropApi = {
+        fs: {
+          readFile: (_projectId, _threadId, path): Promise<string> => {
+            reads.push(path)
+            return path.includes('/project/')
+              ? Promise.resolve(log)
+              : Promise.reject(new Error('Path outside workspace'))
+          },
+          readImage: (): Promise<string> => Promise.resolve(''),
+        },
+      }
+      const { handlers, recorded } = recordingHandlers()
+      const owner = { projectId: 'p', threadId: 't' }
+      await attachFiles([recased], handlers, readApi, '/Users/me/Project', owner)
+      assert.equal(takeToast(), '')
+      assert.deepEqual(recorded.files, [
+        { path: '/Users/me/project/logs/server.log', content: log },
+      ])
+      await attachFiles([outside], handlers, readApi, '/Users/me/Project', owner)
+      assert.equal(recorded.files.length, 1)
+      assert.match(takeToast(), /^Can't attach other\.log — at 4\.0 MB it's too large to save/)
+      assert.deepEqual(reads, [
+        '/Users/me/project/logs/server.log',
+        '/Users/me/Downloads/other.log',
+      ])
+    } finally {
+      delete window.copseFiles
+    }
+  })
+
+  it('refuses a large picked Illustrator file as binary, not as too large', async () => {
+    // A real .ai opens with tens of KB of XMP metadata (text) before its first
+    // binary stream, so a small head sniff would still call it text.
+    const bytes = new Uint8Array(MAX_TEXT_ATTACHMENT_BYTES + 1024 * 1024)
+    const header = utf8('%PDF-1.5\n1 0 obj\n<</Metadata 2 0 R>>\nendobj\n<?xpacket begin=""?>')
+    bytes.set(header)
+    const metadataEnd = 64 * 1024
+    bytes.fill(0x20, header.length, metadataEnd)
+    for (let i = metadataEnd; i < bytes.length; i++) bytes[i] = (i * 37) % 256
+    const outside = new File([bytes], 'logo.ai', { type: 'application/postscript' })
+    window.copseFiles = { pathForFile: (): string => '/Users/me/Downloads/logo.ai' }
+    try {
+      const { handlers, recorded } = recordingHandlers()
+      await attachFiles([outside], handlers, api, '/repo', { projectId: 'p', threadId: 't' })
+      assert.deepEqual(recorded.files, [])
+      assert.match(
+        takeToast(),
+        /^Can't attach logo\.ai — it isn't a text file\. Attach it inside a \.zip, or copy it into the project/,
+      )
+    } finally {
+      delete window.copseFiles
+    }
+  })
+
+  it('refuses a large binary workspace file as binary, not as too large', async () => {
+    const binaryApi: FileDropApi = {
+      fs: {
+        readFile: (): Promise<string> =>
+          Promise.resolve(`%PDF-1.5\n${' '.repeat(MAX_TEXT_ATTACHMENT_BYTES)}\u0000\u0001streams`),
+        readImage: (): Promise<string> => Promise.resolve(''),
+      },
+    }
+    const { handlers, recorded } = recordingHandlers()
+    await handleFileDrop(workspacePathDrop('/repo/design/logo.ai'), handlers, binaryApi, '/repo', {
+      projectId: 'p',
+      threadId: 't',
+    })
+    assert.deepEqual(recorded.files, [])
+    assert.match(
+      takeToast(),
+      /^Can't attach logo\.ai — it isn't a text file\. It's already in the project, so mention its path/,
+    )
+  })
+
+  it('still attaches a project text file over the cap, as it did before the cap', async () => {
+    // The prompt trims it to a head-and-tail preview, and the agent can open the rest by path.
+    const log = 'a'.repeat(MAX_TEXT_ATTACHMENT_BYTES + 1)
+    const logApi: FileDropApi = {
+      fs: {
+        readFile: (): Promise<string> => Promise.resolve(log),
+        readImage: (): Promise<string> => Promise.resolve(''),
+      },
+    }
+    const { handlers, recorded } = recordingHandlers()
+    await handleFileDrop(workspacePathDrop('/repo/logs/server.log'), handlers, logApi, '/repo', {
+      projectId: 'p',
+      threadId: 't',
+    })
+    assert.equal(takeToast(), '')
+    assert.deepEqual(recorded.files, [{ path: 'logs/server.log', content: log }])
+  })
+
+  it('refuses a binary workspace file and points at the agent tools instead', async () => {
+    const binaryApi: FileDropApi = {
+      fs: {
+        readFile: (): Promise<string> => Promise.resolve('%PDF-1.6\n\u0000\u0001streams'),
+        readImage: (): Promise<string> => Promise.resolve(''),
+      },
+    }
+    const { handlers, recorded } = recordingHandlers()
+    await handleFileDrop(
+      workspacePathDrop('/repo/design/artwork.ai'),
+      handlers,
+      binaryApi,
+      '/repo',
+      {
+        projectId: 'p',
+        threadId: 't',
+      },
+    )
+    assert.deepEqual(recorded.files, [])
+    assert.match(
+      takeToast(),
+      /^Can't attach artwork\.ai — it isn't a text file\. It's already in the project, so mention its path/,
+    )
+  })
+
+  /** Drop a project file whose UTF-16 bytes main's UTF-8 read decodes, as it does every file. */
+  async function dropUtf16ProjectFile(
+    path: string,
+    text: string,
+    littleEndian: boolean,
+  ): Promise<ReturnType<typeof recordingHandlers>['recorded']> {
+    const asRead = new TextDecoder().decode(new Uint8Array(utf16(`\uFEFF${text}`, littleEndian)))
+    const utf16Api: FileDropApi = {
+      fs: {
+        readFile: (): Promise<string> => Promise.resolve(asRead),
+        readImage: (): Promise<string> => Promise.resolve(''),
+      },
+    }
+    const { handlers, recorded } = recordingHandlers()
+    await handleFileDrop(workspacePathDrop(`/repo/${path}`), handlers, utf16Api, '/repo', {
+      projectId: 'p',
+      threadId: 't',
+    })
+    return recorded
+  }
+
+  it('recovers an ASCII UTF-16 project file that the workspace reader decoded as UTF-8', async () => {
+    const csv = 'size,width,height\nA3,297,420\n'
+    for (const littleEndian of [true, false]) {
+      const recorded = await dropUtf16ProjectFile('data/sizes.csv', csv, littleEndian)
+      assert.equal(takeToast(), '')
+      assert.deepEqual(recorded.files, [{ path: 'data/sizes.csv', content: csv }])
+    }
+  })
+
+  it('refuses a UTF-16 project file it cannot recover exactly, rather than attach altered text', async () => {
+    // Read as UTF-8, CJK text can arrive as other, valid characters (ids.csv as
+    // "1,pe" and U+03D1), an accent as U+FFFD, and a U+0000 in the file as two
+    // NULs, like the padding beside every character.
+    const cases: { name: string; text: string; littleEndian: boolean }[] = [
+      { name: 'ids.csv', text: 'id,label\n1,\u6570\u91CF\n', littleEndian: true },
+      {
+        name: 'cities.csv',
+        text: '\u57CE\u5E02,\u6570\u91CF\n\u5DF4\u9ECE,12\n',
+        littleEndian: true,
+      },
+      { name: 'cafes.csv', text: 'name\nCaf\u00E9\n', littleEndian: false },
+      { name: 'cells.csv', text: 'a,b\n1,\u0000\n', littleEndian: true },
+    ]
+    for (const { name, text, littleEndian } of cases) {
+      const recorded = await dropUtf16ProjectFile(`data/${name}`, text, littleEndian)
+      assert.deepEqual(recorded.files, [], name)
+      assert.match(
+        takeToast(),
+        new RegExp(`^Can't attach ${name.replace('.', '\\.')} \u2014 it isn't a text file\\.`),
+      )
     }
   })
 

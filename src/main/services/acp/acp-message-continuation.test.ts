@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { StreamChunk } from '../../../shared/types'
-import { acpTranscriptChunk } from './acp-transcript-chunk.ts'
 import { sessionUpdateToStreamChunks } from './session-update-adapter.ts'
 import { createStore } from '../../../shared/store/store.ts'
 import { getThreadById } from '../../../shared/store/thread-helpers.ts'
@@ -13,7 +12,7 @@ function text(value: string, id?: string): StreamChunk[] {
     sessionUpdate: 'agent_message_chunk',
     content: { type: 'text', text: value },
     ...(id === undefined ? {} : { messageId: id }),
-  }).map(acpTranscriptChunk)
+  })
 }
 
 const tool: StreamChunk = {
@@ -146,5 +145,18 @@ test('native text retains its post-tool message boundary', () => {
   assert.deepEqual(
     reduce([{ type: 'text', text: 'Checking.' }, tool, result, { type: 'text', text: 'Done.' }]),
     ['Checking.', 'Done.'],
+  )
+})
+
+test('a previously seen ACP id does not join into an unrelated current bubble', () => {
+  assert.deepEqual(
+    reduce([
+      ...text('First', 'm1'),
+      ...toolRun('r1'),
+      ...text('Unidentified step'),
+      ...toolRun('r2'),
+      ...text('Follow-up', 'm1'),
+    ]),
+    ['First', 'Unidentified step', 'Follow-up'],
   )
 })

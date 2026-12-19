@@ -4,14 +4,14 @@ Tracking: [#1079](https://github.com/copse-dev/agent-pane/issues/1079) (headless
 [#264](https://github.com/copse-dev/agent-pane/issues/264) (ACP)
 
 Status: **Decision accepted; version-independent groundwork in progress.** This design record
-revises claims in [`headless-automation-contract.md`](headless-automation-contract.md),
+revised claims in [`headless-automation-contract.md`](headless-automation-contract.md),
 [`../acp-v2-readiness.md`](../acp-v2-readiness.md),
 [`acp-session-continuity.md`](acp-session-continuity.md),
 [`background-supervisor.md`](background-supervisor.md),
 [`cross-device-harness-offload.md`](cross-device-harness-offload.md),
 [`deferred-approvals.md`](deferred-approvals.md) and
 [`codex-oss-architecture-comparison.md`](codex-oss-architecture-comparison.md) (P3). Those
-edits are marked _Proposed revision (2026-10-16)_ in place.
+edits were folded into those plans on 2026-12-05.
 
 ## Decision
 

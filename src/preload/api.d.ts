@@ -3,6 +3,7 @@ import type {
   RemoteArtifactImageRequest,
   RemoteArtifactImageResult,
 } from '@shared/remote-artifact-image.ts'
+import type { RemoteArtifactDownloadRequest } from '@shared/remote-artifact-download.ts'
 import type {
   AppRunOwner,
   AppRunSelection,
@@ -22,6 +23,7 @@ import type {
   ContextBreakdown,
   MachineAgentRunRequest,
   MachineDispatchResult,
+  NativeSteeringResult,
   StreamChunk,
   TranscriptStamp,
 } from '@shared/types'
@@ -50,6 +52,8 @@ import type {
 import type {
   AutomationFailureCode,
   AutomationPermissionOption,
+  AutomationPreparationInput,
+  AutomationPreparationReview,
   AutomationSchedule,
   AutomationScheduleInput,
   AutomationCleanupResult,
@@ -81,6 +85,8 @@ import type {
   GitCommittedChanges,
   GitFileDiff,
   GitStatusResult,
+  GitLineSelection,
+  GitStageResult,
   ThreadChangeSummary,
   GitBranchStatus,
   ThreadWorktreeAttachment,
@@ -129,6 +135,7 @@ import type { AcpAgentProbe, AcpAuthStatus, AcpAutoSetupResult } from '@shared/t
 import type { ExternalEditorList } from '@shared/types/editors.ts'
 import type {
   PreparedThreadCheckout,
+  ThreadBaseFallback,
   ThreadCheckoutPreview,
   ThreadWorktree,
   ThreadWorktreeChoice,
@@ -199,7 +206,10 @@ export interface ApiClient {
     reply: (id: string, accepted: boolean) => Promise<void>
   }
   threadPrompts: {
-    revokeAccess: (threadId: string, access: 'read' | 'send') => Promise<void>
+    activateGrant: (id: string, messageId: string) => Promise<'activated' | 'rejected'>
+    canDispatch: (projectId: string, parentId: string, childId: string) => Promise<boolean>
+    canSubmit: (id: string) => Promise<boolean>
+    revokeAccess: (threadId: string, access: 'read' | 'send' | 'orchestrate') => Promise<void>
     onPrompt: (
       handler: (command: import('@shared/thread-prompt.ts').ThreadPromptCommand) => void,
     ) => () => void
@@ -207,6 +217,15 @@ export interface ApiClient {
       id: string,
       result: import('@shared/thread-prompt.ts').ThreadPromptResult,
     ) => Promise<void>
+  }
+  remote: {
+    /** Publish the desktop-owned live view to authenticated remote clients. */
+    publish: (view: import('@shared/remote-interface.ts').RemoteView) => Promise<void>
+    /** The threads remote clients are showing; only these are published with transcripts. */
+    watched: () => Promise<import('@shared/remote-interface.ts').RemoteWatchedThread[]>
+    onWatchedChanged: (
+      handler: (watched: import('@shared/remote-interface.ts').RemoteWatchedThread[]) => void,
+    ) => () => void
   }
   chatGptPlan: import('@shared/types/chatgpt-plan.ts').ChatGptPlanClient
   mobile: {
@@ -234,6 +253,11 @@ export interface ApiClient {
     /** Delete this Mac's name from the names service and forget its device key. */
     removeName: () => Promise<void>
     recheckNameDns: () => Promise<void>
+    /** Choose whether phones paired at copse.me reach this Mac through the Copse relay. */
+    setRelayEnabled: (enabled: boolean) => Promise<void>
+    /** Show a one-time code that adds this Mac to a copse.me account; it arrives as state. */
+    createShellPairing: () => Promise<void>
+    clearShellPairing: () => Promise<void>
     onChat: (
       handler: (command: import('@shared/mobile-chat.ts').MobileChatCommand) => void,
     ) => () => void
@@ -257,8 +281,17 @@ export interface ApiClient {
     get: () => Promise<string | null>
     set: (root: string, sshHost?: string) => Promise<string>
     isTrusted: () => Promise<boolean>
-    setTrusted: (trusted: boolean) => Promise<McpServerStatus[]>
-    unsandboxedProjectHooks: () => Promise<{ event: string; command: string }[]>
+    /** With `expectedRoot`, refuses unless that is still the window's workspace. */
+    setTrusted: (trusted: boolean, expectedRoot?: string) => Promise<McpServerStatus[]>
+    /** Trust the project an open shell prompt offered; leaves the prompt unanswered. */
+    trustFromApproval: (approvalId: string) => Promise<true>
+    /** The offered project's name and `sandbox: false` hooks, or null once the prompt is gone. */
+    trustOfferDetails: (approvalId: string) => Promise<{
+      name: string
+      unsandboxedHooks: { event: string; command: string }[]
+    } | null>
+    /** Hooks of `root` (default: the window's workspace) that declare `sandbox: false`. */
+    unsandboxedProjectHooks: (root?: string) => Promise<{ event: string; command: string }[]>
     createNewProject: (name: string, parentDir: string) => Promise<string>
     pickParentDirectory: () => Promise<string | null>
     getHomeDirectory: () => Promise<string>
@@ -281,6 +314,15 @@ export interface ApiClient {
      * attaching it; the annotation layer composes its marks on top first.
      */
     captureScreenshot: (webContentsId: number) => Promise<BrowserImageShare>
+    /**
+     * Stream the tab's painted frames (JPEG) to `onRecordingFrame` until
+     * stopped. Absent on hosts without a main-process guest (demo/site).
+     */
+    startRecording?: (webContentsId: number) => Promise<void>
+    stopRecording?: (webContentsId: number) => Promise<void>
+    onRecordingFrame?: (handler: (webContentsId: number, jpeg: Uint8Array) => void) => () => void
+    /** The screencast stopped on its own — the tab closed or a debugger took over. */
+    onRecordingEnded?: (handler: (webContentsId: number, reason: string) => void) => () => void
     /**
      * The guest's scroll offsets in CSS pixels, or null when the guest could
      * not answer. The page-anchored annotation overlay re-reads this while the
@@ -310,6 +352,8 @@ export interface ApiClient {
       threadId: string,
       projectRoot: string,
     ) => Promise<import('@shared/types/context-permissions.ts').ContextPermissionSnapshot>
+    /** Revoke saved local-port consent for this thread's project. Running tasks must be stopped separately. */
+    revokeProjectPortBinding: (projectId: string, threadId: string) => Promise<void>
     enableGuardedYolo: (threadId: string) => Promise<GuardedYoloState>
     disableGuardedYolo: (threadId: string) => Promise<GuardedYoloState>
     onGuardedYoloChanged: (handler: (state: GuardedYoloState) => void) => () => void
@@ -319,6 +363,10 @@ export interface ApiClient {
     getRun: (threadId: string) => Promise<ContainerRunProgress | null>
     /** Stop a live run; closing the dialog does not. Resolves to the run's snapshot. */
     stopRun: (threadId: string) => Promise<ContainerRunProgress | null>
+    /** Answer the run's questions in this window, or stop answering them. */
+    attendRun: (threadId: string, on: boolean) => Promise<ContainerRunProgress | null>
+    /** A follow-up for a live run's next turn; true once the guest took it. */
+    followUpRun: (threadId: string, text: string) => Promise<boolean>
     /**
      * Cherry-pick a finished run's commits onto the thread's checkout, so the
      * thread continues from them (decision A13). Resolves to what was applied
@@ -351,7 +399,20 @@ export interface ApiClient {
     ) => () => void
   }
   agent: {
-    run: (projectId: string, threadId: string, prompt: string) => Promise<void>
+    /**
+     * Start a turn. A delegated machine prompt also carries Main's one-use,
+     * exact command grant. Main rechecks parent ownership at dispatch; missing
+     * or altered grants use protected human review instead.
+     */
+    run: (
+      projectId: string,
+      threadId: string,
+      prompt: string,
+      delegation?: import('@shared/thread-prompt.ts').SubthreadRunDelegation,
+      display?: import('@shared/types').ProtectedHumanTurnDisplay,
+      /** Opaque one-use authority minted by authenticated Mobile Companion input. */
+      mobilePromptGrantId?: string,
+    ) => Promise<unknown>
     runMachine: (request: MachineAgentRunRequest) => Promise<MachineDispatchResult>
     describeImages: (
       projectId: string,
@@ -368,6 +429,8 @@ export interface ApiClient {
       model?: string,
       /** Branch the blank-thread footer picker selected to start from. */
       baseBranch?: string,
+      /** Where to start when `baseBranch` is absent; main defaults to `default-branch`. */
+      baseFallback?: ThreadBaseFallback,
     ) => Promise<PreparedThreadCheckout>
     renameCheckoutBranch: (
       projectId: string,
@@ -387,14 +450,31 @@ export interface ApiClient {
       payload: string,
     ) => Promise<ContextBreakdown>
     abort: (threadId: string, reason?: 'send_now') => Promise<void>
+    steer: (
+      projectId: string,
+      threadId: string,
+      messageId: string,
+      runId: string,
+    ) => Promise<NativeSteeringResult>
     runningThreadIds: () => Promise<string[]>
     retryReview: (projectId: string, threadId: string, payload: string) => Promise<void>
-    clearHistory: (projectId: string, threadId: string) => Promise<void>
     refreshModelContext: () => Promise<void>
-    suggestTitle: (text: string) => Promise<string | null>
-    suggestTerminalTitle: (text: string) => Promise<string | null>
-    suggestCommandSummary: (commands: string[]) => Promise<string | null>
-    suggestToolTurnSummary: (actions: string[]) => Promise<string | null>
+    suggestTitle: (text: string, projectId: string, threadId: string) => Promise<string | null>
+    suggestTerminalTitle: (
+      text: string,
+      projectId: string | null,
+      threadId: string | null,
+    ) => Promise<string | null>
+    suggestCommandSummary: (
+      commands: string[],
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
+    suggestToolTurnSummary: (
+      actions: string[],
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
     suggestFollowUps: (
       projectId: string,
       threadId: string,
@@ -412,7 +492,11 @@ export interface ApiClient {
       contextJson: string,
     ) => Promise<string | null>
     /** Tab-completable next step for the composer placeholder; null = no obvious step. */
-    suggestNextStep: (contextJson: string) => Promise<string | null>
+    suggestNextStep: (
+      contextJson: string,
+      projectId: string,
+      threadId: string,
+    ) => Promise<string | null>
     /**
      * `stamp` is present when main has already persisted this chunk's turn; the
      * window then draws it with main's message ids and writes nothing itself.
@@ -431,14 +515,18 @@ export interface ApiClient {
         threadId?: string
         title: string
         body: string
+        bodyMarkdown?: string
         bodyAdvice?: string
         bodyFooter?: string
         type: string
         allowRemember?: boolean
         rememberLabel?: string
+        rememberDefault?: boolean
+        rememberSubject?: string
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean
@@ -446,6 +534,8 @@ export interface ApiClient {
         turnTreeLeaseLabel?: string
         turnTreeLeaseDefault?: boolean
         turnTreeLeaseSubject?: string
+        /** Workspace trust is the only reason this shell prompt is asking. */
+        workspaceTrustOffer?: { root: string }
       }) => void,
     ) => () => void
     onApprovalCancelled: (handler: (req: { id: string }) => void) => () => void
@@ -508,6 +598,8 @@ export interface ApiClient {
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
     ) => Promise<void>
+    /** Open the isolated desktop shell chooser; this method cannot grant permission. */
+    openProtected: (id: string) => Promise<undefined | 'deferred'>
   }
   /** Copse Reviewer: the app shell of `@copse/review` (docs/plans/copse-reviewer.md). */
   review: {
@@ -548,6 +640,7 @@ export interface ApiClient {
     ) => () => void
   }
   sshPrompt: {
+    onDismissed: (handler: (id: string) => void) => () => void
     respond: (id: string, value: string, remember?: boolean) => Promise<void>
     onRequest: (
       handler: (req: {
@@ -576,7 +669,14 @@ export interface ApiClient {
   }
   closeConfirm: {
     respond: (id: string, confirmed: boolean) => Promise<void>
-    onRequest: (handler: (req: { id: string }) => void) => () => void
+    onRequest: (
+      handler: (req: {
+        id: string
+        continuesAfterQuit?: boolean
+        containerRunThreads?: string[]
+        stoppingThreads?: string[]
+      }) => void,
+    ) => () => void
   }
   sshWorkspace: {
     listHosts: () => Promise<import('@shared/types/ssh-workspace.ts').SshWorkspaceHost[]>
@@ -584,6 +684,15 @@ export interface ApiClient {
     getStates: () => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
     listCredentialHostIds: () => Promise<string[]>
     forgetCredentials: (hostId: string) => Promise<void>
+    /** Providers this host has a key of its own for; the keys stay in main. */
+    listHostKeyProviders: (hostId: string) => Promise<string[]>
+    /** Keep a key made for this host alone, or forget it when empty; false when it cannot be encrypted. */
+    setHostKey: (hostId: string, provider: string, key: string) => Promise<boolean>
+    /** Whether this host's turns take this computer's own keys ("keep running while closed"). */
+    hostUsesOwnKeys: (hostId: string) => Promise<boolean>
+    /** Opt a host in to, or out of, taking this computer's own keys; false for a host not configured. */
+    setHostUsesOwnKeys: (hostId: string, on: boolean) => Promise<'saved' | 'declined' | 'missing'>
+    forgetHostKeys: (hostId: string) => Promise<void>
     connect: (
       hostId: string,
     ) => Promise<import('@shared/types/ssh-workspace.ts').SshConnectionState[]>
@@ -687,6 +796,7 @@ export interface ApiClient {
     ) => Promise<import('@copse/thread-store/plan-schema.ts').StoredThreadPlan | null>
   }
   threads: {
+    actionState: () => Promise<import('@shared/threads/action-assessment.ts').ThreadActionState>
     archiveState: (
       projectId: string,
       view: 'review' | 'archived',
@@ -716,6 +826,11 @@ export interface ApiClient {
       projectId: string,
       threadId: string,
     ) => Promise<import('@shared/types').Message[]>
+    /**
+     * The image a `copse-stored-image:` reference names (see
+     * `@shared/threads/stored-tool-image.ts`), or null when it is gone.
+     */
+    storedToolImage: (url: string) => Promise<string | null>
     onPrRefs: (
       handler: (
         projectId: string,
@@ -739,6 +854,8 @@ export interface ApiClient {
       threadId: string,
       message: import('@shared/types').Message,
     ) => Promise<void>
+    /** Delete a persisted queued message before removing it from the local queue. */
+    deleteQueuedMessage: (projectId: string, threadId: string, messageId: string) => Promise<void>
     /** Merge a window-derived label into a message main owns, and persist it. */
     annotateMessage: (
       projectId: string,
@@ -787,7 +904,7 @@ export interface ApiClient {
     fork: (
       projectId: string,
       sourceThreadId: string,
-      targetThreadId: string,
+      targetThread: import('@shared/types').Thread,
       throughMessageId?: string,
     ) => Promise<import('@shared/types').ForkedHistoryResult>
     /** Active threads that link to a URL or another thread (recorded links only). */
@@ -820,6 +937,15 @@ export interface ApiClient {
     ) => Promise<import('@shared/types').ThreadCatalogHit[]>
     /** Store dirs with threads but no project entry — orphans to re-attach (#997). */
     listOrphans: () => Promise<import('@shared/types').OrphanProjectStore[]>
+    /** Saved Claude Code and Codex CLI sessions that ran in this project's folder. */
+    listExternalSessions: (
+      projectId: string,
+    ) => Promise<import('@shared/types').ExternalSessionList>
+    /** Import those sessions (by key) as threads; returns the threads it created. */
+    importExternalSessions: (
+      projectId: string,
+      keys: string[],
+    ) => Promise<import('@shared/types').ExternalSessionImportResult>
   }
   archive: {
     /**
@@ -960,8 +1086,8 @@ export interface ApiClient {
     }>
   }
   remoteAgent: {
-    /** Returns a remote URL, or an empty string when a native Save dialog handled the download. */
-    downloadArtifact: (agentId: string, path: string) => Promise<string>
+    /** Authorize an artifact for this chat and open its download outside the renderer. */
+    downloadArtifact: (request: RemoteArtifactDownloadRequest) => Promise<void>
     /** Hydrate one artifact image for the thread on screen; see sandboxed-artifact-image-downloads.md. */
     artifactImageDataUrl: (
       request: RemoteArtifactImageRequest,
@@ -1032,6 +1158,7 @@ export interface ApiClient {
     onUiScaleReset: (handler: () => void) => () => void
   }
   machines: import('@shared/machines.ts').MachinesClient
+  copseMachines: import('@shared/copse-machines.ts').CopseMachinesClient
   classifiers: ClassifierClient
   localClassifiers: LocalClassifierClient
   environmentSetup: EnvironmentSetupClient
@@ -1061,6 +1188,12 @@ export interface ApiClient {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => Promise<void>
+    /** Turn "Keep running schedules after Copse closes" on (after a native confirm) or off. */
+    setSchedulesRunWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
+    /** Turn "Keep the phone connected after Copse closes" on (after a native confirm) or off. */
+    setMobileConnectedWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
+    /** Remove one folder a project approved for sandboxed reads. */
+    revokeSandboxReadFolder: (projectRoot: string, folder: string) => Promise<void>
     getKey: (provider: string) => Promise<boolean>
     /**
      * At-rest encryption state for a stored key: `true` = OS-encrypted, `false` =
@@ -1151,10 +1284,6 @@ export interface ApiClient {
       threadId: string,
     ) => Promise<import('@shared/usage/classifier-use.ts').ThreadClassifierUse>
     getPlanUsage: (force?: boolean) => Promise<import('@copse/plan-usage').PlanUsageSnapshot>
-    getPlanWorthIt: () => Promise<import('@shared/usage/plan-worth-it.ts').PlanWorthItPayload>
-    setClaudePlanMonthlyFee: (
-      fee: number | null,
-    ) => Promise<import('@shared/usage/plan-worth-it.ts').PlanWorthItPayload>
   }
   decisions: {
     /**
@@ -1410,6 +1539,10 @@ export interface ApiClient {
   automations: {
     list: (projectId: string) => Promise<AutomationSchedule[]>
     permissionOptions: (projectId: string) => Promise<AutomationPermissionOption[]>
+    reviewPreparation: (
+      projectId: string,
+      input: AutomationPreparationInput,
+    ) => Promise<AutomationPreparationReview>
     upsert: (projectId: string, input: AutomationScheduleInput) => Promise<AutomationSchedule>
     remove: (projectId: string, scheduleId: string) => Promise<void>
     runNow: (projectId: string, scheduleId: string) => Promise<AutomationTriggerEvent>
@@ -1583,6 +1716,24 @@ export interface ApiClient {
     /** HEAD commit + dirty state snapshot for a prompt about to be sent. */
     promptState: (projectId: string, threadId: string) => Promise<GitPromptState>
     checkoutBranch: (projectId: string, threadId: string, branch: string) => Promise<void>
+    /** Stage (`staged: true`) or unstage a Changes pane row. Only the index changes. */
+    setPathStaged: (
+      projectId: string,
+      threadId: string,
+      path: string,
+      staged: boolean,
+    ) => Promise<GitStageResult>
+    /**
+     * Stage the unstaged changes (or unstage the staged ones) that a line
+     * selection in the diff touches. Only the index changes.
+     */
+    setLinesStaged: (
+      projectId: string,
+      threadId: string,
+      path: string,
+      staged: boolean,
+      selection: GitLineSelection,
+    ) => Promise<GitStageResult>
     listBranches: (projectId: string, threadId: string) => Promise<GitBranchInfo[]>
     getDefaultBranch: (projectId: string, threadId: string) => Promise<string | null>
     /** The pre-session worktree backup taken this session, or null when none. */
@@ -1636,6 +1787,22 @@ export interface ApiClient {
     rerunFailedRuns: (owner: string, repo: string, number: number) => Promise<PrActionResult>
     /** Approve the pull request. */
     approvePr: (owner: string, repo: string, number: number) => Promise<PrActionResult>
+    /** Reply to an inline review thread on the PR. Never retried automatically. */
+    replyToReviewThread: (
+      owner: string,
+      repo: string,
+      number: number,
+      threadId: string,
+      body: string,
+    ) => Promise<PrActionResult>
+    /** Resolve (`true`) or reopen (`false`) an inline review thread on the PR. */
+    setReviewThreadResolved: (
+      owner: string,
+      repo: string,
+      number: number,
+      threadId: string,
+      resolved: boolean,
+    ) => Promise<PrActionResult>
     /** Mark a draft pull request ready for review. */
     markPrReady: (owner: string, repo: string, number: number) => Promise<PrActionResult>
     /** Enable merge-when-ready (auto-merge) with the repo's preferred strategy. */
@@ -1643,7 +1810,6 @@ export interface ApiClient {
   }
   shell: {
     openExternal: (url: string) => Promise<void>
-    openWorkspaceFileInBrowser: (projectId: string, threadId: string, path: string) => Promise<void>
   }
   editors: {
     /** Installed external editors plus the sticky last-used default. */

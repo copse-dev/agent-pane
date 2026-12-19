@@ -98,7 +98,6 @@
   padding: var(--spacing-md) var(--projects-action-inset) 0 var(--spacing-md);
   font-size: var(--group-header-font-size);
   font-weight: var(--group-header-font-weight);
-  text-transform: uppercase;
   letter-spacing: var(--group-header-letter-spacing);
   color: var(--text-muted);
   flex-shrink: 0;
@@ -372,8 +371,6 @@
   padding: 6px 8px 2px;
   font-size: var(--font-size-xs);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   white-space: nowrap;
 }
 .context-menu-separator {
@@ -763,6 +760,10 @@
 }
 .chat-thread-age {
   flex: none;
+}
+/* A thread living on a Copse machine for now (R10); the label itself is `.ui-badge`. */
+.chat-placement-badge {
+  margin-left: auto;
 }
 .chats-list .chat-thread-details .chat-thread-owner {
   display: block;
@@ -1258,6 +1259,63 @@
   overflow: hidden;
   background: var(--bg-elevated);
 }
+/* ---- split right panel ---- */
+/* Two panes stacked in one panel (e.g. Review over Browser). Hosts are never
+   moved — a reparented <webview> reloads — so the sidebar steps out of the box
+   tree and right-panel-layout.ts places each visible host in the top or bottom
+   row with data-split-slot, its list or viewer column with data-split-part. */
+.pane-files-body.is-split {
+  display: grid;
+  grid-template-columns: var(--tree-width, 200px) var(--pane-divider-width, 1px) minmax(0, 1fr);
+  grid-template-rows:
+    minmax(0, var(--split-primary, 1fr)) var(--pane-divider-width, 1px)
+    minmax(0, var(--split-secondary, 1fr));
+}
+.pane-files-body.is-split > .right-sidebar {
+  display: contents;
+}
+.pane-files-body.is-split [data-split-slot='primary'] {
+  grid-row: 1;
+}
+.pane-files-body.is-split [data-split-slot='secondary'] {
+  grid-row: 3;
+}
+.pane-files-body.is-split [data-split-part='side'] {
+  grid-column: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+.pane-files-body.is-split [data-split-part='view'] {
+  grid-column: 3;
+  min-height: 0;
+}
+.pane-files-body.is-split > #resizer-tree {
+  grid-column: 2;
+  grid-row: 1 / -1;
+}
+.right-panel-split-resizer {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  position: relative;
+  z-index: 3;
+  background-color: var(--border);
+  cursor: row-resize;
+  touch-action: none;
+}
+.right-panel-split-resizer::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  top: -3px;
+  bottom: -3px;
+}
+.right-panel-split-resizer:hover,
+.right-panel-split-resizer:focus-visible,
+.right-panel-split-resizer.is-dragging {
+  background-color: var(--accent);
+  outline: none;
+}
 /* A column, so the .pane-header stays pinned and .file-tree is the scroller.
    Scrolling the host itself put the header inside the scroll box: it scrolled
    away with the tree and lost a scrollbar's width, so its rule stopped short
@@ -1335,7 +1393,7 @@
   flex-shrink: 0;
   padding: 1px 4px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius);
   color: var(--text-muted);
   font-size: var(--font-size-3xs);
   line-height: 1.2;
@@ -1400,8 +1458,14 @@
 /* One header band for every right-panel list pane (Explorer, Terminal, Changes,
    PRs, Memories, Roadmap, Desktop, Browser) and one sentence-case title, so
    switching panel modes never moves the header edge or restyles its label.
-   `min-height` rather than `height`: headers that carry a toolbar (Roadmap's
-   search + actions, Changes' bulk actions) may wrap onto more rows.
+   `min-height` rather than `height`: a header that carries a toolbar (Roadmap's
+   search + actions, Changes' owner label + bulk actions) may need a second
+   row — but that is an opt-in on those two headers below, not the default.
+   A plain header (Pull requests, Memories, Explorer...) has nothing to wrap
+   onto a second row, so it stays nowrap: without it, a header narrow enough to
+   just barely not fit its trailing icons drops them under the title instead
+   of truncating or crowding, growing the band past its shared height and
+   misaligning it with the pane beside it.
    See docs/ui-taste.md "Pane headers share one band". */
 .pane-header {
   display: flex;
@@ -1413,12 +1477,30 @@
   padding: var(--spacing-xs) var(--spacing-sm);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+/* Only these two headers carry enough toolbar content to legitimately need
+   the second row `.pane-header`'s own `min-height` makes room for. */
+.roadmap-list-header,
+.git-changes-header {
   flex-wrap: wrap;
 }
 .pane-header-title {
   font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text-secondary);
+}
+/* nowrap alone only moves the break: short of room for "Pull requests" and its
+   three icons, the title wrapped onto two lines instead and the header still
+   outgrew the band (53px against 37px at a 170px column). Truncate it instead,
+   so the header keeps its single row down to the list's 120px minimum. Changes
+   wraps, so its title only truncates in a column narrower than the title. */
+.pr-list-host > .pane-header > .pane-header-title,
+.git-changes-header > .pane-header-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .git-changes-header-owner {
   font-size: var(--font-size-2xs);
@@ -1545,7 +1627,6 @@
   padding: var(--spacing-xs) var(--spacing-sm);
   font-size: var(--group-header-font-size);
   font-weight: var(--group-header-font-weight);
-  text-transform: uppercase;
   letter-spacing: var(--group-header-letter-spacing);
   color: var(--text-muted);
 }
@@ -1783,11 +1864,14 @@
   font-size: var(--font-size-sm);
   white-space: nowrap;
 }
+/* Colour, fill and the underline carry the selection; weight stays put. A
+   heavier label is wider at the same size, so bolding it on select nudged the
+   underline — and every tab after it — a few pixels sideways the moment it
+   was picked. process-manager.css's flat tabs match this same rule. */
 .pr-detail-section[aria-pressed='true'] {
   color: var(--text-primary);
   border-bottom-color: var(--accent);
   background: var(--bg-selected);
-  font-weight: 600;
 }
 .pr-section-count {
   display: inline-grid;
@@ -1931,6 +2015,79 @@ summary.pr-check-group-heading::-webkit-details-marker {
 }
 .pr-check-group[open] .pr-check-chevron {
   transform: rotate(90deg);
+}
+.pr-review-thread {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-top: var(--spacing-sm);
+  overflow: hidden;
+}
+.pr-review-thread-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-md);
+  background: var(--bg-muted);
+  font-size: var(--font-size-xs);
+}
+.pr-review-thread-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pr-review-thread-address {
+  margin-left: auto;
+}
+.pr-review-thread-address-all {
+  margin-left: var(--spacing-sm);
+  font-weight: 400;
+}
+/* Comments inside a thread share its border instead of drawing their own. */
+.pr-review-thread .pr-comment {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  margin-top: 0;
+}
+.pr-review-thread-more {
+  padding: var(--spacing-xs) var(--spacing-md);
+  margin: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.pr-review-thread-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
+}
+.pr-review-reply-input {
+  width: 100%;
+  min-height: calc(48px * var(--ui-scale));
+  resize: vertical;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+.pr-review-thread-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-xs);
+}
+.pr-review-thread-status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+.pr-review-thread-status[data-ok='false'] {
+  color: var(--error);
+}
+.pr-conversation-heading {
+  margin-top: var(--spacing-md);
 }
 .pr-check-count {
   margin-left: auto;
@@ -2134,6 +2291,29 @@ summary.pr-check-group-heading::-webkit-details-marker {
   border-bottom: 1px solid var(--border);
   font-size: var(--font-size-sm);
 }
+/* `.pr-viewer-description` and `.pr-comment-body` reuse the shared markdown
+   renderer (`.message-text`) but, unlike the transcript, are never inside a
+   `.msg-assistant` ancestor — the rule that hands chat prose `--font-prose`
+   (conversation.css) never reaches them, so PR body/comment text quietly
+   renders in the interface font instead of the reading face sitting right
+   above it in the same thread. Restate the font + colour step at this pane's
+   own size (--font-size-sm), not the chat column's --font-size-md. */
+.pr-viewer-description,
+.message-text.pr-comment-body {
+  font-family: var(--font-prose);
+  color: var(--text-prose);
+}
+/* The PR viewer is a side pane, not a page (docs/ui-taste.md "Shared
+   foundations": a side pane's titles are utility headings, not the display
+   tier). A markdown heading inside a PR body or comment is this pane's own
+   content, not the top of a page, so pull it back into the interface face
+   instead of the Averia serif that brand.css hands every h1-h3 app-wide. */
+.pr-viewer-description :is(h1, h2, h3),
+.message-text.pr-comment-body :is(h1, h2, h3) {
+  font-family: var(--font-family);
+  font-weight: 600;
+  letter-spacing: normal;
+}
 /* No file selected: the diff area is hidden, so the description takes the
    whole column instead of being capped at 28%. */
 .pr-viewer-description.pr-viewer-description-fill {
@@ -2160,7 +2340,6 @@ summary.pr-check-group-heading::-webkit-details-marker {
   padding: var(--spacing-xs) var(--spacing-sm);
   font-size: var(--group-header-font-size);
   font-weight: var(--group-header-font-weight);
-  text-transform: uppercase;
   letter-spacing: var(--group-header-letter-spacing);
   color: var(--text-muted);
   background: none;
@@ -2242,9 +2421,7 @@ summary.pr-check-group-heading::-webkit-details-marker {
   gap: var(--spacing-xs);
 }
 .git-image-diff-label {
-  font-size: var(--font-size-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 .git-image-diff-img {
@@ -2311,7 +2488,6 @@ summary.pr-check-group-heading::-webkit-details-marker {
   padding: var(--spacing-sm);
   font-size: var(--group-header-font-size);
   font-weight: var(--group-header-font-weight);
-  text-transform: uppercase;
   letter-spacing: var(--group-header-letter-spacing);
   color: var(--text-muted);
   border-bottom: 1px solid var(--border);
@@ -2619,6 +2795,7 @@ summary.pr-check-group-heading::-webkit-details-marker {
   display: none;
 }
 .browser-toolbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);

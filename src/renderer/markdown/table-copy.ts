@@ -1,3 +1,4 @@
+import { collapseWhitespace } from '@copse/std/one-line-text.ts'
 import { el } from '../dom/helpers.ts'
 
 const COPY_LABEL = 'Copy'
@@ -14,7 +15,7 @@ export function tableToTsv(table: HTMLTableElement): string {
   return Array.from(table.querySelectorAll('tr'))
     .map((row) =>
       Array.from(row.querySelectorAll('th, td'))
-        .map((cell) => cell.textContent.replace(/\s+/g, ' ').trim())
+        .map((cell) => collapseWhitespace(cell.textContent))
         .join('\t'),
     )
     .join('\n')
@@ -42,8 +43,10 @@ export function attachTableCopyButtons(root: ParentNode): void {
     // instead of stretching the whole conversation column. The copy button
     // stays outside it so it stays pinned while the table scrolls.
     const scroll = el('div', { class: 'table-copy-scroll' })
-    scroll.append(table)
     shell.append(scroll)
+    // Both parents must already be connected for a state-preserving move.
+    if (typeof scroll.moveBefore === 'function') scroll.moveBefore(table, null)
+    else scroll.append(table)
 
     const copyBtn = el(
       'button',

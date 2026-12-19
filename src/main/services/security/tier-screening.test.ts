@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, it, mock } from 'node:test'
+import { SandboxManager } from '@anthropic-ai/sandbox-runtime'
 import { CLASSIFIER_PRESETS, classifierCredentialId } from '@copse/llm/classifiers/presets.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { setApprovalHandler } from '../approval.ts'
@@ -25,6 +26,13 @@ import { recordClassifierCall } from './classifier-call-log.ts'
 import { guardedYoloTierReason, shadowTierScreening } from './tier-screening.ts'
 import { getThreadClassifierUse } from './classifier-use-report.ts'
 import { CLASSIFIER_CALL_KIND } from '@shared/usage/classifier-use.ts'
+import { setProjectSandboxEnabled } from '../../project-sandbox/enabled.ts'
+import {
+  GUARDED_YOLO_CONTAIN_FIRST_SETTING,
+  TRUSTED_COMMANDS_SETTING,
+} from './command-routing-config.ts'
+import { copseToolPermissionId } from './tool-permissions.ts'
+import { setWorkspaceTrusted } from './workspace-trust.ts'
 import { armGuardedYolo, disableGuardedYolo } from './guarded-yolo.ts'
 import { ensureToolPermitted } from './permission-gate.ts'
 import { SHELL_TIER_QUESTION } from './safety-classifier-profile.ts'
@@ -462,6 +470,113 @@ describe('tier screening through the safety-screening classifier', () => {
     )
     assert.equal(allowed, true)
     assert.equal(prompts, 0)
+  })
+
+  // run_background routes a trusted binary outside on its own setting. Always ask
+  // on run_shell alone must not make the gate judge that escape as contained and
+  // skip the second opinion the runner's actual boundary calls for.
+  it('screens a trusted background escape when only run_shell is Always ask', async () => {
+    await chooseKev()
+    const seen = answering(distribution(0.9))
+    mock.method(SandboxManager, 'isSandboxingEnabled', () => true)
+    setProjectSandboxEnabled(true)
+    setWorkspaceTrusted(home, true)
+    await setSetting(TRUSTED_COMMANDS_SETTING, ['printf'])
+    await setSetting('toolPermissionOverrides', { [copseToolPermissionId('run_shell')]: 'ask' })
+    try {
+      const allowed = await underGuardedYolo(() =>
+        ensureToolPermitted({
+          toolName: 'run_background',
+          args: { action: 'start', command: 'printf trusted' },
+        }),
+      )
+      assert.equal(allowed, true, 'the user approved the prompt')
+      assert.equal(seen.calls, 1)
+      assert.equal(prompts, 1)
+    } finally {
+      await setSetting('toolPermissionOverrides', {})
+      await setSetting(TRUSTED_COMMANDS_SETTING, [])
+      setWorkspaceTrusted(home, false)
+      setProjectSandboxEnabled(false)
+    }
+  })
+
+  // Contain-first keeps the external command inside the project sandbox, so
+  // there is no escape for a second opinion to screen. Leaving it later asks.
+  it('skips the second opinion when contain-first keeps the command contained', async () => {
+    await chooseKev()
+    const seen = answering(distribution(0.9))
+    mock.method(SandboxManager, 'isSandboxingEnabled', () => true)
+    setProjectSandboxEnabled(true)
+    await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, true)
+    try {
+      const allowed = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: EXTERNAL_READ } }),
+      )
+      assert.equal(allowed, true)
+      assert.equal(seen.calls, 0)
+      assert.equal(prompts, 0)
+    } finally {
+      await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
+      setProjectSandboxEnabled(false)
+    }
+  })
+
+  it('still screens a trusted escape with contain-first on', async () => {
+    await chooseKev()
+    const seen = answering(distribution(0.9))
+    mock.method(SandboxManager, 'isSandboxingEnabled', () => true)
+    setProjectSandboxEnabled(true)
+    setWorkspaceTrusted(home, true)
+    await setSetting(TRUSTED_COMMANDS_SETTING, ['printf'])
+    await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, true)
+    try {
+      const allowed = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: 'printf trusted' } }),
+      )
+      assert.equal(allowed, true, 'the user approved the prompt')
+      assert.equal(seen.calls, 1)
+      assert.equal(prompts, 1)
+    } finally {
+      await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
+      await setSetting(TRUSTED_COMMANDS_SETTING, [])
+      setWorkspaceTrusted(home, false)
+      setProjectSandboxEnabled(false)
+    }
+  })
+
+  // With no project sandbox there is nothing to contain in. Contain-first then
+  // fails safe: a command that could reach outside the project asks once.
+  it('asks before an outside command when contain-first is on without a sandbox', async () => {
+    const seen = answering(distribution(0.1))
+    await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, true)
+    try {
+      const allowed = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: EXTERNAL_READ } }),
+      )
+      assert.equal(allowed, true, 'the user approved the prompt')
+      assert.equal(prompts, 1)
+      assert.equal(seen.calls, 0)
+      const local = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: 'ls' } }),
+      )
+      assert.equal(local, true)
+      assert.equal(prompts, 1, 'a command that stays in the project does not ask')
+      // Scoped `sandbox` but runs the repository's own scripts on the host.
+      const build = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: 'npm test' } }),
+      )
+      assert.equal(build, true, 'the user approved the prompt')
+      assert.equal(prompts, 2, 'a project script with no sandbox asks')
+      // Read-only, but the repository's git config can run a program on the host.
+      const git = await underGuardedYolo(() =>
+        ensureToolPermitted({ toolName: 'run_shell', args: { command: 'git status' } }),
+      )
+      assert.equal(git, true, 'the user approved the prompt')
+      assert.equal(prompts, 3, 'git with no sandbox asks')
+    } finally {
+      await setSetting(GUARDED_YOLO_CONTAIN_FIRST_SETTING, false)
+    }
   })
 
   it('asks nothing when no screening connection is chosen', async () => {

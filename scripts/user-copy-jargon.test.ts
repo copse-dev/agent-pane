@@ -49,6 +49,7 @@ const REASON = {
   technicalDetails: 'the exact protocol code, kept inside the “Technical details” disclosure',
   mcpTransport:
     'the MCP server transport name — MCP servers and plugin manifests are configured by it',
+  embeddedLauncher: 'Node child-process source embedded in a launcher, never displayed to a user',
   pluginAuthor: 'a validation message for plugin authors, shown in plugin development',
   advancedSettings:
     'the plugin contribution list in Settings → Customise → Plugins, beside Hooks and MCP chips',
@@ -75,7 +76,7 @@ const ALLOWED: readonly Allowance[] = [
   {
     file: 'src/main/services/acp/acp-behavior-probe.ts',
     term: 'ACP',
-    count: 4,
+    count: 1,
     reason: REASON.devTool,
   },
   {
@@ -93,7 +94,7 @@ const ALLOWED: readonly Allowance[] = [
   {
     file: 'src/main/services/acp/acp-long-run-probe.ts',
     term: 'ACP',
-    count: 4,
+    count: 1,
     reason: REASON.devTool,
   },
   {
@@ -263,6 +264,12 @@ const ALLOWED: readonly Allowance[] = [
     count: 2,
     reason: REASON.identifier,
   },
+  {
+    file: 'src/main/services/browser/static-preview-server.ts',
+    term: 'capability',
+    count: 1,
+    reason: REASON.identifier,
+  },
   { file: 'src/shared/acp-known-agents.ts', term: 'stdio', count: 1, reason: REASON.identifier },
   {
     file: 'packages/llm/src/classifiers/validated.ts',
@@ -325,8 +332,26 @@ const ALLOWED: readonly Allowance[] = [
   {
     file: 'src/main/services/mcp/mcp-registry.ts',
     term: 'stdio',
-    count: 2,
+    count: 3,
     reason: REASON.mcpTransport,
+  },
+  {
+    file: 'src/main/services/copse-machines/machine-watchdog-script.ts',
+    term: 'stdio',
+    count: 1,
+    reason: REASON.embeddedLauncher,
+  },
+  {
+    file: 'src/main/services/mcp/project-mcp-launcher.ts',
+    term: 'stdio',
+    count: 1,
+    reason: REASON.embeddedLauncher,
+  },
+  {
+    file: 'src/main/services/ssh-worker/thread-checkout-carry.ts',
+    term: 'stdio',
+    count: 1,
+    reason: REASON.embeddedLauncher,
   },
   {
     file: 'src/main/services/mcp/mcp-user-config.ts',
