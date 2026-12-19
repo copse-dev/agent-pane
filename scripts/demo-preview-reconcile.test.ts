@@ -333,10 +333,13 @@ exec /usr/bin/sed "$@"
           assert.equal(git(root, '--git-dir', remote, 'rev-parse', `${tip}^`).trim(), rival)
           const html = git(root, '--git-dir', remote, 'show', `${tip}:pr-42/index.html`)
           assert.equal(html, readFileSync(join(root, 'dist/demo/index.html'), 'utf8'))
-          for (const [kind, name, contents] of [
+          const sharedAssets: ReadonlyArray<
+            readonly [kind: string, name: string, contents: string]
+          > = [
             ['monaco', 'monaco-bundle.js', '/* Monaco JS */'],
             ['mermaid', 'mermaid-frame.js', '/* Mermaid JS */'],
-          ]) {
+          ]
+          for (const [kind, name, contents] of sharedAssets) {
             const assetDir = html.match(
               new RegExp(String.raw`content="\.\./(vendor/demo-assets/${kind}/[a-f0-9]{64}/)"`),
             )?.[1]
