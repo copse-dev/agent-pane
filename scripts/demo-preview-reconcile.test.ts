@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -232,7 +232,20 @@ describe('demo preview push eligibility', () => {
         mkdirSync(join(root, 'dist/demo'), { recursive: true })
         mkdirSync(join(root, 'site'))
         mkdirSync(join(root, 'scripts'))
-        writeFileSync(join(root, 'dist/demo/index.html'), 'new demo')
+        writeFileSync(join(root, 'dist/demo/index.html'), '<head></head><body>new demo</body>')
+        writeFileSync(join(root, 'dist/demo/monaco-bundle.css'), '/* Monaco CSS */')
+        writeFileSync(join(root, 'dist/demo/monaco-bundle.js'), '/* Monaco JS */')
+        writeFileSync(join(root, 'dist/demo/mermaid-frame.html'), '<head></head>')
+        writeFileSync(join(root, 'dist/demo/mermaid-frame.js'), '/* Mermaid JS */')
+        const sharedAssetScript = 'scripts/share-demo-assets.mts'
+        copyFileSync(sharedAssetScript, join(root, sharedAssetScript))
+        execFileSync(
+          process.execPath,
+          [sharedAssetScript, 'prepare', 'dist/demo', 'dist/demo-shared-assets'],
+          {
+            cwd: root,
+          },
+        )
         writeFileSync(join(root, 'site/index.html'), '<a href="demo/main/">demo</a>')
         writeFileSync(join(root, 'scripts/mark-noindex.mts'), '')
         writeFileSync(output, '')
@@ -318,14 +331,29 @@ exec /usr/bin/sed "$@"
         if (change === 'healthy') {
           assert.deepEqual(history, ['read', 'push', 'read', 'push'])
           assert.equal(git(root, '--git-dir', remote, 'rev-parse', `${tip}^`).trim(), rival)
-          assert.equal(
-            git(root, '--git-dir', remote, 'show', `${tip}:pr-42/index.html`),
-            'new demo',
-          )
+          const html = git(root, '--git-dir', remote, 'show', `${tip}:pr-42/index.html`)
+          assert.equal(html, readFileSync(join(root, 'dist/demo/index.html'), 'utf8'))
+          const sharedAssets: ReadonlyArray<
+            readonly [kind: string, name: string, contents: string]
+          > = [
+            ['monaco', 'monaco-bundle.js', '/* Monaco JS */'],
+            ['mermaid', 'mermaid-frame.js', '/* Mermaid JS */'],
+          ]
+          for (const [kind, name, contents] of sharedAssets) {
+            const assetDir = html.match(
+              new RegExp(String.raw`content="\.\./(vendor/demo-assets/${kind}/[a-f0-9]{64}/)"`),
+            )?.[1]
+            assert.ok(assetDir)
+            assert.equal(
+              git(root, '--git-dir', remote, 'show', `${tip}:${assetDir}${name}`),
+              contents,
+            )
+          }
           assert.equal(readFileSync(output, 'utf8').trim(), 'published=true')
         } else {
           assert.deepEqual(history, ['read', 'push', 'read'])
           assert.equal(tip, rival)
+          assert.equal(git(root, '--git-dir', remote, 'ls-tree', tip, 'vendor/demo-assets'), '')
           assert.equal(
             readFileSync(output, 'utf8').trim(),
             change === 'unavailable' ? '' : 'published=false',
