@@ -26,6 +26,7 @@ import {
 } from './lib/screenshot-manifest.mts'
 
 const ORACLE = resolve('scripts/test-oracle.mts')
+const SCREENSHOT_GATE = resolve('scripts/check-screenshots.mts')
 
 describe('area-specific native smoke', () => {
   const spec = 'tests/e2e/acp-inline-visualization.e2e.ts'
@@ -234,7 +235,11 @@ describe('test oracle base resolution', () => {
         'unrelated-choice',
         'spare-choice',
       ]) {
-        commit(root, `tests/e2e/${token}.e2e.ts`, `await $('.${token}').click()\n`)
+        commit(
+          root,
+          `tests/e2e/${token}.e2e.ts`,
+          `await $('.${token}').click()\nawait saveAppScreenshot('${token}.png')\n`,
+        )
       }
       const host = 'src/feature.css'
       const base = commit(root, host, '.removed-choice, .remaining-choice {}\n')
@@ -248,6 +253,24 @@ describe('test oracle base resolution', () => {
         'tests/e2e/remaining-choice.e2e.ts',
         'tests/e2e/removed-choice.e2e.ts',
       ])
+
+      // Run both screenshot entry points: --plan drives the refresh check;
+      // --own-paths is used when reconciling changes with main.
+      const screenshots = (mode: '--plan' | '--own-paths'): string[] =>
+        execFileSync(process.execPath, [SCREENSHOT_GATE, mode, '--base', base], {
+          cwd: root,
+          encoding: 'utf8',
+          env: { ...process.env, UPDATE_SCREENSHOTS_LABEL: 'false', GITHUB_OUTPUT: '' },
+        })
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith('tests/e2e/screenshots/'))
+      const expectedShots = [
+        'tests/e2e/screenshots/remaining-choice.png',
+        'tests/e2e/screenshots/removed-choice.png',
+      ]
+      assert.deepEqual(screenshots('--plan'), expectedShots)
+      assert.deepEqual(screenshots('--own-paths'), expectedShots)
 
       writeFileSync(join(root, host), '.unmapped-choice {}\n')
       assert.equal(plan(root, base).get('mode'), 'full')
